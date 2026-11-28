@@ -248,9 +248,9 @@ public sealed class RepairStructureHostWireTests : IAsyncLifetime
         var transactions = new WalletTransactions(source, walletSchema);
         var marketSchema = Schema("EVE_MARKET_SCHEMA");
         await MarketStore.MigrateAsync(source, marketSchema);
-        var prices = new AdjustedPriceCache(new AdjustedPriceStore(source, marketSchema),
-            new EsiAdjustedPrices(new HttpClient(), EsiAdjustedPrices.DefaultBase),
-            () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        var priceStore = new AdjustedPriceStore(source, marketSchema);
+        await priceStore.ReplaceAsync([new AdjustedPriceRow(587, 1_000_000, null), new AdjustedPriceRow(1447, 10_000, null)], repairNow);
+        var prices = new AdjustedPriceCache(priceStore, esi: null, () => repairNow);
         var itemTypes = new ItemTypeCatalog(sde);
         var dogma = await DogmaStatic.LoadAsync(sde);
         RepairService NewRepairService() => new(source, items, itemTypes, stationCatalog, dogma, modules,

@@ -72,9 +72,14 @@ def test_initiate_trade_moniker_lists_the_client_consumed_row_and_notifies_peer(
         trade = trade_walk.trade_id_of(moniker)
         seller_bound = seller.call("trademgr", "MachoBindObject", (trade,), None)[0]
         buyer.call("trademgr", "MachoBindObject", (trade,), None)
-        row = str(describe(seller.call_bound(seller_bound, "List")))
-        assert all(name in row for name in ("tradeContainerID", "traders", "money", "items"))
-        assert str(trade) in row and str(seller_char) in row and str(buyer_char) in row
+        row = describe(seller.call_bound(seller_bound, "List"))
+        constructor, args = row["$objectex"]["$tuple"]
+        assert constructor == {"$tuple": [{"$token": "carbon.common.script.sys.row.Row"}]}
+        columns, values = args["$tuple"]
+        assert columns == ["tradeContainerID", "traders", "state", "money", "items"]
+        assert len(values) == len(columns) and row["list"] == [] and row["dict"] == []
+        assert base.number(values[0]) == trade
+        assert [base.number(trader) for trader in values[1]] == [seller_char, buyer_char]
         notifications = market.timed_events(buyer, 2.0)
         assert any(
             market._plain_name(event.get("name")) == "OnTradeInitiate"

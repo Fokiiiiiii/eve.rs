@@ -1080,7 +1080,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var members = await store.MembersAsync(created.Id,call.Cancellation);
         if (members.FirstOrDefault(m => m.CharacterId == founder) is { } member)
             CorporationNotificationAdapter.MemberChanged(characterSessions,call,created.Id,founder,null,member);
-        return CorporationWire.Row(created,members.Count(member => member.CharacterId != created.CeoId));
+        return CorporationWire.FoundingRow(created,members.Count(member => member.CharacterId != created.CeoId));
     }
 
     [Method("UpdateCorporation")]

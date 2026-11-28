@@ -77,6 +77,15 @@ public static class CorporationWire
         var fields = Fields(c,members,allowWar);
         return Py.Row(fields.Select(f => f.Key), fields.Select(f => f.Value));
     }
+
+    internal static PyValue FoundingRow(Corporation c,int members)
+    {
+        var fields = Fields(c,members,false);
+        return new PyObject(new PyStr("util.Row"),Py.Dict(
+            ("header",Py.Tuple([.. fields.Select(f => (PyValue)new PyStr(f.Key))])),
+            ("line",Py.Tuple([.. fields.Select(f => f.Value)]))));
+    }
+
     public static PyValue PublicInfo(Corporation c,int members,bool allowWar = false)
     {
         string[] keys = ["corporationID","corporationName","ticker","tickerName","ceoID","creatorID","allianceID","warFactionID",
@@ -415,10 +424,12 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
             new PyLong(vote.EndDateTime))));
 
     private static PyValue VoteCaseRow(Eve.Corporations.CorporationStore.CorporationVoteCase vote) =>
-        Py.Row(VoteCaseHeader, [
-            new PyInt(vote.VoteCaseId),new PyInt(vote.CorporationId),new PyWString(vote.VoteCaseText),
-            new PyWString(vote.Description),new PyInt(vote.VoteType),new PyLong(vote.StartDateTime),
-            new PyLong(vote.EndDateTime)]);
+        new PyObject(new PyStr("util.Row"),Py.Dict(
+            ("header",Py.Tuple([.. VoteCaseHeader.Select(name => (PyValue)new PyStr(name))])),
+            ("line",Py.Tuple(
+                new PyInt(vote.VoteCaseId),new PyInt(vote.CorporationId),new PyWString(vote.VoteCaseText),
+                new PyWString(vote.Description),new PyInt(vote.VoteType),new PyLong(vote.StartDateTime),
+                new PyLong(vote.EndDateTime)))));
 
     private static readonly string[] VoteCaseHeader =
         ["voteCaseID","corporationID","voteCaseText","description","voteType","startDateTime","endDateTime"];

@@ -284,7 +284,11 @@ def test_the_facility_selector_sees_the_station_its_activities_its_hangar_and_it
         lab_activities = {number(key) for key, _ in _entries(lab_facility["activities"])}
         assert {3, 4, 5, 8} <= lab_activities
 
-        location = _fields(who.call("facilityManager", "GetFacilityLocations", STATION, character)[0])
+        location_payload = describe(who.call("facilityManager", "GetFacilityLocations", STATION, character)[0])
+        location_class, args, state = location_payload["$objectex"]["$tuple"]
+        assert location_class == {"$token": "industry.Location"} and args == {"$tuple": []}
+        assert location_payload["list"] == [] and location_payload["dict"] == []
+        location = dict(state["$dict"])
         assert number(location["itemID"]) == STATION and number(location["flagID"]) == dbseed.HANGAR
         assert number(location["ownerID"]) == character
 

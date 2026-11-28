@@ -50,25 +50,25 @@ public sealed class MarketStructureWireTests
         var order=new MarketOrder(7,34,false,10m,2,2,1,MarketRules.RangeStation,
             new MarketLocation(structureId,30_000_001,20_000_001,10_000_001),123,90);
 
-        var line = DecodeAskLine(MarketWire.BestByOrderRow(order,2));
-        Assert.Equal(10,Number(line.Items[0]));
-        Assert.Equal(2,Number(line.Items[1]));
-        Assert.Equal(34,Number(line.Items[2]));
-        Assert.Equal(structureId,Number(line.Items[3]));
-    }
+        void AssertRow(PyObject row)
+        {
+            Assert.Equal("util.Row",Eve.Macho.JsSemantics.PlainText(row.Name));
+            var fields=Assert.IsType<PyDict>(row.Args);
+            PyValue Field(string name)=>fields.Entries.Single(entry=>Eve.Macho.JsSemantics.PlainText(entry.Key)==name).Value;
+            var header=Assert.IsType<PyTuple>(Field("header"));
+            Assert.Equal(new[]{"price","volRemaining","typeID","stationID"},
+                header.Items.Select(Eve.Macho.JsSemantics.PlainText));
+            var line=Assert.IsType<PyTuple>(Field("line"));
+            Assert.Equal(4,line.Items.Count);
+            Assert.Equal(10,Number(line.Items[0]));
+            Assert.Equal(2,Number(line.Items[1]));
+            Assert.Equal(34,Number(line.Items[2]));
+            Assert.Equal(structureId,Number(line.Items[3]));
+        }
 
-    internal static PyList DecodeAskLine(PyValue reply)
-    {
-        var row = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(reply)));
-        Assert.Equal(ObjectExKind.Ex2, row.Kind);
-        var constructor = Assert.IsType<PyTuple>(row.Header).Items;
-        Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"), Assert.Single(Assert.IsType<PyTuple>(constructor[0]).Items));
-        var args = Assert.IsType<PyTuple>(constructor[1]).Items;
-        Assert.Equal(new[] { "price", "volRemaining", "typeID", "stationID" },
-            Assert.IsType<PyList>(args[0]).Items.Select(Eve.Macho.JsSemantics.PlainText));
-        var line = Assert.IsType<PyList>(args[1]);
-        Assert.Equal(4, line.Items.Count);
-        return line;
+        var summary=Assert.IsType<PyObject>(MarketWire.BestByOrderRow(order,2));
+        AssertRow(summary);
+        AssertRow(Assert.IsType<PyObject>(MarshalCodec.Decode(MarshalCodec.Encode(summary))));
     }
 
     private static long Number(PyValue value) => value switch

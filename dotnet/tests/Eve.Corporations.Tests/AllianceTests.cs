@@ -1599,12 +1599,11 @@ public class AllianceTests
             var bulletinId = Assert.IsType<Eve.Marshal.PyInt>(await service.CallAsync(Call(director,
                 "AddBulletin", new Eve.Marshal.PyWString("Maintenance"),
                 new Eve.Marshal.PyWString("Docking services will restart.")))).Value;
-            var rows = await service.CallAsync(Call(director, "GetBulletins"));
-            var decoded = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(rows)));
-            Assert.Equal(ObjectExKind.Ex2, decoded.Kind);
-            var constructor = Assert.IsType<PyTuple>(decoded.Header).Items;
-            Assert.Equal(new PyToken("carbon.common.script.sys.crowset.CRowset"), Assert.Single(Assert.IsType<PyTuple>(constructor[0]).Items));
-            var row = Assert.IsType<PyPackedRow>(Assert.Single(decoded.List));
+            var rows = Assert.IsType<Eve.Marshal.PyObject>(await service.CallAsync(Call(director, "GetBulletins")));
+            var fields = Assert.IsType<Eve.Marshal.PyDict>(rows.Args);
+            var lines = Assert.IsType<Eve.Marshal.PyList>(fields.Entries.Single(entry =>
+                entry.Key == new Eve.Marshal.PyStr("lines")).Value);
+            var row = Assert.IsType<Eve.Marshal.PyPackedRow>(Assert.Single(lines.Items));
             Assert.Equal(8, row.Values.Count);
             Assert.Equal(new Eve.Marshal.PyInt(bulletinId), row.Values[0]);
             Assert.Equal(new Eve.Marshal.PyInt(alliance.Id), row.Values[1]);
@@ -1613,7 +1612,7 @@ public class AllianceTests
                 Eve.Marshal.MarshalCodec.Encode(await service.CallAsync(Call(director, "GetBulletinEntries"))));
             var single = Assert.IsType<Eve.Marshal.PyPackedRow>(await service.CallAsync(Call(director,
                 "GetBulletin", new Eve.Marshal.PyInt(bulletinId))));
-            Assert.Equal(MarshalCodec.Encode(Assert.Single(Assert.IsType<PyObjectEx>(rows).List)), MarshalCodec.Encode(single));
+            Assert.Equal(Eve.Marshal.MarshalCodec.Encode(row), Eve.Marshal.MarshalCodec.Encode(single));
             await Assert.ThrowsAnyAsync<Exception>(() => service.CallAsync(Call(director,
                 "GetBulletin", new Eve.Marshal.PyReal(bulletinId + 0.5))).AsTask());
             await Assert.ThrowsAnyAsync<Exception>(() => service.CallAsync(Call(director,
@@ -1640,12 +1639,12 @@ public class AllianceTests
                 rig.Transactions, rig.Skills, () => rig.Now, schema);
             var reopenedService = (Eve.Services.IService)new Eve.Services.Corporations.AllianceRegistryService(
                 reopenedStore, rig.Characters, () => rig.Now);
-            var reopenedRows = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(
-                await reopenedService.CallAsync(Call(director, "GetBulletins")))));
-            Assert.Equal(ObjectExKind.Ex2, reopenedRows.Kind);
-            var reopenedConstructor = Assert.IsType<PyTuple>(reopenedRows.Header).Items;
-            Assert.Equal(new PyToken("carbon.common.script.sys.crowset.CRowset"), Assert.Single(Assert.IsType<PyTuple>(reopenedConstructor[0]).Items));
-            var persisted = Assert.IsType<Eve.Marshal.PyPackedRow>(Assert.Single(reopenedRows.List));
+            var reopenedRows = Assert.IsType<Eve.Marshal.PyObject>(await reopenedService.CallAsync(
+                Call(director, "GetBulletins")));
+            var reopenedFields = Assert.IsType<Eve.Marshal.PyDict>(reopenedRows.Args);
+            var reopenedLines = Assert.IsType<Eve.Marshal.PyList>(reopenedFields.Entries.Single(entry =>
+                entry.Key == new Eve.Marshal.PyStr("lines")).Value);
+            var persisted = Assert.IsType<Eve.Marshal.PyPackedRow>(Assert.Single(reopenedLines.Items));
             Assert.Equal(new Eve.Marshal.PyWString("Maintenance complete"), persisted.Values[5]);
             Assert.Equal(new Eve.Marshal.PyWString("Services are online."), persisted.Values[6]);
             Assert.IsType<Eve.Marshal.PyNone>(await service.CallAsync(Call(director,

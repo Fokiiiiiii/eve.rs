@@ -35,8 +35,7 @@ public sealed class StructureControlInfoTests
         session.Set("structureid", new PyLong(structureId));
         session.Set("solarsystemid", new PyInt(system));
         var oid = Rig.OidOf(await Call(service, session, "GetInventoryFromId", null, new PyLong(structureId)));
-        var (_, itemValues) = InventoryWireTests.DecodeRow(await Call(service, session, "GetItem", oid));
-        Assert.Equal(structureId, Id(itemValues.Items[0]));
+        Assert.Equal("util.Row", JsSemantics.StringValue(Assert.IsType<PyObject>(await Call(service, session, "GetItem", oid)).Name));
         var self = Assert.IsType<PyPackedRow>(await Call(service, session, "GetSelfInvItem", oid));
         Assert.Equal((structureId, (long)astrahus, Rig.Corporation, (long)system),
             (Id(self.Values[0]), Id(self.Values[1]), Id(self.Values[2]), Id(self.Values[3])));

@@ -6469,6 +6469,21 @@ EveJS 261108.1 returns seeded values for the landing-pad and launcher reads (`se
 
 The pinned SDE contains shipcaster type IDs but no deployed pad/launcher item IDs or dynamic component schedules, and no production owner currently calls `PgShipcasterStore.PublishSnapshotAsync`. No runtime data is inferred from type IDs. The services remain unavailable in a production deployment until that world-state publisher is implemented; the Host tests publish explicit state through the same store. The `CanCharacterJump` eligibility rule (an unused starter launcher in the character's current system) is an implementation inference because the V24 wrapper has no other caller or policy explanation. Graphical-client behavior and production-state publication remain unchecked; details are in `docs/project/implement-shipcaster.md`.
 
-## Corporation record construction
+## Reply construction
 
-EveJS's `corpRegistryRuntime.js` returns a KeyVal from `Handle_GetCorporation`. eve.rs keeps the corporation reply as a Row: V24.01's `eve/client/script/ui/services/corporation/bco_corporations.py:42-70` uses its `header` and `line` to populate the corporation cache. The legacy object-with-state form failed to unmarshal in the client. The reply now uses the qualified Row constructor and positional arguments from EveJS's `serviceHelpers.js:71-94`, preserving the columns and values. `CorporationProtocolTests` checks the decoded shape of the direct reply and compares the nested bind reply against it. No graphical-client verification was performed for this change.
+The Corporation window failed to unmarshal the old `corpRegistry.GetCorporation` reply. EveJS's handler returns a KeyVal, but V24.01's `eve/client/script/ui/services/corporation/bco_corporations.py:42-70` uses the `header` and `line` of both this reply and `corpmgr.GetCorporations` to populate the corporation cache. eve.rs uses the qualified Row constructor with positional arguments (V24.01 `carbon/common/script/sys/row.py:8-15`; EveJS `services/_shared/serviceHelpers.js:71-94`). The direct reply and the reply nested in the bind use the same encoding.
+
+Other retained formats have these sources under EveJS's `server/src/services`:
+
+| Reply | Evidence |
+| --- | --- |
+| `corpmgr.GetCorporations` | `corporation/corpmgrService.js:408-412,527-531` uses the Row constructor. |
+| `charMgr.GetPrivateInfo`, `allianceRegistry.GetRankedAlliances` and `GetEveOwners`, recruitment advert rows, `posMgr.GetTowerSentrySettings` | `character/charMgrService.js:782-806`, `corporation/allianceRegistryRuntime.js:387-389,534-542,1238-1251`, `corporation/corpRecProxyService.js:97-115,225-288`, and `planet/posMgrService.js:391-404` use the same Row constructor for the corresponding rows. |
+| Corporation share holdings, detailed member tracking, bulletins, recent kills and losses | `corporation/corpRegistryRuntime.js:1833-1867,2241-2266,3067-3082,3204-3224,4203-4244` and `corporation/corpMemberQueryState.js:364-396` select CRowset; `_shared/serviceHelpers.js:171-191` supplies the descriptor in the header and packed rows in the list. |
+| `corpmgr.AuditMember`, `GetAssetInventory`, `GetAssetInventoryForLocation`, and `SearchAssets` | `corporation/corpmgrService.js:223-235,316-356,556-632` and `corporation/corpAssetState.js:393-476` use the same CRowset constructor. |
+| `structureProfiles.GetProfiles` and `GetProfileSettings` | `structure/structureProfilesService.js:73-108,169-179,211-216` uses plain KeyVal objects for profiles and setting groups. |
+| `facilityManager.GetFacilityLocations` | `industry/facilityManagerService.js:121-132` and `industry/industryPayloads.js:176-185` return an `industry.Location` class token with empty arguments and a state dictionary in the reduce header. |
+| Direct trade `List` and the loaded charge rows in ship state | `trade/tradeMgrService.js:133-135,849-856,2231-2234` and `dogma/dogmaService/itemInfo.js:932-955` use the qualified Row constructor. The direct trade constructor was already qualified before the shared builder was introduced. |
+| `config.GetAverageMarketPrices` | `config/configService.js:101-106,359-374` returns separate average and adjusted prices; eve.rs reads stored adjusted prices shared with industry. Refreshes are owned by the host lifecycle. |
+
+Bound inventory `GetItem` keeps the original `util.Row` envelope for hangar, station, and ship, as recorded in `oracle/fixtures/scenarios/inventory.json` (EveJS `b637d2a`). The local EveJS source now uses the extended Row constructor for that call (`inventory/invBrokerService.js:11033-11049,12082-12127`); that later source format differs from the CI fixture. No new graphical client run was performed for this revision.

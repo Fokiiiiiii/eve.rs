@@ -227,23 +227,13 @@ public class InventoryWireTests
     [Fact]
     public void A_util_row_has_its_header_and_a_line_and_says_singleton_even_for_a_stack()
     {
-        var (header, line) = DecodeRow(InventoryWire.UtilRow(new ItemRow(5, 34, 7, 9, 4, 1000, 18, 4)));
-        Assert.Equal(11, header.Items.Count);
-        Assert.Equal(new PyValue[] { new PyInt(5), new PyInt(34), new PyInt(7), new PyInt(9), new PyInt(4), new PyInt(1000), new PyInt(18), new PyInt(4) },
-            line.Items.Take(8));
-        Assert.Equal("", JsSemantics.StringValue(line.Items[8]));
-        Assert.Equal(new PyInt(1000), line.Items[9]);
-        Assert.Equal(new PyInt(1), line.Items[10]);
-    }
-
-    internal static (PyList Header, PyList Line) DecodeRow(PyValue reply)
-    {
-        var row = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(reply)));
-        Assert.Equal(ObjectExKind.Ex2, row.Kind);
-        var constructor = Assert.IsType<PyTuple>(row.Header).Items;
-        Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"), Assert.Single(Assert.IsType<PyTuple>(constructor[0]).Items));
-        var args = Assert.IsType<PyTuple>(constructor[1]).Items;
-        return (Assert.IsType<PyList>(args[0]), Assert.IsType<PyList>(args[1]));
+        var row = (PyObject)InventoryWire.UtilRow(new ItemRow(5, 34, 7, 9, 4, 1000, 18, 4));
+        Assert.Equal("util.Row", JsSemantics.StringValue(row.Name));
+        var parts = ((PyDict)row.Args).Entries;
+        Assert.Equal(11, ((PyTuple)parts[0].Value).Items.Count);
+        Assert.Equal(
+            new PyTuple([new PyInt(5), new PyInt(34), new PyInt(7), new PyInt(9), new PyInt(4), new PyInt(1000), new PyInt(18), new PyInt(4), new PyStr(""), new PyInt(1000), new PyInt(1)]),
+            parts[1].Value);
     }
 
     [Fact]
@@ -769,12 +759,13 @@ public class InvBrokerTests
         var session = Rig.Session();
         var hangar = await rig.HangarAsync(session);
 
-        var (header, line) = InventoryWireTests.DecodeRow(await rig.CallAsync(session, "GetItem", hangar));
-        Assert.Equal(InventoryWire.Columns, header.Items.Select(JsSemantics.StringValue));
-        Assert.Equal(new PyValue[] { new PyInt(Rig.Station), new PyInt(92885), new PyInt(1000413), new PyInt(Rig.Station), new PyInt(0), new PyInt(1), new PyInt(15), new PyInt(3) },
-            line.Items.Take(8));
-        Assert.Equal("", JsSemantics.StringValue(line.Items[8]));
-        Assert.Equal(new PyValue[] { new PyInt(1), new PyInt(1) }, line.Items.Skip(9));
+        var row = (PyObject)await rig.CallAsync(session, "GetItem", hangar);
+        Assert.Equal("util.Row", JsSemantics.StringValue(row.Name));
+        var line = (PyTuple)((PyDict)row.Args).Entries[1].Value;
+
+        Assert.Equal(
+            new PyTuple([new PyInt(Rig.Station), new PyInt(92885), new PyInt(1000413), new PyInt(Rig.Station), new PyInt(0), new PyInt(1), new PyInt(15), new PyInt(3), new PyStr(""), new PyInt(1), new PyInt(1)]),
+            line);
 
         var packed = (PyPackedRow)await rig.CallAsync(session, "GetSelfInvItem", hangar);
         var fields = packed.Fields().ToDictionary(f => f.Key, f => f.Value);
@@ -888,8 +879,7 @@ public class InvBrokerTests
         var lines = ((PyDict)((PyObject)await rig.CallAsync(session, "GetContainerContents", inventory)).Args).Entries.Single(e => JsSemantics.StringValue(e.Key) == "lines").Value;
         Assert.Equal(new PyList([]), lines);
 
-        var (selfHeader, self) = InventoryWireTests.DecodeRow(await rig.CallAsync(session, "GetItem", inventory));
-        Assert.Equal(InventoryWire.Columns, selfHeader.Items.Select(JsSemantics.StringValue));
+        var self = (PyTuple)((PyDict)((PyObject)await rig.CallAsync(session, "GetItem", inventory)).Args).Entries[1].Value;
         Assert.Equal((new PyInt(ship), new PyInt(Rig.Cockroach), new PyInt(Rig.Character), new PyInt(Rig.Station), new PyInt(4), new PyInt(-1)), (self.Items[0], self.Items[1], self.Items[2], self.Items[3], self.Items[4], self.Items[5]));
         Assert.Equal(new PyInt(ship), (await rig.CallAsync(session, "GetSelfInvItem", inventory) is PyPackedRow row ? row.Values[0] : null) is PyLong l ? new PyInt(l.Value) : null);
     }

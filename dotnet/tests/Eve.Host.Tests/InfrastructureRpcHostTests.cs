@@ -181,7 +181,11 @@ public sealed class InfrastructureRpcHostTests : IAsyncLifetime
             Assert.NotNull(oid);
             Assert.Equal("i2", host.Registry.BoundObjects[oid!].Service);
 
-            var (header, line) = ClientRow.Decode(await BoundCallAsync(host, session, sink, 4, oid!, "GetItem", new PyLong(ItemId)));
+            var itemRow = Assert.IsType<PyObject>(await BoundCallAsync(host, session, sink, 4, oid!, "GetItem", new PyLong(ItemId)));
+            Assert.Equal("util.Row", Text(itemRow.Name));
+            var row = Assert.IsType<PyDict>(itemRow.Args);
+            var header = Assert.IsType<PyTuple>(row.Entries.Single(entry => Text(entry.Key) == "header").Value);
+            var line = Assert.IsType<PyTuple>(row.Entries.Single(entry => Text(entry.Key) == "line").Value);
             Assert.Equal("typeID", Text(header.Items[1]));
             Assert.Equal(RifterTypeId, Assert.IsType<PyInt>(line.Items[1]).Value);
             Assert.Equal(SystemId, Assert.IsType<PyInt>(line.Items[3]).Value);
@@ -230,7 +234,10 @@ public sealed class InfrastructureRpcHostTests : IAsyncLifetime
             var bind = Assert.IsType<PyTuple>(await CallAsync(host, session, sink, 5, "i2", "MachoBindObject",
                 Py.Tuple(new PyLong(SystemId), new PyInt(5)),
                 Py.Tuple(new PyStr("GetItem"), Py.Tuple(new PyLong(ItemId)), new PyDict([]))));
-            var (_, line) = ClientRow.Decode(bind.Items[1]);
+            var itemRow = Assert.IsType<PyObject>(bind.Items[1]);
+            Assert.Equal("util.Row", Text(itemRow.Name));
+            var line = Assert.IsType<PyTuple>(Assert.IsType<PyDict>(itemRow.Args).Entries
+                .Single(entry => Text(entry.Key) == "line").Value);
             Assert.Equal(RifterTypeId, Assert.IsType<PyInt>(line.Items[1]).Value);
         }
         finally

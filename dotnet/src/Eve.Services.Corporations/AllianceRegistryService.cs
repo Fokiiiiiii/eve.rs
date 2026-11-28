@@ -1125,7 +1125,10 @@ private static double RelationshipValue(PyValue value)
         var authority = await RequireAllianceMember(call);
         var bulletins = await store.AllianceBulletinsAsync(authority.Alliance, call.Cancellation);
         var descriptor = AllianceBulletinDescriptor;
-        return Py.CRowset(descriptor, bulletins.Select(bulletin => AllianceBulletinRow(descriptor, bulletin)));
+        return new PyObject(new PyStr("carbon.common.script.sys.crowset.CRowset"), Py.Dict(
+            ("header", descriptor.Header),
+            ("RowClass", new PyToken("util.Row")),
+            ("lines", new PyList([.. bulletins.Select(bulletin => AllianceBulletinRow(descriptor, bulletin))]))));
     }
 
     [Method("GetBulletinEntries")]

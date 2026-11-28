@@ -54,7 +54,12 @@ public static class InventoryWire
     public static PyValue Tuple(ItemRow item) => Py.Tuple([.. Line(item, item.Quantity < 0 ? 1 : 0)]);
 
     /// <summary>A <c>util.Row</c>: the header and one line. The reference always says the item is a singleton here.</summary>
-    public static PyValue UtilRow(ItemRow item) => Py.Row(Columns, Line(item, 1));
+    public static PyValue UtilRow(ItemRow item) => new PyObject(
+        new PyStr("util.Row"),
+        new PyDict([
+            new(new PyStr("header"), Py.Tuple([.. Columns.Select(c => (PyValue)new PyStr(c))])),
+            new(new PyStr("line"), Py.Tuple([.. Line(item, 1)])),
+        ]));
 
     /// <summary>A <c>Rowset</c> of the items, each line a tuple in column order.</summary>
     public static PyValue Rowset(IEnumerable<ItemRow> items) => new PyObject(

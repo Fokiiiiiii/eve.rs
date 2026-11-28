@@ -11,18 +11,25 @@ internal sealed partial class CharacterServicesComposition
 {
     private TradeAuthority tradeAuthority = default!;
     private Eve.Market.AdjustedPriceCache adjustedPrices = default!;
-    private static readonly System.Net.Http.HttpClient adjustedPriceHttp = new();
+    private static readonly System.Net.Http.HttpClient adjustedPriceHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private const string AdjustedPriceRefreshJob = "market.adjusted-prices.refresh";
 
     /// <summary>
     /// The ESI adjusted prices (tax and job cost input), in the market schema, refreshed at most once a day. EVE_ADJUSTED_PRICE_SEED=skip
     /// answers what is stored and calls nothing (CI, development); a type with no stored price has none, and none is invented.
     /// </summary>
-    private void AdjustedPriceCacheSetup()
+    private async Task AdjustedPriceCacheSetupAsync()
     {
         var esi = Env("EVE_ADJUSTED_PRICE_SEED", "auto") is "skip" or "off"
             ? null
             : new Eve.Market.EsiAdjustedPrices(adjustedPriceHttp, Eve.Market.EsiAdjustedPrices.DefaultBase);
         adjustedPrices = new Eve.Market.AdjustedPriceCache(new Eve.Market.AdjustedPriceStore(source, marketSchema), esi, () => now(), msg => Console.Error.WriteLine("eve-host: " + msg));
+        if (esi is null)
+            return;
+
+        await adjustedPrices.RefreshAsync();
+        foundations.Scheduler.Register(AdjustedPriceRefreshJob, (_, token) => adjustedPrices.RefreshAsync(token));
+        await foundations.Scheduler.EnsureRecurringAsync(AdjustedPriceRefreshJob, "refresh", adjustedPrices.MaxAge);
     }
 
     /// <summary>

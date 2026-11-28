@@ -96,7 +96,7 @@ public sealed class AdjustedPriceStore(NpgsqlDataSource source, string schema = 
 }
 
 /// <summary>
-/// The adjusted prices a caller reads, refreshed from ESI at most once a day. With no ESI client (the offline switch,
+/// Reads the stored adjusted prices without refreshing them. The host refreshes from ESI at most once a day. With no ESI client (the offline switch,
 /// EVE_ADJUSTED_PRICE_SEED=skip) it answers what is stored and never calls out. A failed fetch keeps what is stored, and a type
 /// with no stored price is absent from the answer: nothing is invented.
 /// </summary>
@@ -108,19 +108,13 @@ public sealed class AdjustedPriceCache(AdjustedPriceStore store, EsiAdjustedPric
 
     public TimeSpan MaxAge { get; init; } = DefaultMaxAge;
 
-    public async Task<IReadOnlyDictionary<int, double>> GetAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken = default)
-    {
-        await RefreshAsync(cancellationToken);
-        return await store.ReadAsync(typeIds, cancellationToken);
-    }
+    public Task<IReadOnlyDictionary<int, double>> GetAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken = default) =>
+        store.ReadAsync(typeIds, cancellationToken);
 
-    public async Task<IReadOnlyDictionary<int, double>> GetAllAsync(CancellationToken cancellationToken = default)
-    {
-        await RefreshAsync(cancellationToken);
-        return await store.ReadAllAsync(cancellationToken);
-    }
+    public Task<IReadOnlyDictionary<int, double>> GetAllAsync(CancellationToken cancellationToken = default) =>
+        store.ReadAllAsync(cancellationToken);
 
-    private async Task RefreshAsync(CancellationToken cancellationToken)
+    public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {
         if (esi is not null && await IsStaleAsync(cancellationToken))
         {
@@ -134,7 +128,8 @@ public sealed class AdjustedPriceCache(AdjustedPriceStore store, EsiAdjustedPric
                         var rows = await esi.FetchAsync(cancellationToken);
                         await store.ReplaceAsync(rows, nowMs(), cancellationToken);
                     }
-                    catch (Exception exception) when (exception is HttpRequestException or JsonException or FormatException or TaskCanceledException { CancellationToken.IsCancellationRequested: false })
+                    catch (Exception exception) when (exception is HttpRequestException or JsonException or FormatException ||
+                        exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
                     {
                         log?.Invoke($"adjusted prices were not refreshed from ESI: {exception.Message}");
                     }

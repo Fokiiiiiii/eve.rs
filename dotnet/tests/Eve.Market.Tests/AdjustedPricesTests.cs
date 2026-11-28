@@ -54,17 +54,29 @@ public sealed class AdjustedPricesTests
         var handler = new FakeEsi(_ => Json(Prices));
         var cache = new AdjustedPriceCache(store, new EsiAdjustedPrices(Client(handler), EsiAdjustedPrices.DefaultBase), () => clock);
 
+        Assert.Empty(await cache.GetAllAsync());
+        Assert.Empty(await cache.GetAsync([34, 36, 99]));
+        Assert.Equal(0, handler.Calls);
+        Assert.Null(await store.FetchedAtAsync());
+
+        await cache.RefreshAsync();
         var first = await cache.GetAsync([34, 36, 99]);
         Assert.Equal(1, handler.Calls);
         Assert.Equal(new Dictionary<int, double> { [34] = 5.5, [36] = 12.25 }, first);
 
         clock += 60 * 60 * 1000;
-        await cache.GetAsync([34]);
+        await cache.RefreshAsync();
         Assert.Equal(1, handler.Calls);
 
         clock += 24 * 60 * 60 * 1000;
-        await cache.GetAsync([34]);
+        Assert.Equal(first, await cache.GetAllAsync());
+        Assert.Equal(5.5, (await cache.GetAsync([34]))[34]);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(1_790_000_000_000L, await store.FetchedAtAsync());
+
+        await cache.RefreshAsync();
         Assert.Equal(2, handler.Calls);
+        Assert.Equal(clock, await store.FetchedAtAsync());
     }
 
     [PgFact]
@@ -77,6 +89,7 @@ public sealed class AdjustedPricesTests
         await store.ReplaceAsync([new AdjustedPriceRow(34, 7.0, null)], 1_790_000_000_000L);
 
         var offline = new AdjustedPriceCache(store, esi: null, () => 1_900_000_000_000L);
+        await offline.RefreshAsync();
         var answer = await offline.GetAsync([34, 36]);
 
         Assert.Equal(new Dictionary<int, double> { [34] = 7.0 }, answer);
@@ -94,6 +107,7 @@ public sealed class AdjustedPricesTests
         var handler = new FakeEsi(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
         var cache = new AdjustedPriceCache(store, new EsiAdjustedPrices(Client(handler), EsiAdjustedPrices.DefaultBase), () => 1_900_000_000_000L, logged.Add);
 
+        await cache.RefreshAsync();
         var answer = await cache.GetAsync([34, 36]);
 
         Assert.Equal(1, handler.Calls);

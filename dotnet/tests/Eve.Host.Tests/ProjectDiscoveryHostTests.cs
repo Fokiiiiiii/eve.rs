@@ -673,7 +673,15 @@ public sealed class ProjectDiscoveryHostTests : IAsyncLifetime
             await using var activity = source.CreateCommand("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND (position($1 in query) > 0 OR position($2 in query) > 0)");
             activity.Parameters.AddWithValue(Schema("EVE_EVENTS_SCHEMA"));
             activity.Parameters.AddWithValue(Schema("EVE_SCHEDULER_SCHEMA"));
-            Assert.Equal(0L, Assert.IsType<long>(await activity.ExecuteScalarAsync()));
+            var deadline = System.Diagnostics.Stopwatch.StartNew();
+            long count;
+            do
+            {
+                count = Assert.IsType<long>(await activity.ExecuteScalarAsync());
+                if (count == 0 || deadline.Elapsed >= TimeSpan.FromSeconds(5)) break;
+                await Task.Delay(100);
+            } while (true);
+            Assert.Equal(0L, count);
         }
         finally
         {

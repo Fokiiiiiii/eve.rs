@@ -80,6 +80,29 @@ public static class IndustryJobEvents
     public const string Changed = "industry.job.changed";
 }
 
+// Values from the client's industry.const.Error.
+public enum IndustryJobValidationCode
+{
+    InvalidRuns = 4,
+    InvalidLicensedRuns = 5,
+    InvalidInputLocation = 6,
+    InvalidOutputLocation = 7,
+    InvalidProduct = 8,
+    MissingBlueprint = 14,
+    MissingMaterial = 16,
+    AccountFunds = 19,
+    IncompatibleActivity = 21,
+    BlueprintInstalled = 23,
+    InvalidBlueprintLocation = 29,
+    MissingSkill = 30,
+    SlotsFull = 31,
+    FacilityDistance = 32,
+    FacilityActivity = 33,
+    ResearchLimit = 39,
+    FacilityOffline = 40,
+    InputAccess = 43,
+}
+
 /// <summary>A localized, client-visible industry error returned by an authoritative domain operation.</summary>
 public sealed class IndustryJobUserErrorException : Exception
 {
@@ -89,7 +112,23 @@ public sealed class IndustryJobUserErrorException : Exception
         MessageKey = messageKey;
     }
 
+    public IndustryJobUserErrorException(IndustryJobValidationCode code, params PyValue[] arguments)
+        : this("IndustryValidationError")
+    {
+        ValidationCode = code;
+        Arguments = arguments;
+    }
+
     public string MessageKey { get; }
+    public IndustryJobValidationCode? ValidationCode { get; }
+    private IReadOnlyList<PyValue> Arguments { get; } = [];
+
+    internal MachoWrappedException ToMachoException() => ValidationCode is { } code
+        ? MachoErrors.ThrowUserError(MessageKey, ("errors", new PyList([
+            Py.Tuple(MachoErrors.WrappedObject("industry.const.Error", [new PyInt((int)code)]),
+                new PyTuple(Arguments)),
+        ])))
+        : MachoErrors.ThrowUserError(MessageKey);
 }
 
 /// <summary>
@@ -258,7 +297,7 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
         }
         catch (IndustryJobUserErrorException error)
         {
-            throw MachoErrors.ThrowUserError(error.MessageKey);
+            throw error.ToMachoException();
         }
     }
 
@@ -405,10 +444,8 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
         {
             PyDict direct => direct.Entries,
             PyObject { Args: PyDict args } => args.Entries,
-            PyObjectEx { Kind: ObjectExKind.Ex1, Header: PyTuple { Items: [PyToken { Value: IndustryLocationWire.ClassName or "industry.job.Location" }, PyTuple, PyDict, ..] } } objectEx
-                => IndustryLocationWire.State(objectEx),
             PyObjectEx { Kind: ObjectExKind.Ex1, Header: PyTuple { Items: [PyToken, PyTuple, PyDict state] } } => state.Entries,
-            PyObjectEx objectEx => objectEx.Dict,
+            PyObjectEx objectEx => IndustryLocationWire.State(objectEx),
             _ => null,
         };
         if (entries is null) return null;

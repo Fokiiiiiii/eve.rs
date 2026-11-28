@@ -58,7 +58,9 @@ public sealed class IndustryActivityPersistenceTests
         var owner = await rig.Owner();
         var original = await rig.Give(owner, Blueprint, 1, blueprint: true);
 
-        await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Install(owner, original, IndustryRules.Copying, licensedRuns: 301));
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
+            rig.Install(owner, original, IndustryRules.Copying, licensedRuns: 301));
+        Assert.Equal(IndustryJobValidationCode.InvalidLicensedRuns, error.ValidationCode);
         Assert.Equal(0, await rig.JobCount());
     }
 

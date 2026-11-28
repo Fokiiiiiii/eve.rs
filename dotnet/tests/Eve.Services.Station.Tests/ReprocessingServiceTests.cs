@@ -184,6 +184,42 @@ public sealed class ReprocessingServiceTests
     }
 
     [ReprocessingPgFact]
+    public async Task Captured_bound_quote_accepts_the_packed_hangar_row_and_returns_recoverables()
+    {
+        await using var rig = await ReprocessingRig.CreateAsync();
+        await rig.OpenWalletAsync(Character, 1000m);
+        const long station = ReprocessingRig.Station;
+        var stack = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 1000);
+
+        // Call 293 binds the station and quotes a dict of inventory DBRows, followed by the active ship ID.
+        var row = InventoryWire.PackedRow(new ItemRow(stack, 1230, Character, station, 4, 1000, 462, 25));
+        var selection = new PyDict([new(InventoryWire.Id(stack), row)]);
+        var request = Py.Tuple(new PyInt(station),
+            Py.Tuple(new PyStr("GetQuotes"), Py.Tuple(selection, new PyInt(42001)), new PyDict([])));
+        var args = Assert.IsType<PyTuple>(MarshalCodec.Decode(MarshalCodec.Encode(request)));
+        var bound = Assert.IsType<PyTuple>(await ((IService)rig.Service()).CallAsync(new ServiceCall
+        {
+            Method = "MachoBindObject",
+            Args = args.Items,
+            Kwargs = Py.Dict(("machoVersion", new PyInt(1))),
+            Session = Session(Character, station),
+        }));
+        var quoteReply = Assert.IsType<PyList>(bound.Items[1]);
+        Assert.Equal(3, quoteReply.Items.Count);
+        Assert.Equal(0.05, Assert.IsType<PyReal>(quoteReply.Items[0]).Value, 6);
+        var efficiencies = Assert.IsType<PyDict>(quoteReply.Items[1]);
+        Assert.Contains(efficiencies.Entries, entry => entry.Key == new PyInt(1230) && entry.Value == new PyReal(0.5));
+        var quote = Assert.Single(Assert.IsType<PyDict>(quoteReply.Items[2]).Entries);
+        Assert.Equal(InventoryWire.Id(stack), quote.Key);
+        Assert.Equal(1000L, FieldLong(quote.Value, "quantityToProcess"));
+        var quoteFields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(quote.Value).Args);
+        var recoverables = Assert.IsType<PyList>(quoteFields.Entries.Single(entry => entry.Key == new PyStr("recoverables")).Value);
+        var tritanium = Assert.Single(recoverables.Items);
+        Assert.Equal(34L, FieldLong(tritanium, "typeID"));
+        Assert.True(FieldLong(tritanium, "client") > 0);
+    }
+
+    [ReprocessingPgFact]
     public async Task GetQuotes_quotes_the_hangar_stack_at_the_station_efficiency_and_the_tax()
     {
         await using var rig = await ReprocessingRig.CreateAsync();

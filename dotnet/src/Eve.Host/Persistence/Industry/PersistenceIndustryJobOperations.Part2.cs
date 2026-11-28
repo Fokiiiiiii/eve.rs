@@ -1,5 +1,6 @@
 using System.Net;
 using IR = Eve.Services.Core.IndustryRules;
+using Validation = Eve.Services.Core.IndustryJobValidationCode;
 using System.Net.Sockets;
 using Eve.Characters;
 using Eve.Data;
@@ -168,17 +169,18 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         await ValidateActorAsync(actor, job.OwnerId, job.Wallet, job.StationId, job.ActivityId, cancellationToken);
         var facility = await _resolveFacility(
             job.FacilityId, job.StationId, job.SolarSystemId, actor.CharacterId, cancellationToken);
-        if (facility is null || !facility.IsOnline || facility.FacilityId != job.FacilityId ||
+        if (facility is null || facility.FacilityId != job.FacilityId ||
             facility.SolarSystemId != job.SolarSystemId || facility.OwnerId <= 0 ||
             !double.IsFinite(facility.TimeMultiplier) || facility.TimeMultiplier <= 0 ||
             !double.IsFinite(facility.ResearchFactor) || facility.ResearchFactor <= 0)
             throw InvalidJob();
+        if (!facility.IsOnline)
+            throw new IndustryJobUserErrorException(Validation.FacilityOffline);
 
         var recipe = await ReadRecipeAsync(job.BlueprintTypeId, job.ActivityId, cancellationToken);
-        if (facility.StationServices is { } services && !StationRunsActivity(services, job.ActivityId))
-            throw InvalidJob();
-        if (facility.Activities is { } supported && !supported.Contains(job.ActivityId))
-            throw InvalidJob();
+        if (facility.StationServices is { } services && !StationRunsActivity(services, job.ActivityId) ||
+            facility.Activities is { } supported && !supported.Contains(job.ActivityId))
+            throw new IndustryJobUserErrorException(Validation.FacilityActivity, new PyInt(job.ActivityId));
         await ValidateStarbaseAssemblyRestrictionAsync(job, facility, cancellationToken);
         var products = SelectProducts(job, recipe);
         if (job.ActivityId == InventionActivity && products.Count != 1)
@@ -214,29 +216,35 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
 
         var blueprint = await _items.LockAndGetAsync(connection, transaction, job.BlueprintId, cancellationToken);
         // The blueprint's own location and copy flag are authoritative; a client value of zero means the client did not send it.
-        if (blueprint is null || blueprint.OwnerId != job.OwnerId || blueprint.TypeId != job.BlueprintTypeId ||
+        if (blueprint is null)
+            throw new IndustryJobUserErrorException(Validation.MissingBlueprint);
+        if (blueprint.OwnerId != job.OwnerId || blueprint.TypeId != job.BlueprintTypeId ||
             _resolveIndustryLocations is null && job.BlueprintLocationId > 0 && blueprint.LocationId != job.BlueprintLocationId ||
             _resolveIndustryLocations is null && job.BlueprintLocationFlagId > 0 && blueprint.Flag != job.BlueprintLocationFlagId ||
-            !blueprint.Singleton || blueprint.BlueprintLocked)
+            !blueprint.Singleton)
             throw InvalidJob();
+        if (blueprint.BlueprintLocked)
+            throw new IndustryJobUserErrorException(Validation.BlueprintInstalled);
         if (blueprint.BlueprintCopy &&
             (blueprint.BlueprintRuns is not { } remainingRuns || remainingRuns < job.Runs))
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException(Validation.InvalidRuns, new PyInt(blueprint.BlueprintRuns ?? 0));
         // The client's activity compatibility: invention needs a copy; copying, research and reactions need an original.
         if (job.ActivityId == InventionActivity && !blueprint.BlueprintCopy)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException(Validation.IncompatibleActivity);
         if (job.ActivityId is CopyingActivity or TimeResearchActivity or MaterialResearchActivity or ReactionActivity &&
             blueprint.BlueprintCopy)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException(Validation.IncompatibleActivity);
         if (job.ActivityId == CopyingActivity && (job.LicensedRuns <= 0 || job.LicensedRuns > recipe.MaxProductionLimit))
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException(Validation.InvalidLicensedRuns, new PyInt(job.LicensedRuns));
         if (job.ActivityId is TimeResearchActivity or MaterialResearchActivity)
         {
-            var left = job.ActivityId == MaterialResearchActivity
-                ? IR.ResearchRunsLeft(blueprint.MaterialEfficiency, IR.MaxMaterialEfficiency, 1)
-                : IR.ResearchRunsLeft(blueprint.TimeEfficiency, IR.MaxTimeEfficiency, IR.StepTimeEfficiency);
+            var materialResearch = job.ActivityId == MaterialResearchActivity;
+            var current = materialResearch ? blueprint.MaterialEfficiency : blueprint.TimeEfficiency;
+            var maximum = materialResearch ? IR.MaxMaterialEfficiency : IR.MaxTimeEfficiency;
+            var step = materialResearch ? 1 : IR.StepTimeEfficiency;
+            var left = IR.ResearchRunsLeft(current, maximum, step);
             if (job.Runs > left)
-                throw InvalidJob();
+                throw new IndustryJobUserErrorException(Validation.ResearchLimit, new PyInt(current / step), new PyInt(maximum / step));
         }
         var requiredMaterials = RequiredMaterials(job, blueprint, recipe, materialBonus);
         if (_resolveIndustryLocations is not null)
@@ -250,13 +258,16 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             if (blueprintLocation is null ||
                 job.BlueprintLocationId > 0 && job.BlueprintLocationId != blueprintLocation.LocationId ||
                 job.BlueprintLocationFlagId > 0 && job.BlueprintLocationFlagId != blueprintLocation.FlagId)
-                throw InvalidJob();
+                throw new IndustryJobUserErrorException(Validation.InvalidBlueprintLocation, new PyInt(blueprint.LocationId));
 
             var inputLocation = ResolveRequestedIndustryLocation(locations, job.InputLocation);
             var outputLocation = ResolveRequestedIndustryLocation(locations, job.OutputLocation);
-            if (inputLocation is null || (requiredMaterials.Count > 0 && !inputLocation.CanTake) ||
-                inputLocation.FlagId == IR.CorporationDeliveriesFlag || outputLocation is null)
-                throw InvalidJob();
+            if (inputLocation is null || inputLocation.FlagId == IR.CorporationDeliveriesFlag)
+                throw new IndustryJobUserErrorException(Validation.InvalidInputLocation);
+            if (requiredMaterials.Count > 0 && !inputLocation.CanTake)
+                throw new IndustryJobUserErrorException(Validation.InputAccess);
+            if (outputLocation is null)
+                throw new IndustryJobUserErrorException(Validation.InvalidOutputLocation);
 
             // Capability and storage fields from the request are untrusted. Continue with the provider's canonical locations.
             job = job with
@@ -286,15 +297,18 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             var level = await _skills.LevelAsync(
                 connection, transaction, actor.CharacterId, requirement.TypeId, cancellationToken);
             if (level < requirement.Level)
-                throw InvalidJob();
+                throw new IndustryJobUserErrorException(Validation.MissingSkill,
+                    new PyInt(requirement.TypeId), new PyInt(requirement.Level), new PyInt(level));
             skillLevels[requirement.TypeId] = level;
         }
         // The facility's jumps from the installer against the distance skill of the activity (the client's FACILITY_DISTANCE).
         var installerSystemId = await _installerSystem(actor.CharacterId, cancellationToken) ?? throw InvalidJob();
         var jumps = await JumpsAsync(installerSystemId, job.SolarSystemId, cancellationToken);
         var distanceLevel = await _skills.LevelAsync(connection, transaction, actor.CharacterId, DistanceSkill(job.ActivityId), cancellationToken);
-        if (jumps is null || jumps > IR.MaxDistanceJumps(distanceLevel))
-            throw InvalidJob();
+        var maxDistance = IR.MaxDistanceJumps(distanceLevel);
+        if (jumps is null || jumps > maxDistance)
+            throw new IndustryJobUserErrorException(Validation.FacilityDistance,
+                jumps is { } distance ? new PyInt(distance) : PyNone.Instance, new PyInt(maxDistance));
         await CheckSlotsAsync(connection, transaction, actor.CharacterId, job.ActivityId, cancellationToken);
 
         var duration = await TimeInSecondsAsync(
@@ -339,13 +353,21 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         Eve.Wallet.WalletSettlement? settlement = null;
         if (cost > 0)
         {
-            settlement = await _wallets.AdjustAsync(
-                connection, transaction,
-                new Eve.Wallet.WalletAccount(job.Wallet.OwnerId, job.Wallet.AccountKey),
-                -cost, facility.OwnerId, IndustryJobTaxReferenceType,
-                "Industry job installation", now, request.Context.OperationId,
-                "industry-job-install", cancellationToken,
-                blueprint.Id, blueprint.TypeId);
+            try
+            {
+                settlement = await _wallets.AdjustAsync(
+                    connection, transaction,
+                    new Eve.Wallet.WalletAccount(job.Wallet.OwnerId, job.Wallet.AccountKey),
+                    -cost, facility.OwnerId, IndustryJobTaxReferenceType,
+                    "Industry job installation", now, request.Context.OperationId,
+                    "industry-job-install", cancellationToken,
+                    blueprint.Id, blueprint.TypeId);
+            }
+            catch (InsufficientFundsException error)
+            {
+                throw new IndustryJobUserErrorException(Validation.AccountFunds,
+                    error.AvailableBalance is { } balance ? new PyReal((double)balance) : PyNone.Instance, new PyInt(cost));
+            }
         }
 
         var insert = new Npgsql.NpgsqlCommand($"""
@@ -569,7 +591,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         count.Parameters.Add(new Npgsql.NpgsqlParameter { Value = activities });
         var used = (long)(await count.ExecuteScalarAsync(cancellationToken))!;
         if (used >= slots)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException(Validation.SlotsFull, new PyInt(slots), new PyInt(used));
     }
 
     /// <summary>The slot bonus of a skill: its SDE attribute per level times the character's level (0 when it has none).</summary>

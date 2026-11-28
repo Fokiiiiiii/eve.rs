@@ -9,6 +9,29 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public async Task Captured_manufacturing_monitor_reads_availability_from_the_selected_hangar()
+    {
+        var stock = new Dictionary<int, long> { [34] = 1000, [35] = 100, [38] = 10 };
+        var monitor = new IndustryMonitorRpcService(availableMaterials: (request, _) =>
+        {
+            Assert.Equal(new IndustryMonitorRequest(IndustryJobsHostWireTests.ManufacturingBlueprint, 1137, 1, 60015249,
+                new IndustryMonitorLocation(60015249, 4)), request);
+            return ValueTask.FromResult<IReadOnlyDictionary<int, long>>(stock);
+        });
+        Start(
+            configure: registry => registry.Register(monitor),
+            sessionOpened: session => session.CharacterId = IndustryJobsHostWireTests.FixtureCharacter);
+
+        var (front, open) = await OpenFrontAsync();
+        var connected = Assert.IsType<PyTuple>(await HostRpcAsync(front, open, 1, "industryMonitor", "ConnectJob",
+            IndustryJobsHostWireTests.CapturedJob(1, 38, 204.0)));
+        var available = Assert.IsType<PyDict>(connected.Items[1]);
+        Assert.Equal(3, available.Entries.Count);
+        foreach (var (type, quantity) in stock)
+            Assert.Contains(available.Entries, entry => entry.Key == new PyInt(type) && entry.Value == new PyInt(quantity));
+    }
+
+    [Fact]
     public async Task Industry_monitor_connect_disconnect_and_material_notice_cross_the_registered_host_wire()
     {
         var quantity = 5L;

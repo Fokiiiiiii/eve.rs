@@ -207,7 +207,8 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         var facility = await BoundFacilityAsync(call).ConfigureAwait(false);
         await using var connection = await source.OpenConnectionAsync(call.Cancellation).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation).ConfigureAwait(false);
-        var plan = await PlanAsync(connection, transaction, call.Session, facility, ItemIdsOf(call.Arg(0)), call.Cancellation).ConfigureAwait(false);
+        // The client sends a dictionary of DBRows keyed by item ID. Plan from the stored items.
+        var plan = await PlanAsync(connection, transaction, call.Session, facility, QuoteItemIdsOf(call.Arg(0)), call.Cancellation).ConfigureAwait(false);
         var efficiencies = new List<KeyValuePair<PyValue, PyValue>> { new(PyNone.Instance, new PyReal(plan.DefaultEfficiency)) };
         foreach (var typeId in plan.Lines.Select(l => l.Quote.TypeId).Distinct())
             efficiencies.Add(new(new PyInt(typeId), new PyReal(plan.Efficiencies.GetValueOrDefault(typeId, plan.DefaultEfficiency))));
@@ -642,7 +643,13 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         _ => null,
     };
 
-    private static IReadOnlyList<long> ItemIdsOf(PyValue value) => ArgsOf(value).Select(IdOf).Where(id => id is > 0).Select(id => id!.Value).Distinct().ToList();
+    private static IReadOnlyList<long> QuoteItemIdsOf(PyValue value) =>
+        value is PyDict rows ? PositiveItemIds(rows.Entries.Select(row => row.Key)) : ItemIdsOf(value);
+
+    private static IReadOnlyList<long> ItemIdsOf(PyValue value) => PositiveItemIds(ArgsOf(value));
+
+    private static IReadOnlyList<long> PositiveItemIds(IEnumerable<PyValue> values) =>
+        values.Select(IdOf).Where(id => id is > 0).Select(id => id!.Value).Distinct().ToList();
 
     private static IEnumerable<PyValue> ArgsOf(PyValue value) => value switch
     {

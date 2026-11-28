@@ -530,6 +530,9 @@ public sealed partial class SpaceSessions
         var receipts = new List<Func<CancellationToken, ValueTask>>();
         foreach (var oid in session.BoundOids)
         {
+            // Fleet monikers follow fleet membership across location changes.
+            if (Registry?.Lookup(oid, session) is FleetObjectService)
+                continue;
             if (shouldDetach is not null && !shouldDetach(oid))
                 continue;
             if (notify)

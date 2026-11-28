@@ -21,7 +21,7 @@ public sealed class AgentCatalogSdeTests
     ];
 
     [Fact]
-    public void Agent_owner_projection_uses_the_SDE_name_and_gender()
+    public void Npc_owner_projection_uses_the_SDE_name_and_gender()
     {
         static SdeRow Row(long id, string json)
         {
@@ -32,14 +32,15 @@ public sealed class AgentCatalogSdeTests
         var owners = AgentCatalog.BuildOwners(
         [
             Row(3008416, """{"name":{"en":"Agent Example"},"gender":false,"agent":{"agentTypeID":2}}"""),
-            Row(3008417, """{"name":{"en":"Not an agent"},"gender":true}"""),
+            Row(3008417, """{"name":{"en":"NPC CEO"},"gender":true,"ceo":true}"""),
             Row(3008418, """{"name":{"en":"Agent Missing Gender"},"agent":{"agentTypeID":2}}"""),
             Row(3008419, """{"name":{"en":"Agent Female"},"gender":true,"agent":{"agentTypeID":2}}"""),
         ]);
 
         Assert.Equal(new AgentOwnerInfo("Agent Example", 0), owners[3008416]);
+        Assert.Equal(new AgentOwnerInfo("NPC CEO", 1), owners[3008417]);
         Assert.Equal(new AgentOwnerInfo("Agent Female", 1), owners[3008419]);
-        Assert.Equal(2, owners.Count);
+        Assert.Equal(3, owners.Count);
     }
 
     [SdeAgentPgFact]

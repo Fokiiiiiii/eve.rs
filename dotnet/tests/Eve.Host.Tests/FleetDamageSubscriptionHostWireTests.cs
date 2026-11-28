@@ -43,7 +43,7 @@ public partial class HostServerTests
             return MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload);
         }
 
-        Assert.Equal(PyBool.True, Result(await RawCall(1, WireSet())));
+        Assert.Equal(PyBool.True, Result(await RawCall(1, PyValue.PythonSet([]))));
         Assert.Empty(Assert.IsType<PyList>(session!.Get("fleetWatchlist")).Items);
 
         session.Set("fleetWatchlist", new PyList([new PyLong(3_000_003)]));
@@ -56,5 +56,8 @@ public partial class HostServerTests
         Assert.Equal((int)MachoMessage.ErrorResponse, Assert.IsType<PyInt>(errorState[0]).Value);
         Assert.Equal(3_000_004, Assert.IsType<PyLong>(
             Assert.Single(Assert.IsType<PyList>(session.Get("fleetWatchlist")).Items)).Value);
+
+        Assert.Equal(PyBool.True, Result(await RawCall(4, WireSet())));
+        Assert.Empty(Assert.IsType<PyList>(session.Get("fleetWatchlist")).Items);
     }
 }

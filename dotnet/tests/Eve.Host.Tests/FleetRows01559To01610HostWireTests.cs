@@ -40,12 +40,6 @@ public partial class HostServerTests
             return Encoding.ASCII.GetString(send.Payload.Span);
         }
 
-        static PyObjectEx WireSet(params PyValue[] ids) => new(
-            ObjectExKind.Ex1,
-            new PyTuple([new PyToken("__builtin__.set"), new PyList([new PyList(ids)])]),
-            [],
-            []);
-
         Assert.Same(PyNone.Instance, await Call(1, "fleetMgr", "ForceLeaveFleet"));
         Assert.Contains("FleetNotInFleet", await Error(2, "AddToWatchlist",
             new PyList([new PyLong(30_000_002)]), new PyList([new PyLong(30_000_001)])));
@@ -55,7 +49,7 @@ public partial class HostServerTests
             new PyStr("EnemySpotted"), new PyInt(3), PyNone.Instance, PyNone.Instance));
         Assert.Same(PyNone.Instance, await Call(5, "fleetMgr", "BroadcastToSystem",
             new PyStr("EnemySpotted"), new PyInt(3), PyNone.Instance, PyNone.Instance));
-        Assert.Equal(PyBool.True, await Call(6, "fleetMgr", "RegisterForDamageUpdates", WireSet()));
+        Assert.Equal(PyBool.True, await Call(6, "fleetMgr", "RegisterForDamageUpdates", PyValue.PythonSet([])));
         Assert.Empty(Assert.IsType<PyList>(session!.Get("fleetWatchlist")).Items);
         Assert.Equal(PyBool.True, await Call(7, "fleetMgr", "RegisterForDamageUpdates", PyNone.Instance));
 
@@ -63,7 +57,7 @@ public partial class HostServerTests
         Assert.Contains("FleetError", await Error(8, "RegisterForDamageUpdates", new PyStr("not-a-set")));
         Assert.Equal(new PyList([new PyLong(30_000_001)]), session.Get("fleetWatchlist"));
 
-        var normalBurst = WireSet(Enumerable.Range(1, 100).Select(id => (PyValue)new PyLong(30_000_000 + id)).ToArray());
+        var normalBurst = PyValue.PythonSet(Enumerable.Range(1, 100).Select(id => (PyValue)new PyLong(30_000_000 + id)));
         Assert.Contains("FleetNotInFleet", await Error(9, "RegisterForDamageUpdates", normalBurst));
 
         Assert.Same(PyNone.Instance, await Call(10, "fleetObjectHandler", "CreateFleet"));

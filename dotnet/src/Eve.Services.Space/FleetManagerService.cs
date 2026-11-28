@@ -252,6 +252,8 @@ public sealed partial class FleetManagerService(
 
     private static PyList? PythonSetItems(PyValue value)
     {
+        if (PyValue.PythonSetItems(value) is { } setItems)
+            return setItems;
         if (value is PyObject { Name: var name, Args: PyTuple { Items.Count: > 0 } args } &&
             Text(name) is ("set" or "__builtin__.set" or "builtins.set") &&
             args.Items[0] is PyList objectItems)

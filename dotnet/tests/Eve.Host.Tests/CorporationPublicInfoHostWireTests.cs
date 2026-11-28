@@ -4,6 +4,7 @@ using Eve.Data;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.CharacterInfo;
 using Eve.Services.Corporations;
 using Eve.Sde;
 using Eve.Skills;
@@ -139,36 +140,98 @@ public sealed class CorporationPublicInfoHostWireTests
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var store = new CorporationStore(source, characters, wallets,
                 new WalletTransactions(source, walletSchema), skills, () => now, corpSchema);
+            var sde = new SdeReader(source);
+            const int npcCorporationId = 1_000_044;
+            const int polarisCorporationId = 1_000_173;
+            await store.SeedNpcAsync(sde);
+            var npcCorporation = Assert.Single(await sde.ReadAsync("npcCorporations", [npcCorporationId]));
+            var npcCeoId = npcCorporation.Doc.GetProperty("ceoID").GetInt64();
+            var npcRows = await sde.ReadAsync("npcCharacters");
+            var npcCeo = Assert.Single(npcRows, row => row.Key == npcCeoId);
             long founder;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 founder = await characters.InsertAsync(connection, transaction, new NewCharacter(1,
-                    $"Public Info Pilot {Guid.NewGuid():N}", 0, 1, 1, 1, 11, 1376, 1000044, null,
+                    $"Public Info Pilot {Guid.NewGuid():N}", 0, 1, 1, 1, 11, 1376, npcCorporationId, null,
                     60000001, 30000001, 20000001, 10000001, null, null));
                 await skills.GrantAsync(connection, transaction, founder, [new CharacterSkill(3363, 1, 0)]);
                 await wallets.OpenAsync(connection, transaction, founder, 5_000_000m, 10);
                 await transaction.CommitAsync();
             }
 
-            var corporation = await store.CreateAsync(founder,
-                new NewCorporation("Wire Corporation", "WIRE", "Public description", "https://corp.example", 0.05m),
-                $"public-info:{founder}");
             var service = (IService)new CorpMgrService(store, characters);
             var registry = new ServiceRegistry();
             registry.Register(service);
+            registry.Register(new CorpRegistryService(store, characters, () => now));
+            registry.Register(new CorporationService(store, characters));
+            registry.Register(new ConfigService(characters, store, null!, null!,
+                agentOwners: AgentCatalog.BuildOwners(npcRows)));
             Assert.Same(service, registry.Lookup("corpmgr"));
 
             var capture = new Capture();
             var session = new ClientSession(capture) { SessionId = 42, CharacterId = founder };
-            session.Set("corpid", new PyLong(corporation.Id));
+            session.Set("corpid", new PyInt(npcCorporationId));
             var dispatcher = new PacketDispatcher(registry, () => now);
 
+            async Task<PyValue> Call(string serviceName, string method, params PyValue[] args)
+            {
+                var request = ClientCallPacketTo(serviceName, method, args);
+                Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(request)), session));
+                return Result(capture.Packets[^1]);
+            }
+
+            var expectedCeo = new PyInt(npcCeoId);
+            var expectedCreator = npcCorporation.Doc.TryGetProperty("creatorID", out var creator) &&
+                creator.TryGetInt64(out var creatorId) && creatorId > 0 ? new PyInt(creatorId) : expectedCeo;
+            foreach (var npcReply in new[]
+            {
+                await Call("corpmgr", "GetPublicInfo", new PyInt(npcCorporationId)),
+                await Call("corporationSvc", "GetMyCorporationInfo"),
+            })
+            {
+                Assert.Equal(expectedCeo, Field(npcReply, "ceoID"));
+                Assert.Equal(expectedCreator, Field(npcReply, "creatorID"));
+            }
+            foreach (var npcReply in new[]
+            {
+                await Call("corpmgr", "GetCorporations", new PyInt(npcCorporationId)),
+                await Call("corpRegistry", "GetCorporation"),
+            })
+            {
+                var (header, values) = ClientRow.Decode(npcReply);
+                var fields = header.Items.Zip(values.Items)
+                    .ToDictionary(pair => JsSemantics.StringValue(pair.First)!, pair => pair.Second);
+                Assert.Equal(expectedCeo, fields["ceoID"]);
+                Assert.Equal(expectedCreator, fields["creatorID"]);
+            }
+
+            var owners = Assert.IsType<PyTuple>(await Call("config", "GetMultiOwnersEx",
+                new PyList([.. new[] { expectedCeo, expectedCreator }.Distinct()])));
+            var rows = Assert.IsType<PyTuple>(owners.Items[1]).Items.Select(row => Assert.IsType<PyTuple>(row)).ToArray();
+            var ceoOwner = Assert.Single(rows, row => row.Items[0] == expectedCeo);
+            Assert.Equal(SdeReader.English(npcCeo.Doc.GetProperty("name")), JsSemantics.StringValue(ceoOwner.Items[1]));
+            Assert.All(rows, row => Assert.Equal(new PyInt(1373), row.Items[2]));
+
+            // Polaris has no CEO on the corporation record; npcCharacters designates its CEO.
+            var polarisCeo = Assert.Single(npcRows, row =>
+                row.Doc.TryGetProperty("ceo", out var isCeo) && isCeo.ValueKind == System.Text.Json.JsonValueKind.True &&
+                row.Doc.TryGetProperty("corporationID", out var corpId) && corpId.GetInt32() == polarisCorporationId);
+            var polaris = await Call("corpmgr", "GetPublicInfo", new PyInt(polarisCorporationId));
+            Assert.Equal(new PyInt(polarisCeo.Key), Field(polaris, "ceoID"));
+            Assert.Equal(new PyInt(polarisCeo.Key), Field(polaris, "creatorID"));
+
+            var corporation = await store.CreateAsync(founder,
+                new NewCorporation("Wire Corporation", "WIRE", "Public description", "https://corp.example", 0.05m),
+                $"public-info:{founder}");
+            session.Set("corpid", new PyLong(corporation.Id));
+            capture.Packets.Clear();
             Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("GetPublicInfo", new PyInt(corporation.Id)), session));
             var response = Result(Assert.Single(capture.Packets));
             Assert.Equal(new PyInt(corporation.Id), Field(response, "corporationID"));
             Assert.Equal(new PyStr("Wire Corporation"), Field(response, "corporationName"));
             Assert.Equal(new PyInt(founder), Field(response, "ceoID"));
+            Assert.Equal(new PyInt(founder), Field(response, "creatorID"));
             Assert.Equal(new PyStr("Public description"), Field(response, "description"));
             Assert.IsType<PyNone>(Field(response, "allianceID"));
             Assert.Equal(PyBool.False, Field(response, "allowWar"));
@@ -193,10 +256,13 @@ public sealed class CorporationPublicInfoHostWireTests
         public void Send(PyValue packet) => Packets.Add(packet);
     }
 
-    private static PyValue ClientCallPacket(string method, params PyValue[] arguments)
+    private static PyValue ClientCallPacket(string method, params PyValue[] arguments) =>
+        ClientCallPacketTo("corpmgr", method, arguments);
+
+    private static PyValue ClientCallPacketTo(string service, string method, params PyValue[] arguments)
     {
         var source = new MachoAddress(AddressKind.Client, CallId: new PyInt(1), ClientId: new PyInt(1));
-        var destination = new MachoAddress(AddressKind.Node, Service: "corpmgr",
+        var destination = new MachoAddress(AddressKind.Node, Service: service,
             CallId: new PyInt(1), NodeId: new PyInt(MachoMessage.ProxyNodeId));
         var kwargs = new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1))]);
         var body = new PyTuple([PyNone.Instance, new PyStr(method), new PyTuple(arguments), kwargs]);

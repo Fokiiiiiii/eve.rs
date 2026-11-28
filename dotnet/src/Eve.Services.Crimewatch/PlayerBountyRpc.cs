@@ -179,12 +179,12 @@ public sealed class PlayerBountyRpc(
     private static IReadOnlyList<long> RequestedIds(ServiceCall call)
     {
         var arg = call.Arg(0);
-        IEnumerable<PyValue> items = arg switch
+        IEnumerable<PyValue> items = PyValue.PythonSetItems(arg)?.Items ?? (arg switch
         {
             PyList list => list.Items,
             PyTuple tuple => tuple.Items,
             _ => [arg],
-        };
+        });
         var requested = items.Select(Id).Where(id => id > 0).Distinct().ToArray();
         if (requested.Length > 0)
             return requested;

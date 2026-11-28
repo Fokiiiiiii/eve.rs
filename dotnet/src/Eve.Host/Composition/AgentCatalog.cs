@@ -94,9 +94,7 @@ public static class AgentCatalog
     {
         ArgumentNullException.ThrowIfNull(npcCharacters);
         return npcCharacters
-            .Where(row => row.Key > 0 &&
-                row.Doc.TryGetProperty("agent", out var agent) &&
-                agent.ValueKind == JsonValueKind.Object)
+            .Where(row => row.Key > 0)
             .Select(row => (
                 row.Key,
                 Name: row.Doc.TryGetProperty("name", out var name) ? AgentSdeText(name, "en") : "",

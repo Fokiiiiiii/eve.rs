@@ -133,8 +133,11 @@ public sealed class StructureDockingTests
         var (rig, character, session) = await InSpaceAsync();
         await using var _ = rig;
         var system = session.GetInt("solarsystemid2")!.Value;
-        // a bound object the docking lets go of (the reference's OnMachoObjectDisconnect), as the station docking test has
-        await rig.BindBeyonceAsync(session);
+        var ballparkOid = await rig.BindBeyonceAsync(session);
+        // Use a fleet reference held by the session so this test exercises real bound RPC dispatch after docking.
+        var fleet = new FleetObjectService(new FleetStore(null!), () => rig.Now);
+        var fleetOid = $"N={session.NodeId}:{BoundObjectIds.Next()}";
+        rig.Registry.RegisterBoundObjectForSession(fleetOid, fleet, session);
         await rig.Space.DockStructureAsync(session, Structure, character.ShipId, CancellationToken.None);
         Events.Of(session, clear: false);
         ((Sink)session.Sink!).Sent.Clear();
@@ -158,6 +161,12 @@ public sealed class StructureDockingTests
         Assert.False(rig.Space.IsInSpace(session));
 
         var events = Events.Of(session);
+        var disconnect = Assert.Single(events, e => e.Name == "OnMachoObjectDisconnect");
+        Assert.Equal(ballparkOid, JsSemantics.StringValue(disconnect.Args[0]));
+        Assert.Null(rig.Registry.Lookup(ballparkOid, session));
+        Assert.Same(fleet, rig.Registry.Lookup(fleetOid, session));
+        Assert.Same(PyNone.Instance, await rig.WireCallAsync(session, "fleetObjectHandler", "UpdateMemberInfo",
+            [new PyInt(587)], fleetOid));
         var items = events.Single(e => e.Name == "OnItemsChanged");
         var place = (PyTuple)items.Args[2];
         Assert.Equal(("Structure", Structure, "StructureShipHangar"), (JsSemantics.StringValue(place.Items[0]), Events.Number(place.Items[1]), JsSemantics.StringValue(place.Items[2])));

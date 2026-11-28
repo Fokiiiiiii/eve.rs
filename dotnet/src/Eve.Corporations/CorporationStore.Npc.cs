@@ -10,12 +10,23 @@ public sealed partial class CorporationStore
     public async Task SeedNpcAsync(SdeReader sde, CancellationToken token = default)
     {
         var rows = await sde.ReadAsync("npcCorporations", cancellationToken: token);
+        var namedCeos = (await sde.ReadAsync("npcCharacters", cancellationToken: token))
+            .Where(row => row.Key > 0 &&
+                row.Doc.TryGetProperty("ceo", out var ceo) && ceo.ValueKind == JsonValueKind.True &&
+                row.Doc.TryGetProperty("corporationID", out var corp) && corp.ValueKind == JsonValueKind.Number &&
+                corp.TryGetInt64(out _))
+            .GroupBy(row => row.Doc.GetProperty("corporationID").GetInt64())
+            .Where(group => group.Count() == 1)
+            .ToDictionary(group => group.Key, group => group.Single().Key);
         await WriteAsync(async (connection, tx) =>
         {
             foreach (var row in rows)
             {
                 var doc = row.Doc;
                 long Number(string key) => doc.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : 0;
+                var ceoId = Number("ceoID") is > 0 and var ceo ? ceo : namedCeos.GetValueOrDefault(row.Key);
+                // EveJS uses the NPC corporation's CEO as its founder when the SDE has no creator.
+                var creatorId = Number("creatorID") is > 0 and var creator ? creator : ceoId;
                 var name = SdeReader.English(doc.GetProperty("name"));
                 var ticker = doc.TryGetProperty("tickerName", out var t) ? t.GetString() ?? "" : "";
                 if (ticker.Length == 0) ticker = new string(name.ToUpperInvariant().Where(c => c is >= 'A' and <= 'Z' or >= '0' and <= '9').Take(5).ToArray());
@@ -32,7 +43,7 @@ public sealed partial class CorporationStore
                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,0,'','',-1,true,$9,$10::jsonb)
                     ON CONFLICT(id) DO UPDATE SET name=$2,ticker=$3,ceo_id=$4,creator_id=$5,station_id=$6,solar_system_id=$7,tax_rate=$8,settings=$10::jsonb
                     WHERE corporations.is_npc
-                    """,row.Key,name,ticker,Number("ceoID"),Number("creatorID"),Number("stationID"),(int)Number("solarSystemID"),
+                    """,row.Key,name,ticker,ceoId,creatorId,Number("stationID"),(int)Number("solarSystemID"),
                     doc.TryGetProperty("taxRate",out var tax) ? tax.GetDecimal() : 0m,_now(),JsonSerializer.Serialize(settings));
                 await insert.ExecuteNonQueryAsync(token);
             }

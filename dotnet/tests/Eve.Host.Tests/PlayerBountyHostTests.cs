@@ -7,6 +7,7 @@ using Eve.Scheduler;
 using Eve.Services.Crimewatch;
 using Eve.Wallet;
 using Eve.Identity;
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Npgsql;
@@ -111,13 +112,24 @@ public sealed class PlayerBountyHostTests : IAsyncLifetime
                 CallId = new PyInt(8),
             });
 
-            var stored = await bounty.CallAsync(new ServiceCall
-            {
-                Args = [new PyList([new PyInt(pilotA)])],
-                Method = "GetBounties",
-                Session = new ClientSession { CharacterId = placer },
-            });
-            Assert.Equal(new PyReal(2_000_000), Field(((PyTuple)Assert.IsType<PyList>(stored).Items[0]).Items[1], "bounty"));
+            var sink = new BountyWireSink();
+            var open = new SessionOpen(1, 1, 1, 0, "127.0.0.1", "EN", "GB");
+            var session = new ClientSession(sink) { SessionId = 1, ClientId = 1, CharacterId = placer };
+            var request = Packets.Call(open, 1, "bountyProxy", "GetBounties",
+                PyValue.PythonSet([new PyInt(pilotA), new PyInt(placer + 100)]));
+            Assert.True(await new PacketDispatcher(host.Registry).DispatchAsync(
+                MarshalCodec.Decode(MarshalCodec.Encode(request)), session));
+            var reply = Assert.IsType<MachoPacket>(MachoPacket.Decode(Assert.Single(sink.Packets)));
+            Assert.Equal(MachoMessage.CallRsp, reply.Type);
+            var stored = Assert.IsType<PySubStream>(Assert.Single(Assert.IsType<PyTuple>(reply.Payload).Items)).Decoded;
+            var requestedBounties = Assert.IsType<PyList>(stored).Items
+                .Select(row => Assert.IsType<PyTuple>(row).Items)
+                .ToDictionary(pair => Num(pair[0]), pair => pair[1]);
+            Assert.Equal(2, requestedBounties.Count);
+            Assert.Equal(pilotA, Num(Field(requestedBounties[pilotA], "targetID")));
+            Assert.Equal(new PyReal(2_000_000), Field(requestedBounties[pilotA], "bounty"));
+            Assert.Equal(placer + 100, Num(Field(requestedBounties[placer + 100], "targetID")));
+            Assert.Equal(new PyReal(0), Field(requestedBounties[placer + 100], "bounty"));
 
             var top = await bounty.CallAsync(new ServiceCall { Args = [], Method = "GetTopPilotBounties", Session = new ClientSession { CharacterId = placer } });
             var rows = Assert.IsType<PyList>(Assert.IsType<PyTuple>(top).Items[0]).Items;
@@ -167,6 +179,12 @@ public sealed class PlayerBountyHostTests : IAsyncLifetime
         {
             await restarted.ShutdownAsync();
         }
+    }
+
+    private sealed class BountyWireSink : IPacketSink
+    {
+        public List<PyValue> Packets { get; } = [];
+        public void Send(PyValue packet) => Packets.Add(packet);
     }
 
     [PgFact]

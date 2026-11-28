@@ -40,6 +40,15 @@ public abstract record PyValue
         new PyTuple([new PyToken("__builtin__.set"), new PyTuple([new PyList([.. items])])]),
         [],
         []);
+
+    public static PyList? PythonSetItems(PyValue value) => value is PyObjectEx
+    {
+        Kind: ObjectExKind.Ex1,
+        Header: PyTuple
+        {
+            Items: [PyToken { Value: "__builtin__.set" or "builtins.set" }, PyTuple { Items: [PyList items] }]
+        }
+    } ? items : null;
 }
 
 internal static class Seq

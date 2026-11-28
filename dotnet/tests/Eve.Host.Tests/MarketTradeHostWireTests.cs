@@ -876,7 +876,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         Assert.Equal(tradeId, IntegerValue(offerArgs.Items[0]));
         var states = Assert.IsType<PyList>(offerArgs.Items[1]);
         var accepted = Assert.IsType<PyObject>(states.Items[0]);
-        Assert.Equal(new PyStr("util.KeyVal"), accepted.Name);
+        Assert.Equal("util.KeyVal", JsSemantics.PlainText(accepted.Name));
         Assert.Equal(tradeId, IntegerValue(KeyValField(accepted, "tradeContainerID")));
         Assert.IsType<PyObjectEx>(KeyValField(accepted, "tradeItems"));
         Assert.IsType<PyNone>(states.Items[1]);

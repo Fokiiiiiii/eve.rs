@@ -600,7 +600,9 @@ public class ScanProbeHostTests
         Events.Of(session);
 
         await rig.ProbeScans.RequestScansAsync(session, request, CancellationToken.None);
+        session.RunAfterResponse();
         await rig.ProbeScans.RequestScansAsync(session, request, CancellationToken.None);
+        session.RunAfterResponse();
         Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
 
         rig.Now += 7_500;
@@ -608,6 +610,7 @@ public class ScanProbeHostTests
         Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStopped");
         // the probes are idle again: a probe asked to stay where it is starts a scan at once
         await rig.ProbeScans.RequestScansAsync(session, ScanRequest((probes[0], Placed(rig).Single(p => p.ProbeId == probes[0]).Position.ToArray(), 1)), CancellationToken.None);
+        session.RunAfterResponse();
         Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
     }
 

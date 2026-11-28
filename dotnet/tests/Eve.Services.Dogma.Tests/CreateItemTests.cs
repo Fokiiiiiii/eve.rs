@@ -28,6 +28,25 @@ public class CreateItemTests
     }
 
     [PgFact]
+    public async Task The_singleton_limit_is_checked_before_creating_ships()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync("Create Limit");
+        var docked = Rig.Session(pilot.CharacterId);
+        var before = (await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId))
+            .Count(i => i.TypeId == Rig.Ibis);
+
+        foreach (var command in new[] { "/createitem", "/giveitem" })
+        {
+            Assert.Equal($"Item amount is too large for one {command} operation. Ibis is limited to 64 individual items.",
+                await rig.SlashAsync(docked, $"{command} {Rig.Ibis} 65"));
+        }
+        var after = (await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId))
+            .Count(i => i.TypeId == Rig.Ibis);
+        Assert.Equal(before, after);
+    }
+
+    [PgFact]
     public async Task What_cannot_be_done_is_answered_in_the_words_of_the_reference()
     {
         await using var rig = await Rig.CreateAsync();

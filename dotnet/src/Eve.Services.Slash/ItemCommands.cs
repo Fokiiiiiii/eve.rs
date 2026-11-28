@@ -17,6 +17,8 @@ public sealed class ItemCommands(ItemTypeNames names, CharacterShips ships, Dogm
     /// <summary>The categories the command makes one item of for each in the amount: ships and blueprints.</summary>
     private static readonly HashSet<int> SingletonCategories = [6, 9];
 
+    private const int MaxSingletonItemsPerGrant = 64; // EveJS itemSeeding.js
+    private const long MaxItemAmount = 9_007_199_254_740_991;
     private const int ShipCategory = 6;
     private const int ModuleCategory = 7;
     private const int SubsystemCategory = 32;
@@ -40,7 +42,7 @@ public sealed class ItemCommands(ItemTypeNames names, CharacterShips ships, Dogm
         GiveCoreAsync(session, argument, cancellationToken, create: false);
 
     /// <summary>
-    /// and into the station hangar when docked. shortcut: EveJS's per-operation amount limit and its cargo volume check are not applied.
+    /// and into the station hangar when docked. shortcut: stacks are not split and cargo volume is not checked.
     /// </summary>
     public Task<string> CreateAsync(ClientSession session, string argument, CancellationToken cancellationToken) =>
         GiveCoreAsync(session, argument, cancellationToken, create: true);
@@ -60,7 +62,11 @@ public sealed class ItemCommands(ItemTypeNames names, CharacterShips ships, Dogm
                 {
                     return (null, 0, "Item amount must be a positive whole number.");
                 }
-                amount = (long)Math.Min(parsed.Value, long.MaxValue);
+                if (parsed.Value > MaxItemAmount)
+                {
+                    return (null, 0, "Item amount is too large. Use a positive whole number up to 9,007,199,254,740,991.");
+                }
+                amount = (long)parsed.Value;
             }
         }
         if (found.Type is not { } type)
@@ -87,16 +93,16 @@ public sealed class ItemCommands(ItemTypeNames names, CharacterShips ships, Dogm
         {
             return "Item not found.";
         }
-        if (amount > 9_007_199_254_740_991)
+        var singleton = SingletonCategories.Contains(type.CategoryId);
+        if (singleton && amount > MaxSingletonItemsPerGrant)
         {
-            return "Item amount is too large. Use a positive whole number up to 9,007,199,254,740,991.";
+            return $"Item amount is too large for one {command} operation. {type.Name} is limited to {MaxSingletonItemsPerGrant} individual items.";
         }
         if (session.CharacterId is not { } character)
         {
             return $"Select a character before using {command}.";
         }
         await statics.EnsureTypesAsync([type.TypeId], cancellationToken);
-        var singleton = SingletonCategories.Contains(type.CategoryId);
         if (create && session.GetInt("stationid") is null)
         {
             if (session.GetInt("shipid") is not { } shipId)

@@ -242,6 +242,8 @@ public partial class HostServerTests
         Assert.Equal(fleetId, Number(changed.Args[1]));
         Assert.Equal(FleetStore.Member, Number(changed.Args[4]));
         Assert.Equal(FleetStore.WingCommander, Number(changed.Args[9]));
+        Assert.Equal("util.KeyVal", T(Assert.IsType<PyObject>(changed.Args[6]).Name));
+        Assert.Equal("util.KeyVal", T(Assert.IsType<PyObject>(changed.Args[11]).Name));
         Assert.Same(PyBool.False, changed.Args[12]);
         var memberChange = ReadFleetNotification(Assert.IsType<Send>(await memberFront.ReceiveAsync()));
         Assert.Equal(("OnFleetMemberChanged", "fleetid"), (memberChange.Name, memberChange.IdType));

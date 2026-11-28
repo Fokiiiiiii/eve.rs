@@ -407,7 +407,7 @@ public partial class HostServerTests
                 "Invite", new PyLong(inviteeId), new PyLong(wing.WingId), new PyLong(squadId),
                 new PyInt(FleetStore.Member));
             Assert.Equal(PyBool.True, Result(MarshalCodec.Decode(invitation.Payload)));
-            Assert.Equal("OnFleetInvite", ReadFleetNotification(Assert.IsType<Send>(await invitee.Front.ReceiveAsync())).Name);
+            AssertFleetInvite(ReadFleetNotification(Assert.IsType<Send>(await invitee.Front.ReceiveAsync())), fleetId, commanderId);
 
             var accepted = await BoundFleetCallAsync(invitee.Front, invitee.Open, inviteeOid, 2,
                 "AcceptInvite", PyNone.Instance);
@@ -425,7 +425,7 @@ public partial class HostServerTests
                 "MassInvite", new PyList([new PyLong(secondInviteeId)]), new PyLong(wing.WingId),
                 new PyLong(squadId), new PyInt(FleetStore.Member));
             Assert.Equal(new PyList([new PyLong(secondInviteeId)]), Result(MarshalCodec.Decode(massInvitation.Payload)));
-            Assert.Equal("OnFleetInvite", ReadFleetNotification(Assert.IsType<Send>(await secondInvitee.Front.ReceiveAsync())).Name);
+            AssertFleetInvite(ReadFleetNotification(Assert.IsType<Send>(await secondInvitee.Front.ReceiveAsync())), fleetId, commanderId);
             var secondAccepted = await BoundFleetCallAsync(secondInvitee.Front, secondInvitee.Open, secondInviteeOid, 2,
                 "AcceptInvite", PyNone.Instance);
             Assert.Equal(PyBool.True, Result(MarshalCodec.Decode(secondAccepted.Payload)));
@@ -437,7 +437,7 @@ public partial class HostServerTests
             var defaultInvitation = await BoundFleetCallAsync(invitee.Front, invitee.Open, inviteeOid, 4,
                 "Invite", new PyLong(thirdInviteeId), PyNone.Instance, PyNone.Instance, PyNone.Instance);
             Assert.Equal(PyBool.True, Result(MarshalCodec.Decode(defaultInvitation.Payload)));
-            Assert.Equal("OnFleetInvite", ReadFleetNotification(Assert.IsType<Send>(await thirdInvitee.Front.ReceiveAsync())).Name);
+            AssertFleetInvite(ReadFleetNotification(Assert.IsType<Send>(await thirdInvitee.Front.ReceiveAsync())), fleetId, inviteeId);
             var thirdAccepted = await BoundFleetCallAsync(thirdInvitee.Front, thirdInvitee.Open, thirdInviteeOid, 2,
                 "AcceptInvite", PyNone.Instance);
             Assert.Equal(PyBool.True, Result(MarshalCodec.Decode(thirdAccepted.Payload)));
@@ -977,6 +977,22 @@ public partial class HostServerTests
                 return (reply, notifications);
             notifications.Add(ReadFleetNotification(reply));
         }
+    }
+
+    private static void AssertFleetInvite((string Name, string IdType, PyValue[] Args) notification,
+        long fleetId, long inviterId)
+    {
+        Assert.Equal(("OnFleetInvite", "clientID"), (notification.Name, notification.IdType));
+        Assert.Equal(4, notification.Args.Length);
+        Assert.Equal(fleetId, Number(notification.Args[0]));
+        Assert.Equal(inviterId, Number(notification.Args[1]));
+        Assert.Equal("AskJoinFleet", T(notification.Args[2]));
+        var fields = Assert.IsType<PyDict>(notification.Args[3]).Entries
+            .ToDictionary(entry => T(entry.Key)!, entry => entry.Value);
+        Assert.Equal(2, fields.Count);
+        Assert.Equal(PyBool.False, fields["autoAccept"]);
+        Assert.Equal(new PyValue[] { new PyInt(2), new PyLong(inviterId) },
+            Assert.IsType<PyTuple>(fields["name"]).Items);
     }
 
     private static string FleetUserError(Send reply)

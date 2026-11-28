@@ -236,10 +236,10 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     {
         invitee?.SendNotification("OnFleetInvite", "clientID",
             new PyLong(fleetId), new PyLong(inviterId), new PyStr("AskJoinFleet"),
-            Py.KeyVal([
+            Py.Dict(
                 ("autoAccept", autoAccept ? PyBool.True : PyBool.False),
                 ("name", new PyTuple([new PyInt(2), new PyLong(inviterId)]))
-            ]));
+            ));
     }
 
     [Method("Reconnect")]

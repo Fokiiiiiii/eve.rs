@@ -520,6 +520,24 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
+    public async Task Stationary_probe_scan_announces_start_after_the_rpc_response()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, _, launcher) = await LauncherInSpaceAsync(rig, probes: 1);
+        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
+        var probe = Assert.Single(Placed(rig));
+        Events.Of(session);
+
+        await rig.ProbeScans.RequestScansAsync(session, ScanRequest((probe.ProbeId, probe.Position.ToArray(), 1)), CancellationToken.None);
+
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+        session.RunAfterResponse();
+        var started = Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+        var probes = Assert.IsType<PyDict>(started.Args[2]);
+        Assert.Equal(probe.ProbeId, Events.Number(Assert.Single(probes.Entries).Key));
+    }
+
+    [PgFact]
     public async Task Core_probes_find_no_ship_so_both_ships_are_absent_from_the_results()
     {
         await using var rig = await Rig.CreateAsync();

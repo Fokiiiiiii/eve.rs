@@ -302,7 +302,7 @@ public sealed class SpaceProbeScans
         var request = new ScanRequest(character, system, shipId, [.. probes], [.. moved], terms.DurationMs);
         if (moved.Count == 0)
         {
-            await BeginAsync(request, session, cancellationToken);
+            await BeginAsync(request, session, cancellationToken, afterResponse: true);
             return PyNone.Instance;
         }
         var startTime = Py.FileTimeFromUnixMs(now);
@@ -340,7 +340,7 @@ public sealed class SpaceProbeScans
     private async Task BeginAsync(ScanRequest request, CancellationToken cancellationToken) =>
         await BeginAsync(request, _space.SessionOfShip(request.ShipId), cancellationToken);
 
-    private async Task BeginAsync(ScanRequest request, ClientSession? session, CancellationToken cancellationToken)
+    private async Task BeginAsync(ScanRequest request, ClientSession? session, CancellationToken cancellationToken, bool afterResponse = false)
     {
         var now = _nowUnixMs();
         if (session is not null)
@@ -357,7 +357,11 @@ public sealed class SpaceProbeScans
                     probes.Add(new(new PyLong(probe.ProbeId), SpaceProbes.ProbeKeyVal(record)));
                 }
             }
-            session.SendNotification("OnSystemScanStarted", "solarsystemid2", new PyLong(Py.FileTimeFromUnixMs(now)), new PyLong(request.DurationMs), new PyDict(probes));
+            void NotifyStarted() => session.SendNotification("OnSystemScanStarted", "solarsystemid2", new PyLong(Py.FileTimeFromUnixMs(now)), new PyLong(request.DurationMs), new PyDict(probes));
+            if (afterResponse)
+                session.AfterResponse(NotifyStarted);
+            else
+                NotifyStarted();
         }
         await _scheduler.ScheduleAsync(new JobSpec(StopJob, now + request.DurationMs)
         {

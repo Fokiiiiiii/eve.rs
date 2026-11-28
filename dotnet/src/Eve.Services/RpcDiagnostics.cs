@@ -14,7 +14,8 @@ internal static class RpcDiagnostics
     public static string CorrelationId() => Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
 
     /// <summary>The arguments of a call as one bracketed list.</summary>
-    public static string Args(IReadOnlyList<PyValue> args) => Cut("[" + string.Join(", ", args.Select(a => Shape(a, 2))) + "]");
+    public static string Args(IReadOnlyList<PyValue> args) =>
+        Cut($"[{string.Join(", ", args.Take(MaxItems).Select(a => Shape(a, 2)))}{More(args.Count)}]");
 
     /// <summary>Type and shape of a value, e.g. <c>tuple(str'machoNet', long, dict{str'k': int(1)})</c>.</summary>
     public static string Describe(PyValue? value) => Cut(Shape(value, 3));
@@ -31,15 +32,17 @@ internal static class RpcDiagnostics
         PyReal r => $"float({r.Value})",
         PyStr s => $"str'{Clip(s.Value)}'",
         PyWString w => $"wstr'{Clip(w.Value)}'",
-        PyToken t => $"token:{t.Value}",
+        PyToken t => $"token:{Clip(t.Value)}",
         PyBytes b => $"bytes[{b.Value.Length}]",
         PyBuffer b => $"buffer[{b.Value.Length}]",
-        PySubStream sub => sub.Decoded is { } inner ? $"substream({Shape(inner, depth)})" : $"substream[{sub.Raw.Length}]",
+        PySubStream { Decoded: { } inner } when depth > 0 => $"substream({Shape(inner, depth - 1)})",
+        PySubStream sub => $"substream[{sub.Raw.Length}]",
         PyTuple t => Sequence("tuple", t.Items, depth),
         PyList l => Sequence("list", l.Items, depth),
         PyDict d when depth <= 0 => $"dict[{d.Entries.Count}]",
         PyDict d => $"dict{{{string.Join(", ", d.Entries.Take(MaxItems).Select(e => $"{Shape(e.Key, 0)}: {Shape(e.Value, depth - 1)}"))}{More(d.Entries.Count)}}}",
-        PyObject o => $"object({Shape(o.Name, 0)}, {Shape(o.Args, depth - 1)})",
+        PyObject o when depth > 0 => $"object({Shape(o.Name, 0)}, {Shape(o.Args, depth - 1)})",
+        PyObject => "object",
         _ => value.GetType().Name,
     };
 

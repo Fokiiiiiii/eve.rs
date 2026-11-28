@@ -12,8 +12,13 @@ internal sealed class ByteBuffer : IDisposable
 {
     private byte[] _array;
     private int _length;
+    private readonly int _maxLength;
 
-    public ByteBuffer(int capacity = 256) => _array = ArrayPool<byte>.Shared.Rent(Math.Max(capacity, 256));
+    public ByteBuffer(int capacity = 256, int maxLength = int.MaxValue)
+    {
+        _maxLength = maxLength;
+        _array = ArrayPool<byte>.Shared.Rent(Math.Min(Math.Max(capacity, 256), maxLength));
+    }
 
     public void Dispose()
     {
@@ -32,9 +37,14 @@ internal sealed class ByteBuffer : IDisposable
 
     private Span<byte> Reserve(int count)
     {
+        if (count > _maxLength - _length)
+        {
+            throw new MarshalException(MarshalErrorKind.EncodedSizeLimitExceeded, "encoded marshal value exceeds the output size limit");
+        }
         if (_length + count > _array.Length)
         {
-            var larger = ArrayPool<byte>.Shared.Rent(Math.Max(_array.Length * 2, _length + count));
+            var capacity = Math.Max(Math.Min(_array.Length * 2L, _maxLength), _length + count);
+            var larger = ArrayPool<byte>.Shared.Rent((int)capacity);
             Buffer.BlockCopy(_array, 0, larger, 0, _length);
             ArrayPool<byte>.Shared.Return(_array);
             _array = larger;

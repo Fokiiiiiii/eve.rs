@@ -176,13 +176,13 @@ public sealed partial class AlertService
                     return null;
                 output.Write(buffer, 0, read);
             }
-            return MarshalCodec.DecodeExact(output.ToArray()) as PyDict;
+            return MarshalCodec.DecodeInboundExact(output.ToArray()) as PyDict;
         }
         catch (InvalidDataException)
         {
             return null;
         }
-        catch (FormatException)
+        catch (MarshalException)
         {
             return null;
         }

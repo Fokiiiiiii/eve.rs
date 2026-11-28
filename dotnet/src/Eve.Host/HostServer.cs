@@ -562,7 +562,26 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
 
     private sealed class LinkSink(FrontConnection connection, ulong sessionId) : IPacketSink
     {
-        public void Send(PyValue packet) => connection.Post(new Send(sessionId, MarshalCodec.Encode(packet)));
+        public void Send(PyValue packet)
+        {
+            if (!connection._sessions.ContainsKey(sessionId))
+                return;
+
+            // Account for the frame prefix, kind and session id before allocating the payload.
+            const int envelope = sizeof(uint) + sizeof(byte) + sizeof(ulong);
+            var maxFrame = Math.Min(
+                Math.Min(connection._options.MaxQueuedOutboundBytesPerSession, connection._options.MaxQueuedOutboundBytesPerConnection),
+                sizeof(uint) + HostCodec.MaxFrame);
+            var maxPayload = (int)Math.Max(0, maxFrame - envelope);
+            try
+            {
+                connection.Post(new Send(sessionId, MarshalCodec.Encode(packet, maxPayload)));
+            }
+            catch (MarshalException error) when (error.Kind == MarshalErrorKind.EncodedSizeLimitExceeded)
+            {
+                connection.Disconnect(sessionId, "OutgoingOverloaded");
+            }
+        }
     }
 
     // ── framing ─────────────────────────────────────────────────────────────

@@ -427,6 +427,19 @@ internal sealed class MarshalDecoder
         if (Descriptor.DescriptorColumns(header) is { } columns)
         {
             _budget.Charge(columns.Count * 3L);
+            foreach (var column in columns)
+            {
+                // ColumnName allocates a string even when the wire name came from a saved reference.
+                if (column is PyTuple { Items.Count: > 0 } parts)
+                {
+                    _budget.Charge(parts.Items[0] switch
+                    {
+                        PyBytes bytes => bytes.Value.Length,
+                        PyBuffer buffer => buffer.Value.Length,
+                        _ => 0,
+                    });
+                }
+            }
         }
         var descriptor = Descriptor.FromHeader(header);
         if (_savePos == saveBefore && _savedRefs == refsBefore)

@@ -75,9 +75,32 @@ public static class JsSemantics
         PyBigInteger number => number.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
         PyBool flag => flag.Value ? "true" : "false",
         PyReal number => number.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
-        PyTuple tuple => string.Join(",", tuple.Items.Select(ToJsString)),
+        PyTuple tuple => TupleString(tuple),
         _ => "[object Object]",
     };
+
+    private static string TupleString(PyTuple tuple)
+    {
+        var text = new StringBuilder();
+        AppendTuple(text, tuple, 0);
+        return text.ToString();
+    }
+
+    private static void AppendTuple(StringBuilder text, PyTuple tuple, int depth)
+    {
+        if (depth >= MarshalCodec.MaxDepth)
+            throw new MarshalException(MarshalErrorKind.TooDeep, "tuple key nested too deeply");
+
+        for (var i = 0; i < tuple.Items.Count; i++)
+        {
+            if (i > 0)
+                text.Append(',');
+            if (tuple.Items[i] is PyTuple nested)
+                AppendTuple(text, nested, depth + 1);
+            else
+                text.Append(ToJsString(tuple.Items[i]));
+        }
+    }
 
     /// <summary>
     /// What the reference server sends when it echoes a value it received: it decodes every Python

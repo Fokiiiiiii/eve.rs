@@ -196,6 +196,14 @@ public class MachoTests
         Assert.Equal("日本語", JsSemantics.ToJsString(new PyWString("日本語")));
 
     [Fact]
+    public void Nested_tuple_keys_keep_javascript_separator_semantics()
+    {
+        var key = PyTuple.Of(new PyStr("one"), PyTuple.Of(new PyInt(2), PyTuple.Of()), PyNone.Instance);
+
+        Assert.Equal("one,2,,null", JsSemantics.ToJsString(key));
+    }
+
+    [Fact]
     public void What_the_reference_sends_back_of_a_received_value_is_normalised()
     {
         Assert.Equal(new PyBuffer(new byte[] { 1 }), JsSemantics.AsReceived(new PyBytes(new byte[] { 1 })));

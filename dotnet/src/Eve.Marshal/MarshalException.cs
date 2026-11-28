@@ -37,6 +37,9 @@ public enum MarshalErrorKind
 
     /// <summary>The decoded values and collection slots exceed the per-stream allocation budget.</summary>
     AllocationBudgetExceeded,
+
+    /// <summary>The encoded value cannot fit within the caller's byte limit.</summary>
+    EncodedSizeLimitExceeded,
 }
 
 /// <summary>

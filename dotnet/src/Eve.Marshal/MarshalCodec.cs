@@ -18,7 +18,7 @@ public static class MarshalCodec
     /// <summary>Maximum decoded values and collection slots charged to one inbound marshal stream.</summary>
     public const int MaxDecodedAllocationUnits = 1_000_000;
 
-    private const int MaxInflatedInboundBytes = 64 << 20;
+    internal const int MaxInflatedInboundBytes = 64 << 20;
 
     /// <summary>
     /// Decodes a marshal stream, tolerating bytes after the root value: the same leniency as the JS
@@ -33,7 +33,7 @@ public static class MarshalCodec
     {
         if (input.IsEmpty || input.Span[0] != 0x78)
         {
-            return Decode(input);
+            return DecodeClientValue(input, requireExactEnd: false);
         }
 
         using var source = new MemoryStream(input.ToArray(), writable: false);
@@ -61,7 +61,22 @@ public static class MarshalCodec
             throw new MarshalException(MarshalErrorKind.InvalidHeader, "invalid zlib-compressed inbound packet");
         }
 
-        return Decode(inflated.ToArray());
+        return DecodeClientValue(inflated.ToArray(), requireExactEnd: false);
+    }
+
+    /// <summary>Decodes an already inflated client stream and requires it to be consumed exactly.</summary>
+    public static PyValue DecodeInboundExact(ReadOnlyMemory<byte> input) =>
+        DecodeClientValue(input, requireExactEnd: true);
+
+    private static PyValue DecodeClientValue(ReadOnlyMemory<byte> input, bool requireExactEnd)
+    {
+        if (input.Length > MaxInflatedInboundBytes)
+        {
+            throw MarshalException.OutOfRange("inbound marshal stream is larger than 64 MiB");
+        }
+        var value = MarshalDecoder.DecodeStream(input, requireExactEnd, 0);
+        InboundMarshalGraph.Validate(value);
+        return value;
     }
 
     /// <summary>Decodes a marshal stream and requires that it is consumed exactly.</summary>
@@ -71,9 +86,13 @@ public static class MarshalCodec
     /// Encodes <paramref name="value"/> as a marshal stream: the 0x7E magic, a save count, the value and
     /// any descriptor references. This is the payload of a packet, without the length prefix.
     /// </summary>
-    public static byte[] Encode(PyValue value)
+    public static byte[] Encode(PyValue value) => Encode(value, int.MaxValue);
+
+    /// <summary>Encodes a marshal value within the given byte limit, including its header and save table.</summary>
+    public static byte[] Encode(PyValue value, int maxBytes)
     {
-        using var buffer = new ByteBuffer();
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
+        using var buffer = new ByteBuffer(maxLength: maxBytes);
         EncodeInto(value, buffer);
         return buffer.ToArray();
     }

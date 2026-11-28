@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json.Nodes;
 using Eve.Macho;
 using Eve.Marshal;
@@ -129,6 +130,27 @@ public sealed class ClientStartupServicesTests
             Args = [new PyTuple([new PyInt(1), new PyStr("key")]), new PyStr("trace"), new PyStr("Error")],
             Kwargs = new PyDict([]),
         });
+    }
+
+    [Fact]
+    public async Task Alert_group_delivery_rejects_a_compressed_value_with_trailing_bytes()
+    {
+        var group = new PyDict([new(new PyInt(1), new PyDict([]))]);
+        var encoded = MarshalCodec.Encode(group);
+        using var output = new MemoryStream();
+        using (var zlib = new ZLibStream(output, CompressionLevel.Fastest, leaveOpen: true))
+        {
+            zlib.Write(encoded);
+            zlib.WriteByte(0);
+        }
+        IService service = new AlertService();
+        var call = new ServiceCall
+        {
+            Method = "GroupBeanDelivery", Args = [new PyBytes(output.ToArray())], Session = new ClientSession(),
+        };
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+        Assert.Equal("ALERT_ARGUMENTS_INVALID", error.Error.UserErrorMessage);
     }
 
     [Fact]

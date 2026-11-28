@@ -35,6 +35,16 @@ internal sealed partial class CharacterServicesComposition
     private ValueTask<BookmarkTarget?> StaticBookmarkTarget(long itemId, CancellationToken token) =>
         ResolveStaticBookmarkTargetAsync(stations, solarSystems, structureDirectoryReadModel.GetStructureInfoAsync, itemId, token);
 
+    internal static Eve.Services.Space.ScanBookmarkTarget? ResolveAnomalyBookmarkTarget(
+        int solarSystemId, long itemId, IEnumerable<Eve.Services.Space.Sites.SiteRecord> sites)
+    {
+        var site = sites.FirstOrDefault(candidate => candidate.IsAnomaly && candidate.SolarSystemId == solarSystemId
+            && Eve.Services.Space.Sites.CosmicSiteDirector.SiteIdOf(solarSystemId, candidate.Slot) == itemId);
+        if (site is null || site.Position.Length != 3 || site.Position.Any(value => !double.IsFinite(value)))
+            return null;
+        return new Eve.Services.Space.ScanBookmarkTarget(solarSystemId, site.Position[0], site.Position[1], site.Position[2]);
+    }
+
     internal static async ValueTask<BookmarkTarget?> ResolveStaticBookmarkTargetAsync(
         StationCatalog stations,
         SolarSystemCatalog solarSystems,

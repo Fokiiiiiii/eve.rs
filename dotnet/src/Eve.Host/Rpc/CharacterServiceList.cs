@@ -94,12 +94,14 @@ internal sealed partial class CharacterServicesComposition
             beyonce.ResolveBookmarkLocationTarget = async (call, itemId, cancellationToken) =>
             {
                 var solarSystemId = call.Session.GetInt("solarsystemid") ?? 0;
-                if (solarSystemId <= 0 || !spaceSessions.IsInSpace(call.Session)
-                    || await spaceSessions.PositionOfAsync(call.Session, itemId, cancellationToken) is not { } target
-                    || target.SolarSystemId != solarSystemId
-                    || !double.IsFinite(target.X) || !double.IsFinite(target.Y) || !double.IsFinite(target.Z))
+                if (solarSystemId is <= 0 or > int.MaxValue || !spaceSessions.IsInSpace(call.Session))
                     return null;
-                return new Eve.Services.Space.ScanBookmarkTarget(solarSystemId, target.X, target.Y, target.Z);
+                if (await spaceSessions.PositionOfAsync(call.Session, itemId, cancellationToken) is { } target
+                    && target.SolarSystemId == solarSystemId
+                    && double.IsFinite(target.X) && double.IsFinite(target.Y) && double.IsFinite(target.Z))
+                    return new Eve.Services.Space.ScanBookmarkTarget(solarSystemId, target.X, target.Y, target.Z);
+                return cosmicSites is null ? null : ResolveAnomalyBookmarkTarget(
+                    (int)solarSystemId, itemId, await cosmicSites.ActiveAsync((int)solarSystemId, cancellationToken));
             };
             beyonce.SaveBookmarkScanResult = (call, target, folderId, memo, note, expiryMode, subfolderId) =>
                 Eve.Services.Core.BookmarkRefusals.WithRefusals(() => bookmarkMgr.CreateScanBookmarkAsync(call,

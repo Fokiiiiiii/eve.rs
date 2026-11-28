@@ -82,22 +82,24 @@ public sealed class CorpRecruitmentProxyHostWireTests
             var recruiters = Assert.IsType<PyList>(await Call("GetRecruiters", [new PyInt(adId)]));
             Assert.Equal(new PyValue[] { new PyInt(founder) }, recruiters.Items);
 
-            var ad = Assert.IsType<PyObject>(await Call("GetRecruitmentAd",
+            var (adColumns, adValues) = ClientRow.Decode(await Call("GetRecruitmentAd",
                 [new PyInt(corporation.Id), new PyInt(adId)]));
-            Assert.Equal(new PyValue[] { new PyStr("adID"), new PyStr("corporationID"), new PyStr("allianceID"),
-                new PyStr("channelID"), new PyStr("typeMask"), new PyStr("langMask"), new PyStr("description"),
-                new PyStr("title"), new PyStr("createDateTime"), new PyStr("expiryDateTime"),
-                new PyStr("hourMask1"), new PyStr("minSP"), new PyStr("otherMask"), new PyStr("memberCount") },
-                AsList(Field(ad, "header")));
-            Assert.Equal(new PyInt(100), AsList(Field(ad, "line"))[11]);
-            Assert.Equal(new PyInt(8), AsList(Field(ad, "line"))[12]);
+            Assert.Equal(new[] { "adID", "corporationID", "allianceID", "channelID", "typeMask", "langMask",
+                "description", "title", "createDateTime", "expiryDateTime", "hourMask1", "minSP",
+                "otherMask", "memberCount" }, adColumns.Items.Select(JsSemantics.StringValue));
+            Assert.Equal(new PyInt(100), adValues.Items[11]);
+            Assert.Equal(new PyInt(8), adValues.Items[12]);
 
-            Assert.Single(Assert.IsType<PyList>(await Call("GetRecruitmentAdsForCorporation", [])).Items);
-            Assert.Single(Assert.IsType<PyList>(await Call("GetRecruitmentAdsByCorpID",
-                [new PyInt(corporation.Id)])).Items);
-            Assert.Single(Assert.IsType<PyList>(await Call("SearchCorpAds",
+            void AssertAdvert(PyValue reply)
+            {
+                var row = Assert.Single(Assert.IsType<PyList>(reply).Items);
+                Assert.Equal(new PyInt(adId), ClientRow.Decode(row).Values.Items[0]);
+            }
+            AssertAdvert(await Call("GetRecruitmentAdsForCorporation", []));
+            AssertAdvert(await Call("GetRecruitmentAdsByCorpID", [new PyInt(corporation.Id)]));
+            AssertAdvert(await Call("SearchCorpAds",
                 [new PyInt(0), new PyInt(0), PyBool.False, PyBool.False, new PyInt(0), new PyInt(0),
-                 new PyInt(0), new PyInt(1), new PyInt(1), new PyInt(0), new PyInt(0)])).Items);
+                 new PyInt(0), new PyInt(1), new PyInt(1), new PyInt(0), new PyInt(0)]));
 
             Assert.IsType<PyNone>(await Call("UpdateRecruitmentAd",
                 [new PyInt(adId), new PyInt(4), new PyInt(16), new PyStr("Updated description"),
@@ -105,9 +107,9 @@ public sealed class CorpRecruitmentProxyHostWireTests
                 notifies: true,
                 new(new PyStr("minSP"), new PyInt(321)),
                 new(new PyStr("otherMask"), new PyInt(7))));
-            ad = Assert.IsType<PyObject>(await Call("GetRecruitmentAd",
+            var (_, updated) = ClientRow.Decode(await Call("GetRecruitmentAd",
                 [new PyInt(corporation.Id), new PyInt(adId)]));
-            var values = AsList(Field(ad, "line"));
+            var values = updated.Items;
             Assert.Equal(new PyInt(321), values[11]);
             Assert.Equal(new PyInt(7), values[12]);
             Assert.Equal(new PyWString("Updated description"), values[6]);
@@ -156,13 +158,6 @@ public sealed class CorpRecruitmentProxyHostWireTests
         Assert.Equal(MachoMessage.CallRsp, Assert.IsType<PyInt>(packet[0]).Value);
         return Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(packet[4]).Items[0]).Decoded!;
     }
-
-    private static PyValue Field(PyValue value, string name) =>
-        Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries
-            .Single(entry => entry.Key == new PyStr(name)).Value;
-
-    private static IReadOnlyList<PyValue> AsList(PyValue value) =>
-        Assert.IsType<PyList>(value).Items;
 
     private static string? NotificationName(PyValue packet)
     {

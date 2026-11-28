@@ -187,7 +187,7 @@ public class DogmaServiceTests
         var decoded = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(row)));
         Assert.Equal(ObjectExKind.Ex2, decoded.Kind);
         var header = Assert.IsType<PyTuple>(decoded.Header);
-        Assert.Equal(new PyToken("util.Row"), Assert.IsType<PyTuple>(header.Items[0]).Items.Single());
+        Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"), Assert.IsType<PyTuple>(header.Items[0]).Items.Single());
         var arguments = Assert.IsType<PyTuple>(header.Items[1]);
         Assert.Equal(new[] { "instanceID", "flagID", "typeID", "quantity" }, Assert.IsType<PyList>(arguments.Items[0]).Items.Select(x => x is PyBytes bytes ? System.Text.Encoding.ASCII.GetString(bytes.Value.Span) : Assert.IsType<PyStr>(x).Value));
         Assert.Equal(new long[] { pilot.ShipId, charge.Flag, charge.TypeId, charge.Quantity }, Assert.IsType<PyList>(arguments.Items[1]).Items.Select(Id));

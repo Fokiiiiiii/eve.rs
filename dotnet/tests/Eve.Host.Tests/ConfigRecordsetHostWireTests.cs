@@ -184,9 +184,11 @@ public partial class HostServerTests
     public async Task Config_direct_read_methods_return_the_client_wire_values_through_host()
     {
         IReadOnlyDictionary<long, decimal> sales = new Dictionary<long, decimal> { [34] = 13.2m, [36] = 10m };
+        IReadOnlyDictionary<int, double> adjusted = new Dictionary<int, double> { [34] = 7.5, [35] = 5 };
         var config = new ConfigService(
             null!, null!, new StationCatalog([]), new SolarSystemCatalog([]),
-            latestAverageSales: _ => Task.FromResult(sales));
+            latestAverageSales: _ => Task.FromResult(sales),
+            readAdjustedPrices: _ => Task.FromResult(adjusted));
         Start(strictRpc: true, configure: registry => registry.Register(config));
 
         var front = await Handshaken(await ConnectAsync());
@@ -208,11 +210,17 @@ public partial class HostServerTests
         }
 
         var prices = Assert.IsType<PyDict>(await Call(1, "GetAverageMarketPrices"));
-        Assert.Equal([34, 36], prices.Entries.Select(entry => Assert.IsType<PyInt>(entry.Key).Value).ToArray());
-        var priceFields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(prices.Entries[0].Value).Args)
+        Assert.Equal([34, 35, 36], prices.Entries.Select(entry => Assert.IsType<PyInt>(entry.Key).Value).ToArray());
+        Dictionary<string, PyValue> PriceFields(int index) =>
+            Assert.IsType<PyDict>(Assert.IsType<PyObject>(prices.Entries[index].Value).Args)
             .Entries.ToDictionary(entry => WireText(entry.Key), entry => entry.Value);
+        var priceFields = PriceFields(0);
         Assert.Equal(13.2d, Assert.IsType<PyReal>(priceFields["averagePrice"]).Value);
-        Assert.Equal(13.2d, Assert.IsType<PyReal>(priceFields["adjustedPrice"]).Value);
+        Assert.Equal(new PyReal(7.5), priceFields["adjustedPrice"]);
+        Assert.Same(PyNone.Instance, PriceFields(1)["averagePrice"]);
+        Assert.Equal(new PyReal(5), PriceFields(1)["adjustedPrice"]);
+        Assert.Equal(new PyReal(10), PriceFields(2)["averagePrice"]);
+        Assert.Same(PyNone.Instance, PriceFields(2)["adjustedPrice"]);
         Assert.Empty(Assert.IsType<PyList>(await Call(2, "GetBlackListedPlanets")).Items);
         Assert.Empty(Assert.IsType<PyList>(await Call(3, "GetOldStationData")).Items);
     }

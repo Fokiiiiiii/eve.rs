@@ -66,10 +66,11 @@ public partial class HostServerTests
         Assert.Equal(2, audit.Items.Count);
         foreach (var result in audit.Items)
         {
-            var rowset = Assert.IsType<PyObject>(result);
-            var fields = Assert.IsType<PyDict>(rowset.Args).Entries
-                .ToDictionary(entry => JsSemantics.StringValue(entry.Key)!, entry => entry.Value);
-            Assert.Empty(Assert.IsType<PyList>(fields["lines"]).Items);
+            var rowset = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(result)));
+            Assert.Equal(ObjectExKind.Ex2, rowset.Kind);
+            var header = Assert.IsType<PyTuple>(rowset.Header).Items;
+            Assert.Equal(new PyToken("carbon.common.script.sys.crowset.CRowset"), Assert.Single(Assert.IsType<PyTuple>(header[0]).Items));
+            Assert.Empty(rowset.List);
         }
 
         var expectedCorporations = new long[] { 70000001 }

@@ -285,16 +285,11 @@ public sealed class StructureRpcService : IService
     private static PyList IdList(IEnumerable<long> ids) =>
         new(ids.Where(id => id > 0).Select(id => (PyValue)new PyInt(id)).ToArray());
 
-    private static PyValue ProfileKeyVal(StructureProfileRecord profile) => new PyObjectEx(
-        ObjectExKind.Ex1,
-        new PyStr("util.KeyVal"),
-        [],
-        [
-            Pair("profileID", new PyInt(profile.ProfileId)),
-            Pair("name", new PyStr(profile.Name)),
-            Pair("description", new PyStr(profile.Description)),
-            Pair("isDefault", profile.IsDefault ? PyBool.True : PyBool.False),
-        ]);
+    private static PyValue ProfileKeyVal(StructureProfileRecord profile) => Py.KeyVal(
+        ("profileID", new PyInt(profile.ProfileId)),
+        ("name", new PyStr(profile.Name)),
+        ("description", new PyStr(profile.Description)),
+        ("isDefault", profile.IsDefault ? PyBool.True : PyBool.False));
 
     private static PyDict ProfileSettingsDict(
         IReadOnlyDictionary<long, IReadOnlyList<StructureProfileSetting>> settings) => new(settings
@@ -302,15 +297,9 @@ public sealed class StructureRpcService : IService
         .Where(pair => pair.Key > 0)
         .Select(pair => new KeyValuePair<PyValue, PyValue>(
             new PyInt(pair.Key),
-            new PyList(pair.Value.Select(group => (PyValue)new PyObjectEx(
-                ObjectExKind.Ex1,
-                new PyStr("util.KeyVal"),
-                [],
-                [Pair("groupID", new PyInt(group.GroupId)), Pair("value", group.Value)])).ToArray())))
+            new PyList(pair.Value.Select(group => Py.KeyVal(
+                ("groupID", new PyInt(group.GroupId)), ("value", group.Value))).ToArray())))
         .ToArray());
-
-    private static KeyValuePair<PyValue, PyValue> Pair(string key, PyValue value) =>
-        new(new PyStr(key), value);
 
     private static IReadOnlyList<long> PositiveIds(PyValue value)
     {

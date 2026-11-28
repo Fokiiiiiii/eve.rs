@@ -378,18 +378,87 @@ public sealed class IndustryFacilityHostFlowTests
     }
 
     [PgFact]
+    public async Task Npc_station_material_monitor_accepts_the_hangar_location_and_pushes_gm_grants()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var characterId = await rig.CreateCharacterAsync();
+        var sde = new SdeReader(rig.Source);
+        var legacyTimeOperations = (await sde.ReadAsync("stationOperations"))
+            .Where(row => new[] { "manufacturingFactor", "researchFactor" }.Any(field =>
+                row.Doc.TryGetProperty(field, out var factor) && factor.TryGetDouble(out var value) && value > 0 && value != 1d))
+            .Select(row => row.Key).ToHashSet();
+        var catalog = await Eve.Universe.StationCatalog.LoadAsync(sde);
+        var station = catalog.All.First(station => legacyTimeOperations.Contains(station.OperationId) &&
+            catalog.ServicesOf(station.Id).Contains(14) && catalog.ServicesOf(station.Id).Contains(15));
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var relocate = new NpgsqlCommand(
+            $"UPDATE {rig.CharactersSchema}.characters SET station_id = $1 WHERE id = $2", connection))
+        {
+            relocate.Parameters.Add(new NpgsqlParameter { Value = station.Id });
+            relocate.Parameters.Add(new NpgsqlParameter { Value = characterId });
+            Assert.Equal(1, await relocate.ExecuteNonQueryAsync());
+        }
+
+        var capture = new Capture();
+        var session = Session(capture, characterId, role: 0);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+        session.Set("stationid", new PyLong(station.Id));
+        session.Set("solarsystemid2", new PyInt(station.SolarSystemId));
+        session.Set("regionid", new PyInt(station.RegionId));
+        rig.Sessions.Enter(characterId, session);
+        var fixture = new Fixture(rig, characterId, capture, session, ownsRig: false);
+
+        var facility = await CallAsync(fixture, "GetFacility", new PyLong(station.Id));
+        AssertClientCanReadSystemModifiers(facility);
+        var activities = Assert.IsType<PyDict>(Field(facility, "activities"));
+        foreach (var activityId in new[] { IndustryRules.Manufacturing, IndustryRules.ResearchMaterial, IndustryRules.Copying })
+        {
+            var activity = Assert.Single(activities.Entries, entry => entry.Key == new PyInt(activityId)).Value;
+            var columns = Assert.IsType<PyTuple>(activity).Items;
+            Assert.Equal(6, columns.Count);
+            Assert.Empty(Assert.IsType<PyList>(columns[0]).Items);
+            var costIndex = Assert.Single(Assert.IsType<PyList>(columns[2]).Items);
+            Assert.Equal(new PyInt(4), Assert.IsType<PyTuple>(costIndex).Items[4]);
+        }
+
+        await CallAsync(fixture, "slash", "SlashCmd", new PyStr($"/giveitem {BlueprintTypeId}"));
+        await CallAsync(fixture, "slash", "SlashCmd", new PyStr("/giveitem 38 3"));
+        var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
+        var blueprint = Assert.Single(await inventory.InLocationAsync(station.Id, characterId), item => item.TypeId == BlueprintTypeId);
+        var locations = Assert.IsType<PyList>(await CallAsync(fixture, "GetFacilityLocations",
+            new PyLong(station.Id), new PyLong(characterId)));
+        var hangar = Assert.Single(locations.Items);
+        Assert.Equal(new PyLong(station.Id), Field(hangar, "itemID"));
+        Assert.Equal(new PyInt(ItemFlags.Hangar), Field(hangar, "flagID"));
+        Assert.Equal(PyBool.True, Field(hangar, "canTake"));
+
+        var connected = Assert.IsType<PyTuple>(await CallAsync(fixture, "industryMonitor", "ConnectJob", Py.Dict(
+            ("blueprintID", new PyLong(blueprint.Id)), ("blueprintTypeID", new PyInt(BlueprintTypeId)),
+            ("activityID", new PyInt(IndustryRules.Manufacturing)), ("facilityID", new PyLong(station.Id)),
+            ("inputLocation", hangar))));
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyInt(38), new PyInt(3)), Assert.Single(Assert.IsType<PyDict>(connected.Items[1]).Entries));
+
+        await CallAsync(fixture, "slash", "SlashCmd", new PyStr("/giveitem 38 2"));
+        var notice = Assert.Single(capture.Packets,
+            packet => MachoPacket.Decode(packet) is { Type: MachoMessage.Notification, Dest.BroadcastId: "OnIndustryMaterials" });
+        var payload = Assert.IsType<PyTuple>(MachoPacket.Decode(notice)!.Payload);
+        var call = Assert.IsType<PyTuple>(Assert.Single(payload.Items));
+        var inner = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(call.Items[1]).Value));
+        var noticeArgs = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(inner.Items[1]).Items[1]).Items;
+        Assert.Equal(connected.Items[0], noticeArgs[0]);
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyInt(38), new PyInt(5)), Assert.Single(Assert.IsType<PyDict>(noticeArgs[1]).Entries));
+    }
+
+    [PgFact]
     public async Task Facility_locations_include_the_personal_hangar_at_an_upwell_structure()
     {
         await using var fixture = await CreateAsync();
 
         var locations = Assert.IsType<PyList>(await CallAsync(
             fixture, "GetFacilityLocations", new PyLong(StructureId), new PyLong(fixture.CharacterId)));
-        var location = Assert.Single(locations.Items);
+        var location = Assert.Single(Assert.IsType<PyList>(MarshalCodec.Decode(MarshalCodec.Encode(locations))).Items);
 
-        var locationObject = Assert.IsType<PyObjectEx>(location);
-        Assert.Equal(ObjectExKind.Ex1, locationObject.Kind);
-        Assert.Equal(new PyStr("industry.Location"), locationObject.Header);
-        Assert.DoesNotContain(locationObject.Dict,
+        Assert.DoesNotContain(LocationState(location).Entries,
             entry => JsSemantics.StringValue(entry.Key) == "inventoryLocationID");
         Assert.Equal(new PyLong(StructureId), Field(location, "itemID"));
         Assert.Equal(new PyInt((int)StructureTypeId), Field(location, "typeID"));
@@ -433,7 +502,7 @@ public sealed class IndustryFacilityHostFlowTests
 
         Assert.Equal(new PyLong(office.OfficeId), Field(hangar, "itemID"));
         Assert.Equal(new PyInt(27), Field(hangar, "typeID"));
-        Assert.DoesNotContain(Assert.IsType<PyObjectEx>(hangar).Dict,
+        Assert.DoesNotContain(LocationState(hangar).Entries,
             entry => JsSemantics.StringValue(entry.Key) == "inventoryLocationID");
         Assert.Equal(new PyLong(CorporationId), Field(hangar, "ownerID"));
         Assert.Equal(PyBool.True, Field(hangar, "canView"));
@@ -502,7 +571,7 @@ public sealed class IndustryFacilityHostFlowTests
         var inputLocation = Assert.Single(locations.Items,
             location => Field(location, "flagID") == new PyInt(Eve.Inventory.ItemFlags.CorpSAG1));
         Assert.Equal(new PyLong(office.OfficeId), Field(inputLocation, "itemID"));
-        Assert.DoesNotContain(Assert.IsType<PyObjectEx>(inputLocation).Dict,
+        Assert.DoesNotContain(LocationState(inputLocation).Entries,
             entry => JsSemantics.StringValue(entry.Key) == "inventoryLocationID");
         Assert.Equal(PyBool.True, Field(inputLocation, "canView"));
         Assert.Equal(PyBool.False, Field(inputLocation, "canTake"));
@@ -624,10 +693,16 @@ public sealed class IndustryFacilityHostFlowTests
             "facilityManager", "GetFacilityLocations", new PyLong(StructureId), new PyLong(characterId)));
         var containerLocation = Assert.Single(locations.Items,
             location => Field(location, "itemID") == new PyLong(containerId));
-        Assert.DoesNotContain(Assert.IsType<PyObjectEx>(containerLocation).Dict,
+        Assert.DoesNotContain(LocationState(containerLocation).Entries,
             entry => JsSemantics.StringValue(entry.Key) == "inventoryLocationID");
         Assert.Equal(new PyInt(4), Field(containerLocation, "flagID"));
         Assert.Equal(PyBool.True, Field(containerLocation, "canTake"));
+
+        var connected = Assert.IsType<PyTuple>(await CallAsync(fixture, "industryMonitor", "ConnectJob", Py.Dict(
+            ("blueprintID", new PyLong(blueprintId)), ("blueprintTypeID", new PyInt(BlueprintTypeId)),
+            ("activityID", new PyInt(IndustryRules.Manufacturing)), ("facilityID", new PyLong(StructureId)),
+            ("inputLocation", containerLocation))));
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyInt(38), new PyInt(86)), Assert.Single(Assert.IsType<PyDict>(connected.Items[1]).Entries));
 
         var request = Py.KeyVal(
             ("activityID", new PyInt(IndustryRules.Manufacturing)),
@@ -1007,7 +1082,7 @@ public sealed class IndustryFacilityHostFlowTests
         {
             Assert.Equal(new PyLong(StructureId), Field(location, "itemID"));
             Assert.Equal(new PyInt(4), Field(location, "flagID"));
-            Assert.DoesNotContain(Assert.IsType<PyObjectEx>(location).Dict,
+            Assert.DoesNotContain(LocationState(location).Entries,
                 entry => JsSemantics.StringValue(entry.Key) == "inventoryLocationID");
             Assert.Equal(PyBool.True, Field(location, "canTake"));
         });
@@ -1178,18 +1253,16 @@ public sealed class IndustryFacilityHostFlowTests
         new(new PyStr("taxStandingsHigh"), PyNone.Instance),
     ]);
 
-    private static PyObjectEx IndustryLocation(
+    private static PyValue IndustryLocation(
         long itemId,
         int typeId,
         long ownerId,
         int flagId,
         long solarSystemId,
         bool canView = true,
-        bool canTake = true) => new(
+        bool canTake = true) => new PyObjectEx(
         ObjectExKind.Ex1,
-        new PyStr("industry.Location"),
-        [],
-        [
+        Py.Tuple(new PyToken("industry.Location"), Py.Tuple(), new PyDict([
             new(new PyStr("itemID"), new PyLong(itemId)),
             new(new PyStr("typeID"), new PyInt(typeId)),
             new(new PyStr("ownerID"), new PyLong(ownerId)),
@@ -1197,7 +1270,7 @@ public sealed class IndustryFacilityHostFlowTests
             new(new PyStr("solarSystemID"), new PyInt(checked((int)solarSystemId))),
             new(new PyStr("canView"), PyValue.Of(canView)),
             new(new PyStr("canTake"), PyValue.Of(canTake)),
-        ]);
+        ])), [], []);
 
     private static async Task<long> ScalarLongAsync(NpgsqlDataSource source, string sql)
     {
@@ -1212,11 +1285,25 @@ public sealed class IndustryFacilityHostFlowTests
         return Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
     }
 
+    private static PyDict LocationState(PyValue value)
+    {
+        var location = Assert.IsType<PyObjectEx>(value);
+        Assert.Equal(ObjectExKind.Ex1, location.Kind);
+        Assert.Empty(location.List);
+        Assert.Empty(location.Dict);
+        var header = Assert.IsType<PyTuple>(location.Header);
+        Assert.Equal(3, header.Items.Count);
+        Assert.Equal(new PyToken("industry.Location"), header.Items[0]);
+        Assert.Empty(Assert.IsType<PyTuple>(header.Items[1]).Items);
+        return Assert.IsType<PyDict>(header.Items[2]);
+    }
+
     private static PyValue Field(PyValue value, string name)
     {
         IEnumerable<KeyValuePair<PyValue, PyValue>> entries = value switch
         {
             PyObject { Args: PyDict args } => args.Entries,
+            PyObjectEx { Kind: ObjectExKind.Ex1, Header: PyTuple { Items: [PyToken, PyTuple, PyDict state] } } => state.Entries,
             PyObjectEx objectEx => objectEx.Dict,
             _ => Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries,
         };

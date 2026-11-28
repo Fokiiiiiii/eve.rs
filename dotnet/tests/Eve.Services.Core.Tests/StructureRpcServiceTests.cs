@@ -95,13 +95,45 @@ public sealed class StructureRpcServiceTests
         var session = new ClientSession();
         session.Set("corpid", new PyInt(98000001));
         session.Set("corprole", new PyInt(2048));
-        var profiles = Assert.IsType<PyList>(await Call(
-            new StructureRpcService("structureProfiles", callbacks), "GetProfiles", session: session));
-        var profile = Assert.IsType<PyObjectEx>(Assert.Single(profiles.Items));
-        Assert.Equal(ObjectExKind.Ex1, profile.Kind);
-        Assert.Equal(new PyStr("util.KeyVal"), profile.Header);
-        Assert.Contains(profile.Dict, pair => pair.Key == new PyStr("profileID") && pair.Value == new PyInt(51));
-        Assert.Contains(profile.Dict, pair => pair.Key == new PyStr("isDefault") && pair.Value == PyBool.True);
+        var profileService = new StructureRpcService("structureProfiles", callbacks);
+        var profiles = Assert.IsType<PyList>(MarshalCodec.Decode(MarshalCodec.Encode(
+            await Call(profileService, "GetProfiles", session: session))));
+        var profile = KeyValFields(Assert.Single(profiles.Items));
+        Assert.Equal(new PyInt(51), profile["profileID"]);
+        Assert.Equal(PyBool.True, profile["isDefault"]);
+    }
+
+    [Fact]
+    public async Task Profile_settings_decode_as_constructible_keyvals()
+    {
+        var session = new ClientSession();
+        session.Set("corpid", new PyInt(98000001));
+        session.Set("corprole", new PyInt(2048));
+        var profileService = new StructureRpcService("structureProfiles", new StructureRpcCallbacks
+        {
+            GetProfileSettingsAsync = (corporationId, profileId, _) =>
+            {
+                Assert.Equal(98000001, corporationId);
+                Assert.Equal(51, profileId);
+                return ValueTask.FromResult<IReadOnlyDictionary<long, IReadOnlyList<StructureProfileSetting>>>(
+                    new Dictionary<long, IReadOnlyList<StructureProfileSetting>> { [23] = [new(71, new PyInt(100))] });
+            },
+        });
+        var settings = Assert.IsType<PyDict>(MarshalCodec.Decode(MarshalCodec.Encode(
+            await Call(profileService, "GetProfileSettings", [new PyInt(51)], session))));
+        var category = Assert.Single(settings.Entries);
+        Assert.Equal(new PyInt(23), category.Key);
+        var group = KeyValFields(Assert.Single(Assert.IsType<PyList>(category.Value).Items));
+        Assert.Equal(new PyInt(71), group["groupID"]);
+        Assert.Equal(new PyInt(100), group["value"]);
+    }
+
+    private static Dictionary<string, PyValue> KeyValFields(PyValue value)
+    {
+        var keyVal = Assert.IsType<PyObject>(value);
+        Assert.Equal("util.KeyVal", Eve.Macho.JsSemantics.StringValue(keyVal.Name));
+        return Assert.IsType<PyDict>(keyVal.Args).Entries
+            .ToDictionary(pair => Eve.Macho.JsSemantics.StringValue(pair.Key)!, pair => pair.Value);
     }
 
     [Fact]

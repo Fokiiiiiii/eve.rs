@@ -35,15 +35,21 @@ public sealed class EsiAdjustedPrices(HttpClient http, Uri baseUri)
 /// <summary>The adjusted prices in PostgreSQL (the market schema): one row per type, and the time of the last full fetch.</summary>
 public sealed class AdjustedPriceStore(NpgsqlDataSource source, string schema = MarketStore.DefaultSchema)
 {
-    public async Task<IReadOnlyDictionary<int, double>> ReadAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyDictionary<int, double>> ReadAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken = default) =>
+        ReadPricesAsync(typeIds, cancellationToken);
+
+    public Task<IReadOnlyDictionary<int, double>> ReadAllAsync(CancellationToken cancellationToken = default) =>
+        ReadPricesAsync(null, cancellationToken);
+
+    private async Task<IReadOnlyDictionary<int, double>> ReadPricesAsync(IReadOnlyCollection<int>? typeIds, CancellationToken cancellationToken)
     {
         var prices = new Dictionary<int, double>();
-        if (typeIds.Count == 0) return prices;
+        if (typeIds is { Count: 0 }) return prices;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand($"SELECT type_id, adjusted_price FROM {schema}.adjusted_prices WHERE type_id = ANY($1)", connection)
-        {
-            Parameters = { new() { Value = typeIds.Distinct().ToArray() } },
-        };
+        var where = typeIds is null ? "" : " WHERE type_id = ANY($1)";
+        await using var command = new NpgsqlCommand($"SELECT type_id, adjusted_price FROM {schema}.adjusted_prices{where}", connection);
+        if (typeIds is not null)
+            command.Parameters.Add(new NpgsqlParameter { Value = typeIds.Distinct().ToArray() });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) prices[reader.GetInt32(0)] = reader.GetDouble(1);
         return prices;
@@ -104,6 +110,18 @@ public sealed class AdjustedPriceCache(AdjustedPriceStore store, EsiAdjustedPric
 
     public async Task<IReadOnlyDictionary<int, double>> GetAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken = default)
     {
+        await RefreshAsync(cancellationToken);
+        return await store.ReadAsync(typeIds, cancellationToken);
+    }
+
+    public async Task<IReadOnlyDictionary<int, double>> GetAllAsync(CancellationToken cancellationToken = default)
+    {
+        await RefreshAsync(cancellationToken);
+        return await store.ReadAllAsync(cancellationToken);
+    }
+
+    private async Task RefreshAsync(CancellationToken cancellationToken)
+    {
         if (esi is not null && await IsStaleAsync(cancellationToken))
         {
             await _refresh.WaitAsync(cancellationToken);
@@ -127,7 +145,6 @@ public sealed class AdjustedPriceCache(AdjustedPriceStore store, EsiAdjustedPric
                 _refresh.Release();
             }
         }
-        return await store.ReadAsync(typeIds, cancellationToken);
     }
 
     private async Task<bool> IsStaleAsync(CancellationToken cancellationToken) =>

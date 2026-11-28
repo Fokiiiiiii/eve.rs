@@ -704,14 +704,15 @@ public class CharMgrTests
         session.Set("corpid", Id(character.CorporationId));
         session.Set("rolesAtAll", Id(Eve.Corporations.CorporationRoles.PersonnelManager));
         var actual = await Rig.CallAsync(rig.CharMgr, session, "GetPrivateInfo", Id(characterId));
-        var actualRow = Assert.IsType<PyObject>(actual);
-        Assert.Equal(new PyStr("util.Row"), actualRow.Name);
-        var rowFields = Assert.IsType<PyDict>(actualRow.Args);
+        var actualRow = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(actual)));
+        Assert.Equal(ObjectExKind.Ex2, actualRow.Kind);
+        var constructor = Assert.IsType<PyTuple>(actualRow.Header).Items;
+        Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"), Assert.Single(Assert.IsType<PyTuple>(constructor[0]).Items));
+        var args = Assert.IsType<PyTuple>(constructor[1]).Items;
         Assert.Equal(
-            new PyList(new[] { "characterID", "gender", "createDateTime", "raceID", "bloodlineID", "ancestryID", "balance", "securityRating" }
-                .Select(field => (PyValue)new PyStr(field)).ToArray()),
-            rowFields.Entries.Single(entry => entry.Key == new PyStr("header")).Value);
-        var row = Assert.IsType<PyList>(rowFields.Entries.Single(entry => entry.Key == new PyStr("line")).Value);
+            new[] { "characterID", "gender", "createDateTime", "raceID", "bloodlineID", "ancestryID", "balance", "securityRating" },
+            Assert.IsType<PyList>(args[0]).Items.Select(Eve.Macho.JsSemantics.StringValue));
+        var row = Assert.IsType<PyList>(args[1]);
         Assert.Equal(Id(characterId), row.Items[0]);
         Assert.Equal(new PyInt(character.Gender), row.Items[1]);
         Assert.IsType<PyLong>(row.Items[2]);
@@ -735,7 +736,7 @@ public class CharMgrTests
         Assert.IsType<PyNone>(await Rig.CallAsync(service, session, "GetPrivateInfo", Id(characterId)));
         session.Set("corpid", Id(character.CorporationId));
         session.Set("rolesAtAll", Id(Eve.Corporations.CorporationRoles.PersonnelManager));
-        Assert.IsType<PyObject>(await Rig.CallAsync(service, session, "GetPrivateInfo", Id(characterId)));
+        Assert.IsType<PyObjectEx>(await Rig.CallAsync(service, session, "GetPrivateInfo", Id(characterId)));
         roleIsCurrent = false;
         Assert.IsType<PyNone>(await Rig.CallAsync(service, session, "GetPrivateInfo", Id(characterId)));
         session.Set("corpid", Id(character.CorporationId + 1));

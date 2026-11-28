@@ -115,7 +115,7 @@ public static class HostInventoryServiceFactory
                 take: operation == Eve.Services.Inventory.CorporationHangarOperation.Take);
         };
 
-    public static Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<long?>> IndustryMonitorLocationOf(
+    public static Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<IndustryMonitorLocation?>> IndustryMonitorLocationOf(
         PgItemStore items, ItemTypeCatalog itemTypes, Eve.Corporations.CorporationStore corporations,
         Eve.Corporations.CorporationOfficeStore? offices) =>
         async (session, request, blueprint, token) =>
@@ -161,20 +161,22 @@ public static class HostInventoryServiceFactory
                 input.FlagId, office.OfficeFolderId, office.OfficeId, token);
         };
 
-    private static async ValueTask<long?> ResolveIndustryInputLocationAsync(
+    private static async ValueTask<IndustryMonitorLocation?> ResolveIndustryInputLocationAsync(
         PgItemStore items, ItemTypeCatalog itemTypes, IndustryMonitorLocation input, long ownerId, int flagId,
         long rootLocationId, long rootItemId, CancellationToken token)
     {
         if (input.FlagId != flagId || rootLocationId <= 0 || rootItemId <= 0)
             return null;
         if (input.ItemId == rootItemId || input.ItemId == rootLocationId)
-            return rootLocationId;
+            return new IndustryMonitorLocation(rootLocationId, flagId);
 
         var selected = await items.GetAsync(input.ItemId, token);
         if (selected is null || selected.OwnerId != ownerId || selected.Flag != flagId
             || selected.LocationId != rootLocationId || !selected.Singleton)
             return null;
         var type = await itemTypes.GetAsync(selected.TypeId, token);
-        return type?.GroupId is 12 or 340 or 448 or 649 ? selected.Id : null;
+        return type is not null && Eve.Services.Core.IndustryRules.ContainerContentsFlag(type.GroupId) is { } childFlag
+            ? new IndustryMonitorLocation(selected.Id, childFlag)
+            : null;
     }
 }

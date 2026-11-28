@@ -332,12 +332,7 @@ public class ProtocolTests
             return Assert.IsType<PyDict>(stream.Decoded ?? MarshalCodec.Decode(stream.Raw));
         }
         PyValue ByType(PyDict dict,int typeId) => dict.Entries.Single(entry=>NumberValue(entry.Key)==typeId).Value;
-        PyTuple AskLine(PyDict dict,int typeId)
-        {
-            var row=Assert.IsType<PyObject>(ByType(dict,typeId));
-            Assert.Equal("util.Row",Eve.Macho.JsSemantics.PlainText(row.Name));
-            return Assert.IsType<PyTuple>(Field(Assert.IsType<PyDict>(row.Args),"line"));
-        }
+        PyList AskLine(PyDict dict,int typeId) => MarketStructureWireTests.DecodeAskLine(ByType(dict,typeId));
         decimal Decimal(PyValue value) => (decimal)NumberValue(value);
         int IntegerValue(PyValue value) => checked((int)NumberValue(value));
         long LongValue(PyValue value) => checked((long)NumberValue(value));

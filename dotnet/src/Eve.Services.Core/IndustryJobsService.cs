@@ -405,6 +405,9 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
         {
             PyDict direct => direct.Entries,
             PyObject { Args: PyDict args } => args.Entries,
+            PyObjectEx { Kind: ObjectExKind.Ex1, Header: PyTuple { Items: [PyToken { Value: IndustryLocationWire.ClassName or "industry.job.Location" }, PyTuple, PyDict, ..] } } objectEx
+                => IndustryLocationWire.State(objectEx),
+            PyObjectEx { Kind: ObjectExKind.Ex1, Header: PyTuple { Items: [PyToken, PyTuple, PyDict state] } } => state.Entries,
             PyObjectEx objectEx => objectEx.Dict,
             _ => null,
         };

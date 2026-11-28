@@ -101,11 +101,9 @@ public sealed partial class SpaceContainers
         var (tower, configuration) = await ReadTowerConfigurationAsync(call, ReadPositiveId(call.Arg(0)), false).ConfigureAwait(false);
         var sentry = configuration.Sentry;
         var standingOwner = sentry.UseAllianceStandings && tower.AllianceId > 0 ? tower.AllianceId : tower.OwnerId;
-        var header = Py.List(new PyStr("standing"), new PyStr("status"), new PyStr("statusDrop"),
-            new PyStr("war"), new PyStr("standingOwnerID"));
-        var line = Py.List(NumberOrNone(sentry.Standing), NumberOrNone(sentry.SecurityStatus), PyValue.Of(sentry.StatusDrop),
-            PyValue.Of(sentry.War), WireId(standingOwner));
-        return new PyObject(new PyStr("util.Row"), Py.Dict(("header", header), ("line", line)));
+        return Py.Row(["standing", "status", "statusDrop", "war", "standingOwnerID"],
+            [NumberOrNone(sentry.Standing), NumberOrNone(sentry.SecurityStatus), PyValue.Of(sentry.StatusDrop),
+             PyValue.Of(sentry.War), WireId(standingOwner)]);
     }
 
     private async Task<PyValue> SetSentrySettingsAsync(ServiceCall call)

@@ -38,8 +38,6 @@ namespace Eve.Host;
 internal sealed partial class CharacterServicesComposition
 {
     private const int IndustryOfficeTypeId = 27;
-    private const int IndustryUnlockedContainerFlagId = 64;
-    private static readonly IReadOnlySet<int> IndustryContainerGroupIds = new HashSet<int> { 12, 340, 448, 649 };
 
     private static readonly IReadOnlyDictionary<int, int> StructureIndustryTaxSettingIds = new Dictionary<int, int>
     {
@@ -80,15 +78,13 @@ internal sealed partial class CharacterServicesComposition
         {
             if (station.SolarSystemId != solarSystemId || stationId > 0 && stationId != station.Id)
                 return null;
-            // An NPC station runs the activities its SDE operation lists; its factors are the job time factors.
-            if (await ReadNpcStationOperationAsync(station.Id, token) is not { } operation)
+            if (await NpcOperationAsync(station.OperationId) is not { } operation)
                 return null;
             var tax = await ReadNpcStationTaxAsync(station.OwnerId, token);
             // the factional warfare factor of this station for the pilot's war faction (the client's npsStationTaxModifier)
             tax *= (decimal)Eve.FactionWarfare.FwRules.NpcStationTaxModifier(station.Id, await WarFactionOfAsync(characterId, token));
             return new PersistenceIndustryJobOperations.IndustryFacility(
-                station.Id, station.SolarSystemId, station.OwnerId, tax, operation.ManufacturingFactor,
-                true, operation.ResearchFactor, operation.Services);
+                station.Id, station.SolarSystemId, station.OwnerId, tax, 1d, true, 1d, operation.Services);
         }
 
         if (await deployedStore.GetAsync(facilityId, token) is { Kind: "starbase_module" })
@@ -366,31 +362,6 @@ internal sealed partial class CharacterServicesComposition
         return new StoredIndustryCostIndexes(cache, ConfiguredIndustryCostIndex);
     }
 
-    /// <summary>The factors and services of an NPC station's SDE operation (npcStations, then stationOperations).</summary>
-    async ValueTask<(double ManufacturingFactor, double ResearchFactor, IReadOnlySet<int> Services)?> ReadNpcStationOperationAsync(
-        long stationId, CancellationToken token)
-    {
-        var stationRows = await sde.ReadAsync("npcStations", [stationId], token);
-        if (stationRows.Count == 0 || !stationRows[0].Doc.TryGetProperty("operationID", out var operationId) ||
-            operationId.ValueKind != JsonValueKind.Number)
-            return null;
-        var operationRows = await sde.ReadAsync("stationOperations", [operationId.GetInt64()], token);
-        if (operationRows.Count == 0)
-            return null;
-        var operation = operationRows[0].Doc;
-        var services = new HashSet<int>();
-        if (operation.TryGetProperty("services", out var list) && list.ValueKind == JsonValueKind.Array)
-            foreach (var service in list.EnumerateArray())
-                if (service.ValueKind == JsonValueKind.Number)
-                    services.Add(service.GetInt32());
-        return (SdeFactor(operation, "manufacturingFactor"), SdeFactor(operation, "researchFactor"), services);
-    }
-
-    static double SdeFactor(System.Text.Json.JsonElement row, string field) =>
-        row.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.GetDouble() > 0
-            ? value.GetDouble()
-            : 1d;
-
     static long IndustryLong(JsonNode? value) =>
         long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
             System.Globalization.CultureInfo.InvariantCulture, out var result) ? result : 0;
@@ -410,6 +381,9 @@ internal sealed partial class CharacterServicesComposition
         {
             PyDict dict => dict.Entries,
             PyObject { Args: PyDict args } => args.Entries,
+            PyObjectEx { Kind: ObjectExKind.Ex1, Header: PyTuple { Items: [PyToken { Value: Eve.Services.Core.IndustryLocationWire.ClassName or "industry.job.Location" }, PyTuple, PyDict, ..] } } value
+                => Eve.Services.Core.IndustryLocationWire.State(value),
+            PyObjectEx { Kind: ObjectExKind.Ex1, Header: PyTuple { Items: [PyToken, PyTuple, PyDict state] } } => state.Entries,
             PyObjectEx value => value.Dict,
             _ => Array.Empty<KeyValuePair<PyValue, PyValue>>(),
         };
@@ -431,13 +405,13 @@ internal sealed partial class CharacterServicesComposition
     private const int FactoryServiceId = 14;
     private const int LaboratoryServiceId = 15;
 
-    /// <summary>An NPC station operation as the SDE gives it: the services that run activities and the job time factors.</summary>
-    private sealed record NpcOperation(double ManufacturingFactor, double ResearchFactor, IReadOnlySet<int> Services);
+    // The station operation selects services; the live facility does not apply its legacy SDE time factors.
+    private sealed record NpcOperation(IReadOnlySet<int> Services);
 
     private Task<Dictionary<int, NpcOperation>>? npcOperationsCache;
     private Task<Dictionary<long, decimal>>? npcCorporationTaxesCache;
 
-    /// <summary>The SDE station operations, read once: the activities an NPC station runs and its job time factors.</summary>
+    /// <summary>The SDE station operations, read once for the services an NPC station runs.</summary>
     private Task<Dictionary<int, NpcOperation>> NpcOperationsAsync() =>
         npcOperationsCache ??= LoadNpcOperationsAsync();
 
@@ -452,7 +426,7 @@ internal sealed partial class CharacterServicesComposition
                 foreach (var service in list.EnumerateArray())
                     if (service.ValueKind == JsonValueKind.Number)
                         services.Add(service.GetInt32());
-            operations[(int)row.Key] = new NpcOperation(SdeFactor(row.Doc, "manufacturingFactor"), SdeFactor(row.Doc, "researchFactor"), services);
+            operations[(int)row.Key] = new NpcOperation(services);
         }
         return operations;
     }
@@ -530,12 +504,12 @@ internal sealed partial class CharacterServicesComposition
     async ValueTask<PyValue?> NpcFacilityPayloadAsync(Eve.Universe.Station station, CancellationToken token)
     {
         var operation = await NpcOperationAsync(station.OperationId);
-        if (operation is null || !(operation.Services.Contains(14) || operation.Services.Contains(15)))
+        if (operation is null || !(operation.Services.Contains(FactoryServiceId) || operation.Services.Contains(LaboratoryServiceId)))
             return null;
         var taxes = await NpcCorporationTaxesAsync();
         var tax = taxes.TryGetValue(station.OwnerId, out var rate) ? rate : 0m;
         var activities = await FacilityActivitiesPayloadAsync(
-            NpcActivityIds(operation), operation.ManufacturingFactor, operation.ResearchFactor,
+            NpcActivityIds(operation), 1d, 1d,
             station.SolarSystemId, null, token);
         return Py.KeyVal(
             ("facilityID", new PyLong(station.Id)),
@@ -554,9 +528,9 @@ internal sealed partial class CharacterServicesComposition
     static IReadOnlySet<int> NpcActivityIds(NpcOperation operation)
     {
         var activities = new HashSet<int>();
-        if (operation.Services.Contains(14))
+        if (operation.Services.Contains(FactoryServiceId))
             activities.Add(Eve.Services.Core.IndustryRules.Manufacturing);
-        if (operation.Services.Contains(15))
+        if (operation.Services.Contains(LaboratoryServiceId))
             activities.UnionWith([
                 Eve.Services.Core.IndustryRules.ResearchTime,
                 Eve.Services.Core.IndustryRules.ResearchMaterial,
@@ -836,8 +810,8 @@ internal sealed partial class CharacterServicesComposition
             ? await StarbaseAssemblyActivitiesPayloadAsync(assemblyProfile, facility.SolarSystemId, token)
             : await FacilityActivitiesPayloadAsync(
                 operation is not null ? NpcActivityIds(operation) : facility.Activities ?? new HashSet<int>(),
-                operation?.ManufacturingFactor ?? facility.TimeMultiplier,
-                operation?.ResearchFactor ?? facility.ResearchFactor,
+                facility.TimeMultiplier,
+                facility.ResearchFactor,
                 facility.SolarSystemId,
                 facility.ModifierBonuses,
                 token);
@@ -902,7 +876,7 @@ internal sealed partial class CharacterServicesComposition
     /// GetFacilityLocations: the station hangar of an NPC station, as the client's industry.Location object (itemID, typeID,
 
     /// </summary>
-    static PyObjectEx IndustryLocation(
+    static PyValue IndustryLocation(
         long itemId, long inventoryLocationId, int typeId, long ownerId, int flagId,
         long solarSystemId, bool canView, bool canTake, bool includeInventoryMapping = false)
     {
@@ -918,7 +892,7 @@ internal sealed partial class CharacterServicesComposition
         };
         if (includeInventoryMapping)
             fields.Add(new(new PyStr("inventoryLocationID"), new PyLong(inventoryLocationId)));
-        return new PyObjectEx(ObjectExKind.Ex1, new PyStr("industry.Location"), [], fields);
+        return Py.ReducedObject(Eve.Services.Core.IndustryLocationWire.ClassName, new PyDict(fields));
     }
 
     async ValueTask<PyValue> FacilityLocationsAsync(
@@ -1094,7 +1068,8 @@ internal sealed partial class CharacterServicesComposition
         var locations = new List<PyValue>();
         foreach (var container in candidates)
         {
-            if (!groupsByType.TryGetValue(container.TypeId, out var groupId) || !IndustryContainerGroupIds.Contains(groupId))
+            if (!groupsByType.TryGetValue(container.TypeId, out var groupId) ||
+                Eve.Services.Core.IndustryRules.ContainerContentsFlag(groupId) is null)
                 continue;
             foreach (var root in eligibleRoots.Where(root => root.FlagId == container.Flag))
             {
@@ -1253,8 +1228,8 @@ internal sealed partial class CharacterServicesComposition
                 flagId < 0 || flagId > int.MaxValue)
                 continue;
             var typeId = FacilityNumber(FacilityField(location, "typeID"));
-            var inventoryFlagId = groupsByType.TryGetValue(typeId, out var groupId) && IndustryContainerGroupIds.Contains(groupId)
-                ? groupId == 448 ? IndustryUnlockedContainerFlagId : Eve.Inventory.ItemFlags.InSpace
+            var inventoryFlagId = groupsByType.TryGetValue(typeId, out var groupId)
+                ? Eve.Services.Core.IndustryRules.ContainerContentsFlag(groupId) ?? -1
                 : -1;
             authorized.Add(new Eve.Services.Core.IndustryJobLocation(
                 itemId,

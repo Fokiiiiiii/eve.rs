@@ -297,7 +297,7 @@ public sealed class ConfigServiceTests
         Assert.Equal([34L, 36L], value.Entries.Select(entry => Integer(entry.Key)).ToArray());
         var entry = Fields((PyObject)value.Entries[1].Value);
         Assert.Equal(13.2d, Assert.IsType<PyReal>(entry["averagePrice"]).Value);
-        Assert.Equal(13.2d, Assert.IsType<PyReal>(entry["adjustedPrice"]).Value);
+        Assert.Same(PyNone.Instance, entry["adjustedPrice"]);
     }
 
     private static async Task SeedCorporationsAsync(NpgsqlDataSource source, string schema)

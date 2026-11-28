@@ -368,9 +368,9 @@ public sealed class CompatibilityRpcServiceTests
                 await materialsTransaction.CommitAsync();
             }
             var industry = new IndustryMonitorRpcService(cache, items, nowUnixMs: () => now, itemTypes: itemTypes,
-                authorizedInputLocation: (caller, request, blueprint, _) => ValueTask.FromResult<long?>(
+                authorizedInputLocation: (caller, request, blueprint, _) => ValueTask.FromResult<IndustryMonitorLocation?>(
                     caller.CharacterId == blueprint.OwnerId && request.FacilityId == request.InputLocation?.ItemId
-                        ? request.FacilityId
+                        ? request.InputLocation
                         : null));
             var request = Py.KeyVal(("blueprintID", new PyInt(blueprintItemId)), ("blueprintTypeID", new PyInt(681)), ("activityID", new PyInt(1)), ("facilityID", new PyInt(20)), ("inputLocation", Py.KeyVal(("itemID", new PyInt(20)), ("ownerID", new PyInt(20)), ("flagID", new PyInt(4)), ("canTake", PyBool.True))));
             var connected = Assert.IsType<PyTuple>(await industry.CallAsync(Call("ConnectJob", session, request)));

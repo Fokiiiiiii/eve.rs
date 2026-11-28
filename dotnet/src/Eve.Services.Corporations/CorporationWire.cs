@@ -75,9 +75,7 @@ public static class CorporationWire
     public static PyValue Row(Corporation c,int members,bool allowWar = false)
     {
         var fields = Fields(c,members,allowWar);
-        return new PyObject(new PyStr("util.Row"),Py.Dict(
-            ("header",Py.Tuple([.. fields.Select(f => (PyValue)new PyStr(f.Key))])),
-            ("line",Py.Tuple([.. fields.Select(f => f.Value)]))));
+        return Py.Row(fields.Select(f => f.Key), fields.Select(f => f.Value));
     }
     public static PyValue PublicInfo(Corporation c,int members,bool allowWar = false)
     {
@@ -100,15 +98,11 @@ public static class CorporationWire
             new PyInt(holding.ShareholderId),new PyInt(holding.CorporationId),new PyInt(holding.Shares))));
 
     public static PyValue ShareholderCRowset(IEnumerable<(long ShareholderId,long CorporationId,long Shares)> holdings) =>
-        new PyObject(new PyStr("carbon.common.script.sys.crowset.CRowset"),Py.Dict(
-            ("header",ShareholderDescriptor.Header),("RowClass",new PyToken("util.Row")),
-            ("lines",new PyList([.. holdings.Select(holding => (PyValue)new PyPackedRow(ShareholderDescriptor,
-                [new PyInt(holding.ShareholderId),new PyInt(holding.CorporationId),new PyInt(holding.Shares)]))]))));
+        Py.CRowset(ShareholderDescriptor, holdings.Select(holding => new PyPackedRow(ShareholderDescriptor,
+            [new PyInt(holding.ShareholderId),new PyInt(holding.CorporationId),new PyInt(holding.Shares)])));
 
 public static PyValue MemberTrackingCRowset(IEnumerable<PyValue[]> rows) =>
-          new PyObject(new PyStr("carbon.common.script.sys.crowset.CRowset"),Py.Dict(
-              ("header",MemberTrackingDescriptor.Header),("RowClass",new PyToken("util.Row")),
-              ("lines",new PyList([.. rows.Select(row => (PyValue)new PyPackedRow(MemberTrackingDescriptor,row))]))));
+          Py.CRowset(MemberTrackingDescriptor, rows.Select(row => new PyPackedRow(MemberTrackingDescriptor,row)));
 
   private static readonly Descriptor BulletinDescriptor = DescriptorOf(
       ("bulletinID",0x03),("ownerID",0x03),("createCharacterID",0x03),("createDateTime",0x40),
@@ -123,9 +117,7 @@ public static PyValue MemberTrackingCRowset(IEnumerable<PyValue[]> rows) =>
       ]);
 
   public static PyValue BulletinsCRowset(IEnumerable<CorporationBulletin> bulletins) =>
-      new PyObject(new PyStr("carbon.common.script.sys.crowset.CRowset"),Py.Dict(
-          ("header",BulletinDescriptor.Header),("RowClass",new PyToken("util.Row")),
-          ("lines",new PyList([.. bulletins.Select(BulletinRow)]))));
+      Py.CRowset(BulletinDescriptor, bulletins.Select(BulletinRow));
 
   private static readonly Descriptor KillmailDescriptor = DescriptorOf(
       ("killID",0x03),("solarSystemID",0x03),("victimCharacterID",0x03),("victimCorporationID",0x03),
@@ -137,9 +129,7 @@ public static PyValue MemberTrackingCRowset(IEnumerable<PyValue[]> rows) =>
       ("killRightSupplied",0x03));
 
   public static PyValue KillmailCRowset(IEnumerable<PyValue> records) =>
-      new PyObject(new PyStr("carbon.common.script.sys.crowset.CRowset"),Py.Dict(
-          ("header",KillmailDescriptor.Header),("RowClass",new PyToken("util.Row")),
-          ("lines",new PyList([.. records.Select(KillmailRow)]))));
+      Py.CRowset(KillmailDescriptor, records.Select(KillmailRow));
 
   private static PyValue KillmailRow(PyValue record)
   {
@@ -206,19 +196,15 @@ public static PyValue MemberTrackingCRowset(IEnumerable<PyValue[]> rows) =>
   }
 
     public static PyValue RecruitmentAdRow(CorporationRecruitmentAd ad,long? allianceId,int memberCount) =>
-        new PyObject(new PyStr("util.Row"),Py.Dict(
-            ("header",new PyList([
-                new PyStr("adID"),new PyStr("corporationID"),new PyStr("allianceID"),new PyStr("channelID"),
-                new PyStr("typeMask"),new PyStr("langMask"),new PyStr("description"),new PyStr("title"),
-                new PyStr("createDateTime"),new PyStr("expiryDateTime"),new PyStr("hourMask1"),
-                new PyStr("minSP"),new PyStr("otherMask"),new PyStr("memberCount")
-            ])),
-            ("line",new PyList([
+        Py.Row(
+            ["adID","corporationID","allianceID","channelID","typeMask","langMask","description","title",
+             "createDateTime","expiryDateTime","hourMask1","minSP","otherMask","memberCount"],
+            [
                 new PyInt(ad.Id),new PyInt(ad.CorporationId),Id(allianceId),new PyInt(ad.ChannelId),
                 new PyInt(ad.TypeMask),new PyInt(ad.LangMask),new PyWString(ad.Description),new PyWString(ad.Title),
                 new PyLong(ad.CreateFiletime),new PyLong(ad.ExpiryFiletime),new PyInt(ad.HourMask1),
                 new PyInt(ad.MinSP),new PyInt(ad.OtherMask),new PyInt(memberCount)
-            ]))));
+            ]);
 private static readonly (string Name,int Type)[] MemberTrackingColumns =
       [
           ("characterID",3),("corporationID",3),("title",0x82),("roles",0x14),("grantableRoles",0x14),
@@ -429,12 +415,10 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
             new PyLong(vote.EndDateTime))));
 
     private static PyValue VoteCaseRow(Eve.Corporations.CorporationStore.CorporationVoteCase vote) =>
-        new PyObject(new PyStr("util.Row"),Py.Dict(
-            ("header",Py.Tuple([.. VoteCaseHeader.Select(name => (PyValue)new PyStr(name))])),
-            ("line",Py.Tuple(
-                new PyInt(vote.VoteCaseId),new PyInt(vote.CorporationId),new PyWString(vote.VoteCaseText),
-                new PyWString(vote.Description),new PyInt(vote.VoteType),new PyLong(vote.StartDateTime),
-                new PyLong(vote.EndDateTime)))));
+        Py.Row(VoteCaseHeader, [
+            new PyInt(vote.VoteCaseId),new PyInt(vote.CorporationId),new PyWString(vote.VoteCaseText),
+            new PyWString(vote.Description),new PyInt(vote.VoteType),new PyLong(vote.StartDateTime),
+            new PyLong(vote.EndDateTime)]);
 
     private static readonly string[] VoteCaseHeader =
         ["voteCaseID","corporationID","voteCaseText","description","voteType","startDateTime","endDateTime"];

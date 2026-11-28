@@ -12,7 +12,8 @@ namespace Eve.Services.Slash;
 /// made if the cargo hold has none, fitted to the first slot that suits) and <c>/unfit me &lt;module name|typeID|itemID|all&gt;</c> (fitted modules back to the hangar).
 /// Their words are the reference's (<c>services/chat/commands/itemSeeding.js</c> and <c>fitModule.js</c>, ADR 0009). The reference also serves a pilot in space; here the
 /// </summary>
-public sealed class ItemCommands(ItemTypeNames names, CharacterShips ships, DogmaStatic statics, Func<long> nowUnixMs, ISpaceModules? modules = null)
+public sealed class ItemCommands(ItemTypeNames names, CharacterShips ships, DogmaStatic statics, Func<long> nowUnixMs,
+    ISpaceModules? modules = null, Func<ClientSession, CancellationToken, ValueTask>? hangarChanged = null)
 {
     /// <summary>The categories the command makes one item of for each in the amount: ships and blueprints.</summary>
     private static readonly HashSet<int> SingletonCategories = [6, 9];
@@ -136,6 +137,8 @@ public sealed class ItemCommands(ItemTypeNames names, CharacterShips ships, Dogm
         {
             ShipNotifications.SendItemChange(session, change, item => DogmaInfoRow(item));
         }
+        if (hangarChanged is not null)
+            await hangarChanged(session, cancellationToken);
         var summary = !singleton ? $"{Count(amount)}x {type.Name}" : $"{type.Name} x{Count(amount)}";
         return $"{summary}{(type.Published ? "" : " [unpublished]")} was added to your station hangar.";
     }

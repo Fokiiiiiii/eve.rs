@@ -94,17 +94,12 @@ public sealed class CorporationPublicInfoHostWireTests
 
             Assert.True(await dispatcher.DispatchAsync(ClientCallPacket(
                 "GetCorporations", new PyInt(corporation.Id)), session));
-            var row = Assert.IsType<PyObject>(Result(capture.Packets[^1]));
-            Assert.Equal(new PyStr("util.Row"), row.Name);
-            var rowFields = Assert.IsType<PyDict>(row.Args);
-            var header = Assert.IsType<PyTuple>(Field(new PyObject(new PyStr("util.Row"), rowFields), "header")).Items;
-            var values = Assert.IsType<PyTuple>(Field(new PyObject(new PyStr("util.Row"), rowFields), "line")).Items;
-            Assert.Equal(header.Count, values.Count);
-            int Column(string name) => header.Select((value, index) => (value, index))
-                .Single(entry => entry.value == new PyStr(name)).index;
-            Assert.Equal(new PyInt(corporation.Id), values[Column("corporationID")]);
-            Assert.Equal(new PyStr("Identity Corporation"), values[Column("corporationName")]);
-            Assert.Equal(new PyInt(1), values[Column("memberCount")]);
+            var (header, values) = ClientRow.Decode(Result(capture.Packets[^1]));
+            int Column(string name) => header.Items.Select((value, index) => (value, index))
+                .Single(entry => Eve.Macho.JsSemantics.StringValue(entry.value) == name).index;
+            Assert.Equal(new PyInt(corporation.Id), values.Items[Column("corporationID")]);
+            Assert.Equal("Identity Corporation", Eve.Macho.JsSemantics.StringValue(values.Items[Column("corporationName")]));
+            Assert.Equal(new PyInt(1), values.Items[Column("memberCount")]);
 
             Assert.True(await dispatcher.DispatchAsync(ClientCallPacket(
                 "GetCorporations", new PyInt(corporation.Id + 999)), session));

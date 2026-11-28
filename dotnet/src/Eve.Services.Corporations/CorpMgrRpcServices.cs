@@ -19,7 +19,6 @@ public sealed partial class CorpMgrService
     private const int AssetSafetyFlag = 36;
     private const int CorporationDeliveryFlag = 62;
     private const int CapsuleerDeliveryFlag = 187;
-    private const string CRowsetName = "carbon.common.script.sys.crowset.CRowset";
 
     private static readonly string[] AssetBucketNames =
     [
@@ -489,11 +488,7 @@ public sealed partial class CorpMgrService
                     (PyValue)Py.Tuple(new PyStr(column.Name), new PyInt(column.Type)))]))),
             [], []);
         var descriptor = Descriptor.FromHeader(header);
-        return new PyObject(new PyStr(CRowsetName), Py.Dict(
-            ("header", descriptor.Header),
-            ("RowClass", new PyToken("util.Row")),
-            ("lines", new PyList([.. rows.Select(row =>
-                (PyValue)new PyPackedRow(descriptor, row))]))));
+        return Py.CRowset(descriptor, rows.Select(row => new PyPackedRow(descriptor, row)));
     }
 
     private static IEnumerable<PyValue> CorpMgrSequence(PyValue? value) => value switch

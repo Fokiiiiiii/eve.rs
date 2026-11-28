@@ -91,7 +91,7 @@ public sealed class CorporationSharesHostWireTests
             Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(replay)), issuerSession));
             await bus.PumpAsync();
             Assert.Single(Notifications(ownerSink)); Assert.Single(Notifications(issuerSink));
-            var portfolio = Rows(Result(await Invoke(ownerSession, ownerSink, "GetSharesByShareholder", new PyInt(1))))
+            var portfolio = CRowsetRows(Result(await Invoke(ownerSession, ownerSink, "GetSharesByShareholder", new PyInt(1))))
                 .Select(Values).ToDictionary(row => Number(row[1]), row => Number(row[2]));
             Assert.Equal(1000, portfolio[owner.Id]); Assert.Equal(125, portfolio[issuer.Id]);
             var shareholders = Rows(Result(await Invoke(ownerSession, ownerSink, "GetShareholders", new PyLong(issuer.Id))))
@@ -175,6 +175,15 @@ public sealed class CorporationSharesHostWireTests
         Assert.Equal(MachoMessage.CallRsp, Assert.IsType<PyInt>(packet[0]).Value);
         return Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(packet[4]).Items[0]).Decoded!;
     }
+    private static IReadOnlyList<PyValue> CRowsetRows(PyValue value)
+    {
+        var rowset = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(value)));
+        Assert.Equal(ObjectExKind.Ex2, rowset.Kind);
+        var header = Assert.IsType<PyTuple>(rowset.Header).Items;
+        Assert.Equal(new PyToken("carbon.common.script.sys.crowset.CRowset"), Assert.Single(Assert.IsType<PyTuple>(header[0]).Items));
+        return rowset.List;
+    }
+
     private static IReadOnlyList<PyValue> Rows(PyValue value)
     {
         var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args);

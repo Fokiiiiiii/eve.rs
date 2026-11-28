@@ -113,6 +113,7 @@ internal sealed partial class CharacterServicesComposition
             new Eve.Services.CharacterInfo.ConfigService(characters, corporations, stations, solarSystems,
                 ct => market.LatestAverageSalesAsync(ct), items, dogma,
                 agentOwners: agentOwnerById,
+                readAdjustedPrices: adjustedPrices.GetAllAsync,
                 readStructureNames: async (ids, cancellationToken) =>
                 {
                     var structures = await structureDirectoryReadModel.GetStructureInfosAsync(ids, cancellationToken);

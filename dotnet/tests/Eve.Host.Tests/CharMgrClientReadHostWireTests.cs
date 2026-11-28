@@ -65,14 +65,11 @@ public partial class HostServerTests
         Assert.Equal(new PyInt(1), await CallOverHost(
             front, open, 2, "charMgr", "GetPaperdollState", Py.Tuple([])));
 
-        var privateInfo = Assert.IsType<PyObject>(await CallOverHost(
-            front, open, 3, "charMgr", "GetPrivateInfo", Py.Tuple(new PyInt(characterId))));
-        Assert.Equal("util.Row", JsSemantics.StringValue(privateInfo.Name));
-        var privateFields = Assert.IsType<PyDict>(privateInfo.Args);
+        var (columns, line) = ClientRow.Decode(Assert.IsType<PyObjectEx>(await CallOverHost(
+            front, open, 3, "charMgr", "GetPrivateInfo", Py.Tuple(new PyInt(characterId)))));
         Assert.Equal(
             ["characterID", "gender", "createDateTime", "raceID", "bloodlineID", "ancestryID", "balance", "securityRating"],
-            Assert.IsType<PyList>(ClientReadField(privateFields, "header")).Items.Select(JsSemantics.StringValue));
-        var line = Assert.IsType<PyList>(ClientReadField(privateFields, "line"));
+            columns.Items.Select(JsSemantics.StringValue));
         Assert.Equal(new PyInt(characterId), line.Items[0]);
         Assert.Equal(new PyInt(character.Gender), line.Items[1]);
         Assert.IsType<PyLong>(line.Items[2]);

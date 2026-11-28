@@ -16,7 +16,6 @@ namespace Eve.Services.Station;
 public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAuthority? trades = null, ItemTypeCatalog? types = null, StationCatalog? stations = null, Func<long>? nowUnixMs = null) : IBoundObjectReleaseHandler
 {
     private const string MonikerName = "carbon.common.script.net.moniker.Moniker";
-    private const string RowName = "carbon.common.script.sys.row.Row";
     internal const int MaxTradeBulkItems = 256;
     private const int VirtualTradeItemTypeId = 1529;
 
@@ -417,16 +416,13 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         var items = new List<PyValue>();
         foreach (var item in view.Items)
             items.Add(InventoryWire.PackedRow(await RowAsync(item, cancellationToken).ConfigureAwait(false)));
-        var header = new PyList([.. ListHeader.Select(name => (PyValue)new PyStr(name))]);
-        var line = new PyList([
+        return Py.Row(ListHeader, [
             InventoryWire.Id(view.TradeId),
             new PyList([InventoryWire.Id(view.InitiatorId), InventoryWire.Id(view.TargetId)]),
             new PyList([new PyInt(view.InitiatorAccepted ? 1 : 0), new PyInt(view.TargetAccepted ? 1 : 0)]),
             new PyList([new PyReal((double)view.InitiatorIsk), new PyReal((double)view.TargetIsk)]),
             PyValue.PythonSet(items),
         ]);
-        return new PyObjectEx(ObjectExKind.Ex2,
-            Py.Tuple(Py.Tuple(new PyToken(RowName)), Py.Tuple(header, line)), [], []);
     }
 
     private async Task<ItemRow> RowAsync(Item item, CancellationToken cancellationToken)

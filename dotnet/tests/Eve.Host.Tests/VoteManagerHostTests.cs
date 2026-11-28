@@ -131,8 +131,8 @@ public partial class HostServerTests
             Assert.Single(openCases.Items);
             Assert.Equal(voteCaseId, VoteCaseField(Assert.IsType<Eve.Marshal.PyList>(openCases.Items[0]), 0));
 
-            var voteCase = Assert.IsType<Eve.Marshal.PyObject>(await Rpc(5, "GetVoteCase",
-                new Eve.Marshal.PyInt(corporation.Id), voteCaseId));
+            var voteCase = await Rpc(5, "GetVoteCase",
+                new Eve.Marshal.PyInt(corporation.Id), voteCaseId);
             Assert.Equal("Host vote", Eve.Macho.JsSemantics.StringValue(VoteCaseObjectField(voteCase, "voteCaseText")));
 
             var options = RowsetRows(await Rpc(6, "GetVoteCaseOptions",
@@ -197,13 +197,9 @@ public partial class HostServerTests
             Eve.Macho.JsSemantics.StringValue(entry.Key) == "lines").Value);
     }
 
-    private static Eve.Marshal.PyValue VoteCaseObjectField(Eve.Marshal.PyObject value, string name)
+    private static Eve.Marshal.PyValue VoteCaseObjectField(Eve.Marshal.PyValue value, string name)
     {
-        var args = Assert.IsType<Eve.Marshal.PyDict>(value.Args);
-        var header = Assert.IsType<Eve.Marshal.PyTuple>(args.Entries.Single(entry =>
-            Eve.Macho.JsSemantics.StringValue(entry.Key) == "header").Value);
-        var line = Assert.IsType<Eve.Marshal.PyTuple>(args.Entries.Single(entry =>
-            Eve.Macho.JsSemantics.StringValue(entry.Key) == "line").Value);
+        var (header, line) = ClientRow.Decode(value);
         var index = header.Items.ToList().FindIndex(column => Eve.Macho.JsSemantics.StringValue(column) == name);
         Assert.True(index >= 0);
         return line.Items[index];

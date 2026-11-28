@@ -12,8 +12,11 @@ public partial class HostServerTests
     public async Task Industry_monitor_connect_disconnect_and_material_notice_cross_the_registered_host_wire()
     {
         var quantity = 5L;
-        var monitor = new IndustryMonitorRpcService(availableMaterials: (_, _) =>
-            ValueTask.FromResult<IReadOnlyDictionary<int, long>>(new Dictionary<int, long> { [34] = quantity }));
+        var monitor = new IndustryMonitorRpcService(availableMaterials: (request, _) =>
+        {
+            Assert.Equal(new IndustryMonitorLocation(60_001, 4), request.InputLocation);
+            return ValueTask.FromResult<IReadOnlyDictionary<int, long>>(new Dictionary<int, long> { [34] = quantity });
+        });
         ClientSession? monitoredSession = null;
         Start(
             configure: registry => registry.Register(monitor),
@@ -31,11 +34,13 @@ public partial class HostServerTests
                 ("blueprintTypeID", new PyInt(600)),
                 ("activityID", new PyInt(1)),
                 ("facilityID", new PyLong(60_001)),
-                ("inputLocation", Py.KeyVal(
-                    ("itemID", new PyLong(60_001)),
-                    ("ownerID", new PyLong(90_000_003)),
-                    ("flagID", new PyInt(4)),
-                    ("canTake", PyBool.True))))));
+                ("inputLocation", MachoErrors.WrappedObject("industry.Location", [],
+                [
+                    new(new PyStr("itemID"), new PyLong(60_001)),
+                    new(new PyStr("ownerID"), new PyLong(90_000_003)),
+                    new(new PyStr("flagID"), new PyInt(4)),
+                    new(new PyStr("canTake"), PyBool.True),
+                ])))));
         var monitorId = connected.Items[0];
         Assert.Equal(new PyInt(1), monitorId);
         Assert.Contains(Assert.IsType<PyDict>(connected.Items[1]).Entries,

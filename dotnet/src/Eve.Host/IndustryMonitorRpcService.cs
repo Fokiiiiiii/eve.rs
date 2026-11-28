@@ -5,6 +5,7 @@ using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.Core;
 
 namespace Eve.Host;
 
@@ -27,7 +28,7 @@ public sealed class IndustryMonitorRpcService : IService
     private readonly PgItemStore? _items;
     private readonly ItemTypeCatalog? _itemTypes;
     private readonly Func<IndustryMonitorRequest, CancellationToken, ValueTask<IReadOnlyDictionary<int, long>>>? _materials;
-    private readonly Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<long?>>? _authorizedInputLocation;
+    private readonly Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<IndustryMonitorLocation?>>? _authorizedInputLocation;
     private readonly Func<long> _now;
     private readonly object _gate = new();
     private readonly Dictionary<ClientSession, MonitorWatch> _watches = new();
@@ -36,7 +37,7 @@ public sealed class IndustryMonitorRpcService : IService
     public IndustryMonitorRpcService(GameStoreCache? store = null, PgItemStore? items = null,
         Func<IndustryMonitorRequest, CancellationToken, ValueTask<IReadOnlyDictionary<int, long>>>? availableMaterials = null,
         Func<long>? nowUnixMs = null, ItemTypeCatalog? itemTypes = null,
-        Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<long?>>? authorizedInputLocation = null)
+        Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<IndustryMonitorLocation?>>? authorizedInputLocation = null)
         => (_store, _items, _itemTypes, _materials, _authorizedInputLocation, _now) =
             (store, items, itemTypes, availableMaterials, authorizedInputLocation,
                 nowUnixMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
@@ -152,10 +153,10 @@ public sealed class IndustryMonitorRpcService : IService
         var blueprint = await _items.GetAsync(request.BlueprintId, cancellationToken);
         if (blueprint is null || (request.BlueprintTypeId > 0 && blueprint.TypeId != request.BlueprintTypeId))
             return new Dictionary<int, long>();
-        var inventoryLocationId = await _authorizedInputLocation(session, request, blueprint, cancellationToken);
-        if (inventoryLocationId is not > 0 || request.InputLocation is not { } inputLocation)
+        var inputLocation = await _authorizedInputLocation(session, request, blueprint, cancellationToken);
+        if (inputLocation is null)
             return new Dictionary<int, long>();
-        var contents = (await _items.InLocationAsync(inventoryLocationId.Value, blueprint.OwnerId, cancellationToken))
+        var contents = (await _items.InLocationAsync(inputLocation.ItemId, blueprint.OwnerId, cancellationToken))
             .Where(item => item.Flag == inputLocation.FlagId)
             .ToArray();
         var itemTypes = await _itemTypes.GetAsync(contents.Select(item => item.TypeId), cancellationToken);
@@ -188,7 +189,7 @@ public sealed class IndustryMonitorRpcService : IService
         {
             PyDict direct => direct.Entries,
             PyObject { Args: PyDict args } => args.Entries,
-            PyObjectEx ex => ex.Dict,
+            PyObjectEx ex => IndustryLocationWire.State(ex),
             _ => Array.Empty<KeyValuePair<PyValue, PyValue>>()
         };
         foreach (var (key, entry) in entries)

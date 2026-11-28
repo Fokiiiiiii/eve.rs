@@ -23,7 +23,8 @@ public sealed partial class ConfigService(
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyDictionary<long, string>>>? readStructureNames = null,
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<Corporation>>>? readCorporations = null,
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<Alliance>>>? readAlliances = null,
-    Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<Character>>>? readCharacters = null)
+    Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<Character>>>? readCharacters = null,
+    Func<CancellationToken, Task<IReadOnlyDictionary<int, double>>>? readAdjustedPrices = null)
 {
     private static readonly string[] OwnerColumns = ["ownerID", "ownerName", "typeID", "gender", "ownerNameID"];
     private static readonly string[] CorporationColumns =
@@ -74,8 +75,7 @@ public sealed partial class ConfigService(
     public PyValue GetOldStationData(ServiceCall call) => new PyList([]);
 
     /// <summary>
-    /// The average price of each type that has a recorded sale: the newest day's volume-weighted average (the market's fills,
-    /// <c>MarketStore.LatestAverageSalesAsync</c>). A type with no sale has no entry, so the client's GetAveragePrice returns None
+    /// Local sale averages and the adjusted prices also used for industry settlement.
     /// </summary>
     [Method("GetAverageMarketPrices")]
     public async ValueTask<PyValue> GetAverageMarketPrices(ServiceCall call)
@@ -83,17 +83,21 @@ public sealed partial class ConfigService(
         IReadOnlyDictionary<long, decimal> sales = latestAverageSales is null
             ? new Dictionary<long, decimal>()
             : await latestAverageSales(call.Cancellation);
+        IReadOnlyDictionary<int, double> adjusted = readAdjustedPrices is null
+            ? new Dictionary<int, double>()
+            : await readAdjustedPrices(call.Cancellation);
         // Match the double sent on the wire, and publish only after this response succeeds.
         double? plex = sales.TryGetValue(44992, out var average) && average > 0 ? (double)average : null;
         call.Session.AfterResponse(() => AdvertisedPlexPrice.Set(call.Session, plex));
-        var entries = sales
-            .Where(sale => sale.Value > 0)
-            .OrderBy(sale => sale.Key)
-            .Select(sale => new KeyValuePair<PyValue, PyValue>(
-                PyValue.Of(sale.Key),
+        var entries = sales.Where(sale => sale.Value > 0).Select(sale => sale.Key)
+            .Union(adjusted.Where(price => double.IsFinite(price.Value) && price.Value > 0).Select(price => (long)price.Key))
+            .Order()
+            .Select(typeId => new KeyValuePair<PyValue, PyValue>(
+                PyValue.Of(typeId),
                 (PyValue)Py.KeyVal(
-                    ("averagePrice", PyValue.Of((double)sale.Value)),
-                    ("adjustedPrice", PyValue.Of((double)sale.Value)))))
+                    ("averagePrice", sales.TryGetValue(typeId, out var sale) && sale > 0 ? new PyReal((double)sale) : PyNone.Instance),
+                    ("adjustedPrice", typeId is > 0 and <= int.MaxValue && adjusted.TryGetValue((int)typeId, out var price) &&
+                        double.IsFinite(price) && price > 0 ? new PyReal(price) : PyNone.Instance))))
             .ToArray();
         return new PyDict(entries);
     }

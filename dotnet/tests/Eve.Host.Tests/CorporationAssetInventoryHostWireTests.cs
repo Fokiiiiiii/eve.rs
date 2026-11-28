@@ -109,7 +109,6 @@ public sealed class CorporationAssetInventoryHostWireTests
                 ClientCallPacket("GetAssetInventory", new PyInt(corporation.Id), new PyStr("offices")), session));
             Assert.Collection(capture.Packets, _ => { }, _ => { });
             var officeLocations = Rowset(Result(capture.Packets[1]));
-            Assert.Equal(new PyStr("carbon.common.script.sys.crowset.CRowset"), Assert.IsType<PyObject>(officeLocations).Name);
             Assert.Equal(new PyValue[]
             {
                 Py.Tuple(new PyStr("locationID"), new PyInt(0x14)),
@@ -286,19 +285,24 @@ public sealed class CorporationAssetInventoryHostWireTests
     {
         var cachedResult = Assert.IsType<PyObject>(cached);
         Assert.Equal(new PyStr(ObjectCaching.ResultClass), cachedResult.Name);
-        var rowset = Assert.IsType<PyObject>(
+        var rowset = Assert.IsType<PyObjectEx>(
             Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(cachedResult.Args).Items[1]).Decoded!);
-        Assert.Equal(new PyStr("carbon.common.script.sys.crowset.CRowset"), rowset.Name);
+        var decoded = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(rowset)));
+        Assert.Equal(ObjectExKind.Ex2, decoded.Kind);
+        var constructor = Assert.IsType<PyTuple>(decoded.Header).Items;
+        Assert.Equal(new PyToken("carbon.common.script.sys.crowset.CRowset"), Assert.Single(Assert.IsType<PyTuple>(constructor[0]).Items));
+        Assert.Equal(rowset.List.Count, decoded.List.Count);
+        Assert.All(decoded.List, row => Assert.IsType<PyPackedRow>(row));
         return rowset;
     }
 
     private static IReadOnlyList<PyValue> Lines(PyValue rowset) =>
-        Assert.IsType<PyList>(Field(rowset, "lines")).Items;
+        Assert.IsType<PyObjectEx>(rowset).List;
 
     private static IReadOnlyList<PyValue> RowValues(PyValue row) =>
         Assert.IsType<PyPackedRow>(row).Values;
 
     private static PyValue Field(PyValue value, string name) =>
-        Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries
+        Assert.IsType<PyDict>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(value).Header).Items[1]).Entries
             .Single(entry => entry.Key == new PyStr(name)).Value;
 }

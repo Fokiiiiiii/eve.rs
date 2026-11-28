@@ -383,12 +383,7 @@ public sealed class MarketHostTests : IAsyncLifetime
         }
         static PyValue Field(PyDict fields,string name)=>
             fields.Entries.Single(entry=>JsSemantics.PlainText(entry.Key)==name).Value;
-        static PyTuple AskLine(PyValue value)
-        {
-            var row=Assert.IsType<PyObject>(value);
-            Assert.Equal("util.Row",JsSemantics.PlainText(row.Name));
-            return Assert.IsType<PyTuple>(Field(Assert.IsType<PyDict>(row.Args),"line"));
-        }
+        static PyList AskLine(PyValue value) => ClientRow.Decode(value).Values;
 
         var readDenied=await Assert.ThrowsAsync<MachoWrappedException>(() =>
             market.CallAsync(Call(deniedSession,"GetStationAsks",1)).AsTask());

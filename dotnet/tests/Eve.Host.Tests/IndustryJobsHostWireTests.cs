@@ -157,7 +157,7 @@ public sealed class IndustryJobsHostWireTests
             ("solarSystemID", new PyInt(30)), ("runs", new PyInt(1)));
         Assert.Equal(new PyInt(42004), await Call("InstallJob", install));
 
-        var inputLocation = new PyObjectEx(ObjectExKind.Ex1, new PyStr("industry.job.Location"), [],
+        var inputLocation = MachoErrors.WrappedObject("industry.job.Location", [],
         [
             new KeyValuePair<PyValue, PyValue>(new PyStr("itemID"), new PyLong(88)),
             new KeyValuePair<PyValue, PyValue>(new PyStr("flagID"), new PyInt(116)),

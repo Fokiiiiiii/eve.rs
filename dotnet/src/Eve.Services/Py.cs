@@ -13,6 +13,22 @@ public static class Py
 
     public static PyValue KeyVal(IEnumerable<KeyValuePair<PyValue, PyValue>> entries) => new PyObject(new PyStr("util.KeyVal"), new PyDict([.. entries]));
 
+    /// <summary>A client row constructed with its column names and values as positional arguments.</summary>
+    public static PyValue Row(IEnumerable<string> columns, IEnumerable<PyValue> values) =>
+        Construct("carbon.common.script.sys.row.Row",
+            Tuple(new PyList([.. columns.Select(name => (PyValue)new PyStr(name))]), new PyList([.. values])));
+
+    /// <summary>A client list subclass with its descriptor as state and its packed rows as list items.</summary>
+    public static PyValue CRowset(Descriptor descriptor, IEnumerable<PyValue> rows) =>
+        Construct("carbon.common.script.sys.crowset.CRowset", Dict(("header", descriptor.Header)), [.. rows]);
+
+    private static PyObjectEx Construct(string className, PyValue argsOrState, IReadOnlyList<PyValue>? items = null) =>
+        new(ObjectExKind.Ex2, Tuple(Tuple(new PyToken(className)), argsOrState), items ?? [], []);
+
+    /// <summary>An extended object reduced with empty constructor arguments and dictionary state.</summary>
+    public static PyObjectEx ReducedObject(string className, PyDict state) =>
+        new(ObjectExKind.Ex1, Tuple(new PyToken(className), Tuple(), state), [], []);
+
     /// <summary>A <c>Rowset</c>: named columns and their rows (the client's table type for lists of records).</summary>
     public static PyValue Rowset(IReadOnlyList<string> columns, IEnumerable<PyValue> lines) => new PyObject(
         new PyStr("eve.common.script.sys.rowset.Rowset"),

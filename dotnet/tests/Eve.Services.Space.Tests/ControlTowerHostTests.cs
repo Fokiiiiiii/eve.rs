@@ -707,12 +707,16 @@ public class ControlTowerHostTests
 
         await Call("SetTowerSentrySettings", new PyLong(tower), new PyReal(5.5), new PyReal(-2.5),
             PyBool.True, PyBool.False, PyBool.False);
-        var sentry = Assert.IsType<PyObject>(await Call("GetTowerSentrySettings", new PyLong(tower)));
-        var sentryFields = Assert.IsType<PyDict>(sentry.Args);
-        var sentryHeader = Assert.IsType<PyList>(Field(sentryFields, "header"));
+        var sentryReply = await Call("GetTowerSentrySettings", new PyLong(tower));
+        var sentry = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(sentryReply)));
+        Assert.Equal(ObjectExKind.Ex2, sentry.Kind);
+        var constructor = Assert.IsType<PyTuple>(sentry.Header).Items;
+        Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"), Assert.Single(Assert.IsType<PyTuple>(constructor[0]).Items));
+        var sentryFields = Assert.IsType<PyTuple>(constructor[1]).Items;
+        var sentryHeader = Assert.IsType<PyList>(sentryFields[0]);
         Assert.Equal(new[] { "standing", "status", "statusDrop", "war", "standingOwnerID" },
             sentryHeader.Items.Select(JsSemantics.StringValue));
-        var sentryLine = Assert.IsType<PyList>(Field(sentryFields, "line"));
+        var sentryLine = Assert.IsType<PyList>(sentryFields[1]);
         Assert.Equal(5.5, Assert.IsType<PyReal>(sentryLine.Items[0]).Value);
         Assert.Equal(-2.5, Assert.IsType<PyReal>(sentryLine.Items[1]).Value);
         Assert.Equal(PyBool.True, sentryLine.Items[2]);

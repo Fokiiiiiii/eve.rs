@@ -150,8 +150,8 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
         profileSession.Set("corpid", new PyLong(ownerCorporationId));
         profileSession.Set("corprole", new PyLong(2048));
         var profiles = Assert.IsType<PyList>(await profilesService.CallAsync(Call(profileSession, "GetProfiles")));
-        var defaultProfile = Assert.IsType<PyObjectEx>(Assert.Single(profiles.Items));
-        var profileId = Assert.IsType<PyInt>(defaultProfile.Dict.Single(entry => Assert.IsType<PyStr>(entry.Key).Value == "profileID").Value).Value;
+        var defaultProfile = Assert.IsType<PyDict>(Assert.IsType<PyObject>(Assert.Single(profiles.Items)).Args);
+        var profileId = Assert.IsType<PyInt>(defaultProfile.Entries.Single(entry => Assert.IsType<PyStr>(entry.Key).Value == "profileID").Value).Value;
         const decimal structureFee = 425_000m;
         await profilesService.CallAsync(Call(profileSession, "SaveProfileSettings",
             new PyLong(profileId), new PyList([new PyList([new PyInt(23), new PyReal((double)structureFee), new PyInt(0)])])));

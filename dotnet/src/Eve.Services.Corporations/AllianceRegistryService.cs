@@ -81,9 +81,7 @@ public AllianceRegistryService(CorporationStore store, PgCharacterStore characte
     private static PyValue AllianceRow(Alliance a,long memberCount)
     {
         var fields = AllianceFields(a,memberCount);
-        return new PyObject(new PyStr("util.Row"),Py.Dict(
-            ("header",Py.Tuple([.. AllianceHeader.Select(name => (PyValue)new PyStr(name))])),
-            ("line",Py.Tuple([.. fields.Select(field => field.Value)]))));
+        return Py.Row(AllianceHeader, fields.Select(field => field.Value));
     }
 
     private long AllianceMembershipDays(long startedMs)
@@ -1094,17 +1092,10 @@ private static double RelationshipValue(PyValue value)
         return ids.Distinct().ToArray();
     }
 
-    private static PyValue EveOwnerRow(long ownerId, string ownerName, int typeId, int gender)
-    {
-        var header = Py.Tuple(
-            new PyStr("ownerID"), new PyStr("ownerName"), new PyStr("typeID"),
-            new PyStr("gender"), new PyStr("ownerNameID"));
-        var line = Py.Tuple(
+    private static PyValue EveOwnerRow(long ownerId, string ownerName, int typeId, int gender) =>
+        Py.Row(["ownerID", "ownerName", "typeID", "gender", "ownerNameID"], [
             CorporationWire.Id(ownerId), new PyWString(ownerName), new PyInt(typeId),
-            new PyInt(gender), PyNone.Instance);
-        return new PyObject(new PyStr("util.Row"),
-            Py.Dict(("header", header), ("line", line)));
-    }
+            new PyInt(gender), PyNone.Instance]);
 
     [Method("MachoResolveObject")]
     public async ValueTask<PyValue> MachoResolveObject(ServiceCall call) =>
@@ -1134,10 +1125,7 @@ private static double RelationshipValue(PyValue value)
         var authority = await RequireAllianceMember(call);
         var bulletins = await store.AllianceBulletinsAsync(authority.Alliance, call.Cancellation);
         var descriptor = AllianceBulletinDescriptor;
-        return new PyObject(new PyStr("carbon.common.script.sys.crowset.CRowset"), Py.Dict(
-            ("header", descriptor.Header),
-            ("RowClass", new PyToken("util.Row")),
-            ("lines", new PyList([.. bulletins.Select(bulletin => AllianceBulletinRow(descriptor, bulletin))]))));
+        return Py.CRowset(descriptor, bulletins.Select(bulletin => AllianceBulletinRow(descriptor, bulletin)));
     }
 
     [Method("GetBulletinEntries")]

@@ -195,11 +195,7 @@ public class MarketRpcTests
         Assert.Equal(new PyLong(r.Station.Id), Field(stationDetails, "sessionInfoValue"));
         foreach (var asks in new[] { stationAsks, await seat.Proxy.GetSystemAsks(Call(seat.Session, "GetSystemAsks", 2)) })
         {
-            var row = Assert.IsType<PyObject>(Assert.Single(Assert.IsType<PyDict>(Received(asks)).Entries).Value);
-            Assert.Equal("util.Row", Eve.Macho.JsSemantics.PlainText(row.Name));
-            var fields = Assert.IsType<PyDict>(row.Args);
-            PyValue Field(string name) => fields.Entries.Single(entry => Eve.Macho.JsSemantics.PlainText(entry.Key) == name).Value;
-            var line = Assert.IsType<PyTuple>(Field("line"));
+            var line = MarketStructureWireTests.DecodeAskLine(Assert.Single(Assert.IsType<PyDict>(Received(asks)).Entries).Value);
             Assert.Equal(10, Num(line.Items[0]));
             Assert.Equal(100, Num(line.Items[1]));
             Assert.Equal(Tritanium, Num(line.Items[2]));

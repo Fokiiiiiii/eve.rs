@@ -35,6 +35,13 @@ public static class IndustryRules
     public static bool IsPersonalStationLocation(long facilityId, long locationId, int flag) =>
         locationId == facilityId && flag == PersonalStationHangarFlag;
 
+    public static int? ContainerContentsFlag(int groupId) => groupId switch
+    {
+        448 => 64, // flagUnlocked: locked stacks in station containers are not job inputs.
+        12 or 340 or 649 => Eve.Inventory.ItemFlags.InSpace, // flagNone inside other supported containers.
+        _ => null,
+    };
+
     /// <summary>The client's flagCorpDeliveries (inventorycommon/const.py) and corporation hangar divisions 1..7.</summary>
     public const int CorporationDeliveriesFlag = 62;
     public const int CorporationHangarFirstFlag = 115;

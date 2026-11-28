@@ -363,6 +363,8 @@ public sealed class WarsInfoMgrServiceTests
 
 public class CorporationProtocolTests
 {
+    private const string WarRowsetName = "carbon.common.script.sys.crowset.CRowset";
+
     private sealed class PacketSink : IPacketSink
     {
         public List<PyValue> Packets { get; } = [];
@@ -372,19 +374,46 @@ public class CorporationProtocolTests
     private static ServiceCall Call(ClientSession session,string method,params PyValue[] args) => new() { Session=session,Method=method,Args=args };
     private static PyValue Field(PyValue value,string key) => Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries.Single(e => e.Key == new PyStr(key)).Value;
 
-private static PyValue RowField(PyValue value,string key)
-{
-    var row = Assert.IsType<PyObject>(value);
-    Assert.Equal("util.Row",Assert.IsType<PyStr>(row.Name).Value);
-    var header = Assert.IsType<PyTuple>(Field(value,"header")).Items;
-    var values = Assert.IsType<PyTuple>(Field(value,"line")).Items;
-    var index = header.Select((field,index) => (field,index))
-        .Single(pair => pair.field == new PyStr(key)).index;
-    return values[index];
-}
+    private static (IReadOnlyList<PyValue> Header, IReadOnlyList<PyValue> Values) DecodeRow(PyValue value)
+    {
+        var row = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(value)));
+        Assert.Equal(ObjectExKind.Ex2, row.Kind);
+        var constructor = Assert.IsType<PyTuple>(row.Header).Items;
+        Assert.Equal(2, constructor.Count);
+        Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"), Assert.Single(Assert.IsType<PyTuple>(constructor[0]).Items));
+        var args = Assert.IsType<PyTuple>(constructor[1]).Items;
+        Assert.Equal(2, args.Count);
+        var header = Assert.IsType<PyList>(args[0]).Items;
+        var values = Assert.IsType<PyList>(args[1]).Items;
+        Assert.Equal(header.Count, values.Count);
+        return (header, values);
+    }
+
+    private static PyValue RowField(PyValue value, string key)
+    {
+        var (header, values) = DecodeRow(value);
+        var index = header.Select((field, index) => (field, index))
+            .Single(pair => Eve.Macho.JsSemantics.StringValue(pair.field) == key).index;
+        return values[index];
+    }
+
+    private static PyObjectEx CheckCRowset(PyValue value)
+    {
+        var decoded = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(value)));
+        Assert.Equal(ObjectExKind.Ex2, decoded.Kind);
+        var header = Assert.IsType<PyTuple>(decoded.Header).Items;
+        Assert.Equal(new PyToken(WarRowsetName), Assert.Single(Assert.IsType<PyTuple>(header[0]).Items));
+        var state = Assert.IsType<PyDict>(header[1]);
+        var descriptor = Descriptor.FromHeader(Assert.Single(state.Entries,
+            entry => Eve.Macho.JsSemantics.StringValue(entry.Key) == "header").Value);
+        Assert.All(decoded.List, row => Assert.Equal(descriptor.Columns.ToArray(), Assert.IsType<PyPackedRow>(row).Descriptor.Columns.ToArray()));
+        var original = Assert.IsType<PyObjectEx>(value);
+        Assert.Equal(original.List.Count, decoded.List.Count);
+        return original;
+    }
 
     private static IReadOnlyList<PyValue> Lines(PyValue rowset) =>
-        Assert.IsType<PyList>(Field(rowset, "lines")).Items;
+        rowset is PyObjectEx ? CheckCRowset(rowset).List : Assert.IsType<PyList>(Field(rowset, "lines")).Items;
 
     private static IReadOnlyList<PyValue> RowValues(PyValue row) => row switch
     {
@@ -451,11 +480,9 @@ private static PyValue RowField(PyValue value,string key)
         Assert.Equal(new PyLong(CorporationRoles.All),session.Get("corprole"));
         var registry = new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now);
         var row = await registry.GetCorporation(Call(session,"GetCorporation"));
-        var header = Assert.IsType<PyTuple>(Field(row,"header")).Items;
-        var line = Assert.IsType<PyTuple>(Field(row,"line")).Items;
+        var (header, line) = DecodeRow(row);
         Assert.Equal(51,header.Count);
-        Assert.Equal(header.Count,line.Count);
-        Assert.Equal(new PyStr("corporationID"),header[0]);
+        Assert.Equal("corporationID", Eve.Macho.JsSemantics.StringValue(header[0]));
         Assert.Equal(new PyInt(corp.Id),line[0]);
         var decoded = MarshalCodec.Decode(MarshalCodec.Encode(await registry.GetMember(Call(session,"GetMember",new PyInt(founder)))));
         var packed = Assert.IsType<PyPackedRow>(decoded);
@@ -1064,7 +1091,7 @@ private static PyValue RowField(PyValue value,string key)
         Assert.Same(PyBool.True,await Rpc(founderSession,"UpdateCorporationAbilities"));
         Assert.Equal(100,(await rig.Store.GetAsync(corporation.Id))!.MemberLimit);
         Assert.False((await rig.Store.GetAsync(corporation.Id))!.Settings.GetProperty("applicationsEnabled").GetBoolean());
-        var corporationRow = Assert.IsType<PyObject>(await Rpc(founderSession,"GetCorporation"));
+        var corporationRow = await Rpc(founderSession,"GetCorporation");
         Assert.Equal(new PyInt(100),RowField(corporationRow,"memberLimit"));
         Assert.Equal(new PyInt(1),RowField(corporationRow,"memberCount"));
         Assert.Empty(founderSink.Packets);
@@ -1353,17 +1380,9 @@ private static PyValue RowField(PyValue value,string key)
                 Py.Number(0.05),new PyInt(419),PyNone.Instance,PyNone.Instance,new PyInt(1),new PyInt(2),new PyInt(3),
                 new PyStr("Verdana"),new PyInt(1),PyBool.True,Py.Number(0.02)]
         };
-        static PyValue RowField(PyValue row,string name)
-        {
-            var header = Assert.IsType<PyTuple>(Field(row,"header")).Items;
-            var values = Assert.IsType<PyTuple>(Field(row,"line")).Items;
-            var index = header.Select((value,i) => (value,i)).Single(pair => pair.value == new PyStr(name)).i;
-            return values[index];
-        }
-
         var first = await service.CallAsync(call);
         var corporationId = Assert.IsType<PyInt>(RowField(first,"corporationID")).Value;
-        Assert.Equal(new PyStr("RPC Founded"),RowField(first,"corporationName"));
+        Assert.Equal("RPC Founded", Eve.Macho.JsSemantics.StringValue(RowField(first,"corporationName")));
         Assert.Equal(corporationId,(await rig.Store.MemberAsync(founder))!.CorporationId);
         var manager = (IService)new CorpMgrService(rig.Store,rig.Characters);
         var publicRow = await manager.CallAsync(Call(session,"GetCorporations",new PyInt(corporationId)));
@@ -1843,7 +1862,7 @@ private static PyValue RowField(PyValue value,string key)
             session, "GetAggressionSettingsForCorps", new PyList([new PyInt(corporation.Id)]))));
         Assert.Equal(new PyLong(987654321), Field(Assert.Single(aggressionByCorporation.Entries).Value, "_enableAfter"));
 
-        var locations = Assert.IsType<PyObject>(CachedPayload(await service.GetAssetInventory(Call(
+        var locations = CheckCRowset(CachedPayload(await service.GetAssetInventory(Call(
             session, "GetAssetInventory", new PyInt(corporation.Id), new PyStr("property")))));
         var locationRows = Lines(locations);
         Assert.Equal(2, locationRows.Count());
@@ -1853,7 +1872,7 @@ private static PyValue RowField(PyValue value,string key)
         Assert.Equal(new PyLong(30000142), locationValues[1]);
         Assert.Equal(new PyInt(1531), locationValues[2]);
 
-        var inventory = Assert.IsType<PyObject>(CachedPayload(await service.GetAssetInventoryForLocation(Call(
+        var inventory = CheckCRowset(CachedPayload(await service.GetAssetInventoryForLocation(Call(
             session, "GetAssetInventoryForLocation",
             new PyInt(corporation.Id), new PyLong(stationId), new PyStr("property")))));
         var itemValues = RowValues(Assert.Single(Lines(inventory)));
@@ -1867,21 +1886,21 @@ private static PyValue RowField(PyValue value,string key)
         Assert.Equal(new PyInt(tritanium.CategoryId), itemValues[7]);
         Assert.Equal(new PyWString("corporate stack"), itemValues[8]);
 
-        var search = Assert.IsType<PyObject>(CachedPayload(await service.SearchAssets(Call(
+        var search = CheckCRowset(CachedPayload(await service.SearchAssets(Call(
             session, "SearchAssets", new PyStr("property"), new PyInt(0), new PyInt(0),
             new PyInt(34), new PyInt(3)))));
         Assert.Equal(new PyLong(stationId), RowValues(Assert.Single(Lines(search)))[0]);
-        var secondLocationSearch = Assert.IsType<PyObject>(CachedPayload(await service.SearchAssets(Call(
+        var secondLocationSearch = CheckCRowset(CachedPayload(await service.SearchAssets(Call(
             session, "SearchAssets", new PyStr("property"), new PyInt(0), new PyInt(0),
             new PyInt(35), new PyInt(7)))));
         Assert.Equal(new PyLong(stationId + 1), RowValues(Assert.Single(Lines(secondLocationSearch)))[0]);
 
-        var deliveries = Assert.IsType<PyObject>(CachedPayload(await service.GetAssetInventory(Call(
+        var deliveries = CheckCRowset(CachedPayload(await service.GetAssetInventory(Call(
             session, "GetAssetInventory", new PyInt(corporation.Id), new PyStr("deliveries")))));
         var deliveryLocation = RowValues(Assert.Single(Lines(deliveries)));
         Assert.Equal(new PyLong(stationId), deliveryLocation[0]);
         Assert.Equal(new PyInt(1), deliveryLocation[3]);
-        var deliveryItems = Assert.IsType<PyObject>(CachedPayload(await service.GetAssetInventoryForLocation(Call(
+        var deliveryItems = CheckCRowset(CachedPayload(await service.GetAssetInventoryForLocation(Call(
             session, "GetAssetInventoryForLocation",
             new PyInt(corporation.Id), new PyLong(stationId), new PyStr("deliveries")))));
         Assert.Equal(new PyLong(deliveryItemId), RowValues(Assert.Single(Lines(deliveryItems)))[0]);
@@ -3288,8 +3307,7 @@ private static PyValue RowField(PyValue value,string key)
         Assert.All(simpleRows,row => Assert.Equal(13,row.Items.Count));
         Assert.Contains(simpleRows,row => row.Items[0] == new PyInt(member));
         var detailed = await service.CallAsync(Call(session,"GetMemberTrackingInfo"));
-        Assert.IsType<PyObject>(detailed);
-        Assert.NotEmpty(MarshalCodec.Encode(detailed));
+        Assert.Equal(2, CheckCRowset(detailed).List.Count);
 
         await rig.Store.SetVoteShareholderAsync(corp.Id,corp.Id,6);
         await rig.Store.SetVoteShareholderAsync(corp.Id,member,4);
@@ -3435,14 +3453,14 @@ private static PyValue RowField(PyValue value,string key)
         Assert.Single(await rig.ReopenStore().RecruitmentAdsAsync(corp.Id));
 
         var ads = Assert.IsType<PyList>(await service.CallAsync(Call(session,"GetRecruitmentAdsForCorporation")));
-        var row = Assert.IsType<PyObject>(Assert.Single(ads.Items));
-        var header = Assert.IsType<PyList>(Field(row,"header"));
-        var line = Assert.IsType<PyList>(Field(row,"line"));
-        Assert.Equal(14,header.Items.Count);
-        Assert.Equal(new PyStr("adID"),header.Items[0]);
-        Assert.Equal(new PyInt(adId),line.Items[0]);
-        Assert.Equal(new PyWString("Join Recruit Works"),line.Items[7]);
-        Assert.Equal(new PyInt(0),line.Items[13]);
+        var (header, line) = DecodeRow(Assert.Single(ads.Items));
+        Assert.Equal(14,header.Count);
+        Assert.Equal("adID", Eve.Macho.JsSemantics.StringValue(header[0]));
+        Assert.Equal(new PyInt(adId),line[0]);
+        Assert.Equal(new PyWString("Join Recruit Works"),line[7]);
+        Assert.Equal(new PyInt(0),line[13]);
+        var selectedAd = await service.CallAsync(Call(session,"GetRecruitmentAd",new PyInt(corp.Id),new PyInt(adId)));
+        Assert.Equal(new PyInt(adId), RowField(selectedAd, "adID"));
 
         var searchArgs = new PyValue[]
         {
@@ -3450,7 +3468,7 @@ private static PyValue RowField(PyValue value,string key)
             new PyInt(10),Py.Number(0.1),Py.Number(0.1),new PyInt(8),new PyInt(16)
         };
         var matches = Assert.IsType<PyList>(await service.CallAsync(Call(session,"SearchCorpAds",searchArgs)));
-        Assert.Single(matches.Items);
+        Assert.Equal(new PyInt(adId), RowField(Assert.Single(matches.Items), "adID"));
         searchArgs[0] = new PyInt(8);
         Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(Call(session,"SearchCorpAds",searchArgs))).Items);
 
@@ -3597,14 +3615,13 @@ private static PyValue RowField(PyValue value,string key)
         }));
         Assert.Equal(bulletinId,namedBulletinUpdate);
         Assert.Single(await rig.Store.CorporationBulletinsAsync(corp.Id));
-        var bulletinRows = Assert.IsType<PyObject>(await Rpc(session,"GetBulletins"));
-        Assert.NotEmpty(MarshalCodec.Encode(bulletinRows));
-        Assert.Single(Assert.IsType<PyList>(Field(bulletinRows,"lines")).Items);
+        var bulletinRows = CheckCRowset(await Rpc(session,"GetBulletins"));
+        Assert.Single(bulletinRows.List);
         Assert.IsType<PyPackedRow>(await Rpc(session,"GetBulletin",bulletinId));
         Assert.Equal(MarshalCodec.Encode(bulletinRows),MarshalCodec.Encode(await Rpc(session,"GetBulletinEntries")));
         var reopened = (IService)new CorpRegistryService(rig.ReopenStore(),rig.Characters,() => rig.Now);
         Assert.Single(Assert.IsType<PyDict>(await reopened.CallAsync(Call(session,"GetCorporateContacts"))).Entries);
-        Assert.Single(Assert.IsType<PyList>(Field(await reopened.CallAsync(Call(session,"GetBulletins")),"lines")).Items);
+        Assert.Single(CheckCRowset(await reopened.CallAsync(Call(session,"GetBulletins"))).List);
         var extraBulletinIds = new List<PyInt>();
         for (var index = 1; index < 9; index++)
         {
@@ -3660,7 +3677,7 @@ private static PyValue RowField(PyValue value,string key)
         Assert.IsType<PyInt>(await Rpc(session,"UpdateBulletin",bulletinId,new PyWString("Ops updated"),new PyWString("Complete")));
         Assert.IsType<PyNone>(await Rpc(session,"UpdateBulletinOrder",new PyList([bulletinId])));
         Assert.IsType<PyNone>(await Rpc(session,"DeleteBulletin",bulletinId));
-        Assert.Empty(Assert.IsType<PyList>(Field(await Rpc(session,"GetBulletins"),"lines")).Items);
+        Assert.Empty(CheckCRowset(await Rpc(session,"GetBulletins")).List);
         Assert.IsType<PyNone>(await Rpc(session,"RemoveCorporateContacts",new PyList([new PyInt(contactId)])));
         Assert.Empty(Assert.IsType<PyDict>(await Rpc(session,"GetCorporateContacts")).Entries);
         Assert.Empty(Assert.IsType<PyList>(await Rpc(session,"GetPendingAutoKicks")).Items);
@@ -3744,12 +3761,8 @@ private static PyValue RowField(PyValue value,string key)
         session.CharacterId = founder;
         var service = (IService)new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now);
 
-        var kills = Assert.IsType<PyObject>(await service.CallAsync(Call(session,"GetRecentKills",new PyInt(10))));
-        Assert.Empty(Assert.IsType<PyList>(Field(kills,"lines")).Items);
-        Assert.NotEmpty(MarshalCodec.Encode(kills));
-        var losses = Assert.IsType<PyObject>(await service.CallAsync(Call(session,"GetRecentLosses",new PyInt(10))));
-        Assert.Empty(Assert.IsType<PyList>(Field(losses,"lines")).Items);
-        Assert.NotEmpty(MarshalCodec.Encode(losses));
+        Assert.Empty(CheckCRowset(await service.CallAsync(Call(session,"GetRecentKills",new PyInt(10)))).List);
+        Assert.Empty(CheckCRowset(await service.CallAsync(Call(session,"GetRecentLosses",new PyInt(10)))).List);
     }
 
     [PgFact]
@@ -3789,17 +3802,16 @@ private static PyValue RowField(PyValue value,string key)
         Assert.Equal("CORPORATION_KILLMAIL_PAGE_LIMIT_EXCEEDED",negative.Code);
         Assert.Empty(requests);
 
-        var kills = Assert.IsType<PyObject>(await service.CallAsync(Call(session,"GetRecentKills",new PyInt(10),new PyInt(8000))));
-        var killRows = Assert.IsType<PyList>(Field(kills,"lines"));
-        var kill = Assert.IsType<PyPackedRow>(Assert.Single(killRows.Items));
+        var kills = CheckCRowset(await service.CallAsync(Call(session,"GetRecentKills",new PyInt(10),new PyInt(8000))));
+        var kill = Assert.IsType<PyPackedRow>(Assert.Single(kills.List));
         Assert.Equal(25,kill.Values.Count);
         Assert.Equal(new PyInt(7001),kill.Values[0]);
         Assert.Equal(new PyInt(corp.Id),kill.Values[8]);
         Assert.Equal(new PyWString("serialized"),kill.Values[13]);
         Assert.Equal(new PyLong(133700000000000000L),kill.Values[14]);
 
-        var losses = Assert.IsType<PyObject>(await service.CallAsync(Call(session,"GetRecentLosses",new PyInt(5),new PyInt(7000))));
-        Assert.Single(Assert.IsType<PyList>(Field(losses,"lines")).Items);
+        var losses = CheckCRowset(await service.CallAsync(Call(session,"GetRecentLosses",new PyInt(5),new PyInt(7000))));
+        Assert.Single(losses.List);
         Assert.Equal(new[]
         {
             (corp.Id,false,10,(long?)8000),

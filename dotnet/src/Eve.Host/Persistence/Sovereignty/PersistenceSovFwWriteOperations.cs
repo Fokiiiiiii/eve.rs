@@ -197,6 +197,7 @@ public sealed class PersistenceSovFwWriteOperations(
             hub.AllianceId is not > 0)
             return Eve.Marshal.PyBool.False;
 
+        Eve.Marshal.MarshalCodec.ValidateTreeProjection(configuration);
         var payload = ToJson(configuration);
         if (payload is null || !TargetsSameAlliance(payload, snapshot["systems"] as JsonObject, hub.AllianceId.Value))
             return Eve.Marshal.PyBool.False;

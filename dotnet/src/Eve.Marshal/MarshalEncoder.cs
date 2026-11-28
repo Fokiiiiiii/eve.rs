@@ -6,18 +6,19 @@ internal sealed class MarshalEncoder
 {
     private static readonly Dictionary<string, byte> TableIndex = BuildTableIndex();
 
-    private sealed class SharedDescriptor(int opcodePosition, int firstSeenOrder)
+    private sealed class SharedValue(int opcodePosition, byte opcode)
     {
         public int OpcodePosition { get; } = opcodePosition;
-        public int FirstSeenOrder { get; } = firstSeenOrder;
+        public byte Opcode { get; } = opcode;
         public int? ReferenceId { get; set; }
     }
 
-    private readonly Dictionary<PyObjectEx, SharedDescriptor> _rowDescriptors = new(ReferenceEqualityComparer.Instance);
-    private readonly List<SharedDescriptor> _referencedRowDescriptors = [];
+    private readonly Dictionary<PyValue, SharedValue?> _active = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<PyValue, SharedValue> _shared = new(ReferenceEqualityComparer.Instance);
+    private readonly List<SharedValue> _references = [];
     private readonly int _mapCountPosition;
     private int _depth;
-    private int _descriptorOrder;
+    private PyValue? _parent;
     private bool _completed;
 
     public MarshalEncoder(ByteBuffer output, int depth = 0)
@@ -29,7 +30,7 @@ internal sealed class MarshalEncoder
 
     public ByteBuffer Out { get; }
 
-    /// <summary>Appends the save-table indexes for descriptors referenced in this marshal stream.</summary>
+    /// <summary>Appends the save-table indexes in the order of their saved opcodes.</summary>
     public void Complete()
     {
         if (_completed)
@@ -37,15 +38,15 @@ internal sealed class MarshalEncoder
             throw MarshalException.Unencodable("marshal stream encoder was completed more than once");
         }
         _completed = true;
-        if (_referencedRowDescriptors.Count == 0)
+        if (_references.Count == 0)
         {
             return;
         }
 
-        Out.SetUInt32(_mapCountPosition, (uint)_referencedRowDescriptors.Count);
-        foreach (var descriptor in _referencedRowDescriptors.OrderBy(descriptor => descriptor.FirstSeenOrder))
+        Out.SetUInt32(_mapCountPosition, (uint)_references.Count);
+        foreach (var value in _references.OrderBy(value => value.OpcodePosition))
         {
-            Out.WriteUInt32((uint)descriptor.ReferenceId!.Value);
+            Out.WriteUInt32((uint)value.ReferenceId!.Value);
         }
     }
 
@@ -231,6 +232,29 @@ internal sealed class MarshalEncoder
         {
             throw MarshalException.TooDeep();
         }
+        var compound = PyValueStructure.IsCompound(value);
+        if (compound)
+        {
+            if (value is PyTuple && ReferenceEquals(value, _parent))
+                throw MarshalException.Unencodable("a tuple cannot contain itself directly");
+            if (_shared.TryGetValue(value, out var shared))
+            {
+                WriteReference(shared);
+                return;
+            }
+            if (_active.TryGetValue(value, out var open))
+            {
+                if (open is null)
+                    throw MarshalException.Unencodable("cycle through a value whose save slot is not available");
+                _shared.Add(value, open);
+                WriteReference(open);
+                return;
+            }
+            _active.Add(value, null);
+        }
+
+        var parent = _parent;
+        _parent = value;
         _depth++;
         try
         {
@@ -239,7 +263,30 @@ internal sealed class MarshalEncoder
         finally
         {
             _depth--;
+            _parent = parent;
+            if (compound)
+                _active.Remove(value);
         }
+    }
+
+    private void Publish(PyValue value, int opcodePosition, byte opcode)
+    {
+        var entry = new SharedValue(opcodePosition, opcode);
+        _active[value] = entry;
+        if (value is PyObjectEx obj && IsRowDescriptor(obj))
+            _shared.Add(value, entry);
+    }
+
+    private void WriteReference(SharedValue value)
+    {
+        if (value.ReferenceId is null)
+        {
+            value.ReferenceId = _references.Count + 1;
+            _references.Add(value);
+            Out.Set(value.OpcodePosition, (byte)(value.Opcode | Wire.SaveMask));
+        }
+        Out.Write(Op.SavedStreamElement);
+        Size(value.ReferenceId.Value);
     }
 
     private void ValueInner(PyValue value)
@@ -292,6 +339,9 @@ internal sealed class MarshalEncoder
                 SizedText(Op.Token, text.Value);
                 break;
             case PyTuple tuple:
+                var tupleOpcode = tuple.Items.Count switch { 1 => Op.OneTuple, 2 => Op.TwoTuple, _ => Op.Tuple };
+                if (tuple.Items.Count != 0)
+                    Publish(tuple, Out.Length, tupleOpcode);
                 switch (tuple.Items.Count)
                 {
                     case 0:
@@ -314,6 +364,8 @@ internal sealed class MarshalEncoder
                 }
                 break;
             case PyList list:
+                if (list.Items.Count != 0)
+                    Publish(list, Out.Length, list.Items.Count == 1 ? Op.OneList : Op.List);
                 switch (list.Items.Count)
                 {
                     case 0:
@@ -334,14 +386,17 @@ internal sealed class MarshalEncoder
                 }
                 break;
             case PyDict dict:
+                Publish(dict, Out.Length, Op.Dict);
                 Out.Write(Op.Dict);
                 Size(dict.Entries.Count);
                 // The wire stores each pair value first, then key.
                 Pairs(dict.Entries, valueFirst: true);
                 break;
             case PyObject obj:
+                var objectPosition = Out.Length;
                 Out.Write(Op.Object);
                 Value(obj.Name);
+                Publish(obj, objectPosition, Op.Object);
                 Value(obj.Args);
                 break;
             case PyObjectEx ex:
@@ -388,27 +443,11 @@ internal sealed class MarshalEncoder
 
     private void ObjectEx(PyObjectEx value)
     {
-        if (IsRowDescriptor(value) && _rowDescriptors.TryGetValue(value, out var known))
-        {
-            if (known.ReferenceId is null)
-            {
-                known.ReferenceId = _referencedRowDescriptors.Count + 1;
-                _referencedRowDescriptors.Add(known);
-                Out.Set(known.OpcodePosition, (byte)(Op.ObjectEx1 | Wire.SaveMask));
-            }
-            Out.Write(Op.SavedStreamElement);
-            Size(known.ReferenceId.Value);
-            return;
-        }
-
-        var isRowDescriptor = IsRowDescriptor(value);
         var opcodePosition = Out.Length;
-        Out.Write(value.Kind == ObjectExKind.Ex1 ? Op.ObjectEx1 : Op.ObjectEx2);
-        if (isRowDescriptor)
-        {
-            _rowDescriptors.Add(value, new SharedDescriptor(opcodePosition, _descriptorOrder++));
-        }
+        var opcode = value.Kind == ObjectExKind.Ex1 ? Op.ObjectEx1 : Op.ObjectEx2;
+        Out.Write(opcode);
         Value(value.Header);
+        Publish(value, opcodePosition, opcode);
         for (var index = 0; index < value.List.Count; index++)
         {
             Value(value.List[index]);

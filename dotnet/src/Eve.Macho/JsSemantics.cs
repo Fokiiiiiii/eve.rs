@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using Eve.Marshal;
 
@@ -82,24 +83,38 @@ public static class JsSemantics
     private static string TupleString(PyTuple tuple)
     {
         var text = new StringBuilder();
-        AppendTuple(text, tuple, 0);
+        var remaining = MarshalCodec.MaxDecodedAllocationUnits;
+        AppendTuple(text, tuple, new HashSet<PyTuple>(ReferenceEqualityComparer.Instance), ref remaining);
         return text.ToString();
     }
 
-    private static void AppendTuple(StringBuilder text, PyTuple tuple, int depth)
+    private static void AppendTuple(StringBuilder text, PyTuple tuple, HashSet<PyTuple> path, ref int remaining)
     {
-        if (depth >= MarshalCodec.MaxDepth)
+        // Array.join renders an array already on the current join path as empty.
+        if (!path.Add(tuple))
+            return;
+        if (path.Count > MarshalCodec.MaxDepth)
             throw new MarshalException(MarshalErrorKind.TooDeep, "tuple key nested too deeply");
 
         for (var i = 0; i < tuple.Items.Count; i++)
         {
+            if (--remaining < 0)
+                throw new MarshalException(MarshalErrorKind.AllocationBudgetExceeded, "tuple key expands beyond the value limit");
             if (i > 0)
-                text.Append(',');
+                AppendTupleText(text, ",");
             if (tuple.Items[i] is PyTuple nested)
-                AppendTuple(text, nested, depth + 1);
+                AppendTuple(text, nested, path, ref remaining);
             else
-                text.Append(ToJsString(tuple.Items[i]));
+                AppendTupleText(text, ToJsString(tuple.Items[i]));
         }
+        path.Remove(tuple);
+    }
+
+    private static void AppendTupleText(StringBuilder text, string part)
+    {
+        if (part.Length > (64 << 20) - text.Length)
+            throw new MarshalException(MarshalErrorKind.AllocationBudgetExceeded, "tuple key expands beyond the text limit");
+        text.Append(part);
     }
 
     /// <summary>
@@ -108,7 +123,85 @@ public static class JsSemantics
     /// back as an integer) and every 64-bit or larger integer to a BigInt (written back as a long). A
     /// service that returns received values must do the same to stay byte-compatible.
     /// </summary>
-    public static PyValue AsReceived(PyValue value)
+    public static PyValue AsReceived(PyValue value) => IsReceivedContainer(value)
+        ? new ReceivedGraph().Convert(value)
+        : ReceivedLeaf(value);
+
+    private static bool IsReceivedContainer(PyValue value) => value is PyTuple or PyList or PyDict or PyObject
+        or PyObjectEx or PySubStruct or PySubStream { Decoded: not null };
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Complete")]
+    private static extern void CompleteObject(PyObject instance, PyValue args);
+
+    private sealed class ReceivedGraph
+    {
+        private readonly Dictionary<PyValue, PyValue> _values = new(ReferenceEqualityComparer.Instance);
+        private readonly Queue<Action> _fill = new();
+
+        public PyValue Convert(PyValue value)
+        {
+            var result = Copy(value);
+            while (_fill.TryDequeue(out var fill))
+                fill();
+            return result;
+        }
+
+        private PyValue Copy(PyValue value, int depth = 0)
+        {
+            if (_values.TryGetValue(value, out var existing))
+                return existing;
+            if (depth >= MarshalCodec.MaxDepth)
+                throw new MarshalException(MarshalErrorKind.TooDeep, "received value nested too deeply");
+
+            // Publish a shell before filling its mutable slots, just like the decoder.
+            var converted = value switch
+            {
+                PyTuple tuple => new PyTuple(Items(tuple.Items)),
+                PyList list => new PyList(Items(list.Items)),
+                PyDict dict => new PyDict(Entries(dict.Entries)),
+                PyObject obj => Object(obj, depth),
+                PyObjectEx ex => new PyObjectEx(ex.Kind, Copy(ex.Header, depth + 1), Items(ex.List), Entries(ex.Dict)),
+                PySubStruct inner => new PySubStruct(Copy(inner.Value, depth + 1)),
+                PySubStream { Decoded: { } decoded } => new PySubStream(Copy(decoded, depth + 1)),
+                _ => ReceivedLeaf(value),
+            };
+            _values.Add(value, converted);
+            return converted;
+        }
+
+        private PyObject Object(PyObject obj, int depth)
+        {
+            var result = new PyObject(Copy(obj.Name, depth + 1), PyNone.Instance);
+            _fill.Enqueue(() => CompleteObject(result, Copy(obj.Args)));
+            return result;
+        }
+
+        private PyValue[] Items(IReadOnlyList<PyValue> items)
+        {
+            var result = new PyValue[items.Count];
+            if (result.Length != 0)
+                _fill.Enqueue(() =>
+                {
+                    for (var i = 0; i < result.Length; i++)
+                        result[i] = Copy(items[i]);
+                });
+            return result;
+        }
+
+        private KeyValuePair<PyValue, PyValue>[] Entries(IReadOnlyList<KeyValuePair<PyValue, PyValue>> entries)
+        {
+            var result = new KeyValuePair<PyValue, PyValue>[entries.Count];
+            if (result.Length != 0)
+                _fill.Enqueue(() =>
+                {
+                    for (var i = 0; i < result.Length; i++)
+                        result[i] = new(Copy(entries[i].Key), Copy(entries[i].Value));
+                });
+            return result;
+        }
+    }
+
+    private static PyValue ReceivedLeaf(PyValue value)
     {
         switch (value)
         {
@@ -125,24 +218,6 @@ public static class JsSemantics
                 return big.Value >= long.MinValue && big.Value <= long.MaxValue
                     ? new PyLong((long)big.Value)
                     : throw new MarshalException(MarshalErrorKind.OutOfRange, "value out of range: BigInt beyond int64");
-            case PyTuple tuple:
-                return new PyTuple([.. tuple.Items.Select(AsReceived)]);
-            case PyList list:
-                return new PyList([.. list.Items.Select(AsReceived)]);
-            case PyDict dict:
-                return new PyDict([.. dict.Entries.Select(entry => new KeyValuePair<PyValue, PyValue>(AsReceived(entry.Key), AsReceived(entry.Value)))]);
-            case PyObject obj:
-                return new PyObject(AsReceived(obj.Name), AsReceived(obj.Args));
-            case PyObjectEx ex:
-                return new PyObjectEx(
-                    ex.Kind,
-                    AsReceived(ex.Header),
-                    [.. ex.List.Select(AsReceived)],
-                    [.. ex.Dict.Select(entry => new KeyValuePair<PyValue, PyValue>(AsReceived(entry.Key), AsReceived(entry.Value)))]);
-            case PySubStruct inner:
-                return new PySubStruct(AsReceived(inner.Value));
-            case PySubStream { Decoded: { } decoded }:
-                return new PySubStream(AsReceived(decoded));
             default:
                 return value;
         }

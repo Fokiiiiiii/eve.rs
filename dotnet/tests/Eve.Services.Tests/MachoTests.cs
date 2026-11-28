@@ -204,6 +204,16 @@ public class MachoTests
     }
 
     [Fact]
+    public void A_tuple_key_does_not_join_an_array_already_on_its_path()
+    {
+        var items = new PyValue[1];
+        var outer = new PyTuple(items);
+        items[0] = PyTuple.Of(new PyStr("one"), outer);
+
+        Assert.Equal("one,", JsSemantics.ToJsString(outer));
+    }
+
+    [Fact]
     public void What_the_reference_sends_back_of_a_received_value_is_normalised()
     {
         Assert.Equal(new PyBuffer(new byte[] { 1 }), JsSemantics.AsReceived(new PyBytes(new byte[] { 1 })));
@@ -214,6 +224,23 @@ public class MachoTests
             new PyTuple([new PyBuffer(new byte[] { 1 }), new PyList([new PyInt(3)])]),
             JsSemantics.AsReceived(new PyTuple([new PyBytes(new byte[] { 1 }), new PyList([new PyReal(3.0)])])));
         Assert.Throws<MarshalException>(() => JsSemantics.AsReceived(new PyReal(1e30)));
+    }
+
+    [Fact]
+    public void Normalising_a_received_graph_preserves_cycles_and_shared_references()
+    {
+        var items = new PyValue[2];
+        var list = new PyList(items);
+        var wrapper = new PySubStruct(list);
+        items[0] = wrapper;
+        items[1] = new PyReal(3.0);
+
+        var result = Assert.IsType<PyTuple>(JsSemantics.AsReceived(PyTuple.Of(wrapper, list)));
+        var convertedWrapper = Assert.IsType<PySubStruct>(result.Items[0]);
+        var convertedList = Assert.IsType<PyList>(result.Items[1]);
+        Assert.Same(convertedList, convertedWrapper.Value);
+        Assert.Same(convertedWrapper, convertedList.Items[0]);
+        Assert.Equal(new PyInt(3), convertedList.Items[1]);
     }
 
     [Fact]

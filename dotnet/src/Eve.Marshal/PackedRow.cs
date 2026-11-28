@@ -124,10 +124,11 @@ public sealed record PyPackedRow : PyValue
 
     public IReadOnlyList<PackedColumn> Columns => Descriptor.Columns;
 
-    public bool Equals(PyPackedRow? other) =>
-        other is not null && Descriptor.Equals(other.Descriptor) && Seq.Equal(Values, other.Values);
+    public bool Equals(PyPackedRow? other) => PyValueStructure.Equal(this, other);
 
-    public override int GetHashCode() => HashCode.Combine(Descriptor, Seq.Hash(Values));
+    public override int GetHashCode() => PyValueStructure.Hash(this);
+
+    public override string ToString() => $"PyPackedRow {{ Columns = {Descriptor.Columns.Count}, Values = {Values.Count} }}";
 
     /// <summary>
     /// The row as a name → value map, including the virtual columns the header declares

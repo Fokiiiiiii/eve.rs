@@ -159,6 +159,7 @@ public sealed class PersistenceCharMgrReadModel(
     public ValueTask WriteLogSettingsAsync(long characterId, PyValue settings, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        MarshalCodec.ValidateTreeProjection(settings);
         var value = JsonFromPy(settings);
         if (value is not (JsonObject or JsonArray))
         {
@@ -313,6 +314,7 @@ public sealed class PersistenceCharMgrReadModel(
         {
             var settings = new PyDict([.. after.CharacterSettings.Select(entry =>
                 new KeyValuePair<PyValue, PyValue>(new PyStr(entry.Key), entry.Value))]);
+            MarshalCodec.ValidateTreeProjection(settings);
             WritePath("characters", path, JsonFromPy(settings));
         }
     }

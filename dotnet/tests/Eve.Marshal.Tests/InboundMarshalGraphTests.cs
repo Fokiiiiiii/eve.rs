@@ -53,14 +53,41 @@ public sealed class InboundMarshalGraphTests
     }
 
     [Fact]
-    public void A_back_edge_is_rejected_across_different_container_types()
+    public void Inbound_self_referencing_lists_keep_their_identity_when_reencoded()
+    {
+        var root = Assert.IsType<PyList>(
+            MarshalCodec.DecodeInboundExact(Convert.FromHexString("7e0100000055011b0101000000")));
+        Assert.Same(root, Assert.Single(root.Items));
+
+        var roundTrip = Assert.IsType<PyList>(MarshalCodec.DecodeInboundExact(MarshalCodec.Encode(root)));
+        Assert.Same(roundTrip, Assert.Single(roundTrip.Items));
+    }
+
+    [Fact]
+    public void Saved_slots_follow_opcode_order_when_inner_cycles_are_referenced_first()
+    {
+        var outerItems = new PyValue[2];
+        var innerItems = new PyValue[1];
+        var outer = new PyList(outerItems);
+        var inner = new PyList(innerItems);
+        (outerItems[0], outerItems[1], innerItems[0]) = (inner, outer, inner);
+
+        var decodedOuter = Assert.IsType<PyList>(MarshalCodec.DecodeInboundExact(MarshalCodec.Encode(outer)));
+        var decodedInner = Assert.IsType<PyList>(decodedOuter.Items[0]);
+        Assert.Same(decodedOuter, decodedOuter.Items[1]);
+        Assert.Same(decodedInner, Assert.Single(decodedInner.Items));
+    }
+
+    [Fact]
+    public void Back_edges_across_container_types_are_allowed_at_the_client_boundary()
     {
         var children = new List<PyValue>();
         var root = new PyList(children);
         children.Add(new PySubStruct(new PyChecksummed(0, root)));
 
-        Assert.Equal(MarshalErrorKind.SaveTable,
-            Assert.Throws<MarshalException>(() => InboundMarshalGraph.Validate(root)).Kind);
+        InboundMarshalGraph.Validate(root);
+        Assert.Equal(MarshalErrorKind.Unencodable,
+            Assert.Throws<MarshalException>(() => MarshalCodec.ValidateTreeProjection(root)).Kind);
     }
 
     [Fact]
@@ -71,9 +98,38 @@ public sealed class InboundMarshalGraphTests
             value = new PySubStruct(value);
 
         InboundMarshalGraph.Validate(value);
-        var root = PyTuple.Of(value, value);
+        var root = PyTuple.Of(((PySubStruct)value).Value, value);
         Assert.Equal(MarshalErrorKind.TooDeep,
             Assert.Throws<MarshalException>(() => InboundMarshalGraph.Validate(root)).Kind);
+    }
+
+    [Fact]
+    public void A_cycle_does_not_hide_an_expanding_subgraph()
+    {
+        var children = new List<PyValue>();
+        var root = new PyList(children);
+        children.Add(root);
+        PyValue shared = root;
+        for (var i = 0; i < 24; i++)
+            shared = PyTuple.Of(shared, shared);
+
+        Assert.Equal(MarshalErrorKind.AllocationBudgetExceeded,
+            Assert.Throws<MarshalException>(() => InboundMarshalGraph.Validate(shared)).Kind);
+    }
+
+    [Fact]
+    public void Structural_equality_and_hashing_terminate_on_cyclic_objects()
+    {
+        var one = new PyObject(new PyToken("t"), PyNone.Instance);
+        one.Complete(one);
+        var two = new PyObject(new PyToken("t"), PyNone.Instance);
+        var three = new PyObject(new PyToken("t"), two);
+        two.Complete(three);
+
+        Assert.True(PyValue.DeepEquals(one, two));
+        Assert.Equal(one.GetHashCode(), two.GetHashCode());
+        Assert.Contains(nameof(PyObject), one.ToString());
+        Assert.False(PyValue.DeepEquals(one, new PyObject(new PyToken("different"), one)));
     }
 
     [Fact]

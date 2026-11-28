@@ -225,59 +225,56 @@ public static class CachedObjects
     /// <summary>The total compressed pickle bytes of the cached objects in a result (<c>extractCachedObjectCompressedPart</c>).</summary>
     public static long CompressedPart(PyValue? value)
     {
-        long total = 0;
-        Walk(value, new HashSet<PyValue>(ReferenceEqualityComparer.Instance), ref total);
-        return total;
-    }
+        if (value is null) return 0;
 
-    private static void Walk(PyValue? value, HashSet<PyValue> seen, ref long total)
-    {
-        if (value is null or PyNone or PyInt or PyLong or PyReal or PyBool or PyStr or PyBytes or PyBuffer || !seen.Add(value))
+        long total = 0;
+        var seen = new HashSet<PyValue>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<PyValue>();
+        pending.Push(value);
+        while (pending.TryPop(out var current))
         {
-            return;
-        }
-        switch (value)
-        {
-            case PyTuple tuple:
-                foreach (var item in tuple.Items)
-                {
-                    Walk(item, seen, ref total);
-                }
-                return;
-            case PyObject obj:
-                var name = ObjectName(obj.Name);
-                if (Names.Contains(name))
-                {
-                    var args = obj.Args is PyTuple tuple ? tuple.Items : [];
-                    var pickle = args.Count > 4 ? args[4] : null;
-                    var compressed = args.Count > 5 && JsSemantics.IsNumber(args[5]) && JsSemantics.NumberValue(args[5]) == 1;
-                    if (compressed && pickle is PyBytes bytes)
+            if (current is PyNone or PyInt or PyLong or PyReal or PyBool or PyStr or PyBytes or PyBuffer || !seen.Add(current))
+                continue;
+            switch (current)
+            {
+                case PyTuple tuple:
+                    PushItems(tuple.Items);
+                    break;
+                case PyObject obj:
+                    if (Names.Contains(ObjectName(obj.Name)))
                     {
-                        total += bytes.Value.Length;
-                        return;
+                        var args = obj.Args is PyTuple tuple ? tuple.Items : [];
+                        var pickle = args.Count > 4 ? args[4] : null;
+                        var compressed = args.Count > 5 && JsSemantics.IsNumber(args[5]) && JsSemantics.NumberValue(args[5]) == 1;
+                        if (compressed && pickle is PyBytes bytes)
+                        {
+                            total += bytes.Value.Length;
+                            break;
+                        }
                     }
-                }
-                // Other objects: the reference walks the object's own fields (type, name, args).
-                Walk(obj.Args, seen, ref total);
-                return;
-            case PyList list:
-                foreach (var item in list.Items)
-                {
-                    Walk(item, seen, ref total);
-                }
-                return;
-            case PyDict dict:
-                foreach (var (_, entry) in dict.Entries)
-                {
-                    Walk(entry, seen, ref total);
-                }
-                return;
-            case PySubStream { Decoded: { } inner }:
-                Walk(inner, seen, ref total);
-                return;
-            case PySubStruct sub:
-                Walk(sub.Value, seen, ref total);
-                return;
+                    pending.Push(obj.Args);
+                    break;
+                case PyList list:
+                    PushItems(list.Items);
+                    break;
+                case PyDict dict:
+                    for (var i = dict.Entries.Count - 1; i >= 0; i--)
+                        pending.Push(dict.Entries[i].Value);
+                    break;
+                case PySubStream { Decoded: { } inner }:
+                    pending.Push(inner);
+                    break;
+                case PySubStruct sub:
+                    pending.Push(sub.Value);
+                    break;
+            }
+        }
+        return total;
+
+        void PushItems(IReadOnlyList<PyValue> items)
+        {
+            for (var i = items.Count - 1; i >= 0; i--)
+                pending.Push(items[i]);
         }
     }
 

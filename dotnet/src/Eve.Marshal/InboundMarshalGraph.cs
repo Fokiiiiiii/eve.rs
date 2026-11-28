@@ -1,129 +1,83 @@
 namespace Eve.Marshal;
 
 /// <summary>Bounds the fully expanded client value before consumers walk, compare, or re-encode it.</summary>
-internal sealed class InboundMarshalGraph
+internal sealed class InboundMarshalGraph(bool allowReferences = true)
 {
     // Variable integers can be coerced to decimal text by MachoNet. Keep that work bounded too.
     internal const int MaxIntegerBytes = 256;
 
-    private readonly HashSet<PyValue> _path = new(ReferenceEqualityComparer.Instance);
-    private int _remainingValues = MarshalCodec.MaxDecodedAllocationUnits;
-    private long _remainingBytes = MarshalCodec.MaxInflatedInboundBytes;
+    private readonly record struct Cost(int Height, int Values, long Bytes);
+    private static readonly Cost Reference = new(1, 1, 0);
+    private readonly Dictionary<PyValue, Cost?> _costs = new(ReferenceEqualityComparer.Instance);
 
     public static void Validate(PyValue value) => new InboundMarshalGraph().Visit(value, 0);
 
-    private void ChargeBytes(long count)
-    {
-        _remainingBytes -= count;
-        if (_remainingBytes < 0)
-            throw MarshalException.AllocationBudgetExceeded();
-    }
+    public static void ValidateTreeProjection(PyValue value) => new InboundMarshalGraph(allowReferences: false).Visit(value, 0);
 
-    private void ChargeInteger(int count)
+    private static int IntegerBytes(int count)
     {
         if (count > MaxIntegerBytes)
             throw MarshalException.OutOfRange("client variable-width integer is too large");
-        ChargeBytes(count);
+        return count;
     }
 
-    private void Visit(PyValue value, int depth)
+    private Cost Visit(PyValue value, int depth)
     {
         if (depth >= MarshalCodec.MaxDepth)
             throw MarshalException.TooDeep();
-        // Count each occurrence. A saved reference is cheap to decode but may be expanded by consumers.
-        if (--_remainingValues < 0)
-            throw MarshalException.AllocationBudgetExceeded();
-
-        switch (value)
+        if (_costs.TryGetValue(value, out var previous))
         {
-            case PyNone or PyBool or PyInt or PyLong or PyReal:
-                return;
-            case PyBytes bytes:
-                ChargeBytes(bytes.Value.Length);
-                return;
-            case PyBuffer buffer:
-                ChargeBytes(buffer.Value.Length);
-                return;
-            case PyCPickled pickle:
-                ChargeBytes(pickle.Value.Length);
-                return;
-            case PyBigUnsigned unsigned:
-                ChargeInteger(unsigned.Bytes.Length);
-                return;
-            case PyBigInteger signed:
-                ChargeInteger(signed.Value.GetByteCount());
-                return;
-            case PyStr text:
-                ChargeBytes(2L * text.Value.Length);
-                return;
-            case PyWString text:
-                ChargeBytes(2L * text.Value.Length);
-                return;
-            case PyToken token:
-                ChargeBytes(2L * token.Value.Length);
-                return;
-            case PySubStream { Decoded: null } stream:
-                ChargeBytes(stream.Raw.Length);
-                return;
+            if (previous is null && !allowReferences)
+                throw MarshalException.Unencodable("a tree projection cannot represent a cyclic marshal value");
+            // An edge back to an active node is a saved reference. Completed
+            // nodes contribute their cached expansion at every incoming edge.
+            var cost = previous ?? Reference;
+            if (depth + cost.Height > MarshalCodec.MaxDepth)
+                throw MarshalException.TooDeep();
+            return cost;
         }
 
-        if (!_path.Add(value))
-            throw MarshalException.SaveTable("cyclic client value");
-
-        var next = depth + 1;
-        switch (value)
+        _costs.Add(value, null);
+        var height = 1;
+        var values = 1;
+        var bytes = value switch
         {
-            case PyTuple tuple:
-                VisitItems(tuple.Items, next);
-                break;
-            case PyList list:
-                VisitItems(list.Items, next);
-                break;
-            case PyDict dict:
-                VisitEntries(dict.Entries, next);
-                break;
-            case PyObject obj:
-                Visit(obj.Name, next);
-                Visit(obj.Args, next);
-                break;
-            case PyObjectEx obj:
-                Visit(obj.Header, next);
-                VisitItems(obj.List, next);
-                VisitEntries(obj.Dict, next);
-                break;
-            case PySubStruct sub:
-                Visit(sub.Value, next);
-                break;
-            case PySubStream { Decoded: { } decoded }:
-                Visit(decoded, next);
-                break;
-            case PyChecksummed sum:
-                Visit(sum.Value, next);
-                break;
-            case PyPackedRow row:
-                ChargeBytes(row.Rle?.Length ?? 0);
-                Visit(row.Header, next);
-                VisitItems(row.Values, next);
-                break;
-            default:
-                throw MarshalException.Unencodable(value.GetType().Name);
-        }
-        _path.Remove(value);
-    }
+            PyBytes b => b.Value.Length,
+            PyBuffer b => b.Value.Length,
+            PyCPickled p => p.Value.Length,
+            PyBigUnsigned u => IntegerBytes(u.Bytes.Length),
+            PyBigInteger i => IntegerBytes(i.Value.GetByteCount()),
+            PyStr s => 2L * s.Value.Length,
+            PyWString s => 2L * s.Value.Length,
+            PyToken t => 2L * t.Value.Length,
+            PySubStream { Decoded: null } stream => stream.Raw.Length,
+            PyPackedRow row => row.Rle?.Length ?? 0,
+            PyNone or PyBool or PyInt or PyLong or PyReal => 0L,
+            _ when PyValueStructure.IsCompound(value) => 0L,
+            _ => throw MarshalException.Unencodable(value.GetType().Name),
+        };
+        CheckBudget();
 
-    private void VisitItems(IReadOnlyList<PyValue> items, int depth)
-    {
-        for (var i = 0; i < items.Count; i++)
-            Visit(items[i], depth);
-    }
-
-    private void VisitEntries(IReadOnlyList<KeyValuePair<PyValue, PyValue>> entries, int depth)
-    {
-        for (var i = 0; i < entries.Count; i++)
+        void CheckBudget()
         {
-            var (key, value) = entries[i];
-            Visit(key, depth);
-            Visit(value, depth);
+            if (values > MarshalCodec.MaxDecodedAllocationUnits || bytes > MarshalCodec.MaxInflatedInboundBytes)
+                throw MarshalException.AllocationBudgetExceeded();
         }
+
+        void Add(PyValue child)
+        {
+            var cost = Visit(child, depth + 1);
+            height = Math.Max(height, cost.Height + 1);
+            values += cost.Values;
+            bytes += cost.Bytes;
+            CheckBudget();
+        }
+
+        if (PyValueStructure.IsCompound(value))
+            foreach (var child in PyValueStructure.Children(value))
+                Add(child);
+        var result = new Cost(height, values, bytes);
+        _costs[value] = result;
+        return result;
     }
 }

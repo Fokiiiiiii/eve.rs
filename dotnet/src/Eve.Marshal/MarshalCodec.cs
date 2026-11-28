@@ -82,9 +82,12 @@ public static class MarshalCodec
     /// <summary>Decodes a marshal stream and requires that it is consumed exactly.</summary>
     public static PyValue DecodeExact(ReadOnlyMemory<byte> input) => MarshalDecoder.DecodeStream(input, true, 0);
 
+    /// <summary>Checks that an inbound graph can be expanded into a bounded tree, for formats such as JSON.</summary>
+    public static void ValidateTreeProjection(PyValue value) => InboundMarshalGraph.ValidateTreeProjection(value);
+
     /// <summary>
     /// Encodes <paramref name="value"/> as a marshal stream: the 0x7E magic, a save count, the value and
-    /// any descriptor references. This is the payload of a packet, without the length prefix.
+    /// any saved references. This is the payload of a packet, without the length prefix.
     /// </summary>
     public static byte[] Encode(PyValue value) => Encode(value, int.MaxValue);
 

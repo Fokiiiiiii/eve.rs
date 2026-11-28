@@ -253,7 +253,9 @@ public sealed class OverviewPresetMgrService : IService
 
     private PyValue StoreLink(ServiceCall call)
     {
-        if (ToJson(call.Arg(0)) is not JsonObject payload) return PyNone.Instance;
+        var value = call.Arg(0);
+        MarshalCodec.ValidateTreeProjection(value);
+        if (ToJson(value) is not JsonObject payload) return PyNone.Instance;
         var payloadString = CanonicalPayload(payload);
         var hash = Convert.ToHexStringLower(SHA1.HashData(Encoding.UTF8.GetBytes(payloadString)));
 

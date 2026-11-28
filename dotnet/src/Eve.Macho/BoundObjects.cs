@@ -73,12 +73,16 @@ public static class BoundObjects
     private static PyValue? ArgsOf(PyValue value) => value is PyObject obj ? obj.Args : null;
 
     /// <summary>Every <c>N=...</c> name a value mentions (<c>collectBoundObjectIDs</c>): strings, and the keys of dicts.</summary>
-    public static void CollectIds(PyValue? value, Action<string> add, int depth = 0)
+    public static void CollectIds(PyValue? value, Action<string> add, int depth = 0) =>
+        CollectIds(value, add, depth, new Dictionary<PyValue, int>(ReferenceEqualityComparer.Instance));
+
+    private static void CollectIds(PyValue? value, Action<string> add, int depth, Dictionary<PyValue, int> visited)
     {
-        if (depth > 8 || value is null or PyNone)
+        if (depth > 8 || value is null or PyNone || visited.TryGetValue(value, out var previousDepth) && previousDepth <= depth)
         {
             return;
         }
+        visited[value] = depth;
         switch (value)
         {
             case PyStr or PyBytes or PyBuffer:
@@ -91,29 +95,29 @@ public static class BoundObjects
             case PyTuple tuple:
                 foreach (var entry in tuple.Items)
                 {
-                    CollectIds(entry, add, depth + 1);
+                    CollectIds(entry, add, depth + 1, visited);
                 }
                 return;
             case PyDict dict:
                 foreach (var (key, _) in dict.Entries)
                 {
-                    CollectIds(key, add, depth + 1);
+                    CollectIds(key, add, depth + 1, visited);
                 }
                 return;
             case PyWString wide:
-                CollectIds(new PyStr(wide.Value), add, depth + 1);
+                CollectIds(new PyStr(wide.Value), add, depth + 1, visited);
                 return;
             case PyToken token:
-                CollectIds(new PyStr(token.Value), add, depth + 1);
+                CollectIds(new PyStr(token.Value), add, depth + 1, visited);
                 return;
             case PySubStream stream:
-                CollectIds(stream.Decoded, add, depth + 1);
+                CollectIds(stream.Decoded, add, depth + 1, visited);
                 return;
             case PySubStruct inner:
-                CollectIds(inner.Value, add, depth + 1);
+                CollectIds(inner.Value, add, depth + 1, visited);
                 return;
             case PyChecksummed sum:
-                CollectIds(sum.Value, add, depth + 1);
+                CollectIds(sum.Value, add, depth + 1, visited);
                 return;
         }
         // Other objects contribute only their field names, which are never OIDs.
@@ -126,7 +130,8 @@ public static class BoundObjects
     public static IReadOnlyList<BoundObjectRegistration> Registrations(PyValue? result)
     {
         var found = new List<BoundObjectRegistration>();
-        Collect(result, found);
+        var remaining = MarshalCodec.MaxDecodedAllocationUnits;
+        Collect(result, found, new HashSet<PyTuple>(ReferenceEqualityComparer.Instance), ref remaining);
         // A repeated oid keeps its first position and its last refID, as Map.set does.
         var order = new List<string>();
         var latest = new Dictionary<string, PyValue?>(StringComparer.Ordinal);
@@ -141,15 +146,24 @@ public static class BoundObjects
         return [.. order.Select(oid => new BoundObjectRegistration(oid, latest[oid]))];
     }
 
-    private static void Collect(PyValue? value, List<BoundObjectRegistration> registrations)
+    private static void Collect(PyValue? value, List<BoundObjectRegistration> registrations,
+        HashSet<PyTuple> path, ref int remaining)
     {
+        if (--remaining < 0)
+            throw new MarshalException(MarshalErrorKind.AllocationBudgetExceeded, "bound-object registrations expand beyond the value limit");
+
         switch (value)
         {
             case PyTuple tuple:
+                if (!path.Add(tuple))
+                    return;
+                if (path.Count > MarshalCodec.MaxDepth)
+                    throw new MarshalException(MarshalErrorKind.TooDeep, "bound-object registrations are nested too deeply");
                 foreach (var entry in tuple.Items)
                 {
-                    Collect(entry, registrations);
+                    Collect(entry, registrations, path, ref remaining);
                 }
+                path.Remove(tuple);
                 return;
             case PySubStruct inner:
                 if (TryRegistration(inner, out var registration))

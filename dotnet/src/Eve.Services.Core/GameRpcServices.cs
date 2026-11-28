@@ -1295,6 +1295,7 @@ public sealed partial class SharedSettingsMgrService(
         var entries = DictionaryEntries(value);
         if (entries is null || entries.Count == 0)
             return null;
+        MarshalCodec.ValidateTreeProjection(value);
         var payload = new JsonArray();
         foreach (var (key, entryValue) in entries.OrderBy(entry => Text(entry.Key), StringComparer.Ordinal))
             payload.Add(new JsonArray(JsonValue.Create(Text(key)), ToJson(entryValue)));

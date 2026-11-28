@@ -44,67 +44,6 @@ public abstract record PyValue
 
 internal static class Seq
 {
-    public static bool Equal(IReadOnlyList<PyValue> left, IReadOnlyList<PyValue> right)
-    {
-        if (ReferenceEquals(left, right))
-        {
-            return true;
-        }
-        if (left.Count != right.Count)
-        {
-            return false;
-        }
-        for (var i = 0; i < left.Count; i++)
-        {
-            if (!Equals(left[i], right[i]))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    public static bool Equal(IReadOnlyList<KeyValuePair<PyValue, PyValue>> left, IReadOnlyList<KeyValuePair<PyValue, PyValue>> right)
-    {
-        if (ReferenceEquals(left, right))
-        {
-            return true;
-        }
-        if (left.Count != right.Count)
-        {
-            return false;
-        }
-        for (var i = 0; i < left.Count; i++)
-        {
-            if (!Equals(left[i].Key, right[i].Key) || !Equals(left[i].Value, right[i].Value))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    public static int Hash(IReadOnlyList<PyValue> items)
-    {
-        var hash = new HashCode();
-        foreach (var item in items)
-        {
-            hash.Add(item);
-        }
-        return hash.ToHashCode();
-    }
-
-    public static int Hash(IReadOnlyList<KeyValuePair<PyValue, PyValue>> entries)
-    {
-        var hash = new HashCode();
-        foreach (var (key, value) in entries)
-        {
-            hash.Add(key);
-            hash.Add(value);
-        }
-        return hash.ToHashCode();
-    }
-
     public static int Hash(ReadOnlyMemory<byte> bytes)
     {
         var hash = new HashCode();
@@ -186,26 +125,26 @@ public sealed record PyTuple(IReadOnlyList<PyValue> Items) : PyValue
 {
     public static PyTuple Of(params PyValue[] items) => new(items);
 
-    public bool Equals(PyTuple? other) => other is not null && Seq.Equal(Items, other.Items);
+    public bool Equals(PyTuple? other) => PyValueStructure.Equal(this, other);
 
-    public override int GetHashCode() => Seq.Hash(Items);
+    public override int GetHashCode() => PyValueStructure.Hash(this);
 }
 
 public sealed record PyList(IReadOnlyList<PyValue> Items) : PyValue
 {
     public static PyList Of(params PyValue[] items) => new(items);
 
-    public bool Equals(PyList? other) => other is not null && Seq.Equal(Items, other.Items);
+    public bool Equals(PyList? other) => PyValueStructure.Equal(this, other);
 
-    public override int GetHashCode() => Seq.Hash(Items);
+    public override int GetHashCode() => PyValueStructure.Hash(this);
 }
 
 /// <summary>Entries in wire order. The wire stores each pair value first, then key.</summary>
 public sealed record PyDict(IReadOnlyList<KeyValuePair<PyValue, PyValue>> Entries) : PyValue
 {
-    public bool Equals(PyDict? other) => other is not null && Seq.Equal(Entries, other.Entries);
+    public bool Equals(PyDict? other) => PyValueStructure.Equal(this, other);
 
-    public override int GetHashCode() => Seq.Hash(Entries);
+    public override int GetHashCode() => PyValueStructure.Hash(this);
 }
 
 public sealed record PyObject : PyValue
@@ -217,6 +156,12 @@ public sealed record PyObject : PyValue
     public PyValue Args { get; private set; }
 
     internal void Complete(PyValue args) => Args = args;
+
+    public bool Equals(PyObject? other) => PyValueStructure.Equal(this, other);
+
+    public override int GetHashCode() => PyValueStructure.Hash(this);
+
+    public override string ToString() => $"PyObject {{ Name = {Name.GetType().Name}, Args = {Args.GetType().Name} }}";
 }
 
 public enum ObjectExKind
@@ -234,13 +179,21 @@ public sealed record PyObjectEx(
     IReadOnlyList<PyValue> List,
     IReadOnlyList<KeyValuePair<PyValue, PyValue>> Dict) : PyValue
 {
-    public bool Equals(PyObjectEx? other) =>
-        other is not null && Kind == other.Kind && Equals(Header, other.Header) && Seq.Equal(List, other.List) && Seq.Equal(Dict, other.Dict);
+    public bool Equals(PyObjectEx? other) => PyValueStructure.Equal(this, other);
 
-    public override int GetHashCode() => HashCode.Combine(Kind, Header, Seq.Hash(List), Seq.Hash(Dict));
+    public override int GetHashCode() => PyValueStructure.Hash(this);
+
+    public override string ToString() => $"PyObjectEx {{ Kind = {Kind}, Header = {Header.GetType().Name}, List = {List.Count}, Dict = {Dict.Count} }}";
 }
 
-public sealed record PySubStruct(PyValue Value) : PyValue;
+public sealed record PySubStruct(PyValue Value) : PyValue
+{
+    public bool Equals(PySubStruct? other) => PyValueStructure.Equal(this, other);
+
+    public override int GetHashCode() => PyValueStructure.Hash(this);
+
+    public override string ToString() => $"PySubStruct {{ Value = {Value.GetType().Name} }}";
+}
 
 /// <summary>
 /// A nested marshal stream. <see cref="Decoded"/> is the value it decoded to (or is
@@ -263,15 +216,23 @@ public sealed record PySubStream : PyValue
 
     public ReadOnlyMemory<byte> Raw { get; }
 
-    public bool Equals(PySubStream? other) => other is not null &&
-        (Decoded is not null || other.Decoded is not null
-            ? Decoded is not null && other.Decoded is not null && Equals(Decoded, other.Decoded)
-            : Raw.Span.SequenceEqual(other.Raw.Span));
+    public bool Equals(PySubStream? other) => Decoded is not null
+        ? PyValueStructure.Equal(this, other)
+        : other is { Decoded: null } && Raw.Span.SequenceEqual(other.Raw.Span);
 
-    public override int GetHashCode() => Decoded is { } decoded ? decoded.GetHashCode() : Seq.Hash(Raw);
+    public override int GetHashCode() => Decoded is not null ? PyValueStructure.Hash(this) : Seq.Hash(Raw);
+
+    public override string ToString() => $"PySubStream {{ Decoded = {Decoded?.GetType().Name}, Raw = {Raw.Length} bytes }}";
 }
 
-public sealed record PyChecksummed(uint Checksum, PyValue Value) : PyValue;
+public sealed record PyChecksummed(uint Checksum, PyValue Value) : PyValue
+{
+    public bool Equals(PyChecksummed? other) => PyValueStructure.Equal(this, other);
+
+    public override int GetHashCode() => PyValueStructure.Hash(this);
+
+    public override string ToString() => $"PyChecksummed {{ Checksum = {Checksum}, Value = {Value.GetType().Name} }}";
+}
 
 /// <summary>Raw Python pickle bytes (cPicked).</summary>
 public sealed record PyCPickled(ReadOnlyMemory<byte> Value) : PyValue

@@ -11,13 +11,15 @@ public sealed record MissionDungeonLocation(long SolarSystemId, double? X = null
 
 
 
-public sealed record CourierObjectiveView(int TypeId, long Quantity, double Volume, bool HasCargo, long PickupStationId, long DropoffStationId, long CorporationId);
+public sealed record MissionStationLocation(long Id, int TypeId, long SolarSystemId);
+
+public sealed record CourierObjectiveView(int TypeId, long Quantity, double Volume, bool HasCargo, MissionStationLocation Pickup, MissionStationLocation Dropoff, long CorporationId);
 
 /// <summary>
 
 /// station and corporation (the drop-off, where the item is handed in).
 /// </summary>
-public sealed record FetchObjectiveView(int TypeId, long Quantity, double Volume, long HeldQuantity, long StationId, long CorporationId);
+public sealed record FetchObjectiveView(int TypeId, long Quantity, double Volume, long HeldQuantity, MissionStationLocation Station, long CorporationId);
 
 /// <summary>
 
@@ -28,6 +30,13 @@ public static class MissionViews
     private static KeyValuePair<PyValue, PyValue> Field(string name, PyValue value) => new(new PyStr(name), value);
 
     private static PyValue IdOrNone(long? value) => value is > 0 ? new PyInt(value.Value) : PyNone.Instance;
+
+    private static PyDict StationLocation(MissionStationLocation station) => new(
+    [
+        Field("typeID", new PyInt(station.TypeId)),
+        Field("solarsystemID", new PyInt(station.SolarSystemId)),
+        Field("locationID", new PyInt(station.Id)),
+    ]);
 
     private static PyValue MissionTitle(HeldMissionView view) => view.Mission.NameId > 0
         ? new PyInt(view.Mission.NameId)
@@ -122,11 +131,10 @@ public static class MissionViews
         if (view.Fetch is { } fetch)
         {
 
-            // shortcut: solarsystemID is 0 (the client reads only locationID of a fetch's drop-off)
             objectives.Add(new PyTuple([new PyStr("fetch"), new PyTuple(
             [
                 new PyInt(fetch.CorporationId),
-                new PyDict([Field("typeID", new PyInt(1531)), Field("solarsystemID", new PyInt(0)), Field("locationID", new PyInt(fetch.StationId))]),
+                StationLocation(fetch.Station),
                 new PyDict(
                 [
                     Field("volume", new PyReal(fetch.Volume * fetch.Quantity)),
@@ -142,9 +150,9 @@ public static class MissionViews
             objectives.Add(new PyTuple([new PyStr("transport"), new PyTuple(
             [
                 new PyInt(courier.CorporationId),
-                new PyDict([Field("typeID", new PyInt(1531)), Field("solarsystemID", new PyInt(0)), Field("locationID", new PyInt(courier.PickupStationId))]),
+                StationLocation(courier.Pickup),
                 new PyInt(courier.CorporationId),
-                new PyDict([Field("typeID", new PyInt(1531)), Field("solarsystemID", new PyInt(0)), Field("locationID", new PyInt(courier.DropoffStationId))]),
+                StationLocation(courier.Dropoff),
                 new PyDict(
                 [
                     Field("volume", new PyReal(courier.Volume * courier.Quantity)),
@@ -163,9 +171,7 @@ public static class MissionViews
             Field("collateral", new PyList([])),
             Field("dungeons", new PyList(dungeons)),
             Field("objectives", new PyList(objectives)),
-            Field("locations", view.DungeonLocation is { SolarSystemId: > 0 } location
-                ? new PyList([new PyInt(location.SolarSystemId)])
-                : new PyList([])),
+            Field("locations", new PyList(MissionSystems(view))),
 
             Field("importantStandings", new PyInt(view.Record.Content.Important ? 1 : 0)),
             Field("contentID", IdOrNone(view.Record.Content.MissionId)),
@@ -177,6 +183,17 @@ public static class MissionViews
             Field("loyaltyPoints", new PyInt(view.LoyaltyPoints)),
             Field("missionTitleID", MissionTitle(view)),
         ]);
+    }
+
+    private static List<PyValue> MissionSystems(HeldMissionView view)
+    {
+        if (view.Courier is { } courier)
+            return [new PyInt(courier.Pickup.SolarSystemId), new PyInt(courier.Dropoff.SolarSystemId)];
+        var systems = new List<PyValue>();
+        if (view.Fetch is { } fetch) systems.Add(new PyInt(fetch.Station.SolarSystemId));
+        if (view.Mission.Kill?.DungeonId is not null && view.DungeonLocation is { SolarSystemId: > 0 } dungeon)
+            systems.Add(new PyInt(dungeon.SolarSystemId));
+        return systems;
     }
 
     public static PyDict JournalInfo(HeldMissionView view) => new(
@@ -246,15 +263,15 @@ public static class MissionViews
         };
         if (view.Courier is { } courier)
         {
-            fields.Add(Field("location", new PyInt(courier.PickupStationId)));
-            fields.Add(Field("objectiveDestinationID", new PyInt(courier.DropoffStationId)));
+            fields.Add(Field("location", new PyInt(courier.Pickup.Id)));
+            fields.Add(Field("objectiveDestinationID", new PyInt(courier.Dropoff.Id)));
             fields.Add(Field("quantity", new PyInt(courier.Quantity)));
             fields.Add(Field("typeID", new PyInt(courier.TypeId)));
         }
         else if (view.Fetch is { } fetch)
         {
-            fields.Add(Field("location", new PyInt(fetch.StationId)));
-            fields.Add(Field("objectiveDestinationID", new PyInt(fetch.StationId)));
+            fields.Add(Field("location", new PyInt(fetch.Station.Id)));
+            fields.Add(Field("objectiveDestinationID", new PyInt(fetch.Station.Id)));
             fields.Add(Field("quantity", new PyInt(fetch.Quantity)));
             fields.Add(Field("typeID", new PyInt(fetch.TypeId)));
         }

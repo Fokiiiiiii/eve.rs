@@ -374,24 +374,23 @@ public sealed class EventBus
             await using var connection = await _source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
-            // The cursor row is the subscriber's lock. Drain the transactional readers before observing shutdown,
-            // so cancellation cannot interrupt Npgsql while PostgreSQL is holding the lock.
-            long? cursorId = null;
-            long? retryAt = null;
+            // the cursor row is the subscriber's lock: another runner that has it is already delivering to this subscriber
+            long cursorId;
+            long? retryAt;
             await using (var command = Sql.Command(connection, transaction,
                 Q("SELECT cursor_id, retry_at_ms FROM {schema}.subscribers WHERE name = $1 FOR UPDATE SKIP LOCKED"), subscription.Name))
-            await using (var reader = await command.ExecuteReaderAsync(CancellationToken.None))
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
-                if (await reader.ReadAsync(CancellationToken.None))
+                if (!await reader.ReadAsync(cancellationToken))
                 {
-                    cursorId = reader.GetInt64(0);
-                    retryAt = reader.IsDBNull(1) ? null : reader.GetInt64(1);
+                    return (delivered, null);
                 }
+                cursorId = reader.GetInt64(0);
+                retryAt = reader.IsDBNull(1) ? null : reader.GetInt64(1);
             }
-            if (cursorId is not { } cursor || retryAt > Now || cancellationToken.IsCancellationRequested)
+            if (retryAt is { } wait && wait > Now)
             {
-                await transaction.RollbackAsync(CancellationToken.None);
-                return (delivered, cancellationToken.IsCancellationRequested ? null : retryAt);
+                return (delivered, wait);
             }
 
             DomainEvent? next = null;
@@ -400,18 +399,13 @@ public sealed class EventBus
                 WHERE id > $1 AND id <= $2
                   AND (topic = ANY($3) OR EXISTS (SELECT 1 FROM unnest($4::text[]) p WHERE starts_with(topic, p)))
                 ORDER BY id LIMIT 1
-                """), cursor, horizon, subscription.Exact, subscription.Prefixes))
-            await using (var reader = await command.ExecuteReaderAsync(CancellationToken.None))
+                """), cursorId, horizon, subscription.Exact, subscription.Prefixes))
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
-                if (await reader.ReadAsync(CancellationToken.None))
+                if (await reader.ReadAsync(cancellationToken))
                 {
                     next = new DomainEvent(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetString(3), reader.GetInt64(4));
                 }
-            }
-            if (cancellationToken.IsCancellationRequested)
-            {
-                await transaction.RollbackAsync(CancellationToken.None);
-                return (delivered, null);
             }
             if (next is null)
             {

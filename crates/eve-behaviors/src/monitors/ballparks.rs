@@ -13,9 +13,7 @@ use crate::monitors::standings::{StandingsAddresses, classify_group_standings};
 use crate::tree::{BehaviorError, Status, Task, TaskCtx};
 use crate::utility::ballparks::{get_my_ball, is_ball_cloaked};
 use crate::utility::blackboards::{add_to_set_on_channel, update_blackboard_set_if_changed};
-use crate::utility::components::{
-    get_proximity_sensor, get_proximity_sensors, get_proximity_sensors_for_group_members,
-};
+use crate::utility::components::{get_proximity_sensor, get_proximity_sensors_for_group_members};
 use crate::value::Value;
 
 /// `PROXIMITY_EVENT`.
@@ -322,7 +320,9 @@ impl MonitorProximitySensors {
 
     fn get_proximity_sensors(&self, t: &mut TaskCtx<'_, '_>) -> Vec<ProximitySensor> {
         match self.kind {
-            SensorKind::Base | SensorKind::Group => get_proximity_sensors(t, &self.tags),
+            SensorKind::Base | SensorKind::Group => {
+                t.world().proximity_sensors_in_bubbles(&self.tags, &self.bubble_id_set)
+            }
             SensorKind::Specific | SensorKind::SpecificGroup => {
                 let Some(id) = t.value_at("proximitySensorAddress") else { return Vec::new() };
                 let has_ball = id.as_int().is_some_and(|id| t.world().has_ball(id));

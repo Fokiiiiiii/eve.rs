@@ -144,6 +144,9 @@ public class BeltRatsHostTests
         // the pilot docks and undocks again: the scene of the system is made anew, and the rats of the old one are not in it
         rig.Sim.Say(new SimDocked(id, Rig.Station, SimCondition.Full));
         await Rig.UntilAsync(() => session.GetInt("stationid") == Rig.Station);
+        // the last pilot left: the simulation discards the scene and reports each tracked ship gone
+        foreach (var spawn in rig.Sim.Heard.OfType<SimSpawn>().ToList())
+            rig.Sim.Say(new SimDamageableEntityRemoved(spawn.Scene.LocationId, spawn.Ship.ShipId));
         var oid = await rig.BindShipAsync(session);
         await rig.ShipCallAsync(session, "Undock", oid, new Eve.Marshal.PyLong(session.GetInt("shipid")!.Value), Eve.Marshal.PyBool.False);
         Assert.Equal(BeltOutcome.Spawn, (await rig.Space.BeltArrivalAsync(id, Belt, BeltPosition))!.Outcome);

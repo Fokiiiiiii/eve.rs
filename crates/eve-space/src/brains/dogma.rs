@@ -127,6 +127,7 @@ impl SceneWorld<'_> {
 
     /// The tasks' calls that end in an order to a ship: what the order made is kept for the host, less what is for an NPC.
     fn keep(&mut self, told: Vec<Out>) {
+        self.invalidate_proximity();
         self.out.extend(told.into_iter().filter(|out| !is_npc_session(out.session())));
     }
 }

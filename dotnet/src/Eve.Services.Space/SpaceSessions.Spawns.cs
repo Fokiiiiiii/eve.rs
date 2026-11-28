@@ -36,11 +36,10 @@ public sealed partial class SpaceSessions : ISpaceSpawns
             var spawn = new SimSpawn(
                 NextSpawnRequest(), SimSceneKey.SolarSystem(pilot.SolarSystemId), SimShips.OfType(shipId, type), pilot.ShipId, place, [0, 0, 0], RandomDirection(), "",
                 SimNpcIdentity.Default with { Hull = true });
-            if (await SpawnAsync(spawn, "spawn", cancellationToken) is null)
+            if (await SpawnAsync(spawn, "spawn", cancellationToken, trackHull: true) is null)
             {
                 break;
             }
-            _spawned[shipId] = new SpawnedNpc(pilot.SolarSystemId, typeId);
             ids.Add(shipId);
         }
         return new SpawnResult(ids, ids.Count == 0 ? SpawnResult.SpawnFailed : null);

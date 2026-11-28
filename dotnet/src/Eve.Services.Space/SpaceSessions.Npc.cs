@@ -119,8 +119,19 @@ public sealed partial class SpaceSessions
     private ulong NextSpawnRequest() => Interlocked.Increment(ref _spawnRequests);
 
     /// <summary>Asks the simulation to make a ship that nobody flies; false when it refused (the reason is logged), a message for the client when it cannot be reached.</summary>
-    private async Task<ulong?> SpawnAsync(SimSpawn spawn, string what, CancellationToken cancellationToken, Action? sceneUnavailable = null)
+    private async Task<ulong?> SpawnAsync(
+        SimSpawn spawn, string what, CancellationToken cancellationToken,
+        Action? sceneUnavailable = null, NpcShip? npc = null, bool trackHull = false)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var shipId = spawn.Ship.ShipId;
+        var systemId = spawn.Scene.LocationId;
+        var tracked = npc is not null || trackHull;
+        // A removal can reach the reader before the SpawnReply continuation. Reserve the record first.
+        if (npc is not null)
+            _npcShips[shipId] = npc;
+        if (tracked)
+            _spawned[shipId] = new SpawnedNpc(systemId, spawn.Ship.TypeId);
         try
         {
             var reply = await _sim.SpawnAsync(spawn, cancellationToken);
@@ -128,6 +139,7 @@ public sealed partial class SpaceSessions
             {
                 return reply.Session;
             }
+            ForgetSpawnedShip(systemId, shipId);
             if (reply.Error?.StartsWith("NO_SCENE", StringComparison.Ordinal) == true)
             {
                 sceneUnavailable?.Invoke();
@@ -140,9 +152,25 @@ public sealed partial class SpaceSessions
         }
         catch (SimUnavailableException error)
         {
+            if (tracked)
+                RollBackUnconfirmedSpawn(systemId, shipId);
             _log?.Invoke($"{what}: {error.Message}");
             throw Notify("Space is not available right now. Try again in a moment.");
         }
+        catch (OperationCanceledException) when (tracked)
+        {
+            RollBackUnconfirmedSpawn(systemId, shipId);
+            throw;
+        }
+    }
+
+    private void RollBackUnconfirmedSpawn(int systemId, long shipId)
+    {
+        if (!_sim.IsConnected)
+            ForgetSpawnedShip(systemId, shipId);
+        else
+            // The same link handles removal after any already queued spawn, even when its reply was lost.
+            Background(() => RemoveAsync([shipId], CancellationToken.None));
     }
 
     // ── NPCs ─────────────────────────────────────────────────────────────────
@@ -586,12 +614,11 @@ public sealed partial class SpaceSessions
             var direction = RandomUnitVector();
             double[] place = [anchor.Origin[0] + direction[0] * distance, anchor.Origin[1] + direction[1] * distance, anchor.Origin[2] + direction[2] * distance];
             var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(anchor.SolarSystemId), ship, anchor.ShipId, place, [0, 0, 0], RandomUnitVector(), NpcBehavior, identity);
-            if (await SpawnAsync(spawn, "npc", cancellationToken, sceneUnavailable) is null)
+            var npc = new NpcShip(profile, type.TypeId, anchor.SolarSystemId, anchor.BeltId, anchor.Group, anchor.SiteId);
+            if (await SpawnAsync(spawn, "npc", cancellationToken, sceneUnavailable, npc: npc) is null)
             {
                 break;
             }
-            _npcShips[shipId] = new NpcShip(profile, type.TypeId, anchor.SolarSystemId, anchor.BeltId, anchor.Group, anchor.SiteId);
-            _spawned[shipId] = new SpawnedNpc(anchor.SolarSystemId, type.TypeId);
             shipIds?.Add(shipId);
             unarmed += weapon is null ? 1 : 0;
             var name = profile.Name.Length > 0 ? profile.Name : profile.Id;
@@ -724,29 +751,23 @@ public sealed partial class SpaceSessions
         return composition.Sum(part => part.Count);
     }
 
-    /// <summary>Whether the host holds an NPC of a cosmic site in the scene (the host forgets them when a scene is made again).</summary>
+    /// <summary>Whether the host tracks an NPC of a cosmic site in the simulation.</summary>
     internal bool HasSiteNpcs(long siteId) => siteId != 0 && _npcShips.Values.Any(npc => npc.SiteId == siteId);
 
-    /// <summary>Whether a pilot is in the system: the simulation keeps a scene of a system only while one is.</summary>
+    internal Task<int> RemoveSiteNpcsAsync(long siteId, CancellationToken cancellationToken) =>
+        siteId > 0
+            ? RemoveAsync(_npcShips.Where(pair => pair.Value.SiteId == siteId).Select(pair => pair.Key).ToArray(), cancellationToken)
+            : Task.FromResult(0);
+
+    /// <summary>Whether the host currently has a pilot in the system.</summary>
     public bool HasPilotsIn(int solarSystemId) => _pilots.Values.Any(pilot => pilot.SolarSystemId == solarSystemId);
 
-    /// <summary>A scene has been made for a system (a ship has come into a system nobody was in): the NPCs the host has kept of it were in the one before, which is gone.</summary>
-    internal void ForgetNpcsOf(int solarSystemId)
+    private void ForgetSpawnedShip(int solarSystemId, long shipId)
     {
-        foreach (var (id, npc) in _npcShips)
-        {
-            if (npc.SolarSystemId == solarSystemId)
-            {
-                _npcShips.TryRemove(id, out _);
-            }
-        }
-        foreach (var (id, spawned) in _spawned)
-        {
-            if (spawned.SolarSystemId == solarSystemId)
-            {
-                _spawned.TryRemove(id, out _);
-            }
-        }
+        if (_npcShips.TryGetValue(shipId, out var npc) && npc.SolarSystemId == solarSystemId && npc.Abyssal is null)
+            _npcShips.TryRemove(shipId, out _);
+        if (_spawned.TryGetValue(shipId, out var hull) && hull.SolarSystemId == solarSystemId)
+            _spawned.TryRemove(shipId, out _);
     }
 
     public async Task<NpcSpawnReport> SpawnNpcsAsync(ClientSession session, string query, int amount, CancellationToken cancellationToken, bool stationary = false)

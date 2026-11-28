@@ -120,8 +120,6 @@ public sealed partial class SpaceSessions
                     throw Notify("Space is not available right now. Try again in a moment.");
                 }
                 TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
-                if (!_pilots.Values.Any(other => other.SolarSystemId == systemId))
-                    ForgetNpcsOf(systemId);
             },
             (result, _) =>
             {

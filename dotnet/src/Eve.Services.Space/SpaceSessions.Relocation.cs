@@ -21,13 +21,12 @@ public sealed partial class SpaceSessions
     /// </summary>
     private sealed record PublicMoveReceipt(string OperationId, long ShipId, SimSceneKey Source, SimSceneKey Destination,
         double[]? Position, double[]? Direction);
-    private sealed class PendingDockedEntry(string operationId, ClientSession session, long characterId, SimEnter enter, int previousSystemId, long previousStationId, long previousStructureId)
+    private sealed class PendingDockedEntry(string operationId, ClientSession session, long characterId, SimEnter enter, long previousStationId, long previousStructureId)
     {
         public string OperationId { get; } = operationId;
         public ClientSession Session { get; } = session;
         public long CharacterId { get; } = characterId;
         public SimEnter Enter { get; } = enter;
-        public int PreviousSystemId { get; } = previousSystemId;
         public long PreviousStationId { get; } = previousStationId;
         public long PreviousStructureId { get; } = previousStructureId;
         public SpaceMove? Moved { get; set; }
@@ -66,7 +65,6 @@ public sealed partial class SpaceSessions
                 if (session.GetInt("stationid") != stationId)
                     return "The pilot could not be moved to the station.";
                 _sim.Leave(id, LeaveWhy.Jumped);
-                if (!_pilots.Values.Any(other => other.SolarSystemId == pilot.SolarSystemId)) ForgetNpcsOf(pilot.SolarSystemId);
                 return null;
             }
             finally { Volatile.Write(ref pilot.PublicMoveInFlight, 0); }
@@ -210,7 +208,7 @@ public sealed partial class SpaceSessions
             var shipSpec = SimShips.Of(snapshot, _statics, await SecurityStatusAsync(characterId, cancellationToken));
             var enter = new SimEnter(sessionId, SimSceneKey.SolarSystem(solarSystemId), position is null ? EnterHow.Anchor : EnterHow.InSpace,
                 0, shipSpec, position?.ToArray(), direction?.ToArray());
-            var pending = new PendingDockedEntry(normalizedOperation, session, characterId, enter, previousSystemId, previousStationId, previousStructureId);
+            var pending = new PendingDockedEntry(normalizedOperation, session, characterId, enter, previousStationId, previousStructureId);
             if (!_pendingDockedEntries.TryAdd(sessionId, pending)) return "A space relocation is still being resolved.";
             return await FinishDockedPublicEntryAsync(pending, cancellationToken);
         }
@@ -246,7 +244,7 @@ public sealed partial class SpaceSessions
                 {
                     if (!await SaveRelocatedConditionAsync(session, characterId, pilot.ShipId, solarSystemId, normalizedOperation, cancellationToken))
                         return "The relocated ship condition could not be saved. Try again in a moment.";
-                    CompletePublicMove(previous.Source.LocationId, solarSystemId);
+                    SystemEntered?.Invoke(solarSystemId);
                 }
                 return null;
             }
@@ -343,7 +341,7 @@ public sealed partial class SpaceSessions
             }
             if (!await SaveRelocatedConditionAsync(session, characterId, pilot.ShipId, solarSystemId, normalizedOperation, cancellationToken))
                 return "The relocated ship condition could not be saved. Try again in a moment.";
-            CompletePublicMove(previousSystemId, solarSystemId);
+            SystemEntered?.Invoke(solarSystemId);
             return null;
         }
 
@@ -449,10 +447,6 @@ public sealed partial class SpaceSessions
             AttachEnteredShip();
         // the objects bound to the old place let go, as a jump's arrival lets them go (the client binds the new ballpark)
         await CompleteBoundObjectReleasesAsync(entryReleases, cancellationToken);
-        if (wasInSpace && !_pilots.Values.Any(other => other.SolarSystemId == previousSystemId))
-        {
-            ForgetNpcsOf(previousSystemId);
-        }
         SystemEntered?.Invoke(solarSystemId);
         _transitions.StartSessionChange(sessionId);
         await RefreshTetherPolicyAsync(session, cancellationToken);
@@ -526,16 +520,10 @@ public sealed partial class SpaceSessions
             !await SaveRelocatedConditionAsync(session, pending.CharacterId, attached.ShipId, solarSystemId, pending.OperationId, cancellationToken))
             return "The relocated ship condition could not be saved. Try again in a moment.";
         _pendingDockedEntries.TryRemove(id, out _);
-        CompletePublicMove(pending.PreviousSystemId, solarSystemId);
+        SystemEntered?.Invoke(solarSystemId);
         _transitions.StartSessionChange(id);
         await RefreshTetherPolicyAsync(session, cancellationToken);
         return null;
-    }
-
-    private void CompletePublicMove(int previousSystemId, int solarSystemId)
-    {
-        if (!_pilots.Values.Any(other => other.SolarSystemId == previousSystemId)) ForgetNpcsOf(previousSystemId);
-        SystemEntered?.Invoke(solarSystemId);
     }
 
     private async Task<bool> SaveRelocatedConditionAsync(ClientSession session, long characterId, long shipId, int solarSystemId, string operationId, CancellationToken cancellationToken)

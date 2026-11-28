@@ -2,6 +2,8 @@
 //! to do. The server's ballpark is not part of the client; only what the tasks use of it is here, with the names of the client's methods in snake
 //! case. What the client's calls raise is `WorldError`.
 
+use std::collections::BTreeSet;
+
 use super::{WorldError, WorldResult};
 use crate::value::Value;
 
@@ -192,6 +194,13 @@ pub trait Ballpark {
     /// `componentRegistry.GetInstancesWithComponentClass(PROXIMITY_SENSOR_CLASS)` of those that `HasTags(*tags)`.
     fn proximity_sensors(&self, _tags: &[String]) -> Vec<ProximitySensor> {
         Vec::new()
+    }
+
+    fn proximity_sensors_in_bubbles(&self, tags: &[String], bubbles: &BTreeSet<i64>) -> Vec<ProximitySensor> {
+        self.proximity_sensors(tags)
+            .into_iter()
+            .filter(|sensor| bubbles.contains(&sensor.bubble_id))
+            .collect()
     }
 
     /// `componentRegistry.AddComponentInstanceToItem(PROXIMITY_SENSOR_CLASS, itemId, typeId, Bundle(detectionRange=, tags=None))`.

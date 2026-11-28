@@ -1184,7 +1184,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     private void OnReceived(SimMessage message)
     {
         if (message is SimDestroyed removedEntity)
+        {
             RemoveSimDamageableEntity(removedEntity.ShipId);
+            _spawned.TryRemove(removedEntity.ShipId, out _);
+        }
 
         try
         {
@@ -1198,6 +1201,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimDamageableEntityRemoved removed:
                     RemoveSimDamageableEntity(removed.SolarSystemId, removed.EntityId);
+                    ForgetSpawnedShip(removed.SolarSystemId, removed.EntityId);
                     break;
                 case SimStructureDamageCandidatesRequest candidates:
                     Background(() => ReplyToStructureDamageCandidatesAsync(candidates));
@@ -1515,6 +1519,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 finally { ForgetStructureObserver(observer); observer.Close(); }
             });
         ClearSimDamageableEntities();
+        foreach (var (shipId, npc) in _npcShips)
+            if (npc.Abyssal is null)
+                _npcShips.TryRemove(shipId, out _);
+        _spawned.Clear();
         _warping.Clear();
         ForgetMutadaptiveSpools();
 

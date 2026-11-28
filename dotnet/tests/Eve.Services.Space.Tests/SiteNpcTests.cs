@@ -67,7 +67,8 @@ public sealed class SiteNpcTests
             Assert.Equal(1, state.RootElement.GetProperty("npcTypeKills").GetProperty("30197").GetInt32());
         }
 
-        rig.Space.ForgetNpcsOf(system);
+        foreach (var spawn in firstWave.Where(spawn => spawn.Ship.ShipId != keeper.Ship.ShipId))
+            rig.Sim.Say(new SimDamageableEntityRemoved(system, spawn.Ship.ShipId));
         var beforeRebuild = SiteSpawns(rig, [site]).Length;
         await host.Waves.SpawnForSystemAsync(system);
         var restored = SiteSpawns(rig, [site]).Skip(beforeRebuild).ToArray();
@@ -167,8 +168,13 @@ public sealed class SiteNpcTests
         }
         await WaitForAsync(rig, async () => (await host.Content.ObjectivesOfAsync(anomaly.InstanceId)).Any(objective => objective.Index == 0 && objective.Progress == half));
 
-        // the scene is made again (everybody left the system and a pilot came back): the host forgets the NPCs it had of it
-        rig.Space.ForgetNpcsOf(system);
+        // Reentry into a retained scene must leave its current wave alone.
+        var live = SiteSpawns(rig, sites);
+        await host.Waves.SpawnForSystemAsync(system);
+        Assert.Equal(live.Length, SiteSpawns(rig, sites).Length);
+
+        foreach (var spawn in live)
+            rig.Sim.Say(new SimDamageableEntityRemoved(system, spawn.Ship.ShipId));
         var before = SiteSpawns(rig, sites).Length;
         await host.Waves.SpawnForSystemAsync(system);
 

@@ -7,16 +7,18 @@ namespace Eve.Services.Space.Sites;
 
 /// <summary>
 /// The NPC waves of the cosmic sites. A wave is an active objective of a site, <c>wave1</c> to <c>waveN</c>, completed by the kills of its NPCs (the NPCs are counted by
-/// <c>npc.killed</c> with the site's id). The NPCs live in the scene of their system, which the simulation keeps only while a pilot is in the system: a wave is made when a
-/// pilot is in the system and no NPC of the site is in the scene, with what is left of its target (the target less the progress the content runtime kept). So a scene made again,
-/// after everybody left or after a restart, brings back exactly the kills still to come, and a kill is never made twice.
+/// <c>npc.killed</c> with the site's id). A wave is made when a pilot is in the system and no NPC of the site remains in the scene, with what is left of its
+/// target (the target less the progress the content runtime kept). A scene that survives the last departure keeps its wave.
 /// </summary>
 public sealed class SiteNpcs
 {
     public const string SubscriberName = "site.npc-waves";
 
-    /// <summary>The completion of a wave: the next wave of the site starts.</summary>
-    public static readonly string[] Topics = ["npc.killed", "content.anomaly.objective_completed", "content.signature.objective_completed"];
+    public static readonly string[] Topics =
+    [
+        "npc.killed", "content.anomaly.objective_completed", "content.signature.objective_completed",
+        "content.anomaly.completed", "content.anomaly.expired", "content.signature.completed", "content.signature.expired",
+    ];
 
     private const string WavePrefix = "wave";
 
@@ -33,7 +35,7 @@ public sealed class SiteNpcs
     /// <summary>Registers the wave and typed-kill handler with the Host event bus.</summary>
     public void Register(EventBus events) => events.Subscribe(SubscriberName, Topics, HandleAsync);
 
-    /// <summary>Records typed site kills transactionally with the event cursor, or starts the next wave after objective completion.</summary>
+    /// <summary>Records kills, advances waves and removes the remaining ships of sites that have ended.</summary>
     public async Task HandleAsync(EventContext context, CancellationToken cancellationToken = default)
     {
         if (context.Event.Topic == "npc.killed")
@@ -41,7 +43,15 @@ public sealed class SiteNpcs
             await RecordNpcTypeKillAsync(context, cancellationToken);
             return;
         }
-        await OnObjectiveCompletedAsync(context.Event.Json(), cancellationToken);
+        var data = context.Event.Json();
+        if (context.Event.Topic is "content.anomaly.objective_completed" or "content.signature.objective_completed")
+            await OnObjectiveCompletedAsync(data, cancellationToken);
+        else if (data.TryGetProperty("instanceId", out var instance) && instance.TryGetInt64(out var siteId))
+        {
+            await _gate.WaitAsync(cancellationToken);
+            try { await _space.RemoveSiteNpcsAsync(siteId, cancellationToken); }
+            finally { _gate.Release(); }
+        }
     }
 
     /// <summary>The waves of the sites of a system, when a pilot is in it (a system nobody is in has no scene, so nothing is made there).</summary>
@@ -87,7 +97,8 @@ public sealed class SiteNpcs
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (_space.HasSiteNpcs(site.InstanceId))
+            if (_space.HasSiteNpcs(site.InstanceId)
+                || await _content.GetAsync(site.InstanceId, cancellationToken) is not { State: "active" })
             {
                 return;
             }

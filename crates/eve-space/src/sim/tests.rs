@@ -2203,7 +2203,11 @@ fn removing_a_spawned_ship_notifies_each_observer_and_only_changes_its_system() 
         Message::RemoveSpawnedShipReply { request_id: 5, solar_system_id: SYSTEM, ship_id, removed: true }
     );
     let mut observers = Vec::new();
-    for update in updates {
+    assert!(
+        updates.contains(&Message::DamageableEntityRemoved { solar_system_id: SYSTEM, entity_id: ship_id })
+    );
+    for update in updates.iter().filter(|message| !matches!(message, Message::DamageableEntityRemoved { .. }))
+    {
         let Message::Notify { session_id, .. } = update else { panic!("unexpected message: {update:?}") };
         observers.push(*session_id);
         let actions = destiny_actions(update);
@@ -5163,6 +5167,32 @@ fn docked_structure_control_dispatches_bind_updates_detach_and_leave() {
     assert!(simulation.scenes[&SceneKey::solar_system(SYSTEM)].structure_index(structure_id).is_none());
     assert!(simulation.scenes[&SceneKey::solar_system(SYSTEM)].controlled_structure_id(observer).is_none());
     assert!(!simulation.sessions.contains_key(&observer));
+}
+
+#[test]
+fn a_spawned_npc_remains_registered_until_its_retained_scene_is_discarded() {
+    let (mut sim, placement) = structure_deposit_sim();
+    let scene = SceneKey::solar_system(SYSTEM);
+    let npc_id = 980_050_000_002;
+    let Message::Spawn(mut request) = spawn(6, SYSTEM, npc_id, beside_the_player(&mut sim)) else {
+        unreachable!()
+    };
+    request.behavior = "belt rat".into();
+    let spawned = sim.handle(Message::Spawn(request), NOON).unwrap();
+    let Some(Message::SpawnReply { outcome: Ok(npc_session), .. }) = spawned.first() else {
+        panic!("spawn failed: {spawned:?}");
+    };
+    let removed = Message::DamageableEntityRemoved { solar_system_id: SYSTEM, entity_id: npc_id };
+    let left = sim.handle(Message::Leave { session_id: SESSION, why: 1 }, NOON).unwrap();
+    assert!(!left.contains(&removed));
+    assert_eq!(sim.scenes[&scene].session_of(npc_id), Some(*npc_session));
+
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON + SECOND).unwrap();
+    assert_eq!(sim.scenes[&scene].session_of(npc_id), Some(*npc_session));
+    sim.handle(Message::RemoveStructure { structure_id: placement.structure_id }, NOON + SECOND).unwrap();
+    let left = sim.handle(Message::Leave { session_id: SESSION, why: 1 }, NOON + SECOND).unwrap();
+    assert!(left.contains(&removed));
+    assert!(!sim.scenes.contains_key(&scene));
 }
 
 #[test]

@@ -1358,6 +1358,10 @@ impl Sim {
                         },
                     );
                 }
+                if !abyssal_scene {
+                    // The Host already knows these ships' identities from Spawn; only report their removal.
+                    scene.sim_damageable_entities.insert(ship_id);
+                }
                 let mut messages = vec![reply(Ok(session))];
                 messages.extend(Self::messages(told));
                 messages

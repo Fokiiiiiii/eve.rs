@@ -20,6 +20,35 @@ use crate::weapons::Aggression;
 const PLAYER_SHIP: i64 = 9_988_400_001_939;
 const WATCHER: Observer = Observer { tree: 1, task: 2, handler: 3 };
 
+#[test]
+fn proximity_monitors_reuse_one_range_query_per_sensor_and_only_visit_local_candidates() {
+    let (mut scene, _) = scene_with_a_rat();
+    let near = place_near(&mut scene, 8_000.0).position;
+    for index in 1..=64 {
+        let mut spec = rat_spec();
+        spec.ship_id += index;
+        let far =
+            eve_destiny::Vec3::new(near.x + index as f64 * crate::visibility::GRID_BOX * 2.0, near.y, near.z);
+        scene.spawn_npc(spec, rat_identity(0.0), crate::npc::NpcPlace::at_rest(far), LATER);
+    }
+    with_world(&mut scene, LATER, |world, _| {
+        let near = world.add_proximity_sensor(RAT_SHIP, 5, 50_000.0).unwrap();
+        let remote = world.add_proximity_sensor(RAT_SHIP + 1, 5, 50_000.0).unwrap();
+        assert_ne!(near.bubble_id, remote.bubble_id);
+        let bubbles = [near.bubble_id].into_iter().collect();
+        world.invalidate_proximity();
+        for _ in 0..64 {
+            let sensors = world.proximity_sensors_in_bubbles(&[], &bubbles);
+            assert_eq!(sensors.len(), 1);
+            assert_eq!(sensors[0].ball_ids_in_range, [PLAYER_SHIP]);
+        }
+        assert_eq!(world.proximity_work(), (1, 2));
+
+        let changed = world.add_proximity_sensor(RAT_SHIP, 5, 0.0).unwrap();
+        assert!(changed.ball_ids_in_range.is_empty(), "range changes invalidate cached hits");
+    });
+}
+
 /// A scene with a player and an NPC without a brain, 8 km from it, and the NPC's session.
 fn scene_with_a_rat() -> (Scene, SessionId) {
     let mut scene = scene_with_a_player();

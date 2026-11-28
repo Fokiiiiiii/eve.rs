@@ -10,12 +10,13 @@ use eve_behaviors::value::Value as TaskValue;
 use eve_destiny::Vec3;
 
 use super::world::{SceneWorld, distance};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{NotifyTarget, RangeNotification, Sensor};
+use crate::geo::{SpatialEntity, SpatialFilter, SpatialQuery};
 use crate::link::SlimValue;
 use crate::npc::is_npc_session;
-use crate::scene::Command;
+use crate::scene::{Command, SessionId};
 use crate::ship::Course;
 use crate::visibility::grid_of;
 use crate::world::BodyKind;
@@ -30,6 +31,91 @@ pub(crate) fn bubble_of(position: [f64; 3]) -> i64 {
 
 fn as_array(v: Vec3) -> [f64; 3] {
     [v.x, v.y, v.z]
+}
+
+/// Sensor events and tree queries share these positions and range results until a scene order can move a ship.
+pub(super) struct ProximityView {
+    ships: Vec<SpatialEntity<SessionId>>,
+    ships_by_id: HashMap<i64, (SessionId, [f64; 3])>,
+    origins: HashMap<i64, [f64; 3]>,
+    by_bubble: BTreeMap<i64, Vec<i64>>,
+    seen: HashMap<(i64, u64), BTreeSet<i64>>,
+    #[cfg(test)]
+    work: (usize, usize),
+}
+
+impl ProximityView {
+    fn new(world: &SceneWorld<'_>) -> Self {
+        let mut ships_by_id = HashMap::new();
+        let mut ships: Vec<_> = world
+            .scene
+            .pilots
+            .iter()
+            .filter_map(|(&session, pilot)| {
+                let ship = world.scene.spatial_ship(session, pilot);
+                if let std::collections::hash_map::Entry::Vacant(entry) = ships_by_id.entry(ship.id) {
+                    entry.insert((session, ship.position));
+                    ship.position[0].is_finite().then_some(ship)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        ships.sort_unstable_by(|a, b| a.position[0].total_cmp(&b.position[0]));
+
+        let mut origins = HashMap::new();
+        let mut by_bubble = BTreeMap::<_, Vec<_>>::new();
+        for &id in world.state.sensors.keys() {
+            let position = ships_by_id
+                .get(&id)
+                .map(|&(_, position)| position)
+                .or_else(|| world.scene.system().body(id).map(|body| as_array(body.position)));
+            if let Some(position) = position {
+                origins.insert(id, position);
+                by_bubble.entry(bubble_of(position)).or_default().push(id);
+            }
+        }
+        Self {
+            ships,
+            ships_by_id,
+            origins,
+            by_bubble,
+            seen: HashMap::new(),
+            #[cfg(test)]
+            work: (0, 0),
+        }
+    }
+
+    pub(super) fn session_of(&self, ship_id: i64) -> Option<SessionId> {
+        self.ships_by_id.get(&ship_id).map(|&(session, _)| session)
+    }
+
+    fn seen(&mut self, item_id: i64, range: f64) -> &BTreeSet<i64> {
+        self.seen.entry((item_id, range.to_bits())).or_insert_with(|| {
+            let Some(&from) = self.origins.get(&item_id) else { return BTreeSet::new() };
+            if !range.is_finite() || range < 0.0 || from.iter().any(|v| !v.is_finite()) {
+                return BTreeSet::new();
+            }
+            // Narrow by one axis only. SpatialQuery still applies the original exact spherical range check.
+            let start = self.ships.partition_point(|ship| ship.position[0] - from[0] < -range);
+            let end = self.ships.partition_point(|ship| ship.position[0] - from[0] <= range);
+            let candidates = &self.ships[start..end];
+            #[cfg(test)]
+            {
+                self.work.0 += 1;
+                self.work.1 += candidates.len();
+            }
+            SpatialQuery::radius(
+                from,
+                range,
+                SpatialFilter { exclude_id: Some(item_id), ..Default::default() },
+            )
+            .execute(candidates.iter().copied())
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect()
+        })
+    }
 }
 
 /// A task's value as a dynamic slim-item field value: none, int, float, bool, text, and a list or tuple of those. A set or a dict has no slim form
@@ -70,44 +156,33 @@ impl SceneWorld<'_> {
         Some(distance(pa, pb) - self.ball_radius(a)? - self.ball_radius(b)?)
     }
 
+    pub(super) fn invalidate_proximity(&mut self) {
+        *self.proximity.get_mut() = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn proximity_work(&self) -> (usize, usize) {
+        self.proximity.borrow().as_ref().map_or((0, 0), |view| view.work)
+    }
+
     pub(crate) fn ships_in_sensor_range(&self, item_id: i64) -> BTreeSet<i64> {
         let Some(sensor) = self.state.sensors.get(&item_id) else { return BTreeSet::new() };
-        let Some(from) = self.ball_position(item_id) else { return BTreeSet::new() };
-        let candidates = self.scene.in_entry_order_ships().into_iter().filter_map(|ship| {
-            Some(crate::geo::SpatialEntity {
-                id: ship,
-                kind: crate::geo::SpatialKind::Ship,
-                character_id: None,
-                owner_id: None,
-                corporation_id: None,
-                alliance_id: None,
-                type_id: None,
-                group_id: None,
-                category_id: None,
-                position: self.ball_position(ship)?,
-                radius: self.ball_radius(ship).unwrap_or(0.0),
-                warping: false,
-                item: ship,
-            })
-        });
-        crate::geo::SpatialQuery::radius(
-            from,
-            sensor.detection_range,
-            crate::geo::SpatialFilter { exclude_id: Some(item_id), ..crate::geo::SpatialFilter::default() },
-        )
-        .execute(candidates)
-        .into_iter()
-        .map(|hit| hit.item)
-        .collect()
+        self.proximity
+            .borrow_mut()
+            .get_or_insert_with(|| ProximityView::new(self))
+            .seen(item_id, sensor.detection_range)
+            .clone()
     }
 
     fn sensor_of(&self, item_id: i64) -> Option<ProximitySensor> {
-        self.state.sensors.get(&item_id)?;
-        let position = self.ball_position(item_id)?;
+        let range = self.state.sensors.get(&item_id)?.detection_range;
+        let mut snapshot = self.proximity.borrow_mut();
+        let view = snapshot.get_or_insert_with(|| ProximityView::new(self));
+        let position = *view.origins.get(&item_id)?;
         Some(ProximitySensor {
             item_id,
             bubble_id: bubble_of(position),
-            ball_ids_in_range: self.ships_in_sensor_range(item_id).into_iter().collect(),
+            ball_ids_in_range: view.seen(item_id, range).iter().copied().collect(),
         })
     }
 
@@ -422,6 +497,19 @@ impl Ballpark for SceneWorld<'_> {
             .collect()
     }
 
+    fn proximity_sensors_in_bubbles(&self, tags: &[String], bubbles: &BTreeSet<i64>) -> Vec<ProximitySensor> {
+        let mut ids: Vec<_> = {
+            let mut snapshot = self.proximity.borrow_mut();
+            let view = snapshot.get_or_insert_with(|| ProximityView::new(self));
+            bubbles.iter().filter_map(|bubble| view.by_bubble.get(bubble)).flatten().copied().collect()
+        };
+        ids.sort_unstable();
+        ids.into_iter()
+            .filter(|id| tags.iter().all(|tag| self.state.sensors[id].tags.contains(tag)))
+            .filter_map(|id| self.sensor_of(id))
+            .collect()
+    }
+
     fn add_proximity_sensor(
         &mut self,
         item_id: i64,
@@ -432,6 +520,7 @@ impl Ballpark for SceneWorld<'_> {
             item_id,
             Sensor { type_id, detection_range, tags: Vec::new(), in_range: BTreeSet::new() },
         );
+        self.invalidate_proximity();
         self.sensor_of(item_id)
     }
 

@@ -515,8 +515,6 @@ public sealed partial class SpaceSessions
                     {
                         await drive.ArrivedAsync(pilot.CharacterId, token);
                     }
-                    if (!_pilots.Values.Any(other => other.SolarSystemId == jumped.ToSystem))
-                        ForgetNpcsOf(jumped.ToSystem);
                 },
                 async (result, _) =>
                 {

@@ -1140,14 +1140,14 @@ impl Scene {
         }
     }
 
-    /// Remove a Sim-owned profile only when this scene previously published it.
+    /// Report removal only for an entity whose lifetime the Host tracks.
     pub(crate) fn remove_sim_damageable_entity(&mut self, entity_id: i64) -> Option<Out> {
         self.sim_damageable_entities
             .remove(&entity_id)
             .then_some(Out::SimDamageableEntityRemoved { solar_system_id: self.solar_system_id(), entity_id })
     }
 
-    /// End the lifecycle of every Sim-owned profile before its scene is discarded.
+    /// Report the removal of tracked damageable entities before their scene is discarded.
     pub(crate) fn take_sim_damageable_entity_removals(&mut self) -> Vec<Out> {
         std::mem::take(&mut self.sim_damageable_entities)
             .into_iter()

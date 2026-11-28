@@ -1138,7 +1138,9 @@ impl Sim {
                     if !crate::npc::is_npc_session(session) || scene.drones.contains_key(&session) {
                         return None;
                     }
-                    scene.leave(session, Departure::Docked, now)
+                    let mut out = scene.leave(session, Departure::Docked, now)?;
+                    out.extend(scene.remove_sim_damageable_entity(ship_id));
+                    Some(out)
                 });
                 let removed = outs.is_some();
                 let mut messages = Self::messages(outs.unwrap_or_default());

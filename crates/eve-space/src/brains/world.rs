@@ -1,6 +1,7 @@
 //! The scene as the world an NPC's tree acts in (`eve_behaviors::env::World`): what a task asks of the server's ballpark, dogma engine, inventory and
 //! the rest is answered from the scene, and what it orders is done to the scene's ships. Each trait is answered as far as the scene has the thing
 //! (`ballpark.rs`); what it has not is left at the trait's default, the answer of a world with nothing of the kind.
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use eve_behaviors::env::{Entities, Inventory, InventoryItem, Logging, Random, Spawning, Universe};
@@ -8,7 +9,7 @@ use eve_behaviors::events::{Subject, message};
 use eve_behaviors::tree::Shared;
 use eve_behaviors::value::Value;
 
-use super::ballpark::bubble_of;
+use super::ballpark::{ProximityView, bubble_of};
 use super::{NotifyTarget, RangeNotification, WorldState};
 use crate::npc::is_npc_session;
 use crate::pochven;
@@ -20,6 +21,7 @@ pub struct SceneWorld<'a> {
     pub(crate) now: i64,
     pub(crate) out: &'a mut Vec<Out>,
     pub(crate) state: &'a mut WorldState,
+    pub(super) proximity: RefCell<Option<ProximityView>>,
 }
 
 impl<'a> SceneWorld<'a> {
@@ -31,18 +33,22 @@ impl<'a> SceneWorld<'a> {
         state: &'a mut WorldState,
     ) -> Self {
         scene.settle_all(now);
-        Self { scene, now, out, state }
+        Self { scene, now, out, state, proximity: RefCell::new(None) }
     }
 
     /// The session of the ship with this item id.
     pub(crate) fn session_of(&self, ship_id: i64) -> Option<SessionId> {
-        self.scene.session_of(ship_id)
+        match self.proximity.borrow().as_ref() {
+            Some(view) => view.session_of(ship_id),
+            None => self.scene.session_of(ship_id),
+        }
     }
 
     /// What a ship of the scene is ordered to do: the players who see it are told and what the host must hear is kept; what is for an NPC is not.
     pub(crate) fn command(&mut self, ball_id: i64, command: Command) {
         let Some(session) = self.session_of(ball_id) else { return };
         let told = self.scene.command(session, command, self.now);
+        self.invalidate_proximity();
         self.out.extend(told.into_iter().filter(|out| !is_npc_session(out.session())));
     }
 

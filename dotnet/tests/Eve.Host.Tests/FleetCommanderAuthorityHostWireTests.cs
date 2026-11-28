@@ -11,6 +11,51 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
+    public async Task Fleet_disconnect_and_stale_login_remove_membership_and_allow_a_new_invitation()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(
+            Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = await CreateFleetSchemaAsync(source);
+        var store = new FleetStore(source, schema);
+        var leaderId = Random.Shared.NextInt64(8_000_000_000_000, 8_999_999_999_999);
+        var memberId = leaderId + 1;
+        var leader = new ClientSession { CharacterId = leaderId };
+        var member = new ClientSession { CharacterId = memberId };
+        leader.Set("charid", new PyLong(leaderId));
+        member.Set("charid", new PyLong(memberId));
+        var service = new FleetObjectService(store, () => FixedNowMs,
+            sessionForCharacter: id => id == leaderId ? leader : id == memberId ? member : null);
+        var hook = new FleetLoginHook(service.RemoveDisconnectedMemberAsync);
+        try
+        {
+            var fleetId = await store.CreateAsync(leaderId);
+            Assert.True(await store.InviteAsync(fleetId, leaderId, memberId,
+                FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+            Assert.NotNull(await store.JoinAsync(fleetId, memberId));
+
+            await hook.OnCharacterLeavingAsync(leader, leaderId, CancellationToken.None);
+            Assert.Null(await store.MemberForCharacterAsync(leaderId));
+            var remaining = await store.SnapshotAsync(fleetId);
+            Assert.NotNull(remaining);
+            Assert.True(FleetStore.HasBossJob(Assert.Single(remaining!.Members).Job));
+
+            var attributes = await hook.GetSessionAttributesAsync(member, memberId, CancellationToken.None);
+            Assert.All(attributes, attribute => Assert.Equal(PyNone.Instance, attribute.Value));
+            Assert.Null(await store.MemberForCharacterAsync(memberId));
+            Assert.Null(await store.SnapshotAsync(fleetId));
+
+            var newFleet = await store.CreateAsync(leaderId);
+            Assert.True(await store.InviteAsync(newFleet, leaderId, memberId,
+                FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+            Assert.NotNull(await store.JoinAsync(newFleet, memberId));
+        }
+        finally
+        {
+            await DropFleetSchemaAsync(source, schema);
+        }
+    }
+
+    [PgFact]
     public async Task Fleet_creation_initializes_a_default_wing_and_squad_over_host_wire()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(

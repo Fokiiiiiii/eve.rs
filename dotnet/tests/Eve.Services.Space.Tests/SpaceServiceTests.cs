@@ -11,28 +11,22 @@ namespace Eve.Services.Space.Tests;
 public sealed class FleetLoginHookTests
 {
     [Fact]
-    public async Task Fleet_membership_is_folded_into_login_session_attributes_and_cleared_without_a_fleet()
+    public async Task Login_removes_stale_membership_before_clearing_fleet_session_attributes()
     {
-        var member = new Eve.Services.Space.FleetMemberSnapshot(2001, 3001, 4001, 2, 0)
+        var removed = new List<long>();
+        var hook = new Eve.Services.Space.FleetLoginHook((_, characterId, _) =>
         {
-            FleetId = 1001,
-        };
-        var hook = new Eve.Services.Space.FleetLoginHook(
-            (_, _) => Task.FromResult<Eve.Services.Space.FleetMemberSnapshot?>(member));
-
+            removed.Add(characterId);
+            return Task.CompletedTask;
+        });
         var attributes = await hook.GetSessionAttributesAsync(
             new Eve.Services.ClientSession(), 2001, CancellationToken.None);
         var values = attributes.ToDictionary(attribute => attribute.Name, attribute => attribute.Value, StringComparer.Ordinal);
-        Assert.Equal(new Eve.Marshal.PyLong(1001), values["fleetid"]);
-        Assert.Equal(new Eve.Marshal.PyInt(2), values["fleetrole"]);
-        Assert.Equal(new Eve.Marshal.PyLong(3001), values["wingid"]);
-        Assert.Equal(new Eve.Marshal.PyLong(4001), values["squadid"]);
-
-        var noFleet = new Eve.Services.Space.FleetLoginHook(
-            (_, _) => Task.FromResult<Eve.Services.Space.FleetMemberSnapshot?>(null));
-        var cleared = await noFleet.GetSessionAttributesAsync(
-            new Eve.Services.ClientSession(), 2001, CancellationToken.None);
-        Assert.All(cleared, attribute => Assert.Equal(Eve.Marshal.PyNone.Instance, attribute.Value));
+        Assert.Equal([2001L], removed);
+        Assert.Equal(4, values.Count);
+        Assert.All(values.Values, value => Assert.Equal(Eve.Marshal.PyNone.Instance, value));
+        await hook.OnCharacterLeavingAsync(new Eve.Services.ClientSession(), 2001, CancellationToken.None);
+        Assert.Equal([2001L, 2001L], removed);
     }
 }
 

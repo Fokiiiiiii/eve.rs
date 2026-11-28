@@ -386,7 +386,8 @@ internal sealed partial class CharacterServicesComposition
         characterEntryHooks.Add(new SkillsLoginHook(training, skillCatalog, characterSessions, announcer, now));
         characterEntryHooks.Add(MilestoneManager);
         characterEntryHooks.Add(corporationLogin);
-        characterEntryHooks.Add(new FleetLoginHook(fleetStore.MemberForCharacterAsync));
+        var fleetLifecycle = new FleetObjectService(fleetStore, now, sessionForCharacter: FleetSessionForCharacter);
+        characterEntryHooks.Add(new FleetLoginHook(fleetLifecycle.RemoveDisconnectedMemberAsync));
         characterEntryHooks.Add(dogmaSync);
         var guests = new Eve.Services.Station.GuestLoginHook(characterSessions, stationGuestLedger);
         characterEntryHooks.Add(guests);

@@ -719,7 +719,7 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         return removed;
     }
 
-    public async Task<FleetMemberSnapshot?> LeaveAsync(long fleetId, long characterId, CancellationToken cancellationToken = default)
+    public async Task<FleetMemberSnapshot?> LeaveAsync(long fleetId, long characterId, CancellationToken cancellationToken = default, bool sessionEnded = false)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -731,7 +731,7 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         }
 
         var member = await MemberAsync(connection, transaction, fleetId, characterId, cancellationToken);
-        if (member is null || (member.Role == Leader && !HasBossJob(member.Job))) return null;
+        if (member is null || (!sessionEnded && member.Role == Leader && !HasBossJob(member.Job))) return null;
 
         long? successorId = null;
         var closesFleet = false;

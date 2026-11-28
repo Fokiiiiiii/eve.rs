@@ -656,6 +656,9 @@ internal static class HostComposition
                     if (!ReferenceEquals(sessions.Of(characterId), session))
                         return;
 
+                    if (characterEntryHooks is not null)
+                        foreach (var fleetHook in characterEntryHooks.OfType<FleetLoginHook>())
+                            await fleetHook.OnCharacterLeavingAsync(session, characterId, CancellationToken.None);
                     await characters.SetLastLogoffAsync(characterId,
                         DateTimeOffset.FromUnixTimeMilliseconds(logoffNow()));
                 },

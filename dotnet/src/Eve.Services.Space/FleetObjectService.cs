@@ -332,6 +332,17 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         return None;
     }
 
+    public async Task RemoveDisconnectedMemberAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
+    {
+        var member = await store.MemberForCharacterAsync(characterId, cancellationToken);
+        if (member is not { FleetId: > 0 }) return;
+        var before = await store.SnapshotAsync(member.FleetId, cancellationToken);
+        if (before is null || await store.LeaveAsync(member.FleetId, characterId, cancellationToken, sessionEnded: true) is null) return;
+        var after = await store.SnapshotAsync(member.FleetId, cancellationToken);
+        await PublishMemberChangesAsync(session, member.FleetId, before, after, cancellationToken,
+            excludedCharacterId: characterId);
+    }
+
     [Method("DisbandFleet")]
     public async ValueTask<PyValue> DisbandFleet(ServiceCall call)
     {
@@ -1030,17 +1041,20 @@ public sealed partial class FleetObjectService
         FleetSnapshot before,
         FleetSnapshot? after,
         CancellationToken cancellationToken,
-        long? suppressLeaveNotificationForCharacterId = null)
+        long? suppressLeaveNotificationForCharacterId = null,
+        long? excludedCharacterId = null)
     {
         var oldMembers = before.Members.ToDictionary(member => member.CharacterId);
         var newMembers = after?.Members.ToDictionary(member => member.CharacterId) ?? [];
         ClientSession? LiveSession(long characterId)
         {
+            if (characterId == excludedCharacterId) return null;
             var session = characterId == CharacterId(issuer) ? issuer : sessionForCharacter?.Invoke(characterId);
             return session is not null && CharacterId(session) == characterId ? session : null;
         }
 
-        var recipients = new System.Collections.Generic.HashSet<ClientSession> { issuer };
+        var recipients = new System.Collections.Generic.HashSet<ClientSession>();
+        if (excludedCharacterId is null) recipients.Add(issuer);
         foreach (var member in before.Members.Concat(after?.Members ?? []))
             if (LiveSession(member.CharacterId) is { } session)
                 recipients.Add(session);

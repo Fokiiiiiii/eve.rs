@@ -371,11 +371,10 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         var items = new List<PyValue>();
         foreach (var item in view.Items)
             items.Add(InventoryWire.PackedRow(await RowAsync(item, cancellationToken).ConfigureAwait(false)));
-        var manifest = new PyObjectEx(ObjectExKind.Ex1, new PyStr("KeyVal"), [], [
-            new(new PyStr("tradeContainerID"), new PyLong(view.TradeId)),
-            new(new PyStr("money"), new PyList([new PyReal((double)view.InitiatorIsk), new PyReal((double)view.TargetIsk)])),
-            new(new PyStr("tradeItems"), PyValue.PythonSet(items)),
-        ]);
+        var manifest = Py.KeyVal(
+            ("tradeContainerID", new PyLong(view.TradeId)),
+            ("money", new PyList([new PyReal((double)view.InitiatorIsk), new PyReal((double)view.TargetIsk)])),
+            ("tradeItems", PyValue.PythonSet(items)));
         return new PyList([
             view.InitiatorAccepted ? manifest : None,
             view.TargetAccepted ? manifest : None,
@@ -426,10 +425,8 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
             new PyList([new PyReal((double)view.InitiatorIsk), new PyReal((double)view.TargetIsk)]),
             PyValue.PythonSet(items),
         ]);
-        return new PyObject(new PyStr(RowName), new PyDict([
-            new(new PyStr("header"), header),
-            new(new PyStr("line"), line),
-        ]));
+        return new PyObjectEx(ObjectExKind.Ex2,
+            Py.Tuple(Py.Tuple(new PyToken(RowName)), Py.Tuple(header, line)), [], []);
     }
 
     private async Task<ItemRow> RowAsync(Item item, CancellationToken cancellationToken)

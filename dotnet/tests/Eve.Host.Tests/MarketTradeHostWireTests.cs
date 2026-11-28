@@ -726,13 +726,10 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var bindParameters = Assert.IsType<PyTuple>(monikerArgs.Items[2]);
         var nestedList = Py.Tuple(new PyStr("List"), new PyTuple([]), new PyDict([]));
         var bindReply = Assert.IsType<PyTuple>(await trade.CallAsync(Call(session, "MachoBindObject", 7, bindParameters, nestedList)));
-        var row = Assert.IsType<PyObject>(bindReply.Items[1]);
-        var fields = Assert.IsType<PyDict>(row.Args);
-        static PyValue Field(PyDict fields, string name) =>
-            fields.Entries.Single(entry => JsSemantics.PlainText(entry.Key) == name).Value;
-        var header = Assert.IsType<PyList>(Field(fields, "header")).Items.Select(JsSemantics.PlainText).ToArray();
+        var row = MarshalCodec.Decode(MarshalCodec.Encode(bindReply.Items[1]));
+        var (rowHeader, line) = TradeRowParts(row);
+        var header = rowHeader.Items.Select(JsSemantics.PlainText).ToArray();
         Assert.Equal(new[] { "tradeContainerID", "traders", "state", "money", "items" }, header);
-        var line = Assert.IsType<PyList>(Field(fields, "line"));
         var traders = Assert.IsType<PyList>(line.Items[1]);
         Assert.Equal(2, traders.Items.Count);
         Assert.Equal(new PyInt(actor), traders.Items[0]);
@@ -874,6 +871,15 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
             ((await inventory.GetAsync(moduleId))!.OwnerId, (await inventory.GetAsync(moduleId))!.LocationId));
 
         await AcceptTradeAsync(trade, actorSession, actorTradeObject, 7);
+        var offerNotification = NamedNotifications(targetSink, "OnTradeOffer").Last();
+        var offerArgs = NotificationArguments(offerNotification);
+        Assert.Equal(tradeId, IntegerValue(offerArgs.Items[0]));
+        var states = Assert.IsType<PyList>(offerArgs.Items[1]);
+        var accepted = Assert.IsType<PyObject>(states.Items[0]);
+        Assert.Equal(new PyStr("util.KeyVal"), accepted.Name);
+        Assert.Equal(tradeId, IntegerValue(KeyValField(accepted, "tradeContainerID")));
+        Assert.IsType<PyObjectEx>(KeyValField(accepted, "tradeItems"));
+        Assert.IsType<PyNone>(states.Items[1]);
         await AcceptTradeAsync(trade, targetSession, targetTradeObject, 8);
 
         Assert.Equal((target, station.Id, ItemFlags.Hangar),
@@ -1166,9 +1172,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
     private static async Task<IReadOnlyList<long>> TradeItemIdsAsync(
         IService trade, ClientSession session, string objectId, long callId)
     {
-        var row = Assert.IsType<PyObject>(await trade.CallAsync(BoundCall(session, "List", callId, objectId)));
-        var fields = Assert.IsType<PyDict>(row.Args);
-        var line = Assert.IsType<PyList>(Field(fields, "line"));
+        var (_, line) = TradeRowParts(await trade.CallAsync(BoundCall(session, "List", callId, objectId)));
         var itemSet = Assert.IsType<PyObjectEx>(line.Items[4]);
         var setHeader = Assert.IsType<PyTuple>(itemSet.Header);
         var itemRows = Assert.IsType<PyList>(Assert.Single(Assert.IsType<PyTuple>(setHeader.Items[1]).Items));
@@ -1177,14 +1181,27 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
 
     private static async Task AcceptTradeAsync(IService trade, ClientSession session, string objectId, long callId)
     {
-        var row = Assert.IsType<PyObject>(await trade.CallAsync(BoundCall(session, "List", callId, objectId)));
-        var fields = Assert.IsType<PyDict>(row.Args);
-        var line = Assert.IsType<PyList>(Field(fields, "line"));
+        var (_, line) = TradeRowParts(await trade.CallAsync(BoundCall(session, "List", callId, objectId)));
         var offer = Py.KeyVal(
             ("tradeContainerID", line.Items[0]),
             ("money", line.Items[3]),
             ("tradeItems", line.Items[4]));
         Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(session, "MakeOffer", callId + 100, objectId, offer)));
+    }
+
+    private static (PyList Header, PyList Line) TradeRowParts(PyValue value)
+    {
+        var row = Assert.IsType<PyObjectEx>(value);
+        Assert.Equal(ObjectExKind.Ex2, row.Kind);
+        Assert.Empty(row.List);
+        Assert.Empty(row.Dict);
+        var outer = Assert.IsType<PyTuple>(row.Header);
+        Assert.Equal(2, outer.Items.Count);
+        var constructor = Assert.IsType<PyTuple>(outer.Items[0]);
+        Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"), Assert.Single(constructor.Items));
+        var args = Assert.IsType<PyTuple>(outer.Items[1]);
+        Assert.Equal(2, args.Items.Count);
+        return (Assert.IsType<PyList>(args.Items[0]), Assert.IsType<PyList>(args.Items[1]));
     }
 
     private static PyTuple PacketFields(PyValue packet) =>

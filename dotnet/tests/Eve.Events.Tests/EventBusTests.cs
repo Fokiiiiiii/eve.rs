@@ -500,6 +500,69 @@ public class EventBusTests
     }
 
     [PgFact]
+    public async Task Stopping_drains_the_subscriber_cursor_reader_and_releases_its_transaction()
+    {
+        await using var rig = await Rig.Create();
+        var handled = 0;
+        rig.Bus.Subscribe("reader", ["watched.test"], (_, _) =>
+        {
+            handled++;
+            return Task.CompletedTask;
+        }, StartAt.Beginning);
+        await rig.Publish("watched.test");
+
+        // The cursor SELECT includes the child table; INSERT into the parent does not.
+        await using (var createChild = rig.Source.CreateCommand($"""
+            CREATE TABLE {rig.EventsSchema}.cursor_reader_gate () INHERITS ({rig.EventsSchema}.subscribers)
+            """))
+        {
+            await createChild.ExecuteNonQueryAsync();
+        }
+        await using var blocker = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await blocker.BeginTransactionAsync();
+        await Sql.ExecuteAsync(blocker, transaction,
+            $"LOCK TABLE ONLY {rig.EventsSchema}.cursor_reader_gate IN ACCESS EXCLUSIVE MODE", CancellationToken.None);
+        await using var observer = await rig.Source.OpenConnectionAsync();
+
+        Task? stop = null;
+        int? readerPid = null;
+        try
+        {
+            await rig.Bus.StartAsync();
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (readerPid is null && DateTime.UtcNow < deadline)
+            {
+                readerPid = await Sql.ScalarAsync(observer, null, """
+                    SELECT pid FROM pg_stat_activity
+                    WHERE datname = current_database()
+                      AND wait_event_type = 'Lock'
+                      AND query LIKE 'SELECT cursor_id, retry_at_ms FROM %'
+                      AND $1 = ANY(pg_blocking_pids(pid))
+                    """, CancellationToken.None, blocker.ProcessID) as int?;
+                if (readerPid is null)
+                    await Task.Delay(10);
+            }
+            Assert.True(readerPid.HasValue, "The subscriber cursor SELECT did not wait on the test lock.");
+
+            stop = rig.Bus.StopAsync();
+            await Assert.ThrowsAsync<TimeoutException>(() => stop.WaitAsync(TimeSpan.FromSeconds(1)));
+        }
+        finally
+        {
+            await transaction.RollbackAsync();
+            await (stop ?? rig.Bus.StopAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        var transactionOpen = (bool)(await Sql.ScalarAsync(observer, null, """
+            SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND xact_start IS NOT NULL)
+            """, CancellationToken.None, readerPid.GetValueOrDefault()))!;
+        Assert.False(transactionOpen);
+        Assert.Equal(0, handled);
+        Assert.Equal(1, (await rig.Bus.PumpAsync()).Delivered);
+        Assert.Equal(1, handled);
+    }
+
+    [PgFact]
     public async Task Stopping_finishes_an_in_flight_housekeeping_cursor_write_before_releasing_its_transaction()
     {
         await using var rig = await Rig.Create(new EventBusOptions { PollMs = 20 });

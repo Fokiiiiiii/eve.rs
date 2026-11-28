@@ -11,8 +11,8 @@ public sealed class BlueprintManagerServiceTests
     private const long Corporation = 98000200;
     private const long Station = 60000001;
 
-    private static readonly BlueprintRecord Original = new(1_000_000_000_001, 681, Owner, Station, 1529, 4, false, null, 10, 20, 30000142, false);
-    private static readonly BlueprintRecord Copy = new(1_000_000_000_002, 681, Owner, Station, 1529, 4, true, 5, 3, 4, 30000142, false);
+    private static readonly BlueprintRecord Original = new(1_000_000_000_001, 681, Owner, Station, 1529, 4, false, null, 10, 20, 30000142, false, Station);
+    private static readonly BlueprintRecord Copy = new(1_000_000_000_002, 681, Owner, Station, 1529, 4, true, 5, 3, 4, 30000142, false, Station);
     private static readonly BlueprintRecord CorpOwned = new(1_000_000_000_003, 681, Corporation, Station, 1529, 116, false, null, 0, 0, 30000142, false);
 
     [Fact]
@@ -31,6 +31,7 @@ public sealed class BlueprintManagerServiceTests
         Assert.Equal(new PyInt(-1), original["quantity"]);
         Assert.Equal(new PyInt(-1), original["runs"]);
         Assert.Equal(InventoryWire.Id(77), original["jobID"]);
+        Assert.Equal(InventoryWire.Id(Station), original["facilityID"]);
         Assert.Equal(PyValue.Of(true), original["original"]);
 
         var copy = Fields(await service.CallAsync(Call("GetBlueprintData", Session(Owner), new PyLong(Copy.ItemId))));
@@ -49,7 +50,7 @@ public sealed class BlueprintManagerServiceTests
     }
 
     [Fact]
-    public async Task The_owners_listing_is_a_pair_of_the_list_and_the_counts_and_a_facility_filter_lists_none()
+    public async Task The_owners_listing_and_facility_filter_include_station_blueprints()
     {
         var service = Service();
 
@@ -58,9 +59,12 @@ public sealed class BlueprintManagerServiceTests
         Assert.Equal(2, Assert.IsType<PyList>(listing.Items[0]).Items.Count);
         var counts = Assert.IsType<PyDict>(listing.Items[1]);
         Assert.Equal(new PyInt(2), Assert.Single(counts.Entries).Value);
+        Assert.Equal(InventoryWire.Id(Station), Assert.Single(counts.Entries).Key);
 
         var inFacility = Assert.IsType<PyTuple>(await service.CallAsync(Call("GetBlueprintDataByOwner", Session(Owner), new PyLong(Owner), new PyLong(Station))));
-        Assert.Empty(Assert.IsType<PyList>(inFacility.Items[0]).Items);
+        Assert.Equal(2, Assert.IsType<PyList>(inFacility.Items[0]).Items.Count);
+        var elsewhere = Assert.IsType<PyTuple>(await service.CallAsync(Call("GetBlueprintDataByOwner", Session(Owner), new PyLong(Owner), new PyLong(Station + 1))));
+        Assert.Empty(Assert.IsType<PyList>(elsewhere.Items[0]).Items);
     }
 
     [Fact]

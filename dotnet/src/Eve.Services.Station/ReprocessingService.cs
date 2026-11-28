@@ -228,7 +228,8 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         if (requestedOwner == 0 || requestedOwner == character)
         {
             if ((requestedLocation is null) != (requestedFlag is null)
-                || requestedLocation is { } location && (location != station || requestedFlag != (long)ItemFlags.Hangar))
+                || requestedLocation == station && requestedFlag != (long)ItemFlags.Hangar
+                || requestedLocation is { } location && location != station && location != requestedSourceLocation)
                 throw Notify("Choose a supported personal output location.");
         }
 
@@ -259,6 +260,9 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
 
         // where the yield goes: the sample item's place by default, else a place of the caller's in this station
         var sample = plan.Lines[0].Item;
+        if ((requestedOwner == 0 || requestedOwner == character) && requestedLocation is { } personalLocation && personalLocation != station
+            && (sample.OwnerId != character || sample.LocationId != personalLocation || sample.Flag != requestedFlag))
+            throw Notify("Choose a supported personal output location.");
         var outputLocation = requestedLocation ?? sample.LocationId;
         var outputFlag = (int)(requestedFlag ?? (requestedLocation is null ? sample.Flag : ItemFlags.Hangar));
         var outputOwner = character;

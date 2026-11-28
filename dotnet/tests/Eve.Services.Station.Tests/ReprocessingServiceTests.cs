@@ -330,7 +330,11 @@ public sealed class ReprocessingServiceTests
         var quotes = (PyList)await CallPlant(rig.Service(), session, ReprocessingRig.Station, "GetQuotes", Ids1(inside), new PyInt(0));
         Assert.Single(((PyDict)quotes.Items[2]).Entries);
 
-        var answer = (PyList)await CallPlant(rig.Service(), session, ReprocessingRig.Station, "Reprocess", Ids1(inside), new PyInt(container), new PyInt(0), PyNone.Instance, PyNone.Instance);
+        await Assert.ThrowsAsync<MachoWrappedException>(async () => await CallPlant(rig.Service(), session, ReprocessingRig.Station,
+            "Reprocess", Ids1(inside), new PyInt(container), new PyInt(Character), new PyInt(container), new PyInt(ItemFlags.Hangar)));
+        Assert.Equal(100, (await rig.Items.GetAsync(inside))!.Quantity);
+
+        var answer = (PyList)await CallPlant(rig.Service(), session, ReprocessingRig.Station, "Reprocess", Ids1(inside), new PyInt(container), new PyInt(Character), new PyInt(container), new PyInt(ItemFlags.Cargo));
         Assert.Equal(new long[] { inside }, ((PyList)answer.Items[0]).Items.Select(v => ((PyLong)v).Value).ToArray());
         Assert.Null(await rig.Items.GetAsync(inside));
         // the yield goes where the sample stood: inside the container

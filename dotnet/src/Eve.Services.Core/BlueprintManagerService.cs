@@ -6,7 +6,7 @@ namespace Eve.Services.Core;
 
 /// <summary>One blueprint item as the client's blueprint instance is built from it.</summary>
 public sealed record BlueprintRecord(long ItemId, int TypeId, long OwnerId, long LocationId, int LocationTypeId, int Flag, bool IsCopy,
-    int? Runs, int MaterialEfficiency, int TimeEfficiency, long SolarSystemId, bool IsImpounded);
+    int? Runs, int MaterialEfficiency, int TimeEfficiency, long SolarSystemId, bool IsImpounded, long? FacilityId = null);
 
 /// <summary>
 /// The client's <c>blueprintManager</c>: the blueprints a character or corporation holds, for the industry windows. The answers are the
@@ -45,7 +45,7 @@ public sealed partial class BlueprintManagerService(
 
     /// <summary>
 
-    /// listing is limited to <see cref="MaxBlueprintResults"/>. A facility filter lists none: no blueprint is in an industry facility here.
+    /// listing is limited to <see cref="MaxBlueprintResults"/>.
     /// </summary>
     [Method("GetBlueprintDataByOwner")]
     public async ValueTask<PyValue> GetBlueprintDataByOwner(ServiceCall call)
@@ -58,10 +58,10 @@ public sealed partial class BlueprintManagerService(
         var owned = await readOwned(owner, call.Cancellation);
         var held = owned.Where(blueprint => CanRead(blueprint, call.Session, roles)).ToArray();
         var jobs = await readActiveJobs(owner, call.Cancellation);
-        IEnumerable<PyValue> listed = facility is null
-            ? held.Take(MaxBlueprintResults).Select(blueprint => Payload(blueprint, jobs.TryGetValue(blueprint.ItemId, out var job) ? job : null))
-            : Array.Empty<PyValue>();
-        var counts = new PyDict([new KeyValuePair<PyValue, PyValue>(PyNone.Instance, new PyInt(held.Length))]);
+        var listed = held.Where(blueprint => facility is null || blueprint.FacilityId == facility)
+            .Take(MaxBlueprintResults).Select(blueprint => Payload(blueprint, jobs.TryGetValue(blueprint.ItemId, out var job) ? job : null));
+        var counts = new PyDict([.. held.GroupBy(blueprint => blueprint.FacilityId).Select(group =>
+            new KeyValuePair<PyValue, PyValue>(group.Key is { } id ? InventoryWire.Id(id) : PyNone.Instance, new PyInt(group.Count())))]);
         return Py.Tuple(new PyList([.. listed]), counts);
     }
 
@@ -105,7 +105,7 @@ public sealed partial class BlueprintManagerService(
         ("locationTypeID", new PyInt(blueprint.LocationTypeId)),
         ("locationFlagID", new PyInt(blueprint.Flag)),
         ("flagID", new PyInt(blueprint.Flag)),
-        ("facilityID", PyNone.Instance),
+        ("facilityID", blueprint.FacilityId is { } facilityId ? InventoryWire.Id(facilityId) : PyNone.Instance),
         ("ownerID", InventoryWire.Id(blueprint.OwnerId)),
         ("jobID", jobId is { } job ? InventoryWire.Id(job) : PyNone.Instance),
         ("isImpounded", PyValue.Of(blueprint.IsImpounded)),

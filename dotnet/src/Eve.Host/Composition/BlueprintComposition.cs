@@ -57,7 +57,7 @@ internal sealed partial class CharacterServicesComposition
             : (await items.GetAsync(item.LocationId, cancellationToken))?.TypeId ?? 0;
         return new BlueprintRecord(item.Id, item.TypeId, item.OwnerId, item.LocationId, locationType, item.Flag, item.BlueprintCopy,
             item.BlueprintRuns, item.MaterialEfficiency, item.TimeEfficiency, await SolarSystemOfAsync(item.LocationId, cancellationToken),
-            item.Flag == CorporationOfficeStore.ImpoundedFlag);
+            item.Flag == CorporationOfficeStore.ImpoundedFlag, stations.Get(item.LocationId) is null ? null : item.LocationId);
     }
 
     /// <summary>The solar system a location is in: a station's, or that of the item the location is in (up to a few levels).</summary>

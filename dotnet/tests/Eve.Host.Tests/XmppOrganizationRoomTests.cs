@@ -544,8 +544,7 @@ public sealed class XmppOrganizationRoomTests
             Assert.Contains(ownerOutput, item => item.Contains("type='result' id='allow-corp'", StringComparison.Ordinal));
             member.OnStanza(Parse($"<presence to='{channel.RoomName}@conference.chat.example/CorpMember'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
             Assert.DoesNotContain(memberOutput, item => item.Contains("not-authorized", StringComparison.Ordinal));
-            Assert.Contains(ownerOutput, item => item.Contains("from='player_", StringComparison.Ordinal)
-                && item.Contains("/CorpMember", StringComparison.Ordinal)
+            Assert.Contains(ownerOutput, item => item.Contains($"from='{channel.RoomName}@conference.chat.example/77'", StringComparison.Ordinal)
                 && item.Contains("affiliation='member'", StringComparison.Ordinal));
 
             await owner.OnStanzaAsync(Parse($"<iq type='get' id='corp-members' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item affiliation='member'/></query></iq>"), default);
@@ -556,7 +555,7 @@ public sealed class XmppOrganizationRoomTests
             await owner.OnStanzaAsync(Parse($"<iq type='set' id='deny-corp' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='100@chat.example' affiliation='outcast'><reason>corporation</reason></item></query></iq>"), default);
             Assert.Contains(ownerOutput, item => item.Contains("type='result' id='deny-corp'", StringComparison.Ordinal));
             Assert.Contains(memberOutput, item => item.Contains("type='unavailable'", StringComparison.Ordinal)
-                && item.Contains("/CorpMember", StringComparison.Ordinal));
+                && item.Contains($"from='{channel.RoomName}@conference.chat.example/77'", StringComparison.Ordinal));
             var reopened = await XmppPlayerChannelStore.OpenAsync(source, schema);
             var reopenedHub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"),
                 motdStore: null, readBlockedOwners: null, playerChannelStore: reopened);
@@ -822,13 +821,13 @@ public sealed class XmppOrganizationRoomTests
 
         Assert.Equal("session-change", eventOrder.First());
         Assert.True(eventOrder.IndexOf("session-change") < eventOrder.IndexOf("xmpp-presence"));
-        Assert.Contains(changingOutput, item => item.Contains("from='faction_500001@conference.chat.example/Changing'", StringComparison.Ordinal)
+        Assert.Contains(changingOutput, item => item.Contains("from='faction_500001@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("type='unavailable'", StringComparison.Ordinal));
-        Assert.Contains(formerMemberOutput, item => item.Contains("from='faction_500001@conference.chat.example/Changing'", StringComparison.Ordinal)
+        Assert.Contains(formerMemberOutput, item => item.Contains("from='faction_500001@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("type='unavailable'", StringComparison.Ordinal));
-        Assert.Contains(changingOutput, item => item.Contains("from='faction_500002@conference.chat.example/Changing'", StringComparison.Ordinal)
+        Assert.Contains(changingOutput, item => item.Contains("from='faction_500002@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("code='110'", StringComparison.Ordinal));
-        Assert.Contains(destinationMemberOutput, item => item.Contains("from='faction_500002@conference.chat.example/Changing'", StringComparison.Ordinal));
+        Assert.Contains(destinationMemberOutput, item => item.Contains("from='faction_500002@conference.chat.example/42'", StringComparison.Ordinal));
 
         changing.OnStanza(Parse("<message type='groupchat' to='faction_500001@conference.chat.example'><body>stale militia</body></message>"));
         Assert.DoesNotContain(formerMemberOutput, item => item.Contains("<body>stale militia</body>", StringComparison.Ordinal));

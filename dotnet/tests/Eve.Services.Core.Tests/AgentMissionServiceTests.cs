@@ -377,7 +377,7 @@ public sealed class AgentMissionServiceTests
             null, 0, [], new Dictionary<string, string>(), 93031);
         var held = new HeldMissionView(
             mission, record, 94131, null,
-            new CourierObjectiveView(34, 3, 0.1, true, 6000031, 6000032, 1000031));
+            new CourierObjectiveView(34, 3, 0.1, true, new(6000031, 1531, 30000001), new(6000032, 1532, 30000002), 1000031));
         var removeCalls = 0;
         var service = CreateAgentRpcService(rpcCallbacks: new AgentMissionRpcCallbacks(
             ReadAgents: _ => ValueTask.FromResult<IReadOnlyList<AgentMissionAgentData>>([agent]),
@@ -471,7 +471,7 @@ public sealed class AgentMissionServiceTests
             null, 0, [], new Dictionary<string, string>(), 93032);
         HeldMissionView held = new(
             mission, record, 94132, null,
-            new CourierObjectiveView(34, 3, 0.1, true, 6000031, 6000032, 1000031));
+            new CourierObjectiveView(34, 3, 0.1, true, new(6000031, 1531, 30000001), new(6000032, 1532, 30000002), 1000031));
         var service = CreateAgentRpcService(rpcCallbacks: new AgentMissionRpcCallbacks(
             ReadAgents: _ => ValueTask.FromResult<IReadOnlyList<AgentMissionAgentData>>([agent]),
             ReadHeldMission: (character, boundAgent, _) => ValueTask.FromResult<HeldMissionView?>(

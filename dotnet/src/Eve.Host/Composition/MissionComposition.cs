@@ -742,6 +742,7 @@ internal sealed partial class CharacterServicesComposition
         if (IsTradeMission(record.Content.MissionId)) return null;
         if (agentMissionStatic.Mission(record.Content.MissionId)?.Courier is not { ObjectiveTypeId: { } typeId, ObjectiveQuantity: > 0 } courier) return null;
         if (!agentMissionAgentById.TryGetValue(record.AgentId, out var agent) || agent.BaseLocationId is not { } pickup || agent.SolarSystemId is not { } system) return null;
+        if (stations.Get(pickup) is not { SolarSystemId: > 0, TypeId: > 0 } pickupStation) return null;
         var level = Eve.Services.Core.MissionCourierRules.CourierLevel(agentMissionStatic.IsEpicArcStep(record.Content.MissionId), agent.Level, agentMissionStatic.Level(record.Content.MissionId).Level);
         if (stargateGraph is not { } gates || Eve.Services.Core.MissionCourierRules.Destination(record.Content.MissionId, characterId, pickup, (int)system, level, gates, stations.All) is not { } destination) return null;
         var type = dogma.Type((int)typeId);
@@ -750,7 +751,9 @@ internal sealed partial class CharacterServicesComposition
         var ownedItems = await items.OwnedByAsync(characterId, cancellationToken);
         var hasCargo = HasCourierCargo(ownedItems, (int)typeId, courier.ObjectiveQuantity, activeShipId, destination.Id,
             Eve.Services.Core.MissionCourierRules.CargoTag(record.Content.MissionId));
-        return new Eve.Services.Core.CourierObjectiveView((int)typeId, courier.ObjectiveQuantity, volume, hasCargo, pickup, destination.Id, agent.CorporationId);
+        return new Eve.Services.Core.CourierObjectiveView((int)typeId, courier.ObjectiveQuantity, volume, hasCargo,
+            new(pickupStation.Id, pickupStation.TypeId, pickupStation.SolarSystemId),
+            new(destination.Id, destination.TypeId, destination.SolarSystemId), agent.CorporationId);
     }
 
     internal static bool HasCourierCargo(
@@ -795,10 +798,12 @@ internal sealed partial class CharacterServicesComposition
         if (fetched is not { } item) return null;
         var (typeId, quantity) = item;
         if (!agentMissionAgentById.TryGetValue(record.AgentId, out var agent) || agent.BaseLocationId is not { } station) return null;
+        if (stations.Get(station) is not { SolarSystemId: > 0, TypeId: > 0 } stationData) return null;
         var type = dogma.Type((int)typeId);
         var volume = type is not null && dogma.AttributeId("volume") is { } attribute ? type.Attributes.GetValueOrDefault(attribute, 0) : 0;
         var held = await HeldQuantityAsync(characterId, (int)typeId, cancellationToken);
-        return new Eve.Services.Core.FetchObjectiveView((int)typeId, quantity, volume, held, station, agent.CorporationId);
+        return new Eve.Services.Core.FetchObjectiveView((int)typeId, quantity, volume, held,
+            new(stationData.Id, stationData.TypeId, stationData.SolarSystemId), agent.CorporationId);
     }
 
     /// <summary>The SDE group of the agents in space (type 30887 "Tevis Jak's Epithal" is group 517).</summary>

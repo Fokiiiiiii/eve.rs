@@ -74,6 +74,8 @@ public class MissionViewsTests
         var location = Assert.IsType<PyDict>(dungeon.Entries.Single(entry => ((PyStr)entry.Key).Value == "location").Value);
         Assert.Equal(30005204, ((PyInt)location.Entries.Single(entry => ((PyStr)entry.Key).Value == "locationID").Value).Value);
         Assert.Equal(30005204, ((PyInt)location.Entries.Single(entry => ((PyStr)entry.Key).Value == "solarsystemID").Value).Value);
+        Assert.Equal(new PyInt(5), location.Entries.Single(entry => ((PyStr)entry.Key).Value == "typeID").Value);
+        Assert.Equal(new PyStr("dungeon"), location.Entries.Single(entry => ((PyStr)entry.Key).Value == "locationType").Value);
         Assert.Equal(2, ((PyInt)location.Entries.Single(entry => ((PyStr)entry.Key).Value == "agentID").Value).Value);
         var coordinates = Assert.IsType<PyTuple>(location.Entries.Single(entry => ((PyStr)entry.Key).Value == "coords").Value);
         Assert.Equal(12.5, ((PyReal)coordinates.Items[0]).Value);
@@ -85,6 +87,41 @@ public class MissionViewsTests
         Assert.Equal(100000, ((PyInt)reward.Items[1]).Value);
         Assert.Equal(2, ((PyInt)fields["missionState"]).Value);
         Assert.Equal(153, ((PyInt)fields["loyaltyPoints"]).Value);
+    }
+
+    [Theory]
+    [InlineData(AgentMissionState.Offered)]
+    [InlineData(AgentMissionState.Accepted)]
+    [InlineData(AgentMissionState.Completed)]
+    public void Courier_locations_use_each_stations_system_and_type_in_objective_and_journal(AgentMissionState state)
+    {
+        var record = new AgentMissionRecord(1, 2, state,
+            new AgentMissionContent(9301, 57289, "Courier", "courier", false), null, null, null, null, null, null);
+        var view = new HeldMissionView(Kill() with { Kill = null }, record, null,
+            Courier: new CourierObjectiveView(34, 3, 0.1, true,
+                new(60000001, 1531, 30000001), new(60000002, 1532, 30000002), 1000035));
+        var direct = MissionViews.Objective(view);
+        var journal = MissionViews.JournalInfo(view);
+        var journalObjective = Assert.IsType<PyDict>(journal.Entries.Single(entry => entry.Key is PyStr { Value: "objectives" }).Value);
+        foreach (var objective in new[] { direct, journalObjective })
+        {
+            var fields = objective.Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+            var transport = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(fields["objectives"]).Items));
+            var details = Assert.IsType<PyTuple>(transport.Items[1]);
+            AssertStation(details.Items[1], 60000001, 1531, 30000001);
+            AssertStation(details.Items[3], 60000002, 1532, 30000002);
+            var systems = Assert.IsType<PyList>(fields["locations"]);
+            Assert.Equal(new PyInt(30000001), systems.Items[0]);
+            Assert.Equal(new PyInt(30000002), systems.Items[1]);
+        }
+    }
+
+    private static void AssertStation(PyValue value, long id, long type, long system)
+    {
+        var fields = Assert.IsType<PyDict>(value).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+        Assert.Equal(new PyInt(id), fields["locationID"]);
+        Assert.Equal(new PyInt(type), fields["typeID"]);
+        Assert.Equal(new PyInt(system), fields["solarsystemID"]);
     }
 
     [Fact]
@@ -156,7 +193,7 @@ public class MissionViewsTests
     {
         var view = new HeldMissionView(Kill(), new AgentMissionRecord(1, 2, AgentMissionState.Accepted,
             new AgentMissionContent(9301, 57289, "Kill Step", "", false), null, null, null, null, null, null), null,
-            new FetchObjectiveView(30755, 1, 0.1, 0, 60015249, 1000035));
+            new FetchObjectiveView(30755, 1, 0.1, 0, new(60015249, 1532, 30005204), 1000035));
         var fields = MissionViews.Objective(view).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
         var fetch = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(fields["objectives"]).Items));
         Assert.Equal("fetch", ((PyStr)fetch.Items[0]).Value);
@@ -164,6 +201,8 @@ public class MissionViewsTests
         Assert.Equal(1000035, ((PyInt)target.Items[0]).Value);
         var location = Assert.IsType<PyDict>(target.Items[1]);
         Assert.Equal(60015249, ((PyInt)location.Entries.Single(entry => ((PyStr)entry.Key).Value == "locationID").Value).Value);
+        Assert.Equal(new PyInt(1532), location.Entries.Single(entry => ((PyStr)entry.Key).Value == "typeID").Value);
+        Assert.Equal(new PyInt(30005204), location.Entries.Single(entry => ((PyStr)entry.Key).Value == "solarsystemID").Value);
         var cargo = Assert.IsType<PyDict>(target.Items[2]);
         Assert.Equal(1, ((PyInt)cargo.Entries.Single(entry => ((PyStr)entry.Key).Value == "quantity").Value).Value);
         Assert.False(((PyBool)cargo.Entries.Single(entry => ((PyStr)entry.Key).Value == "hasCargo").Value).Value);

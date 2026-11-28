@@ -120,7 +120,7 @@ public partial class HostServerTests
                 new AgentMissionContent(missionContentId, 123456, "Courier Assignment", "courier", true),
                 missionTime, missionTime, missionTime, null, null, null),
             987654,
-            Courier: new CourierObjectiveView(34, 3, 0.1, true, 60_000_001, 60_000_002, 1_000_036));
+            Courier: new CourierObjectiveView(34, 3, 0.1, true, new(60_000_001, 1531, 30_000_001), new(60_000_002, 1532, 30_000_002), 1_000_036));
         AgentMissionTravelTarget? travelTarget = null;
         var travelWasWarp = false;
         var travelRange = 0d;

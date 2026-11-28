@@ -93,6 +93,7 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
             || channel is { PasswordRequired: true } && !string.Equals(channel.Password, password, StringComparison.Ordinal))
             return false;
 
+        nickname = link.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         PruneRoomMembers(room);
         var delayed = Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room);
         var hidden = (link.AccountRole & Eve.Services.GameMasterRoles.ChtInvisible) != 0;

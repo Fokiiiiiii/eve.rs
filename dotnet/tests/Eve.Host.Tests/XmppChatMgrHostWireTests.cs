@@ -70,7 +70,7 @@ public partial class HostServerTests
         var link = Assert.IsType<XmppLink>(hub.Bind(42, "resource-wars", stanzas.Add, () => { }));
         Assert.True(hub.TryJoinRoom(link, "resourcewars_987654321", "Pilot", "", out var occupants));
         Assert.Empty(occupants);
-        Assert.Contains(stanzas, stanza => stanza.Contains("resourcewars_987654321@conference.chat.example/Pilot", StringComparison.Ordinal));
+        Assert.Contains(stanzas, stanza => stanza.Contains("resourcewars_987654321@conference.chat.example/42", StringComparison.Ordinal));
         hub.LeaveRoom(link, "resourcewars_987654321");
         Assert.False(hub.TryJoinRoom(link, "resourcewars_987654322", "Pilot", "", out _));
         Assert.False(hub.TryJoinRoom(link, "resourcewars_987654321", "Pilot", "", out _));

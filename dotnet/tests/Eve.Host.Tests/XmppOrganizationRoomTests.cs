@@ -10,6 +10,43 @@ namespace Eve.Host.Tests;
 
 public sealed class XmppOrganizationRoomTests
 {
+    [Theory]
+    [InlineData("fleet_300")]
+    [InlineData("corp_100")]
+    [InlineData("alliance_200")]
+    [InlineData("local_30000001")]
+    [InlineData("system_263238_263262")]
+    [InlineData("private_42_77")]
+    public void Room_presence_and_messages_use_authenticated_character_ids(string room)
+    {
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "first-token", 100, 200, 300));
+        sessions.Add(Character(77, "second-token", 100, 200, 300));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var firstOutput = new List<string>();
+        var secondOutput = new List<string>();
+        var first = Connect(hub, 42, "first-token", firstOutput);
+        var second = Connect(hub, 77, "second-token", secondOutput);
+        var address = $"{room}@conference.chat.example";
+
+        first.OnStanza(Parse($"<presence to='{address}/Eve QA qa2'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        second.OnStanza(Parse($"<presence to='{address}/42'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+
+        Assert.Contains(firstOutput, stanza => stanza.Contains($"from='{address}/42'", StringComparison.Ordinal)
+            && stanza.Contains("status code='110'", StringComparison.Ordinal));
+        Assert.Contains(secondOutput, stanza => stanza.Contains($"from='{address}/42'", StringComparison.Ordinal)
+            && stanza.Contains("jid='42@chat.example/", StringComparison.Ordinal));
+        Assert.Contains(firstOutput, stanza => stanza.Contains($"from='{address}/77'", StringComparison.Ordinal));
+
+        first.OnStanza(Parse($"<message to='{address}' type='groupchat'><body>Hello</body></message>"));
+        Assert.Contains(secondOutput, stanza => stanza.Contains($"from='{address}/42'", StringComparison.Ordinal)
+            && stanza.Contains("<body>Hello</body>", StringComparison.Ordinal));
+
+        first.OnStanza(Parse($"<presence to='{address}/Eve QA qa2' type='unavailable'/>"));
+        Assert.Contains(secondOutput, stanza => stanza.Contains($"from='{address}/42'", StringComparison.Ordinal)
+            && stanza.Contains("type='unavailable'", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Corporation_motd_is_authorized_broadcast_and_returned_on_join()
     {
@@ -745,9 +782,9 @@ public sealed class XmppOrganizationRoomTests
         var call = new ServiceCall { Method = "ResyncSystemChannelAccess", Args = [], Session = firstSession };
         service.ResyncSystemChannelAccess(call);
         Assert.Contains(secondOutput, item => item.Contains("type='unavailable'", StringComparison.Ordinal)
-            && item.Contains("corp_100@conference.chat.example/Alpha", StringComparison.Ordinal));
+            && item.Contains("corp_100@conference.chat.example/42", StringComparison.Ordinal));
         Assert.Contains(thirdOutput, item => item.Contains("type='unavailable'", StringComparison.Ordinal)
-            && item.Contains("alliance_200@conference.chat.example/Alpha", StringComparison.Ordinal));
+            && item.Contains("alliance_200@conference.chat.example/42", StringComparison.Ordinal));
         first.OnStanza(Parse("<message type='groupchat' to='corp_100@conference.chat.example'><body>old corp</body></message>"));
         Assert.DoesNotContain(secondOutput, item => item.Contains("<body>old corp</body>", StringComparison.Ordinal));
     }
@@ -819,7 +856,7 @@ public sealed class XmppOrganizationRoomTests
         var client = Connect(hub, 42, "pilot-token", output);
         client.OnStanza(Parse("<presence to='corp_100@conference.chat.example/Pilot'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
 
-        var presence = Parse(output.Single(item => item.Contains("from='corp_100@conference.chat.example/Pilot'", StringComparison.Ordinal)
+        var presence = Parse(output.Single(item => item.Contains("from='corp_100@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("<presence", StringComparison.Ordinal)));
         var presenceData = Assert.IsType<XmppElement>(presence.Child("eve_user_data"));
         Assert.Equal("[42,\"Pilot & One\",1376,true,null]", presenceData.Attribute("info"));
@@ -865,13 +902,13 @@ public sealed class XmppOrganizationRoomTests
 
         pilotSession.Change(("role", new PyLong(2)));
 
-        Assert.Contains(pilotOutput, item => item.Contains("from='corp_100@conference.chat.example/Pilot'", StringComparison.Ordinal)
+        Assert.Contains(pilotOutput, item => item.Contains("from='corp_100@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("type='unavailable'", StringComparison.Ordinal));
-        Assert.Contains(observerOutput, item => item.Contains("from='corp_100@conference.chat.example/Pilot'", StringComparison.Ordinal)
+        Assert.Contains(observerOutput, item => item.Contains("from='corp_100@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("type='unavailable'", StringComparison.Ordinal));
-        Assert.Contains(pilotOutput, item => item.Contains("from='corp_100@conference.chat.example/Pilot'", StringComparison.Ordinal)
+        Assert.Contains(pilotOutput, item => item.Contains("from='corp_100@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("role='2'", StringComparison.Ordinal));
-        Assert.Contains(observerOutput, item => item.Contains("from='corp_100@conference.chat.example/Pilot'", StringComparison.Ordinal)
+        Assert.Contains(observerOutput, item => item.Contains("from='corp_100@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("role='2'", StringComparison.Ordinal));
     }
 
@@ -900,11 +937,11 @@ public sealed class XmppOrganizationRoomTests
 
         pilotSession.Change(("role", new PyLong(2)));
 
-        Assert.Contains(pilotOutput, item => item.Contains("from='corp_100@conference.chat.example/Pilot'", StringComparison.Ordinal)
+        Assert.Contains(pilotOutput, item => item.Contains("from='corp_100@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("type='unavailable'", StringComparison.Ordinal));
-        Assert.Contains(pilotOutput, item => item.Contains("from='corp_100@conference.chat.example/Pilot'", StringComparison.Ordinal)
+        Assert.Contains(pilotOutput, item => item.Contains("from='corp_100@conference.chat.example/42'", StringComparison.Ordinal)
             && item.Contains("role='2'", StringComparison.Ordinal));
-        Assert.DoesNotContain(observerOutput, item => item.Contains("from='corp_100@conference.chat.example/Pilot'", StringComparison.Ordinal));
+        Assert.DoesNotContain(observerOutput, item => item.Contains("from='corp_100@conference.chat.example/42'", StringComparison.Ordinal));
     }
 
     private static ClientSession Character(long characterId, string token, long corporationId, long allianceId, long fleetId)

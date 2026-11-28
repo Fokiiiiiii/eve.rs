@@ -75,8 +75,8 @@ public sealed class XmppLocalRoomTests
 
         first.OnStanza(Parse("<presence to='local_30000142@conference.chat.example/Alpha'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         second.OnStanza(Parse("<presence to='local_30000142@conference.chat.example/Beta'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        Assert.Contains(secondOutput, item => item.Contains("local_30000142@conference.chat.example/Alpha", StringComparison.Ordinal));
-        Assert.Contains(firstOutput, item => item.Contains("local_30000142@conference.chat.example/Beta", StringComparison.Ordinal));
+        Assert.Contains(secondOutput, item => item.Contains("local_30000142@conference.chat.example/42", StringComparison.Ordinal));
+        Assert.Contains(firstOutput, item => item.Contains("local_30000142@conference.chat.example/43", StringComparison.Ordinal));
 
         first.OnStanza(Parse("<message type='groupchat' to='local_30000142@conference.chat.example'><body>Hello &amp; welcome</body></message>"));
         Assert.Contains(secondOutput, item => item.Contains("type='groupchat'", StringComparison.Ordinal)
@@ -144,10 +144,10 @@ public sealed class XmppLocalRoomTests
 
         first.OnStanza(Parse("<presence to='wormhole_31000142@conference.chat.example/Alpha'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         second.OnStanza(Parse("<presence to='wormhole_31000142@conference.chat.example/Beta'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        Assert.DoesNotContain(secondOutput, item => item.Contains("wormhole_31000142@conference.chat.example/Alpha", StringComparison.Ordinal));
+        Assert.DoesNotContain(secondOutput, item => item.Contains("wormhole_31000142@conference.chat.example/42", StringComparison.Ordinal));
 
         first.OnStanza(Parse("<message type='groupchat' to='wormhole_31000142@conference.chat.example'><body>Present</body></message>"));
-        Assert.Contains(secondOutput, item => item.Contains("wormhole_31000142@conference.chat.example/Alpha", StringComparison.Ordinal)
+        Assert.Contains(secondOutput, item => item.Contains("wormhole_31000142@conference.chat.example/42", StringComparison.Ordinal)
             && item.Contains("<presence", StringComparison.Ordinal));
         Assert.Contains(secondOutput, item => item.Contains("<body>Present</body>", StringComparison.Ordinal));
     }
@@ -175,10 +175,10 @@ public sealed class XmppLocalRoomTests
         staff.OnStanza(Parse("<presence to='local_30000142@conference.chat.example/Staff'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         hidden.OnStanza(Parse("<presence to='local_30000142@conference.chat.example/Hidden'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
 
-        Assert.Contains(pilotOutput, item => item.Contains("local_30000142@conference.chat.example/Staff", StringComparison.Ordinal)
+        Assert.Contains(pilotOutput, item => item.Contains("local_30000142@conference.chat.example/43", StringComparison.Ordinal)
             && item.Contains("affiliation='admin'", StringComparison.Ordinal) && item.Contains("role='moderator'", StringComparison.Ordinal));
-        Assert.DoesNotContain(pilotOutput, item => item.Contains("local_30000142@conference.chat.example/Hidden", StringComparison.Ordinal));
-        Assert.Contains(hiddenOutput, item => item.Contains("local_30000142@conference.chat.example/Hidden", StringComparison.Ordinal)
+        Assert.DoesNotContain(pilotOutput, item => item.Contains("local_30000142@conference.chat.example/44", StringComparison.Ordinal));
+        Assert.Contains(hiddenOutput, item => item.Contains("local_30000142@conference.chat.example/44", StringComparison.Ordinal)
             && item.Contains("status code='110'", StringComparison.Ordinal));
     }
 
@@ -197,7 +197,7 @@ public sealed class XmppLocalRoomTests
             var systemId = 10_000 + index;
             session.Set("solarsystemid2", new PyInt(systemId));
             client.OnStanza(Parse($"<presence to='local_{systemId}@conference.chat.example/Pilot'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-            Assert.Contains(output, item => item.Contains($"from='local_{systemId}@conference.chat.example/Pilot'", StringComparison.Ordinal)
+            Assert.Contains(output, item => item.Contains($"from='local_{systemId}@conference.chat.example/45'", StringComparison.Ordinal)
                 && item.Contains("status code='110'", StringComparison.Ordinal));
         }
 

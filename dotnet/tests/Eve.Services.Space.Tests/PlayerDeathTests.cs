@@ -43,12 +43,10 @@ public class PlayerDeathTests
         await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimPlaceWreck>().Any());
 
         var told = Sequence.Of(session, clear: false);
-        var bound = told.TakeWhile(name => name == "OnMachoObjectDisconnect").Count();
-        Assert.True(bound >= 1, string.Join(",", told));
         // three modules (their item changes come one at a time, in the order the rules did them) and the ship
         Assert.Equal(
             ["OnPodOrCorvetteAssembly", "OnMultiEvent", "OnItemsChanged", "OnItemsChanged", "OnItemsChanged", "OnItemsChanged", "$sessionchange", "OnShipCosmeticsChanged", "OnShipCosmeticsChanged", "OnCurrentShipSkinChange", "OnItemChange"],
-            told.Skip(bound));
+            told);
 
         var capsuleId = session.GetInt("shipid")!.Value;
         Assert.NotEqual(c.ShipId, capsuleId);
@@ -79,6 +77,35 @@ public class PlayerDeathTests
         Assert.NotNull(rewards);
         Assert.NotEmpty(rewards!);
         Assert.All(rewards!, reward => Assert.Equal("Salvaged Materials", rig.Statics.GroupName(rig.Statics.Type(reward.TypeId)!.GroupId)));
+    }
+
+    [PgFact]
+    public async Task Losing_a_ship_keeps_the_ballpark_and_inventory_manager_but_retires_the_destroyed_hull_inventory()
+    {
+        var (rig, c, session) = await InSpaceAsync();
+        await using var _ = rig;
+        rig.Registry.Register(rig.Inventory);
+        var ballpark = Assert.Single(session.BoundOids);
+        var inventory = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "invbroker", "MachoBindObject",
+            [Py.Tuple(InventoryWire.Id(session.GetInt("solarsystemid")!.Value), new PyInt(5)),
+                Py.Tuple(new PyStr("GetInventoryFromId"), Py.Tuple(InventoryWire.Id(c.ShipId), new PyInt(0)), PyNone.Instance)]));
+        var manager = Rig.OidOf(inventory.Items[0]);
+        var oldHull = Rig.OidOf(inventory.Items[1]);
+        Events.Of(session);
+
+        rig.Sim.Say(Destroyed(session, c.ShipId, FrigateWreck));
+        await rig.Space.QuiesceAsync();
+
+        var disconnect = Assert.Single(Events.Of(session), e => e.Name == "OnMachoObjectDisconnect");
+        Assert.Equal(oldHull, JsSemantics.StringValue(disconnect.Args[0]));
+        Assert.Null(rig.Registry.Lookup(oldHull, session));
+        var capsule = session.GetInt("shipid")!.Value;
+        Assert.NotEqual(c.ShipId, capsule);
+        await rig.WireCallAsync(session, "beyonce", "UpdateStateRequest", [], ballpark);
+        Assert.Contains(new SimUpdateState((ulong)session.SessionId), rig.Sim.Heard);
+        var capsuleInventory = await rig.WireCallAsync(session, "invbroker", "GetInventoryFromId",
+            [InventoryWire.Id(capsule), new PyInt(0)], manager);
+        Assert.IsType<PyPackedRow>(await rig.WireCallAsync(session, "invbroker", "GetSelfInvItem", [], Rig.OidOf(capsuleInventory)));
     }
 
     [PgFact]
@@ -222,6 +249,7 @@ public class PlayerDeathTests
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar, Eve.Ships.CharacterShips.CapsuleTypeId),
             (recoveredCapsule!.LocationId, recoveredCapsule.Flag, recoveredCapsule.TypeId));
         Assert.False(rig.Space.IsInSpace(session));
+        Assert.Empty(session.BoundOids);
         Assert.Contains(rig.Log, line => line.Contains("did not take the capsule"));
         Assert.Contains(rig.Sim.Heard.OfType<SimLeave>(), leave => leave.SessionId == (ulong)session.SessionId);
     }

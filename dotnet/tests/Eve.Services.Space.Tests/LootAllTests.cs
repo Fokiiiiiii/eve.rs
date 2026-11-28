@@ -47,6 +47,44 @@ public class LootAllTests
         f.Rig.Containers.MoveAllAsync(f.Session, ids, f.Can, f.Character.ShipId, CancellationToken.None);
 
     [PgFact]
+    public async Task Loot_all_of_one_stack_uses_Add_on_the_same_ship_inventory_after_undocking()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.Registry.Register(rig.Inventory);
+        var character = await rig.NewCharacterAsync();
+        var stack = (await rig.Ships.GrantAsync(character.CharacterId, Tritanium, 100, singleton: false))!.Single().After;
+        Assert.IsType<Eve.Ships.ShipChanged>(await rig.Ships.MoveAsync(
+            character.CharacterId, stack.Id, Rig.Station, character.ShipId, ItemFlags.Cargo, null));
+
+        var session = await rig.SessionAsync(character);
+        var ship = await rig.BindShipAsync(session);
+        var dockedInventory = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "invbroker", "MachoBindObject",
+            [Py.Tuple(new PyInt(Rig.Station), new PyInt(15)),
+                Py.Tuple(new PyStr("GetInventoryFromId"), Py.Tuple(InventoryWire.Id(character.ShipId), new PyInt(0)), PyNone.Instance)]));
+        var cargoOid = Rig.OidOf(dockedInventory.Items[1]);
+        await rig.ShipCallAsync(session, "Undock", ship, InventoryWire.Id(character.ShipId), PyBool.False);
+        Assert.Null(rig.Registry.Lookup(Rig.OidOf(dockedInventory.Items[0]), session));
+        await rig.BindBeyonceAsync(session);
+        var shipInSpace = await rig.BindShipInSpaceAsync(session);
+        await rig.ShipCallAsync(session, "Jettison", shipInSpace, new PyList([InventoryWire.Id(stack.Id)]));
+        var can = rig.Sim.Heard.OfType<SimPlaceContainer>().Last().ContainerId;
+
+        var spaceInventory = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "invbroker", "MachoBindObject",
+            [Py.Tuple(InventoryWire.Id(session.GetInt("solarsystemid")!.Value), new PyInt(5)),
+                Py.Tuple(new PyStr("GetInventoryFromId"), Py.Tuple(InventoryWire.Id(can), new PyInt(0)), PyNone.Instance)]));
+        var rows = Assert.IsType<PyList>(await rig.WireCallAsync(session, "invbroker", "List", [], Rig.OidOf(spaceInventory.Items[1])));
+        var lootedId = Assert.IsType<PyPackedRow>(Assert.Single(rows.Items)).Values[0];
+        Assert.Equal(stack.Id, Events.Number(lootedId));
+
+        var added = await rig.WireCallAsync(session, "invbroker", "Add", [lootedId, InventoryWire.Id(can)], cargoOid,
+            Py.Dict(("qty", new PyInt(100)), ("flag", new PyInt(ItemFlags.Cargo)), ("machoVersion", new PyInt(1))));
+
+        Assert.Equal(stack.Id, Events.Number(added));
+        Assert.Equal(character.ShipId, (await rig.Items.GetAsync(stack.Id))!.LocationId);
+        Assert.Null(await rig.Items.GetAsync(can));
+    }
+
+    [PgFact]
     public async Task Every_stack_goes_whole_into_the_hold_and_the_client_is_told_in_the_recorded_order_with_a_single_word_for_the_whole_batch()
     {
         await using var rig = await Rig.CreateAsync();

@@ -529,6 +529,25 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
             BoundObjectId = bound,
         });
 
+    public async Task<PyValue> WireCallAsync(ClientSession session, string service, string method, PyValue[] args,
+        string? oid = null, PyValue? kwargs = null)
+    {
+        var sink = (Sink)session.Sink!;
+        var start = sink.Sent.Count;
+        var source = new MachoAddress(AddressKind.Client, ClientId: new PyInt(0), CallId: new PyInt(1));
+        var destination = new MachoAddress(AddressKind.Node, oid is null ? service : null, NodeId: new PyInt(session.NodeId));
+        var body = Py.Tuple(oid is null ? new PyInt(1) : new PyStr(oid), new PyStr(method), new PyTuple(args), kwargs ?? PyNone.Instance);
+        var packet = new PyObject(new PyStr("carbon.common.script.net.machoNetPacket.CallReq"),
+            Py.Tuple(new PyInt(MachoMessage.CallReq), source.Encode(), destination.Encode(), PyNone.Instance,
+                Py.Tuple(Py.Tuple(new PyInt(oid is null ? 0 : 1), new PySubStream(body))), PyNone.Instance));
+
+        Assert.True(await new PacketDispatcher(Registry).DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(packet)), session));
+        var reply = Assert.Single(sink.Sent.Skip(start).Select(MachoPacket.Decode).OfType<MachoPacket>(),
+            p => p.Type is MachoMessage.CallRsp or MachoMessage.ErrorResponse);
+        Assert.Equal(MachoMessage.CallRsp, reply.Type);
+        return Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(reply.Payload).Items.Single()).Decoded!;
+    }
+
     public async Task<string> BindInventoryShipInSpaceAsync(ClientSession session)
     {
         var opened = await InventoryCallAsync(session, "GetInventoryFromId", null, [new PyLong(session.GetInt("shipid")!.Value)]);

@@ -23,7 +23,7 @@ public sealed partial class InvBrokerService(
     Func<long, long, int?, long, CancellationToken, Task<IReadOnlyList<ItemChanged>>>? stackAll = null,
     Func<long, long, CancellationToken, ValueTask<bool>>? hasCorporationOffice = null,
     Func<long, long, CancellationToken, ValueTask<bool>>? capsuleerDeliveriesAccess = null,
-    CharacterSessions? characterSessions = null) : IBoundObjectReleaseHandler, IContractInventoryReader
+    CharacterSessions? characterSessions = null) : IBoundObjectReleaseHandler, IContractInventoryReader, IShipInventoryBinding
 {
     /// <summary>The container the client asks for to get the hangar of the station it is docked at.</summary>
     public const int ContainerHangar = 10004;
@@ -93,6 +93,10 @@ public sealed partial class InvBrokerService(
     private static long? DockedLocationOf(ClientSession session) => StationOf(session) ?? session.GetInt("structureid");
 
     public void OnBoundObjectReleased(string oid, ClientSession? session) => _bound.TryRemove(oid, out _);
+
+    public bool IsShipInventory(string oid, ClientSession session, long shipId) =>
+        _bound.TryGetValue(oid, out var context) && context.Kind == Kind.Ship
+        && context.SessionId == session.SessionId && context.ItemId == shipId;
 
     /// <summary>Tell online members who listed an authorized corporation division that an external market move changed its rows.</summary>
     public async Task NotifyExternalMarketInventoryChangesAsync(IReadOnlyList<ItemChanged> changes, ClientSession? actorSession)

@@ -479,6 +479,7 @@ public sealed partial class SpaceSessions
         _sim.Leave((ulong)pilot.Session.SessionId, LeaveWhy.Docked);
         await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None);
         await _ships.RecoverFromSpaceAsync(pilot.CharacterId, PlaceOfStation);
+        await CompleteBoundObjectReleasesAsync(DetachBoundObjects(pilot.Session), CancellationToken.None);
         if (await _ships.LoadAsync(pilot.CharacterId) is { } recovered)
             CharacterSessionRelocation.Docked(pilot.Session, recovered.Character.StationId, recovered.Character.SolarSystemId,
                 recovered.Character.ConstellationId, recovered.Character.RegionId, recovered.Ship.Id);
@@ -603,9 +604,9 @@ public sealed partial class SpaceSessions
                 async (result, transitionToken) =>
                 {
                     var lost = result!;
-                    await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
                     if (simulationFailed)
                     {
+                        await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
                         if (await _ships.LoadAsync(pilot.CharacterId, transitionToken) is not { } recovered
                             || recovered.Ship.LocationId != recovered.Character.StationId)
                         {
@@ -633,6 +634,9 @@ public sealed partial class SpaceSessions
                     }
                     // the pilot now flies its survivor: its ship changed in space, so its battery grants go
                     await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None);
+                    // The ballpark and the location's inventory manager still serve the same session.
+                    await CompleteBoundObjectReleasesAsync(
+                        DetachBoundObjects(session, oid => IsShipInventory(session, oid, lost.Ship.Id)), CancellationToken.None);
                     NotifyDeathClient(pilot, lost);
                     session.Change(("shipid", new PyLong(survivor.Id)));
                     Background(() => RefreshTetherPolicyAsync(session));
@@ -817,7 +821,7 @@ public sealed partial class SpaceSessions
             async (result, _) =>
             {
                 var death = result!;
-                await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
+                await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session, notify: false), CancellationToken.None);
                 CharacterSessionRelocation.Docked(session, station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId, death.Ship.Id);
                 return true;
             },

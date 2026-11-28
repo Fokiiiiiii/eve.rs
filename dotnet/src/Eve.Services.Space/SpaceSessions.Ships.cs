@@ -141,7 +141,9 @@ public sealed partial class SpaceSessions
                     "OnItemsChanged", "charid",
                     new PyList([InventoryWire.PackedRow(ShipRow(moved.Ship, type), new PyStr(inStructure ? "UndockingStructure:" : $"Undocking:{placeId}"))]),
                     ChangedFrom(moved), None);
-                await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
+                // The ship inventory follows this hull from the hangar into space.
+                await CompleteBoundObjectReleasesAsync(
+                    DetachBoundObjects(session, oid => !IsShipInventory(session, oid, moved.Ship.Id)), CancellationToken.None);
 
                 // server value is cleared (characterState: session.stationid2 = null); a later docking announces it from nothing (a pod's death does)
                 session.Set("stationid2", None);
@@ -520,12 +522,18 @@ public sealed partial class SpaceSessions
         }
     }
 
-    private List<Func<CancellationToken, ValueTask>> DetachBoundObjects(ClientSession session)
+    private bool IsShipInventory(ClientSession session, string oid, long shipId) =>
+        Registry?.Lookup(oid, session) is IShipInventoryBinding inventory && inventory.IsShipInventory(oid, session, shipId);
+
+    private List<Func<CancellationToken, ValueTask>> DetachBoundObjects(ClientSession session, Func<string, bool>? shouldDetach = null, bool notify = true)
     {
         var receipts = new List<Func<CancellationToken, ValueTask>>();
         foreach (var oid in session.BoundOids)
         {
-            session.SendNotification("OnMachoObjectDisconnect", "+clientID", new PyStr(oid), new PyLong(session.ClientId), None);
+            if (shouldDetach is not null && !shouldDetach(oid))
+                continue;
+            if (notify)
+                session.SendNotification("OnMachoObjectDisconnect", "+clientID", new PyStr(oid), new PyLong(session.ClientId), None);
             if (Registry is null) session.ForgetBoundObject(oid);
             else if (Registry.DetachBoundObject(oid, session) is { } receipt) receipts.Add(receipt);
         }

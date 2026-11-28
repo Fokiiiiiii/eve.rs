@@ -3521,7 +3521,7 @@ Status: implemented. Tests: `Eve.Corporations.Tests` (`CorpStationMgrTests`, 4, 
 
 ## Repair (repairSvc, 37a)
 
-Status: The 24.02 graphical client reported an AttributeError at `repairSvc.MachoResolveObject`. The source fix and expanded station and structure Host wire regressions have been reviewed statically; these regressions and the graphical repair flow have not been run against the fix.
+Status: The 24.02 graphical client reported an AttributeError at `repairSvc.MachoResolveObject`. Station and structure Host wire tests cover the fix; the graphical repair flow has not been re-run since.
 
 - **Damage and state.** Hull and fitted-module damage fractions are stored by item in `ship_condition` and `module_condition`. Health is
   calculated from the SDE dogma attributes `shieldCapacity`, `armorHP` and `hp`; for mutated modules the source type's attributes are layered

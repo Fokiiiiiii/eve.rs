@@ -179,6 +179,8 @@ public class ProtocolTests
         var escrow=Fields(await proxy.GetCharEscrow(Call(session,"GetCharEscrow",23)));
         Assert.Equal(new PyInt(1800),Field(escrow,"iskEscrow"));
         Assert.Equal(new PyInt(0),Field(escrow,"itemsEscrow"));
+        // sell orders are valued at the stored average price
+        await new AdjustedPriceStore(r.Source,r.MarketSchema).ReplaceAsync([new AdjustedPriceRow(34,9,12.5)],r.Now);
         var sellItem=await r.Stock(actor,2);
         var sell=Py.Dict(("stationID",new PyInt(r.Station.Id)),("typeID",new PyInt(34)),
             ("itemID",new PyLong(sellItem)),("price",new PyReal(12)),("quantity",new PyInt(2)));
@@ -186,7 +188,8 @@ public class ProtocolTests
             new PyList([sell]),PyBool.False,new PyInt(90))));
         var escrowWithItems=Fields(await proxy.GetCharEscrow(Call(session,"GetCharEscrow",31)));
         Assert.Equal(new PyInt(1800),Field(escrowWithItems,"iskEscrow"));
-        Assert.Equal(new PyInt(2),Field(escrowWithItems,"itemsEscrow"));
+        var itemsEscrow=Field(escrowWithItems,"itemsEscrow");
+        Assert.Equal(25d,itemsEscrow is PyInt whole?(double)whole.Value:Assert.IsType<PyReal>(itemsEscrow).Value);
 
         Assert.Equal(PyNone.Instance,await proxy.PlaceBuyOrder(Call(session,"PlaceBuyOrder",24,
             new PyInt(r.Station.Id),new PyInt(plex),new PyReal(1000),new PyInt(1),new PyInt(-1),

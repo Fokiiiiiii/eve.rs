@@ -399,8 +399,10 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             await expiry.SweepAsync(call.Cancellation, readTriggered: true);
             var orders=await trading.OwnerOrdersAsync(actor,false,false,call.Cancellation);
             var isk=orders.Where(order=>order.Order.Bid).Sum(order=>order.Escrow);
-            var items=orders.Where(order=>!order.Order.Bid).Sum(order=>order.Order.VolumeRemaining);
-            return Py.KeyVal(("iskEscrow",Py.Number(MarketRules.RoundIsk((double)isk))),("itemsEscrow",Py.Number(items)));
+            var sells=orders.Where(order=>!order.Order.Bid).ToArray();
+            var prices=await store.AveragePricesAsync(sells.Select(order=>order.Order.TypeId).Distinct().ToArray(),call.Cancellation);
+            var items=sells.Sum(order=>order.Order.VolumeRemaining*prices.GetValueOrDefault(order.Order.TypeId));
+            return Py.KeyVal(("iskEscrow",Py.Number(MarketRules.RoundIsk((double)isk))),("itemsEscrow",Py.Number(MarketRules.RoundIsk(items))));
         }
         catch(Exception e) when(e is MarketError or Eve.Corporations.CorporationError or MoneyLimitException or InsufficientFundsException) { throw Error(e); }
     }

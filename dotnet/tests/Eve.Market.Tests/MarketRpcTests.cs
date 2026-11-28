@@ -92,6 +92,32 @@ public class MarketRpcTests
     private static PyValue Line(int typeId, long quantity, double price, long minVolume = 1) => Py.KeyVal(
         ("typeID", new PyInt(typeId)), ("quantity", new PyInt(quantity)), ("price", new PyReal(price)), ("minVolume", new PyInt(minVolume)));
 
+    [PgFact]
+    public async Task Character_escrow_values_sell_items_at_stored_average_price()
+    {
+        await using var rig = await TradeRig.Create();
+        var actor = await rig.Actor("Escrow Value", 100000m);
+        var seat = await SeatAsync(rig, actor);
+        var item = await rig.Stock(actor, 4);
+        var prices = new AdjustedPriceStore(rig.Source, rig.MarketSchema);
+        await prices.ReplaceAsync([new AdjustedPriceRow(Tritanium, 9, 12.5)], rig.Now);
+        var sell = await rig.Trading.PlaceAsync(rig.Sell(actor, item, 20, 4, 90), "escrow-sell");
+        await rig.Trading.PlaceAsync(rig.Buy(actor, 5, 2, 90), "escrow-buy");
+
+        var escrow = Fields(Received(await seat.Proxy.GetCharEscrow(Call(seat.Session, "GetCharEscrow", 1))));
+        Assert.Equal(50, Num(Field(escrow, "itemsEscrow")));
+        Assert.Equal(10, Num(Field(escrow, "iskEscrow")));
+
+        await prices.ReplaceAsync([new AdjustedPriceRow(Tritanium, 9, null)], rig.Now);
+        escrow = Fields(Received(await seat.Proxy.GetCharEscrow(Call(seat.Session, "GetCharEscrow", 2))));
+        Assert.Equal(0, Num(Field(escrow, "itemsEscrow")));
+
+        await rig.Trading.CancelAsync(actor, sell.OrderId!.Value, "cancel-escrow-sell");
+        escrow = Fields(Received(await seat.Proxy.GetCharEscrow(Call(seat.Session, "GetCharEscrow", 3))));
+        Assert.Equal(0, Num(Field(escrow, "itemsEscrow")));
+        Assert.Equal(10, Num(Field(escrow, "iskEscrow")));
+    }
+
     /// <summary>A number as the client reads it: an int or a real, whichever the marshal round trip gives.</summary>
     private static double Num(PyValue value) => value switch
     {

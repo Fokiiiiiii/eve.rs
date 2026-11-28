@@ -321,6 +321,17 @@ public sealed partial class MarketStore
         int region,long nowMs,CancellationToken token = default) =>
         AskSummariesAsync(region,null,null,null,nowMs,token,true);
 
+    public async Task<IReadOnlyDictionary<int,double>> AveragePricesAsync(IReadOnlyCollection<int> typeIds,CancellationToken token = default)
+    {
+        var prices=new Dictionary<int,double>();
+        if (typeIds.Count==0) return prices;
+        await using var command=_source.CreateCommand($"SELECT type_id,average_price FROM {_schema}.adjusted_prices WHERE type_id=ANY($1) AND average_price IS NOT NULL");
+        command.Parameters.Add(new NpgsqlParameter { Value=typeIds.Distinct().ToArray() });
+        await using var reader=await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) prices[reader.GetInt32(0)]=reader.GetDouble(1);
+        return prices;
+    }
+
     public Task<IReadOnlyList<(MarketOrder Order,long Quantity)>> RegionBestAsync(
         int region,IReadOnlySet<long> npcStationIds,long nowMs,CancellationToken token = default) =>
         AskSummariesAsync(region,null,null,npcStationIds,nowMs,token,false);

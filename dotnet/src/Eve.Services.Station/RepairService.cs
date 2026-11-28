@@ -40,7 +40,10 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
 
     public void OnBoundObjectReleased(string oid, ClientSession? session) => _bound.TryRemove(oid, out _);
 
-    /// <summary><c>MachoBindObject((locationID, systemID, groupID), (method, args, kwargs))</c>: binds the repair shop where the caller is docked.</summary>
+    [Method("MachoResolveObject")]
+    public PyValue MachoResolveObject(ServiceCall call) => new PyInt(MachoMessage.ProxyNodeId);
+
+    /// <summary><c>MachoBindObject((dockableLocationID, parentLocationID, groupID), (method, args, kwargs))</c>: binds the current repair shop.</summary>
     [Method("MachoBindObject")]
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
@@ -55,26 +58,35 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         var oid = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
         _bound[oid] = new RepairFacility(facilityId, isStructure, structure?.OwnerCorporationId ?? station!.OwnerId);
         var bound = new PySubStruct(new PySubStream(Py.Tuple(new PyStr(oid), new PyLong(Py.FileTimeFromUnixMs(nowUnixMs())))));
-        PyValue result = PyNone.Instance;
-        if (call.Arg(1) is PyTuple { Items.Count: > 0 } nested && Eve.Macho.JsSemantics.StringValue(nested.Items[0]) is { } method)
+        try
         {
-            result = await ((IService)this).CallAsync(new ServiceCall
+            PyValue result = PyNone.Instance;
+            if (call.Arg(1) is PyTuple { Items.Count: > 0 } nested && JsSemantics.StringValue(nested.Items[0]) is { } method)
             {
-                Method = method,
-                Args = [.. ArgsOf(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
-                Kwargs = nested.Items.Count > 2 ? nested.Items[2] : PyNone.Instance,
-                Session = call.Session,
-                CallId = call.CallId,
-                BoundObjectId = oid,
-                Cancellation = call.Cancellation,
-            }).ConfigureAwait(false);
+                result = await ((IService)this).CallAsync(new ServiceCall
+                {
+                    Method = method,
+                    Args = [.. ArgsOf(nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance)],
+                    Kwargs = nested.Items.Count > 2 ? nested.Items[2] : PyNone.Instance,
+                    Session = call.Session,
+                    CallId = call.CallId,
+                    BoundObjectId = oid,
+                    Cancellation = call.Cancellation,
+                }).ConfigureAwait(false);
+            }
+            return Py.Tuple(bound, result);
         }
-        return Py.Tuple(bound, result);
+        catch
+        {
+            _bound.TryRemove(oid, out _);
+            throw;
+        }
     }
 
     /// <summary>
     /// <c>GetRepairQuotes(itemIDs)</c>: for each requested item of the caller here, its quote rows. A ship in the hangar is quoted with its
-    /// fitted modules and its repairable drone-bay items; any other item is quoted alone. The answer is <c>{itemID: [quote, ...]}</c>.
+    /// fitted modules and its repairable drone-bay items; any other item is quoted alone. The client indexes every requested ID,
+    /// so even an item without an accessible damage quote needs an empty list.
     /// </summary>
     [Method("GetRepairQuotes")]
     public async ValueTask<PyValue> GetRepairQuotes(ServiceCall call)
@@ -86,14 +98,15 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation).ConfigureAwait(false);
         foreach (var id in ItemIdsOf(call.Arg(0)))
         {
-            if (await items.LockAndGetAsync(connection, transaction, id, call.Cancellation).ConfigureAwait(false) is not { } item
-                || !await AccessibleAsync(connection, transaction, item, character, facility.Id, call.Cancellation).ConfigureAwait(false))
-                continue;
             var rows = new List<PyValue>();
-            foreach (var quoted in await QuoteGroupAsync(connection, transaction, item, character, facility.IsStructure, call.Cancellation).ConfigureAwait(false))
-                rows.Add(QuoteValue(quoted));
-            if (rows.Count > 0)
-                entries.Add(new(new PyLong(id), new PyList(rows)));
+            if (await items.LockAndGetAsync(connection, transaction, id, call.Cancellation).ConfigureAwait(false) is { } item
+                && await AccessibleAsync(connection, transaction, item, character, facility.Id, call.Cancellation).ConfigureAwait(false))
+            {
+                foreach (var quoted in await QuoteGroupAsync(connection, transaction, item, character, facility.IsStructure, call.Cancellation).ConfigureAwait(false))
+                    if (quoted.Health.Damage > 0)
+                        rows.Add(QuoteValue(quoted));
+            }
+            entries.Add(new(InventoryWire.Id(id), new PyList(rows)));
         }
         return new PyDict(entries);
     }
@@ -316,8 +329,8 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         ("typeID", new PyInt(quoted.Item.TypeId)),
         ("groupID", new PyInt(quoted.GroupId)),
         ("categoryID", new PyInt(quoted.CategoryId)),
-        ("damage", new PyReal(quoted.Health.Damage)),
-        ("maxHealth", new PyReal(quoted.Health.MaxHealth)),
+        ("damage", new PyReal(RepairRules.Round6(quoted.Health.Damage))),
+        ("maxHealth", new PyReal(RepairRules.Round6(quoted.Health.MaxHealth))),
         ("costToRepairOneUnitOfDamage", new PyReal(quoted.UnitCost)),
         ("structureTaxRate", new PyReal(quoted.StructureTaxRate)),
         ("baseCostToRepairOneUnitOfDamage", new PyReal(quoted.BaseUnitCost)));

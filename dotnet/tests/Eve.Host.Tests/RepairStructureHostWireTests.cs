@@ -285,11 +285,13 @@ public sealed class RepairStructureHostWireTests : IAsyncLifetime
         session.Set("solarsystemid2", new PyInt(station.SolarSystemId));
         var dispatcher = new PacketDispatcher(registry) { StrictRpc = true };
         var open = new SessionOpen(801, 801, 1, 0, "127.0.0.1", "EN", "US");
-        async Task<PyValue> WireCall(long callId, PyTuple boundParameters, PyTuple boundCall)
+        Task<PyValue> WireCall(long callId, PyTuple boundParameters, PyTuple boundCall) =>
+            WireRequest(Packets.Call(open, callId, "repairSvc", "MachoBindObject", boundParameters, boundCall));
+
+        async Task<PyValue> WireRequest(PyValue request)
         {
             var packetsBefore = sink.Packets.Count;
-            Assert.True(await dispatcher.DispatchAsync(
-                Packets.Call(open, callId, "repairSvc", "MachoBindObject", boundParameters, boundCall), session));
+            Assert.True(await dispatcher.DispatchAsync(request, session));
             Assert.True(sink.Packets.Count > packetsBefore);
             var response = Assert.IsType<PyObject>(sink.Packets[^1]);
             var responseFields = Assert.IsType<PyTuple>(response.Args).Items;
@@ -297,7 +299,9 @@ public sealed class RepairStructureHostWireTests : IAsyncLifetime
             var payload = Assert.IsType<PyTuple>(responseFields[4]);
             return payload.Items[0] is PySubStream { Decoded: { } result } ? result : payload.Items[0];
         }
-        var boundParameters = Py.Tuple(new PyLong(structureId), new PyInt(station.SolarSystemId), new PyInt(6));
+        var boundParameters = Py.Tuple(new PyLong(structureId), new PyInt(station.SolarSystemId), new PyInt(5));
+        Assert.Equal(new PyInt(MachoMessage.ProxyNodeId), await WireRequest(
+            Packets.Call(open, 9, "repairSvc", "MachoResolveObject", boundParameters)));
         var shipQuoteItems = new PyList([new PyLong(shipId)]);
         var repairItems = new PyList([new PyLong(shipId), new PyLong(moduleId)]);
         var quoteCall = Py.Tuple(new PyStr("GetRepairQuotes"), Py.Tuple(shipQuoteItems), new PyDict([]));
@@ -370,7 +374,7 @@ public sealed class RepairStructureHostWireTests : IAsyncLifetime
         Assert.Equal(0, repaired.Damage, 6);
         Assert.Equal(expectedTax, (await new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA")).GetAsync(ownerCorporationId))!.Isk);
 
-        var stationBound = Py.Tuple(new PyLong(station.Id), new PyInt(station.SolarSystemId), new PyInt(6));
+        var stationBound = Py.Tuple(new PyLong(station.Id), new PyLong(station.Id), new PyInt(15));
         var stationItems = new PyList([new PyLong(stationShipId)]);
         session.Set("stationid", new PyLong(station.Id));
         var stationQuoteReply = Assert.IsType<PyTuple>(await WireCall(4, stationBound,
@@ -379,9 +383,10 @@ public sealed class RepairStructureHostWireTests : IAsyncLifetime
         var stationQuote = Assert.Single(Assert.IsType<PyList>(Assert.Single(stationQuotes.Entries).Value).Items);
         var stationDamage = Field(stationQuote, "damage");
         Assert.True(stationDamage > 0);
-        var stationCost = decimal.Round((decimal)(Math.Ceiling(stationDamage) * Field(stationQuote, "costToRepairOneUnitOfDamage")), 2, MidpointRounding.AwayFromZero);
+        var stationPayment = Math.Ceiling(stationDamage) * Field(stationQuote, "costToRepairOneUnitOfDamage");
+        var stationCost = decimal.Round((decimal)stationPayment, 2, MidpointRounding.AwayFromZero);
         var stationRepair = Assert.IsType<PyTuple>(await WireCall(5, stationBound,
-            Py.Tuple(new PyStr("RepairItemsInStation"), Py.Tuple(stationItems, PyNone.Instance), new PyDict([]))));
+            Py.Tuple(new PyStr("RepairItemsInStation"), Py.Tuple(stationItems, new PyReal(stationPayment)), new PyDict([]))));
         Assert.Same(PyNone.Instance, stationRepair.Items[1]);
         Assert.Equal(beforeIsk - expectedCharge - stationCost, (await wallet.GetAsync(character))!.Isk);
         Assert.Equal(0, (await modules.ShipConditionAsync(stationShipId)).Damage, 6);

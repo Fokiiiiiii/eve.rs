@@ -27,10 +27,10 @@ public static class RepairRules
     /// <summary>What the state is after a repair: the new fractions of the structure damage, the armor damage and the shield charge.</summary>
     public sealed record Repaired(double StructureDamage, double ArmorDamage, double ShieldCharge);
 
-    /// <summary>One item of a repair: its damage, the cost of one unit of it, and the cost of all of it (rounded to cents).</summary>
+    /// <summary>One item of a repair: its damage, its cost per HP, and its contribution to the quoted total before rounding to cents.</summary>
     public sealed record Target(long ItemId, bool IsModule, double Damage, double UnitCost)
     {
-        public double FullCost => Round2(Math.Ceiling(Damage) * UnitCost);
+        public double FullCost => Math.Ceiling(Round6(Damage)) * UnitCost;
     }
 
     /// <summary>What a payment repairs of one target, and what it is charged.</summary>
@@ -75,27 +75,29 @@ public static class RepairRules
     public static IReadOnlyList<Step> Plan(IReadOnlyList<Target> targets, double payment)
     {
         var totalFull = Round2(targets.Sum(t => t.FullCost));
-        if (targets.Any(t => t.IsModule) && payment + 0.0001 < totalFull)
+        // The client sends the sum of its quote rows. Compare and settle the total in cents.
+        var budget = Round2(Math.Max(0, payment));
+        var paidInFull = budget >= totalFull;
+        if (!paidInFull && targets.Any(t => t.IsModule))
             throw new InvalidOperationException("MODULE_PARTIAL_REPAIR");
 
-        var remaining = Math.Min(Math.Max(0, payment), totalFull);
+        var remaining = budget;
         var steps = new List<Step>();
         foreach (var target in targets)
         {
             if (!(target.Damage > 0)) continue;
-            if (!(target.UnitCost > 0))
+            var full = target.FullCost;
+            if (paidInFull || !(full > 0))
             {
-                // A zero-priced target has no wallet charge.
-                steps.Add(new Step(target.ItemId, target.Damage, 0));
+                steps.Add(new Step(target.ItemId, target.Damage, full));
                 continue;
             }
-            var full = target.FullCost;
             var charge = Math.Min(remaining, full);
             if (!(charge > 0)) continue;
             var amount = charge >= full ? target.Damage : Math.Min(target.Damage, charge / target.UnitCost);
-            remaining = Round2(Math.Max(0, remaining - charge));
+            remaining -= charge;
             if (!(amount > 0)) continue;
-            steps.Add(new Step(target.ItemId, amount, Round2(charge)));
+            steps.Add(new Step(target.ItemId, amount, charge));
         }
         return steps;
     }

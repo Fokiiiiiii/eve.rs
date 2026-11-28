@@ -3521,7 +3521,7 @@ Status: implemented. Tests: `Eve.Corporations.Tests` (`CorpStationMgrTests`, 4, 
 
 ## Repair (repairSvc, 37a)
 
-Status: NPC station and Upwell structure repair are implemented and covered by PostgreSQL service and Host wire tests (`RepairServiceTests`, `RepairStructureHostWireTests`). The graphical client has not been driven through the repair shop.
+Status: The 24.02 graphical client reported an AttributeError at `repairSvc.MachoResolveObject`. The source fix and expanded station and structure Host wire regressions have been reviewed statically; these regressions and the graphical repair flow have not been run against the fix.
 
 - **Damage and state.** Hull and fitted-module damage fractions are stored by item in `ship_condition` and `module_condition`. Health is
   calculated from the SDE dogma attributes `shieldCapacity`, `armorHP` and `hp`; for mutated modules the source type's attributes are layered
@@ -3529,7 +3529,9 @@ Status: NPC station and Upwell structure repair are implemented and covered by P
   `liveFittingState.js:1786-1792`. Repair writes the resulting condition in the same transaction. A registered Host regression checks a
   damaged mutated module's quote, repair, wallet debit, journal and ordered notifications.
 - **Cost.** NPC station repair uses the adjusted price x 0.1 divided by maximum HP, rounds unit cost to six decimals and charges the rounded
-  full cost (or a partial payment). Upwell structure repair quotes and repairs are free, with zero unit cost and zero structure tax; this
+  full cost (or a partial payment). The client adds `ceil(damage) * unitCost` across selected quote rows before sending the payment; the
+  server compares the payment and settles the sum in cents. This follows EveJS `repairRuntime.js` at `buildRepairExecutionTargets` and
+  `executeRepairPlan`. Upwell structure repair quotes and repairs are free, with zero unit cost and zero structure tax; this
   matches EveJS `repairRuntime.js:431-469` and its free structure repair plan.
 - **Access.** V24.01 maps `SERVICE_REPAIR` to `SETTING_HOUSING_CAN_DOCK` (`structures/services.py:119-127`) and checks service availability
   before opening the UI (`eveCommands.py:2501-2509`). The server rechecks that profile setting for each structure quote and repair RPC, and
@@ -3541,9 +3543,13 @@ Status: NPC station and Upwell structure repair are implemented and covered by P
   attributes, then the existing `OnItemChange` for each repaired item. The V24.01 client unpacks new and old values and updates loaded damage
   attributes in `clientDogmaLocation.py:309-336`; its `OnItemChange` path at `569-623` updates inventory state but not those damage
   attributes. The UI’s `hangarView.py:800-803` consumes the resulting `OnDamageStateChanged` event.
-- **Wire and item selection.** The client binds `repairSvc` with a dock-session check, requests `GetRepairQuotes`, then calls
-  `RepairItemsInStructure(itemIDs)` or `RepairItemsInStation(itemIDs, payment)` (`base_repairshop.py:46-71`). Successful repair RPC replies
-  remain `None`; quote dictionaries retain their existing item-ID grouping and row fields.
+- **Wire and item selection.** `moniker.py:143,235` resolves the node and binds `repairSvc`, sending the first RPC in the bind. The
+  repair UI then calls `GetRepairQuotes(itemIDs)` and `RepairItemsInStructure(itemIDs)` or `RepairItemsInStation(itemIDs, payment)`
+  (`base_repairshop.py:45-71`). Successful repair RPCs return `None`. The quote dictionary has a list of `util.KeyVal` rows for each
+  requested ID, because the UI indexes the dictionary directly (`base_repairshop.py:239-245`). Undamaged items and items the caller
+  cannot access have no rows of their own. Shield loss counts as damage, including when hull and armor are intact, following EveJS
+  `repairRuntime.js` at `getItemHealthSnapshot` and `buildQuoteRecord`. The repair UI has no legacy `GetDamageReports` call, and the
+  insurance UI binds `insuranceSvc` separately.
 
 Differences and cuts:
 1. Station repair still refuses a damaged item when no adjusted price is known; EveJS can invent a
@@ -3554,6 +3560,8 @@ Differences and cuts:
 3. Durable settlement is not used: NPC wallet and condition writes share one transaction, so failures roll back instead of queuing settlement.
 4. Fitted modules and drone-bay items are quoted with a ship in the hangar (`CATEGORY_SHIP` in the hangar, fitted slots and the drone bay).
    Those contents are read outside the repair transaction, so a fitting change during repair is not seen by that repair.
+5. The Upwell quote retains the base price per HP in `baseCostToRepairOneUnitOfDamage`; EveJS zeros it. The client reads the effective
+   `costToRepairOneUnitOfDamage` for display and payment, which is zero in both implementations.
 
 
 ## Bookmarks: personal folders (accessGroupBookmarkMgr, 37a)

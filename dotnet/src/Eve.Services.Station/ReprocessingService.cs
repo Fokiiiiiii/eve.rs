@@ -152,6 +152,9 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         return facility;
     }
 
+    [Method("MachoResolveObject")]
+    public PyValue MachoResolveObject(ServiceCall call) => new PyInt(MachoMessage.ProxyNodeId);
+
     /// <summary><c>MachoBindObject(locationID, (method, args, kwargs))</c>: binds the plant of the station or structure the client is docked in.</summary>
     [Method("MachoBindObject")]
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)

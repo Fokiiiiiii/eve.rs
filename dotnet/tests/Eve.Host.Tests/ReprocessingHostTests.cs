@@ -105,6 +105,11 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
 
             var session = Session(character);
             var service = host.Registry.Lookup("reprocessingSvc") ?? throw new InvalidOperationException("reprocessingSvc is not registered");
+            var resolved = await service.CallAsync(new ServiceCall
+            {
+                Method = "MachoResolveObject", Args = [new PyLong(StationId)], Session = session,
+            });
+            Assert.Equal(new PyInt(MachoMessage.ProxyNodeId), resolved);
             var call = PlantCall(session, "Reprocess",
                 new PyList([new PyLong(input)]), new PyLong(StationId), new PyLong(character), new PyLong(StationId),
                 new PyInt(ItemFlags.Hangar));

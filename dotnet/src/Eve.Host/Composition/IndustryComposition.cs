@@ -521,6 +521,11 @@ internal sealed partial class CharacterServicesComposition
             new PyInt(rig.Key),
             new PyList(rig.Value.Select(activityId => (PyValue)new PyInt(activityId)).ToList()))).ToList());
 
+    static PyValue GlobalModifiersPayload(PyValue activities) => Py.Dict(
+        ("faction", Py.Number(1)),
+        ("system", new PyDict(((PyDict)activities).Entries.Select(entry =>
+            new KeyValuePair<PyValue, PyValue>(entry.Key, Py.Number(1))).ToList())));
+
     /// <summary>The facility payload of an NPC station (the client's GetFacility shape) with its activities.</summary>
     async ValueTask<PyValue?> NpcFacilityPayloadAsync(Eve.Universe.Station station, CancellationToken token)
     {
@@ -529,6 +534,9 @@ internal sealed partial class CharacterServicesComposition
             return null;
         var taxes = await NpcCorporationTaxesAsync();
         var tax = taxes.TryGetValue(station.OwnerId, out var rate) ? rate : 0m;
+        var activities = await FacilityActivitiesPayloadAsync(
+            NpcActivityIds(operation), operation.ManufacturingFactor, operation.ResearchFactor,
+            station.SolarSystemId, null, token);
         return Py.KeyVal(
             ("facilityID", new PyLong(station.Id)),
             ("typeID", new PyInt(station.TypeId)),
@@ -539,10 +547,8 @@ internal sealed partial class CharacterServicesComposition
             ("serviceAccess", new PyDict([])),
             ("sccTaxModifier", Py.Number(1)),
             ("rigModifiers", new PyDict([])),
-            ("globalModifiers", Py.Dict(("faction", Py.Number(1)), ("system", new PyDict([])))),
-            ("activities", await FacilityActivitiesPayloadAsync(
-                NpcActivityIds(operation), operation.ManufacturingFactor, operation.ResearchFactor,
-                station.SolarSystemId, null, token)));
+            ("globalModifiers", GlobalModifiersPayload(activities)),
+            ("activities", activities));
     }
 
     static IReadOnlySet<int> NpcActivityIds(NpcOperation operation)
@@ -850,7 +856,7 @@ internal sealed partial class CharacterServicesComposition
                 new PyInt(pair.Key), Py.Number((double)pair.Value))).ToArray())),
             ("sccTaxModifier", Py.Number(1)),
             ("rigModifiers", RigModifiersPayload(facility.ModifierBonuses)),
-            ("globalModifiers", Py.Dict(("faction", Py.Number(1)), ("system", new PyDict([])))),
+            ("globalModifiers", GlobalModifiersPayload(activityPayload)),
             ("activities", activityPayload),
         };
         return Py.KeyVal(fields.ToArray());

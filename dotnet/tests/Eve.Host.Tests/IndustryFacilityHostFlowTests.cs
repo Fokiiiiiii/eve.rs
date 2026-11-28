@@ -55,6 +55,7 @@ public sealed class IndustryFacilityHostFlowTests
         Assert.Equal(new PyLong(CorporationId), Field(facility, "ownerID"));
         Assert.Equal(new PyInt((int)SolarSystemId), Field(facility, "solarSystemID"));
         var activities = Assert.IsType<PyDict>(Field(facility, "activities"));
+        AssertClientCanReadSystemModifiers(facility);
         var manufacturing = Assert.Single(activities.Entries,
             entry => entry.Key == new PyInt(IndustryRules.Manufacturing));
         var manufacturingColumns = Assert.IsType<PyTuple>(manufacturing.Value).Items;
@@ -493,6 +494,7 @@ public sealed class IndustryFacilityHostFlowTests
         var fixture = new Fixture(rig, characterId, capture, session, ownsRig: false);
 
         var facility = await CallAsync(fixture, "GetFacility", new PyLong(scienceStation.Id));
+        AssertClientCanReadSystemModifiers(facility);
         Assert.Contains(Assert.IsType<PyDict>(Field(facility, "activities")).Entries,
             entry => entry.Key == new PyInt(IndustryRules.Copying));
         var locations = Assert.IsType<PyList>(await CallAsync(fixture,
@@ -570,6 +572,17 @@ public sealed class IndustryFacilityHostFlowTests
         Assert.Equal(Eve.Services.Core.IndustryRules.CorporationDeliveriesFlag, output.Flag);
         Assert.Equal(100L, await ScalarLongAsync(rig.Source,
             $"SELECT status FROM {rig.IndustrySchema}.jobs WHERE job_id = {installedId}"));
+    }
+
+    private static void AssertClientCanReadSystemModifiers(PyValue facility)
+    {
+        var activities = Assert.IsType<PyDict>(Field(facility, "activities"));
+        var modifiers = Assert.IsType<PyDict>(Field(facility, "globalModifiers"));
+        var system = Assert.IsType<PyDict>(Assert.Single(modifiers.Entries,
+            entry => JsSemantics.StringValue(entry.Key) == "system").Value);
+        Assert.NotEmpty(activities.Entries);
+        foreach (var activity in activities.Entries)
+            Assert.Equal(Py.Number(1), Assert.Single(system.Entries, entry => entry.Key == activity.Key).Value);
     }
 
     [PgFact]

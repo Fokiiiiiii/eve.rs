@@ -142,7 +142,7 @@ public sealed class IndustryCorporationPersistenceTests
         var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
             rig.Install(owner, blueprint, IndustryRules.ResearchMaterial));
 
-        Assert.Equal("IndustryInvalidJob", error.MessageKey);
+        Assert.Equal(IndustryJobValidationCode.FacilityActivity, error.ValidationCode);
         Assert.Equal(0, await rig.JobCount());
     }
 }

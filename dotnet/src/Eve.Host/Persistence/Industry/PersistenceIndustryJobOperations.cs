@@ -386,14 +386,14 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         {
             var products = recipe.Products.Where(product => product.TypeId == selected).ToArray();
             if (products.Length == 0)
-                throw InvalidJob();
+                throw new IndustryJobUserErrorException(IndustryJobValidationCode.InvalidProduct);
             return products;
         }
         if (recipe.Products.Count == 1)
             return recipe.Products;
         if (job.ActivityId == CopyingActivity && recipe.Products.Count == 0)
             return [new Product(job.BlueprintTypeId, 1, 1)];
-        throw InvalidJob();
+        throw new IndustryJobUserErrorException(IndustryJobValidationCode.InvalidProduct);
     }
 
     private static IReadOnlyDictionary<int, long> RequiredMaterials(
@@ -524,7 +524,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                     break;
             }
             if (remaining != 0)
-                throw InvalidJob();
+                throw new IndustryJobUserErrorException(IndustryJobValidationCode.MissingMaterial,
+                    new PyInt(requirement.Key), new PyInt(requirement.Value), new PyInt(requirement.Value - remaining), new PyInt(remaining));
         }
     }
 

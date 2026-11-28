@@ -1,5 +1,9 @@
 # Deviations from the reference server
 
+## Industry validation error values (2026-11-29)
+
+EveJS builds each `IndustryValidationError` entry as a `(KeyVal(value, name), args)` tuple (`server/src/services/industry/industryPayloads.js:69-90`). eve.rs sends the same tuple with an `industry.const.Error` member. The client deduplicates by `error.value` and compares the object itself with `industry.Error` members to choose a localized label (`industry/const.py:52-96`, `eve/client/script/ui/shared/industry/views/industryTooltips.py:135-139,413-416`, `eve/common/script/util/industryCommon.py:57-155`). The new Host wire test checks the encoded enum and arguments; the graphical tooltip has not been verified.
+
 ## Pirate stage thresholds (2026-11-28)
 
 The V24 client treats stage `>= len(thresholds) - 1` as fully corrupted or suppressed. The exact live threshold fractions are not established. Following EveJS's `insurgencyGatewayService.js`, eve.rs returns five equal fifths (1/5 through 5/5) for both threshold requests; this is an explicit approximation, not a verified live value. The graphical client has not been checked for this change.

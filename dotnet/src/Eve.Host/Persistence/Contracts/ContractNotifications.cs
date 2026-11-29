@@ -1,19 +1,24 @@
 using Eve.Events;
+using Eve.Inventory;
 using Eve.Marshal;
 using Eve.Services;
 
 namespace Eve.Host.Persistence;
 
-internal sealed class ContractNotifications(CharacterSessions sessions)
+internal sealed class ContractNotifications(CharacterSessions sessions, ItemTypeCatalog? types = null)
 {
     internal const string Topic = "contracts.client_notification";
 
-    internal sealed record Payload(string Name, long ContractId, long CharacterId, long CorporationId, long AllianceId);
+    internal sealed record Payload(string Name, long ContractId, long CharacterId, long CorporationId, long AllianceId,
+        ItemChange? Inventory = null);
+
+    internal sealed record ItemChange(long ItemId, int TypeId, long OwnerId, long LocationId, int Flag, long Quantity,
+        long PreviousOwnerId, long PreviousLocationId, int PreviousFlag, long PreviousQuantity);
 
     public void Subscribe(EventBus events) => events.Subscribe(
         "contracts.client_notifications",
         [Topic],
-        (context, _) =>
+        async (context, cancellationToken) =>
         {
             var payload = context.Event.Payload<Payload>()
                 ?? throw new InvalidOperationException("Contract notification event has no payload.");
@@ -22,17 +27,33 @@ internal sealed class ContractNotifications(CharacterSessions sessions)
                 (payload.CharacterId > 0 ? 1 : 0) + (payload.CorporationId > 0 ? 1 : 0) + (payload.AllianceId > 0 ? 1 : 0) != 1)
                 throw new InvalidOperationException("Contract notification event has invalid recipients or content.");
 
+            PyValue[] args;
+            if (payload.Inventory is { } item)
+            {
+                var type = types is null ? null : await types.GetAsync(item.TypeId, cancellationToken);
+                if (type is null)
+                    return;
+                var changes = new List<KeyValuePair<PyValue, PyValue>>();
+                if (item.PreviousOwnerId != item.OwnerId)
+                    changes.Add(new(new PyInt(2), InventoryWire.Id(item.PreviousOwnerId)));
+                if (item.PreviousLocationId != item.LocationId)
+                    changes.Add(new(new PyInt(3), InventoryWire.Id(item.PreviousLocationId)));
+                if (item.PreviousFlag != item.Flag)
+                    changes.Add(new(new PyInt(4), new PyInt(item.PreviousFlag)));
+                if (item.PreviousQuantity != item.Quantity)
+                    changes.Add(new(new PyInt(9), InventoryWire.Id(item.PreviousQuantity)));
+                args = [InventoryWire.PackedRow(new ItemRow(item.ItemId, item.TypeId, item.OwnerId, item.LocationId,
+                    item.Flag, item.Quantity, type.GroupId, type.CategoryId)), new PyDict(changes), PyNone.Instance];
+            }
+            else
+                args = payload.Name == "OnContractCreated" ? [] : [new PyLong(payload.ContractId)];
+
             context.AfterCommit(_ =>
             {
-                var recipients = Recipients(payload, sessions);
-                PyValue[] args = payload.Name == "OnContractCreated"
-                    ? []
-                    : [new PyLong(payload.ContractId)];
-                foreach (var recipient in recipients)
+                foreach (var recipient in Recipients(payload, sessions))
                     recipient.SendNotification(payload.Name, "clientID", args);
                 return Task.CompletedTask;
             });
-            return Task.CompletedTask;
         });
 
     internal static IReadOnlyList<ClientSession> Recipients(Payload payload, CharacterSessions sessions) =>

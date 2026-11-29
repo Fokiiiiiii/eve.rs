@@ -927,6 +927,12 @@ public sealed class ContractReadModelTests
         {
             var now = 134_000_000_000_000_000L;
             await SeedAsync(source, schema, now);
+            await using (var sde = source.CreateCommand($"""
+                CREATE TABLE "{schema}"."npcStations" (key text PRIMARY KEY, doc jsonb NOT NULL);
+                CREATE TABLE "{schema}"."mapSolarSystems" (key text PRIMARY KEY, doc jsonb NOT NULL);
+                CREATE TABLE "{schema}".types (key text PRIMARY KEY, doc jsonb NOT NULL);
+                """))
+                await sde.ExecuteNonQueryAsync();
             await using (var seedAuction = source.CreateCommand($"""
                 UPDATE "{schema}".contract_records SET title = 'Auction', price_isk = 5000, reward_isk = 200
                 WHERE contract_id = 6
@@ -952,7 +958,7 @@ public sealed class ContractReadModelTests
                 seedBids.Parameters.AddWithValue(now);
                 await seedBids.ExecuteNonQueryAsync();
             }
-            var store = new PersistenceContractReadModel(source, schema);
+            var store = new PersistenceContractReadModel(source, schema, sdeSchema: schema);
 
             var login = await store.GetLoginInfoAsync(100, 200, 300, now, CancellationToken.None);
             Assert.Equal(new[] { new Eve.Services.Core.ContractNeedsAttentionRow(3, 1), new Eve.Services.Core.ContractNeedsAttentionRow(4, 0), new Eve.Services.Core.ContractNeedsAttentionRow(5, 0) }, login.NeedsAttention);

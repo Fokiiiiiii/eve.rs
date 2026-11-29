@@ -29,11 +29,11 @@ public partial class HostServerTests
                         new PyLong(80_000_001),
                         new PyTuple([
                             new PyInt(2),
-                            new PyLong(1_790_646_377_000),
-                            new PyLong(70_000_001),
-                            new PyLong(30_000_142),
-                            new PyLong(30_000_143),
-                            new PyStr("{}"),
+                            new PyBigUnsigned(BitConverter.GetBytes(134_000_000_000_000_000L)),
+                            new PyInt(70_000_001),
+                            new PyInt(30_000_142),
+                            PyNone.Instance,
+                            new PyBytes(Array.Empty<byte>()),
                             PyNone.Instance,
                         ])),
                 ])),
@@ -64,15 +64,22 @@ public partial class HostServerTests
         Assert.Equal(2, response.Items.Count);
         Assert.Empty(Assert.IsType<PyDict>(response.Items[0]).Entries);
         Assert.Empty(Assert.IsType<PyList>(response.Items[1]).Items);
+
+        var stackId = new PyTuple([new PyInt(-12345), new PyBytes("stack-key"u8.ToArray())]);
+        var stackResponse = Assert.IsType<PyTuple>(await HostRpcAsync(front, open, 4, "alert",
+            "SendClientStackTraceAlert", stackId, new PyBytes("trace"u8.ToArray()), new PyStr("Error"), PyNone.Instance));
+        Assert.True(WireInteger(stackResponse.Items[0]) > 0);
+        Assert.Equal("D", WireText(stackResponse.Items[1]));
     }
 
     [Fact]
-    public async Task Alert_group_bean_delivery_rejects_non_payloads()
+    public async Task Alert_group_bean_delivery_drops_non_payloads_without_an_rpc_error()
     {
         Start(strictRpc: true);
         var (front, open) = await OpenFrontAsync();
 
-        _ = await HostErrorRpcAsync(front, open, 1, "alert", "GroupBeanDelivery", new PyStr("not a bean payload"));
+        Assert.Same(PyNone.Instance,
+            await HostRpcAsync(front, open, 1, "alert", "GroupBeanDelivery", new PyStr("not a bean payload")));
         var malformedGroup = new PyDict([
             new KeyValuePair<PyValue, PyValue>(
                 new PyLong(90_000_001),
@@ -80,6 +87,7 @@ public partial class HostServerTests
                     new KeyValuePair<PyValue, PyValue>(new PyLong(80_000_001), new PyStr("not a count row")),
                 ])),
         ]);
-        _ = await HostErrorRpcAsync(front, open, 2, "alert", "GroupBeanDelivery", malformedGroup);
+        Assert.Same(PyNone.Instance,
+            await HostRpcAsync(front, open, 2, "alert", "GroupBeanDelivery", malformedGroup));
     }
 }

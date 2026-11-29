@@ -185,7 +185,8 @@ public sealed class PersistenceContractWriteModel(
         if (contractId <= 0 || characterId <= 0 || corporationId <= 0 || allianceId < 0 || acceptorWalletKey is < 1000 or > 1006)
             throw new ArgumentOutOfRangeException(nameof(contractId));
         var acceptorId = acceptForCorporation ? corporationId : characterId;
-        var acceptorFlag = acceptForCorporation ? 62 : 4;
+        var acceptorFlag = acceptForCorporation ? ItemFlags.CorpDeliveries : ItemFlags.Hangar;
+        var walletKey = acceptForCorporation ? acceptorWalletKey : 1000;
         var nowMs = nowUnixMs();
         var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -254,47 +255,83 @@ public sealed class PersistenceContractWriteModel(
             foreach (var (item, quantity) in requestedMoves)
             {
                 if (item.Singleton || quantity == item.Quantity)
+                {
                     await items.MoveToOwnerAsync(connection, transaction, item.Id, issuerOwner, startStationId, issuerFlag, cancellationToken);
+                    var delivered = item with { OwnerId = issuerOwner, Flag = issuerFlag };
+                    await PublishItemChangeAsync(connection, transaction, contractId, characterId, delivered, item, cancellationToken);
+                    await PublishItemChangeAsync(connection, transaction, contractId, issuerId, delivered, item, cancellationToken);
+                }
                 else
-                    await items.MoveStackAsync(connection, transaction, item, quantity, issuerOwner, startStationId, issuerFlag, cancellationToken);
+                {
+                    var delivered = await items.MoveStackAsync(connection, transaction, item, quantity, issuerOwner,
+                        startStationId, issuerFlag, cancellationToken);
+                    await PublishItemChangeAsync(connection, transaction, contractId, characterId,
+                        item with { Quantity = item.Quantity - quantity }, item, cancellationToken);
+                    await PublishItemChangeAsync(connection, transaction, contractId, issuerId, delivered, null, cancellationToken);
+                }
             }
         }
 
-        var escrowItemIds = new List<long>();
-        await using (var command = new NpgsqlCommand($"SELECT item_id FROM {_schema}.contract_items WHERE contract_id = $1 AND in_crate ORDER BY item_id", connection, transaction))
+        var offeredItems = new List<(long ItemId, int TypeId, long Quantity)>();
+        await using (var command = new NpgsqlCommand($"""
+            SELECT item_id, type_id, quantity FROM {_schema}.contract_items WHERE contract_id = $1 ORDER BY item_id
+            """, connection, transaction))
         {
             command.Parameters.AddWithValue(contractId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken)) escrowItemIds.Add(reader.GetInt64(0));
+            while (await reader.ReadAsync(cancellationToken))
+                offeredItems.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2)));
         }
-        foreach (var itemId in escrowItemIds)
+        var escrowLocationId = checked(EscrowLocationBase + contractId);
+        foreach (var (itemId, typeId, quantity) in offeredItems)
+        {
+            var offered = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
+            if (offered is null || offered.OwnerId != EscrowOwnerId || offered.LocationId != escrowLocationId ||
+                offered.TypeId != typeId || (offered.Singleton ? 1 : offered.Quantity) != quantity)
+                throw new ContractUserErrorException("ConContractNotAvailable");
             await items.MoveToOwnerAsync(connection, transaction, itemId, acceptorId, startStationId, acceptorFlag, cancellationToken);
+            var delivered = offered with { OwnerId = acceptorId, LocationId = startStationId, Flag = acceptorFlag };
+            await PublishItemChangeAsync(connection, transaction, contractId, characterId, delivered, offered, cancellationToken);
+        }
 
         var issuerOwnerId = isCorporationIssued ? issuerCorporationId : issuerId;
-        var acceptorWallet = new WalletAccount(acceptorId, acceptForCorporation ? acceptorWalletKey : 1000);
+        var acceptorWallet = new WalletAccount(acceptorId, walletKey);
+        JournalEntry? acceptorBalance = null, issuerBalance = null;
         if (price > 0)
         {
-            await wallets.AdjustAsync(connection, transaction, acceptorWallet, -price, issuerOwnerId, 85, "Contract price paid", nowMs,
-                $"contract:{contractId}:accept:price-debit", $"contract:{contractId}", cancellationToken, referenceId: contractId);
-            await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwnerId, issuerWalletKey), price, acceptorId, 85,
-                "Contract price received", nowMs, $"contract:{contractId}:accept:price-credit", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+            acceptorBalance = (await wallets.AdjustAsync(connection, transaction, acceptorWallet, -price, issuerOwnerId, 85,
+                "Contract price paid", nowMs, $"contract:{contractId}:accept:price-debit", $"contract:{contractId}",
+                cancellationToken, referenceId: contractId)).Entries[0];
+            issuerBalance = (await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwnerId, issuerWalletKey),
+                price, acceptorId, 85, "Contract price received", nowMs, $"contract:{contractId}:accept:price-credit",
+                $"contract:{contractId}", cancellationToken, referenceId: contractId)).Entries[0];
         }
         if (reward > 0)
-            await wallets.AdjustAsync(connection, transaction, acceptorWallet, reward, issuerOwnerId, 83, "Contract reward received", nowMs,
-                $"contract:{contractId}:accept:reward", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+            acceptorBalance = (await wallets.AdjustAsync(connection, transaction, acceptorWallet, reward, issuerOwnerId, 83,
+                "Contract reward received", nowMs, $"contract:{contractId}:accept:reward", $"contract:{contractId}",
+                cancellationToken, referenceId: contractId)).Entries[0];
         await using (var command = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction))
         {
             command.Parameters.AddWithValue(contractId);
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
-        await using (var command = new NpgsqlCommand($"UPDATE {_schema}.contract_records SET status = 4, acceptor_id = $2, date_accepted_filetime = $3, reward_escrow = 0 WHERE contract_id = $1 AND status = 0", connection, transaction))
+        await using (var command = new NpgsqlCommand($"""
+            UPDATE {_schema}.contract_records SET status = 4, acceptor_id = $2, date_accepted_filetime = $3,
+                date_completed_filetime = $3, reward_escrow = 0, acceptor_is_corporation = $4, acceptor_wallet_account_key = $5
+            WHERE contract_id = $1 AND status = 0
+            """, connection, transaction))
         {
             command.Parameters.AddWithValue(contractId); command.Parameters.AddWithValue(acceptorId); command.Parameters.AddWithValue(nowFileTime);
+            command.Parameters.AddWithValue(acceptForCorporation); command.Parameters.AddWithValue(walletKey);
             if (await command.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ContractUserErrorException("ConContractNotAvailable");
         }
         await PublishNotificationAsync(connection, transaction, isCorporationIssued ? 0 : issuerId,
             isCorporationIssued ? issuerCorporationId : 0, 0, "OnContractAccepted", contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        if (acceptorBalance is not null)
+            wallets.AnnounceCommitted(new WalletBalanceChange(acceptorBalance.OwnerId, acceptorBalance.AccountKey, acceptorBalance.Balance));
+        if (issuerBalance is not null)
+            wallets.AnnounceCommitted(new WalletBalanceChange(issuerBalance.OwnerId, issuerBalance.AccountKey, issuerBalance.Balance));
         events?.Wake();
         return new AcceptedContract(contractId, type, 4, issuerId, issuerCorporationId, isCorporationIssued, acceptorId,
             startStationId, endStationId, nowFileTime, 0);
@@ -896,6 +933,15 @@ public sealed class PersistenceContractWriteModel(
         events is null ? Task.FromResult(0L) : events.PublishAsync(connection, transaction, ContractNotifications.Topic,
             new ContractNotifications.Payload(name, contractId, characterId, corporationId, allianceId),
             $"contract:{contractId}:{name}:{characterId}:{corporationId}:{allianceId}", cancellationToken);
+
+    private Task<long> PublishItemChangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long contractId, long characterId, Item after, Item? before, CancellationToken cancellationToken) =>
+        events is null ? Task.FromResult(0L) : events.PublishAsync(connection, transaction, ContractNotifications.Topic,
+            new ContractNotifications.Payload("OnItemChange", contractId, characterId, 0, 0,
+                new ContractNotifications.ItemChange(after.Id, after.TypeId, after.OwnerId, after.LocationId, after.Flag,
+                    after.Singleton ? -1 : after.Quantity, before?.OwnerId ?? 0, before?.LocationId ?? 0,
+                    before?.Flag ?? 0, before is { Singleton: true } ? -1 : before?.Quantity ?? 0)),
+            $"contract:{contractId}:OnItemChange:{characterId}:{after.Id}", cancellationToken);
 
     private async Task DebitAsync(WalletAccount wallet, decimal amount, int refType, string operationKey,
         long contractId, long nowMs, NpgsqlTransaction transaction, NpgsqlConnection connection,

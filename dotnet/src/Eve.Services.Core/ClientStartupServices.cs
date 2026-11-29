@@ -47,20 +47,15 @@ public sealed partial class AlertService
     private static readonly Queue<string> StackHashOrder = new();
 
     [Method("BeanCount")]
-    public PyValue BeanCount(ServiceCall call)
-    {
-        if (call.Args.Count != 1 || call.Kwargs is not PyNone || call.Arg(0) is not (PyInt or PyLong))
-            throw MachoErrors.ThrowUserError("ALERT_ARGUMENTS_INVALID");
-        return new PyTuple([PyNone.Instance, PyNone.Instance]);
-    }
+    public PyValue BeanCount(ServiceCall call) => new PyTuple([PyNone.Instance, PyNone.Instance]);
 
     [Method("BeanDelivery")]
     public PyValue BeanDelivery(ServiceCall call)
     {
-        if (call.Kwargs is not PyNone || call.Args.Count != 1 ||
+        if (!HasNoAlertKwargs(call) || call.Args.Count != 1 ||
             call.Arg(0) is not PyDict beans || beans.Entries.Count > MaxAlertEntries ||
             beans.Entries.Any(entry => !PositiveInteger(entry.Key) || !BeanCountValue(entry.Value)))
-            throw MachoErrors.ThrowUserError("ALERT_ARGUMENTS_INVALID");
+            return PyNone.Instance;
 
         Console.Error.WriteLine($"eve-host: client bean delivery entries={beans.Entries.Count}");
         return PyNone.Instance;
@@ -69,9 +64,9 @@ public sealed partial class AlertService
     [Method("GroupBeanDelivery")]
     public PyValue GroupBeanDelivery(ServiceCall call)
     {
-        if (call.Kwargs is not PyNone || call.Args.Count is < 1 or > 2 ||
-            (call.Args.Count == 2 && call.Arg(1) is not (PyNone or PyInt or PyLong)))
-            throw InvalidGroupBeans(call);
+        if (!HasNoAlertKwargs(call) || call.Args.Count is < 1 or > 2 ||
+            (call.Args.Count == 2 && call.Arg(1) is not PyNone && !NonnegativeInteger(call.Arg(1))))
+            return PyNone.Instance;
 
         var compressed = call.Arg(0) is PyBytes;
         var groups = call.Arg(0) switch
@@ -82,7 +77,7 @@ public sealed partial class AlertService
         };
         if (groups is null || groups.Entries.Count > MaxAlertEntries ||
             groups.Entries.Any(entry => !PositiveInteger(entry.Key) || entry.Value is not PyDict))
-            throw InvalidGroupBeans(call, groups);
+            return PyNone.Instance;
 
         var userCount = 0;
         long totalCount = 0;
@@ -90,12 +85,12 @@ public sealed partial class AlertService
         {
             var users = (PyDict)group.Value;
             if (users.Entries.Count > MaxAlertEntries - userCount)
-                throw InvalidGroupBeans(call, groups);
+                return PyNone.Instance;
             userCount += users.Entries.Count;
             foreach (var user in users.Entries)
             {
                 if (!GroupBeanCountValue(user.Value, out var count))
-                    throw InvalidGroupBeans(call, groups);
+                    return PyNone.Instance;
                 totalCount = long.MaxValue - totalCount < count ? long.MaxValue : totalCount + count;
             }
         }
@@ -104,55 +99,16 @@ public sealed partial class AlertService
         return PyNone.Instance;
     }
 
-    private static Exception InvalidGroupBeans(ServiceCall call, PyDict? decoded = null)
-    {
-        var args = string.Join(",", call.Args.Take(16).Select(value => DescribeAlertShape(value, 0)));
-        var kwargs = DescribeAlertShape(call.Kwargs, 0);
-        var expanded = decoded is null ? "" : $" decoded={DescribeAlertShape(decoded, 0)}";
-        Console.Error.WriteLine($"eve-host: GroupBeanDelivery invalid args_count={call.Args.Count} args=[{args}] kwargs={kwargs}{expanded}");
-        return MachoErrors.ThrowUserError("ALERT_ARGUMENTS_INVALID");
-    }
-
-    private static string DescribeAlertShape(PyValue value, int depth)
-    {
-        var type = value.GetType().Name;
-        return value switch
-        {
-            PyBytes bytes => $"{type}(len={bytes.Value.Length})",
-            PyBuffer bytes => $"{type}(len={bytes.Value.Length})",
-            PyStr text => $"{type}(len={text.Value.Length})",
-            PyWString text => $"{type}(len={text.Value.Length})",
-            PyTuple tuple when depth < 3 => $"{type}(len={tuple.Items.Count},items=[{string.Join(",", tuple.Items.Take(8).Select(item => DescribeAlertShape(item, depth + 1)))}])",
-            PyList list when depth < 3 => $"{type}(len={list.Items.Count},items=[{string.Join(",", list.Items.Take(8).Select(item => DescribeAlertShape(item, depth + 1)))}])",
-            PyTuple tuple => $"{type}(len={tuple.Items.Count})",
-            PyList list => $"{type}(len={list.Items.Count})",
-            PyDict dict when depth < 2 => $"{type}(len={dict.Entries.Count},keys=[{string.Join(",", dict.Entries.Take(8).Select(entry => DescribeAlertKey(entry.Key) + ":" + DescribeAlertShape(entry.Value, depth + 1)))}])",
-            PyDict dict => $"{type}(len={dict.Entries.Count})",
-            _ => type,
-        };
-    }
-
-    private static string DescribeAlertKey(PyValue key) => key switch
-    {
-        PyInt number => number.Value.ToString(CultureInfo.InvariantCulture),
-        PyLong number => number.Value.ToString(CultureInfo.InvariantCulture),
-        PyStr text => $"str({System.Text.Json.JsonSerializer.Serialize(text.Value[..Math.Min(text.Value.Length, 64)])},len={text.Value.Length})",
-        _ => key.GetType().Name,
-    };
+    private static bool HasNoAlertKwargs(ServiceCall call) =>
+        call.Kwargs is PyNone or PyDict { Entries.Count: 0 };
 
     [Method("GetLogModeForError")]
     public PyValue GetLogModeForError(ServiceCall call)
     {
-        if (call.Kwargs is not PyNone || call.Args.Count != 1 ||
-            call.Arg(0) is not PyDict errorModes || errorModes.Entries.Count > MaxAlertEntries)
-            throw MachoErrors.ThrowUserError("ALERT_ARGUMENTS_INVALID");
-        foreach (var entry in errorModes.Entries)
-        {
-            if (!BeanLogModeValue(entry.Value))
-                throw MachoErrors.ThrowUserError("ALERT_ARGUMENTS_INVALID");
-        }
-
-        Console.Error.WriteLine($"eve-host: client log mode query entries={errorModes.Entries.Count}");
+        if (HasNoAlertKwargs(call) && call.Args.Count == 1 &&
+            call.Arg(0) is PyDict errorModes && errorModes.Entries.Count <= MaxAlertEntries &&
+            errorModes.Entries.All(entry => BeanLogModeValue(entry.Value)))
+            Console.Error.WriteLine($"eve-host: client log mode query entries={errorModes.Entries.Count}");
         return new PyTuple([new PyDict([]), new PyList([])]);
     }
 
@@ -192,6 +148,8 @@ public sealed partial class AlertService
     {
         PyInt integer => integer.Value > 0,
         PyLong integer => integer.Value > 0,
+        PyBigUnsigned integer => integer.Bytes.Length > 0,
+        PyBigInteger integer => integer.Value.Sign > 0,
         _ => false,
     };
 
@@ -199,6 +157,8 @@ public sealed partial class AlertService
     {
         PyInt integer => integer.Value >= 0,
         PyLong integer => integer.Value >= 0,
+        PyBigUnsigned => true,
+        PyBigInteger integer => integer.Value.Sign >= 0,
         _ => false,
     };
 
@@ -256,34 +216,28 @@ public sealed partial class AlertService
     [Method("SendClientStackTraceAlert")]
     public PyValue SendClientStackTraceAlert(ServiceCall call)
     {
-        if (call.Kwargs is not PyNone || call.Args.Count is < 3 or > 4)
-            throw MachoErrors.ThrowUserError("ALERT_ARGUMENTS_INVALID");
+        if (!HasNoAlertKwargs(call) || call.Args.Count is < 3 or > 4)
+            return DiscardedStackTrace();
         var stackId = call.Arg(0) switch
         {
             PyTuple tuple => tuple.Items,
             PyList list => list.Items,
             _ => [],
         };
-        if (stackId.Count != 2 || !StableKeyAllowed(stackId[0]) || !BoundedText(stackId[1], 4_096)
+        var stackHash = stackId.Count == 2 ? StableKey(stackId[0]) : null;
+        if (stackHash is null || !BoundedText(stackId[1], 4_096)
             || !BoundedText(call.Arg(1), 16_384) || !BoundedText(call.Arg(2), 32)
-            || (call.Args.Count == 4 && call.Arg(3) is not PyNone && !StableKeyAllowed(call.Arg(3))))
-            throw MachoErrors.ThrowUserError("ALERT_ARGUMENTS_INVALID");
-        var stackHash = stackId.Count > 0 ? StableKey(stackId[0]) : null;
-        var stackKey = stackId.Count > 1 ? Limit(Text(stackId[1]), 256) : "";
+            || (call.Args.Count == 4 && call.Arg(3) is not PyNone && StableKey(call.Arg(3)) is null))
+            return DiscardedStackTrace(stackHash);
+        var stackKey = Limit(Text(stackId[1]), 256);
         var mode = Limit(Text(call.Arg(2)), 32);
         var trace = Limit(Text(call.Arg(1)), 16_384);
         Console.Error.WriteLine($"eve-host: client stack trace {stackKey} ({mode})\n{trace}");
-        var key = stackHash is not null ? $"h:{stackHash}" : stackKey.Length > 0 ? $"k:{stackKey}" : null;
-        var errorId = ResolveErrorId(key);
-        return new PyTuple([new PyLong(errorId), new PyStr("D")]);
+        return new PyTuple([new PyLong(ResolveErrorId(stackHash)), new PyStr("D")]);
     }
 
-    private static bool StableKeyAllowed(PyValue value) => value switch
-    {
-        PyInt or PyLong or PyStr or PyToken => true,
-        PyBytes bytes => bytes.Value.Length <= 256,
-        _ => false,
-    };
+    private static PyTuple DiscardedStackTrace(string? stackHash = null) =>
+        new([new PyLong(ResolveErrorId(stackHash)), new PyStr("B")]);
 
     private static bool BoundedText(PyValue value, int maxBytes) => value switch
     {
@@ -312,8 +266,11 @@ public sealed partial class AlertService
     private static string? StableKey(PyValue value) => value switch
     {
         PyInt integer => $"i:{integer.Value.ToString(CultureInfo.InvariantCulture)}",
-        PyLong integer => $"l:{integer.Value.ToString(CultureInfo.InvariantCulture)}",
+        PyLong integer => $"i:{integer.Value.ToString(CultureInfo.InvariantCulture)}",
+        PyBigUnsigned integer when integer.Bytes.Length <= 16 => $"u:{Convert.ToHexString(integer.Bytes)}",
+        PyBigInteger integer when integer.Value.GetByteCount() <= 16 => $"i:{integer.Value.ToString(CultureInfo.InvariantCulture)}",
         PyStr text => $"s:{Limit(text.Value, 256)}",
+        PyWString text => $"s:{Limit(text.Value, 256)}",
         PyToken token => $"t:{Limit(token.Value, 256)}",
         PyBytes bytes when bytes.Value.Length <= 256 => $"b:{Convert.ToHexString(bytes.Value.Span)}",
         _ => null,

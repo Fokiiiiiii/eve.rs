@@ -188,7 +188,8 @@ internal static class HostComposition
                     raffleWalletAnnouncer = new WalletAnnouncer(raffleWallets, characterSessions);
             }
             if (characterSessions is not null)
-                new Eve.Host.Persistence.ContractNotifications(characterSessions).Subscribe(foundations.Events);
+                new Eve.Host.Persistence.ContractNotifications(characterSessions,
+                    new ItemTypeCatalog(new Eve.Sde.SdeReader(source))).Subscribe(foundations.Events);
             // the public gateway's skill plans: the tables are the skills module's (migration 0009, applied with its store)
             var gateway = new Dictionary<string, PublicGateway.GatewayHandler>(StringComparer.Ordinal);
             var skinrSchema = Env("EVE_SKINR_SCHEMA", Eve.Host.Persistence.PgShipSkinrStore.DefaultSchema);

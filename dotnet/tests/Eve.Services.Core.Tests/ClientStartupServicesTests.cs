@@ -93,47 +93,49 @@ public sealed class ClientStartupServicesTests
     }
 
     [Fact]
-    public async Task Alert_stacktrace_rpc_refuses_malformed_and_oversized_inputs()
+    public async Task Alert_stacktrace_rpc_acknowledges_malformed_and_oversized_inputs_in_batch_mode()
     {
         var service = (IService)new AlertService();
         var session = new ClientSession();
-        async Task Refused(ServiceCall call)
+        async Task Dropped(ServiceCall call)
         {
-            var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
-            Assert.Equal("ALERT_ARGUMENTS_INVALID", error.Error.UserErrorMessage);
+            var response = Assert.IsType<PyTuple>(await service.CallAsync(call));
+            Assert.True(Assert.IsType<PyLong>(response.Items[0]).Value > 0);
+            Assert.Equal(new PyStr("B"), response.Items[1]);
         }
 
-        await Refused(new ServiceCall { Method = "BeanCount", Args = [], Session = session });
-        await Refused(new ServiceCall
+        Assert.Equal(new PyTuple([PyNone.Instance, PyNone.Instance]),
+            await service.CallAsync(new ServiceCall { Method = "BeanCount", Args = [], Session = session }));
+        await Dropped(new ServiceCall
         {
             Method = "SendClientStackTraceAlert", Session = session,
             Args = [new PyTuple([new PyInt(1), new PyStr("key")]), new PyStr("trace"), new PyStr("Error"), new PyInt(2), new PyInt(3)],
         });
-        await Refused(new ServiceCall
+        await Dropped(new ServiceCall
         {
             Method = "SendClientStackTraceAlert", Session = session,
             Args = [new PyList(Enumerable.Repeat((PyValue)new PyInt(1), 1_000).ToArray()), new PyStr("trace"), new PyStr("Error")],
         });
-        await Refused(new ServiceCall
+        await Dropped(new ServiceCall
         {
             Method = "SendClientStackTraceAlert", Session = session,
             Args = [new PyTuple([new PyInt(1), new PyStr("key")]), new PyBytes(new byte[16_385]), new PyStr("Error")],
         });
-        await Refused(new ServiceCall
+        await Dropped(new ServiceCall
         {
             Method = "SendClientStackTraceAlert", Session = session,
             Args = [new PyTuple([new PyInt(1), new PyBytes(new byte[4_097])]), new PyStr("trace"), new PyStr("Error")],
         });
-        await Refused(new ServiceCall
+        await Dropped(new ServiceCall
         {
             Method = "SendClientStackTraceAlert", Session = session,
             Args = [new PyTuple([new PyInt(1), new PyStr("key")]), new PyStr("trace"), new PyStr("Error")],
-            Kwargs = new PyDict([]),
+            Kwargs = Eve.Services.Py.Dict(("unexpected", PyBool.True)),
         });
     }
 
     [Fact]
-    public async Task Alert_group_delivery_rejects_a_compressed_value_with_trailing_bytes()
+    public async Task Alert_group_delivery_drops_a_compressed_value_with_trailing_bytes()
     {
         var group = new PyDict([new(new PyInt(1), new PyDict([]))]);
         var encoded = MarshalCodec.Encode(group);
@@ -149,8 +151,7 @@ public sealed class ClientStartupServicesTests
             Method = "GroupBeanDelivery", Args = [new PyBytes(output.ToArray())], Session = new ClientSession(),
         };
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
-        Assert.Equal("ALERT_ARGUMENTS_INVALID", error.Error.UserErrorMessage);
+        Assert.Same(PyNone.Instance, await service.CallAsync(call));
     }
 
     [Fact]

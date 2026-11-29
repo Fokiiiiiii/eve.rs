@@ -403,6 +403,10 @@ public sealed partial class ContractProxyService(
             var currentStationId = call.Session.GetInt("stationid") ?? call.Session.GetInt("stationid2") ?? 0;
             var accepted = await writer.AcceptContractAsync(contractId, characterId, corporationId, allianceId,
                 acceptForCorporation, acceptorWalletKey, currentStationId, call.Cancellation);
+            if (readModel is not null &&
+                await readModel.GetContractAsync(accepted.ContractId, call.Cancellation) is { } detail)
+                return BuildContractRow(detail.Contract);
+
             return Eve.Services.Py.KeyVal(
                 ("contractID", new PyInt(accepted.ContractId)),
                 ("type", new PyInt(accepted.Type)),
@@ -932,7 +936,7 @@ public sealed partial class ContractProxyService(
     private static PyValue BuildContractItemSearchRow(ContractReadItemSnapshot item) =>
         Eve.Services.Py.KeyVal(
             ("itemID", new PyInt(item.ItemId)),
-            ("recordID", new PyInt(item.ItemId)),
+            ("recordID", new PyInt(item.InCrate ? item.ItemId : item.TypeId)),
             ("itemTypeID", new PyInt(item.TypeId)),
             ("typeID", new PyInt(item.TypeId)),
             ("quantity", new PyInt(item.Quantity)),
@@ -1031,7 +1035,8 @@ public sealed partial class ContractProxyService(
             new PyInt(contract.ContractId), new PyLong(item.ItemId), new PyLong(item.Quantity), new PyInt(item.TypeId),
             item.InCrate ? PyBool.True : PyBool.False, new PyLong(0), new PyInt(item.TimeEfficiency),
             new PyInt(item.MaterialEfficiency), item.BlueprintCopy ? PyBool.True : PyBool.False,
-            new PyInt(item.BlueprintRuns ?? 0), Eve.Services.Py.Number(0), new PyInt(0), new PyLong(item.ItemId),
+            new PyInt(item.BlueprintRuns ?? 0), Eve.Services.Py.Number(0), new PyInt(item.InCrate ? 0 : HangarFlag),
+            new PyLong(item.InCrate ? item.ItemId : item.TypeId),
         ])).ToArray());
         var bids = new PyList(contract.Bids.OrderByDescending(bid => bid.Amount)
             .ThenByDescending(bid => bid.CreatedAtFileTime)
@@ -1056,28 +1061,7 @@ public sealed partial class ContractProxyService(
 
     private static PyValue BuildContractBundle(ContractReadBundle bundle)
     {
-        var rows = bundle.Contracts.Select(contract => (PyValue)Eve.Services.Py.KeyVal(
-            ("contractID", new PyInt(contract.ContractId)),
-            ("type", new PyInt(contract.Type)),
-            ("status", new PyInt(contract.Status)),
-            ("availability", new PyInt(contract.Availability)),
-            ("issuerID", new PyInt(contract.IssuerId)),
-            ("issuerCorpID", new PyInt(contract.IssuerCorporationId)),
-            ("forCorp", contract.IsCorporationIssued ? PyBool.True : PyBool.False),
-            ("assigneeID", new PyInt(contract.AssigneeId)),
-            ("acceptorID", new PyInt(contract.AcceptorId)),
-            ("dateIssued", new PyLong(contract.DateIssuedFileTime)),
-            ("dateExpired", new PyLong(contract.DateExpiredFileTime)),
-            ("dateAccepted", new PyLong(contract.DateAcceptedFileTime)),
-            ("dateCompleted", new PyLong(contract.DateCompletedFileTime)),
-            ("numDays", new PyInt(contract.NumDays)),
-            ("startStationID", new PyInt(contract.StartStationId)),
-            ("endStationID", new PyInt(contract.EndStationId)),
-            ("price", Eve.Services.Py.Number((double)contract.Price)),
-            ("reward", Eve.Services.Py.Number((double)contract.Reward)),
-            ("collateral", Eve.Services.Py.Number((double)contract.Collateral)),
-            ("title", new PyStr(contract.Title)),
-            ("description", new PyStr(contract.Description)))).ToArray();
+        var rows = bundle.Contracts.Select(BuildContractRow).ToArray();
         var items = new PyDict(bundle.Contracts.Select(contract => new KeyValuePair<PyValue, PyValue>(
             new PyInt(contract.ContractId),
             Eve.Services.Py.List(contract.Items.Select(BuildContractItemSearchRow).ToArray()))).ToArray());

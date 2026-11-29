@@ -18,6 +18,149 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public async Task Private_item_exchange_keeps_offered_items_on_the_receive_side_after_settlement()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")
+            ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
+        var suffix = Guid.NewGuid().ToString("N");
+        var contractsSchema = $"iex_c_{suffix}";
+        var inventorySchema = $"iex_i_{suffix}";
+        var walletSchema = $"iex_w_{suffix}";
+        var schedulerSchema = $"iex_s_{suffix}";
+        var eventsSchema = $"iex_e_{suffix}";
+        var sdeSchema = $"iex_d_{suffix}";
+        const long sellerId = 42, buyerId = 43, stationId = 3001, systemId = 30_000_001, regionId = 10_000_001;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ToConnectionString(connectionString));
+        try
+        {
+            await PersistenceContractReadModel.MigrateAsync(source, contractsSchema);
+            await PgItemStore.MigrateAsync(source, inventorySchema);
+            await PgWalletStore.MigrateAsync(source, walletSchema);
+            await Eve.Scheduler.DurableScheduler.MigrateAsync(source, schedulerSchema);
+            await Eve.Events.EventBus.MigrateAsync(source, eventsSchema);
+            await using (var sde = source.CreateCommand($"""
+                CREATE SCHEMA {sdeSchema};
+                CREATE TABLE {sdeSchema}."npcStations" (key text PRIMARY KEY, doc jsonb NOT NULL);
+                CREATE TABLE {sdeSchema}."mapSolarSystems" (key text PRIMARY KEY, doc jsonb NOT NULL);
+                CREATE TABLE {sdeSchema}.types (key text PRIMARY KEY, doc jsonb NOT NULL);
+                INSERT INTO {sdeSchema}."npcStations" VALUES ('{stationId}', jsonb_build_object('solarSystemID', {systemId}));
+                INSERT INTO {sdeSchema}."mapSolarSystems" VALUES ('{systemId}', jsonb_build_object('regionID', {regionId}));
+                INSERT INTO {sdeSchema}.types VALUES ('34', jsonb_build_object('groupID', 18, 'categoryID', 4, 'volume', 0.01));
+                """))
+                await sde.ExecuteNonQueryAsync();
+            var items = new PgItemStore(source, inventorySchema);
+            var wallets = new WalletTransactions(source, walletSchema);
+            var scheduler = new Eve.Scheduler.DurableScheduler(source, () => FixedNowMs, schema: schedulerSchema);
+            var events = new Eve.Events.EventBus(source, scheduler, schema: eventsSchema);
+            long itemId;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await wallets.EnsureAsync(connection, transaction, sellerId);
+                await wallets.EnsureAsync(connection, transaction, buyerId);
+                await using var balance = new NpgsqlCommand($"UPDATE {walletSchema}.balances SET isk=20000", connection, transaction);
+                await balance.ExecuteNonQueryAsync();
+                itemId = await items.CreateAsync(connection, transaction,
+                    new NewItem(34, sellerId, stationId, ItemFlags.Hangar, Quantity: 3), CancellationToken.None);
+                await transaction.CommitAsync();
+            }
+
+            var writer = new PersistenceContractWriteModel(source, items, wallets, () => FixedNowMs, contractsSchema, events: events);
+            var reads = new PersistenceContractReadModel(source, contractsSchema, sdeSchema, inventorySchema);
+            StartContractHost(writer, reads, characterIdForAccount: accountId => accountId);
+            var (seller, sellerOpen) = await OpenFrontAsync();
+            var buyer = await Handshaken(await ConnectAsync());
+            var buyerOpen = Open(1_790_646_377_000UL * 15 + 1, (uint)buyerId);
+            await buyer.SendAsync(buyerOpen);
+            _ = await buyer.ReceiveAsync();
+
+            var info = new PyObjectEx(ObjectExKind.Ex2, Eve.Services.Py.Tuple(
+                Eve.Services.Py.Tuple(new PyToken("contracts.contractStruct.ContractStruct")),
+                Eve.Services.Py.Dict(
+                    ("assignedToID", new PyInt(buyerId)), ("startStationID", new PyInt(stationId)),
+                    ("description", new PyStr("")), ("minutesExpire", new PyInt(1440)), ("price", new PyInt(1000)),
+                    ("title", new PyStr("")), ("startStationDivision", new PyInt(ItemFlags.Hangar)), ("forCorp", PyBool.False),
+                    ("destinationID", PyNone.Instance), ("itemList", new PyList([new PyList([new PyLong(itemId), new PyInt(1)])])),
+                    ("isPrivate", PyBool.True), ("requestItemTypeList", new PyList([])), ("contractType", new PyInt(1)),
+                    ("reward", new PyInt(0)), ("multiContract", PyBool.False), ("collateral", new PyInt(0)),
+                    ("numDays", new PyInt(0)))), [], []);
+            await seller.SendAsync(new Packet(sellerOpen.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
+                sellerOpen, 1, "contractProxy", "CreateContract", new PyTuple([info]),
+                Eve.Services.Py.Dict(("machoVersion", new PyInt(1)), ("confirm", PyNone.Instance))))));
+            var create = MarshalCodec.Decode(Assert.IsType<Send>(await seller.ReceiveAsync()).Payload);
+            Assert.Equal(MachoMessage.CallRsp, Assert.IsType<MachoPacket>(MachoPacket.Decode(create)).Type);
+            var contractId = Assert.IsType<PyInt>(Assert.Single(Assert.IsType<PyList>(Result(create)).Items,
+                item => item is PyInt { Value: > 0 })).Value;
+            var sellerAfterCreation = await wallets.AccountBalanceAsync(new WalletAccount(sellerId), CancellationToken.None);
+
+            async Task<PyPackedRow> OfferedRowAsync(long callId)
+            {
+                var reply = await HostRpcAsync(buyer, buyerOpen, callId, "contractProxy", "GetContract", new PyInt(contractId));
+                Assert.Equal(systemId, WireInteger(WireField(reply, "startSolarSystemID")));
+                var rows = Assert.IsType<PyList>(WireField(reply, "items")).Items.Cast<PyPackedRow>();
+                var offered = Assert.Single(rows, row => row.Fields().Any(field =>
+                    field.Key == "itemTypeID" && field.Value == new PyInt(34)));
+                Assert.Contains(offered.Fields(), field => field.Key == "inCrate" && field.Value == PyBool.True);
+                Assert.Equal(1L, WireInteger(Assert.Single(offered.Fields(), field => field.Key == "quantity").Value));
+                return offered;
+            }
+
+            var escrowRow = await OfferedRowAsync(2);
+            var escrowId = WireInteger(Assert.Single(escrowRow.Fields(), field => field.Key == "itemID").Value);
+            var escrow = await items.GetAsync(escrowId, CancellationToken.None);
+            Assert.NotNull(escrow);
+            Assert.Equal(1L, escrow.OwnerId);
+            Assert.Equal(2L, (await items.GetAsync(itemId, CancellationToken.None))!.Quantity);
+
+            var walletChanges = new List<WalletBalanceChange>();
+            wallets.BalanceCommitted += walletChanges.Add;
+            var accepted = await HostRpcAsync(buyer, buyerOpen, 3, "contractProxy", "AcceptContract", new PyInt(contractId), PyBool.False);
+            Assert.Equal(4L, WireInteger(WireField(accepted, "status")));
+            Assert.Equal(systemId, WireInteger(WireField(accepted, "startSolarSystemID")));
+            _ = await HostRpcAsync(buyer, buyerOpen, 4, "contractProxy", "AcceptContract", new PyInt(contractId), PyBool.False);
+            _ = await OfferedRowAsync(5);
+            var list = await HostRpcAsync(buyer, buyerOpen, 6, "contractProxy", "GetContractListForOwner",
+                new PyInt(buyerId), new PyInt(4), new PyInt(1), new PyInt(0));
+            var listing = Assert.Single(Assert.IsType<PyList>(WireField(list, "contracts")).Items,
+                row => WireInteger(WireField(row, "contractID")) == contractId);
+            Assert.Equal(systemId, WireInteger(WireField(listing, "startSolarSystemID")));
+            Assert.Equal(regionId, WireInteger(WireField(listing, "startRegionID")));
+            var delivered = await items.GetAsync(escrowId, CancellationToken.None);
+            Assert.NotNull(delivered);
+            Assert.Equal((buyerId, stationId, ItemFlags.Hangar, 1L),
+                (delivered.OwnerId, delivered.LocationId, delivered.Flag, delivered.Quantity));
+            Assert.Equal(sellerAfterCreation + 1000m, await wallets.AccountBalanceAsync(new WalletAccount(sellerId), CancellationToken.None));
+            Assert.Equal(19000m, await wallets.AccountBalanceAsync(new WalletAccount(buyerId), CancellationToken.None));
+            Assert.Equal(new[] { new WalletBalanceChange(buyerId, 1000, 19000m),
+                new WalletBalanceChange(sellerId, 1000, sellerAfterCreation + 1000m) }, walletChanges);
+
+            await using var notices = source.CreateCommand($"""
+                SELECT payload->>'name', (payload->>'characterId')::bigint, (payload->'inventory'->>'itemId')::bigint,
+                       (payload->'inventory'->>'locationId')::bigint
+                FROM {eventsSchema}.outbox WHERE topic=$1 ORDER BY id
+                """);
+            notices.Parameters.AddWithValue(ContractNotifications.Topic);
+            var ordered = new List<(string Name, long Recipient, long? Item, long? Location)>();
+            await using var reader = await notices.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                ordered.Add((reader.GetString(0), reader.GetInt64(1),
+                    reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetInt64(3)));
+            Assert.Equal(new[] { "OnContractCreated", "OnContractAssigned", "OnItemChange", "OnContractAccepted" },
+                ordered.Select(notice => notice.Name));
+            var itemNotice = Assert.Single(ordered, notice => notice.Name == "OnItemChange");
+            Assert.Equal((buyerId, (long?)escrowId, (long?)stationId), (itemNotice.Recipient, itemNotice.Item, itemNotice.Location));
+        }
+        finally
+        {
+            foreach (var schema in new[] { contractsSchema, inventorySchema, walletSchema, schedulerSchema, eventsSchema, sdeSchema })
+            {
+                await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+                await cleanup.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [Fact]
     public async Task Finish_auction_claims_items_independently_and_caps_minimum_tax_to_the_small_sale()
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")

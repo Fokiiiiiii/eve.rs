@@ -147,10 +147,57 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             return null;
 
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        long startSystemId = 0, startRegionId = 0, endSystemId = 0, endRegionId = 0, startConstellationId = 0, endConstellationId = 0;
-        var startSystemName = "";
-        await using (var command = new NpgsqlCommand($"""
-            SELECT COALESCE(start_system.key::bigint, 0),
+        var metadata = await ReadReplyMetadataAsync(connection, [contractId], cancellationToken);
+        if (!metadata.TryGetValue(contractId, out var location))
+            return null;
+        contract = location.Apply(contract);
+
+        var groups = new HashSet<int>();
+        var categories = new HashSet<int>();
+        var types = contract.Items.Select(item => item.TypeId).Distinct().Order().ToArray();
+        if (types.Length > 0)
+        {
+            await using var command = new NpgsqlCommand($"""
+                SELECT NULLIF(doc->>'groupID', '')::integer, NULLIF(doc->>'categoryID', '')::integer
+                FROM {_sdeSchema}.types WHERE key = ANY($1)
+                """, connection);
+            command.Parameters.AddWithValue(Array.ConvertAll(types, id => id.ToString(CultureInfo.InvariantCulture)));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (!reader.IsDBNull(0)) groups.Add(reader.GetInt32(0));
+                if (!reader.IsDBNull(1)) categories.Add(reader.GetInt32(1));
+            }
+        }
+
+        return new ContractDetailRead(contract, contract.StartSolarSystemId, contract.StartRegionId,
+            contract.EndSolarSystemId, contract.EndRegionId, location.StartConstellationId, location.EndConstellationId,
+            location.StartSystemName, groups.Order().ToArray(), categories.Order().ToArray(), types);
+    }
+
+    private sealed record ContractReplyMetadata(long StartSystemId, long StartRegionId, long EndSystemId, long EndRegionId,
+        long StartConstellationId, long EndConstellationId, string StartSystemName, int StartStationDivision,
+        int IssuerWalletKey, int? AcceptorWalletKey, double Volume)
+    {
+        public ContractReadSnapshot Apply(ContractReadSnapshot contract) => contract with
+        {
+            StartSolarSystemId = StartSystemId,
+            StartRegionId = StartRegionId,
+            EndSolarSystemId = EndSystemId,
+            EndRegionId = EndRegionId,
+            StartStationDivision = StartStationDivision,
+            IssuerWalletKey = IssuerWalletKey,
+            AcceptorWalletKey = AcceptorWalletKey,
+            Volume = Volume,
+        };
+    }
+
+    private async Task<Dictionary<long, ContractReplyMetadata>> ReadReplyMetadataAsync(
+        NpgsqlConnection connection, long[] contractIds, CancellationToken cancellationToken)
+    {
+        var metadata = new Dictionary<long, ContractReplyMetadata>();
+        await using var command = new NpgsqlCommand($"""
+            SELECT c.contract_id, COALESCE(start_system.key::bigint, 0),
                    COALESCE((start_system.doc->>'regionID')::bigint, 0),
                    COALESCE(end_system.key::bigint, 0),
                    COALESCE((end_system.doc->>'regionID')::bigint, 0),
@@ -171,64 +218,30 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                 SELECT COALESCE(SUM(NULLIF(item_type.doc->>'volume', '')::numeric * item.quantity), 0) AS volume
                 FROM {_schema}.contract_items AS item
                 LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
-                WHERE item.contract_id = c.contract_id AND item.in_crate
+                WHERE item.contract_id = c.contract_id
             ) AS volume_data ON TRUE
-            WHERE c.contract_id = $1
-            """, connection))
-        {
-            command.Parameters.AddWithValue(contractId);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-                return null;
-            startSystemId = reader.GetInt64(0);
-            startRegionId = reader.GetInt64(1);
-            endSystemId = reader.GetInt64(2);
-            endRegionId = reader.GetInt64(3);
-            startConstellationId = reader.GetInt64(4);
-            endConstellationId = reader.GetInt64(5);
-            startSystemName = reader.GetString(6);
-            contract = contract with
-            {
-                StartSolarSystemId = startSystemId,
-                StartRegionId = startRegionId,
-                EndSolarSystemId = endSystemId,
-                EndRegionId = endRegionId,
-                StartStationDivision = reader.GetInt32(7),
-                IssuerWalletKey = reader.GetInt32(8),
-                AcceptorWalletKey = reader.IsDBNull(9) ? null : reader.GetInt32(9),
-                Volume = reader.GetDouble(10),
-            };
-        }
-
-        var groups = new HashSet<int>();
-        var categories = new HashSet<int>();
-        var types = new HashSet<int>();
-        await using (var command = new NpgsqlCommand($"""
-            SELECT DISTINCT item.type_id, NULLIF(item_type.doc->>'groupID', '')::integer,
-                   NULLIF(item_type.doc->>'categoryID', '')::integer
-            FROM {_schema}.contract_items AS item
-            LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
-            WHERE item.contract_id = $1
-            """, connection))
-        {
-            command.Parameters.AddWithValue(contractId);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                types.Add(reader.GetInt32(0));
-                if (!reader.IsDBNull(1)) groups.Add(reader.GetInt32(1));
-                if (!reader.IsDBNull(2)) categories.Add(reader.GetInt32(2));
-            }
-        }
-
-        return new ContractDetailRead(contract, startSystemId, startRegionId, endSystemId, endRegionId,
-            startConstellationId, endConstellationId, startSystemName, groups.Order().ToArray(),
-            categories.Order().ToArray(), types.Order().ToArray());
+            WHERE c.contract_id = ANY($1)
+            """, connection);
+        command.Parameters.AddWithValue(contractIds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            metadata.Add(reader.GetInt64(0), new ContractReplyMetadata(
+                reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4),
+                reader.GetInt64(5), reader.GetInt64(6), reader.GetString(7), reader.GetInt32(8),
+                reader.GetInt32(9), reader.IsDBNull(10) ? null : reader.GetInt32(10), (double)reader.GetDecimal(11)));
+        return metadata;
     }
 
-    public ValueTask<ContractReadSnapshot?> GetCourierContractFromItemIdAsync(long itemId, CancellationToken cancellationToken) =>
-        ReadContractAsync("contract_type = 3 AND plastic_wrap_item_id = $1", itemId, cancellationToken,
+    public async ValueTask<ContractReadSnapshot?> GetCourierContractFromItemIdAsync(long itemId, CancellationToken cancellationToken)
+    {
+        var contract = await ReadContractAsync("contract_type = 3 AND plastic_wrap_item_id = $1", itemId, cancellationToken,
             includeBlueprintDetails: true);
+        if (contract is null)
+            return null;
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        var metadata = await ReadReplyMetadataAsync(connection, [contract.ContractId], cancellationToken);
+        return metadata.TryGetValue(contract.ContractId, out var location) ? location.Apply(contract) : null;
+    }
 
     private async ValueTask<ContractReadSnapshot?> ReadContractAsync(string predicate, long id,
         CancellationToken cancellationToken, bool includeBlueprintDetails = false)
@@ -435,7 +448,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             }
         }
 
-        return await AttachChildrenAsync(connection, contracts, cancellationToken);
+        return await AttachChildrenAsync(connection, contracts, cancellationToken, includeReplyMetadata: true);
     }
 
 
@@ -511,7 +524,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             }
         }
 
-        return await AttachChildrenAsync(connection, contracts, cancellationToken);
+        return await AttachChildrenAsync(connection, contracts, cancellationToken, includeReplyMetadata: true);
     }
 
 
@@ -657,8 +670,8 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                            ELSE 3
                        END = ANY(@securityClasses))
                   AND (NOT @excludeTrade OR NOT EXISTS (
-                      SELECT 1 FROM {_schema}.contract_items AS item
-                      WHERE item.contract_id = c.contract_id AND NOT item.in_crate
+                      SELECT 1 FROM {_schema}.contract_requested_items AS item
+                      WHERE item.contract_id = c.contract_id
                   ))
                   AND (NOT @excludeMultiple OR (
                       SELECT count(*) FROM {_schema}.contract_items AS item
@@ -832,7 +845,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             await ReadContractRowsAsync(command, contracts, cancellationToken);
         }
 
-        return await AttachChildrenAsync(connection, contracts, cancellationToken);
+        return await AttachChildrenAsync(connection, contracts, cancellationToken, includeReplyMetadata: true);
     }
 
     public async ValueTask<ContractReadBundle> GetMyExpiredContractListAsync(
@@ -875,7 +888,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             await ReadContractRowsAsync(command, contracts, cancellationToken);
         }
 
-        return await AttachChildrenAsync(connection, contracts, cancellationToken);
+        return await AttachChildrenAsync(connection, contracts, cancellationToken, includeReplyMetadata: true);
     }
 
     private static async Task ReadContractRowsAsync(
@@ -896,11 +909,12 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         }
     }
 
-private async ValueTask<ContractReadBundle> AttachChildrenAsync(
+    private async ValueTask<ContractReadBundle> AttachChildrenAsync(
         NpgsqlConnection connection,
         IReadOnlyList<ContractReadSnapshot> contracts,
         CancellationToken cancellationToken,
-        bool includeBlueprintDetails = false)
+        bool includeBlueprintDetails = false,
+        bool includeReplyMetadata = false)
     {
         if (contracts.Count == 0)
             return new ContractReadBundle(contracts);
@@ -913,12 +927,17 @@ private async ValueTask<ContractReadBundle> AttachChildrenAsync(
         var blueprintColumns = includeBlueprintDetails
             ? "COALESCE(inventory_item.blueprint_copy, false), inventory_item.blueprint_runs, COALESCE(inventory_item.material_efficiency, 0), COALESCE(inventory_item.time_efficiency, 0)"
             : "false, NULL::integer, 0, 0";
+        // Stored in_crate tracks escrow custody; the client field identifies the offered side even after delivery.
         await using (var command = new NpgsqlCommand($"""
-            SELECT item.contract_id, item.item_id, item.type_id, item.quantity, item.in_crate, item.is_package,
+            SELECT item.contract_id, item.item_id, item.type_id, item.quantity, true, item.is_package,
                    {blueprintColumns}
             FROM {_schema}.contract_items AS item
             {blueprintDetails}
-            WHERE item.contract_id = ANY($1) ORDER BY item.contract_id, item.item_id
+            WHERE item.contract_id = ANY($1)
+            UNION ALL
+            SELECT contract_id, 0::bigint, type_id, quantity, false, false, false, NULL::integer, 0, 0
+            FROM {_schema}.contract_requested_items WHERE contract_id = ANY($1)
+            ORDER BY 1, 5 DESC, 2, 3
             """, connection))
         {
             command.Parameters.AddWithValue(contractIds);
@@ -953,11 +972,15 @@ private async ValueTask<ContractReadBundle> AttachChildrenAsync(
             }
         }
 
-        return new ContractReadBundle(contracts.Select(contract => contract with
-        {
-            Items = itemsByContract.GetValueOrDefault(contract.ContractId, []),
-            Bids = bidsByContract.GetValueOrDefault(contract.ContractId, []),
-        }).ToArray());
+        var metadata = includeReplyMetadata
+            ? await ReadReplyMetadataAsync(connection, contractIds, cancellationToken)
+            : null;
+        return new ContractReadBundle(contracts.Select(contract =>
+            (metadata?.GetValueOrDefault(contract.ContractId)?.Apply(contract) ?? contract) with
+            {
+                Items = itemsByContract.GetValueOrDefault(contract.ContractId, []),
+                Bids = bidsByContract.GetValueOrDefault(contract.ContractId, []),
+            }).ToArray());
     }
 
     private static string ValidateSchema(string schema) => Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$")

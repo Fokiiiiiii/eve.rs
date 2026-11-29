@@ -730,6 +730,70 @@ fn ancillary_repair_consumes_loaded_charges_each_cycle_then_uses_its_fallback() 
 }
 
 #[test]
+fn prototype_cloak_stays_on_after_its_nominal_cycle_and_sends_native_ball_actions() {
+    let (mut scene, t) = reaching(5_000.0);
+    let ship_id = scene.pilots[&A].ship.spec.ship_id;
+    assert!(scene.pilots[&B].sees.contains(&A));
+    let mut effect = cloaking_device();
+    effect.module_type = 11370;
+    effect.effect_id = 5945;
+    effect.fx = "effects.CloakingPrototype".to_string();
+    effect.duration_ms = 1_000.0;
+    effect.repeat = 1;
+
+    let started = scene.activate(A, effect, t);
+    assert!(accepted(&started));
+    assert!(scene.locked_by(A).is_empty());
+    assert!(started.iter().any(|out| matches!(out,
+        Out::Notify { session: A, name: "OnGodmaShipEffect", args, .. }
+        if args[1] == Value::Int(5945) && args[4] == Value::Int(1)
+            && args[7] == Value::Int(-1) && args[8] == Value::Bool(false))));
+    for session in [A, B] {
+        let Some(Out::Notify { args, .. }) = started.iter().find(|out| {
+            matches!(out, Out::Notify { session: recipient, name: "DoDestinyUpdate", .. } if *recipient == session)
+                && label(out).ends_with("destiny[OnSpecialFX,CloakBall]")
+        }) else {
+            panic!("{:?}", labels(&started));
+        };
+        let Value::List(actions) = &args[0] else { panic!("{args:?}") };
+        let Value::Tuple(fx) = &actions[0] else { panic!("{actions:?}") };
+        let Value::Tuple(fx) = &fx[1] else { panic!("{fx:?}") };
+        let Value::Tuple(fx) = &fx[1] else { panic!("{fx:?}") };
+        assert_eq!(fx[5], crate::wire::word("effects.Cloak"));
+        assert_eq!(&fx[7..10], &[Value::Int(1), Value::Int(0), Value::Int(6000)]);
+        let Value::Tuple(ball) = &actions[1] else { panic!("{actions:?}") };
+        let stamp = match &ball[0] {
+            Value::Int(n) | Value::Long(n) => *n as u32,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            actions[1],
+            crate::payload::action(
+                stamp,
+                "CloakBall",
+                [crate::wire::id(ship_id), Value::Int(1), Value::Real(2_000.0)],
+            )
+        );
+    }
+
+    let (elapsed, later) = poll_until(&mut scene, t, 5.0);
+    assert!(elapsed.iter().all(|out| !matches!(out, Out::ModuleEnded { module_id: MODULE, .. })));
+    assert!(elapsed.iter().all(|out| !matches!(out, Out::Notify { name: "OnGodmaShipEffect", .. })));
+    assert_eq!(scene.pilots[&A].ego_cloak_mode(), 1);
+    assert!(!scene.pilots[&B].sees.contains(&A));
+
+    let stopped = scene.deactivate(A, MODULE, later);
+    assert!(stopped.iter().any(|out| matches!(out, Out::Accepted { session: A, command: 16, .. })));
+    assert!(stopped.iter().any(|out| matches!(out,
+        Out::Notify { session: A, name: "OnGodmaShipEffect", args, .. }
+        if args[1] == Value::Int(5945) && args[4] == Value::Int(0) && args[7] == Value::Int(-1))));
+    assert!(labels(&stopped).iter().any(|label| label == "7:destiny[UncloakBall,OnSpecialFX]"));
+    assert_eq!(scene.pilots[&A].ego_cloak_mode(), 0);
+    scene.poll(later + SECOND);
+    assert!(scene.pilots[&B].sees.contains(&A));
+}
+
+#[test]
 fn an_active_cloak_hides_a_ship_from_locking_until_the_module_ends() {
     let (mut scene, t) = reaching(5_000.0);
     let ship_id = scene.pilots[&A].ship.spec.ship_id;
@@ -4214,6 +4278,12 @@ fn a_lock_is_refused_for_the_targeting_delay_of_the_cloak_that_ended_and_modules
         assert!(accepted(&scene.activate(A, cloak_with_delay(delay_ms), t)));
         let b_ship = scene.pilots[&B].ship.spec.ship_id;
         let (_, ended) = poll_until(&mut scene, t, 6.0);
+        assert!(
+            scene
+                .deactivate(A, MODULE, ended)
+                .iter()
+                .any(|out| matches!(out, Out::Accepted { session: A, command: 16, .. }))
+        );
         assert_eq!(scene.pilots[&A].cloak, crate::visibility::CloakState::Uncloaked, "the cloak ended");
 
         let refused_at = ended + still_refused_at * SECOND;

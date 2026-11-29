@@ -204,7 +204,16 @@ impl Scene {
                     let changed = pilot.cloak != crate::visibility::CloakState::Cloaked;
                     pilot.cloak = crate::visibility::CloakState::Cloaked;
                     if changed {
-                        pilot.cloak_stabilized_until = at + crate::scene::CLOAK_STABILIZATION_MS;
+                        pilot.jump_cloaked = false;
+                        pilot.jump_cloak_until = None;
+                        pilot.cloak_ended = false;
+                        pilot.cloak_stabilized_until =
+                            at + crate::scene::CLOAK_STABILIZATION_MS * (TICKS_PER_SECOND / 1000);
+                        for active in &mut pilot.modules.running {
+                            if active.effect.module_id != effect.module_id {
+                                active.stopping = true;
+                            }
+                        }
                     }
                     changed
                 } else {
@@ -212,6 +221,7 @@ impl Scene {
                 };
                 if changed {
                     self.boxes.clear();
+                    return self.clear_locks(session, true, at);
                 }
                 Vec::new()
             }
@@ -976,7 +986,12 @@ impl Scene {
         // the beam stops on its beacon, if it has one, and the beacon goes after it
         let beacon = self.beacon_of(run.effect.module_id);
         let fx_target = if beacon > 0 { beacon } else { run.effect.target_id };
-        actions.push(Self::fx_action(stamp, &id(ship_id), &run.effect, false, fx_target));
+        if matches!(run.effect.action, Some(Action::Cloak { .. })) {
+            actions.push(payload::uncloak_ball(stamp, ship_id));
+            actions.push(payload::uncloak(stamp, ship_id));
+        } else {
+            actions.push(Self::fx_action(stamp, &id(ship_id), &run.effect, false, fx_target));
+        }
         let update = self.tell_all(session, actions);
         if target_lost {
             out.extend(update);
@@ -1005,6 +1020,7 @@ impl Scene {
             let changed = if let Some(pilot) = self.pilots.get_mut(&session) {
                 let changed = pilot.cloak != crate::visibility::CloakState::Uncloaked;
                 pilot.cloak = crate::visibility::CloakState::Uncloaked;
+                pilot.cloak_ended = changed;
                 // the decloak starts the targeting delay of the cloak that ended (cloakingTargetingDelay, in milliseconds): no lock is acquired until it has passed
                 pilot.targeting_blocked_until =
                     at + (targeting_delay_ms.max(0.0) * TICKS_PER_SECOND as f64 / 1000.0) as i64;

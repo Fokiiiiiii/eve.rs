@@ -679,8 +679,8 @@ pub(crate) struct Pilot {
     pub(crate) jump_cloak_until: Option<i64>,
     /// Whether the simulation clock has passed the end of the gate cloak or an accepted action has cancelled it.
     pub(crate) jump_cloaked: bool,
-    /// The gate cloak ended this tick; observers receive the appearance effect with their AddBalls2.
-    pub(crate) jump_cloak_ended: bool,
+    /// A cloak ended this tick; newly acquiring observers receive the appearance effect with their AddBalls2.
+    pub(crate) cloak_ended: bool,
     /// The client has bound the ballpark: it can be sent destiny updates.
     pub(crate) bound: bool,
     /// The login List sent the visual half; the later bind still owes the authoritative state.
@@ -739,7 +739,7 @@ impl Pilot {
             jumped_in: false,
             jump_cloak_until: None,
             jump_cloaked: false,
-            jump_cloak_ended: false,
+            cloak_ended: false,
             bound: false,
             login_visuals_sent: false,
             entered,
@@ -780,7 +780,13 @@ impl Pilot {
     }
 
     pub(crate) fn ego_cloak_mode(&self) -> u8 {
-        if self.jump_cloaked { 2 } else { 0 }
+        if self.cloak == crate::visibility::CloakState::Cloaked {
+            1
+        } else if self.jump_cloaked {
+            2
+        } else {
+            0
+        }
     }
 }
 

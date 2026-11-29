@@ -187,7 +187,11 @@ public sealed partial class GameStoreCache
     public Task<int> FlushTableAsync(string table, CancellationToken ct = default) =>
         FlushTableCoreAsync(table, ct, duringShutdown: false);
 
-    private async Task<int> FlushTableCoreAsync(string table, CancellationToken ct, bool duringShutdown)
+    /// <summary>Waits for an existing flush before writing the table's pending changes.</summary>
+    public Task<int> FlushTableAndWaitAsync(string table, CancellationToken ct = default) =>
+        FlushTableCoreAsync(table, ct, duringShutdown: false, waitForInFlight: true);
+
+    private async Task<int> FlushTableCoreAsync(string table, CancellationToken ct, bool duringShutdown, bool waitForInFlight = false)
     {
         var state = StateOf(table);
         if (state is null)
@@ -199,20 +203,30 @@ public sealed partial class GameStoreCache
             throw new InvalidOperationException("gameStore shutdown is in progress");
         }
         RequireFlusher(table);
-        lock (state.Gate)
+        while (true)
         {
-            if (_stopping && !duringShutdown)
+            Task completion;
+            lock (state.Gate)
             {
-                throw new InvalidOperationException("gameStore shutdown is in progress");
+                if (_stopping && !duringShutdown)
+                {
+                    throw new InvalidOperationException("gameStore shutdown is in progress");
+                }
+                if (!state.InFlight)
+                {
+                    state.InFlight = true;
+                    state.FlushCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    state.Dirty = false;
+                    break;
+                }
+                if (!waitForInFlight)
+                {
+                    state.Dirty = true;
+                    return 0;
+                }
+                completion = state.FlushCompletion!.Task;
             }
-            if (state.InFlight)
-            {
-                state.Dirty = true;
-                return 0;
-            }
-            state.InFlight = true;
-            state.FlushCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            state.Dirty = false;
+            await completion.WaitAsync(ct);
         }
         try
         {

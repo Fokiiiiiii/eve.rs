@@ -226,7 +226,7 @@ impl Scene {
         let added = payload::packaged_actions(stamp, [payload::add_ships(stamp, &[ship], now).ok()?]);
         let mut actions = vec![added];
         actions.extend(Self::numbers_of(ship, stamp));
-        if pilot.jump_cloak_ended {
+        if pilot.cloak_ended {
             actions.push(payload::uncloak(stamp, ship.spec.ship_id));
         }
         Some(actions)
@@ -327,8 +327,8 @@ impl Scene {
                 warping |= presence.warping;
             }
         }
-        let jump_cloak_ended = self.pilots.values().any(|pilot| pilot.jump_cloak_ended);
-        if !warping && !self.warped_last && boxes == self.boxes && !jump_cloak_ended {
+        let cloak_ended = self.pilots.values().any(|pilot| pilot.cloak_ended);
+        if !warping && !self.warped_last && boxes == self.boxes && !cloak_ended {
             return Vec::new();
         }
         self.boxes = boxes;
@@ -368,7 +368,7 @@ impl Scene {
             out.push(Self::update(observer, actions));
         }
         for pilot in self.pilots.values_mut() {
-            pilot.jump_cloak_ended = false;
+            pilot.cloak_ended = false;
         }
         out
     }

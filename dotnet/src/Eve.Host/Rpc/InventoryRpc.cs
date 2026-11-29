@@ -69,6 +69,7 @@ internal sealed partial class CharacterServicesComposition
             new Eve.Host.ShipCosmeticsMgrRpcService(mailCache, mailCache, items, source, skinCosmeticsCatalog, now,
                 (characterId, shipId, skinId) =>
                 {
+                    PublicGateway.ShipSkinrSequencingGateway.PublishFirstPartyShipSkinState(notices, characterId, shipId, skinId);
                     if (characterSessions.Of(characterId) is not { } session) return;
                     session.SendNotification("OnShipCosmeticsChanged", "clientID", InventoryWire.Id(shipId), new PyDict([]));
                     session.SendNotification("OnCurrentShipSkinChange", "clientID", InventoryWire.Id(shipId), new PyInt(skinId ?? 0));

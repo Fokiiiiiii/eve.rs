@@ -457,7 +457,7 @@ impl Scene {
         pilot.jumped_in = true;
         pilot.jump_cloak_until = stargate_arrival.then_some(now.saturating_add(STARGATE_JUMP_CLOAK));
         pilot.jump_cloaked = stargate_arrival;
-        pilot.jump_cloak_ended = false;
+        pilot.cloak_ended = false;
         // the client binds the ballpark of this system afresh, and is then sent what is in view
         pilot.bound = false;
         pilot.sees.clear();
@@ -480,7 +480,7 @@ impl Scene {
         if let Some(pilot) = self.pilots.get_mut(&session) {
             pilot.jump_cloaked = false;
             pilot.jump_cloak_until = None;
-            pilot.jump_cloak_ended = true;
+            pilot.cloak_ended = true;
         }
         let stamp = self.next_stamp(now);
         self.tell_all(session, vec![payload::uncloak_ball(stamp, ship_id), payload::uncloak(stamp, ship_id)])

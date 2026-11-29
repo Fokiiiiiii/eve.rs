@@ -231,7 +231,7 @@ public sealed class ScientificReplayProvider
         if (!isSkip)
         {
             if (!result.TryGetProperty("polygons", out var jsonPolygons)) throw new ArgumentException("Polygons are required.", nameof(result));
-            polygons = ParsePolygons(jsonPolygons, true); if (polygons.Count != gateCount) throw new ArgumentException("Submission gate count differs from the fixed research cohort.", nameof(result));
+            polygons = ParsePolygons(jsonPolygons, true);
         }
         string fingerprint = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { result, circumstances })));
         await using var conn = await source.OpenConnectionAsync(ct); await using var tx = await conn.BeginTransactionAsync(ct);

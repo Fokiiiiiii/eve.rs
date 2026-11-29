@@ -138,6 +138,47 @@ public class FitFittingTests
     }
 
     [PgFact]
+    public async Task Saved_fitting_accepts_the_clients_defaultdict_of_item_id_sets()
+    {
+        const int osprey = 620, railgun = 10678;
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var ship = await rig.AddAsync(osprey, Rig.Character, Rig.Station, singleton: true);
+        var module = await rig.AddAsync(railgun, Rig.Character, Rig.Station, singleton: true);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetShipAsync(connection, transaction, Rig.Character, ship);
+            await transaction.CommitAsync();
+        }
+        var session = Rig.Session();
+        session.Set("shipid", new PyInt(ship));
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyInt(ship)));
+        var candidates = new PyObjectEx(ObjectExKind.Ex1,
+            Py.Tuple(new PyToken("collections.defaultdict"), Py.Tuple(new PyToken("__builtin__.set"))),
+            [], [new(new PyInt(railgun), Set(new PyInt(module)))]);
+        var keyVal = new PyObject(new PyStr("utillib.KeyVal"), Py.Dict(
+            ("fightersByTypeID", Map()), ("dronesByType", Map()),
+            ("modulesByFlag", Map((new PyInt(HighSlot), new PyInt(railgun)))),
+            ("iceByType", Map()), ("chargesByType", Map()), ("implantsByTypeID", Map())));
+        var args = Py.Tuple(new PyInt(ship), new PyInt(osprey), candidates, new PyInt(Rig.Station),
+            keyVal, Map(), PyBool.False);
+        var decoded = Assert.IsType<PyTuple>(MarshalCodec.Decode(MarshalCodec.Encode(args)));
+
+        var reply = Assert.IsType<PyList>(await ((IService)rig.Service).CallAsync(new ServiceCall
+        {
+            Method = "FitFitting",
+            BoundObjectId = inventory,
+            Session = session,
+            Args = decoded.Items,
+            Kwargs = Py.Dict(("machoVersion", new PyInt(1))),
+        }));
+
+        Assert.Empty(reply.Items);
+        var fitted = (await rig.Items.GetAsync(module))!;
+        Assert.Equal((ship, HighSlot), (fitted.LocationId, fitted.Flag));
+    }
+
+    [PgFact]
     public async Task Oversized_fit_inputs_are_refused_before_any_item_moves()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);

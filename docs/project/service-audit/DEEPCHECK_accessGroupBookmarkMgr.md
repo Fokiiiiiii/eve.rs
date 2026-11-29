@@ -39,3 +39,9 @@ EveJS v0.12.9 handlers are in server/src/services/character/accessGroupBookmarkM
 AccessGroupBookmarkMgrHostWireTests.cs:23-83 reaches the actual dispatcher and covers all 17 registered manager method names, machoVersion removal and error encoding. BeyonceBookmarkLocationHostWireTests.cs:11-113 separately exercises the bound live-location route and eight-field reply. SharedFolderNotificationTests.cs:201 onward checks observer notices. The combined DEEPCHECK_bookmarkMgr.md has the detailed error and method-by-method EveJS comparison.
 
 No PostgreSQL database or graphical V24 client was used for this service-specific pass. No code was changed.
+
+## V24.02 corporation folder follow-up
+
+`GetMyActiveBookmarks` returns known folders, including inactive subscriptions, and returns bookmarks and subfolders only for active ones. This matches EveJS `bookmarkRuntimeState.js` (`listFolderViews` and `getMyActiveBookmarks`). The corporation's built-in list gives members the folder level assigned to that list, including Admin when it is the folder's admin list. The admin search now uses the same rule as the folder link.
+
+Sharing grants access; members subscribe through the folder link or the admin search. The client applies `OnSharedBookmarksFolderUpdated` only to active folders it already knows, so creating a folder sends no discovery notification. The captured folder creation and bookmark creation succeeded; the other member's captured folder prime preceded creation, and the capture has no subscription request. The regression covers discovery, an inactive subscription, activation, and a later bookmark update on the same session. The regression and graphical client were not run for this change.

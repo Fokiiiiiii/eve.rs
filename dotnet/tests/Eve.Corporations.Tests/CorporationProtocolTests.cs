@@ -1589,7 +1589,7 @@ public class CorporationProtocolTests
             service.CallAsync(Call(outsiderSession, method, args));
         var outsiderMedals = Assert.IsType<PyTuple>(CachedPayload(await OutsiderRpc(
             "GetAllCorpMedals", new PyInt(corp.Id))));
-        Assert.Single(Lines(outsiderMedals.Items[0]));
+        Assert.Single(Assert.IsType<PyObjectEx>(outsiderMedals.Items[0]).List);
         Assert.Single(Assert.IsType<PyList>(Field(await OutsiderRpc(
             "GetMedalDetails", new PyInt(founderMedalId)), "info")).Items);
         Assert.Empty(Lines(await OutsiderRpc("GetRecipientsOfMedal", new PyInt(founderMedalId))));
@@ -1632,17 +1632,17 @@ public class CorporationProtocolTests
                 new PyWString(new string('R', 201))));
         Assert.Equal("MEDAL_REASON_TOO_LONG", reasonError.Code);
         var all = Assert.IsType<PyTuple>(CachedPayload(await MemberRpc("GetAllCorpMedals", new PyInt(corp.Id))));
-        var medalRows = Lines(all.Items[0]).Select(value => Assert.IsType<PyList>(value)).ToArray();
+        var medalRows = Assert.IsType<PyObjectEx>(all.Items[0]).List.Select(value => Assert.IsType<PyPackedRow>(value)).ToArray();
         Assert.Equal(2, medalRows.Length);
-        var medalRow = Assert.Single(medalRows, row => Assert.IsType<PyInt>(row.Items[0]).Value == medalId);
-        Assert.Equal(new PyInt(corp.Id), medalRow.Items[1]);
-        Assert.Equal(new PyWString("Service"), medalRow.Items[3]);
-        Assert.Equal(new PyWString("For service"), medalRow.Items[4]);
-        Assert.IsType<PyLong>(medalRow.Items[5]);
-        Assert.Equal(new PyInt(0), medalRow.Items[6]);
-        var graphicRow = Assert.Single(Lines(all.Items[1]).Select(value => Assert.IsType<PyList>(value)),
-            row => Assert.IsType<PyInt>(row.Items[0]).Value == medalId);
-        Assert.Equal(new PyWString("emblem.42"), graphicRow.Items[2]);
+        var medalRow = Assert.Single(medalRows, row => Assert.IsType<PyInt>(row.Values[0]).Value == medalId);
+        Assert.Equal(new PyInt(corp.Id), medalRow.Values[1]);
+        Assert.Equal(new PyWString("Service"), medalRow.Values[3]);
+        Assert.Equal(new PyWString("For service"), medalRow.Values[4]);
+        Assert.IsType<PyLong>(medalRow.Values[5]);
+        Assert.Equal(new PyInt(0), medalRow.Values[6]);
+        var graphicRow = Assert.Single(Assert.IsType<PyObjectEx>(all.Items[1]).List.Select(value => Assert.IsType<PyPackedRow>(value)),
+            row => Assert.IsType<PyInt>(row.Values[0]).Value == medalId);
+        Assert.Equal(new PyWString("emblem.42"), graphicRow.Values[3]);
         var emptyDetails = await MemberRpc("GetMedalDetails", new PyInt(medalId));
         var emptyDetail = Assert.Single(Assert.IsType<PyList>(Field(emptyDetails, "info")).Items);
         Assert.Equal(new PyInt(0), Field(emptyDetail, "numberOfRecipients"));
@@ -1677,7 +1677,7 @@ public class CorporationProtocolTests
         Assert.Equal(new PyWString("Repeat award"), receivedRows[1].Items[4]);
         Assert.Equal(new PyInt(2), receivedRows[0].Items[3]);
         Assert.Equal(new PyInt(2), receivedRows[1].Items[3]);
-        Assert.Equal(2, Lines(received.Items[1]).Count);
+        Assert.Equal(2, Assert.IsType<PyObjectEx>(received.Items[1]).List.Count);
         var crossCharacterReceived = Assert.IsType<PyTuple>(await MemberRpc("GetMedalsReceived", new PyInt(founder)));
         Assert.Empty(Lines(crossCharacterReceived.Items[0]));
 
@@ -1687,7 +1687,7 @@ public class CorporationProtocolTests
         Assert.Equal(new PyInt(corp.Id), Field(detail, "ownerID"));
         Assert.Equal(new PyInt(member), Field(detail, "creatorID"));
         Assert.Equal(new PyInt(2), Field(detail, "numberOfRecipients"));
-        Assert.Single(Lines(Field(details, "graphics")));
+        Assert.Single(Assert.IsType<PyObjectEx>(Field(details, "graphics")).List);
         Assert.Empty(Assert.IsType<PyList>(Field(await MemberRpc("GetMedalDetails", new PyInt(long.MaxValue)), "info")).Items);
     }
 

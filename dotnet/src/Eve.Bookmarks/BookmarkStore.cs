@@ -120,26 +120,25 @@ public sealed partial class BookmarkStore
             ViewsAsync(connection, tx, characterId, lists ?? AccessLists.Empty,
                 "(f.is_personal AND f.owner_id=$1 AND f.known) OR c.character_id IS NOT NULL", token), token);
 
-    /// <summary>The character's active folders with their bookmarks and subfolders; the expired bookmarks are removed first.</summary>
+    /// <summary>The character's known folders, with contents only from active folders; expired bookmarks are removed first.</summary>
     public Task<ActiveBookmarks> ActiveAsync(long characterId, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
             var expired = await DeleteExpiredAsync(connection, tx, token);
-            var active = (await ViewsAsync(connection, tx, characterId, lists ?? AccessLists.Empty,
-                    "(f.is_personal AND f.owner_id=$1 AND f.known) OR c.character_id IS NOT NULL", token))
-                .Where(view => view.IsActive).ToArray();
-            var ids = active.Select(view => view.Folder.FolderId).ToArray();
-            return new ActiveBookmarks(active, await BookmarksInAsync(connection, tx, ids, token), await SubfoldersInAsync(connection, tx, ids, token), expired);
+            var folders = await ViewsAsync(connection, tx, characterId, lists ?? AccessLists.Empty,
+                "(f.is_personal AND f.owner_id=$1 AND f.known) OR c.character_id IS NOT NULL", token);
+            var ids = folders.Where(view => view.IsActive).Select(view => view.Folder.FolderId).ToArray();
+            return new ActiveBookmarks(folders, await BookmarksInAsync(connection, tx, ids, token), await SubfoldersInAsync(connection, tx, ids, token), expired);
         }, token);
 
     /// <summary>The folders the character searches as admin: its personal folders and the shared folders whose admin list it holds.</summary>
     public Task<IReadOnlyList<FolderView>> AdminFoldersAsync(long characterId, AccessLists? lists = null, CancellationToken token = default)
     {
         var access = lists ?? AccessLists.Empty;
-        var adminLists = access.RoleByGroup.Where(entry => entry.Value >= 2).Select(entry => entry.Key).ToArray();
+        var heldLists = access.RoleByGroup.Keys.ToArray();
         return InTransactionAsync(characterId, (connection, tx) =>
             ViewsAsync(connection, tx, characterId, access,
-                "(f.is_personal AND f.owner_id=$1 AND f.known) OR f.admin_group_id = ANY($2)", token, adminLists), token);
+                "(f.is_personal AND f.owner_id=$1 AND f.known) OR f.admin_group_id = ANY($2)", token, heldLists), token);
     }
 
     /// <summary>One folder the character can see, with its level and state; a folder it cannot see is refused as access denied.</summary>

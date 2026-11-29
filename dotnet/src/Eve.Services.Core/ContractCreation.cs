@@ -25,6 +25,13 @@ public sealed record ContractCreationInfo(
     {
         var fields = value switch
         {
+            PyObjectEx
+            {
+                Kind: ObjectExKind.Ex2,
+                Header: PyTuple { Items: [PyTuple { Items: [PyToken { Value: "contracts.contractStruct.ContractStruct" }] }, PyDict state] },
+                List.Count: 0,
+                Dict.Count: 0,
+            } => state,
             PyObject { Args: PyDict dict } => dict,
             PyObject { Args: PyTuple tuple } => ClientContractFields(tuple),
             PyDict dict => dict,

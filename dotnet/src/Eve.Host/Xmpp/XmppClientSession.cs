@@ -93,7 +93,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
         }
 
         var password = stanza.Child("x")?.Child("password")?.Text ?? "";
-        if (!hub.TryJoinRoom(link, room, nickname, password, out _))
+        if (!hub.TryJoinRoom(link, room, nickname, password, out _, stanza.Attribute("id")))
             StanzaError(stanza, "auth", "not-authorized");
     }
 
@@ -128,8 +128,18 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
             return;
         }
         var body = stanza.Child("body")?.Text ?? "";
-        if (!await hub.SendRoomMessageAsync(link, room, body, cancellationToken))
-            StanzaError(stanza, "wait", "resource-constraint");
+        switch (await hub.SendRoomMessageAsync(link, room, body, stanza.Attribute("id"), cancellationToken))
+        {
+            case XmppChatHub.RoomMessageResult.Invalid:
+                StanzaError(stanza, "wait", "resource-constraint", "Invalid message body");
+                break;
+            case XmppChatHub.RoomMessageResult.Forbidden:
+                StanzaError(stanza, "auth", "forbidden");
+                break;
+            case XmppChatHub.RoomMessageResult.RateLimited:
+                StanzaError(stanza, "wait", "resource-constraint", "Rate limited");
+                break;
+        }
     }
 
     private bool TryRoomAddress(string? address, out string room, out string nickname, bool requireNickname)
@@ -150,14 +160,29 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
         return true;
     }
 
-    private void StanzaError(XmppElement stanza, string errorType, string condition)
+    private void StanzaError(XmppElement stanza, string errorType, string condition, string? text = null)
     {
-        var id = stanza.Attribute("id");
-        var idAttribute = id is null ? "" : $" id='{XmppXml.Escape(id)}'";
+        var idAttribute = XmppXml.IdAttribute(stanza.Attribute("id"));
         var source = XmppXml.Escape(stanza.Attribute("to") ?? hub.Settings.Domain);
         var from = _link?.Jid;
         var fromAttribute = from is null ? "" : $" to='{XmppXml.Escape(from)}'";
-        send($"<{stanza.Name} type='error' from='{source}'{idAttribute}{fromAttribute}><error type='{errorType}'><{condition} xmlns='{XmppXml.StanzasNamespace}'/></error></{stanza.Name}>");
+        send($"<{stanza.Name} type='error' from='{source}'{idAttribute}{fromAttribute}>{ErrorPayload(errorType, condition, text)}</{stanza.Name}>");
+    }
+
+    private static string ErrorPayload(string type, string condition, string? text = null)
+    {
+        var code = condition switch
+        {
+            "not-authorized" => "401",
+            "forbidden" => "403",
+            "item-not-found" => "404",
+            "not-allowed" => "405",
+            "resource-constraint" => "500",
+            "feature-not-implemented" => "501",
+            _ => throw new ArgumentOutOfRangeException(nameof(condition)),
+        };
+        var detail = text is null ? "" : $"<text xmlns='{XmppXml.StanzasNamespace}'>{XmppXml.Escape(text)}</text>";
+        return $"<error type='{type}' code='{code}'><{condition} xmlns='{XmppXml.StanzasNamespace}'/>{detail}</error>";
     }
 
     /// <summary>Called once the stream ends, after the connection is gone: the character's link (if bound) is released.</summary>
@@ -282,7 +307,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
                     return;
                 }
             }
-            send($"<iq type='error' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(hub.Settings.Domain)}' to='{XmppXml.Escape(restrictionLink.Jid)}'><error type='cancel'><not-authorized xmlns='{XmppXml.StanzasNamespace}'/></error></iq>");
+            send($"<iq type='error' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(hub.Settings.Domain)}' to='{XmppXml.Escape(restrictionLink.Jid)}'>{ErrorPayload("cancel", "not-authorized")}</iq>");
             return;
         }
         if (type == "set" && child?.Name == "query" && child.Attribute("xmlns") == "http://jabber.org/protocol/muc#admin"
@@ -382,7 +407,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
         var id = iq.Attribute("id") ?? "";
         var to = iq.Attribute("from");
         var toAttribute = to is null ? "" : $" to='{XmppXml.Escape(to)}'";
-        send($"<iq type='error' id='{XmppXml.Escape(id)}'{toAttribute}><error type='{errorType}'><{condition} xmlns='{XmppXml.StanzasNamespace}'/></error></iq>");
+        send($"<iq type='error' id='{XmppXml.Escape(id)}'{toAttribute}>{ErrorPayload(errorType, condition)}</iq>");
     }
 
     /// <summary>SASL PLAIN: base64 of <c>authzid NUL authcid NUL password</c>. The authcid is the character id.</summary>

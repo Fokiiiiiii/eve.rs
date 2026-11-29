@@ -83,7 +83,8 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
             && HasResourceWarsInstance(instanceId);
     }
 
-    internal bool TryJoinRoom(XmppLink link, string room, string nickname, string password, out IReadOnlyList<XmppOccupant> occupants)
+    internal bool TryJoinRoom(XmppLink link, string room, string nickname, string password, out IReadOnlyList<XmppOccupant> occupants,
+        string? requestId = null)
     {
         occupants = [];
         var session = SessionOf(link.CharacterId);
@@ -97,8 +98,12 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         PruneRoomMembers(room);
         var delayed = Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room);
         var hidden = (link.AccountRole & Eve.Services.GameMasterRoles.ChtInvisible) != 0;
+        var alreadyJoined = false;
+        var self = new XmppOccupant(link, nickname);
         lock (_gate)
         {
+            if (!_linkByCharacter.TryGetValue(link.CharacterId, out var bound) || !ReferenceEquals(bound, link))
+                return false;
             var key = (room, link.CharacterId);
             var linkedRooms = _occupants.Keys.Where(item => item.CharacterId == link.CharacterId).Select(item => item.Room).Distinct(StringComparer.Ordinal).Count();
             if (linkedRooms >= MaxRoomJoinsPerConnection && !_occupants.ContainsKey(key))
@@ -107,22 +112,30 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
             {
                 if (!ReferenceEquals(current.Link, link))
                     return false;
-                nickname = current.Nickname;
-                return true;
+                alreadyJoined = true;
+                self = current;
             }
-            occupants = _occupants.Where(pair => pair.Key.Room == room
-                && (!delayed || _visibleLocalSpeakers.Contains(pair.Key))
-                && (pair.Value.Link.AccountRole & Eve.Services.GameMasterRoles.ChtInvisible) == 0).Select(pair => pair.Value).ToArray();
-            _occupants[key] = new XmppOccupant(link, nickname);
+            else
+            {
+                occupants = _occupants.Where(pair => pair.Key.Room == room
+                    && (!delayed || _visibleLocalSpeakers.Contains(pair.Key))
+                    && (pair.Value.Link.AccountRole & Eve.Services.GameMasterRoles.ChtInvisible) == 0).Select(pair => pair.Value).ToArray();
+                _occupants[key] = self;
+            }
         }
 
-        var self = new XmppOccupant(link, nickname);
+        if (alreadyJoined)
+        {
+            if (requestId is not null)
+                link.Send(Presence(room, self, link.Jid, selfPresence: true, requestId: requestId));
+            return true;
+        }
         if (!hidden && !delayed)
         {
             foreach (var occupant in occupants)
                 occupant.Link.Send(Presence(room, self, occupant.Link.Jid, selfPresence: false));
         }
-        link.Send(Presence(room, self, link.Jid, selfPresence: true));
+        link.Send(Presence(room, self, link.Jid, selfPresence: true, requestId: requestId));
         foreach (var occupant in occupants)
             link.Send(Presence(room, occupant, link.Jid, selfPresence: false));
         var motd = RoomMotd(room);
@@ -167,23 +180,33 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
             LeaveRoom(link, room);
     }
 
-    internal bool SendRoomMessage(XmppLink link, string room, string body) =>
-        SendRoomMessageAsync(link, room, body, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+    internal enum RoomMessageResult { Sent, Invalid, Forbidden, RateLimited }
 
-    internal async ValueTask<bool> SendRoomMessageAsync(XmppLink link, string room, string body, CancellationToken cancellationToken)
+    internal async ValueTask<RoomMessageResult> SendRoomMessageAsync(
+        XmppLink link, string room, string body, string? requestId, CancellationToken cancellationToken)
     {
         if (Encoding.UTF8.GetByteCount(body) is 0 or > MaxRoomMessageBytes
             || body.Any(character => char.IsControl(character) && character is not '\n' and not '\t'))
-            return false;
+            return RoomMessageResult.Invalid;
         PruneRoomMembers(room);
         var session = SessionOf(link.CharacterId);
         if (!CanAccessRoom(session, link.CharacterId, room))
-            return false;
+            return RoomMessageResult.Forbidden;
         var playerChannel = PlayerChannels?.Get(room);
         if (playerChannel?.IsMuted(link.CharacterId) == true
             || playerChannel is { MembersByDefault: false } && !playerChannel.Allows(link.CharacterId,
                 session?.GetInt("corpid") ?? 0, session?.GetInt("allianceid") ?? 0))
-            return false;
+            return RoomMessageResult.Forbidden;
+
+        // The client can send from its corporation window before its XMPP join completes.
+        if (session?.GetInt("corpid") is { } corporationId && corporationId > 0 && room == $"corp_{Format(corporationId)}")
+        {
+            bool joined;
+            lock (_gate)
+                joined = _occupants.TryGetValue((room, link.CharacterId), out var occupant) && ReferenceEquals(occupant.Link, link);
+            if (!joined && !TryJoinRoom(link, room, Format(link.CharacterId), "", out _))
+                return RoomMessageResult.Forbidden;
+        }
 
         XmppOccupant sender;
         XmppOccupant[] recipients;
@@ -196,9 +219,9 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         {
             if (!_occupants.TryGetValue((room, link.CharacterId), out sender!)
                 || !ReferenceEquals(sender.Link, link))
-                return false;
+                return RoomMessageResult.Forbidden;
             if (_lastRoomMessage.TryGetValue(link.CharacterId, out var last) && now - last < TimeSpan.FromMilliseconds(750))
-                return false;
+                return RoomMessageResult.RateLimited;
             _lastRoomMessage[link.CharacterId] = now;
             recipients = _occupants.Where(pair => pair.Key.Room == room).Select(pair => pair.Value).ToArray();
             delayed = Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room);
@@ -231,8 +254,11 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         var from = RoomJid(room, sender.Nickname);
         var safeBody = XmppXml.Escape(body);
         foreach (var recipient in recipients)
-            recipient.Link.Send($"<message from='{XmppXml.Escape(from)}' to='{XmppXml.Escape(recipient.Link.Jid)}' type='groupchat'><body>{safeBody}</body></message>");
-        return true;
+        {
+            var id = ReferenceEquals(recipient.Link, link) ? XmppXml.IdAttribute(requestId) : "";
+            recipient.Link.Send($"<message from='{XmppXml.Escape(from)}' to='{XmppXml.Escape(recipient.Link.Jid)}' type='groupchat'{id}><body>{safeBody}</body></message>");
+        }
+        return RoomMessageResult.Sent;
     }
 
     internal async ValueTask<bool> SetRoomMotdAsync(XmppLink link, string room, string motd, CancellationToken cancellationToken)
@@ -656,7 +682,7 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
 
     private string RoomJid(string room, string nickname) => $"{room}@{ConferenceDomain}/{nickname}";
 
-    private string Presence(string room, XmppOccupant occupant, string to, bool selfPresence, bool available = true)
+    private string Presence(string room, XmppOccupant occupant, string to, bool selfPresence, bool available = true, string? requestId = null)
     {
         var from = $"{room}@conference.{occupant.Link.Domain}/{occupant.Nickname}";
         var staff = (occupant.Link.AccountRole & (Eve.Services.GameMasterRoles.ChatAdministrator | Eve.Services.GameMasterRoles.Gml)) != 0;
@@ -672,7 +698,7 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         var type = available ? "" : " type='unavailable'";
         var userData = UserDataXml(occupant.Link.CharacterId);
         var self = selfPresence ? "<status code='110'/>" : "";
-        return $"<presence from='{XmppXml.Escape(from)}' to='{XmppXml.Escape(to)}'{type}>{userData}<x xmlns='{MucUserNamespace}'><item affiliation='{affiliation}' role='{role}' jid='{XmppXml.Escape(occupant.Link.Jid)}'/>{self}</x></presence>";
+        return $"<presence from='{XmppXml.Escape(from)}' to='{XmppXml.Escape(to)}'{type}{XmppXml.IdAttribute(requestId)}>{userData}<x xmlns='{MucUserNamespace}'><item affiliation='{affiliation}' role='{role}' jid='{XmppXml.Escape(occupant.Link.Jid)}'/>{self}</x></presence>";
     }
 
     internal IReadOnlyList<string> ResyncChannels(ClientSession session)

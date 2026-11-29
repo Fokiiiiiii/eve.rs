@@ -330,6 +330,58 @@ public partial class HostServerTests
         Assert.Null(writer.CreatedRequest);
     }
 
+    [Fact]
+    public async Task Create_contract_accepts_named_objectex_terms_from_the_client()
+    {
+        var writer = new RecordingContractWriter();
+        StartContractHost(writer, new RecordingContractReadModel());
+        var front = await Handshaken(await ConnectAsync());
+        var open = Open();
+        await front.SendAsync(open);
+        _ = await front.ReceiveAsync();
+
+        async Task<Send> Create(uint id, PyValue quantity)
+        {
+            var state = Eve.Services.Py.Dict(
+                ("assignedToID", PyNone.Instance),
+                ("startStationID", new PyInt(3001)),
+                ("description", new PyStr("")),
+                ("minutesExpire", new PyInt(1440)),
+                ("price", new PyInt(1000)),
+                ("title", new PyStr("")),
+                ("startStationDivision", new PyInt(4)),
+                ("forCorp", PyBool.False),
+                ("destinationID", PyNone.Instance),
+                ("itemList", new PyList([new PyList([new PyInt(9001), quantity])])),
+                ("isPrivate", PyBool.False),
+                ("requestItemTypeList", new PyList([])),
+                ("contractType", new PyInt(1)),
+                ("reward", new PyInt(0)),
+                ("multiContract", PyBool.False),
+                ("collateral", new PyInt(0)),
+                ("numDays", new PyInt(0)));
+            var terms = new PyObjectEx(ObjectExKind.Ex2, new PyTuple([
+                new PyTuple([new PyToken("contracts.contractStruct.ContractStruct")]), state,
+            ]), [], []);
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
+                Packets.CallWithKwargs(open, id, "contractProxy", "CreateContract", new PyTuple([terms]),
+                    Eve.Services.Py.Dict(("machoVersion", new PyInt(1)), ("confirm", PyNone.Instance))))));
+            return Assert.IsType<Send>(await front.ReceiveAsync());
+        }
+
+        var malformed = await Create(1, new PyStr("10"));
+        Assert.Equal("CustomInfo", UserErrorKey(malformed));
+        Assert.Null(writer.CreatedRequest);
+
+        var reply = await Create(2, new PyInt(10));
+        var contracts = Assert.IsType<PyList>(Result(MarshalCodec.Decode(reply.Payload)));
+        Assert.Equal(new PyInt(6001), Assert.Single(contracts.Items));
+        var request = Assert.IsType<CreateItemExchangeRequest>(writer.CreatedRequest);
+        Assert.Equal((3001L, 1000m, 0), (request.StartStationId, request.Price, request.Availability));
+        var item = Assert.Single(request.Items);
+        Assert.Equal((9001L, 10L), (item.ItemId, item.Quantity));
+    }
+
     private void StartContractHost(IContractWriteModel writer, IContractReadModel? readModel = null,
         IContractInventoryReader? inventory = null, bool staff = true,
         Func<long, long, CancellationToken, ValueTask<bool>>? isCharacterInCurrentCorporation = null,

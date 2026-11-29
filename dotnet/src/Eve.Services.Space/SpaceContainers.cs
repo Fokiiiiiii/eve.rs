@@ -129,7 +129,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     // ── opening ──────────────────────────────────────────────────────────────
 
-    public async Task<Item?> OpenAsync(ClientSession session, long containerId, CancellationToken cancellationToken)
+    public async Task<Item?> OpenAsync(ClientSession session, long containerId, CancellationToken cancellationToken) =>
+        (await OpenContainerAsync(session, containerId, "NotCloseEnoughToOpen", cancellationToken))?.Item;
+
+    private async Task<(Item Item, bool IsSite)?> OpenContainerAsync(
+        ClientSession session, long containerId, string siteRangeError, CancellationToken cancellationToken)
     {
         var inSpace = _space.IsInSpace(session);
         var system = _space.SolarSystemOf(session);
@@ -139,29 +143,43 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
         await _statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         var type = _statics.Type(item.TypeId);
+        if (type is null) return null;
+        if (IsSiteContainerGroup(type.GroupId) && SiteContainers is { } siteStore
+            && await siteStore.GetAsync(containerId, cancellationToken) is { } site)
+        {
+            if (site.TypeId != item.TypeId || site.GroupId != type.GroupId || site.SolarSystemId != solarSystem)
+                return null;
+            await CheckSiteContainerAccessAsync(session, site, siteRangeError, cancellationToken);
+            return (item, true);
+        }
         if (type is { CategoryId: StarbaseCategoryId, GroupId: SiloGroupId })
         {
             if (!await ValidatePosProductionInventoryAsync(session, item, "viewput", cancellationToken))
                 throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
-            return item;
+            return (item, false);
         }
-        var groupName = type is null ? "" : _statics.GroupName(type.GroupId);
-        if (type is null ||
-            (type.GroupId != CanGroup && type.GroupId != WreckGroup && type.GroupId != AnalysisBeaconGroup && type.GroupId != Customs.OfficeGroupId &&
-             type.GroupId is not 340 and not 448 and not 649 &&
-             !groupName.Equals("Biomass", StringComparison.OrdinalIgnoreCase) &&
-             !Eve.Structures.StructureUnanchorDrop.IsFittingsContainer(item.TypeId, item.CustomInfo) &&
-             !(await IsLootedSiteContainerAsync(item.Id, item.TypeId, type.GroupId, cancellationToken))))
+        var groupName = _statics.GroupName(type.GroupId);
+        if (type.GroupId != CanGroup && type.GroupId != WreckGroup && type.GroupId != AnalysisBeaconGroup && type.GroupId != Customs.OfficeGroupId &&
+            type.GroupId is not 340 and not 448 and not 649 &&
+            !groupName.Equals("Biomass", StringComparison.OrdinalIgnoreCase) &&
+            !Eve.Structures.StructureUnanchorDrop.IsFittingsContainer(item.TypeId, item.CustomInfo))
             return null;
         if (type.GroupId == AnalysisBeaconGroup && item.CustomInfo != "analysis_beacon_wreck"
             && !HasAnalysisBeaconLootAccess(item, session.CharacterId)) return null;
 
+        var args = type.GroupId == Customs.OfficeGroupId
+            ? new[] { (double)containerId, (double)session.GetInt("shipid")!.Value }
+            : [(double)containerId];
+        if (await MeasureContainerAsync(session, args, cancellationToken) > OpenRange)
+            throw MachoErrors.ThrowUserError("TargetTooFar");
+        return (item, false);
+    }
+
+    private async Task<double> MeasureContainerAsync(ClientSession session, double[] args, CancellationToken cancellationToken)
+    {
         CommandReply reply;
         try
         {
-            var args = type.GroupId == Customs.OfficeGroupId
-                ? new[] { (double)containerId, (double)session.GetInt("shipid")!.Value }
-                : [(double)containerId];
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.Measure, args, cancellationToken);
         }
         catch (SimUnavailableException)
@@ -169,14 +187,12 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             throw Unavailable();
         }
         // not in the scene, or not in view: the reference answers as for an item that is not there
-        if (!reply.Accepted || reply.Distance is not { } distance)
+        if (!reply.Accepted || reply.Distance is not { } distance || !double.IsFinite(distance))
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
-        if (distance > OpenRange)
-            throw MachoErrors.ThrowUserError("TargetTooFar");
-        return item;
+        return distance;
     }
 
-    private async Task<bool> MayTakeFromAsync(long characterId, Item container, CancellationToken cancellationToken, SpaceItem? rights = null, IReadOnlyList<long>? itemIds = null)
+    private async Task<bool> MayTakeFromAsync(long characterId, Item container, CancellationToken cancellationToken, SpaceItem? rights = null)
     {
         if (container.CustomInfo == "analysis_beacon_wreck")
         {
@@ -186,10 +202,6 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return HasAnalysisBeaconLootAccess(container, characterId);
         if (Eve.Structures.StructureUnanchorDrop.IsFittingsContainer(container.TypeId, container.CustomInfo) ||
             _abandonedLoot.ContainsKey(container.Id) || container.OwnerId == characterId)
-        {
-            return true;
-        }
-        if (await CanTakeFromSiteContainerAsync(characterId, container, itemIds, cancellationToken))
         {
             return true;
         }
@@ -203,12 +215,15 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             && rights.CorporationId == pilot.CorporationId;
     }
 
-    public Task<bool> MayTakeFromAsync(ClientSession session, Item container, CancellationToken cancellationToken) =>
-        IsPosProductionInventory(container)
-            ? ValidatePosProductionInventoryAsync(session, container, "viewputtake", cancellationToken)
-            : session.CharacterId is { } characterId
-                ? MayTakeFromAsync(characterId, container, cancellationToken)
-                : Task.FromResult(false);
+    public async Task<bool> MayTakeFromAsync(ClientSession session, Item container, CancellationToken cancellationToken)
+    {
+        if (session.CharacterId is not { } characterId) return false;
+        if (IsPosProductionInventory(container))
+            return await ValidatePosProductionInventoryAsync(session, container, "viewputtake", cancellationToken);
+        if (_statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
+            return await OpenContainerAsync(session, container.Id, "NotCloseEnoughToOpen", cancellationToken) is { IsSite: true };
+        return await MayTakeFromAsync(characterId, container, cancellationToken);
+    }
 
     public Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken) =>
         IsPosProductionInventory(container)
@@ -334,7 +349,9 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         var toShip = destinationId == shipId;
         if (toShip == (sourceId == shipId)) return null;
         var containerId = toShip ? sourceId : destinationId;
-        if (await OpenAsync(session, containerId, cancellationToken) is not { } container) return null;
+        if (await OpenContainerAsync(session, containerId, toShip ? "NotCloseEnoughToLoot" : "NotCloseEnoughToAdd", cancellationToken) is not { } opened)
+            return null;
+        var (container, site) = opened;
         if (toShip)
         {
             if (IsPosProductionInventory(container))
@@ -342,9 +359,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 if (!await MayTakeFromAsync(session, container, cancellationToken))
                     throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
             }
-            else if (!await MayTakeFromAsync(characterId, container, cancellationToken, itemIds: [itemId]))
+            else if (!site && !await MayTakeFromAsync(characterId, container, cancellationToken))
                 throw MachoErrors.ThrowUserError("SafetyActivated");
         }
+        else if (site)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This site container only holds loot.")));
         else if (await _items.GetAsync(itemId, cancellationToken) is not { } item)
             return null;
         else if (!await MayDepositIntoAsync(session, container, item, cancellationToken))
@@ -356,14 +375,14 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, _statics);
             case ShipChanged { Stacks: { } stacks } changed:
-                await TellMoveAsync(session, shipId, container, toShip, wasEmpty, stacks, targetFlag, cancellationToken);
+                await TellMoveAsync(session, shipId, container, toShip, site, wasEmpty, stacks, targetFlag, cancellationToken);
                 return changed.ItemId;
             default:
                 return null;
         }
     }
 
-    private async Task TellMoveAsync(ClientSession session, long shipId, Item container, bool toShip, bool wasEmpty,
+    private async Task TellMoveAsync(ClientSession session, long shipId, Item container, bool toShip, bool site, bool wasEmpty,
         IReadOnlyList<ItemChanged> stacks, int destinationFlag, CancellationToken cancellationToken)
     {
         var ulongSession = (ulong)session.SessionId;
@@ -377,10 +396,12 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         }
         var empty = (await _items.InContainerAsync(container.Id, cancellationToken)).Count == 0;
         var disposed = toShip && empty && IsCan(container);
-        if (!disposed && (toShip || wasEmpty))
+        if (!site && !disposed && (toShip || wasEmpty))
             await TellChangeAsync(ulongSession, container.Id, empty);
         if (toShip)
             session.SendNotification("OnClientEvent_MoveFromCargoToHangar", "clientID", InventoryWire.Id(container.Id), InventoryWire.Id(shipId), new PyInt(destinationFlag));
+        if (site && toShip && empty)
+            TellLootWindowEmpty(session, container.Id, stacks);
         if (disposed)
             await RemoveEmptyCanAsync(session, container, cancellationToken);
     }
@@ -398,13 +419,15 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (session.CharacterId is not { } characterId || session.GetInt("shipid") is not { } shipId || !_space.IsInSpace(session)
             || destinationId != shipId || sourceId == shipId)
             return null;
-        if (await OpenAsync(session, sourceId, cancellationToken) is not { } container) return null;
+        if (await OpenContainerAsync(session, sourceId, "NotCloseEnoughToLoot", cancellationToken) is not { } opened)
+            return null;
+        var (container, site) = opened;
         if (IsPosProductionInventory(container))
         {
             if (!await MayTakeFromAsync(session, container, cancellationToken))
                 throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
         }
-        else if (!await MayTakeFromAsync(characterId, container, cancellationToken, itemIds: itemIds))
+        else if (!site && !await MayTakeFromAsync(characterId, container, cancellationToken))
             throw MachoErrors.ThrowUserError("SafetyActivated");
         var flag = destinationFlag ?? CargoFlag;
         switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity))
@@ -412,7 +435,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, _statics);
             case ShipChanged { Stacks: { } stacks }:
-                await TellMoveAllAsync(session, shipId, container, stacks, flag, cancellationToken);
+                await TellMoveAllAsync(session, shipId, container, site, stacks, flag, cancellationToken);
                 return true;
             default:
                 return false;
@@ -429,25 +452,35 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     /// loot window), the scene's word for each of them of what is in the container now, the single <c>OnClientEvent_MoveFromCargoToHangar</c>, and when nothing is left the single
     /// <c>OnWreckLootAll</c> with every item that was taken; last a can that is empty goes.
     /// </summary>
-    private async Task TellMoveAllAsync(ClientSession session, long shipId, Item container, IReadOnlyList<ItemChanged> stacks,
+    private async Task TellMoveAllAsync(ClientSession session, long shipId, Item container, bool site, IReadOnlyList<ItemChanged> stacks,
         int destinationFlag, CancellationToken cancellationToken)
     {
         var ulongSession = (ulong)session.SessionId;
         foreach (var stack in stacks)
             Eve.Services.Ships.ShipNotifications.SendItemsChanged(session, stack, RowOf, idType: "charid");
         var empty = (await _items.InContainerAsync(container.Id, cancellationToken)).Count == 0;
-        foreach (var _ in stacks)
-            await TellChangeAsync(ulongSession, container.Id, empty);
+        if (!site)
+        {
+            foreach (var _ in stacks)
+                await TellChangeAsync(ulongSession, container.Id, empty);
+        }
         session.SendNotification("OnClientEvent_MoveFromCargoToHangar", "clientID", InventoryWire.Id(container.Id), InventoryWire.Id(shipId), new PyInt(destinationFlag));
         if (empty)
-        {
-            session.SendNotification(
-                "OnWreckLootAll", "clientID", Py.Tuple(new PyStr("ItemFloatingCargo"), InventoryWire.Id(container.Id)),
-                Py.Tuple([.. stacks.Select(stack => InventoryWire.Tuple(RowOf(stack.After with { LocationId = stack.PreviousLocationId, Flag = stack.PreviousFlag, Quantity = stack.PreviousQuantity })))]));
-        }
+            TellLootWindowEmpty(session, container.Id, stacks);
         if (empty && IsCan(container))
             await RemoveEmptyCanAsync(session, container, cancellationToken);
     }
+
+    private void TellLootWindowEmpty(ClientSession session, long containerId, IReadOnlyList<ItemChanged> stacks) =>
+        session.SendNotification(
+            "OnWreckLootAll", "clientID", Py.Tuple(new PyStr("ItemFloatingCargo"), InventoryWire.Id(containerId)),
+            Py.Tuple([.. stacks.Select(stack => InventoryWire.Tuple(RowOf(stack.After with
+            {
+                OwnerId = stack.PreviousOwnerId ?? stack.After.OwnerId,
+                LocationId = stack.PreviousLocationId,
+                Flag = stack.PreviousFlag,
+                Quantity = stack.PreviousQuantity,
+            })))]));
 
     /// <summary>The scene is told what is in the wreck now; a scene that is not reached is no reason to fail what was moved.</summary>
     private async Task TellChangeAsync(ulong session, long wreckId, bool isEmpty)

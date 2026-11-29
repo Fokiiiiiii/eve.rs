@@ -575,11 +575,7 @@ internal sealed partial class CharacterServicesComposition
             items.Events = foundations.Events;
             var siteContainerHacks = new Eve.Services.Space.SiteContainerHacks(source, siteContainers, items, foundations.Events, () => foundations.Scheduler.Now, id => spaceContainers.RemoveSiteContainer(id));
             spaceSessions.HackableContainers = siteContainerHacks;
-            foundations.Events.Subscribe("site.container.emptied", [Eve.Inventory.PgItemStore.ItemMovedTopic], async (context, token) =>
-            {
-                if (context.Event.Json().TryGetProperty("previousLocationId", out var previous) && previous.TryGetInt64(out var previousLocationId))
-                    await siteContainerHacks.OnItemLeftAsync(context.Connection, context.Transaction, previousLocationId, token);
-            });
+            foundations.Events.Subscribe("site.container.emptied", [Eve.Inventory.PgItemStore.ItemMovedTopic], siteContainerHacks.OnItemLeftAsync);
             foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.ControlTowerFuelJob, async (context, token) =>
             {
                 if (await spaceContainers.ControlTowerFuelAsync(context.Connection, context.Transaction,

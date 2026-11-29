@@ -5,8 +5,8 @@ using Npgsql;
 namespace Eve.Services.Space;
 
 /// <summary>
-/// The site containers an analyzer hacks: the target lookup, and the end of an attempt. A win leaves the loot in the container (<c>looted</c>); the
-/// container clears, and is announced (<c>site.container.cleared</c>, the objective of the site's data or relic content), when its last item is taken. A lost attempt counts toward two failures, which
+/// A win unlocks a site container (<c>looted</c>); the last item taken clears it and publishes the site's objective fact.
+/// Two failed attempts destroy the container.
 /// </summary>
 public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerStore store, PgItemStore items, EventBus events, Func<long> nowMs, Action<long> removeFromScene)
 {
@@ -28,8 +28,7 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         new(store.ReleaseHackReservationAsync(reservationId, nowMs(), cancellationToken));
 
     /// <summary>
-    /// An attempt ended. A win puts the loot in the container's cargo (owned by the character who won it) and the container is <c>looted</c>; the
-    /// maybeCompleteMaterializedDataRelicSite: the loot is the container's contents). A win with nothing to roll clears it at once.
+    /// A win puts the loot in the container's cargo. A win with nothing to roll clears it at once.
     /// </summary>
     public async ValueTask<IReadOnlyList<HackingLootItem>> EndedAsync(
         HackableTarget target, Guid reservationId, bool won, long characterId, CancellationToken cancellationToken)
@@ -57,7 +56,7 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
                 .Select(item => new HackingLootItem(item.TypeId, item.Quantity)).ToList();
             foreach (var (typeId, quantity) in loot)
             {
-                await items.CreateAsync(connection, transaction, new NewItem(typeId, characterId, record.ContainerId, ItemFlags.Hangar, quantity), cancellationToken);
+                await items.CreateAsync(connection, transaction, new NewItem(typeId, characterId, record.ContainerId, ItemFlags.Cargo, quantity), cancellationToken);
             }
             if (loot.Count == 0)
             {
@@ -71,6 +70,8 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
             if (!await store.CompleteHackAttemptAsync(connection, transaction, reservationId, "won", loot, nowMs(), cancellationToken))
                 throw new InvalidOperationException($"hacking reservation {reservationId} was already settled");
             await transaction.CommitAsync(cancellationToken);
+            if (loot.Count == 0)
+                removeFromScene(record.ContainerId);
             return loot;
         }
         var failures = await store.RecordFailureAsync(connection, transaction, record.ContainerId, cancellationToken);
@@ -96,9 +97,12 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
     /// An item left a place. When the place is a looted container and nothing is left in it, the container clears in the same transaction and the
     /// site is told (<c>site.container.cleared</c>); the container's ball leaves the scene. Any other place is not this container's concern.
     /// </summary>
-    public async ValueTask OnItemLeftAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long previousLocationId, CancellationToken cancellationToken)
+    public async Task OnItemLeftAsync(EventContext context, CancellationToken cancellationToken)
     {
-        if (await store.GetAsync(previousLocationId, cancellationToken) is not { State: "looted" } record)
+        if (!context.Event.Json().TryGetProperty("previousLocationId", out var previous) || !previous.TryGetInt64(out var previousLocationId))
+            return;
+        var (connection, transaction) = (context.Connection, context.Transaction);
+        if (await store.GetAsync(connection, transaction, previousLocationId, forUpdate: true, cancellationToken) is not { State: "looted" } record)
         {
             return;
         }
@@ -107,12 +111,17 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
             return;
         }
         await ClearAsync(connection, transaction, record, cancellationToken);
-        removeFromScene(record.ContainerId);
+        context.AfterCommit(_ =>
+        {
+            removeFromScene(record.ContainerId);
+            return Task.CompletedTask;
+        });
     }
 
     private async Task ClearAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteContainerRecord record, CancellationToken cancellationToken)
     {
         await store.SetStateAsync(connection, transaction, record.ContainerId, "cleared", cancellationToken);
+        await items.DeleteAsync(connection, transaction, record.ContainerId, cancellationToken);
         await events.PublishAsync(connection, transaction, SiteContainerTopics.Cleared,
             new { solarSystemId = record.SolarSystemId, site = record.SiteId, container = record.ContainerId }, key: $"system:{record.SolarSystemId}", cancellationToken: cancellationToken);
     }

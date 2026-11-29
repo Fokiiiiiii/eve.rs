@@ -86,7 +86,7 @@ public sealed partial class SpaceContainers
                 throw LaunchRefuse("Only an assembled ship or one container can be launched.");
             }
             var sourceRights = await _spaceItems.GetAsync(sourceId, cancellationToken);
-            if (!await MayTakeFromAsync(characterId, source, cancellationToken, sourceRights, [itemId]))
+            if (!await MayTakeFromAsync(characterId, source, cancellationToken, sourceRights))
             {
                 throw MachoErrors.ThrowUserError("SafetyActivated");
             }

@@ -969,6 +969,72 @@ fn site_containers_are_sent_to_the_first_pilot_on_warp_in_and_to_a_pilot_already
 }
 
 #[test]
+fn cargo_measure_reaches_only_local_site_containers_and_stops_after_ball_removal() {
+    let mut sim = undocked();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    let pilot = &sim.scenes[&SceneKey::solar_system(SYSTEM)].pilots[&SESSION];
+    let ship = pilot.ship.position;
+    let offset = pilot.ship.spec.radius + 50.0 + 2_000.0;
+    let container = crate::link::DeployedPlacement {
+        solar_system_id: SYSTEM,
+        deployable_id: 1_990_000_101,
+        name: "Site cache".to_string(),
+        type_id: 63_871,
+        group_id: 306,
+        position: [ship.x + offset, ship.y, ship.z],
+        radius: 50.0,
+        owner_id: 0,
+        corporation_id: 0,
+        alliance_id: 0,
+        ship_id: 0,
+        lifetime_ms: 600_000.0,
+    };
+    let measure = |sim: &mut Sim, target: i64| {
+        sim.handle(
+            Message::Command {
+                session_id: SESSION,
+                command: crate::link::COMMAND_MEASURE,
+                args: vec![target as f64],
+            },
+            NOON,
+        )
+        .unwrap()
+    };
+    for (index, group_id) in [306, 1207, 314].into_iter().enumerate() {
+        let id = container.deployable_id + index as i64;
+        let placement = crate::link::DeployedPlacement { deployable_id: id, group_id, ..container.clone() };
+        let added = sim.handle(Message::Deployed(Box::new(placement)), NOON).unwrap();
+        if group_id == 1207 {
+            assert!(added.iter().flat_map(destiny_actions).any(|(name, args)| {
+                let ("AddBalls2", [Value::Tuple(chunk)]) = (name.as_str(), args.as_slice()) else {
+                    return false;
+                };
+                let [_, Value::List(slims)] = chunk.as_slice() else { return false };
+                slims.iter().any(|slim| {
+                    matches!(object_field(slim, "lootRights"),
+                    Some(Value::List(rights)) if rights.last() == Some(&Value::Bool(true)))
+                })
+            }));
+        }
+        assert!(matches!(measure(&mut sim, id).as_slice(),
+            [Message::Measured { distance: Some(distance), .. }] if (*distance - 2_000.0).abs() < 1e-3));
+        let removed = sim.handle(Message::RemoveDeployed { deployable_id: id }, NOON).unwrap();
+        assert!(removed.iter().flat_map(destiny_actions).any(|(name, _)| name == "RemoveBalls"));
+        assert!(matches!(measure(&mut sim, id).as_slice(), [Message::Measured { distance: None, .. }]));
+    }
+    let field = crate::link::DeployedPlacement { group_id: 0, ..container };
+    let id = field.deployable_id;
+    let mut remote =
+        crate::link::DeployedPlacement { deployable_id: id + 10, group_id: 306, ..field.clone() };
+    remote.position[0] += crate::visibility::GRID_BOX;
+    let remote_id = remote.deployable_id;
+    sim.handle(Message::Deployed(Box::new(remote)), NOON).unwrap();
+    assert!(matches!(measure(&mut sim, remote_id).as_slice(), [Message::Measured { distance: None, .. }]));
+    sim.handle(Message::Deployed(Box::new(field)), NOON).unwrap();
+    assert!(matches!(measure(&mut sim, id).as_slice(), [Message::Measured { distance: None, .. }]));
+}
+
+#[test]
 fn a_wormhole_end_placed_in_a_system_nobody_is_in_is_still_there_after_a_poll() {
     // the host places the ends of a system before a ship jumps into it; the poll must not drop their scene while the ship is on its way
     let mut sim = sim();

@@ -75,7 +75,7 @@ public sealed partial class InvBrokerService(
     private sealed record Context(Kind Kind, long ItemId, long SessionId, long FlagId = 0)
     {
         public ConcurrentDictionary<int,byte> CorporationHangarFlags { get; } = new();
-        public Item? JetcanAtBind { get; init; }
+        public Item? SpaceContainerAtBind { get; init; }
     }
 
     private readonly ConcurrentDictionary<string, Context> _bound = new(StringComparer.Ordinal);
@@ -711,7 +711,7 @@ public sealed partial class InvBrokerService(
         return await space.OpenAsync(call.Session, id, call.Cancellation) is { } container
             ? Bind(new Context(Kind.Container, container.Id, 0, CharacterShips.ContainerFlag)
             {
-                JetcanAtBind = container.TypeId == CharacterShips.CargoContainerTypeId ? container : null,
+                SpaceContainerAtBind = container,
             }, call.Session)
             : None;
     }
@@ -812,8 +812,8 @@ public sealed partial class InvBrokerService(
             return await CompleteInventoryRpcAsync(call, None);
         var self = await SelfAsync(context, call.Session, call.Cancellation);
         // A cached inventory can ask for its own row while processing the move that emptied and removed it.
-        if (self is null && context.JetcanAtBind is { } can)
-            self = (await RowsAsync([can], call.Cancellation)).FirstOrDefault();
+        if (self is null && context.SpaceContainerAtBind is { } container)
+            self = (await RowsAsync([container], call.Cancellation)).FirstOrDefault();
         return await CompleteInventoryRpcAsync(call, self is null ? None : InventoryWire.PackedRow(self));
     }
 

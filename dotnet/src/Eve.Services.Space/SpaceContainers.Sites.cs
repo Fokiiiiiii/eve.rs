@@ -1,4 +1,4 @@
-using Eve.Inventory;
+using Eve.Marshal;
 using Eve.Space;
 using Eve.Services.Space.Sites;
 
@@ -43,33 +43,18 @@ public sealed partial class SpaceContainers
     /// <summary>A destroyed container leaves the scene.</summary>
     public void RemoveSiteContainer(long containerId) => _sim.RemoveDeployed(containerId);
 
-    /// <summary>Only a matching site row in the looted state makes a site container inventory-openable.</summary>
-    private async Task<bool> IsLootedSiteContainerAsync(long containerId, int typeId, int groupId, CancellationToken cancellationToken)
-    {
-        if (SiteContainers is not { } store ||
-            await store.GetAsync(containerId, cancellationToken) is not { State: "looted" } record)
-        {
-            return false;
-        }
-        return record.TypeId == typeId && record.GroupId == groupId;
-    }
+    // The same groups are materialized as SiteContainer by the simulation.
+    private static bool IsSiteContainerGroup(int groupId) => groupId is 306 or 314 or 1207;
 
-    private async Task<bool> CanTakeFromSiteContainerAsync(long characterId, Item container, IReadOnlyList<long>? itemIds, CancellationToken cancellationToken)
+    private async Task CheckSiteContainerAccessAsync(ClientSession session, SiteContainerRecord site, string rangeError, CancellationToken cancellationToken)
     {
-        if (itemIds is not { Count: > 0 } ||
-            _statics.Type(container.TypeId) is not { } type ||
-            !await IsLootedSiteContainerAsync(container.Id, container.TypeId, type.GroupId, cancellationToken))
-        {
-            return false;
-        }
-        foreach (var id in itemIds.Distinct())
-        {
-            if (await _items.GetAsync(id, cancellationToken) is not { } item ||
-                item.LocationId != container.Id || item.OwnerId != characterId)
-            {
-                return false;
-            }
-        }
-        return true;
+        if (!_space.IsInPublicSystem(session, site.SolarSystemId) ||
+            site.ExpiresAtMs <= _nowUnixMs() || site.State is not ("secure" or "looted"))
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+        if (await MeasureContainerAsync(session, [(double)site.ContainerId], cancellationToken) > OpenRange)
+            throw MachoErrors.ThrowUserError(rangeError, ("maxdist", new PyInt((int)OpenRange)));
+        // EveJS invBrokerService maps CONTAINER_NOT_HACKED to this message.
+        if (site.State != "looted")
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Hack this container successfully before accessing its contents.")));
     }
 }

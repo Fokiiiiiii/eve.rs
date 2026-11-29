@@ -47,11 +47,7 @@ internal sealed class SiteContainerRig : IAsyncDisposable
         Scheduler = new DurableScheduler(Source, () => Now, new SchedulerOptions { Concurrency = 1 }, "sch_" + _id, _ => { });
         Bus = new EventBus(Source, Scheduler, new EventBusOptions { MaxAttempts = 3 }, "evt_" + _id, _ => { });
         // the container clears when its loot is taken: the move is announced in its transaction, and the container's hacks hear it
-        Bus.Subscribe("test.site-container.emptied", [Eve.Inventory.PgItemStore.ItemMovedTopic], async (context, token) =>
-        {
-            if (context.Event.Json().TryGetProperty("previousLocationId", out var previous) && previous.TryGetInt64(out var previousLocationId))
-                await Hacks().OnItemLeftAsync(context.Connection, context.Transaction, previousLocationId, token);
-        });
+        Bus.Subscribe("test.site-container.emptied", [PgItemStore.ItemMovedTopic], Hacks().OnItemLeftAsync);
         Bus.Subscribe("test.site-container", [SiteContainerTopics.Cleared], (context, _) =>
         {
             var payload = context.Event.Json();
@@ -171,7 +167,7 @@ public sealed class SiteContainerTests
 
         var loot = await new PgItemStore(rig.Source, rig.ItemsSchema).InLocationAsync(Container, Character);
         Assert.NotEmpty(loot);
-        Assert.All(loot, item => Assert.True(item.Quantity >= 1 && item.Flag == ItemFlags.Hangar));
+        Assert.All(loot, item => Assert.True(item.Quantity >= 1 && item.Flag == ItemFlags.Cargo));
     }
 
     [PgFact]

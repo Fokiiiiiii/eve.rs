@@ -392,7 +392,7 @@ public sealed partial class CharacterShips
 
         var stacks = split is { } created
             ? new List<ItemChanged> { new(item with { Quantity = item.Quantity - created.Quantity }, item.LocationId, item.Flag, item.Quantity), new(created, 0, created.Flag, 0) }
-            : [new ItemChanged(item with { OwnerId = owner, LocationId = destinationId, Flag = destinationFlag }, item.LocationId, item.Flag, item.Quantity)];
+            : [new ItemChanged(item with { OwnerId = owner, LocationId = destinationId, Flag = destinationFlag }, item.LocationId, item.Flag, item.Quantity, item.OwnerId)];
         return new ShipChanged(split?.Id ?? item.Id, ship.Id, [], [], stacks);
     }
 
@@ -453,7 +453,7 @@ public sealed partial class CharacterShips
             {
                 await items.MoveToOwnerAsync(connection, transaction, item.Id, characterId, ship.Id, destinationFlag, cancellationToken);
                 moved = item with { OwnerId = characterId, LocationId = ship.Id, Flag = destinationFlag };
-                stacks.Add(new ItemChanged(moved, item.LocationId, item.Flag, item.Quantity));
+                stacks.Add(new ItemChanged(moved, item.LocationId, item.Flag, item.Quantity, item.OwnerId));
             }
             firstMovedId ??= moved.Id;
         }

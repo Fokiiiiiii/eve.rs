@@ -289,6 +289,10 @@ fn slim_entries(deployable: &Deployable, category: i32) -> Vec<(&'static str, Va
             ("sourceShipID", id(deployable.ship_id)),
             ("launchModules", list([id(deployable.module_id)])),
         ]);
+    } else {
+        // Site loot is public once unlocked. In particular, the client checks lootRights
+        // on scatter containers before it will send Add or MultiAdd at full safety.
+        entries.push(("lootRights", list([id(0), id(0), Value::None, Value::Bool(true)])));
     }
     if let Role::AnalysisBeacon { state } = &deployable.role {
         entries.extend(analysis_beacon_entries(state));
@@ -1039,6 +1043,28 @@ impl Scene {
             slim_fields: BTreeMap::new(),
         };
         self.insert_deployable(deployable, now)
+    }
+
+    /// Cargo interaction with a site container uses its deployed ball, not a wreck.
+    pub(crate) fn distance_to_site_container(
+        &mut self,
+        session: SessionId,
+        container_id: i64,
+        now: i64,
+    ) -> Option<f64> {
+        let container = self.deployables.get(&container_id)?;
+        if container.role != Role::SiteContainer || container.ends_at <= now {
+            return None;
+        }
+        let (position, radius) = (container.position, container.spec.radius);
+        self.settle_pilot(session, now);
+        let pilot = self.pilots.get(&session)?;
+        let observer = self.presence(session)?;
+        if !pilot.bound || observer.warping || !can_see(observer, Presence { position, warping: false }) {
+            return None;
+        }
+        let apart = distance(observer.position, position) - pilot.ship.spec.radius.max(0.0) - radius.max(0.0);
+        apart.is_finite().then_some(apart.max(0.0))
     }
 
     /// The host takes a restored site container, cynosural field or mobile warp disruptor out of space: it is removed and those who see it

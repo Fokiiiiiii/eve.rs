@@ -93,11 +93,7 @@ public sealed class ContainerSiteEndToEndTests
         var items = new PgItemStore(rig.Source, itemsSchema) { Events = bus };
         var hacks = new SiteContainerHacks(rig.Source, store, items, bus, () => scheduler.Now, _ => { });
         // a container clears when its loot is taken: the move is announced, and the container's hacks hear it
-        bus.Subscribe("e2e.site-container.emptied", [PgItemStore.ItemMovedTopic], async (context, token) =>
-        {
-            if (context.Event.Json().TryGetProperty("previousLocationId", out var previous) && previous.TryGetInt64(out var previousLocationId))
-                await hacks.OnItemLeftAsync(context.Connection, context.Transaction, previousLocationId, token);
-        });
+        bus.Subscribe("e2e.site-container.emptied", [PgItemStore.ItemMovedTopic], hacks.OnItemLeftAsync);
         var templates = SiteTemplates.Load();
         var director = new CosmicSiteDirector(rig.Source, content, scheduler, templates, new SdeSiteAnchors(new SdeReader(rig.Source)), rig.Systems)
         {

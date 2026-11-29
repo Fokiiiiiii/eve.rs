@@ -36,7 +36,7 @@ public sealed class SiteNpcTests
         var host = await SiteHost.CreateAsync(rig);
         var system = (int)session.GetInt("solarsystemid")!.Value;
         await host.Director.EnsureAsync(system);
-        var site = Assert.Single((await host.Director.ActiveAsync(system)).Where(site => site.IsAnomaly));
+        var site = Assert.Single((await host.Director.ActiveAsync(system)), site => site.IsAnomaly);
         using var published = JsonDocument.Parse((await host.Content.GetAsync(site.InstanceId))!.DataJson);
         PyValue target = subject == "item"
             ? new PyLong(published.RootElement.GetProperty("siteID").GetInt64())

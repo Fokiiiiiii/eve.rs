@@ -164,6 +164,7 @@ public sealed partial class XmppChatHub
             {
                 // Release the old occupant before acknowledging the new bind. Socket cleanup can arrive after the new join.
                 LeaveAllRooms(previous);
+                XmppXml.LogFailure("stream", null, "conflict", "another XMPP stream bound for this character");
                 previous.Send($"<stream:error><conflict xmlns='{XmppXml.StreamsNamespace}'/></stream:error>");
                 previous.Close();
             }
@@ -292,9 +293,11 @@ public sealed partial class XmppChatHub
         foreach (var room in staleRooms)
             LeaveRoom(link, room);
 
+        if (changed.Contains("corpid", StringComparer.Ordinal))
+            JoinCurrentCorporationRoom(link);
+
         foreach (var (sessionKey, prefix) in new[]
         {
-            ("corpid", "corp_"),
             ("allianceid", "alliance_"),
             ("fleetid", "fleet_"),
             ("warfactionid", "faction_"),
@@ -308,7 +311,13 @@ public sealed partial class XmppChatHub
         }
     }
 
-    private static bool IsSessionScopedRoom(string room) => room.StartsWith("corp_", StringComparison.Ordinal)
+    internal void JoinCurrentCorporationRoom(XmppLink link)
+    {
+        if (CorporationRoom(SessionOf(link.CharacterId)) is { } room)
+            TryJoinRoom(link, room, Format(link.CharacterId), "", out _);
+    }
+
+    private static bool IsSessionScopedRoom(string room) => room.StartsWith(CorporationRoomPrefix, StringComparison.Ordinal)
         || room.StartsWith("alliance_", StringComparison.Ordinal)
         || room.StartsWith("fleet_", StringComparison.Ordinal)
         || room.StartsWith("faction_", StringComparison.Ordinal);
@@ -397,8 +406,8 @@ public sealed partial class XmppChatHub
 
         if (session.GetInt("allianceid") is { } allianceId && allianceId > 0)
             channels.Add($"alliance_{allianceId}");
-        if (session.GetInt("corpid") is { } corporationId && corporationId > 0)
-            channels.Add($"corp_{corporationId}");
+        if (CorporationRoom(session) is { } corporationRoom)
+            channels.Add(corporationRoom);
         if (session.GetInt("fleetid") is { } fleetId && fleetId > 0)
             channels.Add($"fleet_{fleetId}");
         if (session.GetInt("warfactionid") is { } warFactionId && warFactionId > 0)

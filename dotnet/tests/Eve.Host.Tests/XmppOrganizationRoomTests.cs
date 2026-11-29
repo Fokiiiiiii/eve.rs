@@ -77,21 +77,23 @@ public sealed class XmppOrganizationRoomTests
         memberSession.Change(("corpid", new PyInt(corporation)));
         Assert.Contains(founderOutput, stanza => stanza.Contains($"from='{room}/77'", StringComparison.Ordinal)
             && stanza.Contains("role='participant'", StringComparison.Ordinal));
-        founder.OnStanza(Parse($"<presence id='id3' to='{room}/42'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        member.OnStanza(Parse($"<presence id='id4' to='{room}/77'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        var founderJoin = Parse(Assert.Single(founderOutput, stanza => stanza.Contains("id='id3'", StringComparison.Ordinal)));
-        var memberJoin = Parse(Assert.Single(memberOutput, stanza => stanza.Contains("id='id4'", StringComparison.Ordinal)));
+        member.OnStanza(Parse("<presence to='corp_101@conference.chat.example/77' type='unavailable'/>"));
+        founder.OnStanza(Parse("<message id='id3' to='corp@conference.chat.example' type='groupchat' xml:lang='en'><body>outbound</body></message>"));
+        Assert.Contains(founderOutput, stanza => stanza.Contains("id='id3'", StringComparison.Ordinal)
+            && stanza.Contains("<body>outbound</body>", StringComparison.Ordinal));
+        Assert.Contains(memberOutput, stanza => stanza.Contains("<body>outbound</body>", StringComparison.Ordinal));
+
+        founder.OnStanza(Parse($"<presence id='id4' to='{room}/42'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        member.OnStanza(Parse($"<presence id='id5' to='CORPID_{corporation}@CONFERENCE.CHAT.EXAMPLE/77'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        var founderJoin = Parse(Assert.Single(founderOutput, stanza => stanza.Contains("id='id4'", StringComparison.Ordinal)));
+        var memberJoin = Parse(Assert.Single(memberOutput, stanza => stanza.Contains("id='id5'", StringComparison.Ordinal)));
         Assert.Equal($"{room}/42", founderJoin.Attribute("from"));
         Assert.Equal($"{room}/77", memberJoin.Attribute("from"));
         Assert.Equal("110", founderJoin.Child("x")?.Child("status")?.Attribute("code"));
         Assert.Equal("member", memberJoin.Child("x")?.Child("item")?.Attribute("affiliation"));
         Assert.Equal("110", memberJoin.Child("x")?.Child("status")?.Attribute("code"));
 
-        founder.OnStanza(Parse($"<message id='id5' to='{room}' type='groupchat' xml:lang='en'><body>outbound</body></message>"));
         member.OnStanza(Parse($"<message id='id6' to='{room}' type='groupchat' xml:lang='en'><body>reply</body></message>"));
-        Assert.Contains(founderOutput, stanza => stanza.Contains("id='id5'", StringComparison.Ordinal)
-            && stanza.Contains("<body>outbound</body>", StringComparison.Ordinal));
-        Assert.Contains(memberOutput, stanza => stanza.Contains("<body>outbound</body>", StringComparison.Ordinal));
         Assert.Contains(founderOutput, stanza => stanza.Contains("<body>reply</body>", StringComparison.Ordinal));
         Assert.Contains(memberOutput, stanza => stanza.Contains("id='id6'", StringComparison.Ordinal)
             && stanza.Contains("<body>reply</body>", StringComparison.Ordinal));
@@ -105,8 +107,12 @@ public sealed class XmppOrganizationRoomTests
             && stanza.Contains("code='403'", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void A_current_corporation_member_can_send_before_joining_on_the_chat_connection()
+    [Theory]
+    [InlineData("corp@conference.chat.example")]
+    [InlineData("corp_98000071@conference.chat.example")]
+    [InlineData("CORPID_98000071@CONFERENCE.CHAT.EXAMPLE")]
+    [InlineData("CORP_98000071@conference.chat.example")]
+    public void First_corporation_message_reaches_a_signed_in_member_before_either_explicitly_joins(string target)
     {
         var sessions = new ConnectedSessions();
         sessions.Add(Character(42, "first-token", 98_000_071, 0, 0));
@@ -117,12 +123,22 @@ public sealed class XmppOrganizationRoomTests
         var first = Connect(hub, 42, "first-token", firstOutput);
         var second = Connect(hub, 77, "second-token", secondOutput);
         const string room = "corp_98000071@conference.chat.example";
-        second.OnStanza(Parse($"<presence id='id1' to='{room}/77'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        second.OnStanza(Parse("<iq type='set' id='id1'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>"));
+        var beforeAvailability = secondOutput.Count;
+        second.OnStanza(Parse("<presence><show/></presence>"));
+        Assert.Collection(secondOutput.Skip(beforeAvailability).Select(Parse),
+            ready => Assert.Equal("77@chat.example/client-77", ready.Attribute("from")),
+            self =>
+            {
+                Assert.Equal($"{room}/77", self.Attribute("from"));
+                Assert.Equal("110", self.Child("x")?.Child("status")?.Attribute("code"));
+            });
 
-        first.OnStanza(Parse($"<message id='id2' to='{room}' type='groupchat' xml:lang='en'><body>first message</body></message>"));
+        first.OnStanza(Parse($"<message id='id2' to='{target}' type='groupchat' xml:lang='en'><body>first message</body></message>"));
 
         var echo = Parse(Assert.Single(firstOutput, stanza => stanza.Contains("id='id2'", StringComparison.Ordinal)));
         Assert.Equal("groupchat", echo.Attribute("type"));
+        Assert.Equal($"{room}/42", echo.Attribute("from"));
         Assert.Equal("first message", echo.Child("body")?.Text);
         Assert.Contains(secondOutput, stanza => stanza.Contains($"from='{room}/42'", StringComparison.Ordinal)
             && stanza.Contains("<body>first message</body>", StringComparison.Ordinal));
@@ -176,8 +192,11 @@ public sealed class XmppOrganizationRoomTests
         Join(oldSecond, secondId);
         var first = BindClient(firstId, "first-token");
         var second = BindClient(secondId, "second-token");
-        Join(first, firstId);
-        Join(second, secondId);
+
+        oldFirst.Client.OnStanza(Parse($"<message id='retired' to='{room}' type='groupchat'><body>from old stream</body></message>"));
+        Assert.Contains(oldFirst.Output, stanza => stanza.Contains("id='retired'", StringComparison.Ordinal)
+            && stanza.Contains("code='403'", StringComparison.Ordinal));
+        Assert.DoesNotContain(second.Output, stanza => stanza.Contains("<body>from old stream</body>", StringComparison.Ordinal));
 
         first.Client.OnStanza(Parse($"<message from='{firstId}@{domain}' to='{room}' type='groupchat' xml:lang='en' id='id4'><body>outbound</body></message>"));
         var echo = Parse(Assert.Single(first.Output, stanza => stanza.Contains("id='id4'", StringComparison.Ordinal)));
@@ -188,6 +207,48 @@ public sealed class XmppOrganizationRoomTests
         oldSecond.Client.OnClosed();
         second.Client.OnStanza(Parse($"<message from='{secondId}@{domain}' to='{room}' type='groupchat' xml:lang='en' id='id4'><body>reply</body></message>"));
         Assert.Contains(first.Output, stanza => stanza.Contains("<body>reply</body>", StringComparison.Ordinal));
+
+        // A late explicit join must return its own ID even though the new link is already in the room.
+        Join(first, firstId);
+        Join(second, secondId);
+    }
+
+    [Fact]
+    public void Xmpp_refusal_logs_explain_failed_checks_without_stanza_payloads()
+    {
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "valid-token", 100, 0, 0));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var client = Connect(hub, 42, "valid-token", []);
+        using var log = new StringWriter();
+        var previousError = Console.Error;
+        try
+        {
+            Console.SetError(log);
+            client.OnStanza(Parse("<presence to='CORPID_101@conference.chat.example/42'><x xmlns='http://jabber.org/protocol/muc'><password>private-password</password></x></presence>"));
+            client.OnStanza(Parse("<message type='groupchat' to='corp_101@conference.chat.example'><body>private-message</body></message>"));
+            client.OnStanza(Parse("<message type='groupchat' to='local_30000001@conference.chat.example'><body>private-message</body></message>"));
+            client.OnStanza(Parse("<message type='groupchat' to='corp@conference.other.example'><body>private-message</body></message>"));
+            client.OnStanza(Parse("<iq type='get' id='unknown' to='corp_100@conference.chat.example'><query xmlns='urn:unsupported'/></iq>"));
+            client.OnStanza(Parse("<iq type='get' id='admin' to='corp_100@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item role='participant'/></query></iq>"));
+            new XmppClientSession(hub, _ => { }, _ => { }).OnStanza(Auth(42, "private-token"));
+        }
+        finally
+        {
+            Console.SetError(previousError);
+        }
+
+        var stderr = log.ToString();
+        Assert.Contains("stanza=presence room=CORPID_101 condition=not-authorized reason=room join: corporation membership mismatch", stderr);
+        Assert.Contains("stanza=message room=corp_101 condition=forbidden reason=corporation membership mismatch", stderr);
+        Assert.Contains("stanza=message room=local_30000001 condition=forbidden reason=character is not an occupant", stderr);
+        Assert.Contains("stanza=message room=corp condition=feature-not-implemented reason=room JID does not use the configured conference domain", stderr);
+        Assert.Contains("stanza=iq room=corp_100 condition=feature-not-implemented reason=unsupported IQ", stderr);
+        Assert.Contains("stanza=iq room=corp_100 condition=feature-not-implemented reason=room administrator or chat staff authority is required", stderr);
+        Assert.Contains("stanza=auth room=- condition=not-authorized reason=SASL credentials", stderr);
+        Assert.DoesNotContain("private-password", stderr);
+        Assert.DoesNotContain("private-message", stderr);
+        Assert.DoesNotContain("private-token", stderr);
     }
 
     [Fact]

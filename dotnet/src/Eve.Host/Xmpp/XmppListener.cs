@@ -151,6 +151,7 @@ public sealed class XmppListener : IAsyncDisposable
             }
             catch (XmppStreamException error)
             {
+                XmppXml.LogFailure("stream", null, error.Condition, "stream parser refused the XML or a stream limit was exceeded");
                 connection.CloseWith(error.Condition);
                 return;
             }

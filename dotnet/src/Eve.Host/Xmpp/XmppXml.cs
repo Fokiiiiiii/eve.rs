@@ -17,6 +17,13 @@ public static class XmppXml
 
     internal static string IdAttribute(string? id) => id is null ? "" : $" id='{Escape(id)}'";
 
+    internal static void LogFailure(string kind, string? room, string condition, string reason)
+    {
+        var safeRoom = string.IsNullOrEmpty(room) ? "-"
+            : room.Length <= 96 && room.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ? room : "<invalid>";
+        Console.Error.WriteLine($"eve-host: XMPP stanza={kind} room={safeRoom} condition={condition} reason={reason}");
+    }
+
     /// <summary>Escapes text for an element body or an attribute value (both quote kinds).</summary>
     public static string Escape(string value)
     {

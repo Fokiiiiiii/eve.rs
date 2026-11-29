@@ -20,6 +20,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
     private Phase _phase = Phase.AwaitingSasl;
     private long _characterId;
     private XmppLink? _link;
+    private bool _announcedAvailability;
 
     /// <summary>True once SASL succeeded: the connection then has no idle deadline.</summary>
     public bool Authenticated => _phase != Phase.AwaitingSasl;
@@ -49,6 +50,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
     {
         if (_phase != Phase.Bound && element.Name is "presence" or "message")
         {
+            LogStanzaFailure(element, "not-authorized", "XMPP resource has not been bound");
             closeWith("not-authorized");
             return;
         }
@@ -69,7 +71,10 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
                 break;
             default:
                 if (_phase != Phase.Bound)
+                {
+                    XmppXml.LogFailure("stream", null, "not-authorized", "unexpected element before resource binding");
                     closeWith("not-authorized");
+                }
                 break;
         }
     }
@@ -77,91 +82,128 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
     private void OnPresence(XmppElement stanza)
     {
         var target = stanza.Attribute("to");
-        if (target is null && stanza.Attribute("type") is null or "unavailable")
-            return; // Initial availability is not a room join.
-
-        if (_link is not { } link || !TryRoomAddress(target, out var room, out var nickname, requireNickname: true))
+        var type = stanza.Attribute("type");
+        if (target is null && type is null or "unavailable")
         {
-            StanzaError(stanza, "cancel", "item-not-found");
+            if (type is null && !_announcedAvailability && _link is { } ready)
+            {
+                _announcedAvailability = true;
+                var jid = XmppXml.Escape(ready.Jid);
+                // The retail handler announces login on the first response after sending initial presence.
+                send($"<presence from='{jid}' to='{jid}'/>");
+                hub.JoinCurrentCorporationRoom(ready);
+            }
             return;
         }
 
-        if (stanza.Attribute("type") == "unavailable")
+        if (_link is not { } link)
+        {
+            StanzaError(stanza, "cancel", "item-not-found", "no bound XMPP link");
+            return;
+        }
+        if (RoomAddressRefusal(target, out var room, out var nickname, requireNickname: true) is { } addressRefusal)
+        {
+            StanzaError(stanza, "cancel", "item-not-found", addressRefusal);
+            return;
+        }
+        room = hub.ResolveRoomName(link, room);
+
+        if (type == "unavailable")
         {
             hub.LeaveRoom(link, room);
             return;
         }
 
         var password = stanza.Child("x")?.Child("password")?.Text ?? "";
-        if (!hub.TryJoinRoom(link, room, nickname, password, out _, stanza.Attribute("id")))
-            StanzaError(stanza, "auth", "not-authorized");
+        if (hub.JoinRoomRefusal(link, room, nickname, password, out _, stanza.Attribute("id")) is { } refusal)
+            StanzaError(stanza, "auth", "not-authorized", $"room join: {refusal}");
     }
 
     private async ValueTask OnMessageAsync(XmppElement stanza, CancellationToken cancellationToken)
     {
-        if (_link is not { } link || !TryRoomAddress(stanza.Attribute("to"), out var room, out _, requireNickname: false))
+        if (_link is not { } link)
         {
-            StanzaError(stanza, "cancel", "feature-not-implemented");
+            StanzaError(stanza, "cancel", "feature-not-implemented", "no bound XMPP link");
             return;
         }
+        if (RoomAddressRefusal(stanza.Attribute("to"), out var room, out _, requireNickname: false) is { } addressRefusal)
+        {
+            StanzaError(stanza, "cancel", "feature-not-implemented", addressRefusal);
+            return;
+        }
+        room = hub.ResolveRoomName(link, room);
 
         var invite = stanza.Child("x")?.Child("invite");
         if (invite is not null)
         {
             var target = invite.Attribute("to")?.Split('@')[0];
             var reason = invite.Child("reason")?.Text ?? "";
-            if (!long.TryParse(target, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var targetCharacterId)
-                || !await hub.InvitePrivateParticipantAsync(link, room, targetCharacterId, reason, cancellationToken))
-                StanzaError(stanza, "cancel", "not-allowed");
+            if (!long.TryParse(target, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var targetCharacterId))
+                StanzaError(stanza, "cancel", "not-allowed", "invite target has no numeric character ID");
+            else if (await hub.PrivateInviteRefusalAsync(link, room, targetCharacterId, reason, cancellationToken) is { } refusal)
+                StanzaError(stanza, "cancel", "not-allowed", refusal);
             return;
         }
 
         if (stanza.Attribute("type") != "groupchat")
         {
-            StanzaError(stanza, "cancel", "feature-not-implemented");
+            StanzaError(stanza, "cancel", "feature-not-implemented", "message type is not groupchat or an invite");
             return;
         }
         if (stanza.Child("subject") is { } subject)
         {
-            if (!await hub.SetRoomMotdAsync(link, room, subject.Text, cancellationToken).ConfigureAwait(false))
-                StanzaError(stanza, "auth", "not-allowed");
+            if (await hub.SetRoomMotdRefusalAsync(link, room, subject.Text, cancellationToken).ConfigureAwait(false) is { } refusal)
+                StanzaError(stanza, "auth", "not-allowed", refusal);
             return;
         }
         var body = stanza.Child("body")?.Text ?? "";
-        switch (await hub.SendRoomMessageAsync(link, room, body, stanza.Attribute("id"), cancellationToken))
+        var (result, detail) = await hub.SendRoomMessageAsync(link, room, body, stanza.Attribute("id"), cancellationToken);
+        switch (result)
         {
             case XmppChatHub.RoomMessageResult.Invalid:
-                StanzaError(stanza, "wait", "resource-constraint", "Invalid message body");
+                StanzaError(stanza, "wait", "resource-constraint", detail, "Invalid message body");
                 break;
             case XmppChatHub.RoomMessageResult.Forbidden:
-                StanzaError(stanza, "auth", "forbidden");
+                StanzaError(stanza, "auth", "forbidden", detail);
                 break;
             case XmppChatHub.RoomMessageResult.RateLimited:
-                StanzaError(stanza, "wait", "resource-constraint", "Rate limited");
+                StanzaError(stanza, "wait", "resource-constraint", detail, "Rate limited");
                 break;
         }
     }
 
-    private bool TryRoomAddress(string? address, out string room, out string nickname, bool requireNickname)
+    private string? RoomAddressRefusal(string? address, out string room, out string nickname, bool requireNickname)
     {
         room = "";
         nickname = "";
         if (address is null)
-            return false;
+            return "missing room JID";
         var at = address.IndexOf('@');
-        var slash = address.IndexOf('/', at + 1);
+        var slash = address.IndexOf('/');
         var domainEnd = slash < 0 ? address.Length : slash;
-        if (at <= 0 || domainEnd <= at + 1 || !hub.IsConferenceDomain(address[(at + 1)..domainEnd])
-            || requireNickname && (slash < 0 || slash == address.Length - 1))
-            return false;
+        if (at <= 0 || domainEnd <= at + 1)
+            return "malformed room JID";
+        if (!hub.IsConferenceDomain(address[(at + 1)..domainEnd]))
+            return "room JID does not use the configured conference domain";
+        if (requireNickname && (slash < 0 || slash == address.Length - 1))
+            return "room presence JID is missing an occupant nickname";
         room = address[..at];
         if (slash >= 0)
             nickname = address[(slash + 1)..];
-        return true;
+        return null;
     }
 
-    private void StanzaError(XmppElement stanza, string errorType, string condition, string? text = null)
+    private static void LogStanzaFailure(XmppElement stanza, string condition, string reason, string? roomAddress = null)
     {
+        var address = roomAddress ?? stanza.Attribute("to");
+        var room = address is not null && (roomAddress is not null || address.Contains('@'))
+            ? XmppXml.Local(XmppXml.Bare(address)) : null;
+        XmppXml.LogFailure(stanza.Name, room, condition, reason);
+    }
+
+    private void StanzaError(XmppElement stanza, string errorType, string condition, string reason, string? text = null)
+    {
+        LogStanzaFailure(stanza, condition, reason);
         var idAttribute = XmppXml.IdAttribute(stanza.Attribute("id"));
         var source = XmppXml.Escape(stanza.Attribute("to") ?? hub.Settings.Domain);
         var from = _link?.Jid;
@@ -199,18 +241,29 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
     {
         if (_phase != Phase.AwaitingSasl)
         {
+            XmppXml.LogFailure("auth", null, "not-authorized", "SASL was already completed on this stream");
             closeWith("not-authorized");
             return;
         }
-        if (element.Attribute("mechanism") != "PLAIN" || element.Text.Length > MaxAuthenticationTextChars)
+        if (element.Attribute("mechanism") != "PLAIN")
         {
-            Fail("invalid-mechanism");
+            Fail("invalid-mechanism", "unsupported SASL mechanism");
+            return;
+        }
+        if (element.Text.Length > MaxAuthenticationTextChars)
+        {
+            Fail("invalid-mechanism", "SASL payload exceeds length limit");
             return;
         }
         if (!TryDecodePlain(element.Text, out var user, out var token) || !long.TryParse(user, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var characterId)
-            || characterId <= 0 || !hub.Authenticate(characterId, token))
+            || characterId <= 0)
         {
-            Fail("not-authorized");
+            Fail("not-authorized", "invalid SASL PLAIN payload or character ID");
+            return;
+        }
+        if (!hub.Authenticate(characterId, token))
+        {
+            Fail("not-authorized", "SASL credentials did not match an active character session");
             return;
         }
         _characterId = characterId;
@@ -219,8 +272,9 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
         send($"<success xmlns='{XmppXml.SaslNamespace}'/>");
     }
 
-    private void Fail(string condition)
+    private void Fail(string condition, string reason)
     {
+        XmppXml.LogFailure("auth", null, condition, reason);
         send($"<failure xmlns='{XmppXml.SaslNamespace}'><{condition}/></failure>");
         closeWith(null);
     }
@@ -232,7 +286,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
         var child = iq.Children.FirstOrDefault();
         if (_phase == Phase.AwaitingSasl)
         {
-            Error(iq, "auth", "not-authorized");
+            Error(iq, "auth", "not-authorized", "IQ received before SASL authentication");
             return;
         }
         if (type is "set" && child?.Name == "bind" && _phase == Phase.AwaitingBind)
@@ -242,7 +296,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
             var link = await hub.BindAsync(_characterId, resource, send, () => closeWith(null), cancellationToken).ConfigureAwait(false);
             if (link is null)
             {
-                Error(iq, "cancel", "item-not-found");
+                Error(iq, "cancel", "item-not-found", "authenticated character has no current game session to bind");
                 return;
             }
             _link = link;
@@ -272,20 +326,20 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
             var roomAddress = child.Attribute("room") ?? "";
             var room = "";
             var hasRoom = !roomAddress.Contains('/') && hub.TryNormalizeRoomAddress(roomAddress, out room);
-            if (type == "get" && child.Attribute("xmlns") == "urn:xmpp:expiring_record#search")
+            var reason = hasRoom ? "unsupported temporary restriction IQ type and namespace" : "invalid room JID for temporary restrictions";
+            if (hasRoom && type == "get" && child.Attribute("xmlns") == "urn:xmpp:expiring_record#search")
             {
                 var category = child.Attribute("category")?.ToLowerInvariant() ?? "";
-                var items = hasRoom
-                    ? await hub.PlayerRoomTemporaryRestrictionsXmlAsync(restrictionLink, room, category, cancellationToken).ConfigureAwait(false)
-                    : null;
-                if (items is not null)
+                var (items, refusal) = await hub.ReadPlayerRoomTemporaryRestrictionsAsync(restrictionLink, room, category, cancellationToken).ConfigureAwait(false);
+                if (refusal is null)
                 {
                     var canonicalRoom = $"{room}@{hub.ConferenceDomain}";
                     send($"<iq type='result' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(hub.Settings.Domain)}' to='{XmppXml.Escape(restrictionLink.Jid)}'><query xmlns='urn:xmpp:expiring_record#search' room='{XmppXml.Escape(canonicalRoom)}' category='{XmppXml.Escape(category)}'>{items}</query></iq>");
                     return;
                 }
+                reason = refusal;
             }
-            else if (type == "set" && child.Attribute("xmlns") == "urn:xmpp:expiring_record")
+            else if (hasRoom && type == "set" && child.Attribute("xmlns") == "urn:xmpp:expiring_record")
             {
                 var jid = child.Attribute("jid") ?? "";
                 var jidAt = jid.IndexOf('@');
@@ -296,17 +350,24 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
                 var action = child.Attribute("action")?.ToLowerInvariant() ?? "";
                 var hasDuration = long.TryParse(child.Attribute("duration"), System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var durationSeconds);
-                if (hasRoom && long.TryParse(targetIdText, System.Globalization.NumberStyles.None,
+                var validTargetAndAction = long.TryParse(targetIdText, System.Globalization.NumberStyles.None,
                         System.Globalization.CultureInfo.InvariantCulture, out var targetCharacterId)
                     && targetCharacterId > 0 && action is "set" or "delete"
-                    && (action == "delete" || hasDuration && durationSeconds > 0)
-                    && await hub.SetPlayerRoomTemporaryRestrictionAsync(restrictionLink, room, targetCharacterId,
-                        category, action, hasDuration ? durationSeconds : 0, cancellationToken).ConfigureAwait(false))
+                    && (action == "delete" || hasDuration && durationSeconds > 0);
+                reason = "invalid temporary restriction target, action or duration";
+                if (validTargetAndAction)
                 {
-                    send($"<iq type='result' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(hub.Settings.Domain)}' to='{XmppXml.Escape(restrictionLink.Jid)}'/>");
-                    return;
+                    var refusal = await hub.SetPlayerRoomTemporaryRestrictionRefusalAsync(restrictionLink, room, targetCharacterId,
+                        category, action, hasDuration ? durationSeconds : 0, cancellationToken).ConfigureAwait(false);
+                    if (refusal is null)
+                    {
+                        send($"<iq type='result' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(hub.Settings.Domain)}' to='{XmppXml.Escape(restrictionLink.Jid)}'/>");
+                        return;
+                    }
+                    reason = refusal;
                 }
             }
+            LogStanzaFailure(iq, "not-authorized", reason, roomAddress);
             send($"<iq type='error' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(hub.Settings.Domain)}' to='{XmppXml.Escape(restrictionLink.Jid)}'>{ErrorPayload("cancel", "not-authorized")}</iq>");
             return;
         }
@@ -322,33 +383,42 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
                 && string.Equals(targetJid[(targetAt + 1)..], adminSetLink.Domain, StringComparison.OrdinalIgnoreCase)
                 ? targetJid[..targetAt]
                 : targetJid is null ? item?.Attribute("nick") : null;
-            if (at > 0 && hub.IsConferenceDomain(to[(at + 1)..]) && item is not null
-                && long.TryParse(targetIdText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var targetCharacterId)
-                && targetCharacterId > 0
-                && await hub.SetPlayerRoomAdminItemAsync(adminSetLink, to[..at], targetCharacterId, item, cancellationToken).ConfigureAwait(false))
+            if (at <= 0 || !hub.IsConferenceDomain(to[(at + 1)..]) || item is null
+                || !long.TryParse(targetIdText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var targetCharacterId)
+                || targetCharacterId <= 0)
+            {
+                Error(iq, "auth", "not-allowed", "invalid room JID or character target for room administration");
+                return;
+            }
+            var refusal = await hub.SetPlayerRoomAdminItemRefusalAsync(adminSetLink, to[..at], targetCharacterId, item, cancellationToken).ConfigureAwait(false);
+            if (refusal is null)
             {
                 send($"<iq type='result' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(to)}' to='{XmppXml.Escape(adminSetLink.Jid)}'/>");
                 return;
             }
-            Error(iq, "auth", "not-allowed");
+            Error(iq, "auth", "not-allowed", refusal);
             return;
         }
+        var unsupportedReason = "unsupported IQ type or payload";
         if (type == "get" && child?.Name == "query" && child.Attribute("xmlns") == "http://jabber.org/protocol/muc#admin"
             && _phase == Phase.Bound && _link is { } adminQueryLink)
         {
             var to = iq.Attribute("to") ?? "";
             var at = to.IndexOf('@');
             var item = child.Child("item");
+            unsupportedReason = "invalid room JID or missing item for room administration query";
             if (at > 0 && hub.IsConferenceDomain(to[(at + 1)..]) && item is not null)
             {
                 var queryAttribute = item.Attribute("affiliation") is not null ? "affiliation" : "role";
                 var queryValue = item.Attribute(queryAttribute) ?? "";
                 var room = to[..at];
-                if (hub.TryGetLocalRoomAdminItemsXml(adminQueryLink, room, queryAttribute, queryValue, out var items))
+                var refusal = hub.ReadRoomAdminItemsRefusal(adminQueryLink, room, queryAttribute, queryValue, out var items);
+                if (refusal is null)
                 {
                     send($"<iq type='result' id='{XmppXml.Escape(id)}'><query xmlns='http://jabber.org/protocol/muc#admin'>{items}</query></iq>");
                     return;
                 }
+                unsupportedReason = refusal;
             }
         }
         if ((type is "get" or "set") && child?.Name == "query" && child.Attribute("xmlns") == "http://jabber.org/protocol/muc#owner"
@@ -356,26 +426,33 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
         {
             var to = iq.Attribute("to") ?? "";
             var at = to.IndexOf('@');
+            var reason = "invalid room JID for room owner request";
             if (at > 0 && !to.Contains('/') && hub.IsConferenceDomain(to[(at + 1)..]) && hub.TryNormalizeRoomAddress(to, out var room))
             {
-                if (type == "get" && hub.TryGetPlayerRoomConfigXml(ownerLink, room, out var config))
+                if (type == "get")
                 {
-                    send($"<iq type='result' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(to)}' to='{XmppXml.Escape(ownerLink.Jid)}'>{config}</iq>");
-                    return;
+                    var refusal = hub.ReadPlayerRoomConfigRefusal(ownerLink, room, out var config);
+                    if (refusal is null)
+                    {
+                        send($"<iq type='result' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(to)}' to='{XmppXml.Escape(ownerLink.Jid)}'>{config}</iq>");
+                        return;
+                    }
+                    reason = refusal;
                 }
-                if (type == "set")
+                else
                 {
-                    var changed = child.Child("destroy") is not null
-                        ? await hub.DestroyPlayerRoomAsync(ownerLink, room, cancellationToken).ConfigureAwait(false)
-                        : await hub.ConfigurePlayerRoomAsync(ownerLink, room, child, cancellationToken).ConfigureAwait(false);
-                    if (changed)
+                    var refusal = child.Child("destroy") is not null
+                        ? await hub.DestroyPlayerRoomRefusalAsync(ownerLink, room, cancellationToken).ConfigureAwait(false)
+                        : await hub.ConfigurePlayerRoomRefusalAsync(ownerLink, room, child, cancellationToken).ConfigureAwait(false);
+                    if (refusal is null)
                     {
                         send($"<iq type='result' id='{XmppXml.Escape(id)}' from='{XmppXml.Escape(to)}' to='{XmppXml.Escape(ownerLink.Jid)}'/>");
                         return;
                     }
+                    reason = refusal;
                 }
             }
-            Error(iq, "auth", "not-allowed");
+            Error(iq, "auth", "not-allowed", reason);
             return;
         }
         if (type == "get" && child?.Name == "query" && _phase == Phase.Bound && _link is { } bound)
@@ -399,11 +476,12 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
                 return;
             }
         }
-        Error(iq, "cancel", "feature-not-implemented");
+        Error(iq, "cancel", "feature-not-implemented", unsupportedReason);
     }
 
-    private void Error(XmppElement iq, string errorType, string condition)
+    private void Error(XmppElement iq, string errorType, string condition, string reason)
     {
+        LogStanzaFailure(iq, condition, reason);
         var id = iq.Attribute("id") ?? "";
         var to = iq.Attribute("from");
         var toAttribute = to is null ? "" : $" to='{XmppXml.Escape(to)}'";

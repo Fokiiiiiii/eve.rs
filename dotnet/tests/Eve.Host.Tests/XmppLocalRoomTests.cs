@@ -94,7 +94,10 @@ public sealed class XmppLocalRoomTests
 
         var beforeInitialPresence = output.Count;
         client.OnStanza(Parse("<presence><show/></presence>"));
-        Assert.Equal(beforeInitialPresence, output.Count);
+        var availability = Parse(Assert.Single(output.Skip(beforeInitialPresence)));
+        Assert.Equal("presence", availability.Name);
+        Assert.Equal("42@chat.example/client-42", availability.Attribute("from"));
+        Assert.Equal(availability.Attribute("from"), availability.Attribute("to"));
 
         client.OnStanza(Parse("<presence from='42@chat.example/r' to='local_30000143@conference.chat.example/Alpha'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
 

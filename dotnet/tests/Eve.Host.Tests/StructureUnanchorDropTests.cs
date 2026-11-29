@@ -41,6 +41,7 @@ public sealed class StructureUnanchorDropTests
     {
         const long characterId = 140_000_011;
         const long now = 1_800_000_000_000;
+        const long remoteStructureId = StructureId + 10;
         const int deedFlag = 180;
         await using var fixture = await Fixture.CreateAsync(coreInstall: true);
         var items = fixture.Items;
@@ -77,7 +78,7 @@ public sealed class StructureUnanchorDropTests
             wrong = await items.CreateAsync(connection, transaction, new NewItem(otherCoreType, characterId, StructureId, ItemFlags.Hangar));
             nonDeed = await items.CreateAsync(connection, transaction, new NewItem(Tritanium, characterId, StructureId, ItemFlags.Hangar));
             foreign = await items.CreateAsync(connection, transaction, new NewItem(coreType, characterId + 1, StructureId, ItemFlags.Hangar));
-            remote = await items.CreateAsync(connection, transaction, new NewItem(coreType, characterId, StructureId + 10, ItemFlags.Hangar));
+            remote = await items.CreateAsync(connection, transaction, new NewItem(coreType, characterId, remoteStructureId, ItemFlags.Hangar));
             await transaction.CommitAsync();
         }
 
@@ -111,7 +112,7 @@ public sealed class StructureUnanchorDropTests
         await Assert.ThrowsAsync<MachoWrappedException>(() => Add(wrong).AsTask());
         await Assert.ThrowsAsync<MachoWrappedException>(() => Add(nonDeed).AsTask());
         await Assert.ThrowsAsync<MachoWrappedException>(() => Add(foreign).AsTask());
-        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(remote, StructureId + 10).AsTask());
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(remote, remoteStructureId).AsTask());
         session.Set("corpid", new PyLong(CorporationId + 1));
         await Assert.ThrowsAsync<MachoWrappedException>(() => Add(stack, sourceId).AsTask());
         session.Set("corpid", new PyLong(CorporationId));
@@ -150,9 +151,18 @@ public sealed class StructureUnanchorDropTests
         Assert.Equal(StructureState.ShieldVulnerable, repaired.State);
         Assert.Equal(UpkeepState.LowPower, repaired.Upkeep);
 
+        if (destroy)
+        {
+            // The ownership test's spare core would otherwise be legitimate destruction loot.
+            await using var connection = await fixture.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await items.MoveAsync(connection, transaction, foreign, remoteStructureId, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+
         var drop = destroy ? (await fixture.CompleteDestructionAsync())! : await fixture.CompleteAsync();
         var dropped = Assert.Single(await items.InContainerAsync(drop.FittingsContainerItemId), item => item.TypeId == coreType);
-        Assert.Equal((core.Id, ItemFlags.Hangar), (dropped.Id, dropped.Flag));
+        Assert.Equal((core.Id, ItemFlags.Hangar, 1L), (dropped.Id, dropped.Flag, dropped.Quantity));
     }
 
     private static (string?, string?) CoreNotification(PyValue packet)

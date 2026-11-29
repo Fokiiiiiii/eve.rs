@@ -87,11 +87,12 @@ public class CommandBurstHostTests
     public async Task Rapid_deployment_buffs_a_fleet_members_afterburner_without_changing_unpropelled_speed()
     {
         const int skirmishCommandBurst = 42530, rapidDeployment = 42840, rapidDeploymentBuff = 22;
-        const int afterburner = 439;
+        const int afterburner = 439, tristan = 593;
         await using var rig = await Rig.CreateAsync();
+        await rig.Statics.EnsureTypesAsync([tristan]);
         var source = await FlyingWithAsync(rig, skirmishCommandBurst);
         var ally = await DroneHostTests.FlyingWithADroneAsync(
-            rig, characterName: Guid.NewGuid().ToString("N")[..12], sessionId: 2, shipTypeId: 587);
+            rig, characterName: Guid.NewGuid().ToString("N")[..12], sessionId: 2, shipTypeId: tristan);
         var propulsion = await FitOnlineMidSlotModuleAsync(rig, ally, afterburner);
         await LoadChargeAsync(rig, source, rapidDeployment);
         rig.Space.FleetIdOfAsync = (_, _) => Task.FromResult<long?>(FleetId);

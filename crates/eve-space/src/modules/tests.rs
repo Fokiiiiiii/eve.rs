@@ -3847,7 +3847,8 @@ fn a_command_burst_pulses_on_activation_and_at_each_new_cycle() {
     assert!(burst_asks(&waiting).iter().all(|(id, _)| *id == cycle), "{waiting:?}");
     assert!(!waiting.iter().any(|o| matches!(o, Out::ChargeSpent { .. })));
 
-    let grant = |cycle_id| ModuleWorkAnswer { target_id: 0, cycle_id, accepted: true, reason: "", depleted: false };
+    let grant =
+        |cycle_id| ModuleWorkAnswer { target_id: 0, cycle_id, accepted: true, reason: "", depleted: false };
     assert!(scene.module_work_result(A, MODULE, grant(cycle), later).is_empty());
     assert!(scene.module_work_result(A, MODULE, grant(cycle), later).is_empty(), "duplicate grant");
     let (before_boundary, at) = poll_until(&mut scene, later, 49.0);

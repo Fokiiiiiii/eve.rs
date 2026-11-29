@@ -101,14 +101,19 @@ impl Scene {
     }
 
     pub fn leave(&mut self, session: SessionId, why: Departure, now: i64) -> Option<Vec<Out>> {
+        let leaves_hull = matches!(why, Departure::Ejected | Departure::Boarded);
         let mut out = self.clear_tether_policy(session, now);
         if let Some(structure_id) = self.controlled_structure_id(session) {
             out.extend(self.teardown_controlled_structure(session, structure_id, now));
             self.controlled_structures.remove(&session);
-            if !matches!(why, Departure::Ejected | Departure::Boarded) {
+            if !leaves_hull {
                 self.widowed.remove(&session);
             }
             return Some(out);
+        }
+        if leaves_hull && self.pilots.contains_key(&session) {
+            self.settle_pilot(session, now);
+            out = self.with_backlog(out);
         }
         let mut pilot = self.pilots.remove(&session)?;
         self.tournament.departed(
@@ -126,7 +131,7 @@ impl Scene {
         let logoff_at = matches!(why, Departure::LoggedOff).then_some(pilot.ship.position);
         out.extend(self.release_drones(session, logoff_at, now));
 
-        if matches!(why, Departure::Ejected | Departure::Boarded) {
+        if leaves_hull {
             let fake_session = (1_u64 << 61).saturating_add(self.next_entry());
             // Preserve the client's ballpark while its active ship changes.
             if pilot.bound {
@@ -153,9 +158,22 @@ impl Scene {
             pilot.ship.spec.security_status = 0.0;
             pilot.flight = None;
             pilot.ship.course = Course::Stop;
+            let position = pilot.ship.position;
+            let velocity = pilot.ship.velocity;
             let stamp = self.next_stamp(now);
             let actions = vec![
                 payload::action(stamp, "SetBallInteractive", [id(ship_id), int(0)]),
+                // Start the braking coast for every viewer from the same position and velocity.
+                payload::action(
+                    stamp,
+                    "SetBallPosition",
+                    with_id(&id(ship_id), vector(position.x, position.y, position.z)),
+                ),
+                payload::action(
+                    stamp,
+                    "SetBallVelocity",
+                    with_id(&id(ship_id), vector(velocity.x, velocity.y, velocity.z)),
+                ),
                 payload::action(stamp, "Stop", [id(ship_id)]),
                 payload::ship_slim_item_change(stamp, &pilot.ship),
             ];

@@ -531,7 +531,8 @@ public sealed class SpaceProbeScans
         }
         foreach (var (key, probe) in dict.Entries)
         {
-            if (Number(key) is not { } id || probe is not PyObject { Name: PyStr { Value: "util.KeyVal" or "utillib.KeyVal" }, Args: PyDict fields })
+            if (Number(key) is not { } id || probe is not PyObject { Name: var name, Args: PyDict fields }
+                || Eve.Macho.JsSemantics.StringValue(name) is not ("util.KeyVal" or "utillib.KeyVal"))
             {
                 continue;
             }

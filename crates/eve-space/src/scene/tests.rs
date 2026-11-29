@@ -98,11 +98,15 @@ fn eject_refreshes_the_abandoned_ball_for_the_former_pilot_and_observers() {
     let position = [100.0, 0.0, 0.0];
     let direction = [1.0, 0.0, 0.0];
     scene.enter_in_space(SESSION, hull.clone(), position, direction, NOON).unwrap();
-    scene.enter_in_space(observer_session, observer, [500.0, 0.0, 0.0], direction, NOON).unwrap();
+    scene.enter_in_space(observer_session, observer, [-500.0, 0.0, 0.0], direction, NOON).unwrap();
     scene.bind(SESSION, NOON);
     scene.bind(observer_session, NOON);
+    scene.command(SESSION, Command::GotoDirection(Vec3::new(1.0, 0.0, 0.0)), NOON);
 
     let now = NOON + seconds(1);
+    let mut at_ejection = scene.ship(SESSION, NOON).unwrap().clone();
+    motion::advance(&mut at_ejection, 1.0, None);
+    assert!(at_ejection.velocity.x > 0.0);
     let updates = scene.leave(SESSION, Departure::Ejected, now).unwrap();
     for viewer in [SESSION, observer_session] {
         let actions: Vec<_> = updates
@@ -111,6 +115,21 @@ fn eject_refreshes_the_abandoned_ball_for_the_former_pilot_and_observers() {
             .flat_map(actions_of)
             .collect();
         assert!(actions.iter().any(|(name, args)| name == "SetBallInteractive" && args == &[Value::Int(0)]));
+        let position = at_ejection.position;
+        let velocity = at_ejection.velocity;
+        let movement: Vec<_> = actions
+            .iter()
+            .filter(|(name, _)| matches!(name.as_str(), "SetBallPosition" | "SetBallVelocity" | "Stop"))
+            .map(|(name, args)| (name.as_str(), args.as_slice()))
+            .collect();
+        assert_eq!(
+            movement,
+            [
+                ("SetBallPosition", &vector(position.x, position.y, position.z)[..]),
+                ("SetBallVelocity", &vector(velocity.x, velocity.y, velocity.z)[..]),
+                ("Stop", &[][..]),
+            ]
+        );
         let (_, args) =
             actions.iter().find(|(name, _)| name == "OnSlimItemChange").expect("hull slim update");
         let [Value::Object { args: fields, .. }] = args.as_slice() else { panic!("{args:?}") };
@@ -127,16 +146,23 @@ fn eject_refreshes_the_abandoned_ball_for_the_former_pilot_and_observers() {
     capsule.type_id = 670;
     capsule.group_id = 29;
     capsule.modules.clear();
-    scene.respawn(SESSION, capsule, Vec3::new(300.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), now).unwrap();
+    scene.respawn(SESSION, capsule, Vec3::new(-150.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), now).unwrap();
     let in_view = scene.ships_in_view(SESSION);
     let abandoned =
         in_view.iter().find(|ship| ship.spec.ship_id == hull.ship_id).expect("hull stays in view");
     let interactive = eve_destiny::ball::flag::IS_INTERACTIVE;
     assert_eq!(abandoned.ball().free_ball_flags() & interactive, 0);
 
-    scene.leave(SESSION, Departure::Boarded, now + 1).unwrap();
-    scene.respawn(SESSION, hull, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), now + 1).unwrap();
-    assert_ne!(scene.ship(SESSION, now + 1).unwrap().ball().free_ball_flags() & interactive, 0);
+    let unpiloted = scene.unpiloted[&hull.ship_id];
+    let coasting = scene.ship(unpiloted, now + seconds(1)).unwrap();
+    assert!(coasting.position.x > at_ejection.position.x);
+    assert!(coasting.velocity.x > 0.0 && coasting.velocity.x < at_ejection.velocity.x);
+    let later = now + seconds(60);
+    assert!(scene.ship(unpiloted, later).unwrap().velocity.x.abs() < 0.1);
+
+    scene.leave(SESSION, Departure::Boarded, later).unwrap();
+    scene.respawn(SESSION, hull, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), later).unwrap();
+    assert_ne!(scene.ship(SESSION, later).unwrap().ball().free_ball_flags() & interactive, 0);
 }
 
 #[test]

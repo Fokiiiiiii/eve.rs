@@ -495,7 +495,8 @@ public class ScanProbeHostTests
                 ("destination", new PyTuple([.. spread[i].Select(x => (PyValue)new PyReal(x))])),
                 ("rangeStep", new PyInt(1)),
                 ("state", new PyInt(1))))))]);
-        await rig.ProbeScans.RequestScansAsync(session, request, CancellationToken.None);
+        var decoded = MarshalCodec.Decode(MarshalCodec.Encode(request));
+        await rig.ProbeScans.RequestScansAsync(session, decoded, CancellationToken.None);
         Assert.DoesNotContain(Events.Of(session), e => e.Name is "OnProbeStateChanged" or "OnProbeWarpStart");
         session.RunAfterResponse();
 
@@ -517,11 +518,15 @@ public class ScanProbeHostTests
         rig.Now += 1_250;
         await rig.Scheduler.RunDueAsync();
         var started = Events.Of(session);
-        Assert.Equal(4, started.Count(e => e.Name == "OnProbeWarpEnd"));
         var begun = Assert.Single(started, e => e.Name == "OnSystemScanStarted");
+        Assert.Equal(
+            Enumerable.Repeat("OnProbeWarpEnd", probes.Length).Append("OnSystemScanStarted"),
+            started.Where(e => e.Name is "OnProbeWarpEnd" or "OnSystemScanStarted").Select(e => e.Name));
+        Assert.DoesNotContain(started, e => e.Name == "OnSystemScanStopped");
         var scanningProbes = Assert.IsType<PyDict>(begun.Args[2]);
         for (var i = 0; i < probes.Length; i++)
         {
+            Assert.Single(started, e => e.Name == "OnProbeWarpEnd" && Events.Number(e.Args[0]) == probes[i]);
             var probe = Assert.Single(scanningProbes.Entries, e => Events.Number(e.Key) == probes[i]);
             Assert.Equal(spread[i], Vector(Field(probe.Value, "pos")));
         }
@@ -532,7 +537,10 @@ public class ScanProbeHostTests
 
         rig.Now += 7_500;
         await rig.Scheduler.RunDueAsync();
-        var (results, absent) = ResultsTold(Events.Of(session));
+        var finished = Events.Of(session);
+        var stopped = Assert.Single(finished, e => e.Name == "OnSystemScanStopped");
+        Assert.Equal(probes, Items(stopped.Args[0]).Select(Events.Number));
+        var (results, absent) = ResultsTold(finished);
         Assert.Empty(absent);
         var row = Assert.Single(results, r => Events.Number(Field(r, "id")) == ShipInSystem);
         Assert.Equal(1.0, Real(Field(row, "certainty")), 6);

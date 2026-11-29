@@ -1310,7 +1310,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         if (call.Session.CharacterId is not { } actor || await Current(call) is not { } corp)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var batch = call.Arg(0);
-        var rowset = batch is PyObject { Name: PyStr { Value: "eve.common.script.sys.rowset.Rowset" } } value ? value : null;
+        var rowset = batch is PyObject value && MemberUpdateText(value.Name) == "eve.common.script.sys.rowset.Rowset" ? value : null;
         var requested = rowset is null ? RequiredBatchItems(batch) : MemberUpdateRowsetLines(rowset);
         if (requested.Count > MaxBulkMemberIds)
             throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
@@ -1345,13 +1345,16 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         ["characterID","title","divisionID","squadronID","roles","grantableRoles","rolesAtHQ","grantableRolesAtHQ",
             "rolesAtBase","grantableRolesAtBase","rolesAtOther","grantableRolesAtOther","baseID","titleMask"];
 
+    private static string? MemberUpdateText(PyValue value) => value is PyStr or PyBytes or PyWString
+        ? JsSemantics.StringValue(value) : null;
+
     private static IReadOnlyList<PyValue> MemberUpdateRowsetLines(PyObject rowset)
     {
         if (rowset.Args is not PyDict state)
             throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
-        PyValue Field(string name) => state.Entries.FirstOrDefault(field => field.Key is PyStr key && key.Value == name)
+        PyValue Field(string name) => state.Entries.FirstOrDefault(field => MemberUpdateText(field.Key) == name)
             .Value ?? PyNone.Instance;
-        if (!Items(Field("header")).SequenceEqual(MemberUpdateHeader.Select(name => (PyValue)new PyStr(name))))
+        if (!Items(Field("header")).Select(MemberUpdateText).SequenceEqual(MemberUpdateHeader))
             throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
         return RequiredBatchItems(Field("lines"));
     }

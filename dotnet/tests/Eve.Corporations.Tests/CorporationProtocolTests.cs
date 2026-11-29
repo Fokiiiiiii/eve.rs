@@ -560,21 +560,34 @@ public class CorporationProtocolTests
             "rolesAtHQ","grantableRolesAtHQ","rolesAtBase","grantableRolesAtBase","rolesAtOther",
             "grantableRolesAtOther","baseID","titleMask"];
         const long divisionOneAccess = 1056768;
-        PyValue Rowset(IEnumerable<string> columns) => new PyObject(new PyStr("eve.common.script.sys.rowset.Rowset"),Py.Dict(
-            ("header",new PyList([.. columns.Select(name => (PyValue)new PyStr(name))])),
-            ("RowClass",new PyToken("carbon.common.script.sys.row.Row")),
-            ("lines",new PyList([new PyList([
+        PyValue Rowset(IEnumerable<string> columns,Func<string,PyValue>? text = null)
+        {
+            text ??= name => new PyStr(name);
+            return new PyObject(text("eve.common.script.sys.rowset.Rowset"),new PyDict([
+            new(text("header"),new PyList([.. columns.Select(text)])),
+            new(text("RowClass"),new PyToken("carbon.common.script.sys.row.Row")),
+            new(text("lines"),new PyList([new PyList([
                 new PyInt(member),none,none,none,zero,zero,new PyInt(divisionOneAccess),
                 zero,zero,zero,zero,zero,none,none
-            ])]))));
+            ])]))]));
+        }
         var args = Assert.IsType<PyTuple>(MarshalCodec.Decode(MarshalCodec.Encode(Py.Tuple(Rowset(header)))));
+        var decodedRowset = Assert.IsType<PyObject>(Assert.Single(args.Items));
+        Assert.IsType<PyBytes>(decodedRowset.Name);
+        var state = Assert.IsType<PyDict>(decodedRowset.Args);
+        Assert.All(state.Entries,field => Assert.IsType<PyStr>(field.Key));
         Assert.IsType<PyNone>(await registry.CallAsync(Call(session,"UpdateMembers",args.Items.ToArray())));
         var expected = before with { Masks = before.Masks with { AtHq = divisionOneAccess } };
         Assert.Equal(expected,await rig.Store.MemberAsync(member));
 
+        var unicodeArgs = Assert.IsType<PyTuple>(MarshalCodec.Decode(MarshalCodec.Encode(
+            Py.Tuple(Rowset(header,name => new PyWString(name))))));
+        Assert.IsType<PyNone>(await registry.CallAsync(Call(session,"UpdateMembers",unicodeArgs.Items.ToArray())));
+
         (header[6],header[8]) = (header[8],header[6]);
+        var invalidArgs = Assert.IsType<PyTuple>(MarshalCodec.Decode(MarshalCodec.Encode(Py.Tuple(Rowset(header)))));
         var invalid = await Assert.ThrowsAsync<CorporationError>(() =>
-            registry.CallAsync(Call(session,"UpdateMembers",Rowset(header))).AsTask());
+            registry.CallAsync(Call(session,"UpdateMembers",invalidArgs.Items.ToArray())).AsTask());
         Assert.Equal("CORPORATION_BULK_ARGUMENT_INVALID",invalid.Code);
         Assert.Equal(expected,await rig.Store.MemberAsync(member));
     }

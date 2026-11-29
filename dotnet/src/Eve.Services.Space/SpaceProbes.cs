@@ -113,6 +113,8 @@ public sealed class SpaceProbes : ISpaceProbes
         await gate.WaitAsync(cancellationToken);
         try
         {
+            // Expired records must not consume launch slots while the periodic sweep is pending.
+            await SweepAsync(cancellationToken);
             await LaunchInSystemAsync(session, moduleId, count, cancellationToken);
         }
         finally

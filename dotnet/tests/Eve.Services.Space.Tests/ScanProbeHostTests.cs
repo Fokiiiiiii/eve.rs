@@ -312,6 +312,27 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
+    public async Task Expired_probes_do_not_block_a_launch_before_the_periodic_sweep()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        var system = (int)session.GetInt("solarsystemid2")!.Value;
+        await rig.Space.Probes!.RestoreAsync(system, CancellationToken.None);
+        var expiredId = ProbeBase + 999;
+        await rig.Probes.SaveAsync(new ScanProbeRecord(
+            expiredId, character.CharacterId, system, CoreProbe, CharacterShips.ScanProbeGroup, launcher, character.ShipId,
+            [0, 0, 0], [0, 0, 0], 0, 7, 1, rig.Now));
+        Events.Of(session);
+
+        await rig.Space.LaunchAsync(session, launcher, 8, CancellationToken.None);
+
+        Assert.Null(await rig.Probes.GetAsync(expiredId));
+        Assert.Equal(8, Placed(rig).Count(p => p.ProbeId != expiredId));
+        var removed = Assert.Single(Events.Of(session), e => e.Name == "OnRemoveProbe");
+        Assert.Equal(expiredId, Events.Number(removed.Args[0]));
+    }
+
+    [PgFact]
     public async Task The_pilot_controls_at_most_eight_probes_and_a_launcher_with_too_few_probes_refuses()
     {
         await using var rig = await Rig.CreateAsync();

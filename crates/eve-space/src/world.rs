@@ -1,5 +1,6 @@
 //! A solar system's stations and celestials, built from the static data: what a ship undocking finds around it.
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use eve_destiny::Vec3;
 use serde_json::Value;
@@ -174,14 +175,17 @@ struct SystemInfo {
 
 /// The tables every system is built from, read once.
 pub struct World {
-    sde: Sde,
+    systems: HashMap<i64, Arc<SolarSystem>>,
+    field_capital_size_by_type: Arc<HashMap<i32, bool>>,
+    wrecks: Arc<crate::wreck_types::WreckCatalog>,
+}
+
+struct WorldIndex {
     types: HashMap<i64, TypeInfo>,
-    field_capital_size_by_type: std::sync::Arc<HashMap<i32, bool>>,
     category_of_group: HashMap<i64, i32>,
     systems: HashMap<i64, SystemInfo>,
     corporations: HashMap<i64, String>,
     operations: HashMap<i64, String>,
-    wrecks: std::sync::Arc<crate::wreck_types::WreckCatalog>,
 }
 
 #[cfg(test)]
@@ -269,34 +273,22 @@ impl World {
         sde.scan("stationOperations", None, |key, record| {
             operations.insert(key, record.get("operationName").map(english).unwrap_or_default());
         })?;
-        let wrecks = std::sync::Arc::new(crate::wreck_types::WreckCatalog::from_sde(&sde)?);
+        let systems =
+            WorldIndex { types, category_of_group, systems, corporations, operations }.load_systems(&sde)?;
         Ok(Self {
-            sde,
-            types,
-            field_capital_size_by_type: std::sync::Arc::new(field_capital_size_by_type),
-            category_of_group,
             systems,
-            corporations,
-            operations,
-            wrecks,
+            field_capital_size_by_type: Arc::new(field_capital_size_by_type),
+            wrecks: Arc::new(crate::wreck_types::WreckCatalog::from_sde(&sde)?),
         })
     }
 
     /// The item types the wreck rules look up (`crate::wreck_types`).
-    pub fn wreck_catalog(&self) -> std::sync::Arc<crate::wreck_types::WreckCatalog> {
-        std::sync::Arc::clone(&self.wrecks)
+    pub fn wreck_catalog(&self) -> Arc<crate::wreck_types::WreckCatalog> {
+        Arc::clone(&self.wrecks)
     }
 
-    pub(crate) fn field_capital_size_by_type(&self) -> std::sync::Arc<HashMap<i32, bool>> {
-        std::sync::Arc::clone(&self.field_capital_size_by_type)
-    }
-
-    fn type_info(&self, type_id: i64) -> Option<&TypeInfo> {
-        self.types.get(&type_id)
-    }
-
-    fn category(&self, group_id: i32) -> i32 {
-        self.category_of_group.get(&i64::from(group_id)).copied().unwrap_or(0)
+    pub(crate) fn field_capital_size_by_type(&self) -> Arc<HashMap<i32, bool>> {
+        Arc::clone(&self.field_capital_size_by_type)
     }
 
     pub fn system_name(&self, system_id: i64) -> Option<&str> {
@@ -309,17 +301,35 @@ impl World {
         Vec3::new(axis("x"), axis("y"), axis("z"))
     }
 
-    /// Builds one system: its stations, celestials and stargates.
+    /// An owned copy of the indexed system.
     pub fn system(&self, system_id: i32) -> Result<SolarSystem, SdeError> {
-        let info = self.systems.get(&i64::from(system_id)).ok_or(SdeError::UnknownSystem(system_id))?;
-        let needle = format!("\"solarSystemID\": {system_id}");
-        let in_system = |record: &Value| i(record, "solarSystemID") == Some(i64::from(system_id));
+        self.shared_system(system_id).map(|system| (*system).clone())
+    }
 
-        let mut stations = Vec::new();
-        self.sde.scan("npcStations", Some(&needle), |key, record| {
-            if !in_system(record) {
-                return;
-            }
+    pub(crate) fn shared_system(&self, system_id: i32) -> Result<Arc<SolarSystem>, SdeError> {
+        self.systems.get(&i64::from(system_id)).cloned().ok_or(SdeError::UnknownSystem(system_id))
+    }
+}
+
+impl WorldIndex {
+    fn type_info(&self, type_id: i64) -> Option<&TypeInfo> {
+        self.types.get(&type_id)
+    }
+
+    fn category(&self, group_id: i32) -> i32 {
+        self.category_of_group.get(&i64::from(group_id)).copied().unwrap_or(0)
+    }
+
+    fn system_of(&self, record: &Value) -> Option<(i64, &SystemInfo)> {
+        let id = i(record, "solarSystemID")?;
+        Some((id, self.systems.get(&id)?))
+    }
+
+    /// Read each body table once, before the simulation accepts any connections.
+    fn load_systems(self, sde: &Sde) -> Result<HashMap<i64, Arc<SolarSystem>>, SdeError> {
+        let mut stations = HashMap::<i64, Vec<Body>>::new();
+        sde.scan("npcStations", None, |key, record| {
+            let Some((system_id, info)) = self.system_of(record) else { return };
             let type_id = i(record, "typeID").unwrap_or(0);
             let (group_id, radius, graphic_id) =
                 self.type_info(type_id).map_or((0, 0.0, None), |t| (t.group_id, t.radius, t.graphic_id));
@@ -334,7 +344,7 @@ impl World {
                 self.corporations.get(&owner).map_or("", String::as_str),
                 if use_operation { operation } else { None },
             );
-            stations.push(Body {
+            stations.entry(system_id).or_default().push(Body {
                 id: key,
                 type_id: type_id as i32,
                 group_id,
@@ -342,26 +352,22 @@ impl World {
                 owner_id: owner,
                 name,
                 kind: BodyKind::Station,
-                position: Self::position(record),
+                position: World::position(record),
                 radius,
                 graphic_id,
                 detail: Detail::Station { corporation_id: owner },
             });
         })?;
-        stations.sort_by_key(|b| b.id);
 
-        // planets first: moons and belts are named for their planet's number
-        let mut celestials = Vec::new();
+        let mut celestials = HashMap::<i64, Vec<Body>>::new();
         for (table, kind) in [
             ("mapPlanets", BodyKind::Planet),
             ("mapMoons", BodyKind::Moon),
             ("mapAsteroidBelts", BodyKind::Belt),
             ("mapStars", BodyKind::Star),
         ] {
-            self.sde.scan(table, Some(&needle), |key, record| {
-                if !in_system(record) {
-                    return;
-                }
+            sde.scan(table, None, |key, record| {
+                let Some((system_id, info)) = self.system_of(record) else { return };
                 let type_id = i(record, "typeID").unwrap_or(0);
                 let type_info = self.type_info(type_id);
                 let group_id = type_info.map_or(0, |t| t.group_id);
@@ -373,7 +379,7 @@ impl World {
                     BodyKind::Belt => names::belt(&info.name, celestial_index, orbit_index),
                     _ => names::star(&info.name),
                 };
-                celestials.push(Body {
+                celestials.entry(system_id).or_default().push(Body {
                     id: key,
                     type_id: type_id as i32,
                     group_id,
@@ -381,27 +387,24 @@ impl World {
                     owner_id: 1,
                     name,
                     kind,
-                    position: Self::position(record),
+                    position: World::position(record),
                     radius: f(record, "radius").or(type_info.map(|t| t.radius)).unwrap_or(0.0),
                     graphic_id: type_info.and_then(|t| t.graphic_id),
                     detail: Detail::None,
                 });
             })?;
         }
-        celestials.sort_by_key(|b| b.id);
 
-        let mut gates = Vec::new();
-        self.sde.scan("mapStargates", Some(&needle), |key, record| {
-            if !in_system(record) {
-                return;
-            }
+        let mut gates = HashMap::<i64, Vec<Body>>::new();
+        sde.scan("mapStargates", None, |key, record| {
+            let Some((system_id, info)) = self.system_of(record) else { return };
             let type_id = i(record, "typeID").unwrap_or(0);
             let type_info = self.type_info(type_id);
             let group_id = type_info.map_or(0, |t| t.group_id);
             let destination = record.get("destination");
             let destination_system = destination.and_then(|d| i(d, "solarSystemID")).unwrap_or(0);
             let destination_info = self.systems.get(&destination_system);
-            gates.push(Body {
+            gates.entry(system_id).or_default().push(Body {
                 id: key,
                 type_id: type_id as i32,
                 group_id,
@@ -409,7 +412,7 @@ impl World {
                 owner_id: info.faction_id.unwrap_or(1),
                 name: names::stargate(destination_info.map_or("", |d| d.name.as_str())),
                 kind: BodyKind::Stargate,
-                position: Self::position(record),
+                position: World::position(record),
                 radius: type_info.map_or(0.0, |t| t.radius),
                 graphic_id: type_info.and_then(|t| t.graphic_id),
                 detail: Detail::Stargate {
@@ -426,20 +429,32 @@ impl World {
                 },
             });
         })?;
-        gates.sort_by_key(|b| b.id);
-
-        let mut bodies = stations;
-        bodies.extend(celestials);
-        bodies.extend(gates);
-        Ok(SolarSystem {
-            id: system_id,
-            name: info.name.clone(),
-            constellation_id: info.constellation_id,
-            region_id: info.region_id,
-            faction_id: info.faction_id,
-            security: info.security,
-            bodies,
-        })
+        Ok(self
+            .systems
+            .into_iter()
+            .map(|(id, info)| {
+                let mut bodies = stations.remove(&id).unwrap_or_default();
+                bodies.sort_by_key(|body| body.id);
+                for group in [&mut celestials, &mut gates] {
+                    if let Some(mut next) = group.remove(&id) {
+                        next.sort_by_key(|body| body.id);
+                        bodies.extend(next);
+                    }
+                }
+                (
+                    id,
+                    Arc::new(SolarSystem {
+                        id: id as i32,
+                        name: info.name,
+                        constellation_id: info.constellation_id,
+                        region_id: info.region_id,
+                        faction_id: info.faction_id,
+                        security: info.security,
+                        bodies,
+                    }),
+                )
+            })
+            .collect())
     }
 }
 
@@ -447,31 +462,69 @@ impl World {
 mod tests {
     use super::*;
 
+    #[test]
+    fn systems_can_be_opened_after_the_static_body_files_are_removed() {
+        let directory = std::env::temp_dir().join(format!("eve-space-world-index-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let tables = [
+            ("types", ""),
+            ("typeDogma", ""),
+            ("groups", ""),
+            ("mapConstellations", ""),
+            ("mapRegions", ""),
+            ("npcCorporations", ""),
+            ("stationOperations", ""),
+            ("npcStations", ""),
+            ("mapPlanets", ""),
+            ("mapMoons", ""),
+            ("mapAsteroidBelts", ""),
+            ("mapStargates", ""),
+            ("mapSolarSystems", "{\"_key\":30000001}\n{\"_key\":30000002}\n"),
+            (
+                "mapStars",
+                "{\"_key\":11,\"solarSystemID\": 30000001,\"radius\":10.0}\n\
+                 {\"_key\":22,\"solarSystemID\": 30000002,\"radius\":20.0}\n",
+            ),
+        ];
+        for (table, json) in tables {
+            std::fs::write(directory.join(format!("{table}.jsonl")), json).unwrap();
+        }
+        let world = World::load(Sde::open(directory.as_path()));
+        for (table, _) in tables {
+            std::fs::remove_file(directory.join(format!("{table}.jsonl"))).unwrap();
+        }
+        std::fs::remove_dir(&directory).unwrap();
+
+        let world = world.unwrap();
+        for (system_id, star_id, radius) in [(30_000_001, 11, 10.0), (30_000_002, 22, 20.0)] {
+            let system = world.system(system_id).unwrap();
+            assert_eq!(system.bodies.len(), 1);
+            let star = &system.bodies[0];
+            assert_eq!((star.id, star.kind, star.radius), (star_id, BodyKind::Star, radius));
+        }
+    }
+
     fn world_with(systems: &[(i64, &str)]) -> World {
         World {
-            sde: crate::sde::Sde::open("/nonexistent"),
-            types: HashMap::new(),
-            field_capital_size_by_type: std::sync::Arc::new(HashMap::new()),
-            category_of_group: HashMap::new(),
+            field_capital_size_by_type: Arc::new(HashMap::new()),
             systems: systems
                 .iter()
                 .map(|(id, name)| {
                     (
                         *id,
-                        SystemInfo {
+                        Arc::new(SolarSystem {
+                            id: *id as i32,
                             name: name.to_string(),
-                            position: Vec3::new(0.0, 0.0, 0.0),
                             constellation_id: 0,
                             region_id: 0,
                             faction_id: None,
                             security: 0.0,
-                        },
+                            bodies: Vec::new(),
+                        }),
                     )
                 })
                 .collect(),
-            corporations: HashMap::new(),
-            operations: HashMap::new(),
-            wrecks: std::sync::Arc::new(crate::wreck_types::WreckCatalog::default()),
+            wrecks: Arc::new(crate::wreck_types::WreckCatalog::default()),
         }
     }
 

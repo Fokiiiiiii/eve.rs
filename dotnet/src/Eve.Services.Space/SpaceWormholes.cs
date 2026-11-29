@@ -86,34 +86,99 @@ public sealed partial class SpaceSessions
 
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _wormholeTransitGates = new();
 
+    private sealed class WormholeScenes
+    {
+        public readonly CancellationTokenSource Lost = new();
+        // Order the store snapshot and lifecycle events before they enter the SimLink FIFO.
+        public readonly SemaphoreSlim Gate = new(1, 1);
+        public readonly HashSet<int> Prepared = [];
+        public readonly HashSet<long> Placed = [];
+    }
+
+    private WormholeScenes _wormholeScenes = new();
+
+    private void ForgetWormholeScenes() => Interlocked.Exchange(ref _wormholeScenes, new WormholeScenes()).Lost.Cancel();
+
     public static SimPlaceWormhole ToSim(WormholeEnd end) => new(end.BodyId, end.SolarSystemId, end.Name, end.TypeId, end.GroupId, end.Position, end.Radius,
         end.DestinationSystemId, end.DestinationEnd, end.DestinationClass, end.NebulaTypeId, end.AgeState, end.Size,
         end.MaxShipJumpMassCategory, end.DestinationPosition, end.DestinationRadius, end.MaxJumpMass);
 
-    /// <summary>Places the ends of every active connection with an end in the system (the simulation makes the system's scene for them when it has none).</summary>
+    /// <summary>Loads the active ends once before the system is used on this simulation link.</summary>
     internal async Task PlaceWormholeEndsAsync(int systemId, CancellationToken cancellationToken)
     {
-        if (Wormholes is null || _sim is null)
+        if (Wormholes is not { } world)
             return;
-        foreach (var end in await Wormholes.EndsInSystemAsync(systemId, cancellationToken))
-            if (!await _sim.QueueOneWayAsync(ToSim(end), cancellationToken))
-                return;
+        var scenes = Volatile.Read(ref _wormholeScenes);
+        using var link = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, scenes.Lost.Token);
+        try
+        {
+            await scenes.Gate.WaitAsync(link.Token);
+            try
+            {
+                if (!_sim.IsConnected)
+                    throw new SimUnavailableException("the simulation disconnected while preparing wormholes");
+                if (scenes.Prepared.Contains(systemId))
+                    return;
+                foreach (var end in await world.EndsInSystemAsync(systemId, link.Token))
+                    if (!await QueueWormholeEndAsync(scenes, end, link.Token))
+                        throw new SimUnavailableException("the simulation disconnected while preparing wormholes");
+                scenes.Prepared.Add(systemId);
+            }
+            finally { scenes.Gate.Release(); }
+        }
+        catch (OperationCanceledException) when (scenes.Lost.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new SimUnavailableException("the simulation disconnected while preparing wormholes");
+        }
     }
 
-    /// <summary>A connection opened: both ends are placed; a connection collapsed: both ends are taken out (the simulation ignores an end it does not have).</summary>
+    private async Task<bool> QueueWormholeEndAsync(WormholeScenes scenes, WormholeEnd end, CancellationToken cancellationToken)
+    {
+        if (scenes.Placed.Contains(end.BodyId))
+            return true;
+        if (!await _sim.QueueOneWayAsync(ToSim(end), cancellationToken))
+            return false;
+        scenes.Placed.Add(end.BodyId);
+        return true;
+    }
+
+    /// <summary>Updates prepared scenes; systems first visited later load the current ends from the store.</summary>
     private async Task PublishWormholeChangeAsync(WormholeChange change, CancellationToken cancellationToken)
     {
-        if (_sim is null || Wormholes is null)
+        if (!_sim.IsConnected || Wormholes is not { } world)
             return;
-        if (change.Opened is { } stored)
+        var scenes = Volatile.Read(ref _wormholeScenes);
+        using var link = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, scenes.Lost.Token);
+        try
         {
-            if (await _sim.QueueOneWayAsync(ToSim(Wormholes.EndOf(stored, far: false)), cancellationToken))
-                await _sim.QueueOneWayAsync(ToSim(Wormholes.EndOf(stored, far: true)), cancellationToken);
+            await scenes.Gate.WaitAsync(link.Token);
+            try
+            {
+                if (change.Opened is { } stored)
+                {
+                    if (!scenes.Prepared.Contains(stored.SourceSystemId) && !scenes.Prepared.Contains(stored.DestinationSystemId))
+                        return;
+                    foreach (var end in await world.EndsForConnectionAsync(change.ConnectionId, link.Token))
+                        if (scenes.Prepared.Contains(end.SolarSystemId) && !await QueueWormholeEndAsync(scenes, end, link.Token))
+                            return;
+                }
+                else
+                {
+                    var near = change.ConnectionId * 2;
+                    if (!scenes.Placed.Contains(near) && !scenes.Placed.Contains(near + 1))
+                        return;
+                    if (!await _sim.QueueOneWayAsync(new SimRemoveWormhole(near), link.Token))
+                        return;
+                    scenes.Placed.Remove(near);
+                    if (await _sim.QueueOneWayAsync(new SimRemoveWormhole(near + 1), link.Token))
+                        scenes.Placed.Remove(near + 1);
+                }
+            }
+            finally { scenes.Gate.Release(); }
         }
-        else
+        catch (OperationCanceledException) when (scenes.Lost.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            if (await _sim.QueueOneWayAsync(new SimRemoveWormhole(change.ConnectionId * 2), cancellationToken))
-                await _sim.QueueOneWayAsync(new SimRemoveWormhole(change.ConnectionId * 2 + 1), cancellationToken);
+            // The next link starts with empty scenes.
         }
     }
 
@@ -138,25 +203,34 @@ public sealed partial class SpaceSessions
 
     private async Task ApplyWormholeStateChangeAsync(WormholeWorld world, long connectionId, bool waitForWrite, CancellationToken cancellationToken)
     {
-        if (_sim is null)
-            return;
-        foreach (var end in await world.EndsForConnectionAsync(connectionId, cancellationToken))
+        var scenes = Volatile.Read(ref _wormholeScenes);
+        using var link = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, scenes.Lost.Token);
+        try
         {
-            var age = new SimSlimInt(end.AgeState);
-            var size = new SimSlimReal(end.Size);
-            if (waitForWrite)
+            await scenes.Gate.WaitAsync(link.Token);
+            try
             {
-                if (!await _sim.TrySetSlimFieldAsync(end.BodyId, "wormholeAge", age, cancellationToken).ConfigureAwait(false))
-                    throw new SimUnavailableException($"the simulation link could not queue the wormholeAge update for end {end.BodyId}");
-                if (!await _sim.TrySetSlimFieldAsync(end.BodyId, "wormholeSize", size, cancellationToken).ConfigureAwait(false))
-                    throw new SimUnavailableException($"the simulation link could not queue the wormholeSize update for end {end.BodyId}");
+                foreach (var end in await world.EndsForConnectionAsync(connectionId, link.Token))
+                {
+                    var age = new SimSlimInt(end.AgeState);
+                    var size = new SimSlimReal(end.Size);
+                    if (waitForWrite)
+                    {
+                        if (!await _sim.TrySetSlimFieldAsync(end.BodyId, "wormholeAge", age, link.Token).ConfigureAwait(false))
+                            throw new SimUnavailableException($"the simulation link could not queue the wormholeAge update for end {end.BodyId}");
+                        if (!await _sim.TrySetSlimFieldAsync(end.BodyId, "wormholeSize", size, link.Token).ConfigureAwait(false))
+                            throw new SimUnavailableException($"the simulation link could not queue the wormholeSize update for end {end.BodyId}");
+                    }
+                    else if (!await _sim.QueueOneWayAsync(new SimSetSlimField(end.BodyId, "wormholeAge", age), link.Token) ||
+                        !await _sim.QueueOneWayAsync(new SimSetSlimField(end.BodyId, "wormholeSize", size), link.Token))
+                        return;
+                }
             }
-            else
-            {
-                if (!await _sim.QueueOneWayAsync(new SimSetSlimField(end.BodyId, "wormholeAge", age), cancellationToken) ||
-                    !await _sim.QueueOneWayAsync(new SimSetSlimField(end.BodyId, "wormholeSize", size), cancellationToken))
-                    return;
-            }
+            finally { scenes.Gate.Release(); }
+        }
+        catch (OperationCanceledException) when (scenes.Lost.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new SimUnavailableException("the simulation disconnected while updating wormholes");
         }
     }
 
@@ -197,7 +271,17 @@ public sealed partial class SpaceSessions
         var world = Wormholes ?? throw JumpRefused("STARGATE_NOT_FOUND");
         var end = await world.EndAsync(endId, cancellationToken);
         if (end is { } activeEnd)
-            await PrepareSolarSystemAsync(activeEnd.DestinationSystemId, cancellationToken);
+        {
+            try
+            {
+                await PrepareSolarSystemAsync(activeEnd.DestinationSystemId, cancellationToken);
+            }
+            catch (SimUnavailableException error)
+            {
+                _log?.Invoke($"wormhole jump of session {session.SessionId}: {error.Message}");
+                throw JumpRefused("SCENE_NOT_FOUND");
+            }
+        }
         var connectionId = endId / 2;
         var transitGate = _wormholeTransitGates.GetOrAdd(connectionId, static _ => new SemaphoreSlim(1, 1));
         // This gate avoids duplicate database work within one Host. AttemptJumpAsync also locks the connection row, which serializes other Hosts.
@@ -242,7 +326,6 @@ public sealed partial class SpaceSessions
 
             var destination = reply?.DestinationSystem ?? throw JumpRefused("SCENE_NOT_FOUND");
             await CancelShipSelfDestructAsync(pilot.ShipId, cancellationToken);
-            await PlaceWormholeEndsAsync(destination, cancellationToken);
             SendJumpQueueUpdate(session, pilot.CharacterId, destination);
             return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(now + SessionChangeCooldownMs)));
         }

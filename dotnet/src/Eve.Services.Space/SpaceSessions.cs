@@ -635,8 +635,12 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>Prepares a public solar-system scene before a ship enters it (the Host uses this for persisted structures such as an ESS).</summary>
     public Func<int, CancellationToken, Task>? PrepareSolarSystemForEntryAsync { get; set; }
 
-    private Task PrepareSolarSystemAsync(int solarSystemId, CancellationToken cancellationToken) =>
-        PrepareSolarSystemForEntryAsync is { } prepare ? prepare(solarSystemId, cancellationToken) : Task.CompletedTask;
+    private async Task PrepareSolarSystemAsync(int solarSystemId, CancellationToken cancellationToken)
+    {
+        if (PrepareSolarSystemForEntryAsync is { } prepare)
+            await prepare(solarSystemId, cancellationToken);
+        await PlaceWormholeEndsAsync(solarSystemId, cancellationToken);
+    }
 
     /// <summary>Charges a gate toll to a character's wallet (set by the composition root): false when the wallet cannot pay.</summary>
     public Func<long, decimal, string, CancellationToken, Task<bool>>? ChargeGateToll { get; set; }
@@ -1298,7 +1302,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     if (_pilots.TryGetValue(ready.SessionId, out var dockingPilot))
                         Background(() => ResolveDockingAsync(dockingPilot, ready.At));
                     else
-                        _sim.Command(ready.SessionId, SimCommands.DockingDecision, ready.At, 0);
+                    {
+                        var refused = _sim.QueueOneWayAsync(new SimCommand(ready.SessionId, SimCommands.DockingDecision, [ready.At, 0]));
+                        if (!refused.IsCompletedSuccessfully)
+                            Background(() => refused);
+                    }
                     break;
                 case SimDocked docked when _pilots.TryGetValue(docked.SessionId, out var pilot):
                     _warping.TryRemove(docked.SessionId, out _);
@@ -1551,6 +1559,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>The simulation was lost: every ship it held is gone, so each is brought home to the station its character last was at.</summary>
     private void OnLost()
     {
+        ForgetWormholeScenes();
         foreach (var observer in _structureObservers.Values.ToArray())
             Background(async () =>
             {

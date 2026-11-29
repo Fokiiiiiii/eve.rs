@@ -259,7 +259,8 @@ public sealed partial class CharacterShips
     /// <summary>Moves an owned item between the docked hangar and an owned cargo container in one transaction.</summary>
     public async Task<ShipOutcome> MoveContainerAsync(
         long characterId, long itemId, long sourceLocationId, long destinationLocationId,
-        long? quantity, int? requestedFlag = null, CancellationToken cancellationToken = default, long? sourceOwnerId = null, long? destinationOwnerId = null)
+        long? quantity, int? requestedFlag = null, CancellationToken cancellationToken = default, long? sourceOwnerId = null,
+        long? destinationOwnerId = null, (long StationId, int Flag)? officeSource = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -268,8 +269,10 @@ public sealed partial class CharacterShips
             || station <= 0
             || await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } item
             || (item.OwnerId != characterId && item.OwnerId != sourceOwnerId) || item.LocationId != sourceLocationId
+            || officeSource is { } office && (item.Flag != office.Flag || item.OwnerId != sourceOwnerId || station != office.StationId)
             || sourceLocationId == destinationLocationId || item.Id == sourceLocationId || item.Id == destinationLocationId
-            || sourceLocationId != station && !await IsOwnedDockedInventoryAsync(sourceLocationId, sourceOwnerId ?? characterId, station, cancellationToken))
+            || officeSource is null && sourceLocationId != station &&
+                !await IsOwnedDockedInventoryAsync(sourceLocationId, sourceOwnerId ?? characterId, station, cancellationToken))
             return new NothingHappened();
 
         var toHangar = destinationLocationId == station;

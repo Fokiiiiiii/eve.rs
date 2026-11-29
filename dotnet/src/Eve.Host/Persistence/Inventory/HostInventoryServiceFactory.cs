@@ -71,8 +71,12 @@ public static class HostInventoryServiceFactory
             dockableAssetLocation: dockableAssetLocation,
             capsuleerDeliveriesAccess: capsuleerDeliveriesAccess,
             hasCorporationOffice: officeStore is null ? null : async (corporationId, locationId, token) =>
-                (await officeStore.ForCorporationAsync(corporationId, token)).Any(office => office.StationId == locationId),
-            characterSessions: characterSessions)
+                await officeStore.ActiveAtStationAsync(corporationId, locationId, token) is not null,
+            characterSessions: characterSessions,
+            readNpcCorporationOffice: officeStore is null ? null : async (corporationId, locationId, token) =>
+                await officeStore.ActiveAtStationAsync(corporationId, locationId, token) is { } office
+                    ? new NpcCorporationOffice(office.OfficeId, office.OfficeFolderId, office.CorporationId, office.StationId)
+                    : null)
         {
             StructureCores = structureCores,
         };
@@ -99,7 +103,7 @@ public static class HostInventoryServiceFactory
     public static Eve.Services.Inventory.CorporationHangarAccess HangarAccessOf(Eve.Corporations.CorporationStore corporations) =>
         async (characterId, corporationId, stationId, divisionFlag, operation, token) =>
         {
-            if (await corporations.GetAsync(corporationId, token) is not { IsNpc: false } corporation
+            if (await corporations.GetAsync(corporationId, token) is not { IsNpc: false, Deleted: false } corporation
                 || await corporations.MemberAsync(characterId, token) is not { } member
                 || member.CorporationId != corporationId)
                 return false;

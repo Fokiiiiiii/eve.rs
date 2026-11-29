@@ -101,9 +101,37 @@ public sealed class XmppLocalRoomTests
 
         client.OnStanza(Parse("<presence from='42@chat.example/r' to='local_30000143@conference.chat.example/Alpha'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
 
-        Assert.Contains(output, item => item.Contains("type='error'", StringComparison.Ordinal)
-            && item.Contains("from='local_30000143@conference.chat.example/Alpha'", StringComparison.Ordinal)
-            && item.Contains("not-authorized", StringComparison.Ordinal));
+        var rejection = Parse(Assert.Single(output, item => item.Contains("type='error'", StringComparison.Ordinal)
+            && item.Contains("from='local_30000143@conference.chat.example/Alpha'", StringComparison.Ordinal)));
+        var error = Assert.IsType<XmppElement>(rejection.Child("error"));
+        Assert.Equal("403", error.Attribute("code"));
+        Assert.NotNull(error.Child("forbidden"));
+        Assert.Null(error.Child("not-authorized"));
+    }
+
+    [Fact]
+    public void Rejoining_the_previous_local_after_a_system_change_does_not_request_a_password()
+    {
+        var sessions = new ConnectedSessions();
+        var session = Character(42, "token", 30_000_142);
+        session.Set("accountRole", new PyLong(GameMasterRoles.ChatAdministrator));
+        sessions.Add(session);
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var output = new List<string>();
+        var client = Connect(hub, 42, "token", output);
+        client.OnStanza(Parse("<presence id='initial' to='local_30000142@conference.chat.example/Pilot'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        Assert.Contains(output, stanza => stanza.Contains("id='initial'", StringComparison.Ordinal)
+            && stanza.Contains("status code='110'", StringComparison.Ordinal));
+
+        session.Set("solarsystemid2", new PyInt(30_000_143));
+        client.OnStanza(Parse("<presence id='retry' to='local_30000142@conference.chat.example/Pilot'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        var response = Parse(Assert.Single(output, stanza => stanza.Contains("id='retry'", StringComparison.Ordinal)));
+        Assert.Equal("error", response.Attribute("type"));
+        Assert.Equal("403", response.Child("error")?.Attribute("code"));
+
+        client.OnStanza(Parse("<presence id='current' to='local_30000143@conference.chat.example/Pilot'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        Assert.Contains(output, stanza => stanza.Contains("id='current'", StringComparison.Ordinal)
+            && stanza.Contains("status code='110'", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -119,7 +119,7 @@ public sealed class CorporationOfficeStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async Task<CorporationOffice?> GetAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    public async Task<CorporationOffice?> GetAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
         long corporationId, long stationId, bool forUpdate = false, CancellationToken cancellationToken = default)
     {
         await using var command = Command(connection, transaction, $"""
@@ -130,6 +130,13 @@ public sealed class CorporationOfficeStore
             """, corporationId, stationId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadOffice(reader) : null;
+    }
+
+    public async Task<CorporationOffice?> ActiveAtStationAsync(long corporationId, long stationId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await GetAsync(connection, null, corporationId, stationId, cancellationToken: cancellationToken);
     }
 
     public async Task<IReadOnlyList<CorporationOffice>> ForCorporationAsync(long corporationId,

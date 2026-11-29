@@ -224,7 +224,8 @@ sealed class PersistenceInsuranceWriteModel(
             var shipKey = Key(request.ShipId);
             var contractRow = contracts[shipKey] as JsonObject;
             var contract = Contract(contractRow, request.ShipId);
-            var typeId = ship?.TypeId ?? contract?.TypeId ?? 0;
+            // ShipLost runs after the destroyed hull has been removed from inventory.
+            var typeId = ship?.TypeId ?? (request.ShipTypeId > 0 ? request.ShipTypeId : contract?.TypeId ?? 0);
             if (typeId <= 0)
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
             var prices = await readModel.GetInsurancePricesCentsAsync([typeId], cancellationToken);

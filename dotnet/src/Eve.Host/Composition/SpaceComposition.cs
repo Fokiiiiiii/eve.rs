@@ -387,7 +387,7 @@ internal sealed partial class CharacterServicesComposition
                         loss.ShipId, loss.ShipId,
                         checked(116444736000000000L + now() * 10_000L),
                         loss.Cause == Eve.Services.Space.ShipLossCause.Concord,
-                        loss.CharacterId, 0), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+                        loss.CharacterId, 0, ShipTypeId: loss.ShipTypeId), CancellationToken.None).AsTask().GetAwaiter().GetResult();
                 }
                 catch (Exception error)
                 {

@@ -156,6 +156,35 @@ public class RelocationTests
     }
 
     [PgFact]
+    public async Task A_refused_move_during_warp_leaves_the_pilot_in_space_and_can_be_retried()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        await rig.Space.UndockAsync(session, null, CancellationToken.None);
+        var system = rig.Space.SolarSystemOf(session)!.Value;
+        Events.Of(session);
+        double[] point = [1_000, 2_000, 3_000];
+        double[] direction = [1, 0, 0];
+        rig.Sim.PublicMoveError = "PUBLIC_MOVE_IN_TRANSITION";
+
+        Assert.Equal("Wait for the current ship movement to finish before relocating.",
+            await rig.Space.RelocateAsync(session, system, point, direction, CancellationToken.None));
+
+        Assert.True(rig.Space.IsInSpace(session));
+        Assert.Equal(system, rig.Space.SolarSystemOf(session));
+        Assert.Null(session.GetInt("stationid"));
+        Assert.Equal((long)system, session.GetInt("locationid"));
+        var ship = await rig.Items.GetAsync(character.ShipId);
+        Assert.Equal(((long)system, CharacterShips.InSpaceFlag), (ship!.LocationId, ship.Flag));
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnItemChange");
+
+        rig.Sim.PublicMoveError = null;
+        Assert.Null(await rig.Space.RelocateAsync(session, system, point, direction, CancellationToken.None));
+        Assert.True(rig.Space.IsInSpace(session));
+    }
+
+    [PgFact]
     public async Task A_refused_entry_puts_the_ship_back_in_the_station_of_its_character()
     {
         await using var rig = await Rig.CreateAsync();

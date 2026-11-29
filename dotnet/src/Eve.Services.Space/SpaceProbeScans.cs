@@ -31,8 +31,9 @@ public sealed class SpaceProbeScans
     /// <summary>The scanning skills, whose bonuses apply (EVE.js <c>SCANNING_SKILL_TYPE_IDS</c>: Astrometric Rangefinding, Acquisition, Pinpointing, Astrometrics).</summary>
     private static readonly int[] ScanningSkills = [25739, 25811, 25810, 3412];
 
-    /// <summary>The state of an idle probe and of one that is scanning (the client's <c>probeStateIdle</c> and <c>probeStateScanning</c>).</summary>
+    /// <summary>The client's probe states used during a scan.</summary>
     private const int IdleState = 1;
+    private const int WarpingState = 3;
     private const int ScanningState = 4;
 
     /// <summary>The probe scan group ids the client names results with (the client's <c>probescanning.const</c>).</summary>
@@ -305,17 +306,22 @@ public sealed class SpaceProbeScans
             await BeginAsync(request, session, cancellationToken, afterResponse: true);
             return PyNone.Instance;
         }
-        var startTime = Py.FileTimeFromUnixMs(now);
-        foreach (var (probeId, from, to) in warps)
-        {
-            session.SendNotification("OnProbeWarpStart", "clientID", new PyLong(probeId), Vector(from), Vector(to), new PyLong(startTime), new PyInt(MoveDurationMs));
-        }
-        await _scheduler.ScheduleAsync(new JobSpec(StartJob, now + MoveDurationMs)
+        var moveStartedAt = _nowUnixMs();
+        await _scheduler.ScheduleAsync(new JobSpec(StartJob, moveStartedAt + MoveDurationMs)
         {
             Key = character.ToString(),
             Payload = request,
             OnDuplicate = OnDuplicate.Replace,
         }, cancellationToken);
+        session.AfterResponse(() =>
+        {
+            // RequestScans marks the probes moving on the client as it returns.
+            var startTime = Py.FileTimeFromUnixMs(moveStartedAt);
+            foreach (var (probeId, _, _) in warps)
+                session.SendNotification("OnProbeStateChanged", "charid", new PyLong(probeId), new PyInt(WarpingState));
+            foreach (var (probeId, from, to) in warps)
+                session.SendNotification("OnProbeWarpStart", "charid", new PyLong(probeId), Vector(from), Vector(to), new PyLong(startTime), new PyInt(MoveDurationMs));
+        });
         return PyNone.Instance;
     }
 
@@ -347,7 +353,7 @@ public sealed class SpaceProbeScans
         {
             foreach (var probeId in request.Moved)
             {
-                session.SendNotification("OnProbeWarpEnd", "clientID", new PyLong(probeId));
+                session.SendNotification("OnProbeWarpEnd", "charid", new PyLong(probeId));
             }
             var probes = new List<KeyValuePair<PyValue, PyValue>>();
             foreach (var probe in request.Probes)
@@ -357,7 +363,7 @@ public sealed class SpaceProbeScans
                     probes.Add(new(new PyLong(probe.ProbeId), SpaceProbes.ProbeKeyVal(record)));
                 }
             }
-            void NotifyStarted() => session.SendNotification("OnSystemScanStarted", "solarsystemid2", new PyLong(Py.FileTimeFromUnixMs(now)), new PyLong(request.DurationMs), new PyDict(probes));
+            void NotifyStarted() => session.SendNotification("OnSystemScanStarted", "charid", new PyLong(Py.FileTimeFromUnixMs(now)), new PyLong(request.DurationMs), new PyDict(probes));
             if (afterResponse)
                 session.AfterResponse(NotifyStarted);
             else
@@ -402,7 +408,7 @@ public sealed class SpaceProbeScans
         }
         _space.WarpAuthority.Record(session, request.SolarSystemId, outcome.Results);
         session.SendNotification(
-            "OnSystemScanStopped", "solarsystemid2",
+            "OnSystemScanStopped", "charid",
             new PyList(probeIds),
             new PyList([.. outcome.Results.Select(ResultRow)]),
             new PyList([.. outcome.AbsentTargets.Select(id => (PyValue)new PyLong(id))]));
@@ -525,7 +531,7 @@ public sealed class SpaceProbeScans
         }
         foreach (var (key, probe) in dict.Entries)
         {
-            if (Number(key) is not { } id || probe is not PyObject { Name: PyStr { Value: "util.KeyVal" }, Args: PyDict fields })
+            if (Number(key) is not { } id || probe is not PyObject { Name: PyStr { Value: "util.KeyVal" or "utillib.KeyVal" }, Args: PyDict fields })
             {
                 continue;
             }

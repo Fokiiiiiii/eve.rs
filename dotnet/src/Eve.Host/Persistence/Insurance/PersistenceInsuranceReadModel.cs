@@ -35,21 +35,22 @@ using static Eve.Host.HostConfiguration;
 
 namespace Eve.Host;
 
-sealed class PersistenceInsuranceReadModel(PersistenceStore store) : Eve.Services.Core.IInsuranceReadModel
+sealed class PersistenceInsuranceReadModel(PersistenceStore store, ItemTypeCatalog itemTypes) : Eve.Services.Core.IInsuranceReadModel
 {
     public async ValueTask<IReadOnlyDictionary<long, long>> GetInsurancePricesCentsAsync(
         IReadOnlyCollection<long> typeIds, CancellationToken cancellationToken)
     {
-        var state = await PersistenceReadHelpers.ReadOptionalTableAsync(store, "shipInsurancePrices", cancellationToken);
-        var rows = state["byTypeID"] as JsonObject;
+        // The reference's insurance table is built from the SDE base price of ship types.
+        var types = await itemTypes.GetAsync(
+            typeIds.Where(id => id is > 0 and <= int.MaxValue).Select(id => (int)id), cancellationToken);
         var prices = new Dictionary<long, long>();
-        foreach (var typeId in typeIds.Distinct())
+        foreach (var type in types.Values)
         {
-            if (rows?[typeId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject row)
+            if (type.CategoryId != 6 || type.BasePrice <= 0)
                 continue;
-            var cents = Integer(row["fullInsurancePriceCents"]);
+            var cents = checked((long)decimal.Round(type.BasePrice * 100m, 0, MidpointRounding.AwayFromZero));
             if (cents > 0)
-                prices[typeId] = cents;
+                prices[type.TypeId] = cents;
         }
         return prices;
     }

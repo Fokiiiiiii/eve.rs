@@ -23,7 +23,7 @@ internal sealed class FakeSim : ISimulation
         PublicMoveStarted?.TrySetResult();
         if (PublicMoveRelease is { } release) await release.Task.WaitAsync(cancellationToken);
         if (DropPublicMoveReply) throw new SimUnavailableException("test dropped public move reply");
-        var reply = new SimMovePublicParticipantReply(move.RequestId, null);
+        var reply = new SimMovePublicParticipantReply(move.RequestId, PublicMoveError);
         beforeFollowingMessages(reply);
         return reply;
     }
@@ -45,6 +45,7 @@ internal sealed class FakeSim : ISimulation
 
     /// <summary>What an <c>Enter</c> is answered with: null (done) or a reason.</summary>
     public string? EnterAnswer { get; set; }
+    public string? PublicMoveError { get; set; }
 
     public Task<string?> EnsureAbyssalSceneAsync(SimEnsureAbyssalScene scene, CancellationToken cancellationToken = default) =>
         RecordAbyssalAsync(scene, cancellationToken);

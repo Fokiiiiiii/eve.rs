@@ -72,9 +72,11 @@ public class LootAllTests
         var spaceInventory = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "invbroker", "MachoBindObject",
             [Py.Tuple(InventoryWire.Id(session.GetInt("solarsystemid")!.Value), new PyInt(5)),
                 Py.Tuple(new PyStr("GetInventoryFromId"), Py.Tuple(InventoryWire.Id(can), new PyInt(0)), PyNone.Instance)]));
-        var rows = Assert.IsType<PyList>(await rig.WireCallAsync(session, "invbroker", "List", [], Rig.OidOf(spaceInventory.Items[1])));
+        var canOid = Rig.OidOf(spaceInventory.Items[1]);
+        var rows = Assert.IsType<PyList>(await rig.WireCallAsync(session, "invbroker", "List", [], canOid));
         var lootedId = Assert.IsType<PyPackedRow>(Assert.Single(rows.Items)).Values[0];
         Assert.Equal(stack.Id, Events.Number(lootedId));
+        Events.Of(session);
 
         var added = await rig.WireCallAsync(session, "invbroker", "Add", [lootedId, InventoryWire.Id(can)], cargoOid,
             Py.Dict(("qty", new PyInt(100)), ("flag", new PyInt(ItemFlags.Cargo)), ("machoVersion", new PyInt(1))));
@@ -82,6 +84,23 @@ public class LootAllTests
         Assert.Equal(stack.Id, Events.Number(added));
         Assert.Equal(character.ShipId, (await rig.Items.GetAsync(stack.Id))!.LocationId);
         Assert.Null(await rig.Items.GetAsync(can));
+        var changed = Assert.Single(Events.Of(session), e => e.Name == "OnItemsChanged" &&
+            Events.Number(((PyPackedRow)((PyList)e.Args[0]).Items[0]).Values[0]) == stack.Id);
+        var source = Assert.Single(Assert.IsType<PyDict>(changed.Args[1]).Entries, entry => Events.Number(entry.Key) == 3);
+        Assert.Equal(can, Events.Number(source.Value));
+
+        // The client's existing inventory lazily loads this row while applying the stack move.
+        var self = Assert.IsType<PyPackedRow>(await rig.WireCallAsync(session, "invbroker", "GetSelfInvItem", [], canOid));
+        Assert.Equal(can, Events.Number(self.Values[0]));
+        Assert.Equal(Eve.Ships.CharacterShips.CargoContainerTypeId, Events.Number(self.Values[1]));
+        Assert.Empty(Assert.IsType<PyList>(await rig.WireCallAsync(session, "invbroker", "List", [], canOid)).Items);
+        var missing = await rig.WireReplyAsync(session, "invbroker", "GetInventoryFromId",
+            [InventoryWire.Id(can), new PyInt(0)], Rig.OidOf(spaceInventory.Items[0]));
+        Assert.Equal(MachoMessage.ErrorResponse, missing.Type);
+        var payload = Assert.IsType<PyTuple>(missing.Payload);
+        var wrapped = Assert.IsType<PySubStream>(Assert.Single(Assert.IsType<PyTuple>(payload.Items[2]).Items));
+        var error = new MachoError((int)Assert.IsType<PyInt>(payload.Items[1]).Value, wrapped.Decoded!);
+        Assert.Equal("FakeItemNotFound", error.UserErrorMessage);
     }
 
     [PgFact]

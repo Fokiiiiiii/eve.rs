@@ -490,18 +490,41 @@ public class ScanProbeHostTests
         Events.Of(session);
         rig.Sim.Heard.Clear();
 
-        await rig.ProbeScans.RequestScansAsync(session, ScanRequest(probes.Select((id, i) => (id, spread[i], 1)).ToArray()), CancellationToken.None);
+        var request = new PyDict([.. probes.Select((id, i) => new KeyValuePair<PyValue, PyValue>(
+            new PyLong(id), new PyObject(new PyStr("utillib.KeyVal"), Py.Dict(
+                ("destination", new PyTuple([.. spread[i].Select(x => (PyValue)new PyReal(x))])),
+                ("rangeStep", new PyInt(1)),
+                ("state", new PyInt(1))))))]);
+        await rig.ProbeScans.RequestScansAsync(session, request, CancellationToken.None);
+        Assert.DoesNotContain(Events.Of(session), e => e.Name is "OnProbeStateChanged" or "OnProbeWarpStart");
+        session.RunAfterResponse();
 
         var moving = Events.Of(session);
+        Assert.Equal(probes, moving.Where(e => e.Name == "OnProbeStateChanged" && Events.Number(e.Args[1]) == 3)
+            .Select(e => Events.Number(e.Args[0])));
         Assert.Equal(4, moving.Count(e => e.Name == "OnProbeWarpStart"));
         Assert.DoesNotContain(moving, e => e.Name == "OnSystemScanStarted");
-        Assert.All(probes, id => Assert.Equal(4, rig.Probes.GetAsync(id).Result!.State));
+        for (var i = 0; i < probes.Length; i++)
+        {
+            var probeId = probes[i];
+            var warp = Assert.Single(moving, e => e.Name == "OnProbeWarpStart" && Events.Number(e.Args[0]) == probeId);
+            Assert.Equal(spread[i], Vector(warp.Args[2]));
+            var saved = (await rig.Probes.GetAsync(probeId))!;
+            Assert.Equal(4, saved.State);
+            Assert.Equal(spread[i], saved.Position);
+        }
 
         rig.Now += 1_250;
         await rig.Scheduler.RunDueAsync();
         var started = Events.Of(session);
         Assert.Equal(4, started.Count(e => e.Name == "OnProbeWarpEnd"));
         var begun = Assert.Single(started, e => e.Name == "OnSystemScanStarted");
+        var scanningProbes = Assert.IsType<PyDict>(begun.Args[2]);
+        for (var i = 0; i < probes.Length; i++)
+        {
+            var probe = Assert.Single(scanningProbes.Entries, e => Events.Number(e.Key) == probes[i]);
+            Assert.Equal(spread[i], Vector(Field(probe.Value, "pos")));
+        }
         // the launcher's ten seconds, times each scanning skill's duration bonus (SDE attribute 66: -5 a level on Astrometrics and on Acquisition)
         var levels = await rig.Skills.ForCharacterAsync(character.CharacterId);
         var expected = levels.Where(skill => skill.TypeId is 3412 or 25811).Aggregate(10_000.0, (duration, skill) => duration * (1 - 0.05 * skill.Level));

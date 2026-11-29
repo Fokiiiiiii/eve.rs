@@ -17,6 +17,17 @@ internal sealed class FakeSim : ISimulation
     public Action<SimEnter>? OnEnter { get; set; }
     public Func<ulong, CancellationToken, Task<CommandReply>>? BindHandler { get; set; }
 
+    public Task<SimEnterPublicParticipantReply> EnterPublicParticipantInOrderAsync(SimEnterPublicParticipant request,
+        Action<SimEnterPublicParticipantReply> beforeFollowingMessages, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsConnected) throw new SimUnavailableException("the simulation is not running");
+        Heard.Enqueue(request);
+        var reply = new SimEnterPublicParticipantReply(request.RequestId, EnterAnswer);
+        beforeFollowingMessages(reply);
+        return Task.FromResult(reply);
+    }
+
     public async Task<SimMovePublicParticipantReply> MovePublicParticipantInOrderAsync(SimMovePublicParticipant move,
         Action<SimMovePublicParticipantReply> beforeFollowingMessages, CancellationToken cancellationToken = default)
     {

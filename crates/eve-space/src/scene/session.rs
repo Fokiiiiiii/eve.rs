@@ -306,6 +306,7 @@ impl Scene {
         let fresh_undock = self.pilots.get(&session).is_some_and(|pilot| !pilot.jumped_in && !pilot.bound);
         self.settle_all(now);
         self.take_in_view(session);
+        self.snapshot_asteroid_view(session);
         let state_stamp = self.next_stamp(now);
         let add_stamp = state_stamp;
         let system = Arc::clone(&self.system);
@@ -320,7 +321,7 @@ impl Scene {
         let ship = &pilot.ship;
         let ego_cloak_mode = pilot.ego_cloak_mode();
 
-        // SetState contains every system body, in-view ship and wreck. Runtime traces and active moon-drill
+        // SetState contains every system body and the visible ships, wrecks and rocks. Runtime traces and active moon-drill
         // effects are the only presentation entries that must follow it as separate Destiny actions.
         let mut added_actions = trace_adds;
         added_actions
@@ -332,7 +333,7 @@ impl Scene {
             &system,
             payload::EgoShipState { ship_id: ship.spec.ship_id, cloak_mode: ego_cloak_mode },
             &ships,
-            &wrecks,
+            payload::StateObjects { wrecks: &wrecks, asteroids: &self.asteroids_in_view(session) },
             &self.structure_health,
             now,
         ) else {
@@ -369,6 +370,7 @@ impl Scene {
         let (structure_id, needs_initial_ballpark) = (observer.structure_id, observer.needs_initial_ballpark);
         self.settle_all(now);
         self.take_in_view(session);
+        self.snapshot_asteroid_view(session);
         let first = self.next_stamp(now);
         let second = self.next_stamp(now);
         let system = Arc::clone(&self.system);
@@ -395,7 +397,7 @@ impl Scene {
             &system,
             structure_id,
             &ships,
-            &wrecks,
+            payload::StateObjects { wrecks: &wrecks, asteroids: &self.asteroids_in_view(session) },
             &self.structure_health,
             now,
         ) else {
@@ -429,6 +431,7 @@ impl Scene {
         let Some(observer) = self.controlled_structures.get(&session) else { return Vec::new() };
         let structure_id = observer.structure_id;
         self.settle_all(now);
+        self.snapshot_asteroid_view(session);
         let stamp = self.next_stamp(now);
         let system = Arc::clone(&self.system);
         let ships = self.ships_in_view(session);
@@ -438,7 +441,7 @@ impl Scene {
             &system,
             structure_id,
             &ships,
-            &wrecks,
+            payload::StateObjects { wrecks: &wrecks, asteroids: &self.asteroids_in_view(session) },
             &self.structure_health,
             now,
         ) {
@@ -456,6 +459,7 @@ impl Scene {
             return self.update_controlled_structure_state(session, now);
         }
         self.settle_all(now);
+        self.snapshot_asteroid_view(session);
         let stamp = self.next_stamp(now);
         let system = Arc::clone(&self.system);
         let ships = self.ships_in_view(session);
@@ -466,7 +470,7 @@ impl Scene {
             &system,
             pilot.ship.spec.ship_id,
             &ships,
-            &wrecks,
+            payload::StateObjects { wrecks: &wrecks, asteroids: &self.asteroids_in_view(session) },
             &self.structure_health,
             now,
         ) {

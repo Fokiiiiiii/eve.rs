@@ -1,6 +1,8 @@
 using Eve.Inventory;
 using Eve.Fitting;
+using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services.Dogma;
 using Eve.Ships;
 using Eve.Space;
 using Eve.Universe;
@@ -17,6 +19,53 @@ public class RelocationTests
 {
     /// <summary>A solar system of the static data other than the one the given system is.</summary>
     private static SolarSystemInfo Elsewhere(Rig rig, int system) => rig.Systems.Systems.First(candidate => candidate.Id != system);
+
+    [PgTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Gm_move_announces_a_bindable_destination_and_keeps_in_flight_dogma_calls_routable(
+        bool flying, bool durableEntry)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        if (flying)
+            await rig.Space.UndockAsync(session, null, CancellationToken.None);
+        var target = Elsewhere(rig, (int)session.GetInt("solarsystemid2")!.Value);
+        var oldPlace = session.DockedLocationId ?? session.GetInt("solarsystemid")!.Value;
+        var oldGroup = flying ? 5 : 15;
+        rig.Registry.Register(new DogmaIMService(rig.Statics, rig.Ships, () => rig.Now,
+            (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(false), space: rig.Space));
+
+        async Task<string> BindAsync(string service, PyValue location) => Rig.OidOf(Assert.IsType<PyTuple>(
+            await rig.WireCallAsync(session, service, "MachoBindObject", [location, PyNone.Instance])).Items[0]);
+
+        var location = Py.Tuple(new PyLong(oldPlace), new PyInt(oldGroup));
+        var dogma = await BindAsync("dogmaIM", location);
+        var oldOid = flying ? await BindAsync("beyonce", new PyLong(oldPlace)) : await BindAsync("ship", location);
+        var wasReadyAtSessionChange = false;
+        session.Sink = new Sink(packet =>
+        {
+            if (MachoPacket.Decode(packet)?.Type == MachoMessage.SessionChangeNotification)
+                wasReadyAtSessionChange = rig.Space.SolarSystemOf(session) == target.Id;
+        });
+        rig.Sim.Heard.Clear();
+
+        Assert.Null(await rig.Space.RelocateAsync(session, target.Id, null, null, CancellationToken.None,
+            durableEntry ? Guid.NewGuid().ToString("D") : null));
+
+        Assert.True(wasReadyAtSessionChange);
+        var sequence = Sequence.Of(session, clear: false).ToList();
+        Assert.True(sequence.IndexOf("OnMachoObjectDisconnect") < sequence.IndexOf("$sessionchange"));
+        var disconnect = Assert.Single(Events.Of(session), evt => evt.Name == "OnMachoObjectDisconnect");
+        Assert.Equal(oldOid, JsSemantics.StringValue(disconnect.Args[0]));
+        Assert.Null(rig.Registry.Lookup(oldOid, session));
+        Assert.IsType<PyDict>(await rig.WireCallAsync(session, "dogmaIM", "GetLayerDamageValuesByItems", [new PyList([])], dogma));
+        Assert.NotEqual(dogma, await BindAsync("dogmaIM", Py.Tuple(new PyInt(target.Id), new PyInt(5))));
+        Assert.NotEqual(oldOid, await BindAsync("beyonce", new PyInt(target.Id)));
+        Assert.Single(rig.Sim.Heard.OfType<SimBind>(), bind => bind.SessionId == (ulong)session.SessionId);
+    }
 
     [PgFact]
     public async Task Gm_station_move_from_space_announces_only_the_final_docked_session()

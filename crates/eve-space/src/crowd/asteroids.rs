@@ -6,9 +6,34 @@ impl Scene {
             .is_some_and(|o| can_see(o, Presence { position: asteroid.position, warping: false }))
     }
 
+    /// SetState replaces the ballpark. Record the exact rocks included in the new view.
+    pub(crate) fn snapshot_asteroid_view(&mut self, session: SessionId) {
+        let visible = self
+            .asteroids
+            .values()
+            .filter(|rock| self.asteroid_visible_to(session, rock))
+            .map(|rock| rock.id)
+            .collect();
+        if let Some(pilot) = self.pilots.get_mut(&session) {
+            pilot.sees_asteroids = visible;
+        } else if let Some(observer) = self.controlled_structures.get_mut(&session) {
+            observer.sees_asteroids = visible;
+        }
+    }
+
+    pub(crate) fn asteroids_in_view(&self, session: SessionId) -> Vec<&crate::wreck::Asteroid> {
+        self.asteroids.values().filter(|rock| self.sees_asteroid(session, rock.id)).collect()
+    }
+
     /// A host-created ore rock enters independently of wreck/loot state.
     pub fn place_asteroid(&mut self, asteroid: crate::wreck::Asteroid, now: i64) -> Vec<Out> {
         let id = asteroid.id;
+        if asteroid.units_remaining <= 0
+            || self.asteroids.contains_key(&id)
+            || self.depleted_asteroids.contains(&id)
+        {
+            return Vec::new();
+        }
         self.asteroids.insert(id, asteroid);
         let stamp = self.next_stamp(now);
         let Some(asteroid) = self.asteroids.get(&id) else { return Vec::new() };
@@ -48,6 +73,9 @@ impl Scene {
     pub fn remove_asteroid(&mut self, asteroid_id: i64, depleted: bool, now: i64) -> Vec<Out> {
         if self.asteroids.remove(&asteroid_id).is_none() {
             return Vec::new();
+        }
+        if depleted {
+            self.depleted_asteroids.insert(asteroid_id);
         }
         let watchers: Vec<SessionId> = self
             .view_sessions()

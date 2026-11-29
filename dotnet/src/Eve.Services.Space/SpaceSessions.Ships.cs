@@ -601,6 +601,10 @@ public sealed partial class SpaceSessions
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (PrepareBeltsForBindAsync is { } prepare &&
+                _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.SimulationScene.InstanceId == 0 &&
+                SolarSystemOf(session) is { } system)
+                await prepare(system, cancellationToken).ConfigureAwait(false);
             var reply = await _sim.BindAsync((ulong)session.SessionId, cancellationToken).ConfigureAwait(false);
             if (!reply.Accepted)
                 _log?.Invoke($"ballpark bind for session {session.SessionId} was refused: {reply.Reason}");

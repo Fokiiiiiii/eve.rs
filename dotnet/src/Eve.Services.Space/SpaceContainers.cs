@@ -97,6 +97,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         _space.BatteryTargetingHandler = BatteryTargetingAsync;
         _space.BatteryControlRefused = BatteryControlRefusedAsync;
         _space.BatteryFireHandler = BatteryFireAsync;
+        _space.PrepareBeltsForBindAsync = PrepareNaturalBeltsAsync;
     }
 
     public void Dispose()
@@ -107,6 +108,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         _space.WreckPlaced -= WreckPlaced;
         if (_space.CommandBurstSourceInForceFieldAsync == IsCommandBurstSourceInForceFieldAsync)
             _space.CommandBurstSourceInForceFieldAsync = null;
+        if (_space.PrepareBeltsForBindAsync == PrepareNaturalBeltsAsync)
+            _space.PrepareBeltsForBindAsync = null;
     }
 
     private void Forgotten() => _placed.Clear();
@@ -788,7 +791,8 @@ private void OnReceived(SimMessage message)
                     var type = _statics.Type(stored.TypeId);
                     if (type is not null && _statics.CategoryName(type.CategoryId) == "Asteroid")
                     {
-                        if (stored.Quantity <= 0)
+                        // Natural belts are restored before the first SetState, including after scene eviction.
+                        if (stored.Quantity <= 0 || _space.BeltsOfSystem(system).Any(belt => belt.Id == item.LauncherId))
                         {
                             continue;
                         }

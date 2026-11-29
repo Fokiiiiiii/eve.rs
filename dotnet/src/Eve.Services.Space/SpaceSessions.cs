@@ -702,6 +702,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     public double? SecurityOfSystem(int solarSystemId) => _systems.Get(solarSystemId)?.Security;
 
+    internal IReadOnlyList<SolarSystemBelt> BeltsOfSystem(int solarSystemId) => _systems.Get(solarSystemId)?.Belts ?? [];
+
+    internal Func<int, CancellationToken, Task>? PrepareBeltsForBindAsync { get; set; }
+
     /// <summary>The region of a solar system (for the Pochven and wormhole rules), or null when the system is not known.</summary>
     public int? RegionOfSystem(int solarSystemId) => _systems.Get(solarSystemId)?.RegionId;
 

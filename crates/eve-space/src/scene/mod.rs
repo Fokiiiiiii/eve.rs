@@ -909,6 +909,7 @@ pub struct Scene {
     pub(crate) abyssal_traces: BTreeMap<i64, crate::link::AbyssalTrace>,
     /// Mineable asteroid rocks in this system; their remaining stock is authoritative in the host inventory.
     pub(crate) asteroids: BTreeMap<i64, crate::wreck::Asteroid>,
+    pub(crate) depleted_asteroids: BTreeSet<i64>,
     /// How many wrecks of ships that died in this scene have been given an id by it (`crate::wreck::TRANSIENT_ID_BASE`).
     pub(crate) wreck_sequence: u64,
     /// The ships destroyed since the brains last looked (`crate::brains` tells the trees that watched them).
@@ -1011,6 +1012,7 @@ impl Scene {
             wrecks: BTreeMap::new(),
             abyssal_traces: BTreeMap::new(),
             asteroids: BTreeMap::new(),
+            depleted_asteroids: BTreeSet::new(),
             wreck_sequence: 0,
             destroyed: Vec::new(),
             widowed: BTreeMap::new(),

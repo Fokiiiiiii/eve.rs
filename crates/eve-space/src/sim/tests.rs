@@ -2796,6 +2796,73 @@ fn a_wreck_the_host_made_is_put_in_space_with_its_id_for_whoever_can_see_it_and_
 }
 
 #[test]
+fn a_ballpark_snapshot_contains_only_nearby_live_rocks_with_their_current_stock() {
+    let mut sim = undocked();
+    let key = SceneKey::solar_system(SYSTEM);
+    let position = sim.scenes[&key].pilots[&SESSION].ship.position;
+    let asteroid_id = spec().ship_id + 1;
+    let placement = crate::link::AsteroidPlacement {
+        solar_system_id: SYSTEM,
+        asteroid_id,
+        type_id: 1230,
+        group_id: 462,
+        category_id: 25,
+        name: "Veldspar".into(),
+        graphic_id: None,
+        position: [position.x, position.y, position.z],
+        direction: [1.0, 0.0, 0.0],
+        radius: 25.0,
+        units_remaining: 100,
+    };
+    let place =
+        |sim: &mut Sim, placement, at| sim.handle(Message::PlaceAsteroid(Box::new(placement)), at).unwrap();
+    assert!(place(&mut sim, placement.clone(), NOON).is_empty());
+    let mut distant = placement.clone();
+    distant.asteroid_id += 1;
+    distant.position[0] += 2.0 * crate::visibility::GRID_BOX;
+    assert!(place(&mut sim, distant.clone(), NOON).is_empty());
+
+    let rocks_in_snapshot = |messages: Vec<Message>| {
+        let (_, args) = messages
+            .iter()
+            .filter(|message| matches!(message, Message::Notify { name, .. } if name == "DoDestinyUpdate"))
+            .flat_map(destiny_actions)
+            .find(|(name, _)| name == "SetState")
+            .expect("the scene responds with its full ballpark");
+        let Some(Value::List(slims)) = object_field(&args[0], "slims") else {
+            panic!("SetState has no slim list");
+        };
+        let Some(Value::Buffer(balls)) = object_field(&args[0], "state") else {
+            panic!("SetState has no ball buffer");
+        };
+        slims
+            .iter()
+            .filter_map(|slim| {
+                let id = object_field(slim, "itemID").and_then(wire_integer)?;
+                if id != asteroid_id && id != distant.asteroid_id {
+                    return None;
+                }
+                assert!(balls.windows(8).any(|window| window == id.to_le_bytes()), "rock {id} has no ball");
+                let stock = object_field(slim, "quantity").and_then(wire_integer).expect("rock stock");
+                Some((id, stock))
+            })
+            .collect::<Vec<_>>()
+    };
+    let bind = sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    assert_eq!(rocks_in_snapshot(bind), [(asteroid_id, 100)]);
+
+    assert!(!sim.scenes.get_mut(&key).unwrap().change_asteroid(asteroid_id, 60, NOON + SECOND).is_empty());
+    assert!(place(&mut sim, placement.clone(), NOON + SECOND).is_empty());
+    let refresh = Message::UpdateState { session_id: SESSION };
+    assert_eq!(rocks_in_snapshot(sim.handle(refresh.clone(), NOON + SECOND).unwrap()), [(asteroid_id, 60)]);
+
+    let depleted = sim.scenes.get_mut(&key).unwrap().change_asteroid(asteroid_id, 0, NOON + 2 * SECOND);
+    assert!(!depleted.is_empty());
+    assert!(place(&mut sim, placement, NOON + 2 * SECOND).is_empty());
+    assert!(rocks_in_snapshot(sim.handle(refresh, NOON + 2 * SECOND).unwrap()).is_empty());
+}
+
+#[test]
 fn the_remove_wreck_wire_also_removes_moon_asteroids() {
     let mut sim = undocked();
     sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();

@@ -418,6 +418,70 @@ public class SpaceContainerTests
         }
     }
 
+    [PgTheory]
+    [InlineData(30_000_119, 5)]
+    [InlineData(30_000_120, 7)]
+    public async Task Natural_belts_are_loaded_before_bind_and_mined_out_rocks_stay_empty_after_restore(int systemId, int expectedBelts)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        Assert.Null(await rig.Space.RelocateAsync(session, systemId, null, null, CancellationToken.None));
+
+        Task<PyValue> BindAsync() => rig.WireCallAsync(session, "beyonce", "MachoBindObject", [new PyInt(systemId), PyNone.Instance]);
+
+        await BindAsync();
+        var messages = rig.Sim.Heard.ToArray();
+        var bindIndex = Array.FindIndex(messages, msg => msg is SimBind bind && bind.SessionId == (ulong)session.SessionId);
+        Assert.True(bindIndex >= 0);
+        var placed = messages.Take(bindIndex).OfType<SimPlaceAsteroid>().ToDictionary(rock => rock.AsteroidId);
+        var system = rig.Systems.Get(systemId)!;
+        var ores = BeltOres.For(system.Security).Order().ToArray();
+        var saved = await rig.SpaceItems.InSystemAsync(systemId);
+        Assert.Equal(expectedBelts * ores.Length, placed.Count);
+        Assert.Equal(expectedBelts, system.Belts.Count);
+        foreach (var belt in system.Belts)
+        {
+            var rocks = saved.Where(row => row.LauncherId == belt.Id).Select(row => placed[row.ItemId]).ToArray();
+            Assert.Equal(ores, rocks.Select(rock => rock.Name).Order().ToArray());
+            Assert.All(rocks, rock =>
+            {
+                Assert.Equal(systemId, rock.SolarSystemId);
+                Assert.True(rock.UnitsRemaining > 0);
+            });
+        }
+
+        var firstBelt = system.Belts[0].Id;
+        var depleted = Assert.Single(saved, row => row.LauncherId == firstBelt && placed[row.ItemId].Name == "Veldspar");
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.SetQuantityAsync(connection, transaction, depleted.ItemId, 1);
+            await transaction.CommitAsync();
+        }
+        var types = await new Eve.Sde.SdeReader(rig.Source).ReadTypeSummariesAsync();
+        var droneType = Assert.Single(types, type => type.Published && type.Name == "Mining Drone I").TypeId;
+        var drone = await DroneInSpaceAsync(rig, character.CharacterId, systemId, droneType);
+        rig.Sim.MeasureAnswer = 100;
+        rig.Sim.Say(new SimDroneWorkCycle((ulong)session.SessionId, character.CharacterId, character.ShipId,
+            systemId, drone, depleted.ItemId, 1, SimDroneCommands.MineRepeatedly, 25, 0, 0, 0, 0.5));
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimDroneWorkResult>().Any(result => result.CycleId == 1));
+        var mined = Assert.Single(rig.Sim.Heard.OfType<SimDroneWorkResult>(), result => result.CycleId == 1);
+        Assert.True(mined.Accepted);
+        Assert.Equal((0L, 1L, true), (mined.UnitsRemaining, mined.DeliveredUnits, mined.Complete));
+        Assert.Equal(0, (await rig.Items.GetAsync(depleted.ItemId))!.Quantity);
+
+        rig.Containers.Dispose();
+        rig.Sim.Heard.Clear();
+        using var restarted = new SpaceContainers(rig.Sim, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, rig.Space, () => rig.Now);
+        await BindAsync();
+        var restored = rig.Sim.Heard.OfType<SimPlaceAsteroid>().OrderBy(rock => rock.AsteroidId).ToArray();
+        Assert.Equal(placed.Keys.Where(id => id != depleted.ItemId).Order().ToArray(), restored.Select(rock => rock.AsteroidId).ToArray());
+        Assert.All(restored, rock => Assert.Equal(placed[rock.AsteroidId].UnitsRemaining, rock.UnitsRemaining));
+        Assert.Equal(saved.Count, (await rig.SpaceItems.InSystemAsync(systemId)).Count);
+    }
+
     [PgFact]
     public async Task A_belt_whose_rocks_are_all_depleted_is_seeded_again_when_a_pilot_arrives()
     {

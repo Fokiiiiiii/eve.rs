@@ -377,7 +377,20 @@ pub fn set_state(
     wrecks: &[&Wreck],
     now: i64,
 ) -> Result<Value, BallError> {
-    set_state_for_ego(stamp, system, ego.spec.ship_id, ships, wrecks, &std::collections::BTreeMap::new(), now)
+    set_state_for_ego(
+        stamp,
+        system,
+        ego.spec.ship_id,
+        ships,
+        StateObjects { wrecks, asteroids: &[] },
+        &std::collections::BTreeMap::new(),
+        now,
+    )
+}
+
+pub(crate) struct StateObjects<'a> {
+    pub wrecks: &'a [&'a Wreck],
+    pub asteroids: &'a [&'a crate::wreck::Asteroid],
 }
 
 /// Builds a ballpark state with an authoritative ego item id that is not a ship.
@@ -386,7 +399,7 @@ pub(crate) fn set_state_for_ego(
     system: &SolarSystem,
     ego_id: i64,
     ships: &[&Ship],
-    wrecks: &[&Wreck],
+    objects: StateObjects<'_>,
     structure_health: &std::collections::BTreeMap<i64, crate::health::StructureHealth>,
     now: i64,
 ) -> Result<Value, BallError> {
@@ -395,7 +408,7 @@ pub(crate) fn set_state_for_ego(
         system,
         EgoShipState { ship_id: ego_id, cloak_mode: 0 },
         ships,
-        wrecks,
+        objects,
         structure_health,
         now,
     )
@@ -413,7 +426,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
     system: &SolarSystem,
     ego: EgoShipState,
     ships: &[&Ship],
-    wrecks: &[&Wreck],
+    StateObjects { wrecks, asteroids }: StateObjects<'_>,
     structure_health: &std::collections::BTreeMap<i64, crate::health::StructureHealth>,
     now: i64,
 ) -> Result<Value, BallError> {
@@ -426,6 +439,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
         ball
     }));
     balls.extend(wrecks.iter().map(|wreck| wreck.ball()));
+    balls.extend(asteroids.iter().map(|asteroid| asteroid.ball()));
 
     let mut damage: Vec<(Value, Value)> = system
         .bodies
@@ -443,11 +457,13 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
         ships.iter().map(|ship| (id(ship.spec.ship_id), damage_state(&ship.health.state_at(now), now))),
     );
     damage.extend(wrecks.iter().map(|wreck| (id(wreck.id), wreck_damage_state(now))));
+    damage.extend(asteroids.iter().map(|asteroid| (id(asteroid.id), wreck_damage_state(now))));
 
     let mut slims: Vec<Value> =
         system.bodies.iter().map(|b| slim_object(slim::body_entries(system, b))).collect();
     slims.extend(ships.iter().map(|ship| slim_object(slim::ship_entries(ship))));
     slims.extend(wrecks.iter().map(|wreck| slim_object(wreck.slim_entries())));
+    slims.extend(asteroids.iter().map(|asteroid| slim_object(asteroid.slim_entries())));
 
     let state = key_val([
         ("stamp", id(i64::from(stamp))),

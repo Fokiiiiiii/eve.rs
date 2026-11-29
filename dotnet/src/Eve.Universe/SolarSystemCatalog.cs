@@ -11,6 +11,7 @@ namespace Eve.Universe;
 /// The client's per-system flags (<see cref="ClientSystemFlags"/>): no cynosural field may be lit here, and no scanning (probes) is possible here.
 /// </summary>
 public sealed record SolarSystemGate(int TypeId, double X, double Y, double Z, double Radius);
+public sealed record SolarSystemBelt(long Id, double X, double Y, double Z);
 
 public sealed record SolarSystemInfo(int Id, string Name, int ConstellationId, int RegionId, double Security, int FactionId = 0, double X = 0, double Y = 0, double Z = 0,
     bool DisallowCyno = false, bool DisallowScanning = false, double? GateX = null, double? GateY = null, double? GateZ = null,
@@ -19,6 +20,7 @@ public sealed record SolarSystemInfo(int Id, string Name, int ConstellationId, i
     public string RegionName { get; init; } = "";
     public int NebulaTypeId { get; init; }
     public IReadOnlyList<SolarSystemGate> Gates { get; init; } = [];
+    public IReadOnlyList<SolarSystemBelt> Belts { get; init; } = [];
 }
 
 /// <summary>The solar systems of the game, read from the static data.</summary>
@@ -59,6 +61,11 @@ public sealed class SolarSystemCatalog
         var regionNebulas = regionRows.ToDictionary(row => (int)row.Key,
             row => row.Doc.TryGetProperty("nebulaID", out var nebula) && nebula.ValueKind == JsonValueKind.Number ? nebula.GetInt32() : 0);
         var rows = await sde.ReadAsync("mapSolarSystems", cancellationToken: cancellationToken);
+        var belts = (await sde.ReadAsync("mapAsteroidBelts", cancellationToken: cancellationToken))
+            .GroupBy(row => row.Doc.GetProperty("solarSystemID").GetInt32())
+            .ToDictionary(group => group.Key, group => group.OrderBy(row => row.Key)
+                .Select(row => new SolarSystemBelt(row.Key, Position(row.Doc, "x"), Position(row.Doc, "y"), Position(row.Doc, "z")))
+                .ToArray());
         var gates = (await sde.ReadAsync("mapStargates", cancellationToken: cancellationToken))
             .Where(row => row.Doc.TryGetProperty("solarSystemID", out var system) && system.ValueKind == JsonValueKind.Number)
             .GroupBy(row => row.Doc.GetProperty("solarSystemID").GetInt32())
@@ -109,6 +116,7 @@ public sealed class SolarSystemCatalog
                 RegionName = regionNames.GetValueOrDefault(region) ?? "",
                 NebulaTypeId = regionNebulas.GetValueOrDefault(region),
                 Gates = gatePositions,
+                Belts = belts.GetValueOrDefault((int)r.Key) ?? [],
             };
         }));
     }

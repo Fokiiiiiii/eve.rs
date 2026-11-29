@@ -10,6 +10,88 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceContainers
 {
+    private readonly ConcurrentDictionary<int, SemaphoreSlim> _naturalBeltGates = new();
+
+    // A public scene can be evicted without disconnecting the Host. Replay durable rocks before Bind/SetState;
+    // the scene accepts each item ID once, even if another pilot already bound here.
+    private async Task PrepareNaturalBeltsAsync(int system, CancellationToken cancellationToken)
+    {
+        var belts = _space.BeltsOfSystem(system);
+        if (belts.Count == 0 || _space.SecurityOfSystem(system) is not { } security)
+            return;
+
+        var gate = _naturalBeltGates.GetOrAdd(system, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var beltIds = belts.Select(belt => belt.Id).ToHashSet();
+            var rows = (await _spaceItems.InSystemAsync(system, cancellationToken))
+                .Where(row => row.MoonExtractionId == 0 && beltIds.Contains(row.LauncherId)).ToArray();
+            var byBelt = rows.ToLookup(row => row.LauncherId);
+            var items = (await _items.GetManyAsync(rows.Select(row => row.ItemId), cancellationToken))
+                .Where(item => item.RunSpaceProvenance is null).ToDictionary(item => item.Id);
+            await _statics.EnsureTypesAsync(items.Values.Select(item => item.TypeId), cancellationToken);
+            var ores = BeltOres.For(security);
+            IReadOnlyDictionary<string, TypeDef>? oreTypes = null;
+            var radiusId = _statics.AttributeId("radius");
+            var volumeId = _statics.AttributeId("volume");
+
+            async Task PlaceAsync(SpaceItem row, Item item, TypeDef type)
+            {
+                if (!await _sim.QueueOneWayAsync(new SimPlaceAsteroid(
+                    system, item.Id, item.TypeId, type.GroupId, type.CategoryId, item.CustomName ?? type.Name, type.GraphicId,
+                    row.Position, row.Direction, row.Radius, item.Quantity), cancellationToken))
+                    throw new SimUnavailableException("The natural belt could not be sent to the simulation.");
+            }
+
+            foreach (var belt in belts)
+            {
+                var generated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var row in byBelt[belt.Id])
+                {
+                    if (!items.TryGetValue(row.ItemId, out var item) || _statics.Type(item.TypeId) is not { } type ||
+                        _statics.CategoryName(type.CategoryId) != "Asteroid")
+                        continue;
+                    // Zero stock is a durable record of a mined-out rock, including across ordinary restarts.
+                    generated.Add(type.Name);
+                    if (item.Quantity > 0)
+                        await PlaceAsync(row, item, type);
+                }
+
+                for (var index = 0; index < ores.Count; index++)
+                {
+                    var ore = ores[index];
+                    if (generated.Contains(ore))
+                        continue;
+                    oreTypes ??= (await _statics.TypesInCategoryAsync("Asteroid", cancellationToken))
+                        .Where(type => ores.Contains(type.Name, StringComparer.OrdinalIgnoreCase))
+                        .GroupBy(type => type.Name, StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+                    if (!oreTypes.TryGetValue(ore, out var type) || volumeId is not { } volumeAttribute ||
+                        !type.Attributes.TryGetValue(volumeAttribute, out var volume) || !double.IsFinite(volume) || volume <= 0)
+                    {
+                        _log?.Invoke($"ore {ore} for belt {belt.Id} has no published asteroid type with a volume");
+                        continue;
+                    }
+
+                    var radius = radiusId is { } attribute ? type.Attributes.GetValueOrDefault(attribute, 25d) : 25d;
+                    if (!double.IsFinite(radius) || radius <= 0)
+                        radius = 25d;
+                    var angle = 2d * Math.PI * index / ores.Count;
+                    var distance = Math.Max(1_000d, radius * 2d);
+                    double[] position = [belt.X + Math.Cos(angle) * distance, belt.Y, belt.Z + Math.Sin(angle) * distance];
+                    var created = await _ships.CreateAsteroidAsync(type.TypeId, system, belt.Id, BeltOres.UnitsFor(volume),
+                        position, [1d, 0d, 0d], radius, _spaceItems, cancellationToken);
+                    await PlaceAsync(created.SpaceItem, created.Item, type);
+                }
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>
     /// A belt holds a harvestable gas cloud beside its rock: the arrival that seeds the rock seeds the cloud too (the belt generation, reused). When no live cloud
     /// is left in the belt, a pilot's arrival makes one, of the published cloud type the belt's id picks (a belt keeps its kind). shortcut: CCP keeps gas clouds in
@@ -122,6 +204,10 @@ public sealed partial class SpaceContainers
             return;
         }
         if (_space.SolarSystemOf(session) is not { } system || system <= 0)
+        {
+            return;
+        }
+        if (_space.BeltsOfSystem(system).Any(belt => belt.Id == arrived.BeltId))
         {
             return;
         }

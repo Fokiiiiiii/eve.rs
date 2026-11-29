@@ -4,6 +4,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Ships;
 using Eve.Space;
+using Eve.Universe;
 
 namespace Eve.Services.Space;
 
@@ -244,6 +245,7 @@ public sealed partial class SpaceSessions
                 {
                     if (!await SaveRelocatedConditionAsync(session, characterId, pilot.ShipId, solarSystemId, normalizedOperation, cancellationToken))
                         return "The relocated ship condition could not be saved. Try again in a moment.";
+                    await AnnounceSpaceRelocationAsync(session, snapshot.Ship, previous.Source.LocationId, place);
                     SystemEntered?.Invoke(solarSystemId);
                     if (previous.Source != previous.Destination)
                         await ReplayProbesAsync(session);
@@ -302,11 +304,8 @@ public sealed partial class SpaceSessions
                 sessionId, pilot.ShipId, pilot.SimulationScene, destination, position is null,
                 position?.ToArray() ?? [], direction?.ToArray() ?? []);
             SimMovePublicParticipantReply answer;
-            List<Func<CancellationToken, ValueTask>> releases = [];
             try
             {
-                try
-                {
                 answer = await _sim.MovePublicParticipantInOrderAsync(request, result =>
                 {
                     if (result.Error is not null) return;
@@ -315,21 +314,7 @@ public sealed partial class SpaceSessions
                     pilot.SimulationScene = destination;
                     pilot.SolarSystemId = solarSystemId;
                     _warping.TryRemove(sessionId, out _);
-                    var type = _statics.Type(moved.Ship.TypeId);
-                    var row = InventoryWire.PackedRow(ShipRow(moved.Ship, type), new PyStr($"Undocking:{previousSystemId}"));
-                    session.SendNotification("OnItemChange", "clientID", row,
-                        new PyDict([new(new PyInt(3), InventoryWire.Id(previousSystemId))]), None);
-                    session.Change(("solarsystemid", new PyInt(solarSystemId)),
-                        ("solarsystemid2", new PyInt(solarSystemId)), ("constellationid", new PyInt(place.ConstellationId)),
-                        ("regionid", new PyInt(place.RegionId)), ("locationid", new PyInt(solarSystemId)));
-                    releases = DetachBoundObjects(session);
                 }, cancellationToken);
-                }
-                finally
-                {
-                    using var cleanupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                    await CompleteBoundObjectReleasesAsync(releases, cleanupTimeout.Token);
-                }
             }
             catch (SimUnavailableException error)
             {
@@ -350,6 +335,7 @@ public sealed partial class SpaceSessions
             }
             if (!await SaveRelocatedConditionAsync(session, characterId, pilot.ShipId, solarSystemId, normalizedOperation, cancellationToken))
                 return "The relocated ship condition could not be saved. Try again in a moment.";
+            await AnnounceSpaceRelocationAsync(session, moved.Ship, previousSystemId, place);
             SystemEntered?.Invoke(solarSystemId);
             if (previousSystemId != solarSystemId)
                 await ReplayProbesAsync(session);
@@ -368,36 +354,8 @@ public sealed partial class SpaceSessions
         {
             TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
             _pilots[sessionId] = new Pilot(session, characterId, moved.Ship.Id, moved.Ship.TypeId, solarSystemId, FileTimeNow());
-            if (!wasInSpace)
-                session.Closed += () => OnSessionClosed(session);
-            var type = _statics.Type(moved.Ship.TypeId);
-            var row = InventoryWire.PackedRow(ShipRow(moved.Ship, type), new PyStr(wasInSpace ? $"Undocking:{previousSystemId}" : $"Undocking:{previousStationId}"));
-            if (wasInSpace)
-            {
-                session.SendNotification("OnItemChange", "clientID", row,
-                    new PyDict([new(new PyInt(3), InventoryWire.Id(moved.PreviousLocationId))]), None);
-                session.Change(
-                    ("solarsystemid", new PyInt(solarSystemId)),
-                    ("solarsystemid2", new PyInt(solarSystemId)),
-                    ("constellationid", new PyInt(place.ConstellationId)),
-                    ("regionid", new PyInt(place.RegionId)),
-                    ("locationid", new PyInt(solarSystemId)));
-            }
-            else
-            {
-                session.SendNotification("OnItemsChanged", "charid", new PyList([row]), ChangedFrom(moved), None);
-                session.Set("stationid2", None);
-                session.Change(
-                    ("stationid", None),
-                    ("structureid", None),
-                    ("solarsystemid", new PyInt(solarSystemId)),
-                    ("solarsystemid2", new PyInt(solarSystemId)),
-                    ("constellationid", new PyInt(place.ConstellationId)),
-                    ("regionid", new PyInt(place.RegionId)),
-                    ("locationid", new PyInt(solarSystemId)));
-                DockedLocationChanged?.Invoke(session, previousStationId, previousStructureId);
-            }
-            entryReleases = DetachBoundObjects(session);
+            session.Closed += () => OnSessionClosed(session);
+            entryReleases = AnnounceDockedRelocation(session, moved, place, previousStationId, previousStructureId);
         }
 
         try
@@ -491,40 +449,22 @@ public sealed partial class SpaceSessions
             pending.Moved = moved;
         }
         var request = new SimEnterPublicParticipant(SimClient.NextRequestId(), pending.OperationId, pending.Enter);
-        List<Func<CancellationToken, ValueTask>> releases = [];
         SimEnterPublicParticipantReply answer;
         try
         {
-            try
+            answer = await _sim.EnterPublicParticipantInOrderAsync(request, result =>
             {
-                answer = await _sim.EnterPublicParticipantInOrderAsync(request, result =>
-                {
-                    if (result.Error is not null || pending.Attached) return;
-                    var moved = pending.Moved!;
-                    var pilot = new Pilot(session, pending.CharacterId, moved.Ship.Id, moved.Ship.TypeId, solarSystemId, FileTimeNow());
-                    pilot.LastPublicEntry = pending;
-                    pilot.PendingPublicMove = new PublicMoveReceipt(pending.OperationId, moved.Ship.Id, pending.Enter.Scene, pending.Enter.Scene,
-                        pending.Enter.Position?.ToArray(), pending.Enter.Direction?.ToArray());
-                    _pilots[id] = pilot;
-                    pending.Attached = true;
-                    session.Closed += () => OnSessionClosed(session);
-                    TellEnteredBuffs(id, moved.Ship.Id, _nowUnixMs());
-                    var type = _statics.Type(moved.Ship.TypeId);
-                    var row = InventoryWire.PackedRow(ShipRow(moved.Ship, type), new PyStr($"Undocking:{pending.PreviousStationId}"));
-                    session.SendNotification("OnItemsChanged", "charid", new PyList([row]), ChangedFrom(moved), None);
-                    session.Set("stationid2", None);
-                    session.Change(("stationid", None), ("structureid", None), ("solarsystemid", new PyInt(solarSystemId)),
-                        ("solarsystemid2", new PyInt(solarSystemId)), ("constellationid", new PyInt(place.ConstellationId)),
-                        ("regionid", new PyInt(place.RegionId)), ("locationid", new PyInt(solarSystemId)));
-                    DockedLocationChanged?.Invoke(session, pending.PreviousStationId, pending.PreviousStructureId);
-                    releases = DetachBoundObjects(session);
-                }, cancellationToken);
-            }
-            finally
-            {
-                using var cleanupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                await CompleteBoundObjectReleasesAsync(releases, cleanupTimeout.Token);
-            }
+                if (result.Error is not null || pending.Attached) return;
+                var moved = pending.Moved!;
+                var pilot = new Pilot(session, pending.CharacterId, moved.Ship.Id, moved.Ship.TypeId, solarSystemId, FileTimeNow());
+                pilot.LastPublicEntry = pending;
+                pilot.PendingPublicMove = new PublicMoveReceipt(pending.OperationId, moved.Ship.Id, pending.Enter.Scene, pending.Enter.Scene,
+                    pending.Enter.Position?.ToArray(), pending.Enter.Direction?.ToArray());
+                _pilots[id] = pilot;
+                pending.Attached = true;
+                session.Closed += () => OnSessionClosed(session);
+                TellEnteredBuffs(id, moved.Ship.Id, _nowUnixMs());
+            }, cancellationToken);
         }
         catch (SimUnavailableException) { return "Space is not available right now. Try again in a moment."; }
         if (answer.Error is not null) return "Space is not available right now. Try again in a moment.";
@@ -532,11 +472,50 @@ public sealed partial class SpaceSessions
             !await SaveRelocatedConditionAsync(session, pending.CharacterId, attached.ShipId, solarSystemId, pending.OperationId, cancellationToken))
             return "The relocated ship condition could not be saved. Try again in a moment.";
         _pendingDockedEntries.TryRemove(id, out _);
+        var releases = AnnounceDockedRelocation(session, pending.Moved!, place, pending.PreviousStationId, pending.PreviousStructureId);
+        await CompleteBoundObjectReleasesAsync(releases, CancellationToken.None);
         SystemEntered?.Invoke(solarSystemId);
         await ReplayProbesAsync(session);
         _transitions.StartSessionChange(id);
         await RefreshTetherPolicyAsync(session, cancellationToken);
         return null;
+    }
+
+    // The client replaces its location monikers on the session change. It can still call already-held
+    // Dogma, inventory and entity objects during that transition, so release only the ship and ballpark.
+    private List<Func<CancellationToken, ValueTask>> DetachRelocationBindings(ClientSession session) =>
+        DetachBoundObjects(session, oid => Registry?.Lookup(oid, session) is ShipService or BeyonceService);
+
+    private List<Func<CancellationToken, ValueTask>> AnnounceDockedRelocation(ClientSession session, SpaceMove moved,
+        SolarSystemInfo destination, long previousStationId, long previousStructureId)
+    {
+        var type = _statics.Type(moved.Ship.TypeId);
+        var row = InventoryWire.PackedRow(ShipRow(moved.Ship, type), new PyStr($"Undocking:{previousStationId}"));
+        session.SendNotification("OnItemsChanged", "charid", new PyList([row]), ChangedFrom(moved), None);
+        var releases = DetachRelocationBindings(session);
+        var system = new PyInt(destination.Id);
+        session.Set("stationid2", None);
+        session.Change(("stationid", None), ("structureid", None), ("solarsystemid", system),
+            ("solarsystemid2", system), ("constellationid", new PyInt(destination.ConstellationId)),
+            ("regionid", new PyInt(destination.RegionId)), ("locationid", system));
+        DockedLocationChanged?.Invoke(session, previousStationId, previousStructureId);
+        return releases;
+    }
+
+    private async Task AnnounceSpaceRelocationAsync(ClientSession session, Item ship, int origin, SolarSystemInfo destination)
+    {
+        if (origin == destination.Id)
+            return;
+        var type = _statics.Type(ship.TypeId);
+        var row = InventoryWire.PackedRow(ShipRow(ship, type), new PyStr($"Undocking:{origin}"));
+        session.SendNotification("OnItemChange", "clientID", row,
+            new PyDict([new(new PyInt(3), InventoryWire.Id(origin))]), None);
+        var releases = DetachRelocationBindings(session);
+        // Publish only after settlement: the client's immediate MachoBindObject must find an active destination pilot.
+        var system = new PyInt(destination.Id);
+        session.Change(("solarsystemid", system), ("solarsystemid2", system), ("constellationid", new PyInt(destination.ConstellationId)),
+            ("regionid", new PyInt(destination.RegionId)), ("locationid", system));
+        await CompleteBoundObjectReleasesAsync(releases, CancellationToken.None);
     }
 
     private async Task<bool> SaveRelocatedConditionAsync(ClientSession session, long characterId, long shipId, int solarSystemId, string operationId, CancellationToken cancellationToken)

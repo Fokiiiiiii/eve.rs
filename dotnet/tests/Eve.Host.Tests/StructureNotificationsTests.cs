@@ -60,7 +60,7 @@ public sealed class StructureNotificationsTests
 
     private static PyValue HangarField(PyObjectEx state, string name)
     {
-        var header = Assert.IsType<PyList>(state.Header);
+        var header = Assert.IsType<PyTuple>(state.Header);
         var attributes = Assert.IsType<PyDict>(header.Items[1]);
         return attributes.Entries.Single(pair => JsSemantics.StringValue(pair.Key) == name).Value;
     }
@@ -269,8 +269,8 @@ public sealed class StructureNotificationsTests
             Assert.Equal(new PyLong(Structure), hangarNotice.Args.Items[0]);
             var anchorViewState = Assert.IsType<PyObjectEx>(hangarNotice.Args.Items[1]);
             Assert.Equal(ObjectExKind.Ex2, anchorViewState.Kind);
-            var classHeader = Assert.IsType<PyList>(Assert.IsType<PyList>(anchorViewState.Header).Items[0]);
-            Assert.Equal("structures.structureHangarViewState.StructureHangarViewState", JsSemantics.StringValue(classHeader.Items[0]));
+            var classHeader = Assert.Single(Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(anchorViewState.Header).Items[0]).Items);
+            Assert.Equal("structures.structureHangarViewState.StructureHangarViewState", Assert.IsType<PyToken>(classHeader).Value);
             Assert.Equal(new PyInt(StructureState.AnchorVulnerable), HangarField(anchorViewState, "_operatingState"));
             Assert.Equal(new PyInt(UpkeepState.LowPower), HangarField(anchorViewState, "_upkeepState"));
             Assert.Equal(new PyList([new PyReal(0), new PyReal(0), new PyReal(1)]), HangarField(anchorViewState, "_damageState"));

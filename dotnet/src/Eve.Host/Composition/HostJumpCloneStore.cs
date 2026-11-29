@@ -145,14 +145,16 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         }
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        // Use the same lock order as ship and implant changes before locking the character and capsule rows.
+        await using (var lockCommand = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction) { Parameters = { new() { Value = characterId } } })
+            await lockCommand.ExecuteNonQueryAsync(cancellationToken);
         if (await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken) is not { } character)
             return new CloneJumpResult("CLONE_NOT_FOUND");
         // the pilot leaves its ship before the jump (the client does that first): only a capsule can jump
-        if (character.ShipId is not { } shipId || await items.GetAsync(shipId, cancellationToken) is not { } ship || ship.TypeId != CharacterShips.CapsuleTypeId)
+        if (character.ShipId is not { } shipId ||
+            await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } capsule ||
+            capsule.OwnerId != characterId || capsule.TypeId != CharacterShips.CapsuleTypeId || !capsule.Singleton)
             return new CloneJumpResult("MUST_LEAVE_SHIP");
-        // the implant changes of a pilot take the same lock (PilotImplants), so the body read here is the one that jumps
-        await using (var lockCommand = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction) { Parameters = { new() { Value = characterId } } })
-            await lockCommand.ExecuteNonQueryAsync(cancellationToken);
         var body = (await items.InLocationAsync(characterId, characterId, cancellationToken))
             .Where(item => item.Flag == PilotAugmentations.ImplantFlag).ToList();
         await statics.EnsureTypesAsync(body.Select(item => item.TypeId).ToArray(), cancellationToken);
@@ -226,6 +228,11 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
             : solarSystems.Get(character.SolarSystemId);
         if (solarSystem is null)
             return new CloneJumpResult("CLONE_NOT_FOUND");
+        // Docked jumps keep the active capsule. Ship clone jumps have already placed it in space.
+        var dockedLocation = station?.Id ?? structure?.Snapshot.StructureId;
+        if (dockedLocation is { } dock &&
+            (capsule.LocationId != dock || capsule.Flag != ItemFlags.Hangar))
+            await items.MoveAsync(connection, transaction, capsule.Id, dock, ItemFlags.Hangar, cancellationToken);
         if (station is not null)
             await characters.SetStationAsync(connection, transaction, characterId, station.Id, cancellationToken);
         else if (structure is not null)
@@ -239,10 +246,11 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         if (endedBoosters)
             await boosters.AnnounceEndedAsync(characterId, cancellationToken);
         return station is not null
-            ? new CloneJumpResult(null, station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId, LearningUpdate: learningUpdate)
+            ? new CloneJumpResult(null, station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId,
+                LearningUpdate: learningUpdate, ShipId: capsule.Id)
             : structure is not null
                 ? new CloneJumpResult(null, SolarSystemId: solarSystem.Id, ConstellationId: solarSystem.ConstellationId,
-                    RegionId: solarSystem.RegionId, StructureId: structure.Snapshot.StructureId, LearningUpdate: learningUpdate)
+                    RegionId: solarSystem.RegionId, StructureId: structure.Snapshot.StructureId, LearningUpdate: learningUpdate, ShipId: capsule.Id)
                 : new CloneJumpResult(null, SolarSystemId: solarSystem.Id, ConstellationId: solarSystem.ConstellationId,
                     RegionId: solarSystem.RegionId, LearningUpdate: learningUpdate);
     }

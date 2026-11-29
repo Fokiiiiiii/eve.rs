@@ -93,7 +93,7 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
                 station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId, null, null));
         await new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA")).OpenAsync(connection, transaction, character, balance, 0);
         var capsule = await new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA")).CreateAsync(connection, transaction,
-            new NewItem(CharacterShips.CapsuleTypeId, character, character, ItemFlags.Hangar, 1, Singleton: true));
+            new NewItem(CharacterShips.CapsuleTypeId, character, station.Id, ItemFlags.Hangar, 1, Singleton: true));
         await characters.SetShipAsync(connection, transaction, character, capsule);
         await using (var membership = new NpgsqlCommand($"""
             INSERT INTO {Schema("EVE_RELATIONS_SCHEMA")}.relations
@@ -129,6 +129,73 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         return (reader.GetInt32(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetInt64(2));
+    }
+
+    [PgFact]
+    public async Task Docked_clone_jump_moves_the_active_capsule_and_keeps_its_inventory_bindable_after_relogin_and_return()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        host = await HostComposition.BuildAsync(Settings());
+        var stations = await StationCatalog.LoadAsync(new SdeReader(source));
+        var origin = stations.All.First();
+        var destination = stations.All.First(station => station.SolarSystemId != origin.SolarSystemId);
+        var character = await CharacterAsync(source, origin, 99_000_000_001, 5_000_000m);
+        var characterStore = new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
+        var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+        var clones = new PgJumpCloneStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
+        var capsule = (await characterStore.GetAsync(character))!.ShipId!.Value;
+        var targetClone = await CloneAtAsync(source, character, destination.Id);
+
+        async Task JumpAsync(ClientSession session, Station from, Station to, long cloneId)
+        {
+            var service = host!.Registry.Lookup("jumpCloneSvc")!;
+            var inner = Py.Tuple(new PyStr("CloneJump"),
+                Py.Tuple(new PyLong(to.Id), new PyLong(cloneId), new PyReal(900_000), PyBool.False), new PyDict([]));
+            var reply = Assert.IsType<PyTuple>(await service.CallAsync(Call(session, "MachoBindObject",
+                Py.Tuple(new PyLong(from.Id), new PyInt(15)), inner)));
+            Assert.Same(PyNone.Instance, reply.Items[1]);
+        }
+
+        async Task CheckArrivalAsync(ClientSession session, Station station)
+        {
+            Assert.Equal(station.Id, session.GetInt("stationid"));
+            Assert.Equal(capsule, session.GetInt("shipid"));
+            var broker = host!.Registry.Lookup("invbroker")!;
+            var inner = Py.Tuple(new PyStr("GetInventoryFromId"), Py.Tuple(new PyLong(capsule), new PyInt(1)), new PyDict([]));
+            var reply = Assert.IsType<PyTuple>(await broker.CallAsync(Call(session, "MachoBindObject",
+                Py.Tuple(new PyLong(station.Id), new PyInt(15)), inner)));
+            Assert.IsType<PySubStruct>(reply.Items[1]);
+
+            var saved = (await characterStore.GetAsync(character))!;
+            Assert.Equal(station.Id, saved.StationId);
+            Assert.Equal(station.SolarSystemId, saved.SolarSystemId);
+            Assert.Equal(origin.Id, saved.HomeStationId);
+            Assert.Equal(capsule, saved.ShipId);
+            var item = (await items.GetAsync(capsule))!;
+            Assert.Equal(station.Id, item.LocationId);
+            Assert.Equal(ItemFlags.Hangar, item.Flag);
+            Assert.Equal(character, item.OwnerId);
+            Assert.Equal(CharacterShips.CapsuleTypeId, item.TypeId);
+        }
+
+        var first = new ClientSession(new Sink()) { CharacterId = character, SessionId = 911 };
+        first.Set("charid", new PyLong(character));
+        first.Set("stationid", new PyLong(origin.Id));
+        first.Set("solarsystemid2", new PyInt(origin.SolarSystemId));
+        first.Set("shipid", new PyLong(capsule));
+        await JumpAsync(first, origin, destination, targetClone);
+        await CheckArrivalAsync(first, destination);
+
+        var select = host.Registry.Lookup("charUnboundMgr")!;
+        var reentered = new ClientSession(new Sink()) { UserId = 1, SessionId = 912 };
+        Assert.Same(PyNone.Instance, await select.CallAsync(Call(reentered, "SelectCharacterID", new PyLong(character))));
+        await CheckArrivalAsync(reentered, destination);
+
+        var returnClone = Assert.Single((await clones.ReadAsync(character)).Clones);
+        Assert.Equal(origin.Id, returnClone.LocationId);
+        await clones.ResetLastJumpAsync(character);
+        await JumpAsync(reentered, destination, origin, returnClone.JumpCloneId);
+        await CheckArrivalAsync(reentered, origin);
     }
 
     [PgFact]
@@ -258,7 +325,12 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
         Assert.Equal(0m, (await wallet.GetAsync(poorCharacter))!.Isk);
         Assert.Single((await new PgJumpCloneStore(source, Schema("EVE_CHARACTERS_SCHEMA")).ReadAsync(poorCharacter)).Clones);
 
-        Assert.Equal(structureId, (await new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA")).GetAsync(structureDestinationCharacter))!.StructureId);
+        var docked = (await new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA")).GetAsync(structureDestinationCharacter))!;
+        Assert.Equal(structureId, docked.StructureId);
+        Assert.Equal(docked.ShipId, structureDestinationSession.GetInt("shipid"));
+        var structureCapsule = (await new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA")).GetAsync(docked.ShipId!.Value))!;
+        Assert.Equal(structureId, structureCapsule.LocationId);
+        Assert.Equal(ItemFlags.Hangar, structureCapsule.Flag);
         await host.ShutdownAsync();
         host = await HostComposition.BuildAsync(Settings());
         var characterService = host.Registry.Lookup("charUnboundMgr") ?? throw new InvalidOperationException("charUnboundMgr is not registered");
@@ -267,5 +339,6 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
         Assert.Equal(structureId, reentered.GetInt("structureid"));
         Assert.Null(reentered.GetInt("stationid"));
         Assert.Equal(station.SolarSystemId, reentered.GetInt("solarsystemid"));
+        Assert.Equal(docked.ShipId, reentered.GetInt("shipid"));
     }
 }

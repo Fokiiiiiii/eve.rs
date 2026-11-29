@@ -132,7 +132,7 @@ pub enum ChargeOp {
     Remove { quantity: i64 },
 }
 
-/// The command that asks how far a wreck or a can is (`args`: its item id); answered with `Measured`.
+/// The command that asks how far a wreck, can or asteroid is (`args`: its item id); answered with `Measured`.
 pub const COMMAND_MEASURE: u8 = 20;
 /// The Host asks the simulation to send a bound ballpark and waits for its scene notifications.
 pub const COMMAND_BIND_BALLPARK: u8 = 24;
@@ -1814,7 +1814,7 @@ pub enum Message {
         module_id: i64,
         targets: Vec<(i64, i64, i32)>,
     },
-    /// The answer to `COMMAND_MEASURE`: metres from the centre of the ship to the surface of the wreck or can, or none when there is no such wreck.
+    /// The answer to `COMMAND_MEASURE`: metres to the target, or none when there is no such object.
     Measured {
         session_id: u64,
         command: u8,

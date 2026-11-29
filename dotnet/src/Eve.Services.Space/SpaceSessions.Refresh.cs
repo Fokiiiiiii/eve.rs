@@ -24,7 +24,8 @@ public sealed partial class SpaceSessions
     /// simulation spends), and what the gun does at the end of a round (whether it reloads from its hold, and the rounds a cycle takes).
     /// </summary>
     private sealed record RunningModule(
-        string EffectName, long TargetId, int Repeat, IReadOnlyList<double>? Aim, IReadOnlyList<double>? AimEnd, byte[] Key, bool Reloads, long PerCycle, int ChargeTypeId, Guid Generation)
+        string EffectName, long TargetId, int Repeat, IReadOnlyList<double>? Aim, IReadOnlyList<double>? AimEnd, byte[] Key, bool Reloads, long PerCycle, int ChargeTypeId,
+        Guid Generation, bool SettlesMining)
     {
         public static RunningModule Of(string effectName, long targetId, int repeat, IReadOnlyList<double>? aim, IReadOnlyList<double>? aimEnd, SimEffect effect)
         {
@@ -34,7 +35,8 @@ public sealed partial class SpaceSessions
                 effectName, targetId, repeat, aim, aimEnd, SimCodec.Encode(UpdateOf(0, effect.ModuleId, effect)),
                 turretCharge?.Reloads == true,
                 turretCharge?.PerCycle ?? actionCharge?.ChargePerCycle ?? 0,
-                turretCharge?.TypeId ?? actionCharge?.ChargeTypeId ?? 0, Guid.NewGuid());
+                turretCharge?.TypeId ?? actionCharge?.ChargeTypeId ?? 0, Guid.NewGuid(),
+                effect.Action is SimAction.Mining);
         }
     }
 

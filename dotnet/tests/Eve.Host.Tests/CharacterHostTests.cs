@@ -4023,10 +4023,12 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
     private static List<PyList> Rows(PyValue rowset) => Assert.IsType<PyList>(Field(rowset, "lines")).Items
         .Select(line => Assert.IsType<PyList>(line)).ToList();
 
-    private static List<(string Name, PyValue[] Args)> Notifications(RecordingPacketSink sink)
+    private static List<(string Name, PyValue[] Args)> Notifications(RecordingPacketSink sink) => Notifications(sink.Sent);
+
+    private static List<(string Name, PyValue[] Args)> Notifications(IEnumerable<PyValue> packets)
     {
         var events = new List<(string Name, PyValue[] Args)>();
-        foreach (var packet in sink.Sent.OfType<PyObject>())
+        foreach (var packet in packets.OfType<PyObject>())
         {
             var state = ((PyTuple)packet.Args).Items;
             if (state[0] is not PyInt { Value: MachoMessage.Notification })
@@ -4114,6 +4116,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         public string CharactersSchema => _schemas["EVE_CHARACTERS_SCHEMA"];
         public string SkillsSchema => _schemas["EVE_SKILLS_SCHEMA"];
         public string InventorySchema => _schemas["EVE_INVENTORY_SCHEMA"];
+        public string FittingSchema => _schemas["EVE_FITTING_SCHEMA"];
         public string SpaceSchema => _schemas["EVE_SPACE_SCHEMA"];
         public string IndustrySchema => _schemas["EVE_INDUSTRY_SCHEMA"];
         public string AgentsSchema => _schemas["EVE_AGENTS_SCHEMA"];

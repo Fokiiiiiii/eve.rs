@@ -1572,12 +1572,13 @@ impl Sim {
             },
             Message::Command { session_id, command: crate::link::COMMAND_MEASURE, args } => {
                 match (self.scene_of(session_id), args.as_slice()) {
-                    (Some(scene), [container]) if is_id(*container) => vec![Out::Measured {
+                    (Some(scene), [target]) if is_id(*target) => vec![Out::Measured {
                         session: session_id,
                         command: crate::link::COMMAND_MEASURE,
                         distance: scene
-                            .distance_to_wreck(session_id, *container as i64, now)
-                            .or_else(|| scene.distance_to_site_container(session_id, *container as i64, now)),
+                            .distance_to_wreck(session_id, *target as i64, now)
+                            .or_else(|| scene.distance_to_asteroid(session_id, *target as i64, now))
+                            .or_else(|| scene.distance_to_site_container(session_id, *target as i64, now)),
                     }],
                     (Some(scene), [structure, ship])
                         if is_id(*structure) && *structure > 0.0 && is_id(*ship) && *ship > 0.0 =>

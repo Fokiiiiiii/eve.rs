@@ -3473,6 +3473,7 @@ fn a_parked_work_cycle_whose_action_is_gone_ends_the_effect_and_the_settle_comes
             at: now,
             sent_at: now - 3 * SECOND,
             rolls: [0.0; 3],
+            mining_amount_m3: 0.0,
             fuel: false,
         });
         let out = scene.settle_modules(now + SECOND);

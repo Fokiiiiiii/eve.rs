@@ -360,7 +360,7 @@ public static class SimCommands
     /// <summary>What the ship has taken, answered with <see cref="SimConditionReply"/>.</summary>
     public const byte GetCondition = 19;
 
-    /// <summary>How far a wreck or a can is (its id), answered with <see cref="SimMeasured"/>.</summary>
+    /// <summary>How far a wreck, can or asteroid is (its id), answered with <see cref="SimMeasured"/>.</summary>
     public const byte Measure = 20;
 
     /// <summary>Warp to an explicit coordinate, with x, y, z, and arrival range.</summary>
@@ -1483,7 +1483,7 @@ public sealed record SimDamageableEntityUpserted(
     int SolarSystemId, long EntityId, int TypeId, long OwnerId, long CorporationId, long AllianceId, long WarFactionId) : SimMessage;
 
 public sealed record SimDamageableEntityRemoved(int SolarSystemId, long EntityId) : SimMessage;
-/// <summary>The answer to <see cref="SimCommands.Measure"/>: metres between the surfaces of the ship and the wreck or can, or null when there is no such wreck.</summary>
+/// <summary>The answer to <see cref="SimCommands.Measure"/>: metres to the target, or null when there is no such object.</summary>
 public sealed record SimMeasured(ulong SessionId, byte Command, double? Distance) : SimMessage;
 
 /// <summary>Who may take what a destroyed ship leaves: the pilot and the corporation, the alliance and the faction they are in (0 for none).</summary>

@@ -2863,6 +2863,146 @@ fn a_ballpark_snapshot_contains_only_nearby_live_rocks_with_their_current_stock(
 }
 
 #[test]
+fn mining_cycles_can_measure_a_placed_belt_rock_and_keep_the_partial_yield_on_retry() {
+    let mut sim = sim();
+    let key = SceneKey::solar_system(SYSTEM);
+    let mut ship = spec();
+    let module_id = ship.modules[0].item_id;
+    ship.modules[0].type_id = 483; // Miner I
+    sim.handle(
+        Message::Enter(Box::new(Enter {
+            session_id: SESSION,
+            scene: key,
+            how: How::InSpace,
+            station_id: 0,
+            ship,
+            position: Some([100_000.0, 0.0, 0.0]),
+            direction: Some([1.0, 0.0, 0.0]),
+        })),
+        NOON,
+    )
+    .unwrap();
+    let rock = spec().ship_id + 2;
+    let pos = sim.scenes[&key].pilots[&SESSION].ship.position;
+    sim.handle(
+        Message::PlaceAsteroid(Box::new(crate::link::AsteroidPlacement {
+            solar_system_id: SYSTEM,
+            asteroid_id: rock,
+            type_id: 1230,
+            group_id: 462,
+            category_id: 25,
+            name: "Veldspar".into(),
+            graphic_id: None,
+            position: [pos.x + 1_444.0, pos.y, pos.z],
+            direction: [1.0, 0.0, 0.0],
+            radius: 25.0,
+            units_remaining: 150_000,
+        })),
+        NOON,
+    )
+    .unwrap();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    sim.handle(Message::Command { session_id: SESSION, command: 10, args: vec![rock as f64] }, NOON).unwrap();
+    let start = NOON + 40 * SECOND;
+    sim.poll(start);
+    assert!(sim.scenes[&key].locked_by(SESSION).contains(&rock));
+    let effect = crate::modules::Effect {
+        module_type: 483,
+        fx: "effects.Mining".into(),
+        duration_ms: 15_000.0,
+        repeat: 3,
+        target_id: rock,
+        action: Some(crate::modules::Action::Mining {
+            family: crate::modules::MiningFamily::Ore,
+            mining_amount_m3: 40.0,
+            waste_multiplier: 0.0,
+            waste_probability: 0.0,
+            crit_probability: 0.0,
+            crit_multiplier: 0.0,
+        }),
+        ..afterburner(module_id)
+    };
+    let started =
+        sim.handle(Message::Activate { session_id: SESSION, effect: Box::new(effect) }, start).unwrap();
+    assert!(
+        started.contains(&Message::Accepted { session_id: SESSION, command: 17, at: start }),
+        "{started:?}"
+    );
+
+    let boundary = start + 15 * SECOND;
+    let full = sim.poll(boundary);
+    let cycle = full
+        .iter()
+        .find_map(|m| match m {
+            Message::ModuleWorkCycle {
+                module_id: id,
+                target_id,
+                cycle_id,
+                command,
+                mining_amount_m3,
+                ..
+            } => {
+                assert_eq!(*id, module_id);
+                assert_eq!(*target_id, rock);
+                assert_eq!(*command, crate::modules::WORK_MINE);
+                assert_eq!(*mining_amount_m3, 40.0);
+                Some(*cycle_id)
+            }
+            _ => None,
+        })
+        .expect("the real cycle asks the Host for the laser's full yield");
+    let measure = Message::Command {
+        session_id: SESSION,
+        command: crate::link::COMMAND_MEASURE,
+        args: vec![rock as f64],
+    };
+    let measured = sim.handle(measure, boundary).unwrap();
+    assert!(
+        matches!(measured.as_slice(), [Message::Measured { distance: Some(distance), .. }]
+        if (distance - 1_419.0).abs() < 0.001),
+        "{measured:?}"
+    );
+    let grant = |cycle_id, units_remaining, delivered_units, complete| Message::ModuleWorkResult {
+        session_id: SESSION,
+        module_id,
+        target_id: rock,
+        cycle_id,
+        accepted: true,
+        reason: String::new(),
+        units_remaining,
+        delivered_units,
+        complete,
+    };
+    sim.handle(grant(cycle, 149_600, 400, false), boundary).unwrap();
+    assert_eq!(sim.scenes[&key].asteroids[&rock].units_remaining, 149_600);
+
+    let stop = boundary + 15 * SECOND / 2;
+    let partial = sim
+        .handle(Message::Command { session_id: SESSION, command: 16, args: vec![module_id as f64] }, stop)
+        .unwrap();
+    let request = partial
+        .iter()
+        .find(|m| {
+            matches!(
+                m, Message::ModuleWorkCycle { target_id, mining_amount_m3, .. }
+                    if *target_id == rock && *mining_amount_m3 == 20.0
+            )
+        })
+        .expect("manual stop asks for the elapsed half of the second cycle");
+    let Message::ModuleWorkCycle { cycle_id, .. } = request else { unreachable!() };
+    assert_ne!(*cycle_id, cycle);
+    let retry_at = stop + crate::modules::WORK_RESEND_TICKS;
+    let resent = sim.poll(retry_at);
+    assert!(resent.contains(request), "retry changed the partial request: {resent:?}");
+    let ended = sim.handle(grant(*cycle_id, 149_400, 200, false), retry_at).unwrap();
+    assert!(
+        ended.iter().any(|m| matches!(m, Message::ModuleEnded { module_id: id, .. } if *id == module_id))
+    );
+    assert_eq!(sim.scenes[&key].asteroids[&rock].units_remaining, 149_400);
+    assert!(!sim.poll(retry_at + 15 * SECOND).iter().any(|m| matches!(m, Message::ModuleWorkCycle { .. })));
+}
+
+#[test]
 fn the_remove_wreck_wire_also_removes_moon_asteroids() {
     let mut sim = undocked();
     sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();

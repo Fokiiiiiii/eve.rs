@@ -116,7 +116,11 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
 
         var password = stanza.Child("x")?.Child("password")?.Text ?? "";
         if (hub.JoinRoomRefusal(link, room, nickname, password, out _, stanza.Attribute("id")) is { } refusal)
-            StanzaError(stanza, "auth", "not-authorized", $"room join: {refusal}");
+        {
+            // A 401 is a password challenge to the client, even for a Local room left after a jump.
+            var condition = refusal == XmppChatHub.LocalRoomUnavailable ? "forbidden" : "not-authorized";
+            StanzaError(stanza, "auth", condition, $"room join: {refusal}");
+        }
     }
 
     private async ValueTask OnMessageAsync(XmppElement stanza, CancellationToken cancellationToken)

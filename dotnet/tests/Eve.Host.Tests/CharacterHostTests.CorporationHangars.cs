@@ -1,0 +1,164 @@
+using Eve.Corporations;
+using Eve.Inventory;
+using Eve.Macho;
+using Eve.Marshal;
+using Eve.Services;
+using Npgsql;
+using Xunit;
+
+namespace Eve.Host.Tests;
+
+public sealed partial class CharacterHostTests
+{
+    [PgFact]
+    public async Task Npc_office_inventory_lists_and_moves_division_items_and_notifies_only_allowed_observers()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        const long query = 1L << 20;
+        const long take = 1L << 13;
+        const int division = ItemFlags.CorpSAG1;
+        const long corporation = CharacterHostRigCorporation;
+        var mover = await rig.CreateCharacterAsync();
+        var reader = await rig.CreateCharacterAsync();
+        var denied = await rig.CreateCharacterAsync();
+        foreach (var (character, roles) in new[] { (mover, query | take), (reader, query), (denied, 0L) })
+        {
+            await rig.AddCorporationMemberAsync(character);
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var command = new NpgsqlCommand(
+                $"UPDATE {rig.CorporationsSchema}.members SET roles_hq=$2 WHERE character_id=$1", connection);
+            command.Parameters.Add(new NpgsqlParameter { Value = character });
+            command.Parameters.Add(new NpgsqlParameter { Value = roles });
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+        var folderId = await rig.AddCorporationOfficeAsync(corporation);
+        var office = Assert.IsType<CorporationOffice>(await new CorporationOfficeStore(rig.Source, rig.CorporationsSchema)
+            .ActiveAtStationAsync(corporation, rig.Station));
+        Assert.NotEqual(office.OfficeId, folderId);
+        var ship = await GiveItemAsync(rig, mover, 587, rig.Station, ItemFlags.Hangar, singleton: true);
+        await SetShipAsync(rig, mover, ship);
+        var personal = await PutItemAsync(rig, mover, 34, rig.Station, ItemFlags.Hangar, 4, singleton: false);
+        var shared = await PutItemAsync(rig, corporation, 34, folderId, division, 7, singleton: false);
+        var otherDivision = await PutItemAsync(rig, corporation, 34, rig.Station, division + 1, 3, singleton: false);
+        var store = new PgItemStore(rig.Source, rig.InventorySchema);
+
+        (ClientSession Session, RecordingPacketSink Sink) Login(long character)
+        {
+            var sink = new RecordingPacketSink();
+            var session = new ClientSession(sink) { CharacterId = character, ClientId = character, SessionId = character, UserId = 1 };
+            session.Set("charid", InventoryWire.Id(character));
+            session.Set("corpid", InventoryWire.Id(corporation));
+            session.Set("stationid", InventoryWire.Id(rig.Station));
+            rig.Sessions.Enter(character, session);
+            return (session, sink);
+        }
+
+        var actor = Login(mover);
+        var observer = Login(reader);
+        var unauthorized = Login(denied);
+        actor.Session.Set("shipid", InventoryWire.Id(ship));
+        var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        long callId = 0;
+
+        async Task<(long Type, PyValue Payload)> Call(
+            (ClientSession Session, RecordingPacketSink Sink) client, string method, string? oid, PyValue[] args, int? flag = null)
+        {
+            var source = new MachoAddress(AddressKind.Client,
+                CallId: new PyLong(++callId), ClientId: InventoryWire.Id(client.Session.ClientId));
+            var body = Py.Tuple(oid is null ? PyNone.Instance : new PyStr(oid), new PyStr(method), Py.Tuple(args),
+                new PyDict(flag is { } value ? [new(new PyStr("flag"), new PyInt(value))] : []));
+            var request = new PyObject(new PyStr("carbon.common.script.net.machoNetPacket.CallReq"), Py.Tuple(
+                new PyInt(MachoMessage.CallReq), source.Encode(), MachoAddress.Any(oid is null ? "invbroker" : "").Encode(),
+                new PyInt(7), Py.Tuple(Py.Tuple(PyBool.True, new PySubStream(body))), new PyDict([]),
+                PyNone.Instance, PyNone.Instance, PyNone.Instance, PyNone.Instance,
+                PyNone.Instance, PyNone.Instance, PyNone.Instance, PyNone.Instance));
+            var before = client.Sink.Sent.Count;
+            Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(request)), client.Session));
+            var response = Assert.Single(client.Sink.Sent.Skip(before), packet =>
+                ((PyTuple)((PyObject)packet).Args).Items[0] is PyInt { Value: MachoMessage.CallRsp or MachoMessage.ErrorResponse });
+            var fields = ((PyTuple)((PyObject)response).Args).Items;
+            var type = ((PyInt)fields[0]).Value;
+            return (type, fields[4]);
+        }
+
+        static PyValue Result((long Type, PyValue Payload) response)
+        {
+            Assert.Equal(MachoMessage.CallRsp, response.Type);
+            return Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(response.Payload).Items[0]).Decoded!;
+        }
+
+        static void Denied((long Type, PyValue Payload) response)
+        {
+            Assert.Equal(MachoMessage.ErrorResponse, response.Type);
+            var error = Assert.IsType<PyTuple>(response.Payload);
+            var payload = Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(error.Items[2]).Items[0]).Decoded!;
+            Assert.Equal("CrpAccessDenied", new MachoError((int)Number(error.Items[1]), payload).UserErrorMessage);
+        }
+
+        async Task<string> Open((ClientSession Session, RecordingPacketSink Sink) client, long id, bool useId = true)
+        {
+            var reply = Result(await Call(client, useId ? "GetInventoryFromId" : "GetInventory", null,
+                [InventoryWire.Id(id), new PyInt(0)]));
+            var bind = Assert.IsType<PySubStream>(Assert.IsType<PySubStruct>(reply).Value);
+            var bound = Assert.IsType<PyTuple>(bind.Decoded!);
+            return Assert.IsType<string>(JsSemantics.StringValue(bound.Items[0]));
+        }
+
+        static long Number(PyValue value) => value switch
+        {
+            PyInt integer => integer.Value,
+            _ => Assert.IsType<PyLong>(value).Value,
+        };
+
+        var officeOid = await Open(actor, office.OfficeId);
+        var aliasOid = await Open(observer, folderId);
+        var deniedOid = await Open(unauthorized, office.OfficeId);
+        var personalOid = await Open(actor, 10004, useId: false);
+        var readerPersonalOid = await Open(observer, 10004, useId: false);
+
+        var officeItem = Assert.IsType<PyPackedRow>(Result(await Call(actor, "GetSelfInvItem", officeOid, [])));
+        Assert.Equal(office.OfficeId, Number(officeItem.Values[0]));
+        var listed = Assert.IsType<PyList>(Result(await Call(actor, "List", officeOid, [], division)));
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(listed.Items));
+        Assert.Equal((shared, corporation, office.OfficeId, (long)division),
+            (Number(row.Values[0]), Number(row.Values[2]), Number(row.Values[3]), Number(row.Values[4])));
+        var aliasRows = Assert.IsType<PyList>(Result(await Call(observer, "List", aliasOid, [], division)));
+        Assert.Equal(row, Assert.Single(aliasRows.Items));
+        Assert.Equal(InventoryWire.EmptySet(), Result(await Call(unauthorized, "List", deniedOid, [], division)));
+        Assert.Equal(InventoryWire.EmptySet(), Result(await Call(actor, "List", officeOid, [], division + 1)));
+
+        Denied(await Call(observer, "Add", readerPersonalOid,
+            [InventoryWire.Id(shared), InventoryWire.Id(office.OfficeId)], ItemFlags.Hangar));
+        Denied(await Call(actor, "Add", officeOid,
+            [InventoryWire.Id(personal), InventoryWire.Id(rig.Station)], division + 1));
+        Assert.Equal(mover, (await store.GetAsync(personal))!.OwnerId);
+
+        Assert.Equal(personal, Number(Result(await Call(actor, "Add", officeOid,
+            [InventoryWire.Id(personal), InventoryWire.Id(rig.Station)], division))));
+        var deposited = (await store.GetAsync(personal))!;
+        Assert.Equal((corporation, rig.Station, division, 4L),
+            (deposited.OwnerId, deposited.LocationId, deposited.Flag, deposited.Quantity));
+        var deposit = Assert.Single(Notifications(observer.Sink), evt => evt.Name == "OnItemChange");
+        var depositRow = Assert.IsType<PyPackedRow>(deposit.Args[0]);
+        Assert.Equal((personal, office.OfficeId), (Number(depositRow.Values[0]), Number(depositRow.Values[3])));
+        Assert.Contains(Notifications(actor.Sink), evt => evt.Name == "OnItemChange"
+            && evt.Args[0] is PyPackedRow moved && Number(moved.Values[0]) == personal && Number(moved.Values[3]) == office.OfficeId);
+
+        observer.Sink.Sent.Clear();
+        var takeItems = new PyList([InventoryWire.Id(shared), InventoryWire.Id(personal)]);
+        Assert.Same(PyBool.True, Result(await Call(actor, "MultiAdd", personalOid,
+            [takeItems, InventoryWire.Id(office.OfficeId)], ItemFlags.Hangar)));
+        foreach (var id in new[] { shared, personal })
+        {
+            var taken = (await store.GetAsync(id))!;
+            Assert.Equal((mover, rig.Station, ItemFlags.Hangar), (taken.OwnerId, taken.LocationId, taken.Flag));
+            var removal = Assert.Single(Notifications(observer.Sink), evt => evt.Name == "OnItemChange"
+                && evt.Args[0] is PyPackedRow removed && Number(removed.Values[0]) == id);
+            var previous = Assert.IsType<PyDict>(removal.Args[1]);
+            Assert.Equal(office.OfficeId, Number(Assert.Single(previous.Entries, field => field.Key.Equals(new PyInt(3))).Value));
+        }
+        Assert.DoesNotContain(Notifications(unauthorized.Sink), evt => evt.Name == "OnItemChange");
+        Assert.Equal(corporation, (await store.GetAsync(otherDivision))!.OwnerId);
+        Assert.Equal(InventoryWire.EmptySet(), Result(await Call(actor, "List", officeOid, [], division)));
+    }
+}

@@ -333,12 +333,12 @@ public partial class HostServerTests
             async Task<PyValue> OpenInventory(long id) => (await InventoryCall(Packets.BoundCall(
                 open, ++inventoryCallId, InventoryOid(manager.Items[0]), "GetInventoryFromId",
                 Py.Tuple(InventoryWire.Id(id), new PyInt(0)), MachoVersion()))).Result;
-            var structureInventory = InventoryOid(await OpenInventory(ServiceToggleStructure));
+            var structureOid = InventoryOid(await OpenInventory(ServiceToggleStructure));
             var shipInventory = InventoryOid(await OpenInventory(personalShipId));
-            var listed = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "List",
+            var listed = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureOid, "List",
                 Py.Tuple(new PyInt(StructureFuelBayFlag)), MachoVersion()));
             Assert.Single(Assert.IsType<PyList>(listed.Result).Items);
-            var coreRoom = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "List",
+            var coreRoom = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureOid, "List",
                 Py.Tuple(new PyInt(ItemFlags.StructureDeed)), MachoVersion()));
             Assert.Single(Assert.IsType<PyList>(coreRoom.Result).Items);
 
@@ -348,11 +348,11 @@ public partial class HostServerTests
                 new(new PyStr("qty"), new PyInt(quantity)),
             ]);
             client.Set("corpid", InventoryWire.Id(ServiceToggleCorporation + 1));
-            var hidden = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "List",
+            var hidden = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureOid, "List",
                 Py.Tuple(new PyInt(StructureFuelBayFlag)), MachoVersion()));
             Assert.Empty(Assert.IsType<PyObjectEx>(hidden.Result).List);
             await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.BoundCall(
-                open, ++inventoryCallId, structureInventory, "Add",
+                open, ++inventoryCallId, structureOid, "Add",
                 Py.Tuple(InventoryWire.Id(fuelToMove), InventoryWire.Id(personalShipId)), MoveKwargs(StructureFuelBayFlag, 3)))));
             var refusedDeposit = Assert.IsType<Send>(await front.ReceiveAsync());
             Assert.Equal(MachoMessage.ErrorResponse, Envelope(refusedDeposit).Type);
@@ -360,21 +360,21 @@ public partial class HostServerTests
             Assert.Equal(personalShipId, (await items.GetAsync(fuelToMove))?.LocationId);
             client.Set("corpid", InventoryWire.Id(ServiceToggleCorporation));
 
-            var ammoDeposit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "MultiAdd",
+            var ammoDeposit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureOid, "MultiAdd",
                 Py.Tuple(new PyList([InventoryWire.Id(ammoToMove)]), InventoryWire.Id(ServiceToggleStructure)),
                 MoveKwargs(CharacterShips.CargoFlag, 10)));
             Assert.Equal(PyBool.True, ammoDeposit.Result);
             Assert.Contains("OnItemChange", ammoDeposit.Notices);
-            var ammoBay = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "List",
+            var ammoBay = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureOid, "List",
                 Py.Tuple(new PyInt(CharacterShips.CargoFlag)), MachoVersion()));
             Assert.Single(Assert.IsType<PyList>(ammoBay.Result).Items);
-            var ammoWithdrawal = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "Add",
+            var ammoWithdrawal = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureOid, "Add",
                 Py.Tuple(InventoryWire.Id(ammoToMove), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 10)));
             Assert.Equal(InventoryWire.Id(ammoToMove), ammoWithdrawal.Result);
             var restoredAmmo = Assert.IsType<Item>(await items.GetAsync(ammoToMove));
             Assert.Equal((characterId, ItemFlags.Hangar), (restoredAmmo.OwnerId, restoredAmmo.Flag));
 
-            var deposit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "Add",
+            var deposit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureOid, "Add",
                 Py.Tuple(InventoryWire.Id(fuelToMove), InventoryWire.Id(personalShipId)), MoveKwargs(StructureFuelBayFlag, 3)));
             Assert.Equal(InventoryWire.Id(fuelToMove), deposit.Result);
             Assert.Contains("OnItemChange", deposit.Notices);
@@ -434,6 +434,9 @@ public partial class HostServerTests
 
             await events.PumpAsync();
             var serviceChanged = DecodeClientNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
+            // the service also changes the upkeep, which the owning corporation's directory hears first
+            while (serviceChanged.Name == "OnCorporationStructuresUpdated")
+                serviceChanged = DecodeClientNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
             Assert.Equal("OnStructureServiceChanged", serviceChanged.Name);
             Assert.Equal("clientID", serviceChanged.IdType);
             Assert.Equal(Py.Tuple(new PyLong(ServiceToggleStructure)), serviceChanged.Args);

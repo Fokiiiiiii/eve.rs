@@ -163,7 +163,7 @@ public sealed partial class CharacterShips(
     public async Task<ShipOutcome> MoveAsync(
         long characterId, long itemId, long sourceLocationId, long destinationLocationId, int? flag, long? quantity,
         CancellationToken cancellationToken = default, long? sourceOwnerId = null, long? destinationOwnerId = null,
-        Item? structureHull = null, int? structureSourceFlag = null)
+        Item? structureHull = null, int? structureSourceFlag = null, (long StationId, int Flag)? officeSource = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -176,7 +176,12 @@ public sealed partial class CharacterShips(
             || await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } item
             || (item.OwnerId != characterId && item.OwnerId != sourceOwnerId) || item.Id == activeSnapshot.Ship.Id
             || item.Flag == ItemFlags.StructureDeed
-            || (structureSourceFlag is { } sourceFlag && (sourceFlag != item.Flag || item.OwnerId != sourceOwnerId)))
+            || structureSourceFlag is { } sourceFlag && (sourceFlag != item.Flag || item.OwnerId != sourceOwnerId
+                || item.LocationId != sourceLocationId || item.LocationId != structureHull?.Id)
+            || officeSource is { } office &&
+                (item.Flag != office.Flag || item.OwnerId != sourceOwnerId || item.LocationId != sourceLocationId
+                    || activeSnapshot.Character.StructureId is not null || activeSnapshot.Character.StationId != office.StationId
+                    || activeSnapshot.Ship.LocationId != office.StationId))
         {
             return new NothingHappened();
         }
@@ -190,7 +195,7 @@ public sealed partial class CharacterShips(
             return new NothingHappened();
         var selectedShipId = destinationLocationId != station && destinationLocationId != activeShip.Id
             ? destinationLocationId
-            : sourceLocationId != station && sourceLocationId != activeShip.Id
+            : officeSource is null && sourceLocationId != station && sourceLocationId != activeShip.Id
                 ? sourceLocationId
                 : activeShip.Id;
         var snapshot = activeSnapshot;
@@ -222,7 +227,7 @@ public sealed partial class CharacterShips(
             return new NothingHappened();
         }
         var inShip = item.LocationId == ship.Id;
-        var inHangar = item.LocationId == station;
+        var inHangar = item.LocationId == station || officeSource is not null;
         var inContainer = !inShip && !inHangar && dockedAt == station
             && await IsOwnedDockedInventoryAsync(item.LocationId, sourceOwnerId ?? characterId, station, cancellationToken);
         var toShip = destinationLocationId == ship.Id;

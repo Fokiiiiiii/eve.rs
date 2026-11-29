@@ -91,6 +91,8 @@ public sealed partial class XmppChatHub
             .ToArray();
     }
 
+    internal const string LocalRoomUnavailable = "local room does not match the active solar system";
+
     private bool CanAccessRoom(ClientSession? session, long characterId, string room) =>
         RoomAccessRefusal(session, characterId, room) is null;
 
@@ -110,6 +112,9 @@ public sealed partial class XmppChatHub
         if (StaticAccessChannels(session).Contains(room, StringComparer.Ordinal)
             || IsPublicHelpChannel(room) || IsEnsuredResourceWarsRoom(room) || HasPrivateRoomAccess(session, room))
             return null;
+        if (room.StartsWith("local_", StringComparison.Ordinal)
+            || Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room))
+            return LocalRoomUnavailable;
         if (room.StartsWith("player_", StringComparison.Ordinal))
             return PlayerChannels is { } channels
                 ? channels.JoinRefusal(room, characterId, session.GetInt("corpid") ?? 0, session.GetInt("allianceid") ?? 0)

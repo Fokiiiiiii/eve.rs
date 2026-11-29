@@ -260,27 +260,32 @@ public sealed partial class CharacterShips
     public async Task<ShipOutcome> MoveContainerAsync(
         long characterId, long itemId, long sourceLocationId, long destinationLocationId,
         long? quantity, int? requestedFlag = null, CancellationToken cancellationToken = default, long? sourceOwnerId = null,
-        long? destinationOwnerId = null, int? structureSourceFlag = null)
+        long? destinationOwnerId = null, int? structureSourceFlag = null, (long StationId, int Flag)? officeSource = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
         if (await characters.GetAsync(characterId, cancellationToken) is not { } character)
             return new NothingHappened();
-        var station = character.StructureId ?? character.StationId;
-        if (station <= 0 || await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } item
+        var dockedLocation = character.StructureId ?? character.StationId;
+        if (dockedLocation <= 0
+            || await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } item
             || (item.OwnerId != characterId && item.OwnerId != sourceOwnerId) || item.LocationId != sourceLocationId
             || item.Flag == ItemFlags.StructureDeed
-            || (structureSourceFlag is { } sourceFlag && (station != sourceLocationId || sourceFlag != item.Flag || item.OwnerId != sourceOwnerId))
+            || structureSourceFlag is { } sourceFlag && (dockedLocation != sourceLocationId
+                || sourceFlag != item.Flag || item.OwnerId != sourceOwnerId)
+            || officeSource is { } office && (item.Flag != office.Flag || item.OwnerId != sourceOwnerId
+                || character.StructureId is not null || character.StationId != office.StationId)
             || sourceLocationId == destinationLocationId || item.Id == sourceLocationId || item.Id == destinationLocationId
-            || sourceLocationId != station && !await IsOwnedDockedInventoryAsync(sourceLocationId, sourceOwnerId ?? characterId, station, cancellationToken))
+            || officeSource is null && sourceLocationId != dockedLocation &&
+                !await IsOwnedDockedInventoryAsync(sourceLocationId, sourceOwnerId ?? characterId, dockedLocation, cancellationToken))
             return new NothingHappened();
         if (structureSourceFlag is not null && (character.CorporationId != sourceOwnerId || character.ShipId is not { } activeId
                 || await items.GetAsync(activeId, cancellationToken) is not { Flag: ItemFlags.Hangar } activeShip
-                || activeShip.LocationId != station))
+                || activeShip.LocationId != dockedLocation))
             return new NothingHappened();
 
-        var toHangar = destinationLocationId == station;
+        var toHangar = destinationLocationId == dockedLocation;
         var destinationItemOwnerId = destinationOwnerId ?? characterId;
         Item? container = null;
         var destinationFlag = ItemFlags.Hangar;
@@ -295,7 +300,7 @@ public sealed partial class CharacterShips
                 || await items.LockAndGetAsync(connection, transaction, destinationLocationId, cancellationToken) is not { } target
                 || (target.OwnerId != characterId && target.OwnerId != destinationOwnerId)
                 || !target.Singleton || target.Quantity != 1
-                || !await IsOwnedDockedInventoryAsync(target.Id, destinationOwnerId ?? characterId, station, cancellationToken)
+                || !await IsOwnedDockedInventoryAsync(target.Id, destinationOwnerId ?? characterId, dockedLocation, cancellationToken)
                 || target.Id == item.Id)
                 return new NothingHappened();
             await statics.EnsureTypesAsync([target.TypeId], cancellationToken);

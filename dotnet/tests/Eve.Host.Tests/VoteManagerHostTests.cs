@@ -131,7 +131,7 @@ public partial class HostServerTests
             Assert.Single(openCases.Items);
             Assert.Equal(voteCaseId, VoteCaseField(Assert.IsType<Eve.Marshal.PyList>(openCases.Items[0]), 0));
 
-            var voteCase = Assert.IsType<Eve.Marshal.PyObject>(await Rpc(5, "GetVoteCase",
+            var voteCase = Assert.IsType<Eve.Marshal.PyObjectEx>(await Rpc(5, "GetVoteCase",
                 new Eve.Marshal.PyInt(corporation.Id), voteCaseId));
             Assert.Equal("Host vote", Eve.Macho.JsSemantics.StringValue(VoteCaseObjectField(voteCase, "voteCaseText")));
 
@@ -197,15 +197,18 @@ public partial class HostServerTests
             Eve.Macho.JsSemantics.StringValue(entry.Key) == "lines").Value);
     }
 
-    private static Eve.Marshal.PyValue VoteCaseObjectField(Eve.Marshal.PyObject value, string name)
+    // The constructible row form: copyreg-style Row with its header and values as lists.
+    private static Eve.Marshal.PyValue VoteCaseObjectField(Eve.Marshal.PyObjectEx row, string name)
     {
-        var args = Assert.IsType<Eve.Marshal.PyDict>(value.Args);
-        var header = Assert.IsType<Eve.Marshal.PyTuple>(args.Entries.Single(entry =>
-            Eve.Macho.JsSemantics.StringValue(entry.Key) == "header").Value);
-        var line = Assert.IsType<Eve.Marshal.PyTuple>(args.Entries.Single(entry =>
-            Eve.Macho.JsSemantics.StringValue(entry.Key) == "line").Value);
-        var index = header.Items.ToList().FindIndex(column => Eve.Macho.JsSemantics.StringValue(column) == name);
+        Assert.Equal(Eve.Marshal.ObjectExKind.Ex2, row.Kind);
+        var constructor = Assert.IsType<Eve.Marshal.PyTuple>(row.Header).Items;
+        Assert.Equal(new Eve.Marshal.PyToken("carbon.common.script.sys.row.Row"),
+            Assert.Single(Assert.IsType<Eve.Marshal.PyTuple>(constructor[0]).Items));
+        var args = Assert.IsType<Eve.Marshal.PyTuple>(constructor[1]).Items;
+        var header = Assert.IsType<Eve.Marshal.PyList>(args[0]).Items;
+        var line = Assert.IsType<Eve.Marshal.PyList>(args[1]).Items;
+        var index = header.ToList().FindIndex(column => Eve.Macho.JsSemantics.StringValue(column) == name);
         Assert.True(index >= 0);
-        return line.Items[index];
+        return line[index];
     }
 }

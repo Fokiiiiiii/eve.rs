@@ -1296,7 +1296,10 @@ fn a_site_container_can_be_locked_and_queried_until_it_is_removed() {
     );
 
     let cyno = container + 1;
-    scene.restore_field(crate::link::DeployedPlacement { deployable_id: cyno, group_id: 897, ..placement }, now);
+    scene.restore_field(
+        crate::link::DeployedPlacement { deployable_id: cyno, group_id: 897, ..placement },
+        now,
+    );
     let out = scene.target_order(A, Order::Lock(cyno), now);
     assert_eq!(refusal(&out).reason, "TARGET_NOT_FOUND");
 

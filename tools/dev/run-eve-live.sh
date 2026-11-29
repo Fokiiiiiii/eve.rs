@@ -2,7 +2,9 @@
 # Run the headless client's live tests against eve.rs: the C# service host, the Rust network front and the Rust
 # space simulation, started on private sockets and a local port, then stopped.
 #
-#   tools/dev/run-eve-live.sh              the same tests/test_live.py that runs against the reference server
+#   tools/dev/run-eve-live.sh              the default live suite
+#   tools/dev/run-eve-live.sh -k NAME      add pytest options to the default suite
+#   tools/dev/run-eve-live.sh -- tests/test_structures.py::TEST_NAME   run a specific pytest target
 #   EVE_RUN='<command>' tools/dev/run-eve-live.sh   run <command> instead (EVE_LIVE_HOST is set)
 #
 # With EVE_PG_URL set the host keeps its accounts, characters and items in PostgreSQL (in scratch schemas, dropped
@@ -176,5 +178,14 @@ if [ -n "${EVE_RUN:-}" ]; then
   cd "$HERE" && bash -c "$EVE_RUN"
 else
   cd "$HERE/tools/headless-client"
-  EVE_LIVE_SERVER=eve.rs EVE_LIVE_STRICT_PASSWORDS=1 .venv/bin/python -m pytest -q tests/test_live.py tests/test_login_to_character.py tests/test_trace_replay.py tests/test_paperdoll_selection.py tests/test_sso_login_live.py tests/test_undock.py tests/test_movement.py tests/test_warp.py tests/test_jump.py tests/test_others.py tests/test_target.py tests/test_module.py tests/test_health.py tests/test_market.py tests/test_structures.py tests/test_skinr_live.py -rs
+  if [ "${1:-}" = "--" ]; then
+    shift
+    if [ "$#" -eq 0 ]; then echo "eve-live: supply a pytest target after --" >&2; exit 2; fi
+  else
+    set -- tests/test_live.py tests/test_login_to_character.py tests/test_trace_replay.py tests/test_paperdoll_selection.py \
+      tests/test_sso_login_live.py tests/test_undock.py tests/test_movement.py tests/test_warp.py tests/test_jump.py \
+      tests/test_others.py tests/test_target.py tests/test_module.py tests/test_health.py tests/test_market.py \
+      tests/test_structures.py tests/test_skinr_live.py "$@"
+  fi
+  EVE_LIVE_SERVER=eve.rs EVE_LIVE_STRICT_PASSWORDS=1 .venv/bin/python -m pytest "$@" -rs
 fi

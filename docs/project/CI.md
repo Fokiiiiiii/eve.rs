@@ -19,6 +19,16 @@ The status command lists run URLs, per-job conclusions and durations, failing st
 
 The `Required CI gate` prints its `GITHUB_SHA` and dependency results; use `status --sha` to verify the completed run's `head_sha` matches the commit being checked.
 
+## Fast test partitions
+
+The green baseline on 2026-11-29 took 25m 43s wall time and 244 runner-minutes. The runtime end-to-end job took 25m 39s, including 51s to build the stack and a 21m 32s gap between pytest's 59% and 100% progress lines. Those progress lines do not identify individual test durations. The reference and Windows jobs took 5m 48s and 12m 43s. The slowest Host shard took 18m 30s (15m 01s in its test step), after a 3m 18s wait for the shared build. The 32 Space jobs spent 45 runner-minutes importing static data and 15 runner-minutes in their test steps.
+
+- Runtime live now runs on three independent Linux stacks. The original runtime check runs the fast suite outside `test_structures.py`. Two new checks run the rest of the runtime cases from that file, partitioned by the `structure_lifecycle` marker. That marker keeps the two moon extraction walks together in their original order, with the legal anchor and control tower walks. The reference check still selects `reference_sde` from the entire default suite. Each live job uploads pytest JUnit XML and prints its slowest cases.
+- Space still runs the same 32 method filters in separate test processes. Each of eight runners loads the SDE once, then clones its PostgreSQL database before each of its four slices. Host uses twelve method shards, each with its own runner and database, because some tests change process-wide settings. Other .NET projects and Windows keep their existing checks.
+- `Required CI gate` retains its name and still waits for both matrices and Windows. If branch rules require individual matrix checks, replace `.NET (space tests N/32)` with the eight `.NET (space tests N/8)` checks and `.NET (host tests N/6)` with the twelve `.NET (host tests N/12)` checks. The existing runtime and reference check names are unchanged.
+
+No test cases were removed or merged. The structure docking tests still check the structure in the ballpark and require `OnDockingFinished`, now through the shared `_dock_and_wait` helper. For a focused local run against the scratch stack, use `tools/dev/run-eve-live.sh -- tests/test_structures.py::TEST_NAME`. Paths after `--` are relative to `tools/headless-client`; without arguments the full default live list is used.
+
 ## Dispatch
 
 Dispatch the Linux CI gate or a selected subset:

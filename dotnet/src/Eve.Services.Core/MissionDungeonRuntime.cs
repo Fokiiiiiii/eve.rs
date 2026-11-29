@@ -220,13 +220,25 @@ public sealed class MissionDungeonRuntime(
     public async Task OnDockedAsync(long owner, long stationId, CancellationToken cancellationToken = default)
     {
         foreach (var record in (await store.ReadAcceptedAsync(cancellationToken)).Where(item => item.CharacterId == owner))
-        {
-            if (CourierOf(record.Content.MissionId) is not { ObjectiveTypeId: { } typeId, ObjectiveQuantity: > 0 } courier) continue;
-            if (CourierDestinationOf(record) is not { } destination || destination.Id != stationId) continue;
-            if (await host.CourierDeliveryQuantityAsync(owner, record.Content.MissionId, (int)typeId, stationId, cancellationToken) < courier.ObjectiveQuantity) continue;
-            await CompleteWithRewardAsync(owner, record, $"delivery:{record.Content.MissionId}", $"delivery:{record.Content.MissionId}:{record.AgentId}",
-                cancellationToken, [((int)typeId, courier.ObjectiveQuantity, MissionCourierRules.CargoTag(record.Content.MissionId))], stationId);
-        }
+            await TryDeliverCourierAsync(record, stationId, cancellationToken);
+    }
+
+    public long? CourierTurnInStation(AgentMissionRecord record) =>
+        CourierOf(record.Content.MissionId) is { ObjectiveTypeId: not null, ObjectiveQuantity: > 0 }
+            ? CourierDestinationOf(record)?.Id
+            : null;
+
+    public async ValueTask<bool> TryDeliverCourierAsync(AgentMissionRecord record, long stationId, CancellationToken cancellationToken)
+    {
+        var missionId = record.Content.MissionId;
+        if (record.State != AgentMissionState.Accepted || CourierOf(missionId) is not { ObjectiveTypeId: { } typeId, ObjectiveQuantity: > 0 } courier ||
+            CourierDestinationOf(record)?.Id != stationId)
+            return false;
+        var owner = record.CharacterId;
+        if (await host.CourierDeliveryQuantityAsync(owner, missionId, (int)typeId, stationId, cancellationToken) < courier.ObjectiveQuantity)
+            return false;
+        return await CompleteWithRewardAsync(owner, record, $"delivery:{missionId}", $"delivery:{missionId}:{record.AgentId}",
+            cancellationToken, [((int)typeId, courier.ObjectiveQuantity, MissionCourierRules.CargoTag(missionId))], stationId);
     }
 
     /// <summary>

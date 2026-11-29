@@ -756,8 +756,30 @@ public sealed class IndustryFacilityHostFlowTests
         Assert.Equal(characterId, output.OwnerId);
         Assert.Equal(containerId, output.LocationId);
         Assert.Equal(64, output.Flag);
+        var inventoryNotice = Assert.Single(capture.Packets.Select(MachoPacket.Decode),
+            packet => packet is { Type: MachoMessage.Notification, Dest.BroadcastId: "OnItemsChanged" })!;
+        Assert.Equal("charid", inventoryNotice.Dest.IdType);
+        var noticeCall = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(inventoryNotice.Payload).Items.Single());
+        var noticeInner = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(noticeCall.Items[1]).Value));
+        var noticeArgs = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(noticeInner.Items[1]).Items[1]).Items;
+        var delivered = Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyList>(noticeArgs[0]).Items));
+        Assert.Equal(new PyInt(output.Id), delivered.Values[0]);
+        Assert.Equal(new PyInt(output.TypeId), delivered.Values[1]);
+        Assert.Equal(new PyInt(characterId), delivered.Values[2]);
+        Assert.Equal(new PyInt(containerId), delivered.Values[3]);
+        Assert.Equal(new PyInt(output.Flag), delivered.Values[4]);
+        Assert.Equal(new PyInt(output.Quantity), delivered.Values[5]);
+        Assert.Contains(new KeyValuePair<PyValue,PyValue>(new PyInt(3),new PyInt(0)),
+            Assert.IsType<PyDict>(noticeArgs[1]).Entries);
+        Assert.IsType<PyNone>(noticeArgs[2]);
         Assert.Equal(100L, await ScalarLongAsync(rig.Source,
             $"SELECT status FROM {rig.IndustrySchema}.jobs WHERE job_id = {installedId}"));
+
+        Assert.IsType<PyNone>(await CallAsync(fixture, "industryManager", "CompleteJob",
+            new PyLong(installedId), new PyLong(SolarSystemId)));
+        await rig.Events.PumpAsync();
+        Assert.DoesNotContain(capture.Packets,
+            packet => MachoPacket.Decode(packet) is { Type: MachoMessage.Notification, Dest.BroadcastId: "OnItemsChanged" });
     }
 
     [PgFact]

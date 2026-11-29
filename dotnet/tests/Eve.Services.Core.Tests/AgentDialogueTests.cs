@@ -152,14 +152,16 @@ public class AgentDialogueTests
         var prematureTurnIn = await machine.DoActionAsync(Pilot, Basic(), Button(AgentDialogueToken.Complete), true, default);
         Assert.Equal(AgentMissionState.Accepted, (await world.Store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal(0, world.TurnIns);
-        Assert.DoesNotContain(prematureTurnIn.Actions, action => action.ButtonType == AgentDialogueButton.Complete);
+        Assert.Contains((AgentDialogueToken.CompleteReady, AgentDialogueButton.Complete), prematureTurnIn.Actions);
 
         var away = await machine.DoActionAsync(Pilot, Basic(), Button(AgentDialogueToken.Quit), false, default);
         Assert.Empty(away.Actions);
         Assert.Equal(AgentMissionState.Accepted, (await world.Store.ReadAsync(Pilot, Agent))!.State);
 
         var shown = await machine.DoActionAsync(Pilot, Basic(), PyNone.Instance, true, default);
-        Assert.Equal(Pairs((AgentDialogueToken.QuitReady, AgentDialogueButton.Quit)), shown.Actions.ToArray());
+        Assert.Equal(Pairs(
+            (AgentDialogueToken.CompleteReady, AgentDialogueButton.Complete),
+            (AgentDialogueToken.QuitReady, AgentDialogueButton.Quit)), shown.Actions.ToArray());
         // Quit asks the client first (YesNo); a yes quits the mission.
         var asked = await machine.StepAsync(Pilot, Basic(), Button(AgentDialogueToken.Quit), true, default);
         Assert.Equal("YesNo", asked.Prompt!.Method);
@@ -168,6 +170,45 @@ public class AgentDialogueTests
         Assert.Equal(AgentMissionState.Quit, (await world.Store.ReadAsync(Pilot, Agent))!.State);
         var quitInfo = quit.LastActionInfo;
         Assert.Equal(PyBool.True, quitInfo.Entries.Single(entry => entry.Key is PyStr { Value: "missionQuit" }).Value);
+    }
+
+    [AgentsPgFact]
+    public async Task A_courier_conversation_reopens_with_complete_at_the_dropoff_and_quit_only_at_the_agent()
+    {
+        await using var world = await World.CreateAsync();
+        await world.MigrateAsync();
+        const long dropoff = 60000010;
+        var hasCargo = false;
+        var attempts = 0;
+        var machine = new AgentDialogueMachine(world.Sources() with
+        {
+            CourierTurnInStation = _ => dropoff,
+            OnCourierTurnIn = async (record, station, token) =>
+            {
+                Assert.Equal(dropoff, station);
+                attempts++;
+                return hasCargo && await world.Store.CompleteAsync(record.CharacterId, record.AgentId, Start,
+                    "courier:delivery", token) is not null;
+            },
+        });
+        await world.Store.OfferAsync(Pilot, Agent, Courier, Start, "courier:offer");
+        await world.Store.AcceptAsync(Pilot, Agent, Start, "courier:accept");
+
+        var atAgent = (await machine.StepAsync(Pilot, Basic(), PyNone.Instance, true, default, 60000001)).Reply!;
+        Assert.Equal(Pairs((AgentDialogueToken.QuitReady, AgentDialogueButton.Quit)), atAgent.Actions.ToArray());
+        var away = (await machine.StepAsync(Pilot, Basic(), Button(AgentDialogueToken.CompleteReady), false, default, dropoff + 1)).Reply!;
+        Assert.Empty(away.Actions);
+        Assert.Equal(0, attempts);
+
+        var atDropoff = (await machine.StepAsync(Pilot, Basic(), PyNone.Instance, false, default, dropoff)).Reply!;
+        Assert.Equal(Pairs((AgentDialogueToken.CompleteReady, AgentDialogueButton.Complete)), atDropoff.Actions.ToArray());
+        await machine.StepAsync(Pilot, Basic(), Button(AgentDialogueToken.CompleteReady), false, default, dropoff);
+        Assert.Equal(1, attempts);
+        Assert.Equal(AgentMissionState.Accepted, (await world.Store.ReadAsync(Pilot, Agent))!.State);
+        hasCargo = true;
+        await machine.StepAsync(Pilot, Basic(), Button(AgentDialogueToken.CompleteReady), false, default, dropoff);
+        Assert.Equal(2, attempts);
+        Assert.Equal(AgentMissionState.Completed, (await world.Store.ReadAsync(Pilot, Agent))!.State);
     }
 
     [AgentsPgFact]
@@ -206,7 +247,9 @@ public class AgentDialogueTests
         var kept = Assert.IsType<AgentDialogueStep>(await asked.Prompt!.Then(PyBool.False)).Reply!;
 
         Assert.Equal(AgentMissionState.Accepted, (await world.Store.ReadAsync(Pilot, Agent))!.State);
-        Assert.Equal(Pairs((AgentDialogueToken.QuitReady, AgentDialogueButton.Quit)), kept.Actions.ToArray());
+        Assert.Equal(Pairs(
+            (AgentDialogueToken.CompleteReady, AgentDialogueButton.Complete),
+            (AgentDialogueToken.QuitReady, AgentDialogueButton.Quit)), kept.Actions.ToArray());
     }
 
     [AgentsPgFact]

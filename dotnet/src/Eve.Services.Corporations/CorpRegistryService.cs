@@ -976,7 +976,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         if (PositiveId(call.Arg(0)) is not { } character)
             throw new CorporationError("CHARACTER_NOT_FOUND");
-        var invitation = await store.CreateInvitationAsync(character,corporation.Id,inviter,call.Cancellation);
+        var invitation = await store.CreateInvitationWithApplicationAsync(character,corporation.Id,inviter,call.Cancellation);
+        await NotifyApplicationChangedAsync(call,invitation.Application,inviter);
         return new PyInt(invitation.InvitationId);
     }
     [Method("UpdateApplicationOffer")]
@@ -1015,13 +1016,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var before = await store.MemberAsync(application.CharacterId,call.Cancellation);
         var (updated, changed) = await store.RespondWithOutcomeAsync(actor,applicationId,status,applicationText,responseText,call.Cancellation);
         if (!changed) return PyNone.Instance;
-        var recipients = new HashSet<long> { updated.CharacterId, actor };
-        if (await store.GetAsync(corporation,call.Cancellation) is { } corp) recipients.Add(corp.CeoId);
-        foreach (var member in await store.MembersAsync(corporation,call.Cancellation))
-            if ((member.Masks.Roles & (CorporationRoles.Director | CorporationRoles.PersonnelManager)) != 0)
-                recipients.Add(member.CharacterId);
-        CorporationNotificationAdapter.ApplicationChanged(characterSessions,call,corporation,updated.CharacterId,
-            updated.Id,ApplicationRow(updated),recipients);
+        await NotifyApplicationChangedAsync(call,updated,actor);
         Member? after = status == 2
             ? await store.MemberAsync(updated.CharacterId,call.Cancellation)
             : before;
@@ -1030,6 +1025,19 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         if (status == 2)
             await new CorporationLoginHook(store,characters,readWarFaction).OnCharacterEnteredAsync(call.Session,actor,call.Cancellation);
         return PyNone.Instance;
+    }
+
+    private async Task NotifyApplicationChangedAsync(ServiceCall call,Application application,long actor)
+    {
+        if (characterSessions is null) return;
+        var corporation = application.CorporationId;
+        var recipients = new HashSet<long> { application.CharacterId, actor };
+        if (await store.GetAsync(corporation,call.Cancellation) is { } corp) recipients.Add(corp.CeoId);
+        foreach (var member in await store.MembersAsync(corporation,call.Cancellation))
+            if ((member.Masks.Roles & (CorporationRoles.Director | CorporationRoles.PersonnelManager)) != 0)
+                recipients.Add(member.CharacterId);
+        CorporationNotificationAdapter.ApplicationChanged(characterSessions,call,corporation,application.CharacterId,
+            application.Id,ApplicationRow(application),recipients);
     }
     private static IReadOnlyList<PyValue> Items(PyValue v) => v switch { PyTuple t => t.Items,PyList l => l.Items,_ => [] };
     private static IReadOnlyList<PyValue> RequiredBatchItems(PyValue value) => value switch
@@ -1080,7 +1088,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var members = await store.MembersAsync(created.Id,call.Cancellation);
         if (members.FirstOrDefault(m => m.CharacterId == founder) is { } member)
             CorporationNotificationAdapter.MemberChanged(characterSessions,call,created.Id,founder,null,member);
-        return CorporationWire.FoundingRow(created,members.Count(member => member.CharacterId != created.CeoId));
+        return CorporationWire.Row(created,members.Count(member => member.CharacterId != created.CeoId));
     }
 
     [Method("UpdateCorporation")]

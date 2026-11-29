@@ -1311,15 +1311,38 @@ internal sealed partial class CharacterServicesComposition
         foundations.Events.Subscribe(
             "industry.jobs.client-notifications",
             [Eve.Services.Core.IndustryJobEvents.Changed],
-            (context, token) =>
+            async (context, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 var change = context.Event.Payload<Eve.Services.Core.IndustryJobChangedEvent>();
                 if (change is null)
-                    return Task.CompletedTask;
+                    return;
 
-                IndustryJobClientNotifications.Send(characterSessions, change);
-                return Task.CompletedTask;
+                ItemRow[] rows = [];
+                if (change.Status == 100 && change.OutputItemIds is { Length: > 0 } ids)
+                {
+                    var created = (await items.GetManyAsync(ids, token))
+                        .Where(item => item.OwnerId == change.OwnerId).ToArray();
+                    var types = await itemTypes.GetAsync(created.Select(item => item.TypeId), token);
+                    rows = created.Where(item => types.ContainsKey(item.TypeId)).Select(item =>
+                    {
+                        var type = types[item.TypeId];
+                        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+                            item.Singleton ? -1 : item.Quantity, type.GroupId, type.CategoryId);
+                    }).ToArray();
+                }
+                context.AfterCommit(async afterCommitToken =>
+                {
+                    try
+                    {
+                        await IndustryJobClientNotifications.SendOutputsAsync(
+                            characterSessions, change, rows, ResolveIndustryJobLocationsAsync, afterCommitToken);
+                    }
+                    finally
+                    {
+                        IndustryJobClientNotifications.Send(characterSessions, change);
+                    }
+                });
             });
         return Task.CompletedTask;
     }

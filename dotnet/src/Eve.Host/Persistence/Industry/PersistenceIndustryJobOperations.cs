@@ -664,12 +664,14 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         int status,
         long successfulRuns,
         string operationId,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        long[]? outputItemIds = null,
+        long? facilityId = null) =>
         _events.PublishAsync(
             connection, transaction,
             Eve.Services.Core.IndustryJobEvents.Changed,
             new Eve.Services.Core.IndustryJobChangedEvent(
-                jobId, ownerId, blueprintId, installerId, status, successfulRuns, operationId),
+                jobId, ownerId, blueprintId, installerId, status, successfulRuns, operationId, outputItemIds, facilityId),
             operationId,
             cancellationToken);
 

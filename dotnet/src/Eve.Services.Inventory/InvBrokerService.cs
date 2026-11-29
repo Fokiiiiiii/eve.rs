@@ -785,10 +785,10 @@ public sealed partial class InvBrokerService(
         return new PyList([.. contents.Where(r => wanted.Contains(r.ItemId)).Select(r => InventoryWire.PackedRow(r))]);
     }
 
-    /// <summary>The item the inventory is of (the station, or the ship) as a <c>util.Row</c>.</summary>
+    /// <summary>The item the inventory is of (the station, or the ship) as a client row.</summary>
     [Method("GetItem")]
     public async ValueTask<PyValue> GetItem(ServiceCall call) =>
-        ContextOf(call) is { } context && await SelfAsync(context, call.Session, call.Cancellation) is { } self ? InventoryWire.UtilRow(self) : None;
+        ContextOf(call) is { } context && await SelfAsync(context, call.Session, call.Cancellation) is { } self ? InventoryWire.Row(self) : None;
 
     /// <summary>The same item as a packed row.</summary>
     [Method("GetSelfInvItem")]

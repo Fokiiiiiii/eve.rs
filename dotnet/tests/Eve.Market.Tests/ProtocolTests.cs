@@ -332,11 +332,13 @@ public class ProtocolTests
             return Assert.IsType<PyDict>(stream.Decoded ?? MarshalCodec.Decode(stream.Raw));
         }
         PyValue ByType(PyDict dict,int typeId) => dict.Entries.Single(entry=>NumberValue(entry.Key)==typeId).Value;
-        PyTuple AskLine(PyDict dict,int typeId)
+        PyList AskLine(PyDict dict,int typeId)
         {
-            var row=Assert.IsType<PyObject>(ByType(dict,typeId));
-            Assert.Equal("util.Row",Eve.Macho.JsSemantics.PlainText(row.Name));
-            return Assert.IsType<PyTuple>(Field(Assert.IsType<PyDict>(row.Args),"line"));
+            var row=Assert.IsType<PyObjectEx>(ByType(dict,typeId));
+            Assert.Equal(ObjectExKind.Ex2,row.Kind);
+            var header=Assert.IsType<PyTuple>(row.Header).Items;
+            Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"),Assert.Single(Assert.IsType<PyTuple>(header[0]).Items));
+            return Assert.IsType<PyList>(Assert.IsType<PyTuple>(header[1]).Items[1]);
         }
         decimal Decimal(PyValue value) => (decimal)NumberValue(value);
         int IntegerValue(PyValue value) => checked((int)NumberValue(value));

@@ -867,6 +867,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
 
         await PublishChangedAsync(connection, transaction, request.JobId, ownerId, blueprintId,
             request.Context.Actor.CharacterId, 100, successfulRuns,
-            request.Context.OperationId + ":" + request.JobId, cancellationToken);
+            request.Context.OperationId + ":" + request.JobId, cancellationToken,
+            outputIds.ToArray(), Long(row["facilityID"]));
     }
 }

@@ -73,7 +73,9 @@ public sealed record IndustryJobChangedEvent(
     long InstallerId,
     int Status,
     long? SuccessfulRuns,
-    string OperationId);
+    string OperationId,
+    long[]? OutputItemIds = null,
+    long? FacilityId = null);
 
 public static class IndustryJobEvents
 {

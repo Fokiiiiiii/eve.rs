@@ -871,12 +871,17 @@ def unwrap_longs(described):
     return described
 
 def as_rows(described):
-    """`util.Row` and `Rowset` answers as the packed rows they hold, so that they compare with the same rules."""
+    """Compare standalone rows and rowsets by their fields, including the old reference envelope."""
     if isinstance(described, list):
         return [as_rows(item) for item in described]
     if isinstance(described, dict) and described.get("$object") == "util.Row":
         parts = {key: value for key, value in described["args"]["$dict"]}
         return {"$row": dict(zip(parts["header"]["$tuple"], parts["line"]["$tuple"]))}
+    if isinstance(described, dict) and isinstance(described.get("$objectex"), dict):
+        header = described["$objectex"].get("$tuple", [])
+        if len(header) == 2 and header[0] == {"$tuple": [{"$token": "carbon.common.script.sys.row.Row"}]}:
+            columns, values = header[1]["$tuple"]
+            return {"$row": dict(zip(columns, values, strict=True))}
     if isinstance(described, dict) and described.get("$object", "").endswith("rowset.Rowset"):
         parts = {key: value for key, value in described["args"]["$dict"]}
         header = parts["header"]
@@ -931,6 +936,10 @@ def test_a_new_characters_inventories_are_those_of_the_reference(race):
                     problems.append(f"{where}: error {brief(describe(error.payload))}")
                     continue
                 expected = step["ok"]
+                if not REFERENCE and method == "GetItem":
+                    assert outcome["$objectex"]["$tuple"][0] == {
+                        "$tuple": [{"$token": "carbon.common.script.sys.row.Row"}]
+                    }, where
                 if not REFERENCE and label == "ship" and method == "GetContainerContents":
                     # DEVIATION (ship contents): the reference lists the ship itself among the contents of its own inventory; eve.rs lists what is in the ship (the
                     # starter kit of the race: its three modules). The rowset has the shape the reference's has (DEVIATIONS.md #10).

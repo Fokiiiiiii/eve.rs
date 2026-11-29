@@ -397,14 +397,6 @@ public class CorporationProtocolTests
         return values[index];
     }
 
-    private static PyValue LegacyRowField(PyValue value, string key)
-    {
-        Assert.Equal(new PyStr("util.Row"), Assert.IsType<PyObject>(value).Name);
-        var header = Assert.IsType<PyTuple>(Field(value, "header")).Items;
-        var values = Assert.IsType<PyTuple>(Field(value, "line")).Items;
-        return values[header.Select((field, index) => (field, index)).Single(pair => pair.field == new PyStr(key)).index];
-    }
-
     private static PyObjectEx CheckCRowset(PyValue value)
     {
         var decoded = Assert.IsType<PyObjectEx>(MarshalCodec.Decode(MarshalCodec.Encode(value)));
@@ -444,6 +436,56 @@ public class CorporationProtocolTests
         if (packet is not PyObject { Name: PyStr name, Args: PyTuple args } ||
             !name.Value.EndsWith("Notification",StringComparison.Ordinal)) return null;
         return Eve.Macho.MachoAddress.Decode(args.Items[2]).BroadcastId;
+    }
+
+    [PgFact]
+    public async Task Direct_invitation_updates_an_open_applications_cache_and_can_be_accepted_or_rejected()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var founder = await rig.CharacterAsync("Recruiter");
+        var corporation = await rig.Store.CreateAsync(founder,new("Recruitment Lab","RCLAB","","",0m),"found");
+        var founderSession = new ClientSession { CharacterId = founder };
+        founderSession.Set("charid",new PyInt(founder));
+        var sessions = new CharacterSessions();
+        var registry = new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now,characterSessions:sessions);
+
+        foreach (var status in new[] { 2, 3 })
+        {
+            var invitee = await rig.CharacterAsync($"Candidate {status}");
+            var sink = new PacketSink();
+            var session = new ClientSession(sink) { CharacterId = invitee, ClientId = invitee };
+            session.Set("charid",new PyInt(invitee));
+            sessions.Enter(invitee,session);
+            Assert.Empty(Assert.IsType<PyDict>(await registry.GetMyApplications(Call(session,"GetMyApplications"))).Entries);
+
+            _ = await registry.InsertInvitation(Call(founderSession,"InsertInvitation",new PyInt(invitee)));
+            Assert.Empty(sink.Packets);
+            founderSession.RunAfterResponse();
+            var notice = Assert.Single(sink.Packets);
+            Assert.Equal("OnCorporationApplicationChanged",NotificationName(notice));
+            Assert.Equal("clientID",NotificationAddress(notice).IdType);
+            var packet = Eve.Macho.MachoPacket.Decode(notice)!;
+            var payload = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(packet.Payload).Items.Single());
+            var inner = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(payload.Items[1]).Value));
+            var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(inner.Items[1]).Items[1]).Items;
+            var application = Assert.IsType<PyPackedRow>(args[3]);
+            Assert.Equal(new PyInt(corporation.Id),args[0]);
+            Assert.Equal(new PyInt(invitee),args[1]);
+            Assert.Equal(application.Values[0],args[2]);
+            Assert.Equal(new PyInt(8),application.Values[4]);
+            var applications = Assert.IsType<PyDict>(await registry.GetMyApplications(Call(session,"GetMyApplications")));
+            var group = Assert.Single(applications.Entries);
+            Assert.Equal(new PyInt(corporation.Id),group.Key);
+            Assert.Equal(application.Values[0],Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyList>(group.Value).Items)).Values[0]);
+
+            await registry.UpdateApplicationOffer(Call(session,"UpdateApplicationOffer",args[2],new PyInt(invitee),
+                new PyInt(corporation.Id),new PyStr(""),new PyInt(status)));
+            Assert.Empty(Assert.IsType<PyDict>(await registry.GetMyApplications(Call(session,"GetMyApplications"))).Entries);
+            Assert.Empty(Assert.IsType<PyList>(await registry.GetMyOpenInvitations(Call(session,"GetMyOpenInvitations"))).Items);
+            var history = Assert.IsType<PyList>(await registry.GetMyOldApplications(Call(session,"GetMyOldApplications")));
+            Assert.Equal(new PyInt(status),Assert.IsType<PyPackedRow>(Assert.Single(history.Items)).Values[4]);
+            Assert.Equal(status == 2,(await rig.Characters.GetAsync(invitee))!.CorporationId == corporation.Id);
+        }
     }
 
     [PgFact]
@@ -1389,15 +1431,15 @@ public class CorporationProtocolTests
                 new PyStr("Verdana"),new PyInt(1),PyBool.True,Py.Number(0.02)]
         };
         var first = await service.CallAsync(call);
-        var corporationId = Assert.IsType<PyInt>(LegacyRowField(first,"corporationID")).Value;
-        Assert.Equal(new PyStr("RPC Founded"), LegacyRowField(first,"corporationName"));
+        var corporationId = Assert.IsType<PyInt>(RowField(first,"corporationID")).Value;
+        Assert.Equal(new PyStr("RPC Founded"), RowField(first,"corporationName"));
         Assert.Equal(corporationId,(await rig.Store.MemberAsync(founder))!.CorporationId);
         var manager = (IService)new CorpMgrService(rig.Store,rig.Characters);
         var publicRow = await manager.CallAsync(Call(session,"GetCorporations",new PyInt(corporationId)));
         Assert.Equal(new PyInt(0),RowField(publicRow,"memberCount"));
 
         var replay = await service.CallAsync(call);
-        Assert.Equal(new PyInt(corporationId),LegacyRowField(replay,"corporationID"));
+        Assert.Equal(new PyInt(corporationId),RowField(replay,"corporationID"));
         Assert.Single(await rig.Store.MembersAsync(corporationId));
     }
 
@@ -2485,7 +2527,7 @@ public class CorporationProtocolTests
             var closedEntry = Assert.Single(closedByStatus.Entries);
             Assert.Equal(new PyInt(1),closedEntry.Key);
             Assert.Empty(Lines(closedEntry.Value));
-            Assert.Equal(new PyInt(caseId),LegacyRowField(await MemberRpc("GetVoteCase",new PyInt(corporation.Id),new PyInt(caseId)),"voteCaseID"));
+            Assert.Equal(new PyInt(caseId),RowField(await MemberRpc("GetVoteCase",new PyInt(corporation.Id),new PyInt(caseId)),"voteCaseID"));
             var generalOptions = Lines(await MemberRpc("GetVoteCaseOptions",new PyInt(corporation.Id),new PyInt(caseId)));
             Assert.Equal(2,generalOptions.Count);
             Assert.Equal(new PyInt(0),Assert.IsType<PyList>(generalOptions[0]).Items[1]);
@@ -3166,7 +3208,7 @@ public class CorporationProtocolTests
             Assert.Equal(PyBool.True,await VoteRpc("CanViewVotes",new PyInt(issuer.Id)));
             var openCases = Assert.IsType<PyDict>(await VoteRpc("GetVoteCasesByCorporation",new PyInt(issuer.Id),new PyInt(2)));
             Assert.NotEmpty(Lines(Assert.Single(openCases.Entries).Value));
-            Assert.Equal(new PyInt(voteCaseId),LegacyRowField(await VoteRpc("GetVoteCase",new PyInt(issuer.Id),new PyInt(voteCaseId)),"voteCaseID"));
+            Assert.Equal(new PyInt(voteCaseId),RowField(await VoteRpc("GetVoteCase",new PyInt(issuer.Id),new PyInt(voteCaseId)),"voteCaseID"));
             Assert.Equal(2,Lines(await VoteRpc("GetVoteCaseOptions",new PyInt(issuer.Id),new PyInt(voteCaseId))).Count);
 
             Assert.IsType<PyNone>(await VoteRpc("InsertVote",new PyInt(issuer.Id),new PyInt(voteCaseId),new PyInt(0)));

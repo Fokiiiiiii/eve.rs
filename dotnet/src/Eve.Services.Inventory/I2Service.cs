@@ -7,7 +7,7 @@ namespace Eve.Services.Inventory;
 
 /// <summary>
 /// The V24 devtools item inspector's location-bound i2 moniker. It resolves persisted items below the
-/// character's current station or solar system and emits the same util.Row shape used by inventory reads.
+/// character's current station or solar system and emits the same client row used by inventory reads.
 /// </summary>
 [Service("i2")]
 public sealed partial class I2Service(PgItemStore items, ItemTypeCatalog itemTypes, Func<long> nowUnixMs)
@@ -69,7 +69,7 @@ public sealed partial class I2Service(PgItemStore items, ItemTypeCatalog itemTyp
             : PyBool.False;
     }
 
-    /// <summary><c>GetItem(itemID)</c> returns the inventory util.Row consumed by the V24 inspector's <c>.typeID</c> read.</summary>
+    /// <summary><c>GetItem(itemID)</c> returns the named inventory row consumed by the V24 inspector.</summary>
     [Method("GetItem")]
     public async ValueTask<PyValue> GetItem(ServiceCall call)
     {
@@ -82,7 +82,7 @@ public sealed partial class I2Service(PgItemStore items, ItemTypeCatalog itemTyp
         if (await itemTypes.GetAsync(item.TypeId, call.Cancellation) is not { } type)
             return PyNone.Instance;
 
-        return InventoryWire.UtilRow(new ItemRow(
+        return InventoryWire.Row(new ItemRow(
             item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Quantity,
             type.GroupId, type.CategoryId));
     }

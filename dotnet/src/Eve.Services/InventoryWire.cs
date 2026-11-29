@@ -53,13 +53,8 @@ public static class InventoryWire
     /// <summary>One item as a tuple of its columns in order, as the loot window's <c>OnWreckLootAll</c> carries the items that were taken.</summary>
     public static PyValue Tuple(ItemRow item) => Py.Tuple([.. Line(item, item.Quantity < 0 ? 1 : 0)]);
 
-    /// <summary>A <c>util.Row</c>: the header and one line. The reference always says the item is a singleton here.</summary>
-    public static PyValue UtilRow(ItemRow item) => new PyObject(
-        new PyStr("util.Row"),
-        new PyDict([
-            new(new PyStr("header"), Py.Tuple([.. Columns.Select(c => (PyValue)new PyStr(c))])),
-            new(new PyStr("line"), Py.Tuple([.. Line(item, 1)])),
-        ]));
+    /// <summary>A client row with named item fields. The reference always says the item is a singleton here.</summary>
+    public static PyValue Row(ItemRow item) => Py.Row(Columns, Line(item, 1));
 
     /// <summary>A <c>Rowset</c> of the items, each line a tuple in column order.</summary>
     public static PyValue Rowset(IEnumerable<ItemRow> items) => new PyObject(

@@ -35,6 +35,30 @@ public sealed class IndustryJobNotificationWireTests
         Assert.Empty(unrelatedMember.Capture.Packets);
     }
 
+    [Fact]
+    public async Task Corporation_delivery_only_announces_output_to_a_member_who_can_view_the_destination()
+    {
+        const long corporation = 5001, facility = 60_000_001, destination = 70_000_001;
+        var sessions = new CharacterSessions();
+        var allowed = Session(1002, corporation, 0);
+        var denied = Session(1003, corporation, 1024);
+        foreach (var member in new[] { allowed, denied })
+        {
+            member.Session.Set("stationid", new PyLong(facility));
+            sessions.Enter(member.Session.CharacterId!.Value, member.Session);
+        }
+
+        await IndustryJobClientNotifications.SendOutputsAsync(sessions,
+            new IndustryJobChangedEvent(1, corporation, 2, 1003, 100, 1, "delivery", [3], facility),
+            [new ItemRow(3, 34, corporation, destination, 116, 100, 18, 4)],
+            (_, _, character, _) => ValueTask.FromResult<IReadOnlyList<IndustryJobLocation>>(
+                [new IndustryJobLocation(facility, 116, destination, corporation, CanView: character == 1002)]),
+            default);
+
+        Assert.Equal("OnItemsChanged", MachoPacket.Decode(Assert.Single(allowed.Capture.Packets))?.Dest.BroadcastId);
+        Assert.Empty(denied.Capture.Packets);
+    }
+
     private static (ClientSession Session, Capture Capture) Session(long characterId, long corporationId, long role)
     {
         var capture = new Capture();

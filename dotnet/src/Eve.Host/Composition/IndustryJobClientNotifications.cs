@@ -8,6 +8,42 @@ internal static class IndustryJobClientNotifications
 {
     internal const long ViewCorporationJobsRoles = 1024L | 1125899906842624L | 2251799813685248L;
 
+    internal static async Task SendOutputsAsync(CharacterSessions characterSessions, IndustryJobChangedEvent change,
+        IReadOnlyList<ItemRow> rows,
+        Func<long, long, long, CancellationToken, ValueTask<IReadOnlyList<IndustryJobLocation>>> readLocations,
+        CancellationToken cancellationToken)
+    {
+        if (rows.Count == 0) return;
+        if (characterSessions.Of(change.OwnerId) is { } owner)
+        {
+            SendOutputRows(owner, rows);
+            return;
+        }
+        if (change.FacilityId is not { } facilityId) return;
+        foreach (var member in characterSessions.OfCorporation(change.OwnerId))
+        {
+            if (member.CharacterId is not { } characterId || member.DockedLocationId != facilityId) continue;
+            var locations = await readLocations(facilityId, change.OwnerId, characterId, cancellationToken);
+            if (characterSessions.Of(characterId) != member || member.DockedLocationId != facilityId ||
+                member.GetInt("corpid") != change.OwnerId)
+                continue;
+            SendOutputRows(member, rows.Where(row => locations.Any(location => location.CanView &&
+                location.OwnerId == row.OwnerId && location.EffectiveInventoryLocationId == row.LocationId &&
+                location.EffectiveInventoryFlagId == row.Flag)));
+        }
+    }
+
+    private static void SendOutputRows(ClientSession session, IEnumerable<ItemRow> rows)
+    {
+        var packed = rows.Select(row => InventoryWire.PackedRow(row)).ToArray();
+        if (packed.Length == 0) return;
+        var previous = new PyDict([
+            new(new PyInt(3), new PyInt(0)),
+            new(new PyInt(9), new PyInt(0)),
+        ]);
+        session.SendNotification("OnItemsChanged", "charid", new PyList(packed), previous, PyNone.Instance);
+    }
+
     internal static void Send(CharacterSessions characterSessions, IndustryJobChangedEvent change)
     {
         var recipients = new List<ClientSession>();

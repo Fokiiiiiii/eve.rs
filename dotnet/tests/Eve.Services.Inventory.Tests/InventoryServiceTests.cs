@@ -225,15 +225,23 @@ public class InventoryWireTests
     }
 
     [Fact]
-    public void A_util_row_has_its_header_and_a_line_and_says_singleton_even_for_a_stack()
+    public void A_client_row_has_constructor_arguments_and_says_singleton_even_for_a_stack()
     {
-        var row = (PyObject)InventoryWire.UtilRow(new ItemRow(5, 34, 7, 9, 4, 1000, 18, 4));
-        Assert.Equal("util.Row", JsSemantics.StringValue(row.Name));
-        var parts = ((PyDict)row.Args).Entries;
-        Assert.Equal(11, ((PyTuple)parts[0].Value).Items.Count);
+        var wire = InventoryWire.Row(new ItemRow(5, 34, 7, 9, 4, 1000, 18, 4));
+        var parts = RowArguments(MarshalCodec.Decode(MarshalCodec.Encode(wire)));
+        Assert.Equal(InventoryWire.Columns, Assert.IsType<PyList>(parts[0]).Items.Select(JsSemantics.StringValue));
         Assert.Equal(
-            new PyTuple([new PyInt(5), new PyInt(34), new PyInt(7), new PyInt(9), new PyInt(4), new PyInt(1000), new PyInt(18), new PyInt(4), new PyStr(""), new PyInt(1000), new PyInt(1)]),
-            parts[1].Value);
+            new PyList([new PyInt(5), new PyInt(34), new PyInt(7), new PyInt(9), new PyInt(4), new PyInt(1000), new PyInt(18), new PyInt(4), new PyStr(""), new PyInt(1000), new PyInt(1)]),
+            parts[1]);
+    }
+
+    internal static IReadOnlyList<PyValue> RowArguments(PyValue value)
+    {
+        var row = Assert.IsType<PyObjectEx>(value);
+        Assert.Equal(ObjectExKind.Ex2,row.Kind);
+        var header = Assert.IsType<PyTuple>(row.Header).Items;
+        Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"),Assert.Single(Assert.IsType<PyTuple>(header[0]).Items));
+        return Assert.IsType<PyTuple>(header[1]).Items;
     }
 
     [Fact]
@@ -759,12 +767,10 @@ public class InvBrokerTests
         var session = Rig.Session();
         var hangar = await rig.HangarAsync(session);
 
-        var row = (PyObject)await rig.CallAsync(session, "GetItem", hangar);
-        Assert.Equal("util.Row", JsSemantics.StringValue(row.Name));
-        var line = (PyTuple)((PyDict)row.Args).Entries[1].Value;
+        var line = Assert.IsType<PyList>(InventoryWireTests.RowArguments(await rig.CallAsync(session, "GetItem", hangar))[1]);
 
         Assert.Equal(
-            new PyTuple([new PyInt(Rig.Station), new PyInt(92885), new PyInt(1000413), new PyInt(Rig.Station), new PyInt(0), new PyInt(1), new PyInt(15), new PyInt(3), new PyStr(""), new PyInt(1), new PyInt(1)]),
+            new PyList([new PyInt(Rig.Station), new PyInt(92885), new PyInt(1000413), new PyInt(Rig.Station), new PyInt(0), new PyInt(1), new PyInt(15), new PyInt(3), new PyStr(""), new PyInt(1), new PyInt(1)]),
             line);
 
         var packed = (PyPackedRow)await rig.CallAsync(session, "GetSelfInvItem", hangar);
@@ -879,7 +885,7 @@ public class InvBrokerTests
         var lines = ((PyDict)((PyObject)await rig.CallAsync(session, "GetContainerContents", inventory)).Args).Entries.Single(e => JsSemantics.StringValue(e.Key) == "lines").Value;
         Assert.Equal(new PyList([]), lines);
 
-        var self = (PyTuple)((PyDict)((PyObject)await rig.CallAsync(session, "GetItem", inventory)).Args).Entries[1].Value;
+        var self = Assert.IsType<PyList>(InventoryWireTests.RowArguments(await rig.CallAsync(session, "GetItem", inventory))[1]);
         Assert.Equal((new PyInt(ship), new PyInt(Rig.Cockroach), new PyInt(Rig.Character), new PyInt(Rig.Station), new PyInt(4), new PyInt(-1)), (self.Items[0], self.Items[1], self.Items[2], self.Items[3], self.Items[4], self.Items[5]));
         Assert.Equal(new PyInt(ship), (await rig.CallAsync(session, "GetSelfInvItem", inventory) is PyPackedRow row ? row.Values[0] : null) is PyLong l ? new PyInt(l.Value) : null);
     }

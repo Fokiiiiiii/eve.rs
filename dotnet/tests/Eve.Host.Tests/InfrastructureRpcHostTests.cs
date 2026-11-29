@@ -87,6 +87,15 @@ public sealed class InfrastructureRpcHostTests : IAsyncLifetime
 
     private static string? Text(PyValue? value) => JsSemantics.StringValue(value);
 
+    private static IReadOnlyList<PyValue> ItemRowArguments(PyValue value)
+    {
+        var row = Assert.IsType<PyObjectEx>(value);
+        Assert.Equal(ObjectExKind.Ex2,row.Kind);
+        var header = Assert.IsType<PyTuple>(row.Header).Items;
+        Assert.Equal(new PyToken("carbon.common.script.sys.row.Row"),Assert.Single(Assert.IsType<PyTuple>(header[0]).Items));
+        return Assert.IsType<PyTuple>(header[1]).Items;
+    }
+
     private static ClientSession Session(Sink sink)
     {
         var session = new ClientSession(sink) { SessionId = 77_001, ClientId = 77_002 };
@@ -181,11 +190,9 @@ public sealed class InfrastructureRpcHostTests : IAsyncLifetime
             Assert.NotNull(oid);
             Assert.Equal("i2", host.Registry.BoundObjects[oid!].Service);
 
-            var itemRow = Assert.IsType<PyObject>(await BoundCallAsync(host, session, sink, 4, oid!, "GetItem", new PyLong(ItemId)));
-            Assert.Equal("util.Row", Text(itemRow.Name));
-            var row = Assert.IsType<PyDict>(itemRow.Args);
-            var header = Assert.IsType<PyTuple>(row.Entries.Single(entry => Text(entry.Key) == "header").Value);
-            var line = Assert.IsType<PyTuple>(row.Entries.Single(entry => Text(entry.Key) == "line").Value);
+            var row = ItemRowArguments(await BoundCallAsync(host, session, sink, 4, oid!, "GetItem", new PyLong(ItemId)));
+            var header = Assert.IsType<PyList>(row[0]);
+            var line = Assert.IsType<PyList>(row[1]);
             Assert.Equal("typeID", Text(header.Items[1]));
             Assert.Equal(RifterTypeId, Assert.IsType<PyInt>(line.Items[1]).Value);
             Assert.Equal(SystemId, Assert.IsType<PyInt>(line.Items[3]).Value);
@@ -234,10 +241,7 @@ public sealed class InfrastructureRpcHostTests : IAsyncLifetime
             var bind = Assert.IsType<PyTuple>(await CallAsync(host, session, sink, 5, "i2", "MachoBindObject",
                 Py.Tuple(new PyLong(SystemId), new PyInt(5)),
                 Py.Tuple(new PyStr("GetItem"), Py.Tuple(new PyLong(ItemId)), new PyDict([]))));
-            var itemRow = Assert.IsType<PyObject>(bind.Items[1]);
-            Assert.Equal("util.Row", Text(itemRow.Name));
-            var line = Assert.IsType<PyTuple>(Assert.IsType<PyDict>(itemRow.Args).Entries
-                .Single(entry => Text(entry.Key) == "line").Value);
+            var line = Assert.IsType<PyList>(ItemRowArguments(bind.Items[1])[1]);
             Assert.Equal(RifterTypeId, Assert.IsType<PyInt>(line.Items[1]).Value);
         }
         finally

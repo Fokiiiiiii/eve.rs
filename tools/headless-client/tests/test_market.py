@@ -49,11 +49,12 @@ def _number(described):
     return described["$long"] if isinstance(described, dict) else described
 
 def _best_ask_fields(row):
-    assert isinstance(row, tuple) and len(row) == 2 and row[0] == "util.Row", row
-    fields = row[1]
-    assert fields["header"] == ("price", "volRemaining", "typeID", "stationID"), row
-    assert isinstance(fields["line"], tuple) and len(fields["line"]) == 4, row
-    return dict(zip(fields["header"], fields["line"]))
+    assert isinstance(row, m.ObjectEx) and row.kind == 2, row
+    constructor, args = describe(row)["$objectex"]["$tuple"]
+    assert constructor == {"$tuple": [{"$token": "carbon.common.script.sys.row.Row"}]}, row
+    columns, values = args["$tuple"]
+    assert columns == ["price", "volRemaining", "typeID", "stationID"], row
+    return {column: _number(value) for column, value in zip(columns, values, strict=True)}
 
 def _label_and_arguments(error: p.MachoError):
     """The client's UserError label and its dict of arguments, from the wrapped exception object (eveexceptions.UserError)."""
@@ -68,7 +69,7 @@ def test_a_docked_character_reads_the_market_as_the_client_does():
         station_id = client.session.session_init.get("stationid")
         assert isinstance(station_id, int), "a character that selected its station is docked: the session says where"
 
-        # Station/system asks are util.Row values for quote.py attribute reads and MarketBase sequence conversion.
+        # Station/system asks must support quote.py attribute reads and MarketBase sequence conversion.
         asks = _payload(m.plain(client.call("marketProxy", "GetStationAsks")))
         assert isinstance(asks, dict)
         for type_id, row in asks.items():
@@ -370,7 +371,7 @@ def test_a_seller_and_a_buyer_trade_through_the_market():
         ask_id = _field(ask, "orderID")
         assert _field(ask, "volRemaining") == 40 and _field(ask, "price") == 50.0, ask
 
-        # the book shows the ask as the named util.Row consumed by MarketQuote.BuyStationAsk.
+        # The book shows the ask as the named row consumed by MarketQuote.BuyStationAsk.
         asks = _payload(m.plain(buyer.call("marketProxy", "GetStationAsks")))
         assert isinstance(asks, dict), f"{type(asks).__name__}: {str(asks)[:700]}"
         best = _best_ask_fields(asks[TRITANIUM])

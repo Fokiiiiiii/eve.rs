@@ -412,7 +412,10 @@ internal sealed partial class CharacterServicesComposition
                 ReadMissionMessageId: (missionId, key) =>
                     clientMissionMessages.TryGetValue(missionId, out var messages) && messages.TryGetValue(key, out var messageId)
                         ? messageId
-                        : null),
+                        : null,
+                CourierTurnInStation: record => missionDungeons?.CourierTurnInStation(record),
+                OnCourierTurnIn: async (record, stationId, token) => missionDungeons is { } dungeons &&
+                    await dungeons.TryDeliverCourierAsync(record, stationId, token)),
             nowUnixMs: () => foundations.Scheduler.Now);
         await AttachMissionDungeonsAsync();
     }

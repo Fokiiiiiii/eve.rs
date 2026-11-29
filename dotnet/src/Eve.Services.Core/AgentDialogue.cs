@@ -92,7 +92,9 @@ public sealed record AgentDialogueSources(
     Func<long, long, CancellationToken, ValueTask>? OnQuit = null,
     Func<long, long, CancellationToken, ValueTask<bool>>? OnMissionTurnIn = null,
     Func<long, AgentMissionAgentData, DateTimeOffset, string, CancellationToken, ValueTask>? OnMissionDecline = null,
-    Func<long, string, long?>? ReadMissionMessageId = null);
+    Func<long, string, long?>? ReadMissionMessageId = null,
+    Func<AgentMissionRecord, long?>? CourierTurnInStation = null,
+    Func<AgentMissionRecord, long, CancellationToken, ValueTask<bool>>? OnCourierTurnIn = null);
 
 
 public sealed record AgentDialogueReply(PyValue AgentSays, IReadOnlyList<(long ActionId, int ButtonType)> Actions, PyDict LastActionInfo)
@@ -162,6 +164,8 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
         var standing = await ReadAccessAsync(characterId, agent, cancellationToken);
         var mission = await sources.Store.ReadAsync(characterId, agent.AgentId, cancellationToken);
         var acceptedByThisAction = false;
+        ValueTask<AgentDialogueReply> ShowConversation(PyDict info, bool actionResponse = false) =>
+            ConversationAsync(characterId, agent, standing, atAgentLocation, stationId, cancellationToken, info, actionResponse);
 
         switch (button)
         {
@@ -198,19 +202,25 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                 }
                 break;
 
-            case AgentDialogueButton.Complete when mission?.State == AgentMissionState.Accepted &&
-                    mission.ObjectiveCompleted && atAgentLocation && sources.OnMissionTurnIn is { } turnIn:
-                bool completed;
+            case AgentDialogueButton.Complete when mission?.State == AgentMissionState.Accepted:
+                var completed = false;
                 try
                 {
-                    completed = await turnIn(characterId, agent.AgentId, cancellationToken);
+                    if (sources.CourierTurnInStation?.Invoke(mission) is { } destination)
+                    {
+                        if (stationId == destination && sources.OnCourierTurnIn is { } deliver)
+                            completed = await deliver(mission, stationId, cancellationToken);
+                    }
+                    else if (atAgentLocation && mission.ObjectiveCompleted && sources.OnMissionTurnIn is { } turnIn)
+                    {
+                        completed = await turnIn(characterId, agent.AgentId, cancellationToken);
+                    }
                 }
                 catch (AgentMissionRefusedException)
                 {
                     completed = false;
                 }
-                return AgentDialogueStep.Of(await ConversationAsync(characterId, agent, standing, atAgentLocation,
-                    cancellationToken, LastInfo(completed: completed)));
+                return AgentDialogueStep.Of(await ShowConversation(LastInfo(completed: completed)));
 
             // The reference asks before it declines or quits (sendAgentDeclineConfirmation, sendAgentQuitConfirmation): the
             // transition runs only on a yes, and a no shows the conversation as it was.
@@ -230,14 +240,13 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                                     await onDecline(characterId, agent, now, reference, cancellationToken);
                                 else
                                     await sources.Store.DeclineAsync(characterId, agent.AgentId, now, reference, cancellationToken);
-                                return AgentDialogueStep.Of(await ConversationAsync(characterId, agent, standing, atAgentLocation, cancellationToken,
-                                    LastInfo(declined: true)));
+                                return AgentDialogueStep.Of(await ShowConversation(LastInfo(declined: true)));
                             }
                             catch (AgentMissionRefusedException)
                             {
                             }
                         }
-                        return AgentDialogueStep.Of(await ConversationAsync(characterId, agent, standing, atAgentLocation, cancellationToken, LastInfo()));
+                        return AgentDialogueStep.Of(await ShowConversation(LastInfo()));
                     }));
 
             case AgentDialogueButton.Quit when mission?.State == AgentMissionState.Accepted && atAgentLocation:
@@ -253,14 +262,13 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                                 await sources.Store.QuitAsync(characterId, agent.AgentId, now,
                                     $"quit:{characterId}:{agent.AgentId}:{now.ToUnixTimeMilliseconds()}", cancellationToken);
                                 if (sources.OnQuit is { } onQuit) await onQuit(characterId, agent.AgentId, cancellationToken);
-                                return AgentDialogueStep.Of(await ConversationAsync(characterId, agent, standing, atAgentLocation, cancellationToken,
-                                    LastInfo(quit: true)));
+                                return AgentDialogueStep.Of(await ShowConversation(LastInfo(quit: true)));
                             }
                             catch (AgentMissionRefusedException)
                             {
                             }
                         }
-                        return AgentDialogueStep.Of(await ConversationAsync(characterId, agent, standing, atAgentLocation, cancellationToken, LastInfo()));
+                        return AgentDialogueStep.Of(await ShowConversation(LastInfo()));
                     }));
 
             case AgentDialogueButton.LocateCharacter when agent.IsLocatorAgent && sources.Locator is not null:
@@ -288,8 +296,7 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                     ("info", new PyStr("This agent service is not available on this server yet.")));
         }
 
-        return AgentDialogueStep.Of(await ConversationAsync(characterId, agent, standing, atAgentLocation, cancellationToken,
-            LastInfo(), actionResponse: acceptedByThisAction));
+        return AgentDialogueStep.Of(await ShowConversation(LastInfo(), actionResponse: acceptedByThisAction));
     }
 
     /// <summary>What the window is told when a prompt could not be answered (a client call that failed or raised).</summary>
@@ -314,7 +321,8 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
 
     /// <summary>The conversation the window shows after an action: the held mission's, or the greeting and what can be asked.</summary>
     private async ValueTask<AgentDialogueReply> ConversationAsync(
-        long characterId, AgentMissionAgentData agent, AccessReading standing, bool atAgentLocation, CancellationToken cancellationToken, PyDict lastInfo,
+        long characterId, AgentMissionAgentData agent, AccessReading standing, bool atAgentLocation, long stationId,
+        CancellationToken cancellationToken, PyDict lastInfo,
         bool actionResponse = false)
     {
         var now = sources.Now();
@@ -335,7 +343,10 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
         if (mission?.State == AgentMissionState.Accepted)
         {
             var heldActions = new List<(long ActionId, int ButtonType)>();
-            if (actionResponse || mission.ObjectiveCompleted && atAgentLocation && sources.OnMissionTurnIn is not null)
+            var canAttemptTurnIn = sources.CourierTurnInStation?.Invoke(mission) is { } destination
+                ? stationId == destination && sources.OnCourierTurnIn is not null
+                : atAgentLocation && sources.OnMissionTurnIn is not null;
+            if (actionResponse || canAttemptTurnIn)
                 heldActions.Add((actionResponse ? AgentDialogueToken.Complete : AgentDialogueToken.CompleteReady, AgentDialogueButton.Complete));
             if (atAgentLocation)
                 heldActions.Add((actionResponse ? AgentDialogueToken.Quit : AgentDialogueToken.QuitReady, AgentDialogueButton.Quit));

@@ -132,7 +132,8 @@ public sealed record InsuranceLossSettlementRequest(
     long LossDateFileTime,
     bool IsConcordDestruction,
     long FinalOwnerId,
-    long FinalOwnerCorporationId);
+    long FinalOwnerCorporationId,
+    int ShipTypeId = 0);
 
 public enum InsuranceMutationStatus
 {

@@ -54,6 +54,9 @@ public class CharacterLogoffTests
         var (session, sink) = await h.LoginAsync("logoff-pilot");
         var id = await CreateAsync(h, session, "Logoff Pilot");
         await h.CallAsync(session, "SelectCharacterID", new PyInt(id));
+        string[] roleMasks = ["corprole", "rolesAtAll", "rolesAtHQ", "rolesAtBase", "rolesAtOther"];
+        foreach (var roleMask in roleMasks)
+            session.Set(roleMask, new PyLong(8));
         sink.Sent.Clear();
 
         Assert.True(await LogoffFor(h, []).LogOffAsync(session, CancellationToken.None));
@@ -65,6 +68,11 @@ public class CharacterLogoffTests
         Assert.Equal(PyNone.Instance, changes.Single(change => change.Name == "charid").New);
         Assert.Equal(PyNone.Instance, changes.Single(change => change.Name == "solarsystemid2").New);
         Assert.DoesNotContain(changes, change => change.Name == "userid");
+        foreach (var roleMask in roleMasks)
+        {
+            Assert.Equal(new PyLong(0), Assert.Single(changes, change => change.Name == roleMask).New);
+            Assert.Equal(new PyLong(0), session.Get(roleMask));
+        }
         var saved = await h.Characters.GetAsync(id);
         Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(Harness.ClockUnixMs), saved!.LastLogoffAt);
     }

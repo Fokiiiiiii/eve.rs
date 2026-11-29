@@ -18,7 +18,7 @@ public sealed class CharacterLogoff(
     Func<long> nowUnixMs)
 {
     /// <summary>
-    /// The character's attributes in the session, set by selecting it. Logging off sets each to None. The account's own
+    /// The character's attributes in the session, set by selecting it. Logging off clears these. The account's own
     /// attributes (the user, the role, the language) stay.
     /// </summary>
     internal static readonly string[] CharacterAttributes =
@@ -26,8 +26,11 @@ public sealed class CharacterLogoff(
         "charid", "corpid", "allianceid", "genderID", "bloodlineID", "raceID", "schoolID", "factionid", "warfactionid",
         "stationid", "stationid2", "structureid", "solarsystemid", "solarsystemid2", "constellationid", "regionid",
         "shipid", "locationid", "worldspaceid", "homeStationID", "cloneStationID", "fleetid", "fleetrole", "wingid",
-        "squadid", "corpAccountKey", "hqID", "baseID", "corprole", "rolesAtAll", "rolesAtBase", "rolesAtHQ", "rolesAtOther",
+        "squadid", "corpAccountKey", "hqID", "baseID",
     ];
+
+    private static readonly string[] CorporationRoleAttributes =
+        ["corprole", "rolesAtAll", "rolesAtBase", "rolesAtHQ", "rolesAtOther"];
 
     /// <summary>Logs the session's character off. Returns true when the session no longer holds a character.</summary>
     public async ValueTask<bool> LogOffAsync(ClientSession session, CancellationToken cancellationToken)
@@ -41,7 +44,9 @@ public sealed class CharacterLogoff(
         foreach (var hook in entryHooks)
             await hook.OnCharacterLoggedOffAsync(session, characterId, cancellationToken);
         online.Leave(session.SessionId);
-        session.Change([.. CharacterAttributes.Select(name => (name, (PyValue)PyNone.Instance))]);
+        // The client combines the role masks with bitwise OR while applying the location change.
+        session.Change([.. CharacterAttributes.Select(name => (name, (PyValue)PyNone.Instance)),
+            .. CorporationRoleAttributes.Select(name => (name, (PyValue)new PyLong(0)))]);
         return true;
     }
 }

@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using Eve.Characters;
 using Eve.Data;
 using Eve.Identity;
@@ -105,30 +104,14 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
     };
 
     [PgFact]
-    public async Task Insurance_rpc_purchase_lookup_list_and_cancellation_survive_a_host_restart()
+    public async Task Insurance_uses_SDE_prices_for_purchase_and_loss_without_a_seeded_price_table()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         const int rifterTypeId = 587;
-        const long fullInsurancePriceCents = 100_000_000;
-        var gameStoreSchema = Schema("EVE_GAMESTORE_SCHEMA");
-        await using (var seed = source.CreateCommand($"""
-            CREATE SCHEMA IF NOT EXISTS "{gameStoreSchema}";
-            CREATE TABLE IF NOT EXISTS "{gameStoreSchema}"."shipInsurancePrices"
-                (key text PRIMARY KEY, doc jsonb NOT NULL, rev bigint NOT NULL DEFAULT 1);
-            INSERT INTO "{gameStoreSchema}"."shipInsurancePrices" AS prices (key, doc)
-            VALUES ('byTypeID', @doc)
-            ON CONFLICT (key) DO UPDATE SET doc = EXCLUDED.doc, rev = prices.rev + 1;
-            """))
-        {
-            var typePrices = new JsonObject
-            {
-                [rifterTypeId.ToString(System.Globalization.CultureInfo.InvariantCulture)] =
-                    new JsonObject { ["fullInsurancePriceCents"] = fullInsurancePriceCents },
-            };
-            seed.Parameters.AddWithValue("doc", NpgsqlTypes.NpgsqlDbType.Jsonb, typePrices.ToJsonString());
-            await seed.ExecuteNonQueryAsync();
-        }
+        const int ospreyTypeId = 620;
+        const int tritaniumTypeId = 34;
+        const long fullInsurancePriceCents = 40_000_000;
         _host = await HostComposition.BuildAsync(Settings());
         var insurance = _host.Registry.Lookup("insuranceSvc") ?? throw new InvalidOperationException("insuranceSvc is not registered");
         foreach (var method in new[] { "GetContractForShip", "GetContracts", "GetInsurancePrice", "GetInsurancePrices", "InsureShip", "UnInsureShip" })
@@ -162,9 +145,10 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
 
         var price = await insurance.CallAsync(Call(session, "GetInsurancePrice", 1, new PyInt(rifterTypeId)));
         var prices = Assert.IsType<PyDict>(await insurance.CallAsync(
-            Call(session, "GetInsurancePrices", 2, new PyList([new PyInt(rifterTypeId)]))));
-        Assert.Equal(Cents(price), Cents(prices.Entries.Single().Value));
-        Assert.Equal(new PyInt(1_000_000), price);
+            Call(session, "GetInsurancePrices", 2, new PyList([new PyInt(rifterTypeId), new PyInt(ospreyTypeId), new PyInt(tritaniumTypeId)]))));
+        Assert.Equal(Cents(price), Cents(Assert.Single(prices.Entries, entry => Integer(entry.Key) == rifterTypeId).Value));
+        Assert.Equal(640_000_000L, Cents(Assert.Single(prices.Entries, entry => Integer(entry.Key) == ospreyTypeId).Value));
+        Assert.Equal(0L, Cents(Assert.Single(prices.Entries, entry => Integer(entry.Key) == tritaniumTypeId).Value));
         Assert.Equal(fullInsurancePriceCents, Cents(price));
         Assert.Same(PyNone.Instance, await insurance.CallAsync(Call(session, "GetContractForShip", 3, new PyLong(shipId))));
         Assert.Empty(Assert.IsType<PyList>(await insurance.CallAsync(Call(session, "GetContracts", 4))).Items);
@@ -225,11 +209,24 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         Assert.Same(PyNone.Instance, await insurance.CallAsync(Call(session, "InsureShip", 24, new PyLong(payoutShipId),
             new PyReal(payoutQuote.PremiumCents / 100d), PyBool.False)));
         var lossFileTime = DateTimeOffset.UtcNow.ToFileTime();
+        var inventory = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+        async Task RemoveDestroyedHull(long id)
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await inventory.DeleteAsync(connection, transaction, id);
+            await transaction.CommitAsync();
+        }
+        await RemoveDestroyedHull(payoutShipId);
+        var walletStore = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
+        var walletBeforeLoss = (await walletStore.GetAsync(characterId))!.Isk;
         var loss = new InsuranceLossSettlementRequest(9_000_000_000_000L + payoutShipId, payoutShipId, lossFileTime,
-            IsConcordDestruction: false, FinalOwnerId: characterId, FinalOwnerCorporationId: 0);
+            IsConcordDestruction: false, FinalOwnerId: characterId, FinalOwnerCorporationId: 0, ShipTypeId: rifterTypeId);
         var insuranceWriter = (InsuranceService)insurance;
         var settlement = await insuranceWriter.SettleShipLossAsync(loss, CancellationToken.None);
         Assert.Equal(InsuranceMutationStatus.Applied, settlement.Status);
+        Assert.Equal(payoutQuote.PayoutCents, settlement.AmountCents);
+        Assert.Equal(walletBeforeLoss + settlement.AmountCents / 100m, (await walletStore.GetAsync(characterId))!.Isk);
 
         var notificationMgr = _host.Registry.Lookup("notificationMgr")
             ?? throw new InvalidOperationException("notificationMgr is not registered");
@@ -241,7 +238,7 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         Assert.Equal(payoutShipId, Integer(Field(payoutData, "itemID")));
         Assert.Equal(settlement.AmountCents, Cents(Field(payoutData, "amount")));
         Assert.Same(PyBool.False, Field(payoutData, "payout"));
-        var walletAfterLoss = (await new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA")).GetAsync(characterId))!.Isk;
+        var walletAfterLoss = (await walletStore.GetAsync(characterId))!.Isk;
         Assert.Equal(InsuranceMutationStatus.AlreadyApplied,
             (await insuranceWriter.SettleShipLossAsync(loss, CancellationToken.None)).Status);
         var afterRetry = Assert.IsType<PyList>(await notificationMgr.CallAsync(Call(session, "GetUnprocessed", 26)));
@@ -250,19 +247,29 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         Assert.Same(PyNone.Instance, await insurance.CallAsync(Call(session, "UnInsureShip", 21, new PyLong(shipId))));
         Assert.Same(PyNone.Instance, await insurance.CallAsync(Call(session, "GetContractForShip", 22, new PyLong(shipId))));
         Assert.Empty(Assert.IsType<PyList>(await insurance.CallAsync(Call(session, "GetContracts", 23))).Items);
-        var defaultLoss = new InsuranceLossSettlementRequest(9_100_000_000_000L + shipId, shipId,
+        long uninsuredShipId;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            uninsuredShipId = await inventory.CreateAsync(
+                connection, transaction, new NewItem(rifterTypeId, characterId, station.Id, ItemFlags.Hangar, 1));
+            await transaction.CommitAsync();
+        }
+        await RemoveDestroyedHull(uninsuredShipId);
+        var defaultLoss = new InsuranceLossSettlementRequest(9_100_000_000_000L + uninsuredShipId, uninsuredShipId,
             DateTimeOffset.UtcNow.ToFileTime(), IsConcordDestruction: false,
-            FinalOwnerId: characterId, FinalOwnerCorporationId: 0);
+            FinalOwnerId: characterId, FinalOwnerCorporationId: 0, ShipTypeId: rifterTypeId);
         var defaultSettlement = await insuranceWriter.SettleShipLossAsync(defaultLoss, CancellationToken.None);
         Assert.Equal(InsuranceMutationStatus.Applied, defaultSettlement.Status);
+        Assert.Equal(fullInsurancePriceCents * 40 / 100, defaultSettlement.AmountCents);
         var afterDefaultPayout = Assert.IsType<PyList>(await notificationMgr.CallAsync(Call(session, "GetUnprocessed", 27)));
         var insuranceNotifications = afterDefaultPayout.Items.OfType<PyObject>()
             .Where(row => Integer(Field(row, "typeID")) == 35).ToArray();
         Assert.Equal(2, insuranceNotifications.Length);
-        var defaultNotification = insuranceNotifications.Single(row =>
-            Integer(Field(Assert.IsType<PyDict>(Field(row, "data")), "itemID")) == shipId);
+        var defaultNotification = Assert.Single(insuranceNotifications, row =>
+            Integer(Field(Assert.IsType<PyDict>(Field(row, "data")), "itemID")) == uninsuredShipId);
         Assert.Same(PyBool.True, Field(Assert.IsType<PyDict>(Field(defaultNotification, "data")), "payout"));
-        var walletAfterDefaultLoss = (await new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA")).GetAsync(characterId))!.Isk;
+        var walletAfterDefaultLoss = (await walletStore.GetAsync(characterId))!.Isk;
         Assert.Equal(walletAfterLoss,
             walletAfterDefaultLoss - defaultSettlement.AmountCents / 100m);
     }

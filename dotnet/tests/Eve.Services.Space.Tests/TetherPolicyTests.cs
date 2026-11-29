@@ -55,6 +55,35 @@ public sealed class TetherPolicyTests
     }
 
     [PgFact]
+    public async Task A_policy_refresh_waits_for_the_outbound_queue()
+    {
+        var (rig, _, session) = await EnterAsync();
+        await using var dispose = rig;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Sim.TetherAdmission = async token =>
+        {
+            waiting.TrySetResult();
+            await release.Task.WaitAsync(token);
+        };
+        rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(CombatState.Idle with { WeaponsUntilMs = rig.Now + 8_000 });
+
+        var refresh = rig.Space.RefreshTetherPolicyAsync(session);
+        try
+        {
+            await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(refresh.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await refresh;
+        Assert.Equal(8_000UL, LastPolicy(rig, session).BlockedForMs);
+    }
+
+    [PgFact]
     public async Task Active_session_renews_the_lease_and_leaving_withdraws_the_entire_list()
     {
         var (rig, character, session) = await EnterAsync();

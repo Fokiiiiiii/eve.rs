@@ -194,12 +194,16 @@ public partial class HostServerTests
 
     private class MovementSimulation : DispatchProxy
     {
-        public List<(ulong SessionId, byte Command, double[] Args)> Commands { get; } = [];
+        public List<(ulong SessionId, byte Command, IReadOnlyList<double> Args)> Commands { get; } = [];
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            if (method?.Name == "Command" && args is [ulong sessionId, byte command, double[] values])
-                Commands.Add((sessionId, command, values));
+            if (method?.Name == nameof(ISimulation.QueueOneWayAsync) && args is [SimCommand command, CancellationToken token])
+            {
+                token.ThrowIfCancellationRequested();
+                Commands.Add((command.SessionId, command.Code, command.Args));
+                return Task.FromResult(true);
+            }
             if (method?.Name == "BindAsync") return Task.FromResult(new CommandReply(true, 1, null));
             return method?.ReturnType == typeof(bool) ? true : null;
         }

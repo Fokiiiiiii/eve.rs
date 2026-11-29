@@ -106,6 +106,48 @@ public sealed class WormholeJumpServiceTests
     }
 
     [PgFact]
+    public async Task A_systems_ends_are_placed_once_per_link_even_with_concurrent_entries()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var world = await JWorld.CreateAsync(rig, Type(1001, 1e9, 1e8));
+        var end = Assert.Single(await world.World.EndsInSystemAsync(JSystem));
+
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
+            rig.Space.PlaceWormholeEndsAsync(JSystem, CancellationToken.None)));
+        await rig.Space.PlaceWormholeEndsAsync(JSystem, CancellationToken.None);
+
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceWormhole>(), placement => placement.WormholeId == end.BodyId);
+        rig.Sim.LoseLink();
+        rig.Sim.IsConnected = true;
+        rig.Sim.Heard.Clear();
+
+        await rig.Space.PlaceWormholeEndsAsync(JSystem, CancellationToken.None);
+        await rig.Space.PlaceWormholeEndsAsync(JSystem, CancellationToken.None);
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceWormhole>(), placement => placement.WormholeId == end.BodyId);
+    }
+
+    [PgFact]
+    public async Task A_static_respawn_places_only_the_end_with_a_prepared_scene()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var world = await JWorld.CreateAsync(rig, Type(1001, 1e9, 1e8));
+        await rig.Space.PlaceWormholeEndsAsync(JSystem, CancellationToken.None);
+        rig.Sim.Heard.Clear();
+
+        rig.Now += (long)TimeSpan.FromHours(1).TotalMilliseconds + 1;
+        await rig.Scheduler.RunDueAsync();
+        rig.Now += WormholeJobs.StaticRespawnDelayMs;
+        await rig.Scheduler.RunDueAsync();
+
+        var end = Assert.Single(await world.World.EndsInSystemAsync(JSystem));
+        var placement = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWormhole>());
+        Assert.Equal(end.BodyId, placement.WormholeId);
+
+        await rig.Space.PlaceWormholeEndsAsync(KSystem, CancellationToken.None);
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceWormhole>(), message => message.WormholeId == end.DestinationEnd);
+    }
+
+    [PgFact]
     public async Task A_ship_over_the_mass_limit_of_the_connection_is_refused_with_the_notice_and_the_simulation_hears_nothing()
     {
         await using var rig = await Rig.CreateAsync();

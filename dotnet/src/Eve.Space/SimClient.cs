@@ -157,12 +157,13 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
+        var reconnecting = false;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
                 await using var stream = await _connect(cancellationToken);
-                await ServeAsync(stream, cancellationToken);
+                await ServeAsync(stream, reconnecting, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -174,6 +175,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             }
             if (FailPendingAfterLinkLoss())
             {
+                reconnecting = true;
                 Lost?.Invoke();
             }
             try
@@ -202,17 +204,19 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
         return SimCodec.Decode(payload);
     }
 
-    private async Task ServeAsync(Stream stream, CancellationToken cancellationToken)
+    private async Task ServeAsync(Stream stream, bool reconnecting, CancellationToken cancellationToken)
     {
+        SimHelloAck ack;
         using (var hello = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
             hello.CancelAfter(HelloTimeout);
             try
             {
                 await stream.WriteAsync(SimCodec.Encode(new SimHello(SimCodec.ProtocolVersion)), hello.Token);
-                var ack = await ReadAsync(stream, hello.Token);
-                if (ack is not SimHelloAck { Version: SimCodec.ProtocolVersion })
-                    throw new SimLinkException(SimLinkError.BadValue, $"the simulation answered hello with {ack.GetType().Name}");
+                var message = await ReadAsync(stream, hello.Token);
+                if (message is not SimHelloAck { Version: SimCodec.ProtocolVersion } ready)
+                    throw new SimLinkException(SimLinkError.BadValue, $"the simulation answered hello with {message.GetType().Name}");
+                ack = ready;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && hello.IsCancellationRequested)
             {
@@ -258,6 +262,8 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
         }, session.Token);
         try
         {
+            if (reconnecting)
+                Received?.Invoke(ack);
             while (true)
             {
                 var message = await ReadAsync(stream, session.Token);

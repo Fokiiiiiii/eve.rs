@@ -105,8 +105,6 @@ public sealed partial class SpaceSessions
                         await placeStructures(systemId, token);
                     refusal = await _sim.EnterAsync(new SimEnter(sessionId, SimSceneKey.SolarSystem(systemId), EnterHow.Undock, placeId, spec), token);
                     if (refusal is null)
-                        await PlaceWormholeEndsAsync(systemId, token);
-                    if (refusal is null)
                         await _sim.SetHeatProfileAsync(sessionId, SimShips.HeatProfileOf(snapshot, _statics), token);
                 }
                 catch (SimUnavailableException error)
@@ -617,10 +615,13 @@ public sealed partial class SpaceSessions
     public void UpdateState(ClientSession session)
     {
         if (IsInSpace(session) || IsStructureObserver(session))
-        {
             _sim.UpdateState((ulong)session.SessionId);
-        }
     }
+
+    internal Task UpdateStateAsync(ClientSession session, CancellationToken cancellationToken) =>
+        IsInSpace(session) || IsStructureObserver(session)
+            ? _sim.QueueOneWayAsync(new SimUpdateState((ulong)session.SessionId), cancellationToken)
+            : Task.CompletedTask;
 
     /// <summary>
     /// A movement command. The first one the simulation accepts while the undocking protection lasts ends it (whatever the command is, stopping
@@ -629,12 +630,22 @@ public sealed partial class SpaceSessions
     /// </summary>
     public void Command(ClientSession session, byte code, params double[] args)
     {
+        if (CanSendCommand(session, code, args))
+            _sim.Command((ulong)session.SessionId, code, args);
+    }
+
+    internal Task QueueCommandAsync(ClientSession session, byte code, CancellationToken cancellationToken, params double[] args) =>
+        CanSendCommand(session, code, args)
+            ? _sim.QueueOneWayAsync(new SimCommand((ulong)session.SessionId, code, args), cancellationToken)
+            : Task.CompletedTask;
+
+    private bool CanSendCommand(ClientSession session, byte code, double[] args)
+    {
         RequirePublicMoveSettled(session);
         if (IsStructureObserver(session))
         {
             if (IsMovementOrder(code, args)) throw Notify("A controlled structure cannot move.");
-            _sim.Command((ulong)session.SessionId, code, args);
-            return;
+            return true;
         }
         CancelSafeLogoff(session);
         if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -645,10 +656,11 @@ public sealed partial class SpaceSessions
             if (IsMovementOrder(code, args) && Buffs.IsImmobile(pilot.ShipId, _nowUnixMs()))
             {
                 _log?.Invoke($"movement command {code} of session {session.SessionId} refused: the ship is held still by a fleet grant");
-                return;
+                return false;
             }
-            _sim.Command((ulong)session.SessionId, code, args);
+            return true;
         }
+        return false;
     }
 
     /// <summary>A movement order that takes the ship somewhere: a speed above zero, a direction, a target to follow or orbit, or an alignment.</summary>

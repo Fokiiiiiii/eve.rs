@@ -129,6 +129,68 @@ public sealed class XmppOrganizationRoomTests
     }
 
     [Fact]
+    public void Corporation_members_can_join_and_speak_on_a_new_stream_before_the_old_stream_closes()
+    {
+        const long corporation = 98_000_071;
+        const string domain = "chat.example";
+        const string resource = "eveclient";
+        const long firstId = 42, secondId = 77;
+        var room = $"corp_{corporation}@conference.{domain}";
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(firstId, "first-token", corporation, 0, 0));
+        sessions.Add(Character(secondId, "second-token", corporation, 0, 0));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings(domain, domain));
+
+        (XmppClientSession Client, List<string> Output) BindClient(long characterId, string token)
+        {
+            var output = new List<string>();
+            var client = new XmppClientSession(hub, output.Add, _ => { });
+            client.OnStanza(Auth(characterId, token));
+            client.OnStanza(Parse($"<iq type='set' id='id1'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'><resource>{resource}</resource></bind></iq>"));
+            var bind = Parse(Assert.Single(output, stanza => stanza.Contains("id='id1'", StringComparison.Ordinal)));
+            Assert.Equal($"{characterId}@{domain}/{resource}", bind.Child("bind")?.Child("jid")?.Text);
+            client.OnStanza(Parse("<iq type='set' id='id2'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>"));
+            client.OnStanza(Parse("<presence><show/></presence>"));
+            return (client, output);
+        }
+
+        void Join((XmppClientSession Client, List<string> Output) connection, long characterId)
+        {
+            var jid = $"{characterId}@{domain}/{resource}";
+            connection.Client.OnStanza(Parse($"<presence from='{jid}' id='id3' to='{room}/{characterId}'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+            var presence = Parse(Assert.Single(connection.Output, stanza => stanza.Contains("id='id3'", StringComparison.Ordinal)));
+            Assert.Null(presence.Attribute("type"));
+            Assert.Equal($"{room}/{characterId}", presence.Attribute("from"));
+            Assert.Equal(jid, presence.Attribute("to"));
+            var muc = presence.Child("x");
+            Assert.Equal("http://jabber.org/protocol/muc#user", muc?.Attribute("xmlns"));
+            Assert.Equal("110", muc?.Child("status")?.Attribute("code"));
+            Assert.Equal("member", muc?.Child("item")?.Attribute("affiliation"));
+            Assert.Equal("participant", muc?.Child("item")?.Attribute("role"));
+            Assert.Equal(jid, muc?.Child("item")?.Attribute("jid"));
+        }
+
+        var oldFirst = BindClient(firstId, "first-token");
+        var oldSecond = BindClient(secondId, "second-token");
+        Join(oldFirst, firstId);
+        Join(oldSecond, secondId);
+        var first = BindClient(firstId, "first-token");
+        var second = BindClient(secondId, "second-token");
+        Join(first, firstId);
+        Join(second, secondId);
+
+        first.Client.OnStanza(Parse($"<message from='{firstId}@{domain}' to='{room}' type='groupchat' xml:lang='en' id='id4'><body>outbound</body></message>"));
+        var echo = Parse(Assert.Single(first.Output, stanza => stanza.Contains("id='id4'", StringComparison.Ordinal)));
+        Assert.Equal("groupchat", echo.Attribute("type"));
+        Assert.Contains(second.Output, stanza => stanza.Contains("<body>outbound</body>", StringComparison.Ordinal));
+
+        oldFirst.Client.OnClosed();
+        oldSecond.Client.OnClosed();
+        second.Client.OnStanza(Parse($"<message from='{secondId}@{domain}' to='{room}' type='groupchat' xml:lang='en' id='id4'><body>reply</body></message>"));
+        Assert.Contains(first.Output, stanza => stanza.Contains("<body>reply</body>", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Corporation_motd_is_authorized_broadcast_and_returned_on_join()
     {
         var sessions = new ConnectedSessions();

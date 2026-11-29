@@ -51,7 +51,7 @@ public class CommandBurstHostTests
         ulong cycleId = 100;
         foreach (var (moduleTypeId, chargeTypeId) in families)
         {
-            var moduleId = await FitBurstModuleAsync(rig, source, moduleTypeId);
+            var moduleId = await FitOnlineMidSlotModuleAsync(rig, source, moduleTypeId);
             var burstSource = source with { Module = moduleId };
             await LoadChargeAsync(rig, burstSource, chargeTypeId);
             var sourceSnapshot = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(source.Character));
@@ -81,6 +81,38 @@ public class CommandBurstHostTests
                 Assert.Contains(received, state => state.CollectionId == 2474 && state.Value != 0);
             }
         }
+    }
+
+    [PgFact]
+    public async Task Rapid_deployment_buffs_a_fleet_members_afterburner_without_changing_unpropelled_speed()
+    {
+        const int skirmishCommandBurst = 42530, rapidDeployment = 42840, rapidDeploymentBuff = 22;
+        const int afterburner = 439;
+        await using var rig = await Rig.CreateAsync();
+        var source = await FlyingWithAsync(rig, skirmishCommandBurst);
+        var ally = await DroneHostTests.FlyingWithADroneAsync(
+            rig, characterName: Guid.NewGuid().ToString("N")[..12], sessionId: 2, shipTypeId: 587);
+        var propulsion = await FitOnlineMidSlotModuleAsync(rig, ally, afterburner);
+        await LoadChargeAsync(rig, source, rapidDeployment);
+        rig.Space.FleetIdOfAsync = (_, _) => Task.FromResult<long?>(FleetId);
+        rig.Space.StartModuleForTest((ulong)source.Session.SessionId, source.Module);
+
+        var snapshot = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(ally.Character));
+        SimEffect AfterburnerEffect() => Assert.IsType<SimEffect>(ModulePackages.Of(
+            snapshot, rig.Statics, propulsion, "moduleBonusAfterburner", targetId: 0, repeat: 1).Effect);
+        var before = AfterburnerEffect();
+        var work = BurstCycle(source, 1, ShipIdOf(source), ShipIdOf(ally)) with { ChargeTypeId = rapidDeployment };
+
+        var settled = await ModuleFuelHostTests.SettleAsync(rig, work);
+
+        Assert.True(settled.Accepted, settled.Reason);
+        Assert.Single(rig.Sim.BuffStates, state =>
+            state.SessionId == (ulong)ally.Session.SessionId && state.ShipId == ShipIdOf(ally)
+            && state.Entries.Any(entry => entry.CollectionId == rapidDeploymentBuff && entry.Value > 0 && entry.RemainingMs > 0));
+        await rig.Space.PrepareSpaceDogmaAsync(ally.Session, snapshot, CancellationToken.None);
+        var after = AfterburnerEffect();
+        Assert.Equal(before.Off, after.Off);
+        Assert.True(Assert.IsType<SimNumbers>(after.On).MaxVelocity > Assert.IsType<SimNumbers>(before.On).MaxVelocity);
     }
 
     [PgFact]
@@ -396,7 +428,7 @@ public class CommandBurstHostTests
     /// A pilot in space with a module of this type fitted and online in a free mid slot (the helper's own module goes in a high slot, where the default fit of the
     /// ship already sits, so a charge loaded into it would pair with the wrong item).
     /// </summary>
-    private static async Task<long> FitBurstModuleAsync(Rig rig, DroneHostTests.Flying flying, int moduleTypeId)
+    private static async Task<long> FitOnlineMidSlotModuleAsync(Rig rig, DroneHostTests.Flying flying, int moduleTypeId)
     {
         var shipId = ShipIdOf(flying);
         var used = (await rig.Items.InLocationAsync(shipId, flying.Character)).Select(item => item.Flag).ToHashSet();
@@ -450,7 +482,7 @@ public class CommandBurstHostTests
         (ulong)flying.Session.SessionId, flying.Character, ShipIdOf(flying), flying.System, flying.Module, 0, cycleId, SimModuleWorkCommands.Panic,
         0, 0, 0, 0, 0, 0, 0, 0, 0, recipients);
 
-    /// <summary>A burst's cycle as the simulation sends it at the cycle's end: the ships it found in reach, the source among them.</summary>
+    /// <summary>A burst's work request at cycle start, with the ships in reach, including the source.</summary>
     private static SimModuleWorkCycle BurstCycle(DroneHostTests.Flying flying, ulong cycleId, params long[] recipients) => new(
         (ulong)flying.Session.SessionId, flying.Character, ShipIdOf(flying), flying.System, flying.Module, 0, cycleId, SimModuleWorkCommands.Burst,
         0, 0, 0, 0, 0, 0, 0, 0, 0, recipients, ShieldHarmonizing);

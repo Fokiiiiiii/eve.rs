@@ -1037,9 +1037,11 @@ Sources, in the user's order: the SDE for numbers (dogmaEffects 6732 to 6737, ty
 
 **Headless live walk status.** The selected live walk has confirmed fleet mapping, Host delivery and receiver dogma notifications. Run 45 observed shield resonance 0.844928 from 0.92, matching the Bifrost Command Destroyers I modifier, but failed its earlier -8% assertion. Run 46’s live test step passed with the corrected -8.16% expectation and expiry check; this walk does not establish graphical-client behavior.
 
-**When a burst settles, and refresh (decided).** At each cycle's end, through the work path (ADR 0013). Each granted ship has the buffs for the buff duration (buffDuration 2535: 60 s, 80 s for the named and presidential bursts), so a later cycle refreshes them. Two bursts of one collection do not stack (C5: the aggregators of EveJS).
+**When a burst settles and refreshes.** The pulse uses the work path (ADR 0013) at activation and at the start of each subsequent cycle. The Host's answer settles the pulse and leaves the module on its normal cycle timer. This matches the [CCP activation rule](https://support.eveonline.com/hc/en-us/articles/213817305-Command-Burst) and EveJS's initial pulse in `scene/modules.js`. Each granted ship keeps its buffs for `buffDuration` (attribute 2535). Two bursts of one collection do not stack.
 
-**The last charge (decided).** A charged action that takes effect at its cycle's end runs that cycle to its end on its last round (`spend_round`, `ends_its_cycle`): a burst with N charges settles N cycles. A charged action that takes effect at the cycle's start keeps the rule it had (the power booster test pins it: its last round ends the effect at once). No source read states the last-round rule; the choice keeps the last cycle's buffs, which the cycle's answer grants.
+**The last charge.** A burst with N charges pulses N times. The final pulse spends the last round and the module runs until that cycle's boundary.
+
+**Rapid Deployment.** Check the Afterburner or Microwarpdrive's speed bonus or the ship's speed with that module engaged. [CCP describes the bonus as a propulsion module modifier](https://www.eveonline.com/news/view/command-bursts), so the ship's unpropelled maximum velocity is not a delivery check.
 
 **Expiry and restart (decided).** The containers' sweep (`space.containers.sweep`) ends the buffs whose time ran out (an input is active up to and including its expiry, EveJS `discardExpiredTimedInputs`) and sends each pilot the state that remains (an empty list clears the client's buffs). The buffs are in memory: a restart drops them, as EveJS keeps the burst history in memory (`timedCommandBurstHistoryByEntity`).
 

@@ -37,10 +37,10 @@ public sealed record ShipCloneDestination(long ShipId, int SolarSystemId, IReadO
 
 /// <summary>
 /// The outcome of a clone jump's state change. A refusal names the reason (<c>MUST_LEAVE_SHIP</c>, <c>CLONE_NOT_FOUND</c>,
-/// <c>INSUFFICIENT_FUNDS</c>, <c>COOLDOWN_ACTIVE</c>); otherwise the station the character is in now, with its solar system, constellation and region.
+/// <c>INSUFFICIENT_FUNDS</c>, <c>COOLDOWN_ACTIVE</c>); otherwise the destination coordinates and, for a docked jump, the active capsule ID.
 /// </summary>
 public sealed record CloneJumpResult(string? Refusal, long StationId = 0, int SolarSystemId = 0, int ConstellationId = 0,
-    int RegionId = 0, long StructureId = 0, TrainingUpdate? LearningUpdate = null);
+    int RegionId = 0, long StructureId = 0, TrainingUpdate? LearningUpdate = null, long? ShipId = null);
 
 
 public static class CloneJumpRules
@@ -497,12 +497,12 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
                 ("solarsystemid2", new PyInt(result.SolarSystemId)),
                 ("constellationid", new PyInt(result.ConstellationId)),
                 ("regionid", new PyInt(result.RegionId)),
-                ("shipid", call.Session.GetInt("shipid") is { } shipId ? new PyLong(shipId) : PyNone.Instance),
+                ("shipid", result.ShipId is { } shipId ? new PyLong(shipId) : PyNone.Instance),
                 ("locationid", new PyLong(result.StructureId)));
         }
         else
         {
-            CharacterSessionRelocation.Docked(call.Session, result.StationId, result.SolarSystemId, result.ConstellationId, result.RegionId, call.Session.GetInt("shipid"));
+            CharacterSessionRelocation.Docked(call.Session, result.StationId, result.SolarSystemId, result.ConstellationId, result.RegionId, result.ShipId);
         }
         Invalidate(call.Session, current, characterId);
         if (target.LocationId != current)

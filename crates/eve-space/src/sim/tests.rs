@@ -945,7 +945,11 @@ fn site_containers_are_sent_to_the_first_pilot_on_warp_in_and_to_a_pilot_already
 
     let accepted = sim
         .handle(
-            Message::Command { session_id: SESSION, command: 21, args: [position.as_slice(), &[0.0]].concat() },
+            Message::Command {
+                session_id: SESSION,
+                command: 21,
+                args: [position.as_slice(), &[0.0]].concat(),
+            },
             NOON + 2 * SECOND,
         )
         .unwrap();

@@ -174,7 +174,7 @@ fn distance(a: Vec3, b: Vec3) -> f64 {
 pub(crate) fn site_container_category(group: i32) -> Option<i32> {
     match group {
         306 | 1207 => Some(11), // Spawn and Scatter Container: Entity.
-        314 => Some(17),       // Miscellaneous.
+        314 => Some(17),        // Miscellaneous.
         _ => None,
     }
 }
@@ -260,7 +260,9 @@ fn category_of(deployable: &Deployable) -> i32 {
     match &deployable.role {
         Role::Beacon => BEACON_CATEGORY,
         Role::CynoField => CYNO_FIELD_CATEGORY,
-        Role::SiteContainer => site_container_category(deployable.spec.group_id).expect("site container group"),
+        Role::SiteContainer => {
+            site_container_category(deployable.spec.group_id).expect("site container group")
+        }
         Role::MobileWarpSource { .. }
         | Role::CynoInhibitor { .. }
         | Role::CynoBeacon { .. }

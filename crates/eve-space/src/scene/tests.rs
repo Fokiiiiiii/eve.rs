@@ -95,12 +95,13 @@ fn eject_refreshes_the_abandoned_ball_for_the_former_pilot_and_observers() {
     observer.character_id += 100;
     observer.owner_id = observer.character_id;
     observer.modules.clear();
-    let position = [100.0, 0.0, 0.0];
+    let position = [10_000.0, 0.0, 0.0];
     let direction = [1.0, 0.0, 0.0];
     scene.enter_in_space(SESSION, hull.clone(), position, direction, NOON).unwrap();
-    scene.enter_in_space(observer_session, observer, [-500.0, 0.0, 0.0], direction, NOON).unwrap();
+    scene.enter_in_space(observer_session, observer, [9_500.0, 0.0, 0.0], direction, NOON).unwrap();
     scene.bind(SESSION, NOON);
     scene.bind(observer_session, NOON);
+    assert!(scene.ships_in_view(observer_session).iter().any(|ship| ship.spec.ship_id == hull.ship_id));
     scene.command(SESSION, Command::GotoDirection(Vec3::new(1.0, 0.0, 0.0)), NOON);
 
     let now = NOON + seconds(1);
@@ -146,12 +147,13 @@ fn eject_refreshes_the_abandoned_ball_for_the_former_pilot_and_observers() {
     capsule.type_id = 670;
     capsule.group_id = 29;
     capsule.modules.clear();
-    scene.respawn(SESSION, capsule, Vec3::new(-150.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), now).unwrap();
+    scene.respawn(SESSION, capsule, Vec3::new(9_750.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), now).unwrap();
     let in_view = scene.ships_in_view(SESSION);
     let abandoned =
         in_view.iter().find(|ship| ship.spec.ship_id == hull.ship_id).expect("hull stays in view");
     let interactive = eve_destiny::ball::flag::IS_INTERACTIVE;
     assert_eq!(abandoned.ball().free_ball_flags() & interactive, 0);
+    assert!(scene.ships_in_view(observer_session).iter().any(|ship| ship.spec.ship_id == hull.ship_id));
 
     let unpiloted = scene.unpiloted[&hull.ship_id];
     let coasting = scene.ship(unpiloted, now + seconds(1)).unwrap();

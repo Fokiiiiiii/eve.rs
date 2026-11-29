@@ -27,6 +27,15 @@ public sealed class PersistenceContractWriteModel(
     private const int ContractAuctionBidRef = 63;
     private const int ContractAuctionBidRefundRef = 64;
     private const int ContractAuctionBidCorporationRef = 77;
+    private const int ContractCollateralRef = 65;
+    private const int ContractCollateralCorporationRef = 78;
+    internal const int ContractRewardRefundRef = 66;
+    private const int ContractRewardRef = 68;
+    private const int ContractCollateralRefundRef = 69;
+    internal const int ContractCollateralPayoutRef = 70;
+    private const int ContractPriceRef = 71;
+    private const int ContractPriceCorporationRef = 79;
+    private const int ContractDepositRefundRef = 82;
     private const int ContractRewardAddedRef = 83;
     private const int ContractRewardAddedCorporationRef = 84;
     private readonly string _schema = Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$")
@@ -309,15 +318,17 @@ public sealed class PersistenceContractWriteModel(
         JournalEntry? acceptorBalance = null, issuerBalance = null;
         if (price > 0)
         {
-            acceptorBalance = (await wallets.AdjustAsync(connection, transaction, acceptorWallet, -price, issuerOwnerId, 85,
+            acceptorBalance = (await wallets.AdjustAsync(connection, transaction, acceptorWallet, -price, issuerOwnerId,
+                acceptForCorporation ? ContractPriceCorporationRef : ContractPriceRef,
                 "Contract price paid", nowMs, $"contract:{contractId}:accept:price-debit", $"contract:{contractId}",
                 cancellationToken, referenceId: contractId)).Entries[0];
             issuerBalance = (await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwnerId, issuerWalletKey),
-                price, acceptorId, 85, "Contract price received", nowMs, $"contract:{contractId}:accept:price-credit",
+                price, acceptorId, isCorporationIssued ? ContractPriceCorporationRef : ContractPriceRef,
+                "Contract price received", nowMs, $"contract:{contractId}:accept:price-credit",
                 $"contract:{contractId}", cancellationToken, referenceId: contractId)).Entries[0];
         }
         if (reward > 0)
-            acceptorBalance = (await wallets.AdjustAsync(connection, transaction, acceptorWallet, reward, issuerOwnerId, 83,
+            acceptorBalance = (await wallets.AdjustAsync(connection, transaction, acceptorWallet, reward, issuerOwnerId, ContractRewardRef,
                 "Contract reward received", nowMs, $"contract:{contractId}:accept:reward", $"contract:{contractId}",
                 cancellationToken, referenceId: contractId)).Entries[0];
         await using (var command = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction))
@@ -423,7 +434,8 @@ public sealed class PersistenceContractWriteModel(
         var acceptorWallet = new WalletAccount(acceptorId, acceptForCorporation ? acceptorWalletKey : 1000);
         if (collateral > 0)
             await wallets.AdjustAsync(connection, transaction, acceptorWallet, -collateral, isCorporationIssued ? issuerCorporationId : issuerId,
-                85, "Courier contract collateral escrowed", nowMs, $"contract:{contractId}:courier:collateral-debit",
+                acceptForCorporation ? ContractCollateralCorporationRef : ContractCollateralRef,
+                "Courier contract collateral escrowed", nowMs, $"contract:{contractId}:courier:collateral-debit",
                 $"contract:{contractId}", cancellationToken, referenceId: contractId);
         await using (var command = new NpgsqlCommand($"""
             UPDATE {_schema}.contract_records SET status = 1, acceptor_id = $2, date_accepted_filetime = $3,
@@ -575,22 +587,22 @@ public sealed class PersistenceContractWriteModel(
         if (targetStatus == 4)
         {
             if (collateralEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, acceptorWallet, collateralEscrow, issuerOwnerId, 85,
+                await wallets.AdjustAsync(connection, transaction, acceptorWallet, collateralEscrow, issuerOwnerId, ContractCollateralRefundRef,
                     "Courier contract collateral returned", nowMs, $"contract:{contractId}:courier:collateral-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
             if (rewardEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, acceptorWallet, rewardEscrow, issuerOwnerId, 83,
+                await wallets.AdjustAsync(connection, transaction, acceptorWallet, rewardEscrow, issuerOwnerId, ContractRewardRef,
                     "Courier contract reward received", nowMs, $"contract:{contractId}:courier:reward", $"contract:{contractId}", cancellationToken, referenceId: contractId);
             if (deposit > 0)
-                await wallets.AdjustAsync(connection, transaction, issuerWallet, deposit, acceptorId, 85,
+                await wallets.AdjustAsync(connection, transaction, issuerWallet, deposit, acceptorId, ContractDepositRefundRef,
                     "Courier contract deposit returned", nowMs, $"contract:{contractId}:courier:deposit-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
         }
         else
         {
             if (collateralEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, issuerWallet, collateralEscrow, acceptorId, 85,
+                await wallets.AdjustAsync(connection, transaction, issuerWallet, collateralEscrow, acceptorId, ContractCollateralPayoutRef,
                     "Courier contract collateral paid to issuer", nowMs, $"contract:{contractId}:courier:collateral-forfeit", $"contract:{contractId}", cancellationToken, referenceId: contractId);
             if (rewardEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, issuerWallet, rewardEscrow, acceptorId, 83,
+                await wallets.AdjustAsync(connection, transaction, issuerWallet, rewardEscrow, acceptorId, ContractRewardRefundRef,
                     "Courier contract reward returned", nowMs, $"contract:{contractId}:courier:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
         }
         await items.DeleteAsync(connection, transaction, wrapItemId, cancellationToken);
@@ -756,7 +768,7 @@ public sealed class PersistenceContractWriteModel(
             await items.DeleteAsync(connection, transaction, wrapItemId, cancellationToken);
         if (rewardEscrow > 0)
             await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey), rewardEscrow,
-                0, ContractRewardAddedRef, "Contract reward escrow refunded", nowMs,
+                0, ContractRewardRefundRef, "Contract reward escrow refunded", nowMs,
                 $"contract:{contractId}:delete:reward-refund", $"contract:{contractId}", cancellationToken, referenceId: contractId);
         await using (var command = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction))
         {

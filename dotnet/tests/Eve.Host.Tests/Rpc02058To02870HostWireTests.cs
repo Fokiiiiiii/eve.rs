@@ -129,7 +129,10 @@ public partial class HostServerTests
         var state = Assert.IsType<PyObjectEx>(
             await HostRpcAsync(front, open, 1, "structureHangarViewMgr", "GetMyHangarViewState"));
         Assert.Equal(ObjectExKind.Ex2, state.Kind);
-        var header = Assert.IsType<PyList>(state.Header).Items;
+        var header = Assert.IsType<PyTuple>(state.Header).Items;
+        var constructor = Assert.Single(Assert.IsType<PyTuple>(header[0]).Items);
+        Assert.Equal("structures.structureHangarViewState.StructureHangarViewState",
+            Assert.IsType<PyToken>(constructor).Value);
         var attributes = Assert.IsType<PyDict>(header[1]);
         Assert.Contains(attributes.Entries,
             entry => T(entry.Key) == "_operatingState" && entry.Value == new PyInt(1));
@@ -137,6 +140,8 @@ public partial class HostServerTests
             entry => T(entry.Key) == "_upkeepState" && entry.Value == new PyInt(2));
         Assert.Contains(attributes.Entries,
             entry => T(entry.Key) == "_damageState" && entry.Value is PyList);
+        Assert.Contains(attributes.Entries,
+            entry => T(entry.Key) == "_timerEndAt" && entry.Value == new PyLong(Py.FileTimeFromUnixMs(1_700_900_000_000L)));
     }
 
     private void StartWithCoreServicesOverridden(Action<ServiceRegistry> configure, bool strictRpc)

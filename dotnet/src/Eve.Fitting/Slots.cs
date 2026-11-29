@@ -10,6 +10,7 @@ public enum SlotFamily
     High,
     Rig,
     Subsystem,
+    Service,
 }
 
 /// <summary>Where on a ship a module can be: the inventory flags of the slots, and how many a ship has of each.</summary>
@@ -20,6 +21,7 @@ public static class Slots
     public const int HighFirst = 27;
     public const int RigFirst = 92;
     public const int SubsystemFirst = 125;
+    public const int ServiceFirst = 164;
 
     /// <summary>Every family has flags for eight slots; a ship uses the first few.</summary>
     public const int FlagsPerFamily = 8;
@@ -42,6 +44,7 @@ public static class Slots
         SlotFamily.Medium => MediumFirst,
         SlotFamily.High => HighFirst,
         SlotFamily.Rig => RigFirst,
+        SlotFamily.Service => ServiceFirst,
         _ => SubsystemFirst,
     };
 
@@ -73,6 +76,7 @@ public static class Slots
                 case LowPowerEffect: return SlotFamily.Low;
                 case BuiltInEffects.RigSlot: return SlotFamily.Rig;
                 case BuiltInEffects.SubSystem: return SlotFamily.Subsystem;
+                case 6306: return SlotFamily.Service; // dogma effectServiceSlot
             }
         }
         return null;
@@ -87,6 +91,7 @@ public static class Slots
             SlotFamily.Medium => MediumSlots,
             SlotFamily.High => HighSlots,
             SlotFamily.Rig => RigSlots,
+            SlotFamily.Service => 2056, // dogma attributeServiceSlots
             _ => MaxSubsystems,
         };
         var limit = family == SlotFamily.Subsystem ? StrategicCruisers.Flags.Length : FlagsPerFamily;

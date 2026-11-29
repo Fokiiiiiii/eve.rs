@@ -96,10 +96,9 @@ public sealed class PersistenceStructureProfilesRpcBackend(
             entries.Add(Pair("_timerPauseAt", timerPause is { } pause ? new PyLong(pause) : PyNone.Instance));
         }
 
-        var header = new PyList([
-            new PyList([new PyToken("structures.structureHangarViewState.StructureHangarViewState")]),
-            new PyDict(entries),
-        ]);
+        var header = Py.Tuple(
+            Py.Tuple(new PyToken("structures.structureHangarViewState.StructureHangarViewState")),
+            new PyDict(entries));
         return new PyObjectEx(ObjectExKind.Ex2, header, [], []);
     }
 

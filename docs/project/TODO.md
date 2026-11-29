@@ -2515,6 +2515,12 @@ Total remains **672 = 476 physical named differences (448 + 3 + 25) + 182 candid
 
 Document readback observed parent main HEAD `c114dc0d8e292c056e8d71b37f496084f484676f`. The classification/source snapshot above remains `dda03ca0464043822e68c8348604ff34eadedcac`; the later parent source commit was not re-audited by this documentation task.
 
+## V24.02 docked control and contract journal follow-up
+
+- Implemented, verification pending: docked structure controllers can bind the system ballpark with the structure as ego, preserving the same session location on take and release as EveJS `structureControlState.js`. `structureHangarViewState.js` supplies the extended object shape used for the hangar RPC and notification. The client sun loader indexes the system from `session.solarsystemid`; the reported sun, sentry and native model exceptions with an NPC station session do not establish a malformed structure slim item.
+- Added RPC regression coverage for fuel deposit and withdrawal and fitting an offline service module from the personal hangar. Moon drill fitting still needs verified moon placement; loaded or online modules must be unloaded or taken offline before removal. No V24.02 graphical retest was run for this follow-up.
+- Contract journals now use the matching V24 `appConst.py` reference types for settlement; added assertions for the issuer's price credit and the acceptor's price debit and reward credit.
+
 ## Structure ST-8a skill inputs (2026-10-13)
 - VERIFIED (PG regression only): controlled structure DogmaWorld uses only Structure Doomsday Operation, Structure Electronic Systems, Structure Engineering Systems and Structure Missile Systems; mutable skill item values are independent from the retained personal snapshot. Character skill metadata and total SP are preserved. Host StructureControl subset: 12 PASS, 0 FAIL/SKIP. Evidence and source priority: docs/project/structures-phase/handoff-ST-8a-skills.md.
 - OPEN: ordinary structure module execution and full Host-to-Sim/EveJS comparison; ST-8b doomsdays and native client acceptance. This input-layer correction does not close those feature rows.

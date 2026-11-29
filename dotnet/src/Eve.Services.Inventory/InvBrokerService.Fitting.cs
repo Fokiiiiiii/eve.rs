@@ -15,6 +15,35 @@ namespace Eve.Services.Inventory;
 /// </summary>
 public sealed partial class InvBrokerService
 {
+    public Func<ClientSession, long, long, int?, CancellationToken, Task<ShipOutcome>>? MoveControlledFittingAsync { get; init; }
+
+    private bool IsControlledFittingMove(ServiceCall call, Context context, long source, PyValue? requestedFlag)
+    {
+        var flag = IdOf(requestedFlag ?? None);
+        return MoveControlledFittingAsync is not null
+            && call.Session.GetInt("shipid") == context.ItemId
+            && call.Session.GetInt("structureid") == context.ItemId
+            && DockedLocationOf(call.Session) == context.ItemId
+            && source == context.ItemId
+            && context.Kind is (Kind.Structure or Kind.Hangar)
+            && flag is >= 0 and <= int.MaxValue
+            && (flag == 0 || flag == ItemFlags.Hangar || Slots.IsSlotFlag((int)flag.Value));
+    }
+
+    private async Task<PyValue> MoveControlledFitItemAsync(ServiceCall call, Context context, long character, long itemId, int? flag)
+    {
+        switch (await MoveControlledFittingAsync!(call.Session, context.ItemId, itemId, flag, call.Cancellation))
+        {
+            case ShipChanged changed:
+                await SendDockedMoveAsync(call.Session, character, changed, null);
+                return InventoryWire.Id(changed.ItemId);
+            case ShipRefused refused:
+                throw ShipErrors.Of(refused, statics);
+            default:
+                return None;
+        }
+    }
+
     private const int MaxFittingPayloadItems = 500;
     private const long IceProductGroup = 423;
     private const int ImplantCategory = 20;     // SDE category "Implant"

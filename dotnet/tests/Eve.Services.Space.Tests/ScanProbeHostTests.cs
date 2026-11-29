@@ -900,6 +900,7 @@ public class ScanProbeHostTests
     public async Task Boarding_in_space_replays_probes_after_the_ship_change()
     {
         await using var rig = await Rig.CreateAsync();
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
         var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
         await SpaceServiceTests.TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
         await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);

@@ -245,6 +245,8 @@ public sealed partial class SpaceSessions
                     if (!await SaveRelocatedConditionAsync(session, characterId, pilot.ShipId, solarSystemId, normalizedOperation, cancellationToken))
                         return "The relocated ship condition could not be saved. Try again in a moment.";
                     SystemEntered?.Invoke(solarSystemId);
+                    if (previous.Source != previous.Destination)
+                        await ReplayProbesAsync(session);
                 }
                 return null;
             }
@@ -349,6 +351,8 @@ public sealed partial class SpaceSessions
             if (!await SaveRelocatedConditionAsync(session, characterId, pilot.ShipId, solarSystemId, normalizedOperation, cancellationToken))
                 return "The relocated ship condition could not be saved. Try again in a moment.";
             SystemEntered?.Invoke(solarSystemId);
+            if (previousSystemId != solarSystemId)
+                await ReplayProbesAsync(session);
             return null;
         }
 
@@ -455,6 +459,7 @@ public sealed partial class SpaceSessions
         // the objects bound to the old place let go, as a jump's arrival lets them go (the client binds the new ballpark)
         await CompleteBoundObjectReleasesAsync(entryReleases, cancellationToken);
         SystemEntered?.Invoke(solarSystemId);
+        await ReplayProbesAsync(session);
         _transitions.StartSessionChange(sessionId);
         await RefreshTetherPolicyAsync(session, cancellationToken);
         return null;
@@ -528,6 +533,7 @@ public sealed partial class SpaceSessions
             return "The relocated ship condition could not be saved. Try again in a moment.";
         _pendingDockedEntries.TryRemove(id, out _);
         SystemEntered?.Invoke(solarSystemId);
+        await ReplayProbesAsync(session);
         _transitions.StartSessionChange(id);
         await RefreshTetherPolicyAsync(session, cancellationToken);
         return null;

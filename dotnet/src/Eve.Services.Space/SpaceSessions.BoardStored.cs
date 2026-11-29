@@ -69,10 +69,10 @@ public sealed partial class SpaceSessions
                     session.Close();
                 }
             },
-            (result, token) =>
+            async (result, _) =>
             {
                 if (simulationFailed)
-                    return Task.FromResult(false);
+                    return false;
                 var nextPilot = new Pilot(session, characterId, result.Boarding.ShipId, nextShipTypeId, currentPilot.SolarSystemId, 0);
                 EndTetherPilot(currentPilot);
                 currentPilot.End();
@@ -80,12 +80,13 @@ public sealed partial class SpaceSessions
                 {
                     simulationFailed = true;
                     session.Close();
-                    return Task.FromResult(false);
+                    return false;
                 }
                 session.Change(("shipid", new PyLong(result.Boarding.ShipId)));
                 _ejectedShips.TryRemove(result.Boarding.ShipId, out var _removedBoarding);
+                await ReplayProbesAsync(session);
                 Background(() => RefreshTetherPolicyAsync(session));
-                return Task.FromResult(true);
+                return true;
             },
             async (result, _) =>
             {

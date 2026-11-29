@@ -154,6 +154,7 @@ public sealed partial class SpaceSessions
                 DockedLocationChanged?.Invoke(session, previousStationId, previousStructureId);
                 session.SendNotification("OnInvulunOnUndockingUpdated", "shipid", InventoryWire.Id(pilot!.ShipId),
                     new PyLong(pilot.InvulnerableUntil), new PyLong(UndockInvulnerabilityTicks));
+                await ReplayProbesAsync(session);
             },
             cancellationToken,
             sessionId);
@@ -327,7 +328,7 @@ public sealed partial class SpaceSessions
                 Background(() => ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None));
                 return Task.FromResult(true);
             },
-            (result, _) =>
+            async (result, _) =>
             {
                 var ejected = result!;
                 if (ejected.Events.Count != 0)
@@ -337,7 +338,7 @@ public sealed partial class SpaceSessions
                         Eve.Services.Ships.ShipNotifications.MultiEvent(
                             pilot.CharacterId, pilot.ShipId, ejected.Events, FileTimeNow()));
                 }
-                return Task.CompletedTask;
+                await ReplayProbesAsync(session);
             },
             cancellationToken,
             id);
@@ -464,10 +465,10 @@ public sealed partial class SpaceSessions
                     activationState = new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(fitting, FileTimeNow());
                 }
             },
-            (result, _) =>
+            async (result, _) =>
             {
                 if (simulationFailed)
-                    return Task.FromResult(false);
+                    return false;
 
                 var nextPilot = new Pilot(
                     session, characterId, shipId, nextShipTypeId, currentPilot.SolarSystemId, 0);
@@ -477,13 +478,14 @@ public sealed partial class SpaceSessions
                 {
                     simulationFailed = true;
                     session.Close();
-                    return Task.FromResult(false);
+                    return false;
                 }
                 session.Change(("shipid", new PyLong(shipId)));
+                await ReplayProbesAsync(session);
                 Background(() => RefreshTetherPolicyAsync(session));
                 // the pilot boarded another ship in space: its battery grants go, as at a dock
                 Background(() => ReleaseBatteryControlsOfLeavingPilotAsync(characterId, CancellationToken.None));
-                return Task.FromResult(true);
+                return true;
             },
             async (result, _) =>
             {

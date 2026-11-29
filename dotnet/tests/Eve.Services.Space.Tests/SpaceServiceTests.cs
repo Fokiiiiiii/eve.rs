@@ -1111,7 +1111,7 @@ public class SpaceServiceTests
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (hull.LocationId, hull.Flag));
     }
 
-    private static async Task TrainBoardingSkillsAsync(Rig rig, long characterId, int shipTypeId)
+    internal static async Task TrainBoardingSkillsAsync(Rig rig, long characterId, int shipTypeId)
     {
         await rig.Statics.EnsureTypesAsync([shipTypeId], CancellationToken.None);
         var type = Assert.IsType<Eve.Dogma.TypeDef>(rig.Statics.Type(shipTypeId));

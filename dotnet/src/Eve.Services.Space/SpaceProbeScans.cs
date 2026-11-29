@@ -344,7 +344,11 @@ public sealed class SpaceProbeScans
 
     /// <summary>The start job: the probes that moved have arrived, and the scan starts (<c>OnSystemScanStarted</c>).</summary>
     private async Task BeginAsync(ScanRequest request, CancellationToken cancellationToken) =>
-        await BeginAsync(request, _space.SessionOfShip(request.ShipId), cancellationToken);
+        await BeginAsync(request, ScanSessionOf(request), cancellationToken);
+
+    private ClientSession? ScanSessionOf(ScanRequest request) =>
+        _space.SessionOfShip(request.ShipId) is { } session && session.CharacterId == request.CharacterId &&
+        _space.ProbeControlSystemOf(session) == request.SolarSystemId ? session : null;
 
     private async Task BeginAsync(ScanRequest request, ClientSession? session, CancellationToken cancellationToken, bool afterResponse = false)
     {
@@ -363,7 +367,11 @@ public sealed class SpaceProbeScans
                     probes.Add(new(new PyLong(probe.ProbeId), SpaceProbes.ProbeKeyVal(record)));
                 }
             }
-            void NotifyStarted() => session.SendNotification("OnSystemScanStarted", "charid", new PyLong(Py.FileTimeFromUnixMs(now)), new PyLong(request.DurationMs), new PyDict(probes));
+            void NotifyStarted()
+            {
+                if (ReferenceEquals(session, ScanSessionOf(request)))
+                    session.SendNotification("OnSystemScanStarted", "charid", new PyLong(Py.FileTimeFromUnixMs(now)), new PyLong(request.DurationMs), new PyDict(probes));
+            }
             if (afterResponse)
                 session.AfterResponse(NotifyStarted);
             else
@@ -393,7 +401,7 @@ public sealed class SpaceProbeScans
             probeIds.Add(new PyLong(probe.ProbeId));
             await _store.SaveAsync(record with { State = IdleState }, cancellationToken);
         }
-        var session = _space.SessionOfShip(request.ShipId);
+        var session = ScanSessionOf(request);
         var targets = new List<ScanTargetSite>();
         if (session is not null)
         {
@@ -402,7 +410,7 @@ public sealed class SpaceProbeScans
         targets.AddRange(await _sites.SitesInAsync(request.SolarSystemId, cancellationToken));
 
         var outcome = ProbeScanEngine.Compute(scanned, targets, _random);
-        if (session is null)
+        if (session is null || !ReferenceEquals(session, ScanSessionOf(request)))
         {
             return;
         }

@@ -79,7 +79,7 @@ public sealed class SpaceProbes : ISpaceProbes
         }
     }
 
-    /// <summary>The gate of a system: a restore and a launch in it run one at a time (a launch never lands between a restore's read of the records and its balls).</summary>
+    /// <summary>Serializes placement, replay and removal in a system so replay cannot tell the client about a probe that just left.</summary>
     private SemaphoreSlim Gate(int system) => _gates.GetOrAdd(system, _ => new SemaphoreSlim(1, 1));
 
     /// <summary>Puts a probe's ball in space where its record says it is (the type's name and radius, the pilot's ids).</summary>
@@ -109,13 +109,14 @@ public sealed class SpaceProbes : ISpaceProbes
 
     public async Task LaunchAsync(ClientSession session, long moduleId, int count, CancellationToken cancellationToken)
     {
-        var gate = Gate((int)(session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0));
+        // Expired records must not consume launch slots while the periodic sweep is pending.
+        await SweepAsync(cancellationToken);
+        var system = (int)(session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0);
+        var gate = Gate(system);
         await gate.WaitAsync(cancellationToken);
         try
         {
-            // Expired records must not consume launch slots while the periodic sweep is pending.
-            await SweepAsync(cancellationToken);
-            await LaunchInSystemAsync(session, moduleId, count, cancellationToken);
+            await LaunchInSystemAsync(session, system, moduleId, count, cancellationToken);
         }
         finally
         {
@@ -123,15 +124,15 @@ public sealed class SpaceProbes : ISpaceProbes
         }
     }
 
-    private async Task LaunchInSystemAsync(ClientSession session, long moduleId, int count, CancellationToken cancellationToken)
+    private async Task LaunchInSystemAsync(ClientSession session, int system, long moduleId, int count, CancellationToken cancellationToken)
     {
         if (session.CharacterId is not { } character || session.GetInt("shipid") is not { } shipId || shipId <= 0)
         {
             throw Refusal("DeniedShipChanged");
         }
-        var system = (int)(session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0);
         // the reference's order: in space first, then the launcher, its online state, its charge, the rounds asked for, and the cap
-        if (system <= 0 || await _space.PositionOfAsync(session, shipId, cancellationToken) is not { } origin)
+        if (system <= 0 || !IsCurrentPilot(session, character, shipId, system) ||
+            await _space.PositionOfAsync(session, shipId, cancellationToken) is not { } origin)
         {
             throw Refusal("DeniedShipChanged");
         }
@@ -170,7 +171,8 @@ public sealed class SpaceProbes : ISpaceProbes
         foreach (var record in committed.Records)
         {
             PlaceBall(record);
-            session.SendNotification("OnNewProbe", "clientID", ProbeKeyVal(record));
+            if (IsCurrentPilot(session, character, shipId, system))
+                session.SendNotification("OnNewProbe", "clientID", ProbeKeyVal(record));
         }
     }
 
@@ -184,11 +186,22 @@ public sealed class SpaceProbes : ISpaceProbes
 
     public async Task RecallAsync(ClientSession session, long probeId, CancellationToken cancellationToken)
     {
-        if (session.CharacterId is not { } character || await _store.GetAsync(probeId, cancellationToken) is not { } record || record.CharacterId != character)
+        if (session.CharacterId is not { } character || _space.ProbeControlSystemOf(session) is not { } system)
         {
             return;
         }
-        await Forget(record, session, cancellationToken);
+        var gate = Gate(system);
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (await _store.GetAsync(probeId, cancellationToken) is { } record && record.CharacterId == character &&
+                record.SolarSystemId == system && session.CharacterId == character && _space.ProbeControlSystemOf(session) == system)
+                await Forget(record, cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     /// <summary>The probes whose time is up leave space, and their pilots (when they are in space) are told (the sweep's job).</summary>
@@ -198,7 +211,16 @@ public sealed class SpaceProbes : ISpaceProbes
         {
             foreach (var record in await _store.DueAsync(_nowUnixMs(), cancellationToken))
             {
-                await Forget(record, _space.SessionOfShip(record.ShipId), cancellationToken);
+                var gate = Gate(record.SolarSystemId);
+                await gate.WaitAsync(cancellationToken);
+                try
+                {
+                    await Forget(record, cancellationToken);
+                }
+                finally
+                {
+                    gate.Release();
+                }
             }
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -214,20 +236,27 @@ public sealed class SpaceProbes : ISpaceProbes
     /// </summary>
     public async Task<IReadOnlyList<long>> RecoverAsync(ClientSession session, IReadOnlyCollection<long> probeIds, CancellationToken cancellationToken)
     {
-        if (session.CharacterId is not { } character || _space.ShipIdOf(session) is not { } shipId || _space.SolarSystemOf(session) is not { } system)
+        if (session.CharacterId is not { } character || _space.ShipIdOf(session) is not { } shipId || _space.ProbeControlSystemOf(session) is not { } system)
         {
             return [];
         }
-        var recovered = await _ships.RecoverProbesAsync(character, shipId, system, probeIds, _store, cancellationToken);
-        foreach (var change in recovered.Changes)
+        var gate = Gate(system);
+        await gate.WaitAsync(cancellationToken);
+        try
         {
-            ShipNotifications.SendItemChange(session, change, RowOf);
+            if (!IsCurrentPilot(session, character, shipId, system))
+                return [];
+            var recovered = await _ships.RecoverProbesAsync(character, shipId, system, probeIds, _store, cancellationToken);
+            foreach (var change in recovered.Changes)
+                ShipNotifications.SendItemChange(session, change, RowOf);
+            foreach (var record in recovered.Probes)
+                await TellRemovedAsync(record, CancellationToken.None);
+            return recovered.Probes.Select(record => record.ProbeId).ToArray();
         }
-        foreach (var record in recovered.Probes)
+        finally
         {
-            await TellRemovedAsync(record, session, CancellationToken.None);
+            gate.Release();
         }
-        return recovered.Probes.Select(record => record.ProbeId).ToArray();
     }
 
     /// <summary>
@@ -237,24 +266,35 @@ public sealed class SpaceProbes : ISpaceProbes
     /// </summary>
     public async Task ReconnectAsync(ClientSession session, CancellationToken cancellationToken)
     {
-        if (session.CharacterId is not { } character || _space.SolarSystemOf(session) is not { } system)
+        if (session.CharacterId is not { } character || _space.ShipIdOf(session) is not { } shipId || _space.ProbeControlSystemOf(session) is not { } system)
         {
             return;
         }
-        var probes = (await _store.InSystemAsync(system, _nowUnixMs(), cancellationToken))
-            .Where(record => record.CharacterId == character && record.State > 0)
-            .ToList();
-        if (probes.Count == 0)
+        var gate = Gate(system);
+        await gate.WaitAsync(cancellationToken);
+        try
         {
-            return;
+            var records = await _store.CharacterInSystemAsync(character, system, cancellationToken);
+            var now = _nowUnixMs();
+            var probes = records.Where(record => record.State > 0 && record.ExpiresAtMs > now).ToArray();
+            if (probes.Length == 0 || !IsCurrentPilot(session, character, shipId, system))
+                return;
+
+            foreach (var record in probes)
+            {
+                PlaceBall(record);
+                session.SendNotification("OnNewProbe", "clientID", ProbeKeyVal(record));
+            }
+            session.SendNotification("OnProbesIdle", "clientID", new PyList([.. probes.Select(ProbeKeyVal)]));
         }
-        foreach (var record in probes)
+        finally
         {
-            PlaceBall(record);
-            session.SendNotification("OnNewProbe", "clientID", ProbeKeyVal(record));
+            gate.Release();
         }
-        session.SendNotification("OnProbesIdle", "clientID", new PyList([.. probes.Select(record => ProbeKeyVal(record))]));
     }
+
+    private bool IsCurrentPilot(ClientSession session, long character, long ship, int system) =>
+        session.CharacterId == character && _space.ShipIdOf(session) == ship && _space.ProbeControlSystemOf(session) == system;
 
     private ItemRow RowOf(Eve.Inventory.Item item)
     {
@@ -263,17 +303,18 @@ public sealed class SpaceProbes : ISpaceProbes
     }
 
     /// <summary>A probe leaves: its record goes, its ball is taken out of space and its pilot is told (<c>OnRemoveProbe</c>).</summary>
-    private async Task Forget(ScanProbeRecord record, ClientSession? session, CancellationToken cancellationToken)
+    private async Task Forget(ScanProbeRecord record, CancellationToken cancellationToken)
     {
         if (!await _store.RemoveAsync(record.ProbeId, cancellationToken))
             return;
-        await TellRemovedAsync(record, session, cancellationToken);
+        await TellRemovedAsync(record, cancellationToken);
     }
 
-    private async Task TellRemovedAsync(ScanProbeRecord record, ClientSession? session, CancellationToken cancellationToken)
+    private async Task TellRemovedAsync(ScanProbeRecord record, CancellationToken cancellationToken)
     {
         await _sim.QueueOneWayAsync(new SimRemoveProbe(record.ProbeId), cancellationToken);
-        session?.SendNotification("OnRemoveProbe", "clientID", new PyLong(record.ProbeId));
+        _space.ProbeSessionOf(record.CharacterId, record.SolarSystemId)
+            ?.SendNotification("OnRemoveProbe", "clientID", new PyLong(record.ProbeId));
     }
 
     private static MachoWrappedException Refusal(string name) => MachoErrors.ThrowUserError(name);

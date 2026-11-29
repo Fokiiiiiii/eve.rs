@@ -668,6 +668,34 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     public ClientSession? SessionOfShip(long shipId) =>
         _pilots.Values.FirstOrDefault(pilot => pilot.ShipId == shipId)?.Session;
 
+    internal int? ProbeControlSystemOf(ClientSession session) =>
+        !session.IsClosed && _pilots.TryGetValue((ulong)session.SessionId, out var pilot) &&
+        ReferenceEquals(pilot.Session, session) && session.CharacterId == pilot.CharacterId &&
+        session.GetInt("stationid") is null && session.GetInt("structureid") is null &&
+        session.GetInt("shipid") == pilot.ShipId &&
+        (pilot.SimulationScene.InstanceId > 0 || session.GetInt("solarsystemid") == pilot.SolarSystemId) &&
+        pilot.TypeId != CharacterShips.CapsuleTypeId && _statics.Type(pilot.TypeId)?.GroupId != CapsuleGroup
+            ? SolarSystemOf(session) : null;
+
+    internal ClientSession? ProbeSessionOf(long characterId, int system) =>
+        _pilots.Values.FirstOrDefault(pilot => pilot.CharacterId == characterId && pilot.SolarSystemId == system &&
+            ProbeControlSystemOf(pilot.Session) == system)?.Session;
+
+    // The client clears its probe tracker on a session change. Replay only after the new pilot and session are published.
+    private async Task ReplayProbesAsync(ClientSession session)
+    {
+        if (Probes is not { } probes)
+            return;
+        try
+        {
+            await probes.ReconnectAsync(session, CancellationToken.None);
+        }
+        catch (Exception error)
+        {
+            _log?.Invoke($"probe replay for session {session.SessionId} failed: {error.Message}");
+        }
+    }
+
     public double? SecurityOfSystem(int solarSystemId) => _systems.Get(solarSystemId)?.Security;
 
     /// <summary>The region of a solar system (for the Pochven and wormhole rules), or null when the system is not known.</summary>
@@ -920,6 +948,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             if (combatLogoffGate is not null)
                 _ejectedShips.TryRemove(snapshot.Ship.Id, out _);
             SystemEntered?.Invoke(systemId);
+            await ReplayProbesAsync(session);
             await NotifyPilotEnteredSystemAsync(characterId, (ulong)session.SessionId, systemId);
         }
         finally

@@ -1,5 +1,11 @@
 # Deviations from the reference server
 
+## Probe display after session changes (2026-11-29)
+
+The local EveJS 261126.2 reference keeps valid probes by character and solar system. Its launch limit and explicit reconnect both use the active, unexpired set (`server/src/services/exploration/probes/probeRuntimeState.js:760-788`). Login, gate and wormhole transit, GM relocation, docking, boarding, and ship loss do not delete those records. Space attachment and detachment (`server/src/space/runtime/spaceRuntime/sessions.js:129,535`) and ship destruction (`server/src/space/runtime/combatDestruction.js:429-530`) manage the pilot and hull independently. `Handle_ReconnectToLostProbes` restores the current system's probe entities and sends `OnNewProbe` followed by `OnProbesIdle` (`server/src/services/exploration/scanMgrService.js:1312-1329,3009-3031`).
+
+V24.01 client revision `1dbb571` resets the probe tracker on character entry and on changes to `solarsystemid`, `shipid`, or `structureid`; it disallows reconnect and recovery from a capsule (`eve/client/script/parklife/scanSvc.py:118-124,151-163,269-285,321-365`). eve.rs preserves the probe records and automatically sends the same replay after publishing the new session for a pilot in a ship. Probes stay in their original system; docking and capsule flight leave them available on a later return in a ship before expiry. Expiry notifications follow the current eligible pilot in that system. PostgreSQL regressions were added for entry, transit completion, docking, boarding, and ship loss; build, tests, and graphical client verification were not run for this change.
+
 ## Tournament fleet consent without a nomination (2026-11-29)
 
 The client calls `ExecuteMemberChange()` after confirming a fleet boss change (`eve/client/script/ui/extras/tourneyUISvc.py:44`). EveJS acknowledges the call without tournament state (`server/src/services/tournament/tourneyMgrService.js:130-134`). eve.rs requires a pending nomination for the same session and sends a `UserError` if it no longer exists. A PostgreSQL wire regression covers both a successful consent and a replay after the nomination is consumed.

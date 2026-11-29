@@ -448,15 +448,21 @@ public class ScanProbeHostTests
         var other = await rig.NewCharacterAsync("Second Tester");
         var otherSession = await rig.SessionAsync(other, 2);
         var otherOid = await rig.BindShipAsync(otherSession);
-        await rig.ShipCallAsync(otherSession, "Undock", otherOid, new PyLong(otherSession.GetInt("shipid")!.Value), PyBool.False);
+        var undock = rig.ShipCallAsync(otherSession, "Undock", otherOid, new PyLong(otherSession.GetInt("shipid")!.Value), PyBool.False);
         await read.Task;
 
         var launch = rig.Space.LaunchAsync(session, launcher, 2, CancellationToken.None);
-        await Task.WhenAny(launch, Task.Delay(2_000));
-        Assert.False(launch.IsCompleted, "the launch waits for the restore of its system");
-        Assert.Empty(Placed(rig));
-
-        release.SetResult();
+        try
+        {
+            await Task.WhenAny(launch, Task.Delay(2_000));
+            Assert.False(launch.IsCompleted, "the launch waits for the restore of its system");
+            Assert.Empty(Placed(rig));
+        }
+        finally
+        {
+            release.SetResult();
+        }
+        await undock;
         await launch;
         // (an entry may restore a record more than once, each send is kept once by the simulation: the order of the first placements is what counts)
         Assert.Equal(new[] { ProbeBase + 500, ProbeBase + 1, ProbeBase + 2 }, Placed(rig).Select(p => p.ProbeId).Distinct().ToArray());
@@ -750,6 +756,162 @@ public class ScanProbeHostTests
         Assert.Equal(probes.Length, Items(idle.Args[0]).Count);
         // the order of the notifications: each probe as new, then the idle list
         Assert.Equal("OnProbesIdle", told[^1].Name);
+    }
+
+    private static void AssertProbeReplay(ClientSession session, long probeId)
+    {
+        var order = Sequence.Of(session, clear: false).ToArray();
+        var told = Events.Of(session);
+        var added = Assert.Single(told, e => e.Name == "OnNewProbe");
+        Assert.Equal(probeId, Events.Number(Field(added.Args[0], "probeID")));
+        var idle = Assert.Single(told, e => e.Name == "OnProbesIdle");
+        Assert.Equal([probeId], Items(idle.Args[0]).Select(probe => Events.Number(Field(probe, "probeID"))));
+        Assert.True(Array.IndexOf(order, "$sessionchange") >= 0);
+        Assert.True(Array.LastIndexOf(order, "$sessionchange") < Array.IndexOf(order, "OnNewProbe"));
+        Assert.True(Array.IndexOf(order, "OnNewProbe") < Array.IndexOf(order, "OnProbesIdle"));
+    }
+
+    [PgFact]
+    public async Task An_in_space_login_replays_only_unexpired_active_probes_and_the_pilot_can_recover_them()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
+        var probeId = Assert.Single(Placed(rig), probe => probe.ShipId == character.ShipId).ProbeId;
+        var probe = (await rig.Probes.GetAsync(probeId))!;
+        await rig.Probes.SaveAsync(probe with { ProbeId = ProbeBase + 100, State = 0 });
+        await rig.Probes.SaveAsync(probe with { ProbeId = ProbeBase + 101, ExpiresAtMs = rig.Now });
+        await rig.Space.OnCharacterLeavingAsync(session, character.CharacterId, CancellationToken.None);
+        session.Close();
+
+        var relogin = await rig.SessionAsync(character, 2);
+        var attributes = await rig.Space.GetSessionAttributesAsync(relogin, character.CharacterId, CancellationToken.None);
+        relogin.Change([.. attributes]);
+        await rig.Space.OnCharacterEnteredAsync(relogin, character.CharacterId, CancellationToken.None);
+
+        AssertProbeReplay(relogin, probeId);
+        Assert.Equal(probeId, Assert.Single(await rig.Space.Probes!.RecoverAsync(relogin, [probeId], CancellationToken.None)));
+        Assert.Equal(8, await LoadedAsync(rig, character, launcher));
+    }
+
+    [PgTheory]
+    [InlineData("gate")]
+    [InlineData("wormhole")]
+    [InlineData("gm")]
+    public async Task A_system_change_replays_only_probes_in_the_arrival_system(string travel)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
+        var probeId = Assert.Single(Placed(rig), probe => probe.ShipId == character.ShipId).ProbeId;
+        var probe = (await rig.Probes.GetAsync(probeId))!;
+        var origin = probe.SolarSystemId;
+        var destination = travel == "wormhole" ? 31_000_001 : 30_000_001;
+        var destinationProbe = ProbeBase + 100;
+        await rig.Probes.SaveAsync(probe with { ProbeId = destinationProbe, SolarSystemId = destination });
+        Events.Of(session);
+
+        async Task MoveAsync(int from, int to)
+        {
+            if (travel == "gm")
+            {
+                Assert.Null(await rig.Space.RelocateAsync(session, to, null, null, CancellationToken.None));
+            }
+            else
+            {
+                // Both gate and wormhole transit complete on the simulation's SimJumped receipt.
+                var entrance = travel == "gate" ? 50_000_001L : 990_300_000_002L;
+                rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, entrance, to, entrance + 1));
+                await rig.Space.QuiesceAsync();
+            }
+            Assert.Equal(to, rig.Space.SolarSystemOf(session));
+        }
+
+        await MoveAsync(origin, destination);
+        AssertProbeReplay(session, destinationProbe);
+        Assert.Equal(1, await rig.Probes.ActiveCountAsync(character.CharacterId, destination));
+        var probes = rig.Space.Probes!;
+        Assert.Empty(await probes.RecoverAsync(session, [probeId], CancellationToken.None));
+        await rig.Space.RecallAsync(session, probeId, CancellationToken.None);
+        Assert.NotNull(await rig.Probes.GetAsync(probeId));
+
+        await MoveAsync(destination, origin);
+        AssertProbeReplay(session, probeId);
+        Assert.Equal(probeId, Assert.Single(await probes.RecoverAsync(session, [probeId, destinationProbe], CancellationToken.None)));
+        Assert.NotNull(await rig.Probes.GetAsync(destinationProbe));
+    }
+
+    [PgTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Docking_or_ship_loss_leaves_probes_available_after_undocking_in_a_ship(bool destroyed, bool switchShip)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
+        var probeId = Assert.Single(Placed(rig), probe => probe.ShipId == character.ShipId).ProbeId;
+        var probes = rig.Space.Probes!;
+        Events.Of(session);
+
+        if (destroyed)
+        {
+            rig.Sim.Say(new SimDestroyed((ulong)session.SessionId, character.ShipId, 0, [0, 0, 0], [1, 0, 0], 1, 0));
+            await rig.Space.QuiesceAsync();
+            Assert.Equal(CharacterShips.CapsuleTypeId, rig.Space.ShipTypeIdOf(session));
+            await probes.ReconnectAsync(session, CancellationToken.None);
+            Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnNewProbe");
+            Assert.Empty(await probes.RecoverAsync(session, [probeId], CancellationToken.None));
+        }
+
+        rig.Sim.Say(new SimDocked((ulong)session.SessionId, Rig.Station));
+        await rig.Space.QuiesceAsync();
+        Assert.Equal(Rig.Station, session.GetInt("stationid"));
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnNewProbe");
+        Assert.NotNull(await rig.Probes.GetAsync(probeId));
+
+        if (switchShip)
+        {
+            var ships = (await rig.Ships.GrantAsync(character.CharacterId, Rig.Cockroach, 1, singleton: true))!;
+            var newHull = Assert.Single(ships, change => change.After.TypeId == Rig.Cockroach).After;
+            await SpaceServiceTests.TrainBoardingSkillsAsync(rig, character.CharacterId, newHull.TypeId);
+            await rig.Space.BoardAsync(session, newHull.Id, session.GetInt("shipid")!.Value, CancellationToken.None);
+            Assert.Equal(newHull.Id, session.GetInt("shipid"));
+            Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnNewProbe");
+        }
+
+        await rig.Space.UndockAsync(session, null, CancellationToken.None);
+        AssertProbeReplay(session, probeId);
+        if (switchShip && !destroyed)
+        {
+            rig.Now = (await rig.Probes.GetAsync(probeId))!.ExpiresAtMs;
+            await probes.SweepAsync();
+            var expired = Assert.Single(Events.Of(session), e => e.Name == "OnRemoveProbe");
+            Assert.Equal(probeId, Events.Number(expired.Args[0]));
+        }
+        else
+        {
+            Assert.Equal(probeId, Assert.Single(await probes.RecoverAsync(session, [probeId], CancellationToken.None)));
+        }
+        Assert.Null(await rig.Probes.GetAsync(probeId));
+    }
+
+    [PgFact]
+    public async Task Boarding_in_space_replays_probes_after_the_ship_change()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        await SpaceServiceTests.TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
+        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
+        var probeId = Assert.Single(Placed(rig), probe => probe.ShipId == character.ShipId).ProbeId;
+        Events.Of(session);
+        await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
+        await rig.Space.EjectAsync(session, CancellationToken.None);
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnNewProbe");
+        await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
+
+        await rig.Space.BoardAsync(session, character.ShipId, session.GetInt("shipid")!.Value, CancellationToken.None);
+        AssertProbeReplay(session, probeId);
     }
 
     [PgFact]

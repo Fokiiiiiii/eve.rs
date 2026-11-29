@@ -649,6 +649,8 @@ public sealed partial class SpaceSessions
                     RaiseShipLost(pilot, lost, destroyed);
                     NotifyDeathCosmetics(pilot, lost);
                     var placed = pendingRespawn is not { } respawn || await TakeSurvivorAsync(pilot, respawn, pendingDescription);
+                    if (placed && !simulationFailed)
+                        await ReplayProbesAsync(session);
                     NotifyWreckItem(pilot, lost, destroyed);
                     if (placed && pendingWreck is { } wreck)
                         PlaceWreck(wreck);

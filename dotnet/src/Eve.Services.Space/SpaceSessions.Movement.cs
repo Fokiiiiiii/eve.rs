@@ -551,6 +551,7 @@ public sealed partial class SpaceSessions
                         ("constellationid", new PyInt(moved.Character.ConstellationId)),
                         ("regionid", new PyInt(moved.Character.RegionId)),
                         ("locationid", system));
+                    await ReplayProbesAsync(session);
                     Background(() => RefreshTetherPolicyAsync(session));
                     // a system with an environment (a wormhole's effects) changes what the ship flies with: the simulation is given it again
                     if (SystemEnvironment is { } environmentOf && (environmentOf(jumped.ToSystem).Count > 0 || environmentOf(pilot.SolarSystemId).Count > 0))

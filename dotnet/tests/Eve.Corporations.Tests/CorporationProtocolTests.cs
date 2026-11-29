@@ -467,7 +467,8 @@ public class CorporationProtocolTests
             var packet = Eve.Macho.MachoPacket.Decode(notice)!;
             var payload = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(packet.Payload).Items.Single());
             var inner = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(payload.Items[1]).Value));
-            var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(inner.Items[1]).Items[1]).Items;
+            var args = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(inner.Items[1]).Items[1]).Items)).Items;
+            Assert.Equal(4,args.Count);
             var application = Assert.IsType<PyPackedRow>(args[3]);
             Assert.Equal(new PyInt(corporation.Id),args[0]);
             Assert.Equal(new PyInt(invitee),args[1]);
@@ -1426,13 +1427,15 @@ public class CorporationProtocolTests
         var call = new ServiceCall
         {
             Method = "AddCorporation",Session = session,CallId = new PyInt(73),
-            Args = [new PyStr("RPC Founded"),new PyStr("RPCFD"),new PyStr("Founded in protocol"),new PyStr("https://rpc.example"),
+            Args = [new PyStr("RPC Founded 日本"),new PyStr("RPCFD"),new PyStr("Founded 日本"),new PyStr("https://rpc.example"),
                 Py.Number(0.05),new PyInt(419),PyNone.Instance,PyNone.Instance,new PyInt(1),new PyInt(2),new PyInt(3),
                 new PyStr("Verdana"),new PyInt(1),PyBool.True,Py.Number(0.02)]
         };
         var first = await service.CallAsync(call);
         var corporationId = Assert.IsType<PyInt>(RowField(first,"corporationID")).Value;
-        Assert.Equal(new PyStr("RPC Founded"), RowField(first,"corporationName"));
+        Assert.Equal(new PyWString("RPC Founded 日本"), RowField(first,"corporationName"));
+        Assert.Equal(new PyWString("Founded 日本"), RowField(first,"description"));
+        Assert.Equal(new PyBytes(System.Text.Encoding.UTF8.GetBytes("RPCFD")), RowField(first,"ticker"));
         Assert.Equal(corporationId,(await rig.Store.MemberAsync(founder))!.CorporationId);
         var manager = (IService)new CorpMgrService(rig.Store,rig.Characters);
         var publicRow = await manager.CallAsync(Call(session,"GetCorporations",new PyInt(corporationId)));

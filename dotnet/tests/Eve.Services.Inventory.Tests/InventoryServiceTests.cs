@@ -231,8 +231,8 @@ public class InventoryWireTests
         var parts = RowArguments(MarshalCodec.Decode(MarshalCodec.Encode(wire)));
         Assert.Equal(InventoryWire.Columns, Assert.IsType<PyList>(parts[0]).Items.Select(JsSemantics.StringValue));
         Assert.Equal(
-            new PyList([new PyInt(5), new PyInt(34), new PyInt(7), new PyInt(9), new PyInt(4), new PyInt(1000), new PyInt(18), new PyInt(4), new PyStr(""), new PyInt(1000), new PyInt(1)]),
-            parts[1]);
+            new PyValue[] { new PyInt(5), new PyInt(34), new PyInt(7), new PyInt(9), new PyInt(4), new PyInt(1000), new PyInt(18), new PyInt(4), new PyBytes(ReadOnlyMemory<byte>.Empty), new PyInt(1000), new PyInt(1) },
+            Assert.IsType<PyList>(parts[1]).Items);
     }
 
     internal static IReadOnlyList<PyValue> RowArguments(PyValue value)

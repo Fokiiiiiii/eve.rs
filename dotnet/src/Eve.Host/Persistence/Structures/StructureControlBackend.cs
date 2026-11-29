@@ -1,4 +1,5 @@
 using Eve.Dogma;
+using Eve.Fitting;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
@@ -6,6 +7,7 @@ using Eve.Services;
 using Eve.Services.Space;
 using Eve.Ships;
 using Eve.Structures;
+using Eve.Universe;
 using Npgsql;
 
 namespace Eve.Host;
@@ -56,6 +58,60 @@ public sealed class StructureControlBackend
 
     public ValueTask TakeControlAsync(ServiceCall call, long structureId) => ControlAsync(call, structureId, false);
     public ValueTask BoardStructureAsync(ServiceCall call, long structureId) => ControlAsync(call, structureId, true);
+
+    public async Task<ShipOutcome> MoveFittingAsync(ClientSession session, long structureId, long itemId, int? flag,
+        CharacterShips ships, StructureControlReadModel readModel, SolarSystemCatalog systems, CancellationToken token)
+    {
+        await _gate.WaitAsync(token);
+        try
+        {
+            if (session.CharacterId is not { } character || session.GetInt("corpid") is not > 0
+                || !_space.IsStructureObserver(session) || _space.IsInSpace(session)
+                || session.DockedLocationId != structureId || session.GetInt("shipid") != structureId)
+                return new NothingHappened();
+            return await ships.MoveAsync(character, itemId, structureId, structureId, flag, null, token,
+                sourceOwnerId: flag == ItemFlags.Hangar ? session.GetInt("corpid") : null,
+                structureFitting: async (personal, item, cancellation) =>
+                {
+                    if (await readModel.DogmaAsync(session, personal, cancellation) is not { } snapshot)
+                        return null;
+                    await _statics.EnsureTypesAsync([item.TypeId], cancellation);
+                    if (_statics.Type(item.TypeId) is { } type && Slots.FamilyOfType(type) == SlotFamily.Service)
+                        CheckServiceFitting(session, snapshot, type, flag, systems);
+                    return snapshot;
+                });
+        }
+        finally { _gate.Release(); }
+    }
+
+    private void CheckServiceFitting(ClientSession session, ShipSnapshot structure, TypeDef type, int? flag, SolarSystemCatalog systems)
+    {
+        // The integrated services are installed by the corresponding structure lifecycle.
+        if (type.TypeId is 35912 or 35913 or 35914 or 82941)
+            throw FitDenied("This service module is integrated into its structure.");
+        if (flag == ItemFlags.Hangar)
+        {
+            if (((session.GetInt("corprole") ?? 0) & Eve.Corporations.CorporationRoles.StationManager) == 0)
+                throw MachoErrors.ThrowUserError("CrpAccessDenied",
+                    ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
+            return;
+        }
+        var system = systems.Get(checked((int)structure.Ship.LocationId));
+        if (system is not null
+            && ModuleRestrictions.Check(Security.ClassFromLevel(system.Security), id => type.Attributes.GetValueOrDefault(id)) is { } error)
+            throw MachoErrors.ThrowUserError(error);
+        if (StructureServiceIds.ServicesByModuleTypeName.TryGetValue(type.Name, out var services)
+            && services.Any(id => id is >= StructureServiceIds.ReactionsComposite and <= StructureServiceIds.ReactionsHybrid)
+            && (system is not { Security: < 0.45 }
+                || _statics.Type(structure.Ship.TypeId) is not { } hull || _statics.GroupName(hull.GroupId) != "Refinery"))
+            throw FitDenied("Reaction service modules require a refinery outside high security space.");
+        // A moon drill needs a verified moon mining location before it can be fitted.
+        if (type.TypeId == 45009)
+            throw FitDenied("A verified moon mining location is required to fit a moon drill.");
+    }
+
+    private static MachoWrappedException FitDenied(string reason) =>
+        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(reason)));
 
     private async ValueTask ControlAsync(ServiceCall call, long structureId, bool fromSpace)
     {

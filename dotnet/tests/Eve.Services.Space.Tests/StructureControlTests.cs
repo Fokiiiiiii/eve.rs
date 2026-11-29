@@ -40,9 +40,21 @@ public sealed class StructureControlTests
         foreach (var (name, value) in before.Where(pair => pair.Key != "shipid")) Assert.Equal(value, session.Get(name));
         Assert.Equal(["$sessionchange", "OnShipCosmeticsChanged"], Sequence.Of(session));
 
+        var beyonce = new BeyonceService(space, () => 0);
+        var bindCall = new ServiceCall
+        {
+            Session = session, Method = "MachoBindObject", Args = [Py.Tuple(new PyInt(System), new PyInt(5))],
+        };
         var count = sim.Heard.Count;
-        Assert.True(await space.BindAsync(session, CancellationToken.None));
-        space.UpdateState(session);
+        var binding = Assert.IsType<PyTuple>(MarshalCodec.Decode(MarshalCodec.Encode(await beyonce.MachoBindObject(bindCall))));
+        var reference = Assert.IsType<PySubStruct>(binding.Items[0]);
+        var bound = Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(reference.Value).Decoded);
+        var oid = global::System.Text.Encoding.UTF8.GetString(Assert.IsType<PyBytes>(bound.Items[0]).Value.Span);
+        var updateCall = new ServiceCall
+        {
+            Session = session, Method = "UpdateStateRequest", BoundObjectId = oid, Args = [],
+        };
+        await beyonce.UpdateStateRequest(updateCall);
         Assert.Equal(count + 2, sim.Heard.Count);
         sim.Deliver(new SimNotify(7, "OnSlimItemChange", "clientID", MarshalCodec.Encode(Py.Tuple(new PyLong(Structure)))));
         Assert.Equal(["OnSlimItemChange"], Sequence.Of(session));
@@ -52,6 +64,10 @@ public sealed class StructureControlTests
         Assert.Equal(Structure, session.GetInt("structureid"));
         Assert.False(space.IsStructureObserver(session));
         Assert.Equal(["$sessionchange", "OnShipCosmeticsChanged"], Sequence.Of(session));
+        count = sim.Heard.Count;
+        await beyonce.MachoBindObject(bindCall);
+        await beyonce.UpdateStateRequest(updateCall);
+        Assert.Equal(count, sim.Heard.Count);
     }
 
     [Fact]

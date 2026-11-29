@@ -22,7 +22,6 @@ public sealed class ContractExpiryJobs(
     private const long EscrowLocationBase = 9_300_000_000;
     private const long FileTimeUnixEpoch = 116_444_736_000_000_000;
     private const long TicksPerMillisecond = 10_000;
-    private const int ContractSettlementRef = 85;
     private const int ContractAuctionSoldRef = 67;
     private const int ContractSalesTaxRef = 73;
     private const int ContractDepositSalesTaxRef = 75;
@@ -340,11 +339,13 @@ public sealed class ContractExpiryJobs(
             }
             if (contract.CollateralEscrow > 0)
                 await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
-                    contract.CollateralEscrow, contract.AcceptorId, 85, "Courier contract collateral paid to issuer", nowMs,
+                    contract.CollateralEscrow, contract.AcceptorId, PersistenceContractWriteModel.ContractCollateralPayoutRef,
+                    "Courier contract collateral paid to issuer", nowMs,
                     $"contract:{contractId}:courier:collateral-forfeit", $"contract:{contractId}", cancellationToken, referenceId: contractId);
             if (contract.RewardEscrow > 0)
                 await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
-                    contract.RewardEscrow, contract.AcceptorId, 83, "Courier contract reward returned", nowMs,
+                    contract.RewardEscrow, contract.AcceptorId, PersistenceContractWriteModel.ContractRewardRefundRef,
+                    "Courier contract reward returned", nowMs,
                     $"contract:{contractId}:courier:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
             await items.DeleteAsync(connection, transaction, contract.WrapItemId, cancellationToken);
             await PublishItemChangeAsync(connection, transaction, contractId, contract.AcceptorId,
@@ -391,11 +392,11 @@ public sealed class ContractExpiryJobs(
                 await MoveAndNotifyAsync(connection, transaction, contractId, itemId, bid.BidderId, contract.StartStationId,
                     bid.IsCorporation ? 62 : 4, bid.IsCorporation, cancellationToken);
             await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
-                bid.Amount, bid.BidderId, ContractSettlementRef, "Contract auction settled at expiry", nowMs,
+                bid.Amount, bid.BidderId, ContractAuctionSoldRef, "Contract auction settled at expiry", nowMs,
                 $"contract:{contractId}:expiry:auction-payout", $"contract:{contractId}", cancellationToken, referenceId: contractId);
             if (contract.Deposit > 0)
                 await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
-                    contract.Deposit, 0, ContractSettlementRef, "Contract deposit returned", nowMs,
+                    contract.Deposit, 0, ContractDepositRefundRef, "Contract deposit returned", nowMs,
                     $"contract:{contractId}:expiry:deposit-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
             await using var delivered = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction);
             delivered.Parameters.AddWithValue(contractId);
@@ -420,7 +421,8 @@ public sealed class ContractExpiryJobs(
             await items.DeleteAsync(connection, transaction, contract.WrapItemId, cancellationToken);
         if (contract.RewardEscrow > 0)
             await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
-                contract.RewardEscrow, 0, 83, "Contract reward returned at expiry", nowMs,
+                contract.RewardEscrow, 0, PersistenceContractWriteModel.ContractRewardRefundRef,
+                "Contract reward returned at expiry", nowMs,
                 $"contract:{contractId}:expiry:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
         await using (var returned = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction))
         {

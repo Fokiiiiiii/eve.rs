@@ -57,7 +57,9 @@ internal sealed partial class CharacterServicesComposition
             officeStore: corporationOfficeStore,
             capsuleerDeliveriesAccess: HostInventoryServiceFactory.CapsuleerDeliveriesAccessOf(corporations),
             characterSessions: characterSessions,
-            structureCores: structureInventory));
+            structureCores: structureInventory,
+            moveControlledFitting: (session, structureId, itemId, flag, token) =>
+                RequireStructureControl().MoveFittingAsync(session, structureId, itemId, flag, ships, structureControlReadModel, solarSystems, token)));
         var inventoryBroker = new IndustryInventoryChangePublisher(marketInventoryBroker, industryMonitor);
         var characterEnergy = new Eve.Services.Space.Beacons.AnalysisBeaconStore(source, spaceSchema);
 

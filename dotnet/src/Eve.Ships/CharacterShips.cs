@@ -163,7 +163,8 @@ public sealed partial class CharacterShips(
     public async Task<ShipOutcome> MoveAsync(
         long characterId, long itemId, long sourceLocationId, long destinationLocationId, int? flag, long? quantity,
         CancellationToken cancellationToken = default, long? sourceOwnerId = null, long? destinationOwnerId = null,
-        Item? structureHull = null, int? structureSourceFlag = null, (long StationId, int Flag)? officeSource = null)
+        Item? structureHull = null, int? structureSourceFlag = null, (long StationId, int Flag)? officeSource = null,
+        Func<ShipSnapshot, Item, CancellationToken, ValueTask<ShipSnapshot?>>? structureFitting = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -189,6 +190,8 @@ public sealed partial class CharacterShips(
         var activeShip = activeSnapshot.Ship;
         var station = activeShip.LocationId;
         var dockedAt = activeSnapshot.Character.StructureId ?? activeSnapshot.Character.StationId;
+        var fittingStructure = structureFitting is not null;
+        var unfittingStructure = fittingStructure && flag == ItemFlags.Hangar;
         if (structureHull is not null &&
             (station != structureHull.Id || dockedAt != station || activeShip.Flag != ItemFlags.Hangar
                 || activeSnapshot.Character.CorporationId != structureHull.OwnerId))
@@ -199,7 +202,23 @@ public sealed partial class CharacterShips(
                 ? sourceLocationId
                 : activeShip.Id;
         var snapshot = activeSnapshot;
-        if (selectedShipId != activeShip.Id)
+        if (structureFitting is not null)
+        {
+            await LockAsync(connection, transaction, station, cancellationToken);
+            if (activeSnapshot.Character.StructureId != station || activeShip.Flag != ItemFlags.Hangar
+                || sourceLocationId != station || destinationLocationId != station
+                || item.LocationId != station
+                || (unfittingStructure
+                    ? !Slots.IsSlotFlag(item.Flag) || item.OwnerId != sourceOwnerId
+                    : item.Flag != ItemFlags.Hangar || item.OwnerId != characterId)
+                || await structureFitting(activeSnapshot, item, cancellationToken) is not { } structure
+                || structure.Ship.Id != station || structure.Ship.OwnerId != activeSnapshot.Character.CorporationId
+                || unfittingStructure && item.OwnerId != structure.Ship.OwnerId)
+                return new NothingHappened();
+            snapshot = structure;
+            destinationOwnerId = unfittingStructure ? characterId : structure.Ship.OwnerId;
+        }
+        else if (selectedShipId != activeShip.Id)
         {
             if (await items.LockAndGetAsync(connection, transaction, selectedShipId, cancellationToken) is not { } selectedShip
                 || (selectedShip.OwnerId != characterId && selectedShip.OwnerId != destinationOwnerId)
@@ -226,12 +245,12 @@ public sealed partial class CharacterShips(
         {
             return new NothingHappened();
         }
-        var inShip = item.LocationId == ship.Id;
-        var inHangar = item.LocationId == station || officeSource is not null;
+        var inShip = fittingStructure ? unfittingStructure : item.LocationId == ship.Id;
+        var inHangar = !inShip && item.LocationId == station || officeSource is not null;
         var inContainer = !inShip && !inHangar && dockedAt == station
             && await IsOwnedDockedInventoryAsync(item.LocationId, sourceOwnerId ?? characterId, station, cancellationToken);
-        var toShip = destinationLocationId == ship.Id;
-        var toHangar = destinationLocationId == station;
+        var toShip = fittingStructure ? !unfittingStructure : destinationLocationId == ship.Id;
+        var toHangar = !toShip && destinationLocationId == station;
         if ((!inShip && !inHangar && !inContainer) || (!toShip && !toHangar) || (sourceLocationId != item.LocationId && !(inShip && sourceLocationId == station)))
         {
             return new NothingHappened();
@@ -258,6 +277,10 @@ public sealed partial class CharacterShips(
         var type = statics.Type(item.TypeId);
         var wasInSlot = inShip && Slots.IsSlotFlag(item.Flag);
         var state = wasInSlot ? world.Item(item.Id)?.State ?? ItemState.Offline : ItemState.Offline;
+        if (fittingStructure && (type is not { Published: true } || type.CategoryId != statics.CategoryId("Structure Module")))
+            return new ShipRefused(ShipRefusal.CannotFit, FitFailure.Of(FitError.TypeNotFittable), item.TypeId, ship.TypeId);
+        if (unfittingStructure && (state != ItemState.Offline || snapshot.Charges.Any(charge => charge.Flag == item.Flag)))
+            return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
         var shipBefore = world.Attributes(ship.Id);
         var moduleBefore = wasInSlot ? world.Get(item.Id, IsOnline) : 0d;
         var cargoCapacityAttribute = CapacityAttributeOf(CargoFlag);

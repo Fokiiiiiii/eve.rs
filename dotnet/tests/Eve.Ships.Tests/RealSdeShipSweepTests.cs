@@ -21,6 +21,7 @@ public sealed class RealSdeShipSweepTests
     private const int StrategicCruiserGroup = 963, ModeGroup = 1306;
     private const int PublishedShips = 430, PublishedSubsystems = 48, ModeItems = 18;
     private const int LowSlots = 12, MediumSlots = 13, HighSlots = 14, RigSlots = 1137, MaxSubsystems = 1367, SubsystemSlot = 1366, RigSize = 1547;
+    private const int ServiceSlots = 2056;
     private const int HighModifier = 1374, MediumModifier = 1375, LowModifier = 1376;
 
     /// <summary>The subsystem classes and the flag each one fits (the SDE's subSystemSlot values).</summary>
@@ -64,7 +65,9 @@ public sealed class RealSdeShipSweepTests
         SlotFamily.Medium => Clamped(Attr(ship, MediumSlots)),
         SlotFamily.High => Clamped(Attr(ship, HighSlots)),
         SlotFamily.Rig => Clamped(Attr(ship, RigSlots)),
-        _ => ship.GroupId == StrategicCruiserGroup ? SubsystemClasses.Length : Clamped(Attr(ship, MaxSubsystems)),
+        SlotFamily.Subsystem => ship.GroupId == StrategicCruiserGroup ? SubsystemClasses.Length : Clamped(Attr(ship, MaxSubsystems)),
+        SlotFamily.Service => Clamped(Attr(ship, ServiceSlots)),
+        _ => throw new ArgumentOutOfRangeException(nameof(family), family, null),
     };
 
     /// <summary>A pilot in a hangar with the skills the probes need (trained to the levels the static data asks).</summary>

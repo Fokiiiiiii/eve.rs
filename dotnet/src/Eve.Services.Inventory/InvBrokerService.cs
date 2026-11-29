@@ -240,7 +240,9 @@ public sealed partial class InvBrokerService(
         var capacityAttribute = statics.AttributeId("capacity");
         var capacity = capacityAttribute is { } attribute && statics.Type(view.Structure.TypeId) is { } hull
             && hull.Attributes.TryGetValue(attribute, out var value) ? value : HangarCapacity;
-        if (flag == CharacterShips.FighterBayFlag)
+        if (flag == ItemFlags.StructureFuel)
+            capacity = HangarCapacity;
+        else if (flag == CharacterShips.FighterBayFlag)
             capacity = CharacterShips.StructureFighterBayCapacity(statics, view.Structure.TypeId);
         else if (flag is { } slot && Eve.Fitting.Slots.IsSlotFlag(slot))
         {
@@ -775,7 +777,10 @@ public sealed partial class InvBrokerService(
             var flag = FlagOf(call);
             var controlled = context.Kind is Kind.Structure or Kind.Hangar
                 ? await ControlledStructureAsync(call.Session, context.ItemId, call.Cancellation) : null;
-            var contents = context.Kind == Kind.CorporationOffice
+            var contents = controlled is not null && flag == ItemFlags.Hangar && DockedLocationOf(call.Session) == context.ItemId
+                && space?.IsInSpace(call.Session) != true
+                ? await HangarAsync(call.Session, context.ItemId, call.Cancellation)
+                : context.Kind == Kind.CorporationOffice
                 ? await OfficeContentsAsync(context, call.Session, call.Cancellation,
                     flag is { } division ? [division] : null, subscribe: true)
                 : await ContentsAsync(context, call.Session, call.Cancellation);
@@ -1560,15 +1565,28 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     [Method("Add")]
     public async ValueTask<PyValue> Add(ServiceCall call)
     {
-        int? flag = call.Kwarg("flag") is { } flagValue ? Flag(flagValue) : null;
+        var flagValue = call.Kwarg("flag");
+        var flag = flagValue is not null ? Flag(flagValue) : null;
         var bayFlag = flag is { } requested && CharacterShips.IsDockedStructureStorageFlag(requested);
-        RequireMutableInventory(call, allowStructure: flag == ItemFlags.StructureDeed || bayFlag);
-        if (ContextOf(call) is not { } context
+        var context = ContextOf(call);
+        var withdrawFromStructure = context?.Kind == Kind.Structure && flag == ItemFlags.Hangar;
+        var source = IdOf(call.Arg(1)) ?? 0;
+        var fitting = context is not null && IsControlledFittingMove(call, context, source, flagValue);
+        RequireMutableInventory(call, allowStructure: flag == ItemFlags.StructureDeed || bayFlag || fitting || withdrawFromStructure);
+        if (context is null
             || call.Session.CharacterId is not { } character
             || IdOf(call.Arg(0)) is not { } itemId
             || context.Kind == Kind.Space)
             return None;
-        var source = IdOf(call.Arg(1)) ?? 0;
+        if (context.Kind == Kind.Structure && (bayFlag || withdrawFromStructure)
+            && await ControlledStructureAsync(call.Session, context.ItemId, call.Cancellation) is null)
+            throw StructureBayAccessDenied();
+        if (fitting)
+        {
+            var fitted = await MoveControlledFitItemAsync(call, context, character, itemId, flag);
+            if (flag != ItemFlags.Hangar || fitted is not PyNone)
+                return fitted;
+        }
         var office = context.Kind == Kind.CorporationOffice
             ? await RequireOfficeDestinationAsync(context, call, flag) : null;
         await RejectDeedRemovalAsync(call, source, [itemId]);
@@ -1632,6 +1650,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         if (bayDestination && bayHull is null)
             throw StructureBayAccessDenied();
         var baySourceFlag = IsStructureBaySource(item, bayHull) ? item.Flag : (int?)null;
+        if (withdrawFromStructure && baySourceFlag is null)
+            return None;
         long? sourceOwnerId = null;
         if (item.OwnerId != character)
         {
@@ -1740,11 +1760,15 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     {
         var flagValue = call.Kwarg("flag");
         var explicitFlag = flagValue is not null ? Flag(flagValue) : null;
-        RequireMutableInventory(call, allowStructure: explicitFlag == ItemFlags.StructureDeed
-            || explicitFlag is { } storage && CharacterShips.IsDockedStructureStorageFlag(storage));
-        if (ContextOf(call) is not { } context
+        var context = ContextOf(call);
+        var withdrawFromStructure = context?.Kind == Kind.Structure && explicitFlag == ItemFlags.Hangar;
+        var sourceId = IdOf(call.Arg(1));
+        var fitting = context is not null && sourceId is { } at && IsControlledFittingMove(call, context, at, flagValue);
+        var storageMove = explicitFlag is { } storage && CharacterShips.IsDockedStructureStorageFlag(storage);
+        RequireMutableInventory(call, allowStructure: explicitFlag == ItemFlags.StructureDeed || storageMove || fitting || withdrawFromStructure);
+        if (context is null
             || context.Kind is not (Kind.Ship or Kind.Container or Kind.Hangar or Kind.Structure or Kind.CorporationOffice)
-            || IdOf(call.Arg(1)) is not { } source)
+            || sourceId is not { } source)
             return None;
         var requestedIds = call.Arg(0) switch
         {
@@ -1756,6 +1780,17 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
         IReadOnlyList<long> ids = [.. requestedIds.Select(IdOf).OfType<long>().Distinct()];
         if (ids.Count == 0) return None;
+        if (fitting && explicitFlag != ItemFlags.Hangar && call.Session.CharacterId is { } fitter)
+        {
+            var fitted = false;
+            foreach (var itemId in ids)
+                if (await MoveControlledFitItemAsync(call, context, fitter, itemId, explicitFlag) is not PyNone)
+                    fitted = true;
+            return fitted ? PyBool.True : None;
+        }
+        if (context.Kind == Kind.Structure && (storageMove || withdrawFromStructure)
+            && await ControlledStructureAsync(call.Session, context.ItemId, call.Cancellation) is null)
+            throw StructureBayAccessDenied();
         var quantityValue = call.Kwarg("qty");
         if (quantityValue is null or PyNone) quantityValue = call.Kwarg("quantity");
         long? quantity = quantityValue is not null && IdOf(quantityValue) is { } amount && amount > 0 ? amount : null;
@@ -1773,7 +1808,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             && CharacterShips.IsDockedStructureStorageFlag((int)flag);
         var corporationDestination = context.Kind is Kind.Hangar or Kind.CorporationOffice
             && ItemFlags.IsCorporationHangar((int)flag);
-        var personalHangarDestination = context.Kind == Kind.Hangar && flag == ItemFlags.Hangar;
+        var personalHangarDestination = context.Kind is (Kind.Hangar or Kind.Structure) && flag == ItemFlags.Hangar;
         if (flag != 0 && !CharacterShips.IsShipHoldFlag((int)flag) && !corporationDestination && !personalHangarDestination && !bayDestination)
             return None;
 
@@ -1870,8 +1905,15 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             if (await items.GetAsync(itemId, call.Cancellation) is not { } item
                 || (fromOffice ? !MatchesOfficeSource(item, office!) : item.LocationId != source))
                 continue;
+            if (fitting && flag == ItemFlags.Hangar && Eve.Fitting.Slots.IsSlotFlag(item.Flag))
+            {
+                moved |= await MoveControlledFitItemAsync(call, context, character, itemId, explicitFlag) is not PyNone;
+                continue;
+            }
             var bayHull = destinationHull ?? await StructureMoveHullAsync(call, item, null);
             var baySourceFlag = IsStructureBaySource(item, bayHull) ? item.Flag : (int?)null;
+            if (withdrawFromStructure && baySourceFlag is null)
+                continue;
             long? sourceOwnerId = null;
             if (item.OwnerId != character)
             {

@@ -13,8 +13,10 @@ using Eve.Services;
 using Eve.Services.Core;
 using Eve.Services.Dogma;
 using Eve.Services.Inventory;
+using Eve.Services.Space;
 using Eve.Ships;
 using Eve.Skills;
+using Eve.Space;
 using Eve.Structures;
 using Eve.Universe;
 using Npgsql;
@@ -130,6 +132,11 @@ public partial class HostServerTests
                 (_, _) => ValueTask.FromResult<PyValue?>(null));
             await events.PumpAsync();
             var ships = new CharacterShips(source, dogma, characters, items, skills, modules);
+            var sim = System.Reflection.DispatchProxy.Create<ISimulation, StructureControlBackendTests.ControlSim>();
+            var systems = new SolarSystemCatalog([]);
+            using var space = new SpaceSessions(sim, ships, dogma, new StationCatalog([]), systems, () => nowMs);
+            var controlBackend = new StructureControlBackend(source, structures, pilots, items, dogma, space,
+                (_, _, _, _) => ValueTask.FromResult(true), new ConnectedSessions());
             var structureInventory = new StructureCoreInventoryAuthority(source, structures, items, ships, dogma, timers, scheduler, events);
             var service = new DogmaIMService(dogma, ships, () => nowMs,
                 (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null),
@@ -143,12 +150,15 @@ public partial class HostServerTests
             long wrongOwnerModuleId;
             long fuelToMove;
             long ammoToMove;
+            long moduleToFit;
+            const int moduleToFitType = 35_899;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 characterId = await characters.InsertAsync(connection, transaction,
                     new NewCharacter(1, "Service Module Test", 1, 1, 1, 1, 1, 1, ServiceToggleCorporation, null,
                         ServiceToggleStructure, ServiceToggleSystem, 20_000_020, 10_000_002, null, null));
+                await characters.SetStructureAsync(connection, transaction, characterId, ServiceToggleStructure);
                 personalShipId = await items.CreateAsync(connection, transaction,
                     new NewItem(587, characterId, ServiceToggleStructure, ItemFlags.Hangar, 1, true));
                 await characters.SetShipAsync(connection, transaction, characterId, personalShipId);
@@ -174,6 +184,8 @@ public partial class HostServerTests
                     new NewItem(HydrogenFuelBlock, characterId, personalShipId, CharacterShips.CargoFlag, 3, false));
                 ammoToMove = await items.CreateAsync(connection, transaction,
                     new NewItem(185, characterId, ServiceToggleStructure, ItemFlags.Hangar, 10, false));
+                moduleToFit = await items.CreateAsync(connection, transaction,
+                    new NewItem(moduleToFitType, characterId, ServiceToggleStructure, ItemFlags.Hangar, 2, false));
                 _ = await items.CreateAsync(connection, transaction,
                     new NewItem(56_201, ServiceToggleCorporation, ServiceToggleStructure, ItemFlags.StructureDeed, 1, true));
                 await transaction.CommitAsync();
@@ -188,9 +200,12 @@ public partial class HostServerTests
             {
                 registry.Register(service);
                 registry.Register(structureSettings);
-                registry.Register(new InvBrokerService(items, new ItemTypeCatalog(sde), new StationCatalog([]), ships, dogma, () => nowMs)
+                registry.Register(new InvBrokerService(items, new ItemTypeCatalog(sde), new StationCatalog([]), ships, dogma, () => nowMs,
+                    controlledStructureInventory: control.InventoryAsync)
                 {
                     StructureCores = structureInventory,
+                    MoveControlledFittingAsync = (session, id, item, flag, token) =>
+                        controlBackend.MoveFittingAsync(session, id, item, flag, ships, control, systems, token),
                 });
             }, sessionOpened: session =>
             {
@@ -390,6 +405,50 @@ public partial class HostServerTests
             var returned = Assert.Single(await items.InContainerAsync(personalShipId), item => item.TypeId == HydrogenFuelBlock);
             Assert.Equal((characterId, CharacterShips.CargoFlag, 2L), (returned.OwnerId, returned.Flag, returned.Quantity));
             client.Set("shipid", InventoryWire.Id(ServiceToggleStructure));
+
+            var lease = await control.ControlLeaseGenerationAsync(client, ServiceToggleStructure, CancellationToken.None);
+            Assert.NotNull(lease);
+            await space.SetStructureObserverAsync(client, ServiceToggleSystem, ServiceToggleStructure, characterId, true,
+                controlLeaseGeneration: lease.Value);
+            var controlledOid = InventoryOid(await OpenInventory(ServiceToggleStructure));
+            var controlledWithdrawal = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId,
+                controlledOid, "Add", Py.Tuple(InventoryWire.Id(fuelToMove), InventoryWire.Id(ServiceToggleStructure)),
+                MoveKwargs(ItemFlags.Hangar, 1)));
+            Assert.Equal(InventoryWire.Id(fuelToMove), controlledWithdrawal.Result);
+            Assert.Equal(characterId, Assert.IsType<Item>(await items.GetAsync(fuelToMove)).OwnerId);
+            var controlledDeposit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId,
+                controlledOid, "Add", Py.Tuple(InventoryWire.Id(fuelToMove), InventoryWire.Id(ServiceToggleStructure)),
+                MoveKwargs(StructureFuelBayFlag, 1)));
+            Assert.Equal(InventoryWire.Id(fuelToMove), controlledDeposit.Result);
+            Assert.Contains("OnItemChange", controlledDeposit.Notices);
+            Assert.Equal(ServiceToggleCorporation, Assert.IsType<Item>(await items.GetAsync(fuelToMove)).OwnerId);
+
+            var personalHangar = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "List",
+                Py.Tuple(new PyInt(ItemFlags.Hangar)), MachoVersion()));
+            Assert.Contains(Assert.IsType<PyList>(personalHangar.Result).Items,
+                row => Assert.IsType<PyPackedRow>(row).Values[0] switch
+                {
+                    PyInt value => value.Value == moduleToFit,
+                    PyLong value => value.Value == moduleToFit,
+                    _ => false,
+                });
+            var fit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "MultiAdd",
+                Py.Tuple(new PyList([InventoryWire.Id(moduleToFit)]), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(0, 1)));
+            Assert.Equal(PyBool.True, fit.Result);
+            Assert.Contains("OnItemChange", fit.Notices);
+            var fitted = Assert.Single(await items.InLocationAsync(ServiceToggleStructure, ServiceToggleCorporation),
+                item => item.TypeId == moduleToFitType);
+            Assert.NotEqual(moduleToFit, fitted.Id);
+            Assert.Equal((ServiceToggleCorporation, ServiceToggleStructure, 1L, true),
+                (fitted.OwnerId, fitted.LocationId, fitted.Quantity, fitted.Singleton));
+            Assert.Equal(SlotFamily.Service, Slots.FamilyOfFlag(fitted.Flag));
+            Assert.Equal(1L, Assert.IsType<Item>(await items.GetAsync(moduleToFit)).Quantity);
+            var unfit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "Add",
+                Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 1)));
+            Assert.Equal(InventoryWire.Id(fitted.Id), unfit.Result);
+            Assert.Equal((characterId, ItemFlags.Hangar),
+                ((await items.GetAsync(fitted.Id))!.OwnerId, (await items.GetAsync(fitted.Id))!.Flag));
+
             var online = await ToggleAsync(4, oid);
             Assert.Equal(MachoMessage.CallRsp, Envelope(online.Response).Type);
             Assert.IsType<PyNone>(Result(MarshalCodec.Decode(online.Response.Payload)));

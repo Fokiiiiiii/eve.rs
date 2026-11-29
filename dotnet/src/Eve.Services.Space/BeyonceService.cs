@@ -119,7 +119,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
         if (Binding.PlaceOf(call.Arg(0)) is not { } place || call.Session.GetInt("solarsystemid") != place
-            || space is not null && !space.IsInSpace(call.Session))
+            || space is not null && !space.IsInSpace(call.Session) && !space.IsStructureObserver(call.Session))
         {
             var (refusedBound, _) = _binding.Bind(call.Session);
             return Py.Tuple(refusedBound, None);

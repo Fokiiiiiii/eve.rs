@@ -311,6 +311,17 @@ public sealed class ContractReadModelTests
                 Assert.Equal((created.ContractId, (short)1, (short)4, 300L), (accepted.ContractId, accepted.Type, accepted.Status, accepted.AcceptorId));
             Assert.Equal(1050m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
             Assert.Equal(950m, await wallets.AccountBalanceAsync(new WalletAccount(300), CancellationToken.None));
+            var issuerJournal = await wallets.JournalForAccountAsync(100, 1000, cancellationToken: CancellationToken.None);
+            var acceptorJournal = await wallets.JournalForAccountAsync(300, 1000, cancellationToken: CancellationToken.None);
+            var payment = Assert.Single(issuerJournal,
+                entry => entry.OperationKey == $"contract:{created.ContractId}:accept:price-credit:0");
+            var debit = Assert.Single(acceptorJournal,
+                entry => entry.OperationKey == $"contract:{created.ContractId}:accept:price-debit:0");
+            var reward = Assert.Single(acceptorJournal,
+                entry => entry.OperationKey == $"contract:{created.ContractId}:accept:reward:0");
+            Assert.Equal((71, 100m, (long?)created.ContractId), (payment.RefTypeId, payment.Amount, payment.ReferenceId));
+            Assert.Equal((71, -100m, (long?)created.ContractId), (debit.RefTypeId, debit.Amount, debit.ReferenceId));
+            Assert.Equal((68, 50m, (long?)created.ContractId), (reward.RefTypeId, reward.Amount, reward.ReferenceId));
             var offered = await itemStore.GetAsync(created.EscrowItemIds.Single(), CancellationToken.None);
             Assert.NotNull(offered);
             Assert.Equal((300L, 600L, ItemFlags.Hangar), (offered.OwnerId, offered.LocationId, offered.Flag));

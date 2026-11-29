@@ -37,6 +37,7 @@ public sealed class CosmicSiteDirector
 {
     public const string SpawnJob = "site.spawn";
     public const string RespawnSubscriber = "site.respawn";
+    private const int SiteSlotsPerSystem = 1_000;
 
     /// <summary>The prefix of the definition id of every site (a name stored in the database).</summary>
     public const string DefinitionPrefix = "site.";
@@ -166,6 +167,10 @@ public sealed class CosmicSiteDirector
     /// </summary>
     public Task EnsureAsync(int solarSystemId, CancellationToken cancellationToken = default)
     {
+        // A scanner read before the first pilot enters must not cache an empty fill.
+        if (_occupied is { } occupied && !occupied(solarSystemId))
+            return Task.CompletedTask;
+
         var ensured = _ensured.GetOrAdd(solarSystemId, system => new Lazy<Task>(() => StartAsync(system)));
         if (ensured.Value.IsFaulted)
         {
@@ -183,7 +188,7 @@ public sealed class CosmicSiteDirector
         await using (var connection = await _source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
-            await FillAsync(connection, transaction, solarSystemId);
+            await FillSitesAsync(connection, transaction, solarSystemId);
             await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(SpawnJob, _scheduler.Now + (long)Sweep.TotalMilliseconds)
             {
                 Key = $"system:{solarSystemId}", Payload = new SpawnDue(solarSystemId), EveryMs = (long)Sweep.TotalMilliseconds, OnDuplicate = OnDuplicate.Keep,
@@ -211,19 +216,41 @@ public sealed class CosmicSiteDirector
         return sites;
     }
 
+    /// <summary>Finds an active, directly warpable anomaly using the same identifiers the scanner publishes.</summary>
+    public async Task<WarpCoordinates?> ResolveAnomalyWarpAsync(
+        int solarSystemId, long siteId, string? targetCode, CancellationToken cancellationToken = default)
+    {
+        var firstId = SiteIdOf(solarSystemId, 0);
+        if (targetCode is null && (siteId < firstId || siteId >= firstId + SiteSlotsPerSystem))
+            return null;
+
+        await EnsureAsync(solarSystemId, cancellationToken);
+        var code = targetCode?.Trim();
+        var site = (await ActiveAsync(solarSystemId, cancellationToken)).FirstOrDefault(candidate => candidate.IsAnomaly
+            && (code is null ? SiteIdOf(solarSystemId, candidate.Slot) == siteId : string.Equals(candidate.Code, code, StringComparison.OrdinalIgnoreCase)));
+        return site is { Position: [var x, var y, var z] } && double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z)
+            ? new WarpCoordinates(solarSystemId, x, y, z)
+            : null;
+    }
+
     /// <summary>
     /// Starts a site for every slot of the system that has none, in the caller's transaction. A slot's site is chosen among the sites of its kind and family that appear in the system's
     /// band, and placed beside one of the system's celestials, both by a seed made of the slot and of the site that was in it before (a respawn is therefore somewhere else, and the same
     /// run of the same history gives the same place).
     /// </summary>
-    public async Task FillAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, CancellationToken cancellationToken = default)
+    public Task FillAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, CancellationToken cancellationToken = default) =>
+        _occupied is { } occupied && !occupied(solarSystemId)
+            ? Task.CompletedTask
+            : FillSitesAsync(connection, transaction, solarSystemId, cancellationToken);
+
+    private async Task FillSitesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, CancellationToken cancellationToken = default)
     {
         if (WormholeClassOf(solarSystemId) is { } wormholeClass)
         {
             await FillWormholeAsync(connection, transaction, solarSystemId, wormholeClass, cancellationToken);
             return;
         }
-        if (BandOf(solarSystemId) is not { } band || _occupied is { } occupied && !occupied(solarSystemId))
+        if (BandOf(solarSystemId) is not { } band)
         {
             return;
         }
@@ -252,10 +279,6 @@ public sealed class CosmicSiteDirector
     /// </summary>
     private async Task FillWormholeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, int wormholeClass, CancellationToken cancellationToken)
     {
-        if (_occupied is { } occupied && !occupied(solarSystemId))
-        {
-            return;
-        }
         var plan = WormholeSites.Plan(wormholeClass, wormholeClass >= WormholeSites.DrifterFirstClass, (ulong)solarSystemId);
         var active = await ActiveAsync(solarSystemId, cancellationToken);
         var codes = active.Select(site => site.Code).ToHashSet(StringComparer.Ordinal);
@@ -389,5 +412,5 @@ public sealed class CosmicSiteDirector
     public const int AnomalyTypeId = 28356, SignatureTypeId = 19728, AnomalyGroupId = 885, SignatureGroupId = 502;
 
     /// <summary>The id the client keys a site of a system by (the overlay): the system and the slot, so a respawn in a slot is the same key with another instance.</summary>
-    public static long SiteIdOf(int solarSystemId, int slot) => 5_300_000_000_000L + solarSystemId * 1_000L + slot;
+    public static long SiteIdOf(int solarSystemId, int slot) => 5_300_000_000_000L + (long)solarSystemId * SiteSlotsPerSystem + slot;
 }

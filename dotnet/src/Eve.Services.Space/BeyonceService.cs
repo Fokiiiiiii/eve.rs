@@ -38,6 +38,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     /// <summary>Resolves an active universe site instance to its current-system warp point.</summary>
     public Func<long, int, CancellationToken, Task<WarpCoordinates?>>? EpicInstanceForSystem { get; set; }
 
+    /// <summary>Resolves a published anomaly by its overlay item ID or its scanner code in the pilot's system.</summary>
+    public Func<int, long, string?, CancellationToken, Task<WarpCoordinates?>>? AnomalyWarpForSystem { get; set; }
+
     public Func<long, long, CancellationToken, Task<int>>? SkillLevelOfCharacter { get; set; }
 
     /// <summary>The live cosmic signatures the probe scanner reads in each system.</summary>
@@ -552,13 +555,34 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         }
         else if (type == "scan")
         {
-            // a scan result is warped to only as the reference allows: the 100 percent place of the last completed scan in this system (no fleet warp)
-            if (fleetWarp || callerSystem is not { } scanSystem
-                || (scanCode is null ? space.WarpAuthority.Resolve(call.Session, scanSystem, targetId) : space.WarpAuthority.Resolve(call.Session, scanSystem, scanCode)) is not { } place)
+            if (fleetWarp || callerSystem is not { } scanSystem)
             {
                 throw WarpRefusal();
             }
-            coordinate = new WarpCoordinates(scanSystem, place[0], place[1], place[2]);
+            var place = scanCode is null
+                ? space.WarpAuthority.Resolve(call.Session, scanSystem, targetId)
+                : space.WarpAuthority.Resolve(call.Session, scanSystem, scanCode);
+            if (place is not null)
+            {
+                coordinate = new WarpCoordinates(scanSystem, place[0], place[1], place[2]);
+            }
+            else if (AnomalyWarpForSystem is { } resolveAnomaly
+                && await resolveAnomaly(scanSystem, targetId, scanCode, call.Cancellation) is { } anomaly
+                && anomaly.SolarSystemId == scanSystem)
+            {
+                coordinate = anomaly;
+            }
+            else
+            {
+                throw WarpRefusal();
+            }
+        }
+        else if (type == "item" && callerSystem is { } itemSystem && AnomalyWarpForSystem is { } resolveAnomalyItem
+            && await resolveAnomalyItem(itemSystem, targetId, null, call.Cancellation) is { } anomalyItem
+            && anomalyItem.SolarSystemId == itemSystem)
+        {
+            // The overlay's site ID names content, even when there is no ball with that ID in the scene.
+            coordinate = anomalyItem;
         }
         else if (type == "char")
         {

@@ -26,6 +26,34 @@ public sealed class SiteNpcTests
         Assert.All(queries, query => Assert.NotNull(selector.Select(query).Selection));
     }
 
+    [PgTheory]
+    [InlineData("item", 0)]
+    [InlineData("scan", 30_000)]
+    public async Task A_listed_anomaly_is_warpable_without_a_probe_result_or_a_scene_ball(string subject, int range)
+    {
+        var (rig, _, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var host = await SiteHost.CreateAsync(rig);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        await host.Director.EnsureAsync(system);
+        var site = Assert.Single((await host.Director.ActiveAsync(system)).Where(site => site.IsAnomaly));
+        using var published = JsonDocument.Parse((await host.Content.GetAsync(site.InstanceId))!.DataJson);
+        PyValue target = subject == "item"
+            ? new PyLong(published.RootElement.GetProperty("siteID").GetInt64())
+            : new PyStr(published.RootElement.GetProperty("targetID").GetString()!);
+        rig.Beyonce.AnomalyWarpForSystem = host.Director.ResolveAnomalyWarpAsync;
+        var oid = await rig.BindBeyonceAsync(session);
+        var before = rig.Sim.Heard.Count;
+
+        var answer = await rig.BeyonceCallWithAsync(session, "CmdWarpToStuff", oid, [new PyStr(subject), target],
+            ("minRange", new PyInt(range)));
+
+        Assert.Equal(PyNone.Instance, answer);
+        var warp = Assert.Single(rig.Sim.Heard.Skip(before).OfType<SimCommand>());
+        Assert.Equal(SimCommands.WarpToPoint, warp.Code);
+        Assert.Equal(new[] { site.Position[0], site.Position[1], site.Position[2], range }, warp.Args.ToArray());
+    }
+
     [PgFact]
     public async Task A_pilot_in_a_system_brings_the_first_wave_of_each_site_to_its_place_once()
     {

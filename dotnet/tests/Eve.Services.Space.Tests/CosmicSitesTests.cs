@@ -161,6 +161,15 @@ public sealed class CosmicSiteDirectorTests
 
         var restarted = rig.NewDirector();
         Assert.Equal(ids, (await restarted.ActiveAsync(NullSystem)).Select(site => site.InstanceId).OrderBy(id => id).ToArray());
+
+        var anomaly = first.Single(site => site.IsAnomaly);
+        var siteId = CosmicSiteDirector.SiteIdOf(NullSystem, anomaly.Slot);
+        Assert.Equal(new WarpCoordinates(NullSystem, anomaly.Position[0], anomaly.Position[1], anomaly.Position[2]),
+            await restarted.ResolveAnomalyWarpAsync(NullSystem, siteId, null));
+        Assert.Null(await restarted.ResolveAnomalyWarpAsync(NullSystem + 1, siteId, null));
+        var signature = first.First(site => !site.IsAnomaly);
+        Assert.Null(await restarted.ResolveAnomalyWarpAsync(NullSystem, CosmicSiteDirector.SiteIdOf(NullSystem, signature.Slot), null));
+        Assert.Null(await restarted.ResolveAnomalyWarpAsync(NullSystem, 0, signature.Code));
     }
 
     [PgFact]
@@ -203,17 +212,14 @@ public sealed class CosmicSiteDirectorTests
     public async Task A_system_nobody_is_in_gets_no_site_and_the_first_pilot_brings_them()
     {
         await using var rig = await SiteRig.CreateAsync();
-        var empty = rig.NewDirector(_ => false);
-        await using (var connection = await rig.Source.OpenConnectionAsync())
-        await using (var transaction = await connection.BeginTransactionAsync())
-        {
-            await empty.FillAsync(connection, transaction, NullSystem);
-            await transaction.CommitAsync();
-        }
-        Assert.Empty(await empty.ActiveAsync(NullSystem));
+        var occupied = false;
+        var director = rig.NewDirector(_ => occupied);
+        await director.EnsureAsync(NullSystem);
+        Assert.Empty(await director.ActiveAsync(NullSystem));
 
-        await rig.FillAsync(NullSystem, rig.NewDirector(_ => true));
-        Assert.Equal(4, (await rig.Director.ActiveAsync(NullSystem)).Count);
+        occupied = true;
+        await director.EnsureAsync(NullSystem);
+        Assert.Equal(4, (await director.ActiveAsync(NullSystem)).Count);
     }
 
     [PgFact]

@@ -236,6 +236,7 @@ internal sealed partial class CharacterServicesComposition
                     CynoJammerOnlineSimTimeForSystem = CynoJammerOnlineSimTimeAsync,
                     InitiateBeaconLink = AnalysisBeaconLink,
                     LaunchTargetForCharacter = LaunchWarpTargetForCharacterAsync,
+                    AnomalyWarpForSystem = cosmicSites is { } anomalySites ? anomalySites.ResolveAnomalyWarpAsync : null,
                     MoonMiningPointForSystem = (moonId, systemId, token) => ResolveMoonMiningPointForSystemAsync(sde, moonId, systemId, token),
                     EpicInstanceForSystem = async (instanceId, systemId, token) =>
                     {

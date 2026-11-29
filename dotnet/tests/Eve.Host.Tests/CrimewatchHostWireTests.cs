@@ -662,13 +662,13 @@ public partial class HostServerTests
         var numericReply = MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload);
         Assert.Equal(PyNone.Instance, Result(numericReply));
         Assert.Equal((-4.0, -5.0), applied);
-        var invalidStatus = await Assert.ThrowsAsync<ArgumentException>(() => service.ApplyTagsForSecStatus(new Eve.Services.ServiceCall
-        {
-            Method = "ApplyTagsForSecStatus",
-            Args = [PyNone.Instance, new PyReal(-5)],
-            Session = connectedSession!,
-        }).AsTask());
-        Assert.Equal("Security tag exchange requires finite target and current security statuses.", invalidStatus.Message);
+        await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
+            Packets.BoundCall(open, 5, oid, "ApplyTagsForSecStatus",
+                new PyTuple([PyNone.Instance, new PyReal(-5)]), kwargs))));
+        var invalidStatus = Assert.IsType<Send>(await front.ReceiveAsync());
+        AssertWrappedError(invalidStatus, MachoErrors.UserErrorClass,
+            "Security tag exchange requires finite target and current security statuses.");
+        Assert.Equal((-4.0, -5.0), applied);
 
         Assert.Equal(Eve.Crimewatch.SecurityStatusEventTypeIds.HandInTags,
             Eve.Crimewatch.SecurityStatusEventTypeIds.FromHistoryReason("hand_in_tags"));

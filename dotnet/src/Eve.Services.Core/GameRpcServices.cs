@@ -1435,8 +1435,7 @@ public sealed partial class ShipStanceMgrService(
             "SHIP_STANCE_NOT_IN_SPACE" => "Tactical modes can only be switched in space.",
             _ => "Could not update ship stance state.",
         };
-        return new MachoWrappedException(MachoErrors.Wrapped("CustomNotify", [],
-        [new KeyValuePair<PyValue, PyValue>(new PyStr("notify"), new PyStr(message))]));
+        return new MachoWrappedException(MachoErrors.CustomNotify(message));
     }
 
     private static long Integer(PyValue value) => value switch

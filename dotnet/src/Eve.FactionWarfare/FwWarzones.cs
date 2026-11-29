@@ -24,6 +24,15 @@ public static class FwWarzones
     /// <summary>The warzone ids, in order.</summary>
     public static IReadOnlyList<long> Ids { get; } = [AmarrMinmatar, CaldariGallente];
 
+    /// <summary>The War HQ systems listed in CCP's Cradle of War expansion notes, with IDs from SDE mapSolarSystems.</summary>
+    public static IReadOnlyList<(long Faction, long System)> Headquarters { get; } =
+    [
+        (FwFactions.AmarrEmpire, 30_002_974), // Mehatoor
+        (FwFactions.CaldariState, 30_045_324), // Onnamon
+        (FwFactions.GallenteFederation, 30_003_788), // Intaki
+        (FwFactions.MinmatarRepublic, 30_002_055), // Amo
+    ];
+
     /// <summary>The two factions of a warzone (empty for an unknown warzone).</summary>
     public static IReadOnlyList<long> FactionsOf(long warzoneId) => FactionsByWarzone.GetValueOrDefault(warzoneId) ?? [];
 

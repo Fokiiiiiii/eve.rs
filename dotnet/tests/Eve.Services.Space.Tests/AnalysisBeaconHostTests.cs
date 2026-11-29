@@ -296,11 +296,11 @@ public sealed class AnalysisBeaconHostTests
         var energyService = new Eve.Host.CharacterEnergyMgrRpcService(
             nowUnixMs: () => rig.Now, persistedCharacterEnergy: director.ReadCharacterEnergyStateAsync);
 
-        static PyList EnergyFields(PyValue value)
+static PyTuple EnergyFields(PyValue value)
         {
             var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(value).Header);
             Assert.Equal(new PyToken("characterenergy.characterEnergyState.CharacterEnergyState"), header.Items[0]);
-            var fields = Assert.IsType<PyList>(header.Items[1]);
+var fields = Assert.IsType<PyTuple>(header.Items[1]);
             Assert.Equal(6, fields.Items.Count);
             Assert.IsType<PyLong>(fields.Items[1]);
             Assert.All(fields.Items.Where((_, index) => index != 1), field =>

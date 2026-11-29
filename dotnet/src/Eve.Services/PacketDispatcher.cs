@@ -37,6 +37,9 @@ public sealed class PacketDispatcher
     /// <summary>Called with a problem worth logging (a failed handler, an unroutable call).</summary>
     public Action<string, Exception?>? OnProblem { get; set; }
 
+    /// <summary>Translates expected refusals from game domains owned by the host.</summary>
+    public Func<Exception, MachoError?>? MapDomainException { get; init; }
+
     /// <summary>
     /// An unknown service, an unknown method and a call with no service are answered with the Macho error the V24.01
     /// server sends for them (a wrapped <c>ServiceNotFound</c> or <c>AttributeError</c>), which the client raises at
@@ -299,6 +302,14 @@ public sealed class PacketDispatcher
             {
                 OnProblem?.Invoke($"{service.Name}.{call.Method}: {ex.GetType().Name}: {ex.Message}", ex);
                 SendError(packet, mappedError, session, service.Name);
+                return true;
+            }
+            var refusal = ex is RpcArgumentException argument
+                ? MachoErrors.CustomNotify(argument.Message)
+                : MapDomainException?.Invoke(ex);
+            if (refusal is not null)
+            {
+                SendError(packet, refusal, session, service.Name);
                 return true;
             }
             if (StrictRpc)

@@ -1,4 +1,5 @@
 using Eve.FactionWarfare;
+using Eve.Sde;
 
 namespace Eve.Host;
 
@@ -19,25 +20,24 @@ internal sealed partial class CharacterServicesComposition
             if (_fwWarzoneHeadquarters is { } loaded)
                 return loaded;
 
-            var factions = FwWarzones.Ids.SelectMany(FwWarzones.FactionsOf).Distinct().ToArray();
-            var rows = await sde.ReadAsync("chrFactions", factions, cancellationToken);
-            var headquarters = new Dictionary<long, long>(rows.Count);
-            foreach (var row in rows)
-            {
-                if (!row.Doc.TryGetProperty("solarSystemID", out var system) ||
-                    !system.TryGetInt64(out var systemId) || systemId <= 0 ||
-                    !headquarters.TryAdd(row.Key, systemId))
-                    throw new InvalidDataException($"Faction {row.Key} has invalid headquarters data in the SDE.");
-            }
-            if (headquarters.Count != factions.Length || factions.Any(faction => !headquarters.ContainsKey(faction)))
-                throw new InvalidDataException("Faction headquarters data is incomplete in the SDE.");
-
-            return _fwWarzoneHeadquarters = headquarters;
+            return _fwWarzoneHeadquarters = await LoadFwWarzoneHeadquartersAsync(sde, cancellationToken);
         }
         finally
         {
             _fwWarzoneNeighborsLock.Release();
         }
+    }
+
+    internal static async ValueTask<IReadOnlyDictionary<long, long>> LoadFwWarzoneHeadquartersAsync(
+        SdeReader sde, CancellationToken cancellationToken)
+    {
+        // factions.solarSystemID identifies a faction's home system, which is different from its War HQ.
+        var headquarters = FwWarzones.Headquarters;
+        var rows = await sde.ReadAsync("mapSolarSystems", headquarters.Select(entry => entry.System), cancellationToken);
+        if (rows.Count != headquarters.Count)
+            throw new InvalidDataException("Faction Warfare headquarters systems are missing from the SDE.");
+
+        return headquarters.ToDictionary(entry => entry.Faction, entry => entry.System);
     }
 
     private async ValueTask<IReadOnlyDictionary<long, IReadOnlyCollection<long>>> ReadFwWarzoneNeighborsAsync(CancellationToken cancellationToken)

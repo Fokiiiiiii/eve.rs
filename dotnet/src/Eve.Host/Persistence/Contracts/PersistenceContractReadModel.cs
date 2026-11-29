@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Eve.Inventory;
 using Eve.Services.Core;
@@ -149,9 +150,9 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         long startSystemId = 0, startRegionId = 0, endSystemId = 0, endRegionId = 0, startConstellationId = 0, endConstellationId = 0;
         var startSystemName = "";
         await using (var command = new NpgsqlCommand($"""
-            SELECT COALESCE(start_system.key, 0),
+            SELECT COALESCE(start_system.key::bigint, 0),
                    COALESCE((start_system.doc->>'regionID')::bigint, 0),
-                   COALESCE(end_system.key, 0),
+                   COALESCE(end_system.key::bigint, 0),
                    COALESCE((end_system.doc->>'regionID')::bigint, 0),
                    COALESCE((start_system.doc->>'constellationID')::bigint, 0),
                    COALESCE((end_system.doc->>'constellationID')::bigint, 0),
@@ -160,16 +161,16 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                    CASE WHEN c.acceptor_id = 0 THEN NULL ELSE c.acceptor_wallet_account_key END,
                    COALESCE(volume_data.volume, 0)
             FROM {_schema}.contract_records AS c
-            LEFT JOIN {_sdeSchema}.npcStations AS start_station ON start_station.key = c.start_station_id
-            LEFT JOIN {_sdeSchema}.mapSolarSystems AS start_system
-                ON start_system.key = NULLIF(start_station.doc->>'solarSystemID', '')::bigint
-            LEFT JOIN {_sdeSchema}.npcStations AS end_station ON end_station.key = c.end_station_id
-            LEFT JOIN {_sdeSchema}.mapSolarSystems AS end_system
-                ON end_system.key = NULLIF(end_station.doc->>'solarSystemID', '')::bigint
+            LEFT JOIN {_sdeSchema}."npcStations" AS start_station ON start_station.key = c.start_station_id::text
+            LEFT JOIN {_sdeSchema}."mapSolarSystems" AS start_system
+                ON start_system.key = start_station.doc->>'solarSystemID'
+            LEFT JOIN {_sdeSchema}."npcStations" AS end_station ON end_station.key = c.end_station_id::text
+            LEFT JOIN {_sdeSchema}."mapSolarSystems" AS end_system
+                ON end_system.key = end_station.doc->>'solarSystemID'
             LEFT JOIN LATERAL (
                 SELECT COALESCE(SUM(NULLIF(item_type.doc->>'volume', '')::numeric * item.quantity), 0) AS volume
                 FROM {_schema}.contract_items AS item
-                LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id
+                LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
                 WHERE item.contract_id = c.contract_id AND item.in_crate
             ) AS volume_data ON TRUE
             WHERE c.contract_id = $1
@@ -206,7 +207,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             SELECT DISTINCT item.type_id, NULLIF(item_type.doc->>'groupID', '')::integer,
                    NULLIF(item_type.doc->>'categoryID', '')::integer
             FROM {_schema}.contract_items AS item
-            LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id
+            LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
             WHERE item.contract_id = $1
             """, connection))
         {
@@ -551,8 +552,8 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                       SELECT 1
                       FROM {_schema}.contract_items AS item
                       JOIN {_inventorySchema}.items AS inventory_item ON inventory_item.id = item.item_id
-                      JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id
-                      JOIN {_sdeSchema}.groups AS item_group ON item_group.key = NULLIF(item_type.doc->>'groupID', '')::bigint
+                      JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
+                      JOIN {_sdeSchema}.groups AS item_group ON item_group.key = item_type.doc->>'groupID'
                       WHERE item.contract_id = c.contract_id AND item.in_crate
                         AND (item_group.doc->>'categoryID')::integer = 9
                         AND inventory_item.blueprint_copy = @wantsCopy
@@ -572,10 +573,10 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                        c.created_at_filetime, c.date_expired_filetime, c.date_accepted_filetime,
                        c.date_completed_filetime, c.num_days, c.start_station_id, c.end_station_id,
                        c.price_isk, c.reward_isk, c.collateral_isk, c.title, c.description,
-                       COALESCE(start_system.key, 0) AS start_system_id,
+                       COALESCE(start_system.key::bigint, 0) AS start_system_id,
                        COALESCE((start_system.doc->>'constellationID')::bigint, 0) AS start_constellation_id,
                        COALESCE((start_system.doc->>'regionID')::bigint, 0) AS start_region_id,
-                       COALESCE(end_system.key, 0) AS end_system_id,
+                       COALESCE(end_system.key::bigint, 0) AS end_system_id,
                        COALESCE((end_system.doc->>'constellationID')::bigint, 0) AS end_constellation_id,
                        COALESCE((end_system.doc->>'regionID')::bigint, 0) AS end_region_id,
                        COALESCE(start_system.doc->'name'->>'en', start_system.doc->>'name', '') AS start_system_name,
@@ -584,16 +585,16 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                        c.issuer_item_flag, c.issuer_wallet_account_key,
                        CASE WHEN c.acceptor_id = 0 THEN NULL ELSE c.acceptor_wallet_account_key END AS acceptor_wallet_key
                 FROM {_schema}.contract_records AS c
-                LEFT JOIN {_sdeSchema}.npcStations AS start_station ON start_station.key = c.start_station_id
-                LEFT JOIN {_sdeSchema}.mapSolarSystems AS start_system
-                    ON start_system.key = NULLIF(start_station.doc->>'solarSystemID', '')::bigint
-                LEFT JOIN {_sdeSchema}.npcStations AS end_station ON end_station.key = c.end_station_id
-                LEFT JOIN {_sdeSchema}.mapSolarSystems AS end_system
-                    ON end_system.key = NULLIF(end_station.doc->>'solarSystemID', '')::bigint
+                LEFT JOIN {_sdeSchema}."npcStations" AS start_station ON start_station.key = c.start_station_id::text
+                LEFT JOIN {_sdeSchema}."mapSolarSystems" AS start_system
+                    ON start_system.key = start_station.doc->>'solarSystemID'
+                LEFT JOIN {_sdeSchema}."npcStations" AS end_station ON end_station.key = c.end_station_id::text
+                LEFT JOIN {_sdeSchema}."mapSolarSystems" AS end_system
+                    ON end_system.key = end_station.doc->>'solarSystemID'
                 LEFT JOIN LATERAL (
                     SELECT COALESCE(SUM(NULLIF(item_type.doc->>'volume', '')::numeric * item.quantity), 0) AS volume
                     FROM {_schema}.contract_items AS item
-                    LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id
+                    LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
                     WHERE item.contract_id = c.contract_id AND item.in_crate
                 ) AS volume_data ON TRUE
                 WHERE c.status = 0 AND c.date_expired_filetime >= @now
@@ -607,11 +608,11 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                   AND (@contractType IN (0, 11) OR (@contractType = 10 AND c.contract_type IN (1, 2)) OR c.contract_type = @contractType)
                   AND (@issuer = 0 OR c.issuer_id = @issuer OR c.issuer_corporation_id = @issuer)
                   AND (@startLocation = 0 OR (@startKind = 0 AND c.start_station_id = @startLocation)
-                       OR (@startKind = 1 AND start_system.key = @startLocation)
+                       OR (@startKind = 1 AND start_system.key = @startLocation::text)
                        OR (@startKind = 2 AND (start_system.doc->>'constellationID')::bigint = @startLocation)
                        OR (@startKind = 3 AND (start_system.doc->>'regionID')::bigint = @startLocation))
                   AND (@endLocation = 0 OR (@endKind = 0 AND c.end_station_id = @endLocation)
-                       OR (@endKind = 1 AND end_system.key = @endLocation)
+                       OR (@endKind = 1 AND end_system.key = @endLocation::text)
                        OR (@endKind = 2 AND (end_system.doc->>'constellationID')::bigint = @endLocation)
                        OR (@endKind = 3 AND (end_system.doc->>'regionID')::bigint = @endLocation))
                   AND (@minPrice IS NULL OR c.price_isk >= @minPrice)
@@ -629,22 +630,22 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                   AND (@itemCategory = 0 OR EXISTS (
                       SELECT 1
                       FROM {_schema}.contract_items AS item
-                      JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id
-                      JOIN {_sdeSchema}.groups AS item_group ON item_group.key = NULLIF(item_type.doc->>'groupID', '')::bigint
+                      JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
+                      JOIN {_sdeSchema}.groups AS item_group ON item_group.key = item_type.doc->>'groupID'
                       WHERE item.contract_id = c.contract_id
                         AND (item_group.doc->>'categoryID')::integer = @itemCategory
                   ))
                   AND (@itemGroup = 0 OR EXISTS (
                       SELECT 1
                       FROM {_schema}.contract_items AS item
-                      JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id
+                      JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
                       WHERE item.contract_id = c.contract_id
                         AND (item_type.doc->>'groupID')::integer = @itemGroup
                   ))
                   AND (@itemTypeName = '' OR EXISTS (
                       SELECT 1
                       FROM {_schema}.contract_items AS item
-                      JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id
+                      JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
                       WHERE item.contract_id = c.contract_id
                         AND strpos(lower(COALESCE(item_type.doc->'name'->>'en', item_type.doc->>'name', '')), lower(@itemTypeName)) > 0
                   ))
@@ -763,15 +764,15 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         if (typeIds.Length > 0)
         {
             await using var command = new NpgsqlCommand($"""
-                SELECT item_type.key,
+                SELECT item_type.key::integer,
                        (item_type.doc->>'groupID')::integer,
                        (item_group.doc->>'categoryID')::integer
                 FROM {_sdeSchema}.types AS item_type
                 LEFT JOIN {_sdeSchema}.groups AS item_group
-                    ON item_group.key = NULLIF(item_type.doc->>'groupID', '')::bigint
+                    ON item_group.key = item_type.doc->>'groupID'
                 WHERE item_type.key = ANY(@typeIds)
                 """, connection);
-            command.Parameters.AddWithValue("typeIds", typeIds);
+            command.Parameters.AddWithValue("typeIds", Array.ConvertAll(typeIds, id => id.ToString(CultureInfo.InvariantCulture)));
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
                 typeMetadata[reader.GetInt32(0)] = (reader.GetInt32(1), reader.IsDBNull(2) ? 0 : reader.GetInt32(2));

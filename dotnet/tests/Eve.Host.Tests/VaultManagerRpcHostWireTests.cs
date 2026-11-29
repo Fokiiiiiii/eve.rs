@@ -41,11 +41,34 @@ public partial class HostServerTests
         Assert.Equal(MachoMessage.CallRsp, emptyResponse.Type);
         Assert.Equal(new PyLong(0), Result(MarshalCodec.Decode(empty.Payload)));
 
-        var unsupported = await Invoke(3, new PyBytes(Encoding.UTF8.GetBytes("ISK")));
-        var unsupportedResponse = Assert.IsType<MachoPacket>(
-            MachoPacket.Decode(MarshalCodec.Decode(unsupported.Payload)));
-        Assert.Equal(MachoMessage.ErrorResponse, unsupportedResponse.Type);
         Assert.Equal(2, callbacks.Calls);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("ISK")]
+    public async Task Vault_manager_refuses_invalid_currency_as_a_client_user_error(string? currency)
+    {
+        var callbacks = new VaultBalanceCallbacks(12_345);
+        var problems = new List<string>();
+        Start(
+            configure: registry => registry.Register(new VaultManagerService(callbacks)),
+            onProblem: (message, _) => problems.Add(message),
+            sessionOpened: session => session.UserId = 9001);
+
+        using var front = await Handshaken(await ConnectAsync());
+        var open = Open();
+        await front.SendAsync(open);
+        _ = await front.ReceiveAsync();
+
+        PyValue[] args = currency is null ? [] : [new PyBytes(Encoding.UTF8.GetBytes(currency))];
+        await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
+            Packets.Call(open, 1, "vaultManager", "get_account_balance", args))));
+        var reply = Assert.IsType<Send>(await front.ReceiveAsync());
+        AssertWrappedError(reply, MachoErrors.UserErrorClass, "CustomNotify");
+        AssertWrappedError(reply, MachoErrors.UserErrorClass, "Only PLX account balances are supported.");
+        Assert.Equal(0, callbacks.Calls);
+        Assert.Empty(problems);
     }
 
     private sealed class VaultBalanceCallbacks(long balance) : IVaultManagerCallbacks

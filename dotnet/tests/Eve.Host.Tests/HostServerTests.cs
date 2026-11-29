@@ -62,7 +62,12 @@ public partial class HostServerTests : IAsyncLifetime
         configure?.Invoke(registry);
         var config = GlobalConfig.Build(Options);
         registry.Register(new MachoNetService(new Info(registry, config), now));
-        var dispatcher = new PacketDispatcher(registry, now) { StrictRpc = strictRpc, OnProblem = onProblem };
+        var dispatcher = new PacketDispatcher(registry, now)
+        {
+            StrictRpc = strictRpc,
+            OnProblem = onProblem,
+            MapDomainException = HostRpcErrors.Map,
+        };
         var encoded = MarshalCodec.Encode(config);
         _server = new HostServer(
             new HostOptions { MaxFrontConnections = maxConnections, MaxPendingPacketsPerSession = maxPending, MaxPendingBytesPerSession = maxPendingBytes, MaxQueuedOutboundBytesPerSession = maxOutboundBytes, SsoTokenVerifier = ssoTokenVerifier, Log = message => { lock (_log) { _log.Add(message); } }, SessionOpened = sessionOpened, SessionClosedAsync = sessionClosed },

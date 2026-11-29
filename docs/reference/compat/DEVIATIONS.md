@@ -1,5 +1,9 @@
 # Deviations from the reference server
 
+## Tournament fleet consent without a nomination (2026-11-29)
+
+The client calls `ExecuteMemberChange()` after confirming a fleet boss change (`eve/client/script/ui/extras/tourneyUISvc.py:44`). EveJS acknowledges the call without tournament state (`server/src/services/tournament/tourneyMgrService.js:130-134`). eve.rs requires a pending nomination for the same session and sends a `UserError` if it no longer exists. A PostgreSQL wire regression covers both a successful consent and a replay after the nomination is consumed.
+
 ## Industry validation error values (2026-11-29)
 
 EveJS builds each `IndustryValidationError` entry as a `(KeyVal(value, name), args)` tuple (`server/src/services/industry/industryPayloads.js:69-90`). eve.rs sends the same tuple with an `industry.const.Error` member. The client deduplicates by `error.value` and compares the object itself with `industry.Error` members to choose a localized label (`industry/const.py:52-96`, `eve/client/script/ui/shared/industry/views/industryTooltips.py:135-139,413-416`, `eve/common/script/util/industryCommon.py:57-155`). The new Host wire test checks the encoded enum and arguments; the graphical tooltip has not been verified.
@@ -4877,6 +4881,7 @@ donation sections it marks outdated. Design: `docs/project/FW_DESIGN.md`.
   with `OnFacWarDungeonCompleted(true, attackerFaction)`, the defenders' capture with `(false, occupier)` (client `fwWarzoneSvc.py`), and the
   victory point state (`OnVictoryPointStateUpdated`, client `fwVictoryPointSvc.py`) with the attacker points against the 75,000 threshold.
   `fwVictoryPointMgr.GetAllVictoryPointStates` and `GetLocalVictoryPointState` now read the store (before: empty).
+  Both replies and the notification encode the `VictoryPointState` constructor arguments as a tuple, as EveJS does (`fwVictoryPointMgrService.js:50-59`, `marshal.js:345-348`). The V24.01 client rejected a list with `TypeError: argument list must be a tuple`.
    Per-pilot credit (project rule): the winning side's pilots inside the complex when its timer ends (the same presence as the timer) split the
    complex's victory points evenly, rounded down, and each row is added to `fw_pilot_daily` in the tick's transaction (`GetStats_Character` reads it).
    A defenders' capture credits the defending pilots the same way. The wiki gives the points to the complex, not to a pilot; the split is ours.
@@ -5988,6 +5993,7 @@ posMgr.GetControlTowers and UnanchorStructure now cost 10 weighted per-session u
 ## Vault manager PLEX balance budget (2026-10-23)
 
 vaultManager.get_account_balance now costs 10 weighted per-session units. The RPC accepts only PLEX and the callback receives the authenticated account ID from the session, never a client-selected owner. `DispatchGoldenTests.Vault_manager_balance_reads_use_a_named_per_session_budget` covers repeated reads.
+The V24.01 caller always passes `PLX_CURRENCY` (`vgs/client/vgsClient.py:29-31`). EveJS returns zero for an unsupported or missing currency (`server/src/services/account/vaultManagerService.js:20-30`); eve.rs reports a `UserError` so invalid input is distinguishable from a valid balance of zero.
 `invbroker.GetAssetWorth` now costs 10 weighted per-session units because it traverses the character's full owned-item set; ordinary inventory reads remain at 2 units. The dispatcher regression verifies the asset valuation call exhausts the configured budget.
 
 `invbroker.ListByFlags` now refuses more than 500 raw flags with `INVENTORY_BULK_LIMIT_EXCEEDED` before reading inventory contents; the client supplies a small sequence of inventory flags. `InventoryRpcFixTests.ListByFlags_refuses_more_than_500_requested_flags` covers the refusal.

@@ -250,10 +250,10 @@ public sealed class FactionActivityRpcServicesTests
         session.Set("solarsystemid2", new PyInt(30000142));
 
         var allPoints = Assert.IsType<PyDict>(await points.CallAsync(Call(points, "GetAllVictoryPointStates", session)));
-        var pointObject = Assert.IsType<PyObjectEx>(Assert.Single(allPoints.Entries).Value);
+        var pointObject = Assert.IsType<PyObjectEx>(Assert.Single(allPoints.Entries, entry => entry.Key == new PyInt(30000142)).Value);
         Assert.Equal(ObjectExKind.Ex1, pointObject.Kind);
         Assert.Equal(new PyToken("factionwarfare.victoryPointState.VictoryPointState"), Assert.IsType<PyTuple>(pointObject.Header).Items[0]);
-        Assert.Equal(new PyList([new PyInt(125), new PyInt(75000)]), Assert.IsType<PyTuple>(pointObject.Header).Items[1]);
+        Assert.Equal(Py.Tuple(new PyInt(125), new PyInt(75000)), Assert.IsType<PyTuple>(pointObject.Header).Items[1]);
         var localPoint = Assert.IsType<PyList>(await points.CallAsync(Call(points, "GetLocalVictoryPointState", session)));
         Assert.Equal(new PyInt(30000142), localPoint.Items[0]);
         Assert.Equal(pointObject, localPoint.Items[1]);

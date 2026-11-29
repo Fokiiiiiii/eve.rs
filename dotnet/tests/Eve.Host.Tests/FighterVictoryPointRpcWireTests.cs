@@ -111,16 +111,25 @@ public partial class HostServerTests
 
         var all = Assert.IsType<PyDict>(await Call("GetAllVictoryPointStates", 1));
         Assert.Equal(2, all.Entries.Count);
-        var localState = all.Entries.Single(entry => entry.Key == new PyInt(localSystemId)).Value;
-        Assert.Equal(ObjectExKind.Ex1, Assert.IsType<PyObjectEx>(localState).Kind);
-        var remoteState = all.Entries.Single(entry => entry.Key == new PyInt(remoteSystemId)).Value;
-        Assert.Equal(new PyList([new PyReal(300.5), new PyInt(80_000)]),
-            Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(remoteState).Header).Items[1]);
+        var localState = Assert.Single(all.Entries, entry => entry.Key == new PyInt(localSystemId)).Value;
+        var remoteState = Assert.Single(all.Entries, entry => entry.Key == new PyInt(remoteSystemId)).Value;
+        AssertState(localState, new PyInt(125), new PyInt(75_000));
+        AssertState(remoteState, new PyReal(300.5), new PyInt(80_000));
 
         var local = Assert.IsType<PyList>(await Call("GetLocalVictoryPointState", 2));
         Assert.Equal(new PyInt(localSystemId), local.Items[0]);
         Assert.Equal(localState, local.Items[1]);
         Assert.Equal(2, reads);
+
+        static void AssertState(PyValue value, PyValue score, PyValue threshold)
+        {
+            var state = Assert.IsType<PyObjectEx>(value);
+            Assert.Equal(ObjectExKind.Ex1, state.Kind);
+            var header = Assert.IsType<PyTuple>(state.Header);
+            Assert.Equal(2, header.Items.Count);
+            Assert.Equal(new PyToken("factionwarfare.victoryPointState.VictoryPointState"), header.Items[0]);
+            Assert.Equal(Py.Tuple(score, threshold), Assert.IsType<PyTuple>(header.Items[1]));
+        }
     }
 
     private sealed class WireFixtureFighters : ISpaceFighters

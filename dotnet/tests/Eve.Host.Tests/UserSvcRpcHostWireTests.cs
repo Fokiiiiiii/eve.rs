@@ -328,12 +328,14 @@ public partial class HostServerTests
         Assert.Equal("User token issuance is not wired on this host.", problems[1].Error!.Message);
 
         openedSession.UserId = 7;
-        Assert.Contains("Unhandled error", ErrorText(await SendCall(
+        AssertWrappedError(await SendCall("ClaimRedeemTokens", []),
+            MachoErrors.UserErrorClass, "A positive character ID is required.");
+        AssertWrappedError(await SendCall(
             "ClaimRedeemTokens",
             [new PyList([]), new PyInt(0)],
-            ("useHomeStation", PyBool.False))));
-        Assert.IsType<ArgumentException>(problems[2].Error);
-        Assert.Equal("A positive character ID is required. (Parameter 'value')", problems[2].Error!.Message);
+            ("useHomeStation", PyBool.False)),
+            MachoErrors.UserErrorClass, "A positive character ID is required.");
+        Assert.Equal(2, problems.Count);
     }
 
     private sealed class WireRedeemCallbacks : IRedeemCallbacks

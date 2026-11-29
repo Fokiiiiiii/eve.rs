@@ -385,13 +385,12 @@ public sealed partial class RedeemService(IRedeemCallbacks callbacks, Func<long,
             ? userId
             : throw new UnauthorizedAccessException("An authenticated account is required to access redeeming items.");
 
-    private static long PositiveId(PyValue value)
+    private static long PositiveId(PyValue value) => value switch
     {
-        var number = JsSemantics.ToNumber(value);
-        return double.IsFinite(number) && number > 0 && number == Math.Truncate(number) && number < long.MaxValue
-            ? (long)number
-            : throw new ArgumentException("A positive character ID is required.", nameof(value));
-    }
+        PyInt { Value: > 0 } id => id.Value,
+        PyLong { Value: > 0 } id => id.Value,
+        _ => throw new RpcArgumentException("A positive character ID is required."),
+    };
 }
 
 
@@ -410,7 +409,7 @@ public sealed partial class VaultManagerService(IVaultManagerCallbacks callbacks
     {
         // the client sends the currency as a byte string (PyBytes), as its other text arguments (JsSemantics.StringValue)
         if (Eve.Macho.JsSemantics.StringValue(call.Arg(0)) != "PLX")
-            throw new NotSupportedException("Only PLX account balances are supported.");
+            throw new RpcArgumentException("Only PLX account balances are supported.");
 
         var authenticatedUserId = call.Session.UserId is { } userId && userId > 0
             ? userId

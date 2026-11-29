@@ -143,7 +143,8 @@ public sealed partial class PersistenceTournamentMatches
         {
             pending.Parameters.AddWithValue(candidate); pending.Parameters.AddWithValue(session.SessionId);
             await using var row = await pending.ExecuteReaderAsync(ct);
-            if (!await row.ReadAsync(ct)) throw new InvalidOperationException("No active fleet nomination for this session.");
+            if (!await row.ReadAsync(ct))
+                throw new MachoWrappedException(MachoErrors.CustomNotify("There is no active fleet nomination for this session."));
             matchId = row.GetInt64(0); team = row.GetInt32(1); fleetId = row.GetInt64(2);
         }
         await EnsureTeamUnlockedForConsentAsync(connection, tx, matchId, team, ct);

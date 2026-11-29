@@ -216,6 +216,13 @@ public sealed class TournamentMatchActionTests
             Assert.Equal(303L, await Scalar($"SELECT red_captain_id FROM {schema}.matches WHERE id={consentMatch}"));
             Assert.Equal(500L, await Scalar($"SELECT red_fleet_id FROM {schema}.matches WHERE id={consentMatch}"));
             Assert.Equal(0L, await Scalar($"SELECT count(*) FROM {schema}.fleet_nominations WHERE match_id={consentMatch}"));
+            var noNomination = await ExecuteMemberChange(nominee);
+            Assert.Equal(MachoMessage.ErrorResponse, ResponseCode(noNomination));
+            var error = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(noNomination).Args).Items[4]);
+            var wrapped = Assert.IsType<PySubStream>(Assert.Single(Assert.IsType<PyTuple>(error.Items[2]).Items));
+            var userError = new MachoError(MachoErrorType.WrappedException, Assert.IsType<PyObjectEx>(wrapped.Decoded));
+            Assert.Equal(MachoErrors.UserErrorClass, userError.ClassName);
+            Assert.Equal("CustomNotify", userError.UserErrorMessage);
             await events.PumpAsync();
             Assert.Equal(rosterUpdatesBeforeConsent + 1, Notifications(sink).Count(x => x.Name == "ProcessTournamentMatchUpdate"));
             var matchUpdates = Notifications(sink).Where(x => x.Name == "ProcessTournamentMatchUpdate")

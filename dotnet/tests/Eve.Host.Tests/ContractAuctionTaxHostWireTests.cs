@@ -38,9 +38,9 @@ public sealed partial class HostServerTests
         await Eve.Events.EventBus.MigrateAsync(source, eventsSchema);
         await using (var createSde = source.CreateCommand($"""
             CREATE SCHEMA "{sdeSchema}";
-            CREATE TABLE "{sdeSchema}".npcStations (key bigint PRIMARY KEY, doc jsonb NOT NULL);
-            CREATE TABLE "{sdeSchema}".mapSolarSystems (key bigint PRIMARY KEY, doc jsonb NOT NULL);
-            CREATE TABLE "{sdeSchema}".types (key bigint PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}"."npcStations" (key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}"."mapSolarSystems" (key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}".types (key text PRIMARY KEY, doc jsonb NOT NULL);
             """))
             await createSde.ExecuteNonQueryAsync();
         try

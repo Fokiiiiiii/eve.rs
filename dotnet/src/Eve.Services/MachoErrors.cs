@@ -32,6 +32,9 @@ public sealed class MachoWrappedException(MachoError error, string message = "Wr
     public MachoError Error { get; } = error;
 }
 
+/// <summary>A validation failure caused by the arguments supplied by an RPC caller.</summary>
+public sealed class RpcArgumentException(string message) : ArgumentException(message);
+
 /// <summary>The wrapped-exception payloads the client understands.</summary>
 public static class MachoErrors
 {
@@ -70,6 +73,8 @@ public static class MachoErrors
 
     public static MachoError UserError(string message, params (string Name, PyValue Value)[] values) =>
         new(MachoErrorType.WrappedException, UserErrorPayload(message, [.. values.Select(v => Entry(v.Name, v.Value))]));
+
+    public static MachoError CustomNotify(string message) => UserError("CustomNotify", ("notify", new PyStr(message)));
 
     public static MachoError WrongMachoNode(long payload = 0) =>
         new(MachoErrorType.WrappedException, WrappedObject(WrongMachoNodeClass, [], [Entry("payload", new PyInt(payload))]));

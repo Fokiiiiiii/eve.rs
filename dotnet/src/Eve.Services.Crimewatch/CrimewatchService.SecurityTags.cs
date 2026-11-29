@@ -14,7 +14,7 @@ public sealed partial class CrimewatchService
         var clientStatus = NumberValue(call.Arg(1));
         if (requestedStatus is not { } requested || clientStatus is not { } current ||
             !double.IsFinite(requested) || !double.IsFinite(current))
-            throw new ArgumentException("Security tag exchange requires finite target and current security statuses.");
+            throw new RpcArgumentException("Security tag exchange requires finite target and current security statuses.");
         var apply = ApplySecurityTagsAsync
             ?? throw new InvalidOperationException("Security tag exchange is not configured.");
         await apply(call, requested, current, call.Cancellation);

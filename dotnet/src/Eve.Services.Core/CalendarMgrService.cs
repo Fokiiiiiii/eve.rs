@@ -579,7 +579,7 @@ internal static class CalendarWire
     {
         PyInt number => number.Value,
         PyLong number => number.Value,
-        _ => throw new ArgumentException("Calendar RPC expected an integer argument."),
+        _ => throw new RpcArgumentException("Calendar RPC expected an integer argument."),
     };
 
     private static int? NullableInt(PyValue value) => value switch
@@ -587,14 +587,14 @@ internal static class CalendarWire
         PyNone => null,
         PyInt number => checked((int)number.Value),
         PyLong number => checked((int)number.Value),
-        _ => throw new ArgumentException("Calendar RPC expected an integer or None."),
+        _ => throw new RpcArgumentException("Calendar RPC expected an integer or None."),
     };
 
     private static string StringValue(PyValue value) => value switch
     {
         var text when Eve.Macho.JsSemantics.StringValue(text) is not null => Eve.Macho.JsSemantics.StringValue(text)!,
         PyNone => string.Empty,
-        _ => throw new ArgumentException("Calendar RPC expected text."),
+        _ => throw new RpcArgumentException("Calendar RPC expected text."),
     };
 
     public static IReadOnlyList<long> CharacterIds(PyValue value)
@@ -604,7 +604,7 @@ internal static class CalendarWire
         {
             PyList list => list.Items,
             PyTuple tuple => tuple.Items,
-            _ => throw new ArgumentException("Calendar RPC expected a character ID list."),
+            _ => throw new RpcArgumentException("Calendar RPC expected a character ID list."),
         };
         return values.Select(LongValue).Where(id => id > 0).Distinct().ToArray();
     }

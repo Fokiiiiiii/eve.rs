@@ -610,6 +610,7 @@ internal static class HostComposition
         var dispatcher = new PacketDispatcher(registry, now)
         {
             StrictRpc = settings.StrictRpc,
+            MapDomainException = HostRpcErrors.Map,
             MaxExpensiveRpcUnitsPerMinute = int.Parse(HostConfiguration.Env("EVE_MAX_EXPENSIVE_RPC_UNITS_PER_MINUTE", "160"), System.Globalization.CultureInfo.InvariantCulture),
         };
         dispatcher.OnProblem = (message, error) =>

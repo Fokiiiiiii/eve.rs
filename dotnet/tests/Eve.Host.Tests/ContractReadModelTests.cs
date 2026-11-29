@@ -812,10 +812,10 @@ public sealed class ContractReadModelTests
         await PgItemStore.MigrateAsync(source, inventorySchema);
         await using (var createSde = source.CreateCommand($"""
             CREATE SCHEMA "{sdeSchema}";
-            CREATE TABLE "{sdeSchema}".npcStations (ord integer NOT NULL, key bigint PRIMARY KEY, doc jsonb NOT NULL);
-            CREATE TABLE "{sdeSchema}".mapSolarSystems (ord integer NOT NULL, key bigint PRIMARY KEY, doc jsonb NOT NULL);
-            CREATE TABLE "{sdeSchema}".types (ord integer NOT NULL, key bigint PRIMARY KEY, doc jsonb NOT NULL);
-            CREATE TABLE "{sdeSchema}".groups (ord integer NOT NULL, key bigint PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}"."npcStations" (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}"."mapSolarSystems" (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}".types (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}".groups (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
             """))
         {
             await createSde.ExecuteNonQueryAsync();
@@ -848,12 +848,12 @@ public sealed class ContractReadModelTests
                 await items.ExecuteNonQueryAsync();
             }
             await using (var seedSde = source.CreateCommand($$$"""
-                INSERT INTO "{{{sdeSchema}}}".npcStations (ord, key, doc)
-                VALUES (0, 6001, '{"solarSystemID":30000001}'::jsonb),
-                       (1, 6002, '{"solarSystemID":30000002}'::jsonb);
-                INSERT INTO "{{{sdeSchema}}}".mapSolarSystems (ord, key, doc)
-                VALUES (0, 30000001, '{"constellationID":20000001,"regionID":10000001,"securityStatus":0.8,"name":{"en":"Solar System"}}'::jsonb),
-                       (1, 30000002, '{"constellationID":20000002,"regionID":10000002,"securityStatus":0.2,"name":{"en":"Other System"}}'::jsonb);
+                INSERT INTO "{{{sdeSchema}}}"."npcStations" (ord, key, doc)
+                VALUES (0, '6001', '{"solarSystemID":30000001}'::jsonb),
+                       (1, '6002', '{"solarSystemID":30000002}'::jsonb);
+                INSERT INTO "{{{sdeSchema}}}"."mapSolarSystems" (ord, key, doc)
+                VALUES (0, '30000001', '{"constellationID":20000001,"regionID":10000001,"securityStatus":0.8,"name":{"en":"Solar System"}}'::jsonb),
+                       (1, '30000002', '{"constellationID":20000002,"regionID":10000002,"securityStatus":0.2,"name":{"en":"Other System"}}'::jsonb);
                 INSERT INTO "{{{sdeSchema}}}".types (ord, key, doc)
                 VALUES (0, 34, '{"groupID":300,"volume":5,"name":{"en":"Rifter"}}'::jsonb),
                        (1, 35, '{"groupID":301,"volume":10,"name":{"en":"Other"}}'::jsonb);

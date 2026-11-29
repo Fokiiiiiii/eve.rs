@@ -25,10 +25,10 @@ public sealed partial class HostServerTests
         await PgItemStore.MigrateAsync(source, inventorySchema);
         await using (var createSde = source.CreateCommand($"""
             CREATE SCHEMA "{sdeSchema}";
-            CREATE TABLE "{sdeSchema}".npcStations (ord integer NOT NULL, key bigint PRIMARY KEY, doc jsonb NOT NULL);
-            CREATE TABLE "{sdeSchema}".mapSolarSystems (ord integer NOT NULL, key bigint PRIMARY KEY, doc jsonb NOT NULL);
-            CREATE TABLE "{sdeSchema}".types (ord integer NOT NULL, key bigint PRIMARY KEY, doc jsonb NOT NULL);
-            CREATE TABLE "{sdeSchema}".groups (ord integer NOT NULL, key bigint PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}"."npcStations" (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}"."mapSolarSystems" (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}".types (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}".groups (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
             """))
             await createSde.ExecuteNonQueryAsync();
 
@@ -68,14 +68,14 @@ public sealed partial class HostServerTests
                 await transaction.CommitAsync();
             }
             await using (var seedSde = source.CreateCommand($$$"""
-                INSERT INTO "{{{sdeSchema}}}".npcStations (ord, key, doc)
-                VALUES (0, 3001, '{"solarSystemID":30000001}'::jsonb);
-                INSERT INTO "{{{sdeSchema}}}".mapSolarSystems (ord, key, doc)
-                VALUES (0, 30000001, '{"constellationID":20000001,"regionID":10000001,"securityStatus":0.8,"name":{"en":"System"}}'::jsonb);
+                INSERT INTO "{{{sdeSchema}}}"."npcStations" (ord, key, doc)
+                VALUES (0, '3001', '{"solarSystemID":30000001}'::jsonb);
+                INSERT INTO "{{{sdeSchema}}}"."mapSolarSystems" (ord, key, doc)
+                VALUES (0, '30000001', '{"constellationID":20000001,"regionID":10000001,"securityStatus":0.8,"name":{"en":"System"}}'::jsonb);
                 INSERT INTO "{{{sdeSchema}}}".types (ord, key, doc)
-                VALUES (0, 34, '{"groupID":300,"volume":10,"name":{"en":"Blueprint"}}'::jsonb);
+                VALUES (0, '34', '{"groupID":300,"volume":10,"name":{"en":"Blueprint"}}'::jsonb);
                 INSERT INTO "{{{sdeSchema}}}".groups (ord, key, doc)
-                VALUES (0, 300, '{"categoryID":9}'::jsonb);
+                VALUES (0, '300', '{"categoryID":9}'::jsonb);
                 """))
                 await seedSde.ExecuteNonQueryAsync();
 
@@ -85,11 +85,13 @@ public sealed partial class HostServerTests
             var open = Open();
             await front.SendAsync(open);
             _ = await front.ReceiveAsync();
-            async Task<PyObject> Search(uint callId, int searchHint)
+            async Task<PyObject> Search(uint callId, int? searchHint = null)
             {
+                var kwargs = searchHint is { } hint
+                    ? Eve.Services.Py.Dict(("machoVersion", new PyInt(1)), ("searchHint", new PyInt(hint)))
+                    : Eve.Services.Py.Dict(("machoVersion", new PyInt(1)));
                 await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
-                    Packets.CallWithKwargs(open, callId, "contractProxy", "SearchContracts", new PyTuple([]),
-                        Eve.Services.Py.Dict(("machoVersion", new PyInt(1)), ("searchHint", new PyInt(searchHint)))))));
+                    Packets.CallWithKwargs(open, callId, "contractProxy", "SearchContracts", new PyTuple([]), kwargs))));
                 while (true)
                 {
                     var reply = Assert.IsType<Send>(await front.ReceiveAsync());
@@ -135,6 +137,9 @@ public sealed partial class HostServerTests
                 Assert.Equal(new PyInt(5), detailItemFields["licensedProductionRunsRemaining"]);
                 break;
             }
+
+            var unfiltered = Assert.IsType<PyList>(Field(await Search(4), "contracts"));
+            Assert.Equal([9057L, 9058L], unfiltered.Items.Cast<PyObject>().Select(ContractId).Order());
         }
         finally
         {

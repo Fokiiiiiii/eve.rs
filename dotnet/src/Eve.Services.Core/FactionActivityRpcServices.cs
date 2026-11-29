@@ -313,7 +313,7 @@ public sealed class FwVictoryPointMgrService(FwVictoryPointRpcCallbacks? callbac
 
     public static PyValue StatePayload(FwVictoryPointState state) => new PyObjectEx(
         ObjectExKind.Ex1,
-        new PyTuple([new PyToken(VictoryPointStateClass), new PyList([Number(state.Score), Number(state.Threshold)])]),
+        Py.Tuple(new PyToken(VictoryPointStateClass), Py.Tuple(Number(state.Score), Number(state.Threshold))),
         [],
         []);
 

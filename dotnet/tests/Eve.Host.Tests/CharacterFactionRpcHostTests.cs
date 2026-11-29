@@ -35,7 +35,7 @@ public partial class HostServerTests
             ObjectExKind.Ex1,
             Py.Tuple(
                 new PyToken("characterenergy.characterEnergyState.CharacterEnergyState"),
-                Py.List(
+                Py.Tuple(
                     new PyReal(100),
                     new PyLong(Py.FileTimeFromUnixMs(FixedNowMs)),
                     new PyReal(1),

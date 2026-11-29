@@ -286,7 +286,7 @@ public sealed class CompatibilityRpcServiceTests
 
             var session = Session(20);
             var energy = Assert.IsType<PyObjectEx>(await new CharacterEnergyMgrRpcService(cache, () => now).CallAsync(Call("GetMyEnergyState", session)));
-            var energyFields = Assert.IsType<PyList>(Assert.IsType<PyTuple>(energy.Header).Items[1]);
+var energyFields = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(energy.Header).Items[1]);
             Assert.Equal(new PyReal(22), energyFields.Items[0]);
             var enabled = Assert.IsType<PyDict>(await new ShipCosmeticsMgrRpcService(cache, cache, nowUnixMs: () => now)
                 .CallAsync(Call("GetEnabledCosmetics", session, new PyInt(55))));

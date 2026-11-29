@@ -58,6 +58,54 @@ public partial class HostServerTests
         Assert.Equal(new PyInt(FwFactions.AmarrEmpire), FwGet(FwFields(local.Items[1]), "occupierID"));
     }
 
+    [PgFact]
+    public async Task Warzone_headquarters_RPC_reads_war_HQ_systems_when_the_SDE_has_no_legacy_faction_table()
+    {
+        var connectionString = Eve.Data.PgConnection.ForTest(
+            Environment.GetEnvironmentVariable("EVE_PG_URL") ?? throw new InvalidOperationException("EVE_PG_URL is required."));
+        await using var source = Npgsql.NpgsqlDataSource.Create(connectionString);
+        var schema = "fw_hq_" + Guid.NewGuid().ToString("N")[..12];
+        await using (var seed = source.CreateCommand($$$"""
+            CREATE SCHEMA "{{{schema}}}";
+            CREATE TABLE "{{{schema}}}"."mapSolarSystems" (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
+            INSERT INTO "{{{schema}}}"."mapSolarSystems" VALUES
+                (0, '30045324', '{"name":{"en":"Onnamon"}}'),
+                (1, '30002055', '{"name":{"en":"Amo"}}'),
+                (2, '30002974', '{"name":{"en":"Mehatoor"}}'),
+                (3, '30003788', '{"name":{"en":"Intaki"}}'),
+                (4, '30000145', '{"name":{"en":"New Caldari"}}');
+            CREATE TABLE "{{{schema}}}"."factions" (ord bigint NOT NULL, key text PRIMARY KEY, doc jsonb NOT NULL);
+            INSERT INTO "{{{schema}}}"."factions" VALUES (0, '500001', '{"solarSystemID":30000145}');
+            """))
+            await seed.ExecuteNonQueryAsync();
+        try
+        {
+            var sde = new Eve.Sde.SdeReader(source, schema);
+            Start(configure: registry => registry.Register(new FwWarzoneSolarsystemHostService(
+                _ => throw new InvalidOperationException("Occupation data is not needed for headquarters."),
+                _ => throw new InvalidOperationException("Adjacency data is not needed for headquarters."),
+                cancellation => CharacterServicesComposition.LoadFwWarzoneHeadquartersAsync(sde, cancellation))));
+            using var front = await Handshaken(await ConnectAsync());
+            var open = Open();
+            await front.SendAsync(open);
+            _ = await front.ReceiveAsync();
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
+                Packets.Call(open, 1, "fwWarzoneSolarsystem", "GetHQSystemIDs", []))));
+            var reply = Assert.IsType<Send>(await front.ReceiveAsync());
+            var headquarters = Assert.IsType<PyDict>(Result(MarshalCodec.Decode(reply.Payload)));
+            Assert.Equal(4, headquarters.Entries.Count);
+            Assert.Equal(new PyInt(30_045_324), FwGet(headquarters, new PyInt(FwFactions.CaldariState)));
+            Assert.Equal(new PyInt(30_002_055), FwGet(headquarters, new PyInt(FwFactions.MinmatarRepublic)));
+            Assert.Equal(new PyInt(30_002_974), FwGet(headquarters, new PyInt(FwFactions.AmarrEmpire)));
+            Assert.Equal(new PyInt(30_003_788), FwGet(headquarters, new PyInt(FwFactions.GallenteFederation)));
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"""DROP SCHEMA "{schema}" CASCADE""");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
     [Fact]
     public async Task Faction_warfare_warzone_calls_use_real_host_wire_shapes_and_sde_adjacency_values()
     {

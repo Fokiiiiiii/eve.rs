@@ -64,6 +64,9 @@ public partial class HostServerTests
         static MachoPacket Envelope(Send reply) =>
             Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(reply.Payload)));
 
+        var missingStanceArguments = await Invoke(7, "shipStanceMgr", "SetShipStance");
+        AssertWrappedError(missingStanceArguments, MachoErrors.UserErrorClass, "CustomNotify");
+
         var eligible = await Invoke(2, "starterShipcasterTravelMgr", "CanCharacterJump");
         Assert.Equal(MachoMessage.CallRsp, Envelope(eligible).Type);
         Assert.Same(PyBool.False, Result(MarshalCodec.Decode(eligible.Payload)));

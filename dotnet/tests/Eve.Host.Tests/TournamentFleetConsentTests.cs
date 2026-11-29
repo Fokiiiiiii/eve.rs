@@ -74,7 +74,9 @@ public sealed class TournamentFleetConsentTests
             await Assert.ThrowsAsync<InvalidOperationException>(async () => await store.AcceptFleetAsync(member, CancellationToken.None));
             await using (var change = source.CreateCommand($"UPDATE {fleet}.fleet_members SET fleet_id=10 WHERE character_id=201")) await change.ExecuteNonQueryAsync();
             await store.OnCharacterLeavingAsync(member, 201, CancellationToken.None);
-            await Assert.ThrowsAsync<InvalidOperationException>(async () => await store.AcceptFleetAsync(member, CancellationToken.None));
+            var noNomination = await Assert.ThrowsAsync<MachoWrappedException>(
+                async () => await store.AcceptFleetAsync(member, CancellationToken.None));
+            Assert.Equal("CustomNotify", noNomination.Error.UserErrorMessage);
             await store.NominateFleetAsync(request with { CallId = 53 }, CancellationToken.None);
             await store.AcceptFleetAsync(member, CancellationToken.None);
             await using var check = source.CreateCommand($"SELECT red_captain_id,red_fleet_id FROM {schema}.matches WHERE id=1");

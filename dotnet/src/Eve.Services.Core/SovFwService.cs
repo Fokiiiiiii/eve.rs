@@ -461,14 +461,6 @@ public sealed partial class FwWarzoneSolarsystemService
         (CaldariGallenteWarzone, [Caldari, Gallente]),
     ];
 
-    private static readonly (long Faction, long System)[] Headquarters =
-    [
-        (Amarr, 30002974),
-        (Caldari, 30045324),
-        (Gallente, 30003788),
-        (Minmatar, 30002055),
-    ];
-
     private readonly Func<ServiceCall, ValueTask<SovFwReadSnapshot>> _readSnapshot;
 
     public FwWarzoneSolarsystemService(Func<ServiceCall, ValueTask<SovFwReadSnapshot>> readSnapshot) =>
@@ -489,7 +481,8 @@ public sealed partial class FwWarzoneSolarsystemService
 
     [Method("GetHQSystemIDs")]
     public PyValue GetHQSystemIDs(ServiceCall call) => NumericDict(
-        Headquarters.Select(entry => new KeyValuePair<long, PyValue>(entry.Faction, new PyInt(entry.System))));
+        Eve.FactionWarfare.FwWarzones.Headquarters.Select(entry =>
+            new KeyValuePair<long, PyValue>(entry.Faction, new PyInt(entry.System))));
 
     [Method("GetLocalOccupationState")]
     public async ValueTask<PyValue> GetLocalOccupationState(ServiceCall call)

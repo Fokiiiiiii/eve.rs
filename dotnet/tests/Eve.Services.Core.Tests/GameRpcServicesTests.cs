@@ -156,7 +156,13 @@ public sealed class GameRpcServicesTests
             SetShipStanceAsync: (_, _, _, _) => ValueTask.FromResult<ShipStanceChange?>(new(false, ErrorCode: "SHIP_NOT_OWNED"))));
         var failure = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await failureService.CallAsync(call));
-        Assert.Equal("CustomNotify", failure.Error.ClassName);
+        Assert.Equal(MachoErrors.UserErrorClass, failure.Error.ClassName);
+        Assert.Equal("CustomNotify", failure.Error.UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(failure.Error.Payload).Header);
+        var args = Assert.IsType<PyTuple>(header.Items[1]);
+        var notify = Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries,
+            entry => entry.Key.Equals(new PyStr("notify")));
+        Assert.Equal(new PyStr("You can only change stance on your own ship."), notify.Value);
     }
 
     [Fact]

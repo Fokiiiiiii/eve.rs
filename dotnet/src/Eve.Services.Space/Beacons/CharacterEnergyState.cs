@@ -51,7 +51,7 @@ public sealed record CharacterEnergyState(
     {
         var state = At(nowUnixMs);
         return new PyObjectEx(ObjectExKind.Ex1,
-            Py.Tuple(new PyToken("characterenergy.characterEnergyState.CharacterEnergyState"), Py.List(
+            Py.Tuple(new PyToken("characterenergy.characterEnergyState.CharacterEnergyState"), Py.Tuple(
                 new PyReal(state.EnergyLevel),
                 new PyLong(Py.FileTimeFromUnixMs(state.LastRechargeAtUnixMs)),
                 new PyReal(state.EnergyIncreasePerRechargeTick),

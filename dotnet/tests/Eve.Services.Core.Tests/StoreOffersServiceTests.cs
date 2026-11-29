@@ -461,7 +461,7 @@ public sealed class VaultManagerServiceTests
         var callbacks = new FakeVaultManagerCallbacks(10);
         IService service = (IService)(object)new VaultManagerService(callbacks);
 
-        await Assert.ThrowsAsync<NotSupportedException>(async () =>
+        await Assert.ThrowsAsync<RpcArgumentException>(async () =>
         {
             await service.CallAsync(new ServiceCall
             {

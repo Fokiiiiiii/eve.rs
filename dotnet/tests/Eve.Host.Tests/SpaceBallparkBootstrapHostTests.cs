@@ -51,6 +51,7 @@ public sealed partial class CharacterHostTests
             var dockedCharacter = await rig.CreateCharacterAsync(accountId: account);
             var dockedShipId = await GiveItemAsync(rig, dockedCharacter, 587, rig.Station, ItemFlags.Hangar, singleton: true);
             await SetShipAsync(rig, dockedCharacter, dockedShipId);
+            var turretId = await GiveItemAsync(rig, dockedCharacter, 3638, dockedShipId, ItemFlags.HiSlot0, singleton: true);
             var dockedPackets = new ConcurrentQueue<PyValue>();
             var dockedSession = new ClientSession(new RecordingPacketSink(packet => dockedPackets.Enqueue(packet)))
             {
@@ -70,6 +71,9 @@ public sealed partial class CharacterHostTests
             var hangarOid = BoundObjects.ExtractName(hangarBinding.Items[0]);
             Assert.NotNull(hangarOid);
             rig.Registry.RegisterBoundObjectForSession(hangarOid, inventory, dockedSession);
+            var shipInventoryOid = BoundObjects.ExtractName(await CallAsync(inventory, "GetInventoryFromId", dockedSession, new PyLong(dockedShipId)));
+            Assert.NotNull(shipInventoryOid);
+            rig.Registry.RegisterBoundObjectForSession(shipInventoryOid, inventory, dockedSession);
             dockedSession.RunAfterResponse();
             Assert.Equal(dockedShipId, dockedSession.GetInt("shipid"));
 
@@ -88,6 +92,16 @@ public sealed partial class CharacterHostTests
             Assert.Equal(
                 ["OnItemsChanged", "OnMachoObjectDisconnect", "$sessionchange", "OnInvulunOnUndockingUpdated"],
                 undockPackets.Select(HostPacketName));
+            Assert.Null(rig.Registry.Lookup(hangarOid, dockedSession));
+            var boundShipInventory = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup(shipInventoryOid, dockedSession));
+            var slots = Assert.IsType<PyList>(await boundShipInventory.CallAsync(new ServiceCall
+            {
+                Method = "List",
+                Args = [new PyInt(ItemFlags.HiSlot0)],
+                Session = dockedSession,
+                BoundObjectId = shipInventoryOid,
+            }));
+            Assert.Single(slots.Items, row => row is PyPackedRow packed && IntegerValue(packed.Values[0]) == turretId);
             var undockedShip = await new PgItemStore(rig.Source, rig.InventorySchema).GetAsync(dockedShipId);
             Assert.NotNull(undockedShip);
             Assert.Equal((systemId, CharacterShips.InSpaceFlag), (undockedShip.LocationId, undockedShip.Flag));

@@ -245,12 +245,8 @@ impl Scene {
                 static_body: false,
             });
         }
-        // DeployedPlacement restores site containers as CynoField balls, and PositionOf already reads them there.
-        // Limit locking to the SDE groups the Host uses for site containers.
         if let Some(container) = self.deployables.get(&target).filter(|deployed| {
-            deployed.role == crate::deployable::Role::CynoField
-                && matches!(deployed.spec.group_id, 306 | 314 | 1207)
-                && deployed.ends_at > now
+            deployed.role == crate::deployable::Role::SiteContainer && deployed.ends_at > now
         }) {
             return Some(Subject {
                 id: target,

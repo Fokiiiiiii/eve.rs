@@ -263,7 +263,6 @@ public sealed partial class SpaceSessions
         }
         if (reply.Accepted)
         {
-            _warping[(ulong)session.SessionId] = 0;
             EndInvulnerability(pilot);
             var warpHistoryNeedsPersistence = pilot.Session.GetInt("hasEverWarpedPersisted") != 1;
             pilot.Session.Set("hasEverWarped", new PyInt(1));

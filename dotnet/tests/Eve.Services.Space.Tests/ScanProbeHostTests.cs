@@ -1013,6 +1013,48 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
+    public async Task After_warping_to_the_latest_signature_a_pilot_can_warp_to_a_previously_resolved_signature()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, _, _) = await LauncherInSpaceAsync(rig, probes: 0);
+        var oid = await rig.BindBeyonceAsync(session);
+        var system = checked((int)session.GetInt("solarsystemid")!.Value);
+        var earlier = new ScanResultRow(101, 3, 502, 19_728, 0, 101, 1, [1e9, 2e9, 3e9], 0, true, Code: "ABC-123");
+        var latest = earlier with { Id = 102, ItemId = 102, Position = [4e9, 5e9, 6e9], Code = "DEF-456" };
+        rig.Space.WarpAuthority.Record(session, system, [earlier]);
+        rig.Space.WarpAuthority.Record(session, system, [latest]);
+
+        Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(session, "CmdWarpToStuff", oid,
+            [new PyStr("scan"), new PyStr(latest.Code!)]));
+        Assert.True(rig.Space.IsWarping(session));
+        rig.Sim.Say(new SimWarpExited((ulong)session.SessionId));
+        Assert.False(rig.Space.IsWarping(session));
+
+        var before = rig.Sim.Heard.Count;
+        Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(session, "CmdWarpToStuff", oid,
+            [new PyStr("scan"), new PyStr(earlier.Code!)]));
+        var warp = Assert.Single(rig.Sim.Heard.Skip(before).OfType<SimCommand>(), command => command.Code == SimCommands.WarpToPoint);
+        Assert.Equal([.. earlier.Position, 0d], warp.Args.ToArray());
+    }
+
+    [PgFact]
+    public async Task A_fast_scan_warp_exit_does_not_leave_the_host_warping_when_the_rpc_resumes()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, _, _) = await LauncherInSpaceAsync(rig, probes: 0);
+        var oid = await rig.BindBeyonceAsync(session);
+        var system = checked((int)session.GetInt("solarsystemid")!.Value);
+        var site = new ScanResultRow(101, 3, 502, 19_728, 0, 101, 1, [1e9, 2e9, 3e9], 0, true, Code: "ABC-123");
+        rig.Space.WarpAuthority.Record(session, system, [site]);
+        rig.Sim.WarpAcceptedBeforeReply = id => rig.Sim.Say(new SimWarpExited(id));
+
+        var before = rig.Sim.Heard.Count;
+        Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(session, "CmdWarpToStuff", oid, [new PyStr("scan"), new PyStr(site.Code!)]));
+        Assert.Single(rig.Sim.Heard.Skip(before).OfType<SimCommand>(), command => command.Code == SimCommands.WarpToPoint);
+        Assert.False(rig.Space.IsWarping(session));
+    }
+
+    [PgFact]
     public async Task A_warp_to_a_scan_result_is_refused_for_a_target_no_completed_scan_found_at_100_percent()
     {
         await using var rig = await Rig.CreateAsync();

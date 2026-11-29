@@ -144,6 +144,36 @@ public sealed class CosmicSiteDirectorTests
     private const int NullSystem = 30_000_001;
 
     [PgFact]
+    public async Task The_first_pilot_gets_the_smuggler_containers_even_when_the_site_was_saved_without_them()
+    {
+        await using var rig = await SiteRig.CreateAsync();
+        await using var containers = await SiteContainerRig.CreateAsync();
+        var template = Assert.Single(SiteTemplates.Load().All, candidate => candidate.DungeonId == 9395);
+        var occupied = false;
+        var director = new CosmicSiteDirector(rig.Source, rig.Content, rig.Scheduler, new SiteTemplates([template]),
+            new FixedAnchors(), rig.Systems, occupied: _ => occupied);
+        var scanner = new ContentCosmicSites(director);
+        Assert.Empty(await scanner.SitesInAsync(NullSystem));
+
+        occupied = true;
+        await rig.FillAsync(NullSystem, director);
+        var saved = Assert.Single(await director.ActiveAsync(NullSystem), site => site.TemplateId == template.Id);
+        director.Containers = containers.Store;
+        director.ContainerType = (name, relic) => name == "Smuggler Dead Drop" && !relic ? (63_871, 306) : null;
+        long itemId = 10_000;
+        director.NewContainerAsync = (_, _, _, _) => Task.FromResult(++itemId);
+
+        var signature = Assert.Single(await scanner.SitesInAsync(NullSystem), site => site.Code == saved.Code);
+        Assert.Equal(saved.InstanceId, signature.TargetId);
+        var placed = await containers.Store.InSystemAsync(NullSystem, siteId: saved.InstanceId);
+        Assert.Equal(3, placed.Count);
+        Assert.All(placed, row => Assert.Equal((63_871, 306, saved.ExpiresMs!.Value), (row.TypeId, row.GroupId, row.ExpiresAtMs)));
+        await director.EnsureAsync(NullSystem);
+        Assert.Equal(placed.Select(row => row.ContainerId),
+            (await containers.Store.InSystemAsync(NullSystem, siteId: saved.InstanceId)).Select(row => row.ContainerId));
+    }
+
+    [PgFact]
     public async Task A_system_gets_one_site_per_slot_once_and_a_second_fill_adds_none_and_a_restart_keeps_them()
     {
         await using var rig = await SiteRig.CreateAsync();

@@ -64,7 +64,12 @@ def waves(template, only_on_load_first=False):
 def containers(template):
     result = []
     for c in template["populationHints"].get("containers", []):
-        result.append({"role": c.get("role", ""), "analyzer": c.get("analyzer"), "count": int(c.get("count", 1)), "types": c.get("typeNameCandidates") or []})
+        types = c.get("typeNameCandidates") or []
+        # CCP's Capsuleer Day XIX Data Analyzer site; SDE type 63871, Spawn Container (306).
+        # The client extract records its can count but leaves the type names empty.
+        if not types and template.get("sourceDungeonID") == 9395 and c.get("role") == "data":
+            types = ["Smuggler Dead Drop"]
+        result.append({"role": c.get("role", ""), "analyzer": c.get("analyzer"), "count": int(c.get("count", 1)), "types": types})
     return result
 
 def main():

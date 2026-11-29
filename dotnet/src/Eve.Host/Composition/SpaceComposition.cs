@@ -28,6 +28,7 @@ using Eve.Services.CharacterInfo;
 using Eve.Services.Skills;
 using Eve.Services.Slash;
 using Eve.Services.Space;
+using Eve.Services.Space.Sites;
 using Eve.Space;
 using Eve.Services.Station;
 using Eve.Services.Wallet;
@@ -542,6 +543,25 @@ internal sealed partial class CharacterServicesComposition
                 });
 
             spaceContainers.SiteContainers = siteContainers;
+            var siteDirector = cosmicSites;
+            var siteSessions = spaceSessions;
+            var sitePlacement = spaceContainers;
+            foundations.Events.Subscribe("site.container.placed", ["content.signature.started", "content.anomaly.started"], (context, _) =>
+            {
+                var started = context.Event.Json();
+                if (started.TryGetProperty("definition", out var definition) &&
+                    definition.GetString() is { } id && id.StartsWith(CosmicSiteDirector.DefinitionPrefix, StringComparison.Ordinal) &&
+                    siteDirector.Templates.ById(id[CosmicSiteDirector.DefinitionPrefix.Length..]) is { } template &&
+                    template.Containers.Any(container => container.Types.Count > 0) &&
+                    started.TryGetProperty("owner", out var owner) && owner.TryGetInt32(out var system) &&
+                    started.TryGetProperty("instanceId", out var instance) && instance.TryGetInt64(out var site))
+                {
+                    context.AfterCommit(token => siteSessions.HasPilotsIn(system)
+                        ? sitePlacement.RestoreSiteContainersAsync(system, site, token)
+                        : Task.CompletedTask);
+                }
+                return Task.CompletedTask;
+            });
             // a Mobile Observatory keeps 1 000 km from the stations, stargates and Upwell structures of its system (EVE.js collectPlacementBlockers)
             var observatoryLandmarks = new ObservatoryLandmarkSource(source, structureStore, stations, await ObservatoryLandmarkSource.LoadStargatesAsync(sde),
                 typeId => dogma.Type(typeId)?.GroupId ?? 0);

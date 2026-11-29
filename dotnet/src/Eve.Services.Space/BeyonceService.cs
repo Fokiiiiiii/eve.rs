@@ -566,8 +566,15 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
                 scanCode ?? targetId.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (destination is { Position: var place, SiteId: var siteId })
             {
-                if (siteId is { } site && RestoreScanSiteContainersAsync is { } restore)
-                    await restore(scanSystem, site, call.Cancellation);
+                if (siteId is { } site)
+                {
+                    if (ScanSites is { } scanSites &&
+                        !(await scanSites.SitesInAsync(scanSystem, call.Cancellation)).Any(candidate =>
+                            candidate.TargetId == site && string.Equals(candidate.Code, scanCode?.Trim(), StringComparison.OrdinalIgnoreCase)))
+                        throw WarpRefusal();
+                    if (RestoreScanSiteContainersAsync is { } restore)
+                        await restore(scanSystem, site, call.Cancellation);
+                }
                 coordinate = new WarpCoordinates(scanSystem, place[0], place[1], place[2]);
             }
             else if (AnomalyWarpForSystem is { } resolveAnomaly

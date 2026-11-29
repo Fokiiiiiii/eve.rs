@@ -19,6 +19,7 @@ public sealed partial class SpaceContainers
         try
         {
             var containers = await store.InSystemAsync(system, cancellationToken, siteId);
+            await _statics.EnsureTypesAsync(containers.Select(container => container.TypeId).Distinct(), cancellationToken);
             var now = _nowUnixMs();
             foreach (var container in containers)
             {
@@ -27,7 +28,8 @@ public sealed partial class SpaceContainers
                     continue;
                 }
                 if (!await _sim.QueueOneWayAsync(new SimDeployed(
-                    container.SolarSystemId, container.ContainerId, "Site container", container.TypeId, container.GroupId, container.Position, container.Radius,
+                    container.SolarSystemId, container.ContainerId, _statics.Type(container.TypeId)?.Name ?? "Site container",
+                    container.TypeId, container.GroupId, container.Position, container.Radius,
                     0, 0, 0, 0, container.ExpiresAtMs - now), cancellationToken))
                     return;
             }

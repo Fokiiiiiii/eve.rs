@@ -12380,7 +12380,9 @@
      "role": "data",
      "analyzer": "data",
      "count": 3,
-     "types": []
+     "types": [
+      "Smuggler Dead Drop"
+     ]
     }
    ]
   },

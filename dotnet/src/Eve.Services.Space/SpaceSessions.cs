@@ -623,7 +623,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>The probe scan of the probes in space (set by the composition root): the scanMgr requests answer through it.</summary>
     public SpaceProbeScans? ProbeScans { get; set; }
 
-    /// <summary>The places a pilot may warp to on a scan result (the 100 percent results of the last completed scan).</summary>
+    /// <summary>The destinations the pilot has resolved to 100 percent and may still warp to.</summary>
     public Scanning.ProbeScanWarpAuthority WarpAuthority { get; } = new();
 
     /// <summary>The directional scan (set by the composition root): the scanMgr's ConeScan answers through it.</summary>
@@ -1264,8 +1264,13 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     if (accepted.Command != SimCommands.Dock)
                         EndInvulnerability(mover);
 
-                    if (accepted.Command == SimCommands.WarpTo && HackingService is { } hackingWindow)
-                        Background(() => hackingWindow.CloseOnWarpAsync(mover.Session, mover.CharacterId, CancellationToken.None).AsTask());
+                    if (accepted.Command is SimCommands.WarpTo or SimCommands.WarpToPoint)
+                    {
+                        // The reply and exit are ordered on the simulation link; the RPC continuation can resume after both.
+                        _warping[accepted.SessionId] = 0;
+                        if (HackingService is { } hackingWindow)
+                            Background(() => hackingWindow.CloseOnWarpAsync(mover.Session, mover.CharacterId, CancellationToken.None).AsTask());
+                    }
                     break;
                 case SimArrived arrived when _pilots.ContainsKey(arrived.SessionId):
                     _warping.TryRemove(arrived.SessionId, out _);

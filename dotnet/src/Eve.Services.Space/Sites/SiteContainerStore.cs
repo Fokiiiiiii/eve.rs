@@ -60,6 +60,14 @@ public sealed class SiteContainerStore
         return (await ReadAllAsync(command, cancellationToken)).SingleOrDefault();
     }
 
+    internal async Task<bool> HasSiteRowsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long siteId)
+    {
+        // Include terminal rows: a site with emptied or destroyed cans must never be repopulated.
+        await using var exists = Sql.Command(connection, transaction,
+            $"SELECT EXISTS (SELECT 1 FROM {_schema}.site_containers WHERE site_id = $1)", siteId);
+        return await exists.ExecuteScalarAsync() is true;
+    }
+
     public async Task<SiteContainerRecord?> GetAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long containerId, bool forUpdate, CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand(

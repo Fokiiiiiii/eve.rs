@@ -244,7 +244,11 @@ impl Scene {
         let interactive = ship.ball().free_ball_flags() & eve_destiny::ball::flag::IS_INTERACTIVE != 0;
         let mut actions = vec![
             payload::ship_slim_item_change(stamp, ship),
-            payload::action(stamp, "SetBallInteractive", [id(ship.spec.ship_id), int(i64::from(interactive))]),
+            payload::action(
+                stamp,
+                "SetBallInteractive",
+                [id(ship.spec.ship_id), int(i64::from(interactive))],
+            ),
         ];
         actions.extend(Self::numbers_of(ship, stamp));
         let own = if !pilot.bound {

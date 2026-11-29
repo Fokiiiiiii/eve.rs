@@ -1258,19 +1258,23 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 case SimServiceNotify serviceNotify when _pilots.TryGetValue(serviceNotify.SessionId, out var servicePilot):
                     Forward(servicePilot.Session, serviceNotify);
                     break;
-                case SimAccepted accepted when !_structureObservers.ContainsKey(accepted.SessionId) && accepted.Command != SimCommands.ControlStructure && accepted.Command != SimCommands.DockingReady && _pilots.TryGetValue(accepted.SessionId, out var mover):
+                case SimAccepted accepted when accepted.Command is not (SimCommands.ControlStructure or SimCommands.DockingReady)
+                    && _pilots.TryGetValue(accepted.SessionId, out var mover):
+                    var isWarp = accepted.Command is SimCommands.WarpTo or SimCommands.WarpToPoint;
+                    if (isWarp)
+                    {
+                        // Track accepted pilot warps even during structure observation, in link order with warp exits.
+                        _warping[accepted.SessionId] = 0;
+                    }
+                    if (_structureObservers.ContainsKey(accepted.SessionId))
+                        break;
                     if (accepted.Command == SimCommands.Stop)
                         _warping.TryRemove(accepted.SessionId, out _);
                     if (accepted.Command != SimCommands.Dock)
                         EndInvulnerability(mover);
 
-                    if (accepted.Command is SimCommands.WarpTo or SimCommands.WarpToPoint)
-                    {
-                        // The reply and exit are ordered on the simulation link; the RPC continuation can resume after both.
-                        _warping[accepted.SessionId] = 0;
-                        if (HackingService is { } hackingWindow)
-                            Background(() => hackingWindow.CloseOnWarpAsync(mover.Session, mover.CharacterId, CancellationToken.None).AsTask());
-                    }
+                    if (isWarp && HackingService is { } hackingWindow)
+                        Background(() => hackingWindow.CloseOnWarpAsync(mover.Session, mover.CharacterId, CancellationToken.None).AsTask());
                     break;
                 case SimArrived arrived when _pilots.ContainsKey(arrived.SessionId):
                     _warping.TryRemove(arrived.SessionId, out _);

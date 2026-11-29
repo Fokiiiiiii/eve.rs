@@ -1,9 +1,10 @@
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.Ships;
 
 namespace Eve.Host;
 
-public sealed class IndustryInventoryChangePublisher(IService inner, IndustryMonitorRpcService monitors) : IService, IBoundObjectReleaseHandler
+public sealed class IndustryInventoryChangePublisher(IService inner, IndustryMonitorRpcService monitors) : IService, IBoundObjectReleaseHandler, IShipInventoryBinding
 {
     private static readonly HashSet<string> MutationMethods = new(StringComparer.Ordinal)
     {
@@ -18,6 +19,9 @@ public sealed class IndustryInventoryChangePublisher(IService inner, IndustryMon
 
     public string Name => inner.Name;
     public bool HasMethod(string method) => inner.HasMethod(method);
+
+    public bool IsShipInventory(string oid, ClientSession session, long shipId) =>
+        inner is IShipInventoryBinding inventory && inventory.IsShipInventory(oid, session, shipId);
 
     public async ValueTask<PyValue> CallAsync(ServiceCall call)
     {

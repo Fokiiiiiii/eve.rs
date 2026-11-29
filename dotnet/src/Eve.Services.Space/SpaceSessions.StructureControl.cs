@@ -268,6 +268,8 @@ public sealed partial class SpaceSessions
         session.Set("structureControlOriginalShipId", None);
         session.Set("structureControlOriginalLocationId", None);
         session.Set("structureControlFromSpace", None);
+        if (fromSpace)
+            Background(() => ReplayProbesAsync(session));
     }
 
     public void ForgetStructureObserver(ClientSession session) => _structureObservers.TryRemove((ulong)session.SessionId, out _);

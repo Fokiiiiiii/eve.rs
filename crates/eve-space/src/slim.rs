@@ -154,6 +154,8 @@ fn wormhole_fields(body: &Body, entries: &mut Entries) {
     entries.push(("wormholeAge", int(i64::from(*wormhole_age))));
     entries.push(("wormholeSize", Value::Real(*wormhole_size)));
     entries.push(("maxShipJumpMass", int(i64::from(*max_ship_jump_mass_category))));
+    // The wormhole graphic controller passes this to float(); class 25 is Triglavian space.
+    entries.push(("isDestTriglavian", Value::Bool(*destination_class == 25)));
 }
 
 /// `(start, end, paused)`, its unanchoring time and whether it is repaired.

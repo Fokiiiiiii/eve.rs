@@ -178,7 +178,7 @@ public sealed class ContractExpiryJobs(
                 while (await reader.ReadAsync(cancellationToken)) returnedItems.Add(reader.GetInt64(0));
             }
             foreach (var itemId in returnedItems)
-                await items.MoveToOwnerAsync(connection, transaction, itemId, issuerOwner, stationId, issuerItemFlag, cancellationToken);
+                await MoveAndNotifyAsync(connection, transaction, contractId, itemId, issuerOwner, stationId, issuerItemFlag, corporationIssued, cancellationToken);
             // Public auction deposits are forfeited when no bidder wins the auction.
             await using var returned = new NpgsqlCommand(
                 $"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction);
@@ -224,8 +224,8 @@ public sealed class ContractExpiryJobs(
                 while (await reader.ReadAsync(cancellationToken)) offeredItems.Add(reader.GetInt64(0));
             }
             foreach (var itemId in offeredItems)
-                await items.MoveToOwnerAsync(connection, transaction, itemId, bidderId, stationId,
-                    bidderIsCorporation ? 62 : ItemFlags.Hangar, cancellationToken);
+                await MoveAndNotifyAsync(connection, transaction, contractId, itemId, bidderId, stationId,
+                    bidderIsCorporation ? 62 : ItemFlags.Hangar, bidderIsCorporation, cancellationToken);
             await using var delivered = new NpgsqlCommand(
                 $"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction);
             delivered.Parameters.AddWithValue(contractId);
@@ -267,7 +267,7 @@ public sealed class ContractExpiryJobs(
             }
         }
         await transaction.CommitAsync(cancellationToken);
-        if (nextStatus == 4) events?.Wake();
+        events?.Wake();
         return true;
     }
 
@@ -334,6 +334,9 @@ public sealed class ContractExpiryJobs(
                     throw new InvalidOperationException($"Accepted courier {contractId} has invalid escrow contents.");
                 await items.MoveToOwnerAsync(connection, transaction, itemId, contract.AcceptorId, wrap.LocationId,
                     wrap.Flag, cancellationToken);
+                await PublishItemChangeAsync(connection, transaction, contractId, contract.AcceptorId,
+                    item with { OwnerId = contract.AcceptorId, LocationId = wrap.LocationId, Flag = wrap.Flag }, item,
+                    contract.AcceptorIsCorporation, cancellationToken);
             }
             if (contract.CollateralEscrow > 0)
                 await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
@@ -344,6 +347,9 @@ public sealed class ContractExpiryJobs(
                     contract.RewardEscrow, contract.AcceptorId, 83, "Courier contract reward returned", nowMs,
                     $"contract:{contractId}:courier:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
             await items.DeleteAsync(connection, transaction, contract.WrapItemId, cancellationToken);
+            await PublishItemChangeAsync(connection, transaction, contractId, contract.AcceptorId,
+                wrap with { OwnerId = 0, LocationId = 0, Flag = 0, Quantity = 0 }, wrap,
+                contract.AcceptorIsCorporation, cancellationToken);
             await using (var completed = new NpgsqlCommand($"""
                 UPDATE {_schema}.contract_records SET status = 7, date_completed_filetime = $2,
                     reward_escrow = 0, collateral_escrow = 0, plastic_wrap_item_id = 0
@@ -382,8 +388,8 @@ public sealed class ContractExpiryJobs(
         if (winningBid is { } bid)
         {
             foreach (var itemId in offeredItems)
-                await items.MoveToOwnerAsync(connection, transaction, itemId, bid.BidderId, contract.StartStationId,
-                    bid.IsCorporation ? 62 : 4, cancellationToken);
+                await MoveAndNotifyAsync(connection, transaction, contractId, itemId, bid.BidderId, contract.StartStationId,
+                    bid.IsCorporation ? 62 : 4, bid.IsCorporation, cancellationToken);
             await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
                 bid.Amount, bid.BidderId, ContractSettlementRef, "Contract auction settled at expiry", nowMs,
                 $"contract:{contractId}:expiry:auction-payout", $"contract:{contractId}", cancellationToken, referenceId: contractId);
@@ -408,8 +414,8 @@ public sealed class ContractExpiryJobs(
         }
 
         foreach (var itemId in offeredItems)
-            await items.MoveToOwnerAsync(connection, transaction, itemId, issuerOwner, contract.StartStationId,
-                contract.IssuerItemFlag, cancellationToken);
+            await MoveAndNotifyAsync(connection, transaction, contractId, itemId, issuerOwner, contract.StartStationId,
+                contract.IssuerItemFlag, contract.CorporationIssued, cancellationToken);
         if (contract.WrapItemId > 0)
             await items.DeleteAsync(connection, transaction, contract.WrapItemId, cancellationToken);
         if (contract.RewardEscrow > 0)
@@ -434,6 +440,25 @@ public sealed class ContractExpiryJobs(
         await PublishNotificationAsync(connection, transaction, contract, "OnContractFailed", contractId, cancellationToken);
         return true;
     }
+
+    private async Task MoveAndNotifyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long contractId,
+        long itemId, long ownerId, long locationId, int flag, bool corporation, CancellationToken cancellationToken)
+    {
+        var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken)
+            ?? throw new InvalidOperationException("Contract escrow item is missing.");
+        await items.MoveToOwnerAsync(connection, transaction, itemId, ownerId, locationId, flag, cancellationToken);
+        await PublishItemChangeAsync(connection, transaction, contractId, ownerId,
+            item with { OwnerId = ownerId, LocationId = locationId, Flag = flag }, item, corporation, cancellationToken);
+    }
+
+    private Task<long> PublishItemChangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long contractId,
+        long ownerId, Item after, Item before, bool corporation, CancellationToken cancellationToken) =>
+        events is null ? Task.FromResult(0L) : events.PublishAsync(connection, transaction, ContractNotifications.Topic,
+            new ContractNotifications.Payload("OnItemChange", contractId, corporation ? 0 : ownerId, corporation ? ownerId : 0, 0,
+                new ContractNotifications.ItemChange(after.Id, after.TypeId, after.OwnerId, after.LocationId, after.Flag,
+                    after.Singleton ? -1 : after.Quantity, before.OwnerId, before.LocationId, before.Flag,
+                    before.Singleton ? -1 : before.Quantity)),
+            $"contract:{contractId}:OnItemChange:{ownerId}:{after.Id}", cancellationToken);
 
     private Task<long> PublishNotificationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         ExpiredContract contract, string name, long contractId, CancellationToken cancellationToken) =>

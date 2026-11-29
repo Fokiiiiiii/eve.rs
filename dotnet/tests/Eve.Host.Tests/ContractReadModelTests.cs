@@ -140,7 +140,7 @@ public sealed class ContractReadModelTests
                 journal.Parameters.AddWithValue($"contract:{created.ContractId}:create:%");
                 Assert.Equal(3L, (long)(await journal.ExecuteScalarAsync())!);
             }
-            await using (var notices = source.CreateCommand($"SELECT payload->>'name' FROM {eventsSchema}.outbox WHERE topic = $1 ORDER BY id"))
+            await using (var notices = source.CreateCommand($"SELECT payload->>'name' FROM {eventsSchema}.outbox WHERE topic = $1 AND payload->>'name' <> 'OnItemChange' ORDER BY id"))
             {
                 notices.Parameters.AddWithValue(Eve.Host.Persistence.ContractNotifications.Topic);
                 Assert.Equal("OnContractCreated", (string?)await notices.ExecuteScalarAsync());
@@ -226,7 +226,7 @@ public sealed class ContractReadModelTests
                     Items: [new Eve.Services.Core.ContractOfferedItem(itemId, 1)]), CancellationToken.None).AsTask());
             Assert.Equal(948m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
             Assert.Equal(3, (await itemStore.GetAsync(itemId, CancellationToken.None))!.Quantity);
-            await using (var notices = source.CreateCommand($"SELECT count(*) FROM {eventsSchema}.outbox WHERE topic = $1"))
+            await using (var notices = source.CreateCommand($"SELECT count(*) FROM {eventsSchema}.outbox WHERE topic = $1 AND payload->>'name' <> 'OnItemChange'"))
             {
                 notices.Parameters.AddWithValue(Eve.Host.Persistence.ContractNotifications.Topic);
                 Assert.Equal(1L, (long)(await notices.ExecuteScalarAsync())!);
@@ -1252,7 +1252,7 @@ public sealed class ContractReadModelTests
             Assert.Equal((short)3, reader.GetInt16(0));
             Assert.Equal(0m, reader.GetDecimal(1));
             await reader.DisposeAsync();
-            await using var notices = source.CreateCommand($"SELECT array_agg(payload->>'name' ORDER BY id) FROM {eventsSchema}.outbox WHERE topic = $1");
+            await using var notices = source.CreateCommand($"SELECT array_agg(payload->>'name' ORDER BY id) FROM {eventsSchema}.outbox WHERE topic = $1 AND payload->>'name' <> 'OnItemChange'");
             notices.Parameters.AddWithValue(Eve.Host.Persistence.ContractNotifications.Topic);
             Assert.Equal(new[] { "OnContractCreated", "OnContractFailed" },
                 (string[])(await notices.ExecuteScalarAsync())!);

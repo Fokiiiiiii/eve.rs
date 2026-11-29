@@ -117,8 +117,18 @@ public sealed class PersistenceContractWriteModel(
                 offered.Quantity <= 0 || item.Singleton && offered.Quantity != 1)
                 throw new ContractUserErrorException("ConNotInStation");
 
-            var moved = await items.MoveStackAsync(connection, transaction, item, offered.Quantity,
-                EscrowOwnerId, escrowLocationId, 0, cancellationToken);
+            Item moved;
+            if (item.Singleton)
+            {
+                await items.MoveToOwnerAsync(connection, transaction, item.Id, EscrowOwnerId, escrowLocationId, 0, cancellationToken);
+                moved = item with { OwnerId = EscrowOwnerId, LocationId = escrowLocationId, Flag = 0 };
+            }
+            else
+                moved = await items.MoveStackAsync(connection, transaction, item, offered.Quantity,
+                    EscrowOwnerId, escrowLocationId, 0, cancellationToken);
+            var changed = moved.Id == item.Id ? moved : item with { Quantity = item.Quantity - offered.Quantity };
+            await PublishItemChangeAsync(connection, transaction, contractId, ownerId, changed, item, cancellationToken,
+                request.IsCorporationIssued);
             escrowItemIds.Add(moved.Id);
             await using var itemCommand = new NpgsqlCommand($"""
                 INSERT INTO {_schema}.contract_items (contract_id, item_id, type_id, quantity, in_crate, is_package)
@@ -258,16 +268,16 @@ public sealed class PersistenceContractWriteModel(
                 {
                     await items.MoveToOwnerAsync(connection, transaction, item.Id, issuerOwner, startStationId, issuerFlag, cancellationToken);
                     var delivered = item with { OwnerId = issuerOwner, Flag = issuerFlag };
-                    await PublishItemChangeAsync(connection, transaction, contractId, characterId, delivered, item, cancellationToken);
-                    await PublishItemChangeAsync(connection, transaction, contractId, issuerId, delivered, item, cancellationToken);
+                    await PublishItemChangeAsync(connection, transaction, contractId, acceptorId, delivered, item, cancellationToken, acceptForCorporation);
+                    await PublishItemChangeAsync(connection, transaction, contractId, issuerOwner, delivered, item, cancellationToken, isCorporationIssued);
                 }
                 else
                 {
                     var delivered = await items.MoveStackAsync(connection, transaction, item, quantity, issuerOwner,
                         startStationId, issuerFlag, cancellationToken);
-                    await PublishItemChangeAsync(connection, transaction, contractId, characterId,
-                        item with { Quantity = item.Quantity - quantity }, item, cancellationToken);
-                    await PublishItemChangeAsync(connection, transaction, contractId, issuerId, delivered, null, cancellationToken);
+                    await PublishItemChangeAsync(connection, transaction, contractId, acceptorId,
+                        item with { Quantity = item.Quantity - quantity }, item, cancellationToken, acceptForCorporation);
+                    await PublishItemChangeAsync(connection, transaction, contractId, issuerOwner, delivered, null, cancellationToken, isCorporationIssued);
                 }
             }
         }
@@ -291,7 +301,7 @@ public sealed class PersistenceContractWriteModel(
                 throw new ContractUserErrorException("ConContractNotAvailable");
             await items.MoveToOwnerAsync(connection, transaction, itemId, acceptorId, startStationId, acceptorFlag, cancellationToken);
             var delivered = offered with { OwnerId = acceptorId, LocationId = startStationId, Flag = acceptorFlag };
-            await PublishItemChangeAsync(connection, transaction, contractId, characterId, delivered, offered, cancellationToken);
+            await PublishItemChangeAsync(connection, transaction, contractId, acceptorId, delivered, offered, cancellationToken, acceptForCorporation);
         }
 
         var issuerOwnerId = isCorporationIssued ? issuerCorporationId : issuerId;
@@ -408,6 +418,8 @@ public sealed class PersistenceContractWriteModel(
         if (wrap is null || wrap.TypeId != 3468 || wrap.OwnerId != EscrowOwnerId || wrap.LocationId != escrowLocationId || !wrap.Singleton)
             throw new ContractUserErrorException("ConContractNotAvailable");
         await items.MoveToOwnerAsync(connection, transaction, wrapItemId, acceptorId, startStationId, acceptorFlag, cancellationToken);
+        await PublishItemChangeAsync(connection, transaction, contractId, acceptorId,
+            wrap with { OwnerId = acceptorId, LocationId = startStationId, Flag = acceptorFlag }, wrap, cancellationToken, acceptForCorporation);
         var acceptorWallet = new WalletAccount(acceptorId, acceptForCorporation ? acceptorWalletKey : 1000);
         if (collateral > 0)
             await wallets.AdjustAsync(connection, transaction, acceptorWallet, -collateral, isCorporationIssued ? issuerCorporationId : issuerId,
@@ -554,6 +566,9 @@ public sealed class PersistenceContractWriteModel(
             if (content is null || content.OwnerId != EscrowOwnerId || content.LocationId != escrowLocation)
                 throw new ContractUserErrorException("ConContractNotAvailable");
             await items.MoveToOwnerAsync(connection, transaction, itemId, destinationOwnerId, destinationLocationId, destinationFlag, cancellationToken);
+            await PublishItemChangeAsync(connection, transaction, contractId, destinationOwnerId,
+                content with { OwnerId = destinationOwnerId, LocationId = destinationLocationId, Flag = destinationFlag }, content,
+                cancellationToken, targetStatus == 4 ? isCorporationIssued : acceptorIsCorporation);
         }
         var acceptorWallet = new WalletAccount(acceptorId, acceptorIsCorporation ? acceptorWalletKey : 1000);
         var issuerWallet = new WalletAccount(issuerOwnerId, issuerWalletKey);
@@ -579,6 +594,8 @@ public sealed class PersistenceContractWriteModel(
                     "Courier contract reward returned", nowMs, $"contract:{contractId}:courier:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
         }
         await items.DeleteAsync(connection, transaction, wrapItemId, cancellationToken);
+        await PublishItemChangeAsync(connection, transaction, contractId, acceptorId,
+            wrap with { OwnerId = 0, LocationId = 0, Flag = 0, Quantity = 0 }, wrap, cancellationToken, acceptorIsCorporation);
         await using (var command = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction))
         {
             command.Parameters.AddWithValue(contractId);
@@ -728,7 +745,13 @@ public sealed class PersistenceContractWriteModel(
             while (await reader.ReadAsync(cancellationToken)) offered.Add(reader.GetInt64(0));
         }
         foreach (var itemId in offered)
+        {
+            var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken)
+                ?? throw new InvalidOperationException("Contract escrow item is missing.");
             await items.MoveToOwnerAsync(connection, transaction, itemId, issuerOwner, startStationId, issuerItemFlag, cancellationToken);
+            await PublishItemChangeAsync(connection, transaction, contractId, issuerOwner,
+                item with { OwnerId = issuerOwner, LocationId = startStationId, Flag = issuerItemFlag }, item, cancellationToken, corporationIssued);
+        }
         if (contractType == 3 && wrapItemId > 0)
             await items.DeleteAsync(connection, transaction, wrapItemId, cancellationToken);
         if (rewardEscrow > 0)
@@ -753,6 +776,7 @@ public sealed class PersistenceContractWriteModel(
         if (expiryJobs is not null)
             await expiryJobs.CancelAsync(connection, transaction, contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        events?.Wake();
         return true;
     }
 
@@ -935,9 +959,9 @@ public sealed class PersistenceContractWriteModel(
             $"contract:{contractId}:{name}:{characterId}:{corporationId}:{allianceId}", cancellationToken);
 
     private Task<long> PublishItemChangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        long contractId, long characterId, Item after, Item? before, CancellationToken cancellationToken) =>
+        long contractId, long characterId, Item after, Item? before, CancellationToken cancellationToken, bool forCorporation = false) =>
         events is null ? Task.FromResult(0L) : events.PublishAsync(connection, transaction, ContractNotifications.Topic,
-            new ContractNotifications.Payload("OnItemChange", contractId, characterId, 0, 0,
+            new ContractNotifications.Payload("OnItemChange", contractId, forCorporation ? 0 : characterId, forCorporation ? characterId : 0, 0,
                 new ContractNotifications.ItemChange(after.Id, after.TypeId, after.OwnerId, after.LocationId, after.Flag,
                     after.Singleton ? -1 : after.Quantity, before?.OwnerId ?? 0, before?.LocationId ?? 0,
                     before?.Flag ?? 0, before is { Singleton: true } ? -1 : before?.Quantity ?? 0)),

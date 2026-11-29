@@ -92,6 +92,17 @@ public partial class HostServerTests
             var contractId = Assert.IsType<PyInt>(Assert.Single(Assert.IsType<PyList>(Result(create)).Items,
                 item => item is PyInt { Value: > 0 })).Value;
             var sellerAfterCreation = (await wallets.AccountBalanceAsync(new WalletAccount(sellerId), CancellationToken.None))!.Value;
+            Assert.Equal(10_000m, sellerAfterCreation);
+            await using (var journal = source.CreateCommand($"SELECT ref_type_id, amount FROM {walletSchema}.journal WHERE owner_id=$1 AND reference_id=$2 ORDER BY id"))
+            {
+                journal.Parameters.AddWithValue(sellerId);
+                journal.Parameters.AddWithValue((long)contractId);
+                var entries = new List<(int Type, decimal Amount)>();
+                await using var journalReader = await journal.ExecuteReaderAsync();
+                while (await journalReader.ReadAsync()) entries.Add((journalReader.GetInt32(0), journalReader.GetDecimal(1)));
+                Assert.Equal((72, -10_000m), Assert.Single(entries, entry => entry.Type == 72));
+                Assert.Single(entries);
+            }
 
             async Task<PyPackedRow> OfferedRowAsync(long callId)
             {
@@ -145,10 +156,22 @@ public partial class HostServerTests
             while (await reader.ReadAsync())
                 ordered.Add((reader.GetString(0), reader.GetInt64(1),
                     reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetInt64(3)));
-            Assert.Equal(new[] { "OnContractCreated", "OnContractAssigned", "OnItemChange", "OnContractAccepted" },
+            Assert.Equal(new[] { "OnItemChange", "OnContractCreated", "OnContractAssigned", "OnItemChange", "OnContractAccepted" },
                 ordered.Select(notice => notice.Name));
-            var itemNotice = Assert.Single(ordered, notice => notice.Name == "OnItemChange");
+            var sellerNotice = Assert.Single(ordered, notice => notice.Name == "OnItemChange" && notice.Recipient == sellerId);
+            Assert.Equal((sellerId, (long?)itemId, (long?)stationId), (sellerNotice.Recipient, sellerNotice.Item, sellerNotice.Location));
+            var itemNotice = Assert.Single(ordered, notice => notice.Name == "OnItemChange" && notice.Recipient == buyerId);
             Assert.Equal((buyerId, (long?)escrowId, (long?)stationId), (itemNotice.Recipient, itemNotice.Item, itemNotice.Location));
+            await reader.DisposeAsync();
+            await using var sellerChange = source.CreateCommand($"""
+                SELECT (payload->'inventory'->>'previousQuantity')::bigint, (payload->'inventory'->>'quantity')::bigint
+                FROM {eventsSchema}.outbox WHERE payload->>'name'='OnItemChange' AND (payload->>'characterId')::bigint=$1
+                """);
+            sellerChange.Parameters.AddWithValue(sellerId);
+            await using var changeReader = await sellerChange.ExecuteReaderAsync();
+            Assert.True(await changeReader.ReadAsync());
+            Assert.Equal((3L, 2L), (changeReader.GetInt64(0), changeReader.GetInt64(1)));
+            Assert.False(await changeReader.ReadAsync());
         }
         finally
         {
@@ -335,7 +358,7 @@ public partial class HostServerTests
                 Assert.False(await reader.ReadAsync());
             }
             await using var notice = source.CreateCommand(
-                $"SELECT payload->>'name', payload->>'characterId' FROM {eventsSchema}.outbox WHERE topic=$1 ORDER BY id");
+                $"SELECT payload->>'name', payload->>'characterId' FROM {eventsSchema}.outbox WHERE topic=$1 AND payload->>'name' <> 'OnItemChange' ORDER BY id");
             notice.Parameters.AddWithValue(ContractNotifications.Topic);
             await using var notifications = await notice.ExecuteReaderAsync();
             Assert.True(await notifications.ReadAsync());
@@ -495,7 +518,7 @@ public partial class HostServerTests
                 expiry.Parameters.AddWithValue(ContractExpiryJobs.JobKind);
                 Assert.Equal(3L, (long)(await expiry.ExecuteScalarAsync())!);
             }
-            await using var notice = source.CreateCommand($"SELECT payload->>'name' FROM {eventsSchema}.outbox WHERE topic=$1 ORDER BY id");
+            await using var notice = source.CreateCommand($"SELECT payload->>'name' FROM {eventsSchema}.outbox WHERE topic=$1 AND payload->>'name' <> 'OnItemChange' ORDER BY id");
             notice.Parameters.AddWithValue(ContractNotifications.Topic);
             await using (var reader = await notice.ExecuteReaderAsync())
             {
@@ -538,9 +561,25 @@ public partial class HostServerTests
                 Assert.Equal(3L, (long)(await expiry.ExecuteScalarAsync())!);
             }
             await using var finalNotice = source.CreateCommand(
-                $"SELECT count(*) FROM {eventsSchema}.outbox WHERE topic=$1");
+                $"SELECT count(*) FROM {eventsSchema}.outbox WHERE topic=$1 AND payload->>'name' <> 'OnItemChange'");
             finalNotice.Parameters.AddWithValue(ContractNotifications.Topic);
             Assert.Equal(5L, (long)(await finalNotice.ExecuteScalarAsync())!);
+            Assert.True(await writer.DeleteContractAsync(privateContractId, 42, 84, false, CancellationToken.None));
+            Assert.True(await expiryJobs.ExpireNowAsync(publicContractId, nowMs, CancellationToken.None));
+            await using var returnedNotices = source.CreateCommand($"""
+                SELECT (payload->>'contractId')::bigint, (payload->>'characterId')::bigint,
+                       (payload->'inventory'->>'ownerId')::bigint, (payload->'inventory'->>'locationId')::bigint
+                FROM {eventsSchema}.outbox
+                WHERE payload->>'name'='OnItemChange' AND (payload->'inventory'->>'ownerId')::bigint=42
+                  AND (payload->'inventory'->>'previousOwnerId')::bigint=1
+                ORDER BY id
+                """);
+            var returned = new List<(long Contract, long Recipient, long Owner, long Location)>();
+            await using var returnedReader = await returnedNotices.ExecuteReaderAsync();
+            while (await returnedReader.ReadAsync())
+                returned.Add((returnedReader.GetInt64(0), returnedReader.GetInt64(1), returnedReader.GetInt64(2), returnedReader.GetInt64(3)));
+            Assert.Equal((privateContractId, 42L, 42L, 3001L), Assert.Single(returned, row => row.Contract == privateContractId));
+            Assert.Equal((publicContractId, 42L, 42L, 3001L), Assert.Single(returned, row => row.Contract == publicContractId));
         }
         finally
         {
@@ -719,7 +758,7 @@ public partial class HostServerTests
             }
             Assert.Null(await itemStore.GetAsync(wraps[7101], CancellationToken.None));
             Assert.Null(await itemStore.GetAsync(wraps[7102], CancellationToken.None));
-            await using var notifications = source.CreateCommand($"SELECT payload->>'name' FROM {eventsSchema}.outbox WHERE topic=$1 ORDER BY id");
+            await using var notifications = source.CreateCommand($"SELECT payload->>'name' FROM {eventsSchema}.outbox WHERE topic=$1 AND payload->>'name' <> 'OnItemChange' ORDER BY id");
             notifications.Parameters.AddWithValue(ContractNotifications.Topic);
             var names = new List<string>();
             await using (var reader = await notifications.ExecuteReaderAsync())
@@ -832,7 +871,7 @@ public partial class HostServerTests
             var movedWrap = await itemStore.GetAsync(wrapItemId, CancellationToken.None);
             Assert.NotNull(movedWrap);
             Assert.Equal((42L, stationId, ItemFlags.Hangar), (movedWrap.OwnerId, movedWrap.LocationId, movedWrap.Flag));
-            await using var notification = source.CreateCommand($"SELECT payload->>'name' FROM {eventsSchema}.outbox WHERE topic=$1 ORDER BY id");
+            await using var notification = source.CreateCommand($"SELECT payload->>'name' FROM {eventsSchema}.outbox WHERE topic=$1 AND payload->>'name' <> 'OnItemChange' ORDER BY id");
             notification.Parameters.AddWithValue(ContractNotifications.Topic);
             Assert.Equal("OnContractAccepted", (string?)await notification.ExecuteScalarAsync());
         }

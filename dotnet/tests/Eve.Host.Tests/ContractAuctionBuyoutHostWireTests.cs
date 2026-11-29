@@ -112,7 +112,7 @@ public sealed partial class HostServerTests
                 var notifications = new List<(string, string)>();
                 await using var command = source.CreateCommand($"""
                     SELECT payload->>'name', payload->>'characterId'
-                    FROM {eventsSchema}.outbox WHERE topic = $1 ORDER BY id
+                    FROM {eventsSchema}.outbox WHERE topic = $1 AND payload->>'name' <> 'OnItemChange' ORDER BY id
                     """);
                 command.Parameters.AddWithValue(ContractNotifications.Topic);
                 await using var reader = await command.ExecuteReaderAsync();
@@ -237,6 +237,19 @@ public sealed partial class HostServerTests
             Assert.NotNull(deliveredItem);
             Assert.Equal((winnerId, stationId, ItemFlags.Hangar),
                 (deliveredItem.OwnerId, deliveredItem.LocationId, deliveredItem.Flag));
+            await using (var changes = source.CreateCommand($"""
+                SELECT (payload->>'characterId')::bigint, (payload->'inventory'->>'itemId')::bigint,
+                       (payload->'inventory'->>'ownerId')::bigint
+                FROM {eventsSchema}.outbox WHERE payload->>'name'='OnItemChange' ORDER BY id
+                """))
+            {
+                var rows = new List<(long Recipient, long Item, long Owner)>();
+                await using var changeReader = await changes.ExecuteReaderAsync();
+                while (await changeReader.ReadAsync())
+                    rows.Add((changeReader.GetInt64(0), changeReader.GetInt64(1), changeReader.GetInt64(2)));
+                Assert.Equal((issuerId, itemId, 1L), Assert.Single(rows, row => row.Recipient == issuerId));
+                Assert.Equal((winnerId, itemId, winnerId), Assert.Single(rows, row => row.Recipient == winnerId));
+            }
             Assert.Equal(30000m, await wallets.AccountBalanceAsync(new WalletAccount(winnerId), CancellationToken.None));
             Assert.Equal(200000m, await wallets.AccountBalanceAsync(new WalletAccount(issuerId), CancellationToken.None));
             Assert.Equal(new[]

@@ -188,6 +188,21 @@ public sealed class CosmicSiteDirector
         await using (var connection = await _source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
+            if (Containers is { } store && ContainerType is { } typeOf && NewContainerAsync is not null)
+            {
+                // Sites already active when the first pilot arrives can predate their corrected container template.
+                foreach (var site in await ActiveAsync(solarSystemId))
+                {
+                    if (_templates.ById(site.TemplateId) is { } template &&
+                        template.Containers.Any(container => container.Types.Count > 0) &&
+                        await _content.GetForUpdateAsync(connection, transaction, site.InstanceId) is { State: "active", ExpiresMs: { } expires } &&
+                        expires > _scheduler.Now && !await store.HasSiteRowsAsync(connection, transaction, site.InstanceId))
+                    {
+                        await PlaceContainersAsync(connection, transaction, store, typeOf, template, site.InstanceId,
+                            solarSystemId, site.Position, site.Code, expires);
+                    }
+                }
+            }
             await FillSitesAsync(connection, transaction, solarSystemId);
             await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(SpawnJob, _scheduler.Now + (long)Sweep.TotalMilliseconds)
             {
@@ -332,7 +347,8 @@ public sealed class CosmicSiteDirector
             cancellationToken: cancellationToken);
         if (started.Created && Containers is { } containerStore && ContainerType is { } typeOf)
         {
-            await PlaceContainersAsync(connection, transaction, containerStore, typeOf, template, started.Id, solarSystemId, position, seed);
+            await PlaceContainersAsync(connection, transaction, containerStore, typeOf, template, started.Id, solarSystemId,
+                position, seed, _scheduler.Now + (long)Lifetime.TotalMilliseconds);
         }
         if (started.Created)
         {
@@ -347,7 +363,7 @@ public sealed class CosmicSiteDirector
     /// have is not placed.
     /// </summary>
     private async Task PlaceContainersAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteContainerStore store, Func<string, bool, (int TypeId, int GroupId)?> typeOf,
-        SiteTemplate template, long siteId, int solarSystemId, double[] position, string seed)
+        SiteTemplate template, long siteId, int solarSystemId, double[] position, string seed, long expires)
     {
         if (NewContainerAsync is not { } newContainer)
         {
@@ -356,10 +372,9 @@ public sealed class CosmicSiteDirector
         }
         var records = new List<SiteContainerRecord>();
         var index = 0;
-        var expires = _scheduler.Now + (long)Lifetime.TotalMilliseconds;
         foreach (var container in template.Containers)
         {
-            // the site table names no type for 213 of its containers (relics and graveyards): none is made up, and the site goes on
+            // Some templates do not identify the container types. Do not invent objects for those rows.
             if (container.Types.Count == 0)
             {
                 _log?.Invoke($"site {siteId}: the {container.Role} container of {template.Name} names no type and is not placed");

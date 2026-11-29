@@ -163,6 +163,7 @@ internal sealed class FakeSim : ISimulation
 
     /// <summary>What a warp is answered with.</summary>
     public CommandReply WarpAnswer { get; set; } = new(true, 134351527136350000, null);
+    public Action<ulong>? WarpAcceptedBeforeReply { get; set; }
 
     /// <summary>What a jump is answered with.</summary>
     public CommandReply JumpAnswer { get; set; } = new(true, 0, null, null, 30100034, 50016839);
@@ -656,7 +657,16 @@ internal sealed class FakeSim : ISimulation
         {
             return conduitJumpHandler(new SimCommand(sessionId, code, args), cancellationToken);
         }
-        return Task.FromResult(code switch { SimCommands.WarpTo or SimCommands.WarpToPoint => WarpAnswer, SimCommands.Jump => JumpAnswer, SimCommands.CynoJump or SimCommands.OpenBridge or SimCommands.BridgeJump or SimCommands.ConduitJump => CynoJumpAnswer, _ => DockAnswer });
+        if (code is SimCommands.WarpTo or SimCommands.WarpToPoint)
+        {
+            if (WarpAnswer.Accepted)
+            {
+                Say(new SimAccepted(sessionId, code, WarpAnswer.At));
+                WarpAcceptedBeforeReply?.Invoke(sessionId);
+            }
+            return Task.FromResult(WarpAnswer);
+        }
+        return Task.FromResult(code switch { SimCommands.Jump => JumpAnswer, SimCommands.CynoJump or SimCommands.OpenBridge or SimCommands.BridgeJump or SimCommands.ConduitJump => CynoJumpAnswer, _ => DockAnswer });
     }
 
     private async Task<CommandReply> PositionOfAsync(double[] args, CancellationToken cancellationToken)

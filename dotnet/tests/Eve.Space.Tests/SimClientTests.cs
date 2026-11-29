@@ -430,10 +430,14 @@ public class SimClientTests
         Assert.Equal(new CommandReply(false, 0, "TARGET_NOT_FOUND"), await Within(client.CommandAsync(8, SimCommands.WarpTo, [1, 0])));
         Assert.Equal([40491233d, 0d], sim.HeardNow().OfType<SimCommand>().First().Args);
 
-        // a stop nobody waits for: its acceptance reaches the listener; a waited one does not
+        // Warp acceptance reaches the listener before the RPC can resume.
+        Assert.Equal(new SimAccepted(7, SimCommands.WarpTo, 5),
+            Assert.Single(heard.OfType<SimAccepted>(), accepted => accepted.Command == SimCommands.WarpTo));
+        // A stop nobody waits for also reaches the listener.
         client.Command(7, SimCommands.Stop);
-        await Until(() => heard.Count == 1);
-        Assert.Equal(new SimAccepted(7, SimCommands.Stop, 6), heard.Single());
+        await Until(() => heard.Count == 2);
+        Assert.Equal(new SimAccepted(7, SimCommands.Stop, 6),
+            Assert.Single(heard.OfType<SimAccepted>(), accepted => accepted.Command == SimCommands.Stop));
     }
 
     [Fact]

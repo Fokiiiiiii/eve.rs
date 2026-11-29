@@ -623,7 +623,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>The probe scan of the probes in space (set by the composition root): the scanMgr requests answer through it.</summary>
     public SpaceProbeScans? ProbeScans { get; set; }
 
-    /// <summary>The places a pilot may warp to on a scan result (the 100 percent results of the last completed scan).</summary>
+    /// <summary>The destinations the pilot has resolved to 100 percent and may still warp to.</summary>
     public Scanning.ProbeScanWarpAuthority WarpAuthority { get; } = new();
 
     /// <summary>The directional scan (set by the composition root): the scanMgr's ConeScan answers through it.</summary>
@@ -1258,13 +1258,22 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 case SimServiceNotify serviceNotify when _pilots.TryGetValue(serviceNotify.SessionId, out var servicePilot):
                     Forward(servicePilot.Session, serviceNotify);
                     break;
-                case SimAccepted accepted when !_structureObservers.ContainsKey(accepted.SessionId) && accepted.Command != SimCommands.ControlStructure && accepted.Command != SimCommands.DockingReady && _pilots.TryGetValue(accepted.SessionId, out var mover):
+                case SimAccepted accepted when accepted.Command is not (SimCommands.ControlStructure or SimCommands.DockingReady)
+                    && _pilots.TryGetValue(accepted.SessionId, out var mover):
+                    var isWarp = accepted.Command is SimCommands.WarpTo or SimCommands.WarpToPoint;
+                    if (isWarp)
+                    {
+                        // Track accepted pilot warps even during structure observation, in link order with warp exits.
+                        _warping[accepted.SessionId] = 0;
+                    }
+                    if (_structureObservers.ContainsKey(accepted.SessionId))
+                        break;
                     if (accepted.Command == SimCommands.Stop)
                         _warping.TryRemove(accepted.SessionId, out _);
                     if (accepted.Command != SimCommands.Dock)
                         EndInvulnerability(mover);
 
-                    if (accepted.Command == SimCommands.WarpTo && HackingService is { } hackingWindow)
+                    if (isWarp && HackingService is { } hackingWindow)
                         Background(() => hackingWindow.CloseOnWarpAsync(mover.Session, mover.CharacterId, CancellationToken.None).AsTask());
                     break;
                 case SimArrived arrived when _pilots.ContainsKey(arrived.SessionId):

@@ -407,14 +407,16 @@ public sealed class SpaceProbeScans
         {
             targets.AddRange(await SimulationTargetsAsync(session, cancellationToken));
         }
-        targets.AddRange(await _sites.SitesInAsync(request.SolarSystemId, cancellationToken));
+        var signatures = await _sites.SitesInAsync(request.SolarSystemId, cancellationToken);
+        targets.AddRange(signatures);
 
         var outcome = ProbeScanEngine.Compute(scanned, targets, _random);
         if (session is null || !ReferenceEquals(session, ScanSessionOf(request)))
         {
             return;
         }
-        _space.WarpAuthority.Record(session, request.SolarSystemId, outcome.Results);
+        _space.WarpAuthority.Record(session, request.SolarSystemId, outcome.Results,
+            signatures.Select(site => site.TargetId).ToHashSet());
         session.SendNotification(
             "OnSystemScanStopped", "charid",
             new PyList(probeIds),

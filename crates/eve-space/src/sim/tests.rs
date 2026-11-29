@@ -902,6 +902,73 @@ fn enter(session: SessionId, station_id: i64, system: i32) -> Message {
 }
 
 #[test]
+fn site_containers_are_sent_to_the_first_pilot_on_warp_in_and_to_a_pilot_already_nearby() {
+    let mut sim = sim();
+    let position = [1e9, 2e9, 3e9];
+    let can = crate::link::DeployedPlacement {
+        solar_system_id: SYSTEM,
+        deployable_id: 1_990_000_101,
+        name: "Smuggler Dead Drop".to_string(),
+        type_id: 63_871,
+        group_id: 306,
+        position,
+        radius: 50.0,
+        owner_id: 0,
+        corporation_id: 0,
+        alliance_id: 0,
+        ship_id: 0,
+        lifetime_ms: 600_000.0,
+    };
+    let place = |sim: &mut Sim, can, at| sim.handle(Message::Deployed(Box::new(can)), at).unwrap();
+    let slim_for = |messages: &[Message], container_id| {
+        messages
+            .iter()
+            .filter(|m| matches!(m, Message::Notify { session_id: SESSION, name, .. } if name == "DoDestinyUpdate"))
+            .flat_map(destiny_actions)
+            .filter_map(|(name, args)| match (name.as_str(), args.as_slice()) {
+                ("AddBalls2", [Value::Tuple(chunk)]) => match chunk.as_slice() {
+                    [Value::Buffer(ball), Value::List(slims)] => {
+                        slims.first().cloned().map(|slim| (ball.clone(), slim))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .filter(|(_, slim)| object_field(slim, "itemID").and_then(wire_integer) == Some(container_id))
+            .collect::<Vec<_>>()
+    };
+
+    assert!(place(&mut sim, can.clone(), NOON).is_empty());
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    assert!(slim_for(&sim.poll(NOON + SECOND), can.deployable_id).is_empty());
+
+    let accepted = sim
+        .handle(
+            Message::Command {
+                session_id: SESSION,
+                command: 21,
+                args: [position.as_slice(), &[0.0]].concat(),
+            },
+            NOON + 2 * SECOND,
+        )
+        .unwrap();
+    assert!(accepted.iter().any(|m| matches!(m, Message::Accepted { session_id: SESSION, command: 21, .. })));
+    let landing = NOON + 120 * SECOND;
+    let received = slim_for(&sim.poll(landing), can.deployable_id);
+    let [(ball, slim)] = received.as_slice() else { panic!("expected one site container: {received:?}") };
+    assert_eq!(object_field(slim, "categoryID").and_then(wire_integer), Some(11));
+    assert_eq!(object_field(slim, "groupID").and_then(wire_integer), Some(306));
+    let flags = ball[5 + 8 + 1 + 4 + 24]; // State header, ID, mode, radius and position.
+    assert_ne!(flags & eve_destiny::ball::flag::IS_INTERACTIVE, 0);
+
+    let nearby = crate::link::DeployedPlacement { deployable_id: can.deployable_id + 1, ..can };
+    let added = place(&mut sim, nearby.clone(), landing);
+    assert_eq!(slim_for(&added, nearby.deployable_id).len(), 1);
+    assert!(place(&mut sim, nearby, landing).is_empty());
+}
+
+#[test]
 fn a_wormhole_end_placed_in_a_system_nobody_is_in_is_still_there_after_a_poll() {
     // the host places the ends of a system before a ship jumps into it; the poll must not drop their scene while the ship is on its way
     let mut sim = sim();

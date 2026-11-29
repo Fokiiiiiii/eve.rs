@@ -52,6 +52,8 @@ pub enum Role {
     Bomb { kind: BombKind, blast_radius: f64, damage: Damage, ecm: [f64; 4], neutralize: f64 },
     /// A cynosural field (the field types of the generators, group 2020 or 897): it lives until its lifetime is up, and does nothing else. Lit where its ship is.
     CynoField,
+    /// A hackable container belonging to a persisted cosmic site.
+    SiteContainer,
     /// A scanner probe the host launched (protocol 45): a ball in space that does nothing; the host recalls it or its time is up.
     ScanProbe,
     /// A mobile warp disruptor the host keeps a record of (protocol 48): a warp-disruption source of `range` metres while it is anchored (`active`). The host
@@ -168,12 +170,21 @@ fn distance(a: Vec3, b: Vec3) -> f64 {
     ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)).sqrt()
 }
 
+/// The SDE groups the Host uses when restoring a site container over DeployedPlacement.
+pub(crate) fn site_container_category(group: i32) -> Option<i32> {
+    match group {
+        306 | 1207 => Some(11), // Spawn and Scatter Container: Entity.
+        314 => Some(17),        // Miscellaneous.
+        _ => None,
+    }
+}
+
 /// What the client is told when a deployable is released: its ball (`AddBalls2` with its slim item) at one stamp.
 fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, eve_destiny::BallError> {
     let (kind, mode) = match deployable.role {
         Role::WarpSource { .. } => (Kind::WarpDisruptionProbe, LegacyMode::Stop),
         Role::Bomb { .. } => (Kind::Missile, LegacyMode::Stop),
-        Role::Beacon => (Kind::Container, LegacyMode::Stop),
+        Role::Beacon | Role::SiteContainer => (Kind::Container, LegacyMode::Stop),
         Role::CynoField => (Kind::Other, LegacyMode::Stop),
         Role::ScanProbe => (Kind::Other, LegacyMode::Stop),
         Role::MobileWarpSource { .. } => (Kind::WarpDisruptionProbe, LegacyMode::Stop),
@@ -188,7 +199,7 @@ fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, ev
         Role::JumpBridge { .. } => (Kind::Other, LegacyMode::Stop),
         Role::AnalysisBeacon { .. } => (Kind::Container, LegacyMode::Stop),
     };
-    let category = category_of(&deployable.role);
+    let category = category_of(deployable);
     let ball = BallEntity {
         item_id: IdRef::Valid(deployable.id),
         kind,
@@ -245,10 +256,13 @@ fn slim_value(value: &SlimValue) -> Value {
 }
 
 /// The category of a deployable's ball (EVE.js: a mobile deployable is category 22, a beacon and a field keep their own).
-fn category_of(role: &Role) -> i32 {
-    match role {
+fn category_of(deployable: &Deployable) -> i32 {
+    match &deployable.role {
         Role::Beacon => BEACON_CATEGORY,
         Role::CynoField => CYNO_FIELD_CATEGORY,
+        Role::SiteContainer => {
+            site_container_category(deployable.spec.group_id).expect("site container group")
+        }
         Role::MobileWarpSource { .. }
         | Role::CynoInhibitor { .. }
         | Role::CynoBeacon { .. }
@@ -269,9 +283,13 @@ fn slim_entries(deployable: &Deployable, category: i32) -> Vec<(&'static str, Va
         ("name", text(deployable.spec.name.clone())),
         ("groupID", int(i64::from(deployable.spec.group_id))),
         ("categoryID", int(i64::from(category))),
-        ("sourceShipID", id(deployable.ship_id)),
-        ("launchModules", list([id(deployable.module_id)])),
     ];
+    if deployable.role != Role::SiteContainer {
+        entries.extend([
+            ("sourceShipID", id(deployable.ship_id)),
+            ("launchModules", list([id(deployable.module_id)])),
+        ]);
+    }
     if let Role::AnalysisBeacon { state } = &deployable.role {
         entries.extend(analysis_beacon_entries(state));
     }
@@ -1003,7 +1021,11 @@ impl Scene {
                 name: placement.name,
                 radius: placement.radius,
             },
-            role: Role::CynoField,
+            role: if site_container_category(placement.group_id).is_some() {
+                Role::SiteContainer
+            } else {
+                Role::CynoField
+            },
             position: Vec3::new(x, y, z),
             ends_at: now.saturating_add(ticks(lifetime_ms)),
             launcher: 0,
@@ -1019,10 +1041,10 @@ impl Scene {
         self.insert_deployable(deployable, now)
     }
 
-    /// The host takes a cynosural field or a mobile warp disruptor out of space (its record's time is up, or it was scooped): it is removed and those who see it
+    /// The host takes a restored site container, cynosural field or mobile warp disruptor out of space: it is removed and those who see it
     /// are told it is gone. Anything else, or a deployable not in space, is left alone.
     pub(crate) fn remove_field(&mut self, deployable_id: i64, at: i64) -> Vec<Out> {
-        if !matches!(self.deployables.get(&deployable_id), Some(d) if matches!(d.role, Role::CynoField | Role::MobileWarpSource { .. } | Role::CynoInhibitor { .. } | Role::CynoBeacon { .. }))
+        if !matches!(self.deployables.get(&deployable_id), Some(d) if matches!(d.role, Role::SiteContainer | Role::CynoField | Role::MobileWarpSource { .. } | Role::CynoInhibitor { .. } | Role::CynoBeacon { .. }))
         {
             return Vec::new();
         }
@@ -1495,6 +1517,7 @@ impl Scene {
                 Role::Bomb { .. }
                 | Role::Beacon
                 | Role::CynoField
+                | Role::SiteContainer
                 | Role::ScanProbe
                 | Role::JumpBridge { .. }
                 | Role::CynoBeacon { .. }
@@ -1609,7 +1632,7 @@ impl Scene {
         let change = payload::action(
             stamp,
             "OnSlimItemChange",
-            [id(changed.id), slim_item(&changed, category_of(&changed.role))],
+            [id(changed.id), slim_item(&changed, category_of(&changed))],
         );
         self.missile_audience(changed.position)
             .into_iter()
@@ -1636,7 +1659,7 @@ impl Scene {
         let change = payload::action(
             stamp,
             "OnSlimItemChange",
-            [id(changed.id), slim_item(&changed, category_of(&changed.role))],
+            [id(changed.id), slim_item(&changed, category_of(&changed))],
         );
         let mut out: Vec<_> = self
             .missile_audience(changed.position)

@@ -450,6 +450,8 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 }
                 break;
             case SimAccepted accepted when _answered.TryRemove((accepted.SessionId, accepted.Command), out var accepting):
+                if (accepted.Command is SimCommands.WarpTo or SimCommands.WarpToPoint)
+                    Received?.Invoke(accepted);
                 accepting.TrySetResult(new CommandReply(true, accepted.At, null));
                 break;
             case SimPosition position when _answered.TryRemove((position.SessionId, position.Command), out var resolving):

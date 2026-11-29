@@ -54,7 +54,7 @@ public interface ISimulation
     /// <summary>Whether the simulation is reachable now.</summary>
     bool IsConnected { get; }
 
-    /// <summary>Something the simulation says on its own: a notification for a client, a finished docking, a refused command.</summary>
+    /// <summary>Simulation events in link order, including client notifications, accepted warps and warp exits.</summary>
     event Action<SimMessage>? Received;
 
     /// <summary>The link broke: every ship the simulation held is gone.</summary>

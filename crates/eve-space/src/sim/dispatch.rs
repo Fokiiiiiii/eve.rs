@@ -1826,7 +1826,14 @@ impl Sim {
             },
             Message::Deployed(placement) => {
                 let placement = *placement;
-                match self.scenes.get_mut(&SceneKey::solar_system(placement.solar_system_id)) {
+                let key = SceneKey::solar_system(placement.solar_system_id);
+                if crate::deployable::site_container_category(placement.group_id).is_some()
+                    && !self.scenes.contains_key(&key)
+                    && let Ok(system) = self.universe.system(placement.solar_system_id)
+                {
+                    self.scenes.insert(key, self.universe.scene_of(system));
+                }
+                match self.scenes.get_mut(&key) {
                     Some(scene) => scene.restore_field(placement, now),
                     None => Vec::new(),
                 }

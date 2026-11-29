@@ -12,7 +12,7 @@ internal static class HostRpcErrors
         _ => null,
     };
 
-    private static MachoError MapCorporation(string code) => code switch
+    private static MachoError? MapCorporation(string code) => code switch
     {
         "CORPORATION_ACCESS_DENIED" => MachoErrors.UserError("CrpAccessDenied",
             ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles")))),
@@ -22,6 +22,6 @@ internal static class HostRpcErrors
         "CORPORATION_BULK_ARGUMENT_INVALID" or "CORPMGR_BULK_ARGUMENT_INVALID" =>
             MachoErrors.CustomNotify("The corporation request contains invalid arguments."),
         "CORPORATION_INVALID_VOTE_ARGUMENT" => MachoErrors.CustomNotify("The corporation vote request is invalid."),
-        _ => MachoErrors.CustomNotify($"Corporation operation refused ({code})."),
+        _ => null,
     };
 }

@@ -435,7 +435,8 @@ public partial class HostServerTests
             var fit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "MultiAdd",
                 Py.Tuple(new PyList([InventoryWire.Id(moduleToFit)]), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(0, 1)));
             Assert.Equal(PyBool.True, fit.Result);
-            Assert.Contains("OnItemChange", fit.Notices);
+            // The fitted unit and the quantity change on the remaining hangar stack are separate notifications.
+            Assert.Equal(["OnItemsChanged", "OnItemChange"], fit.Notices);
             var fitted = Assert.Single(await items.InLocationAsync(ServiceToggleStructure, ServiceToggleCorporation),
                 item => item.TypeId == moduleToFitType);
             Assert.NotEqual(moduleToFit, fitted.Id);
@@ -446,41 +447,28 @@ public partial class HostServerTests
             var unfit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "Add",
                 Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 1)));
             Assert.Equal(InventoryWire.Id(fitted.Id), unfit.Result);
+            Assert.Equal(["OnMultiEvent", "OnItemsChanged"], unfit.Notices);
             Assert.Equal((characterId, ItemFlags.Hangar),
                 ((await items.GetAsync(fitted.Id))!.OwnerId, (await items.GetAsync(fitted.Id))!.Flag));
 
             var explicitFit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "Add",
                 Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(fitted.Flag, 1)));
             Assert.Equal(InventoryWire.Id(fitted.Id), explicitFit.Result);
-            Assert.Contains("OnItemChange", explicitFit.Notices);
+            Assert.Equal(["OnItemsChanged"], explicitFit.Notices);
             var explicitUnfit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "Add",
                 Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 1)));
             Assert.Equal(InventoryWire.Id(fitted.Id), explicitUnfit.Result);
+            Assert.Equal(["OnMultiEvent", "OnItemsChanged"], explicitUnfit.Notices);
             var automaticFit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "Add",
                 Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)),
                 new PyDict([.. MachoVersion().Entries, new(new PyStr("flag"), PyNone.Instance), new(new PyStr("qty"), new PyInt(1))])));
             Assert.Equal(InventoryWire.Id(fitted.Id), automaticFit.Result);
+            Assert.Equal(["OnItemsChanged"], automaticFit.Notices);
             Assert.Equal(fitted.Flag, Assert.IsType<Item>(await items.GetAsync(fitted.Id)).Flag);
             var automaticUnfit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "Add",
                 Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 1)));
             Assert.Equal(InventoryWire.Id(fitted.Id), automaticUnfit.Result);
-
-            client.Set("shipid", InventoryWire.Id(personalShipId));
-            var dockedStructureOid = InventoryOid(await OpenInventory(ServiceToggleStructure));
-            var refit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, dockedStructureOid, "Add",
-                Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(fitted.Flag, 1)));
-            Assert.Equal(InventoryWire.Id(fitted.Id), refit.Result);
-            Assert.Contains("OnItemChange", refit.Notices);
-            Assert.Equal((ServiceToggleCorporation, fitted.Flag),
-                ((await items.GetAsync(fitted.Id))!.OwnerId, (await items.GetAsync(fitted.Id))!.Flag));
-            var dockedToggle = await ToggleAsync(++inventoryCallId, oid, targetModuleId: fitted.Id);
-            Assert.Equal(MachoMessage.ErrorResponse, Envelope(dockedToggle.Response).Type);
-            Assert.Contains("not enough fuel", System.Text.Encoding.UTF8.GetString(dockedToggle.Response.Payload.Span));
-            var dockedUnfit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, dockedStructureOid, "Add",
-                Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 1)));
-            Assert.Equal(InventoryWire.Id(fitted.Id), dockedUnfit.Result);
-            Assert.Equal(characterId, Assert.IsType<Item>(await items.GetAsync(fitted.Id)).OwnerId);
-            client.Set("shipid", InventoryWire.Id(ServiceToggleStructure));
+            Assert.Equal(["OnMultiEvent", "OnItemsChanged"], automaticUnfit.Notices);
 
             var online = await ToggleAsync(4, oid);
             Assert.Equal(MachoMessage.CallRsp, Envelope(online.Response).Type);
@@ -665,7 +653,25 @@ public partial class HostServerTests
             Assert.Equal(new PyInt(16), effectEvent.Items[2]);
             Assert.Equal(new PyInt(0), effectEvent.Items[4]);
 
+            // Exercise the docked refusal after fuel-out, when the market module's retry fuel is gone.
             client.Set("shipid", InventoryWire.Id(personalShipId));
+            var dockedStructureOid = InventoryOid(await OpenInventory(ServiceToggleStructure));
+            var refit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, dockedStructureOid, "Add",
+                Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(fitted.Flag, 1)));
+            Assert.Equal(InventoryWire.Id(fitted.Id), refit.Result);
+            Assert.Equal(["OnItemsChanged"], refit.Notices);
+            Assert.Equal((ServiceToggleCorporation, fitted.Flag),
+                ((await items.GetAsync(fitted.Id))!.OwnerId, (await items.GetAsync(fitted.Id))!.Flag));
+            var dockedToggle = await ToggleAsync(++inventoryCallId, oid, targetModuleId: fitted.Id);
+            Assert.Equal(MachoMessage.ErrorResponse, Envelope(dockedToggle.Response).Type);
+            Assert.Empty(dockedToggle.Notices);
+            Assert.Contains("not enough fuel", System.Text.Encoding.UTF8.GetString(dockedToggle.Response.Payload.Span));
+            var dockedUnfit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, dockedStructureOid, "Add",
+                Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 1)));
+            Assert.Equal(InventoryWire.Id(fitted.Id), dockedUnfit.Result);
+            Assert.Equal(["OnMultiEvent", "OnItemsChanged"], dockedUnfit.Notices);
+            Assert.Equal(characterId, Assert.IsType<Item>(await items.GetAsync(fitted.Id)).OwnerId);
+
             var reprocessingRule = Assert.IsType<StructureServiceModuleFuelRule>(
                 serviceFuelRules.RuleOfModule(moduleToFitType, ServiceToggleAstrahus));
             await using (var connection = await source.OpenConnectionAsync())
@@ -679,6 +685,7 @@ public partial class HostServerTests
             var fittedWhileDocked = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, dockedStructureOid, "Add",
                 Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(fitted.Flag, 1)));
             Assert.Equal(InventoryWire.Id(fitted.Id), fittedWhileDocked.Result);
+            Assert.Equal(["OnItemsChanged"], fittedWhileDocked.Notices);
             var dockedDogmaOid = await BindAsync(++inventoryCallId);
             var onlineWhileDocked = await ToggleAsync(++inventoryCallId, dockedDogmaOid, targetModuleId: fitted.Id);
             Assert.Equal(MachoMessage.CallRsp, Envelope(onlineWhileDocked.Response).Type);

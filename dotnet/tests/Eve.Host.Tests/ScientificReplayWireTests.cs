@@ -16,7 +16,7 @@ public sealed class ScientificReplayWireTests
     private static PyValue Request(int id, string method, params PyValue[] args)
     {
         var from = new PyTuple([new PyInt(MachoAddress.TypeClient), new PyLong(7), new PyInt(id), PyNone.Instance]);
-        var body = new PyTuple([new PyInt(1), new PyStr(method), new PyTuple(args), PyNone.Instance]);
+        var body = new PyTuple([new PyInt(1), new PyStr(method), new PyTuple(args), Dict(("machoVersion", new PyInt(1)))]);
         var payload = new PyTuple([new PyTuple([new PyInt(0), new PySubStream(body)])]);
         var head = new PyValue[] { new PyInt(6), from, MachoAddress.Any("ProjectDiscovery").Encode(), new PyInt(1001), payload, PyNone.Instance };
         return new PyObject(new PyStr("carbon.common.script.net.machoNetPacket.CallReq"), new PyTuple([.. head, .. Enumerable.Repeat<PyValue>(PyNone.Instance, 14-head.Length)]));
@@ -97,6 +97,39 @@ public sealed class ScientificReplayWireTests
                 Assert.NotEmpty(solutionPolygons);
                 Assert.IsType<PyList>(Field(Assert.Single(solutionPolygons), "vertices"));
             }
+            var capturedSink = new Sink();
+            var capturedSession = new ClientSession(capturedSink) { CharacterId = 1003, UserId = 2003, SessionId = 10 };
+            async Task<MachoPacket> CapturedCall(int id, string method, params PyValue[] args)
+            {
+                capturedSink.Packets.Clear();
+                await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(Request(id, method, args))), capturedSession);
+                return Assert.Single(capturedSink.Packets.Select(MachoPacket.Decode), packet => packet?.Type is MachoMessage.CallRsp or MachoMessage.ErrorResponse)!;
+            }
+            var assigned = await CapturedCall(10, "get_new_task");
+            Assert.Equal(MachoMessage.CallRsp, assigned.Type);
+            Assert.Equal(MachoMessage.CallRsp, (await CapturedCall(13, "get_total_needed_xp", new PyInt(2))).Type);
+            Assert.Equal(MachoMessage.CallRsp, (await CapturedCall(14, "get_player_state")).Type);
+            var capturedResult = Dict(("skip", PyBool.False), ("polygons", new PyList([
+                Dict(("vertices", new PyList([
+                    new PyList([new PyReal(0.2792452830188679), new PyReal(0.7358490566037736)]),
+                    new PyList([new PyReal(0.4981132075471698), new PyReal(0.7358490566037736)]),
+                    new PyList([new PyReal(0.5509433962264151), new PyReal(0.590566037735849)]),
+                    new PyList([new PyReal(0.42641509433962266), new PyReal(0.5056603773584906)]),
+                    new PyList([new PyReal(0.28867924528301886), new PyReal(0.5471698113207547)]),
+                ])))
+            ])));
+            var capturedTiming = Dict(("tPolygons", new PyList([new PyInt(5517)])), ("t", new PyInt(29203)));
+            var invalidResult = Dict(("skip", PyBool.False), ("polygons", new PyList([Dict(("vertices", new PyList([])))])));
+            Assert.Equal(MachoMessage.ErrorResponse, (await CapturedCall(11, "post_classification", invalidResult, capturedTiming)).Type);
+            var capturedResponse = await CapturedCall(12, "post_classification", capturedResult, capturedTiming);
+            Assert.Equal(MachoMessage.CallRsp, capturedResponse.Type);
+            var capturedPacket = Assert.IsType<PyObject>(MarshalCodec.Decode(MarshalCodec.Encode(capturedSink.Packets.First(value => MachoPacket.Decode(value)?.Type == MachoMessage.CallRsp))));
+            var capturedPayload = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(capturedPacket.Args).Items[4]);
+            var capturedReply = capturedPayload.Items[0] is PySubStream { Decoded: { } decoded } ? decoded : capturedPayload.Items[0];
+            var capturedScore = Field(Field(capturedReply, "player"), "score");
+            Assert.True(capturedScore is PyInt or PyLong or PyReal);
+            Assert.InRange(JsSemantics.NumberValue(capturedScore), 0, 1);
+            Assert.IsType<PyList>(Field(Field(Field(capturedReply, "task"), "solution"), "clusters"));
             var replay = await Call(2,"post_classification",result,timing);
             Assert.Equal(score,Assert.IsType<PyReal>(Field(Field(replay,"player"),"score")).Value);
             // A new listener has a new URL, but the same content revision and durable call result.

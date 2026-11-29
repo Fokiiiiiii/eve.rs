@@ -249,7 +249,7 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                         return AgentDialogueStep.Of(await ShowConversation(LastInfo()));
                     }));
 
-            case AgentDialogueButton.Quit when mission?.State == AgentMissionState.Accepted && atAgentLocation:
+            case AgentDialogueButton.Quit when mission?.State == AgentMissionState.Accepted && CanQuit(mission, atAgentLocation):
                 return new AgentDialogueStep(null, YesNo(
                     "UI/Agents/StandardMission/QuitMissionTitle", "UI/Agents/StandardMission/QuitMissionMessage",
                     EmptyDict(), agent.AgentId, mission.Content.MissionId, "AgtQuitMission",
@@ -319,6 +319,9 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
             new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1))]),
             answer => then(answer is PyBool { Value: true }));
 
+    private static bool CanQuit(AgentMissionRecord mission, bool atAgentLocation) =>
+        atAgentLocation || AgentMissionKindRules.MissionKindOf(mission.Content.MissionTypeLabel) == "courier";
+
     /// <summary>The conversation the window shows after an action: the held mission's, or the greeting and what can be asked.</summary>
     private async ValueTask<AgentDialogueReply> ConversationAsync(
         long characterId, AgentMissionAgentData agent, AccessReading standing, bool atAgentLocation, long stationId,
@@ -348,7 +351,7 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                 : atAgentLocation && sources.OnMissionTurnIn is not null;
             if (actionResponse || canAttemptTurnIn)
                 heldActions.Add((actionResponse ? AgentDialogueToken.Complete : AgentDialogueToken.CompleteReady, AgentDialogueButton.Complete));
-            if (atAgentLocation)
+            if (CanQuit(mission, atAgentLocation))
                 heldActions.Add((actionResponse ? AgentDialogueToken.Quit : AgentDialogueToken.QuitReady, AgentDialogueButton.Quit));
             var message = mission.ObjectiveCompleted
                 ? MissionMessage(mission.Content,

@@ -965,8 +965,9 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var text = Text(call.Arg(1));
         if (text.Length > 1000)
             throw new CorporationError("CORPORATION_APPLICATION_TEXT_TOO_LONG");
-        var id = await store.ApplyAsync(character,corporation,text,token:call.Cancellation);
-        return new PyInt(id);
+        var application = await store.SubmitApplicationAsync(character,corporation,text,call.Cancellation);
+        await NotifyApplicationChangedAsync(call,application,character);
+        return new PyInt(application.Id);
     }
     [Method("InsertInvitation")]
     public async ValueTask<PyValue> InsertInvitation(ServiceCall call)
@@ -1308,7 +1309,9 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     {
         if (call.Session.CharacterId is not { } actor || await Current(call) is not { } corp)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        var requested = RequiredBatchItems(call.Arg(0));
+        var batch = call.Arg(0);
+        var rowset = batch is PyObject value && MemberUpdateText(value.Name) == "eve.common.script.sys.rowset.Rowset" ? value : null;
+        var requested = rowset is null ? RequiredBatchItems(batch) : MemberUpdateRowsetLines(rowset);
         if (requested.Count > MaxBulkMemberIds)
             throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
         List<IReadOnlyList<PyValue>> memberRows = [];
@@ -1316,6 +1319,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         foreach (var raw in requested)
         {
             var row = Items(raw);
+            if (rowset is not null && row.Count != MemberUpdateHeader.Length)
+                throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
             if (row.Count == 0 || PositiveId(row[0]) is not { } target || !targetIds.Add(target))
                 throw new CorporationError("CORPORATION_ACCESS_DENIED");
             memberRows.Add(row);
@@ -1334,6 +1339,24 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             CorporationNotificationAdapter.MemberChanged(characterSessions,call,corp.Id,member.CharacterId,beforeById[member.CharacterId],member);
         await RefreshRoleSessionsAsync(updates.Select(member => member.CharacterId),call);
         return PyNone.Instance;
+    }
+
+    private static readonly string[] MemberUpdateHeader =
+        ["characterID","title","divisionID","squadronID","roles","grantableRoles","rolesAtHQ","grantableRolesAtHQ",
+            "rolesAtBase","grantableRolesAtBase","rolesAtOther","grantableRolesAtOther","baseID","titleMask"];
+
+    private static string? MemberUpdateText(PyValue value) => value is PyStr or PyBytes or PyWString
+        ? JsSemantics.StringValue(value) : null;
+
+    private static IReadOnlyList<PyValue> MemberUpdateRowsetLines(PyObject rowset)
+    {
+        if (rowset.Args is not PyDict state)
+            throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
+        PyValue Field(string name) => state.Entries.FirstOrDefault(field => MemberUpdateText(field.Key) == name)
+            .Value ?? PyNone.Instance;
+        if (!Items(Field("header")).Select(MemberUpdateText).SequenceEqual(MemberUpdateHeader))
+            throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
+        return RequiredBatchItems(Field("lines"));
     }
 
     [Method("UpdateTitle")]

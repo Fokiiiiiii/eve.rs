@@ -25,18 +25,40 @@ public sealed partial class XmppChatHub
     internal bool IsConferenceDomain(string? domain) =>
         string.Equals(domain, ConferenceDomain, StringComparison.OrdinalIgnoreCase);
 
+    private const string CorporationRoomPrefix = "corp_";
+
+    private static string? CorporationRoom(ClientSession? session) => session?.GetInt("corpid") is { } id && id > 0
+        ? CorporationRoomPrefix + Format(id) : null;
+
+    internal string ResolveRoomName(XmppLink link, string room) =>
+        room.Equals("corp", StringComparison.OrdinalIgnoreCase)
+            ? CorporationRoom(SessionOf(link.CharacterId)) ?? "corp"
+            : NormalizeCorporationRoomName(room);
+
+    private static string NormalizeCorporationRoomName(string room)
+    {
+        var prefixLength = room.StartsWith(CorporationRoomPrefix, StringComparison.OrdinalIgnoreCase) ? CorporationRoomPrefix.Length
+            : room.StartsWith("corpid_", StringComparison.OrdinalIgnoreCase) ? "corpid_".Length : 0;
+        return prefixLength > 0 && room.Length <= MaxRoomNameLength && long.TryParse(room.AsSpan(prefixLength), System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0
+            ? CorporationRoomPrefix + Format(id) : room;
+    }
+
     internal bool TryNormalizeRoomAddress(string address, out string room)
     {
         room = address.Trim();
         var at = room.IndexOf('@');
-        if (at < 0) return ValidRoomName(room);
-        if (at == 0 || room.IndexOf('@', at + 1) >= 0 || room.Contains('/') || !IsConferenceDomain(room[(at + 1)..]))
+        if (at >= 0 && (at == 0 || room.IndexOf('@', at + 1) >= 0 || room.Contains('/') || !IsConferenceDomain(room[(at + 1)..])))
         {
             room = "";
             return false;
         }
-        room = room[..at];
-        return ValidRoomName(room);
+        if (at >= 0)
+            room = room[..at];
+        if (!ValidRoomName(room))
+            return false;
+        room = NormalizeCorporationRoomName(room);
+        return true;
     }
 
     private static bool IsPublicHelpChannel(string room) => room is
@@ -69,10 +91,35 @@ public sealed partial class XmppChatHub
             .ToArray();
     }
 
-private bool CanAccessRoom(ClientSession? session, long characterId, string room) => session is not null
-        && (StaticAccessChannels(session).Contains(room, StringComparer.Ordinal)
-            || IsPublicHelpChannel(room) || IsEnsuredResourceWarsRoom(room) || HasPrivateRoomAccess(session, room)
-            || PlayerChannels?.CanJoin(room, characterId, session.GetInt("corpid") ?? 0, session.GetInt("allianceid") ?? 0) == true);
+    private bool CanAccessRoom(ClientSession? session, long characterId, string room) =>
+        RoomAccessRefusal(session, characterId, room) is null;
+
+    private string? RoomAccessRefusal(ClientSession? session, long characterId, string room)
+    {
+        if (!ValidRoomName(room))
+            return "invalid room name";
+        if (session is null)
+            return "no active game session for character";
+        if (room == "corp" || room.StartsWith(CorporationRoomPrefix, StringComparison.Ordinal))
+        {
+            var currentRoom = CorporationRoom(session);
+            if (currentRoom is null)
+                return "active game session has no corporation";
+            return room == currentRoom ? null : $"corporation membership mismatch (current room: {currentRoom})";
+        }
+        if (StaticAccessChannels(session).Contains(room, StringComparer.Ordinal)
+            || IsPublicHelpChannel(room) || IsEnsuredResourceWarsRoom(room) || HasPrivateRoomAccess(session, room))
+            return null;
+        if (room.StartsWith("player_", StringComparison.Ordinal))
+            return PlayerChannels is { } channels
+                ? channels.JoinRefusal(room, characterId, session.GetInt("corpid") ?? 0, session.GetInt("allianceid") ?? 0)
+                : "player room store is not configured";
+        if (IsSessionScopedRoom(room))
+            return "room does not match active session affiliation";
+        if (room.StartsWith("private_", StringComparison.Ordinal))
+            return "character is not a participant in the private room";
+        return "room is unknown or unavailable to the active session";
+    }
 
     private bool IsEnsuredResourceWarsRoom(string room)
     {
@@ -83,17 +130,22 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
             && HasResourceWarsInstance(instanceId);
     }
 
-    internal bool TryJoinRoom(XmppLink link, string room, string nickname, string password, out IReadOnlyList<XmppOccupant> occupants,
-        string? requestId = null)
+    internal bool TryJoinRoom(XmppLink link, string room, string nickname, string password, out IReadOnlyList<XmppOccupant> occupants)
+    {
+        if (JoinRoomRefusal(link, room, nickname, password, out occupants) is not { } refusal)
+            return true;
+        XmppXml.LogFailure("presence", room, "not-authorized", $"room join: {refusal}");
+        return false;
+    }
+
+    internal string? JoinRoomRefusal(XmppLink link, string room, string nickname, string password,
+        out IReadOnlyList<XmppOccupant> occupants, string? requestId = null)
     {
         occupants = [];
-        var session = SessionOf(link.CharacterId);
-        var channel = PlayerChannels?.Get(room);
-        var canJoin = CanAccessRoom(session, link.CharacterId, room);
-        if (!ValidRoomName(room) || !ValidNickname(nickname) || !canJoin
-            || channel is { PasswordRequired: true } && !string.Equals(channel.Password, password, StringComparison.Ordinal))
-            return false;
-
+        if (!ValidRoomName(room))
+            return "invalid room name";
+        if (!ValidNickname(nickname))
+            return "invalid occupant nickname";
         nickname = link.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         PruneRoomMembers(room);
         var delayed = Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room);
@@ -103,34 +155,41 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         lock (_gate)
         {
             if (!_linkByCharacter.TryGetValue(link.CharacterId, out var bound) || !ReferenceEquals(bound, link))
-                return false;
+                return "XMPP link is no longer bound for character";
+            var session = SessionOf(link.CharacterId);
+            if (RoomAccessRefusal(session, link.CharacterId, room) is { } refusal)
+                return refusal;
+            if (PlayerChannels?.Get(room) is { PasswordRequired: true } channel
+                && !string.Equals(channel.Password, password, StringComparison.Ordinal))
+                return "room password missing or incorrect";
             var key = (room, link.CharacterId);
-            var linkedRooms = _occupants.Keys.Where(item => item.CharacterId == link.CharacterId).Select(item => item.Room).Distinct(StringComparer.Ordinal).Count();
-            if (linkedRooms >= MaxRoomJoinsPerConnection && !_occupants.ContainsKey(key))
-                return false;
+            var isCorporationRoom = room == CorporationRoom(session);
+            if (!isCorporationRoom && !_occupants.ContainsKey(key)
+                && _occupants.Keys.Count(item => item.CharacterId == link.CharacterId) >= MaxRoomJoinsPerConnection)
+                return "room join limit reached for character";
             if (_occupants.TryGetValue(key, out var current))
             {
                 if (!ReferenceEquals(current.Link, link))
-                    return false;
+                    return "occupant belongs to a different XMPP link";
                 alreadyJoined = true;
                 self = current;
             }
             else
-            {
-                occupants = _occupants.Where(pair => pair.Key.Room == room
+                _occupants[key] = self;
+            // An explicit corporation join can follow automatic membership; replay its roster to this client.
+            if (!alreadyJoined || isCorporationRoom && requestId is not null)
+                occupants = _occupants.Where(pair => pair.Key.Room == room && pair.Key.CharacterId != link.CharacterId
                     && (!delayed || _visibleLocalSpeakers.Contains(pair.Key))
                     && (pair.Value.Link.AccountRole & Eve.Services.GameMasterRoles.ChtInvisible) == 0).Select(pair => pair.Value).ToArray();
-                _occupants[key] = self;
-            }
         }
 
-        if (alreadyJoined)
+        if (alreadyJoined && (!room.StartsWith(CorporationRoomPrefix, StringComparison.Ordinal) || requestId is null))
         {
             if (requestId is not null)
                 link.Send(Presence(room, self, link.Jid, selfPresence: true, requestId: requestId));
-            return true;
+            return null;
         }
-        if (!hidden && !delayed)
+        if (!alreadyJoined && !hidden && !delayed)
         {
             foreach (var occupant in occupants)
                 occupant.Link.Send(Presence(room, self, occupant.Link.Jid, selfPresence: false));
@@ -141,7 +200,7 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         var motd = RoomMotd(room);
         if (motd.Length > 0)
             link.Send(RoomSubject(room, "admin", link.Jid, motd));
-        return true;
+        return null;
     }
 
     internal void LeaveRoom(XmppLink link, string room)
@@ -182,30 +241,35 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
 
     internal enum RoomMessageResult { Sent, Invalid, Forbidden, RateLimited }
 
-    internal async ValueTask<RoomMessageResult> SendRoomMessageAsync(
+    internal async ValueTask<(RoomMessageResult Result, string Reason)> SendRoomMessageAsync(
         XmppLink link, string room, string body, string? requestId, CancellationToken cancellationToken)
     {
-        if (Encoding.UTF8.GetByteCount(body) is 0 or > MaxRoomMessageBytes
-            || body.Any(character => char.IsControl(character) && character is not '\n' and not '\t'))
-            return RoomMessageResult.Invalid;
+        if (body.Length == 0)
+            return (RoomMessageResult.Invalid, "empty message body");
+        if (Encoding.UTF8.GetByteCount(body) > MaxRoomMessageBytes)
+            return (RoomMessageResult.Invalid, "message exceeds UTF-8 byte limit");
+        if (body.Any(character => char.IsControl(character) && character is not '\n' and not '\t'))
+            return (RoomMessageResult.Invalid, "message contains disallowed control characters");
         PruneRoomMembers(room);
         var session = SessionOf(link.CharacterId);
-        if (!CanAccessRoom(session, link.CharacterId, room))
-            return RoomMessageResult.Forbidden;
+        if (RoomAccessRefusal(session, link.CharacterId, room) is { } refusal)
+            return (RoomMessageResult.Forbidden, refusal);
         var playerChannel = PlayerChannels?.Get(room);
-        if (playerChannel?.IsMuted(link.CharacterId) == true
-            || playerChannel is { MembersByDefault: false } && !playerChannel.Allows(link.CharacterId,
+        if (playerChannel?.IsMuted(link.CharacterId) == true)
+            return (RoomMessageResult.Forbidden, "character is muted in the player room");
+        if (playerChannel is { MembersByDefault: false } && !playerChannel.Allows(link.CharacterId,
                 session?.GetInt("corpid") ?? 0, session?.GetInt("allianceid") ?? 0))
-            return RoomMessageResult.Forbidden;
+            return (RoomMessageResult.Forbidden, "player room requires speaking membership");
 
-        // The client can send from its corporation window before its XMPP join completes.
-        if (session?.GetInt("corpid") is { } corporationId && corporationId > 0 && room == $"corp_{Format(corporationId)}")
+        // The window can send before the explicit join arrives or after the old stream is replaced.
+        var isCorporationRoom = room == CorporationRoom(session);
+        if (isCorporationRoom)
         {
             bool joined;
             lock (_gate)
                 joined = _occupants.TryGetValue((room, link.CharacterId), out var occupant) && ReferenceEquals(occupant.Link, link);
-            if (!joined && !TryJoinRoom(link, room, Format(link.CharacterId), "", out _))
-                return RoomMessageResult.Forbidden;
+            if (!joined && JoinRoomRefusal(link, room, Format(link.CharacterId), "", out _) is { } joinRefusal)
+                return (RoomMessageResult.Forbidden, $"implicit corporation join: {joinRefusal}");
         }
 
         XmppOccupant sender;
@@ -217,11 +281,16 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         var now = DateTimeOffset.UtcNow;
         lock (_gate)
         {
-            if (!_occupants.TryGetValue((room, link.CharacterId), out sender!)
-                || !ReferenceEquals(sender.Link, link))
-                return RoomMessageResult.Forbidden;
+            if (!_linkByCharacter.TryGetValue(link.CharacterId, out var bound) || !ReferenceEquals(bound, link))
+                return (RoomMessageResult.Forbidden, "XMPP link is no longer bound for character");
+            if (isCorporationRoom && RoomAccessRefusal(SessionOf(link.CharacterId), link.CharacterId, room) is { } currentRefusal)
+                return (RoomMessageResult.Forbidden, currentRefusal);
+            if (!_occupants.TryGetValue((room, link.CharacterId), out sender!))
+                return (RoomMessageResult.Forbidden, "character is not an occupant of the room");
+            if (!ReferenceEquals(sender.Link, link))
+                return (RoomMessageResult.Forbidden, "room occupant belongs to a different XMPP link");
             if (_lastRoomMessage.TryGetValue(link.CharacterId, out var last) && now - last < TimeSpan.FromMilliseconds(750))
-                return RoomMessageResult.RateLimited;
+                return (RoomMessageResult.RateLimited, "per-character message rate limit");
             _lastRoomMessage[link.CharacterId] = now;
             recipients = _occupants.Where(pair => pair.Key.Room == room).Select(pair => pair.Value).ToArray();
             delayed = Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room);
@@ -258,28 +327,34 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
             var id = ReferenceEquals(recipient.Link, link) ? XmppXml.IdAttribute(requestId) : "";
             recipient.Link.Send($"<message from='{XmppXml.Escape(from)}' to='{XmppXml.Escape(recipient.Link.Jid)}' type='groupchat'{id}><body>{safeBody}</body></message>");
         }
-        return RoomMessageResult.Sent;
+        return (RoomMessageResult.Sent, "");
     }
 
-    internal async ValueTask<bool> SetRoomMotdAsync(XmppLink link, string room, string motd, CancellationToken cancellationToken)
+    internal async ValueTask<string?> SetRoomMotdRefusalAsync(XmppLink link, string room, string motd, CancellationToken cancellationToken)
     {
         var session = SessionOf(link.CharacterId);
-        if (session is null || !ReferenceEquals(SessionOf(link.CharacterId), session))
-            return false;
+        if (RoomAccessRefusal(session, link.CharacterId, room) is { } refusal)
+            return refusal;
         lock (_gate)
         {
-            if (!_occupants.TryGetValue((room, link.CharacterId), out var occupant) || !ReferenceEquals(occupant.Link, link))
-                return false;
+            if (!_occupants.TryGetValue((room, link.CharacterId), out var occupant))
+                return "character is not an occupant of the room";
+            if (!ReferenceEquals(occupant.Link, link))
+                return "room occupant belongs to a different XMPP link";
         }
-        return await SetOrganizationMotdAsync(session, room, motd, cancellationToken).ConfigureAwait(false);
+        if (session is null || !CanSetOrganizationMotd(session, room))
+            return "room subject requires the Director role for the active organization";
+        if (!ValidMotd(motd))
+            return "room subject exceeds the length limit or contains disallowed control characters";
+        return await SetOrganizationMotdAsync(session, room, motd, cancellationToken).ConfigureAwait(false)
+            ? null : "active session or authority changed while setting room subject";
     }
 
     internal bool SetOrganizationMotd(ClientSession session, string address, string motd)
     {
         if (!TryNormalizeRoomAddress(address, out var room)
             || !CanSetOrganizationMotd(session, room)
-            || Encoding.UTF8.GetByteCount(motd) > 1024
-            || motd.Any(character => char.IsControl(character) && character is not '\n' and not '\t')
+            || !ValidMotd(motd)
             || session.CharacterId is not { } characterId
             || !ReferenceEquals(SessionOf(characterId), session))
             return false;
@@ -299,8 +374,7 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
     {
         if (!TryNormalizeRoomAddress(address, out var room)
             || !CanSetOrganizationMotd(session, room)
-            || Encoding.UTF8.GetByteCount(motd) > 1024
-            || motd.Any(character => char.IsControl(character) && character is not '\n' and not '\t')
+            || !ValidMotd(motd)
             || session.CharacterId is not { } characterId
             || !ReferenceEquals(SessionOf(characterId), session))
             return false;
@@ -310,9 +384,12 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         return SetOrganizationMotd(session, room, motd);
     }
 
+    private static bool ValidMotd(string motd) => Encoding.UTF8.GetByteCount(motd) <= 1024
+        && !motd.Any(character => char.IsControl(character) && character is not '\n' and not '\t');
+
     private static bool CanSetOrganizationMotd(ClientSession session, string room)
     {
-        if (session.GetInt("corpid") is { } corporationId && corporationId > 0 && room == $"corp_{corporationId}")
+        if (room == CorporationRoom(session))
             return IsCorporationDirector(session);
         if (session.GetInt("allianceid") is { } allianceId && allianceId > 0 && room == $"alliance_{allianceId}")
             return IsCorporationDirector(session);
@@ -356,20 +433,20 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
     internal static string LocalRoomInfoXml(string room) =>
         $"<identity category='conference' type='text' name='{XmppXml.Escape(room)}'/><feature var='{DiscoItemsNamespace}'/><feature var='{DiscoInfoNamespace}'/><feature var='{MucNamespace}'/><feature var='muc_temporary'/><feature var='muc_open'/>";
 
-    internal bool TryGetLocalRoomAdminItemsXml(XmppLink link, string room, string queryAttribute, string queryValue, out string xml)
+    internal string? ReadRoomAdminItemsRefusal(XmppLink link, string room, string queryAttribute, string queryValue, out string xml)
     {
         xml = "";
-        if (!ValidRoomName(room) || !CanAccessRoom(SessionOf(link.CharacterId), link.CharacterId, room))
-            return false;
+        if (RoomAccessRefusal(SessionOf(link.CharacterId), link.CharacterId, room) is { } refusal)
+            return refusal;
         var playerChannel = PlayerChannels?.Get(room);
         var actorIsAdmin = playerChannel?.IsAdministrator(link.CharacterId) == true;
         var actorIsStaff = (link.AccountRole & (Eve.Services.GameMasterRoles.ChatAdministrator | Eve.Services.GameMasterRoles.Gml)) != 0;
         if (!actorIsAdmin && !actorIsStaff)
-            return false;
+            return "room administrator or chat staff authority is required";
         if (queryAttribute is not ("affiliation" or "role")
             || queryAttribute == "affiliation" && queryValue is not ("owner" or "admin" or "member" or "outcast")
             || queryAttribute == "role" && queryValue is not ("moderator" or "participant" or "visitor"))
-            return false;
+            return "invalid affiliation or role filter for room administration query";
 
         if (playerChannel is not null)
         {
@@ -410,7 +487,7 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
                         ? $"<item jid='{XmppXml.Escape(jid)}' nick='{textId}' affiliation='{AffiliationFor(playerChannel, id)}'/>"
                         : $"<item jid='{XmppXml.Escape(jid)}' nick='{textId}' role='{RoleFor(playerChannel, id, SessionOf(id))}'/>";
                 }).ToArray());
-            return true;
+            return null;
         }
 
         lock (_gate)
@@ -432,18 +509,26 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
                 })
                 .ToArray());
         }
-        return true;
+        return null;
     }
 
-    internal bool TryGetPlayerRoomConfigXml(XmppLink link, string room, out string xml)
+    private string? PlayerRoomAdminRefusal(XmppLink link, XmppPlayerChannel channel, bool requireOwner = false)
+    {
+        if (SessionOf(link.CharacterId) is not { } session || !ReferenceEquals(SessionOf(link.CharacterId), session))
+            return "no current game session for character";
+        if (requireOwner)
+            return channel.IsOwner(link.CharacterId) ? null : "room owner authority is required";
+        var staff = (link.AccountRole & (Eve.Services.GameMasterRoles.ChatAdministrator | Eve.Services.GameMasterRoles.Gml)) != 0;
+        return channel.IsAdministrator(link.CharacterId) || staff ? null : "room administrator or chat staff authority is required";
+    }
+
+    internal string? ReadPlayerRoomConfigRefusal(XmppLink link, string room, out string xml)
     {
         xml = "";
-        var session = SessionOf(link.CharacterId);
-        var channel = PlayerChannels?.Get(room);
-        var staff = (link.AccountRole & (Eve.Services.GameMasterRoles.ChatAdministrator | Eve.Services.GameMasterRoles.Gml)) != 0;
-        if (session is null || !ReferenceEquals(SessionOf(link.CharacterId), session) || channel is null
-            || !channel.IsAdministrator(link.CharacterId) && !staff)
-            return false;
+        if (PlayerChannels?.Get(room) is not { } channel)
+            return "player room does not exist";
+        if (PlayerRoomAdminRefusal(link, channel) is { } refusal)
+            return refusal;
 
         static string Field(string name, string value, bool boolean = false) =>
             $"<field var='{name}'{(boolean ? " type='boolean'" : " type='text-single'")}><value>{XmppXml.Escape(value)}</value></field>";
@@ -457,30 +542,28 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
             + Field("members_by_default", channel.MembersByDefault ? "1" : "0", true)
             + Field("muc#roomconfig_persistentroom", "1", true)
             + "</x></query>";
-        return true;
+        return null;
     }
 
-    internal async ValueTask<bool> ConfigurePlayerRoomAsync(XmppLink link, string room, XmppElement query, CancellationToken cancellationToken)
+    internal async ValueTask<string?> ConfigurePlayerRoomRefusalAsync(XmppLink link, string room, XmppElement query, CancellationToken cancellationToken)
     {
-        var session = SessionOf(link.CharacterId);
-        var channel = PlayerChannels?.Get(room);
-        var staff = (link.AccountRole & (Eve.Services.GameMasterRoles.ChatAdministrator | Eve.Services.GameMasterRoles.Gml)) != 0;
-        if (session is null || !ReferenceEquals(SessionOf(link.CharacterId), session) || channel is null
-            || !channel.IsAdministrator(link.CharacterId) && !staff || PlayerChannels is null)
-            return false;
+        if (PlayerChannels is not { } channels || channels.Get(room) is not { } channel)
+            return "player room does not exist";
+        if (PlayerRoomAdminRefusal(link, channel) is { } refusal)
+            return refusal;
 
         var fields = new Dictionary<string, string>(StringComparer.Ordinal);
         var form = query.Child("x");
         if (form is null || form.Attribute("xmlns") != "jabber:x:data" || form.Attribute("type") != "submit")
-            return false;
+            return "missing submitted room configuration form";
         foreach (var field in form.Children.Where(child => child.Name == "field"))
         {
             if (field.Attribute("var") is not { } name || field.Children.Count(child => child.Name == "value") != 1
                 || !fields.TryAdd(name, field.Child("value")!.Text))
-                return false;
+                return "unnamed, repeated or non-scalar room configuration field";
         }
         if (fields.GetValueOrDefault("FORM_TYPE") != "http://jabber.org/protocol/muc#roomconfig")
-            return false;
+            return "invalid room configuration form type";
 
         static bool ReadBool(Dictionary<string, string> values, string key, bool current, out bool value)
         {
@@ -493,12 +576,12 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         if (!ReadBool(fields, "muc#roomconfig_passwordprotectedroom", channel.PasswordRequired, out var passwordRequired)
             || !ReadBool(fields, "muc#roomconfig_membersonly", channel.MembersOnly, out var membersOnly)
             || !ReadBool(fields, "members_by_default", channel.MembersByDefault, out var membersByDefault))
-            return false;
+            return "invalid boolean room configuration field";
         var displayName = fields.GetValueOrDefault("muc#roomconfig_roomname", channel.DisplayName);
         var description = fields.GetValueOrDefault("muc#roomconfig_roomdesc", channel.Description);
         var password = passwordRequired ? fields.GetValueOrDefault("muc#roomconfig_roomsecret", channel.Password) : "";
-        if (!await PlayerChannels.ConfigureAsync(room, displayName, description, password, passwordRequired, membersOnly, membersByDefault, cancellationToken).ConfigureAwait(false))
-            return false;
+        if (!await channels.ConfigureAsync(room, displayName, description, password, passwordRequired, membersOnly, membersByDefault, cancellationToken).ConfigureAwait(false))
+            return "player room store refused the configuration update";
 
         PruneRoomMembers(room);
         XmppOccupant[] occupants;
@@ -507,18 +590,19 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         foreach (var recipient in occupants)
             foreach (var occupant in occupants)
                 recipient.Link.Send(Presence(room, occupant, recipient.Link.Jid, ReferenceEquals(occupant.Link, recipient.Link)));
-        return true;
+        return null;
     }
 
-    internal async ValueTask<bool> DestroyPlayerRoomAsync(XmppLink link, string room, CancellationToken cancellationToken)
+    internal async ValueTask<string?> DestroyPlayerRoomRefusalAsync(XmppLink link, string room, CancellationToken cancellationToken)
     {
-        var session = SessionOf(link.CharacterId);
-        var channel = PlayerChannels?.Get(room);
-        if (session is null || !ReferenceEquals(SessionOf(link.CharacterId), session) || channel?.IsOwner(link.CharacterId) != true
-            || PlayerChannels is null || !await PlayerChannels.DeleteAsync(room, cancellationToken).ConfigureAwait(false))
-            return false;
+        if (PlayerChannels is not { } channels || channels.Get(room) is not { } channel)
+            return "player room does not exist";
+        if (PlayerRoomAdminRefusal(link, channel, requireOwner: true) is { } refusal)
+            return refusal;
+        if (!await channels.DeleteAsync(room, cancellationToken).ConfigureAwait(false))
+            return "player room store did not delete the room";
         PruneRoomMembers(room);
-        return true;
+        return null;
     }
 
     internal async ValueTask<bool> SetPlayerRoomOwnerAsync(
@@ -540,72 +624,77 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         return true;
     }
 
-    internal async ValueTask<bool> SetPlayerRoomAdminItemAsync(
+    internal async ValueTask<string?> SetPlayerRoomAdminItemRefusalAsync(
         XmppLink link,
         string room,
         long targetCharacterId,
         XmppElement item,
         CancellationToken cancellationToken)
     {
-        var session = SessionOf(link.CharacterId);
-        var channel = PlayerChannels?.Get(room);
+        if (targetCharacterId <= 0)
+            return "invalid character target for room administration";
+        if (PlayerChannels is not { } channels || channels.Get(room) is not { } channel)
+            return "player room does not exist";
+        if (PlayerRoomAdminRefusal(link, channel) is { } refusal)
+            return refusal;
         var staff = (link.AccountRole & (Eve.Services.GameMasterRoles.ChatAdministrator | Eve.Services.GameMasterRoles.Gml)) != 0;
-        if (targetCharacterId <= 0 || session is null || !ReferenceEquals(SessionOf(link.CharacterId), session)
-            || channel is null || !channel.IsAdministrator(link.CharacterId) && !staff || PlayerChannels is null)
-            return false;
 
         if (item.Attribute("affiliation") is { } affiliation)
         {
             var reason = item.Child("reason")?.Text.Trim();
             if (reason is "corporation" or "alliance")
             {
-                if (affiliation is not ("member" or "outcast" or "none")) return false;
-                if (await PlayerChannels.SetOrganizationAffiliationAsync(room, targetCharacterId,
+                if (affiliation is not ("member" or "outcast" or "none"))
+                    return "unsupported organization affiliation for room administration";
+                if (await channels.SetOrganizationAffiliationAsync(room, targetCharacterId,
                         alliance: reason == "alliance", affiliation: affiliation, cancellationToken: cancellationToken).ConfigureAwait(false) is null)
-                    return false;
+                    return "player room store refused the organization affiliation update";
                 RefreshRoomPresence(room);
-                return true;
+                return null;
             }
 
-            if (affiliation is not ("owner" or "admin" or "member" or "outcast" or "none")) return false;
+            if (affiliation is not ("owner" or "admin" or "member" or "outcast" or "none"))
+                return "unsupported character affiliation for room administration";
             var actorIsOwner = channel.IsOwner(link.CharacterId) || staff;
-            if ((affiliation is "owner" or "admin") && !actorIsOwner) return false;
+            if ((affiliation is "owner" or "admin") && !actorIsOwner)
+                return "granting owner or administrator requires owner or chat staff authority";
             if ((channel.IsOwner(targetCharacterId) || channel.AdminCharacterIds.Contains(targetCharacterId)) && !actorIsOwner)
-                return false;
+                return "changing an owner or administrator requires owner or chat staff authority";
             if (channel.OwnerCharacterId == targetCharacterId && affiliation != "owner" && channel.OwnerCharacterIds.Count == 0)
-                return false;
+                return "cannot remove the last room owner";
 
-            if (await PlayerChannels.SetAffiliationAsync(room, targetCharacterId, affiliation,
+            if (await channels.SetAffiliationAsync(room, targetCharacterId, affiliation,
                     reason: item.Child("reason")?.Text.Trim() ?? "", byCharacterId: link.CharacterId,
                     cancellationToken: cancellationToken).ConfigureAwait(false) is null)
-                return false;
+                return "player room store refused the character affiliation update";
             if (affiliation is "outcast" or "none") PruneRoomMembers(room);
             RefreshRoomPresence(room);
-            return true;
+            return null;
         }
 
         var role = item.Attribute("role");
-        if (role is not ("visitor" or "participant" or "none")) return false;
+        if (role is not ("visitor" or "participant" or "none"))
+            return "unsupported character role for room administration";
         if ((channel.IsOwner(targetCharacterId) || channel.AdminCharacterIds.Contains(targetCharacterId))
             && !channel.IsOwner(link.CharacterId) && !staff)
-            return false;
+            return "changing an owner or administrator role requires owner or chat staff authority";
         if (role == "none")
         {
             XmppLink? target;
             lock (_gate)
                 target = _occupants.TryGetValue((room, targetCharacterId), out var occupant) ? occupant.Link : null;
             if (target is not null) LeaveRoom(target, room);
-            return true;
+            return null;
         }
-        if (await PlayerChannels.SetRoleAsync(room, targetCharacterId, role,
+        if (await channels.SetRoleAsync(room, targetCharacterId, role,
                 reason: item.Child("reason")?.Text.Trim() ?? "", byCharacterId: link.CharacterId,
                 cancellationToken: cancellationToken).ConfigureAwait(false) is null)
-            return false;
+            return "player room store refused the character role update";
         RefreshRoomPresence(room);
-        return true;
+        return null;
     }
 
-    internal async ValueTask<bool> SetPlayerRoomTemporaryRestrictionAsync(
+    internal async ValueTask<string?> SetPlayerRoomTemporaryRestrictionRefusalAsync(
         XmppLink link,
         string room,
         long targetCharacterId,
@@ -614,44 +703,43 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
         long durationSeconds,
         CancellationToken cancellationToken)
     {
-        var session = SessionOf(link.CharacterId);
-        var channel = PlayerChannels?.Get(room);
-        var staff = (link.AccountRole & (Eve.Services.GameMasterRoles.ChatAdministrator | Eve.Services.GameMasterRoles.Gml)) != 0;
-        if (targetCharacterId <= 0 || session is null || !ReferenceEquals(SessionOf(link.CharacterId), session)
-            || channel is null || !channel.IsAdministrator(link.CharacterId) && !staff
-            || category is not ("ban" or "mute") || action is not ("set" or "delete")
-            || !channel.IsOwner(link.CharacterId) && channel.IsAdministrator(targetCharacterId))
-            return false;
+        if (targetCharacterId <= 0 || category is not ("ban" or "mute") || action is not ("set" or "delete"))
+            return "invalid temporary restriction target, category or action";
+        if (PlayerChannels is not { } channels || channels.Get(room) is not { } channel)
+            return "player room does not exist";
+        if (PlayerRoomAdminRefusal(link, channel) is { } refusal)
+            return refusal;
+        if (!channel.IsOwner(link.CharacterId) && channel.IsAdministrator(targetCharacterId))
+            return "restricting a room administrator requires owner authority";
 
         if (action == "set")
         {
-            if (await PlayerChannels!.SetTemporaryRestrictionAsync(room, targetCharacterId, category, durationSeconds,
+            if (await channels.SetTemporaryRestrictionAsync(room, targetCharacterId, category, durationSeconds,
                     "", link.CharacterId, cancellationToken).ConfigureAwait(false) is null)
-                return false;
+                return "player room store refused the temporary restriction";
         }
         else
-            await PlayerChannels!.DeleteRestrictionAsync(room, targetCharacterId, category, cancellationToken).ConfigureAwait(false);
+            await channels.DeleteRestrictionAsync(room, targetCharacterId, category, cancellationToken).ConfigureAwait(false);
 
         if (category == "ban") PruneRoomMembers(room);
         RefreshRoomPresence(room);
-        return true;
+        return null;
     }
 
-    internal async ValueTask<string?> PlayerRoomTemporaryRestrictionsXmlAsync(
+    internal async ValueTask<(string Items, string? Refusal)> ReadPlayerRoomTemporaryRestrictionsAsync(
         XmppLink link,
         string room,
         string category,
         CancellationToken cancellationToken)
     {
-        var session = SessionOf(link.CharacterId);
-        var channel = PlayerChannels?.Get(room);
-        var staff = (link.AccountRole & (Eve.Services.GameMasterRoles.ChatAdministrator | Eve.Services.GameMasterRoles.Gml)) != 0;
-        if (session is null || !ReferenceEquals(SessionOf(link.CharacterId), session)
-            || channel is null || !channel.IsAdministrator(link.CharacterId) && !staff
-            || category is not ("ban" or "mute") || PlayerChannels is null)
-            return null;
+        if (category is not ("ban" or "mute"))
+            return ("", "invalid temporary restriction search category");
+        if (PlayerChannels is not { } channels || channels.Get(room) is not { } channel)
+            return ("", "player room does not exist");
+        if (PlayerRoomAdminRefusal(link, channel) is { } refusal)
+            return ("", refusal);
 
-        var restrictions = await PlayerChannels.ListTemporaryRestrictionsAsync(room, category, cancellationToken)
+        var restrictions = await channels.ListTemporaryRestrictionsAsync(room, category, cancellationToken)
             .ConfigureAwait(false);
         var items = new List<string>(restrictions.Count);
         foreach (var restriction in restrictions)
@@ -677,7 +765,7 @@ private bool CanAccessRoom(ClientSession? session, long characterId, string room
             }
             items.Add("<item" + attributes + "/>");
         }
-        return string.Concat(items).TrimEnd();
+        return (string.Concat(items).TrimEnd(), null);
     }
 
     private string RoomJid(string room, string nickname) => $"{room}@{ConferenceDomain}/{nickname}";
@@ -877,9 +965,9 @@ internal static string? PrivateChannelName(long callerCharacterId, long targetCh
     }
 
     internal bool InvitePrivateParticipant(XmppLink inviter, string room, long targetCharacterId, string reason) =>
-        InvitePrivateParticipantAsync(inviter, room, targetCharacterId, reason, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        PrivateInviteRefusalAsync(inviter, room, targetCharacterId, reason, CancellationToken.None).AsTask().GetAwaiter().GetResult() is null;
 
-    internal async ValueTask<bool> InvitePrivateParticipantAsync(
+    internal async ValueTask<string?> PrivateInviteRefusalAsync(
         XmppLink inviter,
         string room,
         long targetCharacterId,
@@ -889,31 +977,35 @@ internal static string? PrivateChannelName(long callerCharacterId, long targetCh
         if (!TryPrivateRoomMembers(room, out var first, out var second)
             || inviter.CharacterId != first && inviter.CharacterId != second
             || targetCharacterId != first && targetCharacterId != second
-            || targetCharacterId == inviter.CharacterId
-            || Encoding.UTF8.GetByteCount(reason) > 256)
-            return false;
+            || targetCharacterId == inviter.CharacterId)
+            return "invite does not name the other participant in this private room";
+        if (Encoding.UTF8.GetByteCount(reason) > 256)
+            return "invite reason exceeds UTF-8 byte limit";
 
         XmppLink? target;
         lock (_gate)
         {
-            if (!_occupants.ContainsKey((room, inviter.CharacterId))
-                || !_linkByCharacter.TryGetValue(targetCharacterId, out target))
-                return false;
+            if (!_occupants.TryGetValue((room, inviter.CharacterId), out var occupant))
+                return "inviter is not an occupant of the room";
+            if (!ReferenceEquals(occupant.Link, inviter))
+                return "inviter's room occupant belongs to a different XMPP link";
+            if (!_linkByCharacter.TryGetValue(targetCharacterId, out target))
+                return "invited character has no bound XMPP link";
             var now = DateTimeOffset.UtcNow;
             if (_lastPrivateInvite.TryGetValue(inviter.CharacterId, out var lastInvite)
                 && now - lastInvite < TimeSpan.FromSeconds(1))
-                return false;
+                return "per-character private invite rate limit";
             _lastPrivateInvite[inviter.CharacterId] = now;
         }
 
         if (await IsCharacterBlockedByAsync(targetCharacterId, inviter.CharacterId, cancellationToken))
-            return false;
+            return "invited character blocks the inviter";
 
         var safeReason = reason.Length == 0 ? "" : $"<reason>{XmppXml.Escape(reason)}</reason>";
         var roomJid = $"{room}@{ConferenceDomain}";
         var inviterJid = $"{inviter.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture)}@{Settings.Domain}";
         target.Send($"<message from='{XmppXml.Escape(roomJid)}' to='{XmppXml.Escape(target.Jid)}'><x xmlns='http://jabber.org/protocol/muc#user'><invite from='{XmppXml.Escape(inviterJid)}'>{safeReason}</invite></x></message>");
-        return true;
+        return null;
     }
 
     private bool HasPrivateRoomAccess(ClientSession? session, string room) =>

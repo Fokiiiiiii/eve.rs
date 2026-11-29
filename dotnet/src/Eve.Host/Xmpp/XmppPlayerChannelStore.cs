@@ -598,15 +598,17 @@ internal sealed class XmppPlayerChannelStore
         lock (_gate) return _channels.TryGetValue(roomName, out var channel) ? WithActiveRestrictions(channel) : null;
     }
 
-    public bool CanJoin(string roomName, long characterId, long corporationId = 0, long allianceId = 0)
+    public bool CanJoin(string roomName, long characterId, long corporationId = 0, long allianceId = 0) =>
+        JoinRefusal(roomName, characterId, corporationId, allianceId) is null;
+
+    internal string? JoinRefusal(string roomName, long characterId, long corporationId, long allianceId)
     {
-        lock (_gate)
-        {
-            if (!_channels.TryGetValue(roomName, out var stored)) return false;
-            var channel = WithActiveRestrictions(stored);
-            return !channel.IsBanned(characterId, corporationId, allianceId)
-                && (!channel.MembersOnly || channel.Allows(characterId, corporationId, allianceId));
-        }
+        if (Get(roomName) is not { } channel)
+            return "player room does not exist";
+        if (channel.IsBanned(characterId, corporationId, allianceId))
+            return "player room ban applies to character or affiliation";
+        return channel.MembersOnly && !channel.Allows(characterId, corporationId, allianceId)
+            ? "player room requires membership or an invitation" : null;
     }
 
     public IReadOnlyList<XmppPlayerChannel> AvailableTo(long characterId, long corporationId = 0, long allianceId = 0)

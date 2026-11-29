@@ -59,6 +59,73 @@ public sealed class SharedFolderNotificationTests
     }
 
     [PgFact]
+    public async Task A_member_can_find_and_subscribe_to_the_corporation_folder_without_relogging()
+    {
+        await using var rig = await Rig.CreateAsync();
+        const int corporation = 98_000_071;
+        var lists = new AccessLists(new Dictionary<long, int> { [corporation] = 0 }, corporation);
+        var sessions = new CharacterSessions();
+        var founder = Connect(sessions, Alice, new Sink());
+        founder.Change(("corpid", new PyInt(corporation)));
+        var memberSink = new Sink();
+        var member = Connect(sessions, Bob, memberSink);
+        var service = new BookmarkRefusals(new AccessGroupBookmarkMgrService(rig.Store,
+            (id, _) => ValueTask.FromResult<BookmarkTarget?>(id == Station.ItemId ? Station : null),
+            (who, _) => ValueTask.FromResult(who.CorporationId == corporation ? lists : AccessLists.Empty), sessions));
+        var group = new PyInt(corporation);
+        var folder = Num(Fields(await Call(service, founder, "AddFolder", PyBool.False, new PyWString("Shared"), new PyWString(""),
+            group, group, group, group))["folderID"]);
+        var folderId = new PyInt(folder);
+        async Task<PyTuple> AddLocation(string name) => Assert.IsType<PyTuple>(await service.CallAsync(new ServiceCall
+        {
+            Method = "BookmarkStaticLocation",
+            Args = [new PyInt(Station.ItemId.GetValueOrDefault()), folderId, new PyWString(name), new PyWString(""), new PyInt(0)],
+            Kwargs = Eve.Services.Py.Dict(("subfolderID", PyNone.Instance)),
+            Session = founder,
+        }));
+
+        var created = await AddLocation("Shared location");
+        Assert.Equal(8, created.Items.Count);
+        founder.RunAfterResponse();
+        Assert.Empty(Notifications(memberSink));
+
+        async Task<IReadOnlyList<PyValue>> Prime() =>
+            Assert.IsType<PyList>(await Call(service, member, "GetMyActiveBookmarks")).Items;
+        static IReadOnlyList<PyValue> Entries(PyValue value) => Assert.IsType<PyList>(value).Items;
+        bool IsSharedFolder(PyValue row) => Num(Fields(row)["folderID"]) == folder;
+        Assert.DoesNotContain(Entries(await Call(service, member, "SearchFoldersWithAdminAccess")), IsSharedFolder);
+
+        member.Change(("corpid", group));
+        Assert.DoesNotContain(Entries((await Prime())[0]), IsSharedFolder);
+        var found = Fields(Assert.Single(Entries(await Call(service, member, "SearchFoldersWithAdminAccess")).Where(IsSharedFolder)));
+        Assert.Equal(FolderAccess.Admin, Num(found["accessLevel"]));
+        var info = Fields(await Call(service, member, "GetFolderInfo", folderId));
+        Assert.Same(PyBool.False, info["isActive"]);
+        await Call(service, member, "AddToKnownFolders", folderId, PyBool.False);
+        var inactive = await Prime();
+        Assert.Equal(3, inactive.Count);
+        Assert.Same(PyBool.False, Fields(Assert.Single(Entries(inactive[0]).Where(IsSharedFolder)))["isActive"]);
+        Assert.Empty(Entries(inactive[1]));
+
+        var activated = Entries(await Call(service, member, "UpdateKnownFolderState", folderId, PyBool.True));
+        Assert.Equal(Num(created.Items[0]), Num(Fields(Assert.Single(Entries(activated[1])))["bookmarkID"]));
+        var active = await Prime();
+        Assert.Same(PyBool.True, Fields(Assert.Single(Entries(active[0]).Where(IsSharedFolder)))["isActive"]);
+        Assert.Equal(Num(created.Items[0]), Num(Fields(Assert.Single(Entries(active[1])))["bookmarkID"]));
+
+        var next = await AddLocation("Another location");
+        Assert.Empty(Notifications(memberSink));
+        founder.RunAfterResponse();
+        var notice = Assert.Single(Notifications(memberSink));
+        Assert.Equal("OnSharedBookmarksFolderUpdated", notice.Name);
+        var updates = Entries(Assert.Single(Assert.IsType<PyTuple>(notice.Args).Items));
+        var update = Entries(Assert.Single(updates));
+        Assert.Equal(folder, Num(Assert.Single(Entries(update[0]))));
+        Assert.Equal("bookmarksAdded", Text(update[1]));
+        Assert.Equal(Num(next.Items[0]), Num(Fields(Assert.Single(Entries(update[2])))["bookmarkID"]));
+    }
+
+    [PgFact]
     public async Task Deleting_the_folder_reaches_the_characters_that_had_it_active()
     {
         await using var rig = await Rig.CreateAsync();

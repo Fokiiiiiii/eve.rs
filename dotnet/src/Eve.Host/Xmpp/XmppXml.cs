@@ -15,6 +15,8 @@ public static class XmppXml
     public const string DiscoItemsNamespace = "http://jabber.org/protocol/disco#items";
     public const string DiscoInfoNamespace = "http://jabber.org/protocol/disco#info";
 
+    internal static string IdAttribute(string? id) => id is null ? "" : $" id='{Escape(id)}'";
+
     /// <summary>Escapes text for an element body or an attribute value (both quote kinds).</summary>
     public static string Escape(string value)
     {

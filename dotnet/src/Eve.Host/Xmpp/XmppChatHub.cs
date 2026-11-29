@@ -283,13 +283,6 @@ public sealed partial class XmppChatHub
         if (link is null)
             return;
 
-        string nickname;
-        lock (_gate)
-            nickname = _occupants.Values.FirstOrDefault(occupant => ReferenceEquals(occupant.Link, link))?.Nickname
-                ?? link.ChatUserData?.CharacterName
-                ?? (session.Get("characterName") as PyStr)?.Value
-                ?? Format(characterId);
-
         string[] staleRooms;
         lock (_gate)
             staleRooms = _occupants.Keys.Where(key => key.CharacterId == characterId && IsSessionScopedRoom(key.Room)
@@ -297,19 +290,19 @@ public sealed partial class XmppChatHub
         foreach (var room in staleRooms)
             LeaveRoom(link, room);
 
-        foreach (var (sessionKey, kind, prefix) in new[]
+        foreach (var (sessionKey, prefix) in new[]
         {
-            ("corpid", "corp", "corp_"),
-            ("allianceid", "alliance", "alliance_"),
-            ("fleetid", "fleet", "fleet_"),
-            ("warfactionid", "faction", "faction_"),
+            ("corpid", "corp_"),
+            ("allianceid", "alliance_"),
+            ("fleetid", "fleet_"),
+            ("warfactionid", "faction_"),
         })
         {
             if (!changed.Contains(sessionKey, StringComparer.Ordinal) || session.GetInt(sessionKey) is not { } id || id <= 0)
                 continue;
             var room = $"{prefix}{Format(id)}";
             if (CanAccessRoom(session, characterId, room))
-                TryJoinRoom(link, room, nickname, "", out _);
+                TryJoinRoom(link, room, Format(characterId), "", out _);
         }
     }
 

@@ -854,6 +854,8 @@ struct PendingWorkCycle {
     sent_at: i64,
     /// The waste, rounding and crit rolls the cycle was sent with (drawn once, so a repeat carries the same ones).
     rolls: [f64; 3],
+    /// The yield requested for a mining cycle, including elapsed time scaling on a manual stop.
+    mining_amount_m3: f64,
     /// Whether this is the fuel of the next cycle (`WORK_FUEL`), not a mining or salvage cycle.
     fuel: bool,
 }

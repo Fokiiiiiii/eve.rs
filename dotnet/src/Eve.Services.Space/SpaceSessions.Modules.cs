@@ -886,6 +886,9 @@ public sealed partial class SpaceSessions
         var reply = await AskSimAsync(id, () => _sim.CommandAsync(id, SimCommands.Deactivate, [moduleId], cancellationToken), session);
         if (reply.Accepted)
         {
+            // Deactivate is acknowledged before the mining grant is requested. Keep the module authorized until SimModuleEnded.
+            if (running is { SettlesMining: true })
+                return ModuleResult.Done;
             Eve.Services.Space.Effects.ProjectedEffect.MutadaptiveSpool.StopAfterCurrentCycle(moduleId);
             if (RemoveRunningGeneration(pilot, moduleId, running?.Generation))
                 AnnounceModeChange(pilot, snapshot, moduleId, started: false);

@@ -481,7 +481,14 @@ impl Scene {
             return out;
         };
         let target_id = run.effect.target_id;
-        run.pending_work = Some(PendingWorkCycle { cycle_id, at, sent_at: at, rolls: [0.0; 3], fuel: true });
+        run.pending_work = Some(PendingWorkCycle {
+            cycle_id,
+            at,
+            sent_at: at,
+            rolls: [0.0; 3],
+            mining_amount_m3: 0.0,
+            fuel: true,
+        });
         out.extend(self.fuel_cycle_out(session, module_id, target_id, cycle_id));
         out
     }
@@ -543,15 +550,10 @@ impl Scene {
             access_difficulty_bonus,
         ) = match work {
             Action::Mining {
-                mining_amount_m3,
-                waste_multiplier,
-                waste_probability,
-                crit_probability,
-                crit_multiplier,
-                ..
+                waste_multiplier, waste_probability, crit_probability, crit_multiplier, ..
             } => (
                 WORK_MINE,
-                *mining_amount_m3,
+                pending.mining_amount_m3,
                 *waste_multiplier,
                 *waste_probability,
                 *crit_probability,
@@ -619,8 +621,18 @@ impl Scene {
         at: i64,
     ) -> Vec<Out> {
         let rolls = [self.rng.random(), self.rng.random(), self.rng.random()];
-        let pending =
-            PendingWorkCycle { cycle_id: next_work_cycle_id(), at, sent_at: at, rolls, fuel: false };
+        let mining_amount_m3 = match work {
+            Action::Mining { mining_amount_m3, .. } => *mining_amount_m3,
+            _ => 0.0,
+        };
+        let pending = PendingWorkCycle {
+            cycle_id: next_work_cycle_id(),
+            at,
+            sent_at: at,
+            rolls,
+            mining_amount_m3,
+            fuel: false,
+        };
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let Some(run) = pilot.modules.running.iter_mut().find(|run| run.effect.module_id == module_id) else {
             return Vec::new();

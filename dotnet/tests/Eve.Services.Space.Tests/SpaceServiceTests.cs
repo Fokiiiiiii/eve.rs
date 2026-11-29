@@ -1047,7 +1047,7 @@ public class SpaceServiceTests
     }
 
     [PgFact]
-    public async Task Docked_ship_switch_refusals_are_user_errors()
+    public async Task Docked_ship_switch_refusals_keep_their_client_reply_shapes()
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
@@ -1072,9 +1072,7 @@ public class SpaceServiceTests
             var error = new MachoError((int)Assert.IsType<PyInt>(payload.Items[1]).Value, wrapped.Decoded!);
             Assert.Equal("ShipNotInHangar", error.UserErrorMessage);
         }
-        var leave = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(
-            session, "LeaveShip", oid, new PyLong(target.Id)));
-        Assert.Equal("DeniedShipChanged", leave.Error.UserErrorMessage);
+        Assert.Same(PyNone.Instance, await rig.ShipCallAsync(session, "LeaveShip", oid, new PyLong(target.Id)));
         var eject = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(session, "Eject", oid));
         Assert.Equal("NoEjectingToSpaceInStation", eject.Error.UserErrorMessage);
         Assert.Equal(character.ShipId, session.GetInt("shipid"));

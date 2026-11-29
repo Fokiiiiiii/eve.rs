@@ -103,7 +103,7 @@ The V24.01 station undock client explicitly catches `ShipNotInHangar`, optionall
 
 ## Docked boarding reports an unavailable hangar ship before skill requirements
 
-The client checks skills for the selected inventory item before calling `Board` (`eve/client/script/ui/station/base.py:214-235` and `eve/client/script/dogma/clientDogmaLocation.py:240-244`). EveJS checks the skills for an owned hull in `shipService.js::_activateShipById` before `characterState.js::prepareDockedShipForActivation` checks its location. eve.rs returns `ShipNotInHangar` for an unavailable docked target and reserves `ShipHasSkillPrerequisites` for a hull the pilot could otherwise board in the current hangar. `SpaceServiceTests.Docked_ship_switch_refusals_are_user_errors` covers this order for both `Board` and `ActivateShip` when the ship is elsewhere and the pilot lacks its skills.
+The client checks skills for the selected inventory item before calling `Board` (`eve/client/script/ui/station/base.py:214-235` and `eve/client/script/dogma/clientDogmaLocation.py:240-244`). EveJS checks the skills for an owned hull in `shipService.js::_activateShipById` before `characterState.js::prepareDockedShipForActivation` checks its location. eve.rs returns `ShipNotInHangar` for an unavailable docked target and reserves `ShipHasSkillPrerequisites` for a hull the pilot could otherwise board in the current hangar. `SpaceServiceTests.Docked_ship_switch_refusals_keep_their_client_reply_shapes` covers this order for both `Board` and `ActivateShip` when the ship is elsewhere and the pilot lacks its skills.
 
 ## NPC station docking radius (2026-11-03)
 

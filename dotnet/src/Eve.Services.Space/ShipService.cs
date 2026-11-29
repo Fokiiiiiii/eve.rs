@@ -421,7 +421,7 @@ public sealed partial class ShipService(
     public async ValueTask<PyValue> LeaveShip(ServiceCall call)
     {
         if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0)
-            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+            return None;
         return await space.LeaveShipAsync(call.Session, shipId, call.Cancellation);
     }
 

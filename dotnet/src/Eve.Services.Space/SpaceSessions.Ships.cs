@@ -518,10 +518,9 @@ public sealed partial class SpaceSessions
     public async ValueTask<PyValue> LeaveShipAsync(ClientSession session, long shipId, CancellationToken cancellationToken)
     {
         var locationId = session.GetInt("stationid") ?? session.GetInt("structureid");
-        if (session.CharacterId is not { } characterId || session.GetInt("shipid") != shipId)
-            throw MachoErrors.ThrowUserError("DeniedShipChanged");
-        if (locationId is not { } dockLocationId || IsInSpace(session))
-            throw MachoErrors.ThrowUserError("ShipNotInHangar");
+        if (session.CharacterId is not { } characterId || session.GetInt("shipid") != shipId
+            || locationId is not { } dockLocationId || IsInSpace(session))
+            return None;
         if (_dying.ContainsKey(shipId) || _deaths.ContainsKey(shipId))
             throw Notify("The ship is being destroyed.");
 
@@ -538,7 +537,7 @@ public sealed partial class SpaceSessions
             notify: null,
             cancellationToken,
             sessionId);
-        return capsule is null ? throw MachoErrors.ThrowUserError("ShipNotInHangar") : InventoryWire.Id(capsule.Id);
+        return capsule is null ? None : InventoryWire.Id(capsule.Id);
     }
 
     private static ItemRow ShipRow(Item ship, TypeDef? type) =>

@@ -331,9 +331,9 @@ public partial class HostServerTests
     }
 
     [Fact]
-    public async Task Create_contract_accepts_named_objectex_terms_from_the_client()
+    public async Task Client_can_create_a_private_item_exchange_without_an_optional_title()
     {
-        var writer = new RecordingContractWriter();
+        var writer = new RecordingContractWriter { ValidateCreationTerms = true };
         StartContractHost(writer, new RecordingContractReadModel());
         var front = await Handshaken(await ConnectAsync());
         var open = Open();
@@ -343,7 +343,7 @@ public partial class HostServerTests
         async Task<Send> Create(uint id, PyValue quantity)
         {
             var state = Eve.Services.Py.Dict(
-                ("assignedToID", PyNone.Instance),
+                ("assignedToID", new PyInt(77)),
                 ("startStationID", new PyInt(3001)),
                 ("description", new PyStr("")),
                 ("minutesExpire", new PyInt(1440)),
@@ -353,7 +353,7 @@ public partial class HostServerTests
                 ("forCorp", PyBool.False),
                 ("destinationID", PyNone.Instance),
                 ("itemList", new PyList([new PyList([new PyInt(9001), quantity])])),
-                ("isPrivate", PyBool.False),
+                ("isPrivate", PyBool.True),
                 ("requestItemTypeList", new PyList([])),
                 ("contractType", new PyInt(1)),
                 ("reward", new PyInt(0)),
@@ -377,7 +377,12 @@ public partial class HostServerTests
         var contracts = Assert.IsType<PyList>(Result(MarshalCodec.Decode(reply.Payload)));
         Assert.Equal(new PyInt(6001), Assert.Single(contracts.Items));
         var request = Assert.IsType<CreateItemExchangeRequest>(writer.CreatedRequest);
-        Assert.Equal((3001L, 1000m, 0), (request.StartStationId, request.Price, request.Availability));
+        Assert.Equal((3001L, 4, 1, 77L), (request.StartStationId, request.StartStationDivision, request.Availability, request.AssigneeId));
+        Assert.Equal((1000m, 0m, 0m), (request.Price, request.Reward, request.Collateral));
+        Assert.Equal((1440, 0, 0L), (request.ExpiryMinutes, request.NumDays, request.EndStationId));
+        Assert.False(request.IsCorporationIssued);
+        Assert.Empty(request.Title);
+        Assert.Empty(request.Description);
         var item = Assert.Single(request.Items);
         Assert.Equal((9001L, 10L), (item.ItemId, item.Quantity));
     }
@@ -448,6 +453,7 @@ public partial class HostServerTests
         public List<long> Finished { get; } = [];
         public List<long> Expired { get; } = [];
         public bool ThrowOnDismissal { get; set; }
+        public bool ValidateCreationTerms { get; init; }
         public ContractUserErrorException? NextCreateError { get; set; }
         public ContractUserErrorException? NextBidError { get; set; }
 
@@ -457,6 +463,8 @@ public partial class HostServerTests
             NextCreateError = null;
             if (error is not null)
                 return ValueTask.FromException<CreatedContract>(error);
+            if (ValidateCreationTerms)
+                ContractCreationRules.ValidateItemExchangeTerms(request);
             CreatedRequest = request;
             return ValueTask.FromResult(new CreatedContract(6001, request.Items.Select(item => item.ItemId).ToArray()));
         }

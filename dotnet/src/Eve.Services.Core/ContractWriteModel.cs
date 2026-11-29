@@ -106,8 +106,7 @@ public static class ContractCreationRules
         Require(request.ContractType == 2 || request.AuctionAccountingLevel == 0, nameof(request.AuctionAccountingLevel));
         Require(request.ContractType != 2 || request.SalesTax == 0, nameof(request.SalesTax));
         Require(request.WalletAccountKey is >= 1000 and <= 1006, nameof(request.WalletAccountKey));
-        Require(!string.IsNullOrWhiteSpace(request.Title), nameof(request.Title));
-        Require(request.Title.Length <= 50, nameof(request.Title));
+        Require(request.Title is not null && request.Title.Length <= 50, nameof(request.Title));
         Require(request.Description is not null && request.Description.Length <= 4000, nameof(request.Description));
         var items = request.Items ?? throw new ArgumentOutOfRangeException(nameof(request.Items));
         Require(items.Count <= 500, nameof(request.Items));

@@ -41,7 +41,7 @@ impl Scene {
                 .action
                 .as_ref()
                 .and_then(|action| action.with_charges(run.charged_this_cycle))
-                .filter(|action| action.is_work())
+                .filter(|action| action.is_work() && !matches!(action, Action::CommandBurst { .. }))
         {
             return self.park_work_cycle(session, run.effect.module_id, work, at);
         }
@@ -200,6 +200,10 @@ impl Scene {
             }
             let (spent, goes_on) = self.spend_round(session, next.effect.module_id, at);
             out.extend(spent);
+            if let Some(burst) = next.effect.command_burst(next.charged_this_cycle) {
+                out.extend(self.park_work_cycle(session, next.effect.module_id, burst, at));
+                return out;
+            }
             let stop_without_charge =
                 matches!(next.effect.action.as_ref(), Some(Action::Charged { fallback: None, .. }));
             if !goes_on
@@ -605,8 +609,8 @@ impl Scene {
         })
     }
 
-    /// A work cycle ends with its target there: the host is asked for its outcome, and the module is parked until the answer (ADR 0013). Nothing of the
-    /// cycle's end is done until then; the next cycle is timed from the answer.
+    /// Asks the host to settle work and parks the module until the answer (ADR 0013).
+    /// Command bursts settle at the cycle's start; other work settles at the cycle's end.
     pub(super) fn park_work_cycle(
         &mut self,
         session: SessionId,
@@ -1215,8 +1219,8 @@ impl Scene {
         (out, true)
     }
 
-    /// The host's answer to a work cycle (`ModuleWorkResult`). An accepted one ends that cycle and the effect goes on, or ends when it must; a refused one
-    /// stops the effect (the host has granted nothing). An answer that matches no parked cycle (a repeat, or a cycle the module has left) does nothing.
+    /// The host's answer to a work cycle (`ModuleWorkResult`). Acceptance completes the pending work; a refusal stops the effect.
+    /// An answer that matches no parked cycle (a repeat, or a cycle the module has left) does nothing.
     /// `depleted` is the host's `complete`: the rock is mined out (or the wreck is gone), so the effect stops as its target is lost.
     pub fn module_work_result(
         &mut self,
@@ -1263,6 +1267,10 @@ impl Scene {
         }
         pilot.modules.running[index].pending_work = None;
         let run = pilot.modules.running[index].clone();
+        if run.effect.command_burst(run.charged_this_cycle).is_some() {
+            // Only the pulse has settled. Keep the original cycle boundary.
+            return Vec::new();
+        }
         let target_ok = if fuel {
             self.cycle_target_ok(session, &run.effect, run.charged_this_cycle)
         } else {

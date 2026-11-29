@@ -3777,18 +3777,18 @@ fn a_scan_whose_target_leaves_its_reach_by_the_cycle_end_stops_and_asks_the_host
     assert_eq!(ended(&out), vec![2], "the scan stops as its target is lost: {out:?}");
 }
 
-/// A command burst's effect (protocol 43): a Shield Command Burst I's cycle of one minute, reaching `range` metres, charged with two rounds, one a cycle.
+/// Skirmish Command Burst I with Rapid Deployment charges: one round per 60-second cycle.
 fn burst(range: f64) -> Effect {
     let mut effect = repairer(Layer::Shield, 0.0, Applies::CycleEnd);
-    effect.module_type = 42529;
-    effect.effect_id = 6733;
+    effect.module_type = 42530;
+    effect.effect_id = 6734;
     effect.fx = String::new();
     effect.duration_ms = 60_000.0;
     effect.capacitor_need = 25.0;
     effect.action = Some(Action::Charged {
         action: Box::new(Action::CommandBurst { range_meters: range }),
         fallback: None,
-        charge_type_id: 42695,
+        charge_type_id: 42840,
         charge_flag: 27,
         charge_per_cycle: 1,
         charges: 2,
@@ -3825,40 +3825,46 @@ fn dbuff_arguments(out: &[Out], session: SessionId) -> Option<Vec<Value>> {
 }
 
 #[test]
-fn a_command_burst_cycle_asks_the_host_for_the_ships_in_reach_and_is_parked_until_it_is_answered() {
-    let (mut scene, t) = crowd();
+fn a_command_burst_pulses_on_activation_and_at_each_new_cycle() {
+    let (mut scene, t) = reaching(144.0);
     let (ship_a, ship_b) = (scene.pilots[&A].ship.spec.ship_id, scene.pilots[&B].ship.spec.ship_id);
-    scene.activate(A, burst(15_000.0), t);
-    let (out, at) = poll_until(&mut scene, t, 61.0);
-    let asks = burst_asks(&out);
-    assert_eq!(asks.len(), 1, "{out:?}");
+    let started = scene.activate(A, burst(15_000.0), t);
+    let asks = burst_asks(&started);
+    assert_eq!(asks.len(), 1, "{started:?}");
+    assert!(started.iter().any(|o| matches!(
+        o,
+        Out::ModuleWorkCycle { module_id: MODULE, target_id: 0, charge_type_id: 42840, .. }
+    )));
+    assert!(started.iter().any(|o| matches!(o, Out::ChargeSpent { module_id: MODULE, rounds_left: 1, .. })));
     let (cycle, recipients) = asks[0].clone();
     let mut expected = vec![ship_a, ship_b];
     expected.sort_unstable();
     assert_eq!(recipients, expected);
 
     // parked: the same cycle is asked again while the host has not answered, and no other
-    let (waiting, later) = poll_until(&mut scene, at, 10.0);
+    let (waiting, later) = poll_until(&mut scene, t, 10.0);
+    assert!(!burst_asks(&waiting).is_empty(), "{waiting:?}");
     assert!(burst_asks(&waiting).iter().all(|(id, _)| *id == cycle), "{waiting:?}");
+    assert!(!waiting.iter().any(|o| matches!(o, Out::ChargeSpent { .. })));
 
-    // granted: the effect goes on, and its next cycle asks the host again under a new cycle id
-    scene.module_work_result(
-        A,
-        MODULE,
-        ModuleWorkAnswer { target_id: 0, cycle_id: cycle, accepted: true, reason: "", depleted: false },
-        later,
-    );
-    let (next, end_at) = poll_until(&mut scene, later, 61.0);
-    let second = burst_asks(&next).into_iter().map(|(id, _)| id).find(|id| *id != cycle);
-    let second = second.unwrap_or_else(|| panic!("the second cycle is asked: {:?}", labels(&next)));
+    let grant =
+        |cycle_id| ModuleWorkAnswer { target_id: 0, cycle_id, accepted: true, reason: "", depleted: false };
+    assert!(scene.module_work_result(A, MODULE, grant(cycle), later).is_empty());
+    assert!(scene.module_work_result(A, MODULE, grant(cycle), later).is_empty(), "duplicate grant");
+    let (before_boundary, at) = poll_until(&mut scene, later, 49.0);
+    assert!(burst_asks(&before_boundary).is_empty(), "{before_boundary:?}");
+    let (next, boundary) = poll_until(&mut scene, at, 1.0);
+    let asks = burst_asks(&next);
+    assert_eq!(asks.len(), 1, "{next:?}");
+    let (second, recipients) = &asks[0];
+    assert_ne!(*second, cycle);
+    assert_eq!(*recipients, expected);
+    assert!(next.iter().any(|o| matches!(o, Out::ChargeSpent { module_id: MODULE, rounds_left: 0, .. })));
 
-    // the second cycle spent the last charge, so it runs to its end: its answer is the last grant, and the burst ends with it
-    let last = scene.module_work_result(
-        A,
-        MODULE,
-        ModuleWorkAnswer { target_id: 0, cycle_id: second, accepted: true, reason: "", depleted: false },
-        end_at,
-    );
+    // The last round still pulses and the module finishes its cycle without pulsing again.
+    assert!(scene.module_work_result(A, MODULE, grant(*second), boundary).is_empty());
+    let (last, _) = poll_until(&mut scene, boundary, 60.0);
+    assert!(burst_asks(&last).is_empty(), "{last:?}");
     assert!(
         last.iter().any(|o| matches!(o, Out::ModuleEnded { module_id: MODULE, reason: 4, .. })),
         "{last:?}"
@@ -3871,16 +3877,14 @@ fn a_command_burst_reaches_the_ships_within_its_range_and_no_others() {
     let ship_a = scene.pilots[&A].ship.spec.ship_id;
     // B is moved 40 km off, beyond a 15 km reach
     scene.pilots.get_mut(&B).unwrap().ship.position.x += 40_000.0;
-    scene.activate(A, burst(15_000.0), t);
-    let (out, _) = poll_until(&mut scene, t, 61.0);
+    let out = scene.activate(A, burst(15_000.0), t);
     assert_eq!(burst_asks(&out).first().map(|(_, ships)| ships.clone()), Some(vec![ship_a]), "{out:?}");
 }
 
 #[test]
 fn a_refused_command_burst_cycle_ends_the_burst_with_its_work_refused() {
     let (mut scene, t) = crowd();
-    scene.activate(A, burst(15_000.0), t);
-    let (out, at) = poll_until(&mut scene, t, 61.0);
+    let out = scene.activate(A, burst(15_000.0), t);
     let (cycle, _) = burst_asks(&out)[0].clone();
     let told = scene.module_work_result(
         A,
@@ -3892,7 +3896,7 @@ fn a_refused_command_burst_cycle_ends_the_burst_with_its_work_refused() {
             reason: "NOT_CONTROLLED",
             depleted: false,
         },
-        at,
+        t,
     );
     assert!(
         told.iter().any(|o| matches!(o, Out::ModuleEnded { module_id: MODULE, reason: 5, .. })),

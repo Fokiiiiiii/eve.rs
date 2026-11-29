@@ -755,6 +755,10 @@ impl Scene {
         // the round of the first shot is spent after the shot; a turret that has no round for the next cycle stops
         let (spent, goes_on) = self.spend_round(session, effect.module_id, now);
         out.extend(spent);
+        if let Some(burst) = effect.command_burst(charged_this_cycle) {
+            out.extend(self.park_work_cycle(session, effect.module_id, burst, now));
+            return out;
+        }
         let stop_without_charge =
             matches!(effect.action.as_ref(), Some(Action::Charged { fallback: None, .. }));
         if !goes_on
@@ -1060,7 +1064,7 @@ impl Scene {
             number(new as f64),
             number(old as f64),
         );
-        // a charged cycle that takes effect at its end (a command burst, a charged repair at the cycle's end) goes on to that end on the round it spent
+        // Some actions complete their current cycle even after spending their last round.
         let ends_cycle = matches!(run.effect.action.as_ref(), Some(Action::Charged { action, .. }) if action.ends_its_cycle());
         (
             vec![
@@ -1156,7 +1160,9 @@ impl Scene {
         let Some(index) = pilot.modules.running.iter().position(|r| r.effect.module_id == module_id) else {
             return vec![Out::Refused { session, command: CODE, reason: "NOT_ACTIVE" }];
         };
-        if pilot.modules.running[index].pending_work.is_some() || pilot.modules.running[index].pending_reload
+        let run = &pilot.modules.running[index];
+        if run.pending_reload
+            || run.pending_work.is_some() && run.effect.command_burst(run.charged_this_cycle).is_none()
         {
             // parked on a work cycle or a reload: there is no cycle left to finish, so the effect stops now
             let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
@@ -1166,7 +1172,6 @@ impl Scene {
             return out;
         }
         // A short mining cycle pays its partial yield; an ice cycle runs to its boundary without partial yield.
-        let run = &pilot.modules.running[index];
         let efficiency = ((now - run.cycle_start) as f64
             / (run.effect.duration_ms * TICKS_PER_SECOND as f64 / 1000.0))
             .clamp(0.0, 1.0);

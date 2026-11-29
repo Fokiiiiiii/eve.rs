@@ -162,6 +162,8 @@ public sealed partial class XmppChatHub
             var link = new XmppLink(characterId, resource, Settings.Domain, session.GetInt("accountRole") ?? 0, userData, send, close);
             if (_linkByCharacter.Remove(characterId, out var previous))
             {
+                // Release the old occupant before acknowledging the new bind. Socket cleanup can arrive after the new join.
+                LeaveAllRooms(previous);
                 previous.Send($"<stream:error><conflict xmlns='{XmppXml.StreamsNamespace}'/></stream:error>");
                 previous.Close();
             }

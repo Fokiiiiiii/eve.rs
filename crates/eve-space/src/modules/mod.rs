@@ -326,8 +326,7 @@ impl Action {
         }
     }
 
-    /// Whether the action takes effect at the end of its cycle (a work cycle, or a repair or remote effect that applies at the cycle's end). The charged
-    /// wrapper is looked through. A charged action that applies at the cycle's start has done its work when the cycle begins, so its last charge ends the effect then.
+    /// Whether a charged action must finish its cycle even after spending its last charge.
     fn ends_its_cycle(&self) -> bool {
         match self {
             Self::Charged { action, .. } => action.ends_its_cycle(),
@@ -442,8 +441,8 @@ pub enum Action {
         distance_meters: f64,
         cooldown_ms: i64,
     },
-    /// A command burst's cycle (tag 28, protocol 43): non-targeted. At the cycle's end the simulation sends the host the ships within `range_meters` (plus one
-    /// metre) as a work cycle (`WORK_BURST`) and parks until it answers; the host applies the burst's buffs to the ones of its fleet.
+    /// A command burst (tag 28, protocol 43). At the start of each cycle the simulation sends the host the ships in range as `WORK_BURST`.
+    /// The host applies the buffs to fleet members, and the module keeps cycling until the normal cycle boundary.
     CommandBurst {
         range_meters: f64,
     },
@@ -667,6 +666,13 @@ pub struct Effect {
 }
 
 impl Effect {
+    fn command_burst(&self, charged: bool) -> Option<&Action> {
+        self.action
+            .as_ref()?
+            .with_charges(charged)
+            .filter(|action| matches!(action, Action::CommandBurst { .. }))
+    }
+
     pub(crate) fn remote(&self) -> Option<(&Remote, &Reach, Applies)> {
         fn from(action: &Action) -> Option<(&Remote, &Reach, Applies)> {
             match action {

@@ -404,7 +404,8 @@ public sealed partial class ContractProxyService(
             var accepted = await writer.AcceptContractAsync(contractId, characterId, corporationId, allianceId,
                 acceptForCorporation, acceptorWalletKey, currentStationId, call.Cancellation);
             if (readModel is not null &&
-                await readModel.GetContractAsync(accepted.ContractId, call.Cancellation) is { } detail)
+                await readModel.GetContractAsync(accepted.ContractId, call.Cancellation) is { } detail &&
+                detail.Contract.ContractId == accepted.ContractId)
                 return BuildContractRow(detail.Contract);
 
             return Eve.Services.Py.KeyVal(

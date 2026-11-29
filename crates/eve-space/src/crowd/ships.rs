@@ -1,4 +1,5 @@
 use super::*;
+use crate::wire::int;
 
 impl Scene {
     pub(crate) fn next_entry(&mut self) -> u64 {
@@ -79,12 +80,26 @@ impl Scene {
         }
     }
 
-    pub(super) fn clear_ship_from_views(&mut self, subject: SessionId) {
-        for pilot in self.pilots.values_mut() {
-            pilot.sees.remove(&subject);
+    fn ship_views_mut(&mut self) -> impl Iterator<Item = &mut BTreeSet<SessionId>> {
+        self.pilots
+            .values_mut()
+            .map(|pilot| &mut pilot.sees)
+            .chain(self.controlled_structures.values_mut().map(|observer| &mut observer.sees))
+            .chain(self.widowed.values_mut().map(|widow| &mut widow.sees))
+    }
+
+    pub(crate) fn clear_ship_from_views(&mut self, subject: SessionId) {
+        for sees in self.ship_views_mut() {
+            sees.remove(&subject);
         }
-        for observer in self.controlled_structures.values_mut() {
-            observer.sees.remove(&subject);
+    }
+
+    /// The ball keeps its item ID when it moves between a pilot and a synthetic session.
+    pub(crate) fn rekey_ship_in_views(&mut self, from: SessionId, to: SessionId) {
+        for sees in self.ship_views_mut() {
+            if sees.remove(&from) {
+                sees.insert(to);
+            }
         }
     }
 
@@ -143,10 +158,20 @@ impl Scene {
 
     /// The bound clients that currently have a ship in their ballpark.
     pub(crate) fn observers_of(&self, subject: SessionId) -> Vec<SessionId> {
-        self.view_sessions()
+        let mut observers: Vec<_> = self
+            .view_sessions()
             .into_iter()
             .filter(|observer| *observer != subject && self.sees_ship(*observer, subject))
-            .collect()
+            .collect();
+        observers.extend(self.widowed.iter().filter_map(|(&session, widow)| {
+            (session != subject
+                && widow.bound
+                && widow.sees.contains(&subject)
+                && !self.pilots.contains_key(&session)
+                && !self.controlled_structures.contains_key(&session))
+            .then_some(session)
+        }));
+        observers
     }
 
     pub(crate) fn ships_in_view(&self, session: SessionId) -> Vec<&Ship> {
@@ -198,26 +223,50 @@ impl Scene {
     fn introduction_at(&self, subject: SessionId, stamp: u32, now: i64) -> Option<Vec<Value>> {
         let pilot = self.pilots.get(&subject)?;
         let ship = &pilot.ship;
-        let ship_id = id(ship.spec.ship_id);
         let added = payload::packaged_actions(stamp, [payload::add_ships(stamp, &[ship], now).ok()?]);
-        let mut actions = vec![
-            added,
-            payload::action(stamp, "SetBallAgility", [ship_id.clone(), real(ship.spec.agility)]),
-            payload::action(stamp, "SetBallMass", [ship_id.clone(), real(ship.spec.mass)]),
-            payload::action(stamp, "SetMaxSpeed", [ship_id, real(ship.spec.max_velocity)]),
-        ];
+        let mut actions = vec![added];
+        actions.extend(Self::numbers_of(ship, stamp));
         if pilot.jump_cloak_ended {
             actions.push(payload::uncloak(stamp, ship.spec.ship_id));
         }
         Some(actions)
     }
 
-    /// A ship has come into the scene: every bound view that can see it is sent the ship.
+    pub(crate) fn refresh_boarded_ship(
+        &mut self,
+        subject: SessionId,
+        pilot_knows_ball: bool,
+        now: i64,
+    ) -> Vec<Out> {
+        let stamp = self.next_stamp(now);
+        let pilot = &self.pilots[&subject];
+        let ship = &pilot.ship;
+        let interactive = ship.ball().free_ball_flags() & eve_destiny::ball::flag::IS_INTERACTIVE != 0;
+        let mut actions = vec![
+            payload::ship_slim_item_change(stamp, ship),
+            payload::action(stamp, "SetBallInteractive", [id(ship.spec.ship_id), int(i64::from(interactive))]),
+        ];
+        actions.extend(Self::numbers_of(ship, stamp));
+        let own = if !pilot.bound {
+            Vec::new()
+        } else if pilot_knows_ball {
+            actions.clone()
+        } else {
+            self.introduction_at(subject, stamp, now).unwrap_or_default()
+        };
+        self.tell_split(subject, own, actions)
+    }
+
+    /// Introduces a ship to each bound client that can see it and does not already have its ball.
     pub(crate) fn announce_arrival(&mut self, subject: SessionId, now: i64) -> Vec<Out> {
         let watchers: Vec<SessionId> = self
             .view_sessions()
             .into_iter()
-            .filter(|observer| *observer != subject && self.visible_to(*observer, subject))
+            .filter(|observer| {
+                *observer != subject
+                    && !self.sees_ship(*observer, subject)
+                    && self.visible_to(*observer, subject)
+            })
             .collect();
         if watchers.is_empty() {
             return Vec::new();
@@ -240,8 +289,7 @@ impl Scene {
 
     /// A ship has left the scene: every bound view that had it is told it is gone.
     pub(crate) fn announce_departure(&mut self, subject: SessionId, ship_id: i64, now: i64) -> Vec<Out> {
-        let watchers: Vec<SessionId> =
-            self.view_sessions().into_iter().filter(|observer| self.sees_ship(*observer, subject)).collect();
+        let watchers = self.observers_of(subject);
         self.clear_ship_from_views(subject);
         if watchers.is_empty() {
             return Vec::new();

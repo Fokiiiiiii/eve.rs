@@ -86,6 +86,60 @@ fn scene() -> Scene {
 }
 
 #[test]
+fn eject_refreshes_the_abandoned_ball_for_the_former_pilot_and_observers() {
+    let mut scene = Scene::new(system());
+    let hull = spec();
+    let observer_session = SESSION + 1;
+    let mut observer = spec();
+    observer.ship_id += 100;
+    observer.character_id += 100;
+    observer.owner_id = observer.character_id;
+    observer.modules.clear();
+    let position = [100.0, 0.0, 0.0];
+    let direction = [1.0, 0.0, 0.0];
+    scene.enter_in_space(SESSION, hull.clone(), position, direction, NOON).unwrap();
+    scene.enter_in_space(observer_session, observer, [500.0, 0.0, 0.0], direction, NOON).unwrap();
+    scene.bind(SESSION, NOON);
+    scene.bind(observer_session, NOON);
+
+    let now = NOON + seconds(1);
+    let updates = scene.leave(SESSION, Departure::Ejected, now).unwrap();
+    for viewer in [SESSION, observer_session] {
+        let actions: Vec<_> = updates
+            .iter()
+            .filter(|out| matches!(out, Out::Notify { session, name: "DoDestinyUpdate", .. } if *session == viewer))
+            .flat_map(actions_of)
+            .collect();
+        assert!(actions.iter().any(|(name, args)| name == "SetBallInteractive" && args == &[Value::Int(0)]));
+        let (_, args) =
+            actions.iter().find(|(name, _)| name == "OnSlimItemChange").expect("hull slim update");
+        let [Value::Object { args: fields, .. }] = args.as_slice() else { panic!("{args:?}") };
+        let Value::Dict(fields) = &**fields else { panic!("{fields:?}") };
+        let field = |name| fields.iter().find(|(key, _)| *key == crate::wire::word(name)).map(|(_, v)| v);
+        assert_eq!(field("itemID"), Some(&id(hull.ship_id)));
+        assert_eq!(field("charID"), Some(&Value::None));
+        assert_eq!(field("ownerID"), Some(&id(hull.owner_id)));
+        assert!(!actions.iter().any(|(name, _)| name == "RemoveBalls"));
+    }
+
+    let mut capsule = spec();
+    capsule.ship_id += 200;
+    capsule.type_id = 670;
+    capsule.group_id = 29;
+    capsule.modules.clear();
+    scene.respawn(SESSION, capsule, Vec3::new(300.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), now).unwrap();
+    let in_view = scene.ships_in_view(SESSION);
+    let abandoned =
+        in_view.iter().find(|ship| ship.spec.ship_id == hull.ship_id).expect("hull stays in view");
+    let interactive = eve_destiny::ball::flag::IS_INTERACTIVE;
+    assert_eq!(abandoned.ball().free_ball_flags() & interactive, 0);
+
+    scene.leave(SESSION, Departure::Boarded, now + 1).unwrap();
+    scene.respawn(SESSION, hull, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), now + 1).unwrap();
+    assert_ne!(scene.ship(SESSION, now + 1).unwrap().ball().free_ball_flags() & interactive, 0);
+}
+
+#[test]
 fn tournament_damage_ledger_records_real_area_damage_and_preserves_unknown_history() {
     use super::tournament_metrics::Participant;
     let mut scene = Scene::new(system());
@@ -4676,6 +4730,10 @@ fn a_wormhole_end_the_host_places_takes_a_ship_through_to_its_far_end_and_places
     assert!(scene.wormhole_index(WORMHOLE_END).is_some());
 
     let answer = scene.command(SESSION, jump(WORMHOLE_END, FAR_END), NOON);
+    let (name, fx) = &actions_of(&answer[0])[0];
+    assert_eq!(name, "OnSpecialFX");
+    assert_eq!(&fx[2..5], &[id(WORMHOLE_END), int(2), text("effects.JumpOutWormhole")]);
+    assert_eq!(fx[12], Value::List(vec![int(i64::from(OTHER_SYSTEM))]));
     match &answer[1] {
         Out::Jumping { destination_system, destination_gate, .. } => {
             assert_eq!((*destination_system, *destination_gate), (OTHER_SYSTEM, FAR_END));

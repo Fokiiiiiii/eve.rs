@@ -202,7 +202,7 @@ pub fn ship_entries(ship: &Ship) -> Entries {
     match &ship.npc {
         Some(NpcIdentity { drone: Some(link), .. }) => drone_entries(&ship.spec, link),
         Some(npc) if !npc.hull => npc_ship_entries(&ship.spec, npc, ship.direction),
-        _ => pilot_ship_entries(&ship.spec),
+        _ => pilot_ship_entries(ship),
     }
 }
 
@@ -269,7 +269,11 @@ fn npc_ship_entries(spec: &ShipSpec, npc: &NpcIdentity, direction: Vec3) -> Entr
 }
 
 /// The entries of the slim item of a player's ship.
-fn pilot_ship_entries(spec: &ShipSpec) -> Entries {
+fn pilot_ship_entries(ship: &Ship) -> Entries {
+    let spec = &ship.spec;
+    // Reference-spawned NPC hulls keep a numeric charID even when nobody flies them.
+    let character_id =
+        if ship.npc.is_some() { id(spec.character_id) } else { optional_id(spec.character_id) };
     let modules = spec
         .modules
         .iter()
@@ -284,7 +288,7 @@ fn pilot_ship_entries(spec: &ShipSpec) -> Entries {
         ("corpID", id(i64::from(spec.corporation_id))),
         ("allianceID", optional_id(i64::from(spec.alliance_id))),
         ("warFactionID", optional_id(i64::from(spec.war_faction_id))),
-        ("charID", id(spec.character_id)),
+        ("charID", character_id),
         ("kills", int(0)),
         ("skinMaterialSetID", Value::None),
         ("modules", list(modules)),

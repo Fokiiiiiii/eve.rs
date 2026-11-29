@@ -1,4 +1,8 @@
 use super::*;
+use crate::wire::list;
+
+// appConst.maxWormholeEnterDistance is the range used by the client's approach command.
+const WORMHOLE_JUMP_RANGE: f64 = 5_000.0;
 
 impl Scene {
     /// Applies a completed MJD translation along the heading at spool end; a space bump may change the result.
@@ -55,16 +59,17 @@ impl Scene {
             return refused("DOCKING");
         }
         // a stargate, or a wormhole end: the far end is the destination (a wormhole's far end is not a gate of the system it leads to)
-        let Some((gate, destination_system, leads_to, far_end)) =
+        let Some((gate, destination_system, leads_to, far_end, destination_class)) =
             system.body(gate_id).and_then(|b| match (b.kind, &b.detail) {
                 (BodyKind::Stargate, Detail::Stargate { destination_system, destination_gate, .. }) => {
-                    Some((b, *destination_system, *destination_gate, None))
+                    Some((b, *destination_system, *destination_gate, None, None))
                 }
                 (
                     BodyKind::Wormhole,
                     Detail::Wormhole {
                         destination_system,
                         destination_end,
+                        destination_class,
                         destination_position,
                         destination_radius,
                         ..
@@ -74,6 +79,7 @@ impl Scene {
                     *destination_system,
                     *destination_end,
                     Some((*destination_position, *destination_radius)),
+                    Some(*destination_class),
                 )),
                 _ => None,
             })
@@ -83,7 +89,12 @@ impl Scene {
         if destination_gate != 0 && destination_gate != leads_to {
             return refused("STARGATE_DESTINATION_MISMATCH");
         }
-        if gate::surface_distance(gate, pilot.ship.position, pilot.ship.spec.radius) > gate::JUMP_RANGE {
+        let (range, ship_radius) = if destination_class.is_some() {
+            (WORMHOLE_JUMP_RANGE, 0.0)
+        } else {
+            (gate::JUMP_RANGE, pilot.ship.spec.radius)
+        };
+        if gate::surface_distance(gate, pilot.ship.position, ship_radius) > range {
             return refused("TOO_FAR_FROM_STARGATE");
         }
 
@@ -113,6 +124,12 @@ impl Scene {
             leaves_at,
         });
         let ship_id = id(ship.spec.ship_id);
+        let destination = int(i64::from(destination_system));
+        // spaceMgr reads the class from otherTypeID; JumpTransitionWormhole reads graphicInfo[0].
+        let (effect, other_type, graphic_info) = match destination_class {
+            Some(class) => ("effects.JumpOutWormhole", int(i64::from(class)), list([destination])),
+            None => ("effects.JumpOut", Value::None, tuple([destination, Value::None])),
+        };
         let actions = [
             payload::action(
                 stamp,
@@ -122,8 +139,8 @@ impl Scene {
                     Value::None,
                     Value::None,
                     id(gate_id),
-                    Value::None,
-                    text("effects.JumpOut"),
+                    other_type,
+                    text(effect),
                     int(0),
                     int(1),
                     int(0),
@@ -131,7 +148,7 @@ impl Scene {
                     Value::None,
                     Value::None,
                     int(0),
-                    tuple([int(i64::from(destination_system)), Value::None]),
+                    graphic_info,
                 ],
             ),
             payload::action(stamp, "Stop", [ship_id]),

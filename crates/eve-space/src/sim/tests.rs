@@ -935,6 +935,98 @@ fn a_wormhole_end_placed_in_a_system_nobody_is_in_is_still_there_after_a_poll() 
 }
 
 #[test]
+fn wormhole_jumps_move_the_same_ship_to_the_paired_end_and_back() {
+    let other_system = 31_000_001;
+    let mut other = big_station();
+    other.id = other_system;
+    let mut sim = Sim::new(Arc::new(Universe::with_systems([big_station(), other])));
+    let near = crate::link::WormholePlacement {
+        wormhole_id: 1_050_000_001,
+        solar_system_id: SYSTEM,
+        name: "Wormhole".to_string(),
+        type_id: 34_134,
+        group_id: 988,
+        position: [2_000_000.0, 0.0, 0.0],
+        radius: 3_000.0,
+        destination_system_id: other_system,
+        destination_end: 1_050_000_002,
+        destination_class: 2,
+        nebula_type_id: 6_543,
+        wormhole_age: 0,
+        wormhole_size: 1.0,
+        max_ship_jump_mass_category: 3,
+        destination_position: [3_000_000.0, 0.0, 0.0],
+        destination_radius: 3_000.0,
+        max_jump_mass: 1.0e8,
+    };
+    let far = crate::link::WormholePlacement {
+        wormhole_id: near.destination_end,
+        solar_system_id: near.destination_system_id,
+        position: near.destination_position,
+        destination_system_id: near.solar_system_id,
+        destination_end: near.wormhole_id,
+        destination_class: 7,
+        destination_position: near.position,
+        ..near.clone()
+    };
+    for end in [&near, &far] {
+        sim.handle(Message::PlaceWormhole(Box::new((*end).clone())), NOON).unwrap();
+    }
+    let ship = spec();
+    let ship_id = ship.ship_id;
+    sim.handle(
+        Message::Enter(Box::new(Enter {
+            session_id: SESSION,
+            scene: SceneKey::solar_system(SYSTEM),
+            how: How::InSpace,
+            station_id: 0,
+            ship,
+            position: Some([near.position[0] + near.radius + 4_000.0, 0.0, 0.0]),
+            direction: Some([1.0, 0.0, 0.0]),
+        })),
+        NOON,
+    )
+    .unwrap();
+
+    for (source, destination, now) in [(&near, &far, NOON), (&far, &near, NOON + 60 * SECOND)] {
+        let source_key = SceneKey::solar_system(source.solar_system_id);
+        let destination_key = SceneKey::solar_system(destination.solar_system_id);
+        assert_eq!(sim.sessions[&SESSION], source_key);
+        sim.handle(Message::Bind { session_id: SESSION }, now).unwrap();
+        // The client approaches to within 5 km before calling WormholeJump.
+        sim.scenes.get_mut(&source_key).unwrap().pilots.get_mut(&SESSION).unwrap().ship.position =
+            Vec3::new(source.position[0] + source.radius + 4_000.0, 0.0, 0.0);
+        let queued = sim
+            .handle(
+                Message::Command {
+                    session_id: SESSION,
+                    command: 9,
+                    args: vec![source.wormhole_id as f64, 0.0],
+                },
+                now,
+            )
+            .unwrap();
+        assert!(queued.iter().any(|message| matches!(message, Message::Jumping {
+            session_id: SESSION, destination_system, destination_gate, ..
+        } if *destination_system == destination.solar_system_id && *destination_gate == destination.wormhole_id)));
+
+        let arrived = sim.poll(now + 6 * SECOND);
+        assert!(arrived.iter().any(|message| matches!(message, Message::Jumped {
+            session_id: SESSION, from_system, from_gate, to_system, to_gate
+        } if (*from_system, *from_gate, *to_system, *to_gate)
+            == (source.solar_system_id, source.wormhole_id, destination.solar_system_id, destination.wormhole_id))));
+        assert_eq!(sim.sessions[&SESSION], destination_key);
+        assert_eq!(sim.scenes[&source_key].session_of(ship_id), None);
+        let scene = &sim.scenes[&destination_key];
+        assert_eq!(scene.session_of(ship_id), Some(SESSION));
+        let exit = scene.system().body(destination.wormhole_id).expect("paired end in destination scene");
+        let ship = &scene.pilots[&SESSION].ship;
+        let distance = crate::gate::surface_distance(exit, ship.position, ship.spec.radius);
+        assert!((distance - crate::gate::ARRIVAL_CLEARANCE).abs() < 1e-6, "{distance}");
+    }
+}
+
+#[test]
 fn scoop_removes_an_abandoned_ship_from_the_scene_before_acknowledging_it() {
     let mut simulation = sim();
     let scene_key = SceneKey::solar_system(SYSTEM);

@@ -316,7 +316,7 @@ impl Ship {
             speed_fraction: self.speed_fraction,
             corporation_id: IdRef::Valid(i64::from(self.spec.corporation_id)),
             alliance_id: IdRef::Valid(i64::from(self.spec.alliance_id)),
-            has_session: self.npc.is_none(),
+            has_session: self.npc.is_none() && self.spec.character_id > 0,
             pilot_positive: self.npc.is_none() && self.spec.character_id > 0,
             owner_positive: self.spec.owner_id > 0,
             controller_positive: drone,

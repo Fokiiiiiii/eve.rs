@@ -127,22 +127,42 @@ impl Scene {
         out.extend(self.release_drones(session, logoff_at, now));
 
         if matches!(why, Departure::Ejected | Departure::Boarded) {
+            let fake_session = (1_u64 << 61).saturating_add(self.next_entry());
             // Preserve the client's ballpark while its active ship changes.
             if pilot.bound {
+                let mut sees = std::mem::take(&mut pilot.sees);
+                // The client's own ball was implicit in the old view.
+                sees.insert(fake_session);
                 self.widowed.insert(
                     session,
                     Widow {
                         bound: pilot.bound,
-                        sees: pilot.sees.clone(),
+                        sees,
                         sees_wrecks: pilot.sees_wrecks.clone(),
                         sees_abyssal_traces: pilot.sees_abyssal_traces.clone(),
                         sees_asteroids: pilot.sees_asteroids.clone(),
                     },
                 );
             }
-            // An ejected hull (or the capsule left when boarding) remains a moving,
-            // targetable ship. Give it a simulation-only session until it is boarded.
-            let fake_session = (1_u64 << 61).saturating_add(self.next_entry());
+            // Keep the existing ball targetable and update the client flags in place.
+            // The pilot is gone; inventory ownership stays with the hull.
+            pilot.ship.spec.character_id = 0;
+            pilot.ship.spec.corporation_id = 0;
+            pilot.ship.spec.alliance_id = 0;
+            pilot.ship.spec.war_faction_id = 0;
+            pilot.ship.spec.security_status = 0.0;
+            pilot.flight = None;
+            pilot.ship.course = Course::Stop;
+            let stamp = self.next_stamp(now);
+            let actions = vec![
+                payload::action(stamp, "SetBallInteractive", [id(ship_id), int(0)]),
+                payload::action(stamp, "Stop", [id(ship_id)]),
+                payload::ship_slim_item_change(stamp, &pilot.ship),
+            ];
+            let own = if pilot.bound { actions.clone() } else { Vec::new() };
+            out.extend(self.tell_split(session, own, actions));
+            // Only the simulation session changes; observers retain the same item ID.
+            self.rekey_ship_in_views(session, fake_session);
             pilot.bound = false;
             pilot.sees.clear();
             pilot.sees_wrecks.clear();
@@ -150,8 +170,6 @@ impl Scene {
             pilot.sees_asteroids.clear();
             self.unpiloted.insert(ship_id, fake_session);
             self.pilots.insert(fake_session, pilot);
-            out.extend(self.announce_departure(session, ship_id, now));
-            out.extend(self.announce_arrival(fake_session, now));
             return Some(out);
         }
 

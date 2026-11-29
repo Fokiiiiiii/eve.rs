@@ -87,9 +87,7 @@ impl Scene {
         if let Some(brains) = self.brains.as_mut() {
             brains.forget(session);
         }
-        for other in self.pilots.values_mut() {
-            other.sees.remove(&session);
-        }
+        self.clear_ship_from_views(session);
         let ship = &pilot.ship;
         let ship_id = ship.spec.ship_id;
         self.remove_pending_crime_events(ship_id);
@@ -213,23 +211,18 @@ impl Scene {
         if let Some(unpiloted_session) = self.unpiloted.remove(&spec.ship_id)
             && let Some(mut pilot) = self.pilots.remove(&unpiloted_session)
         {
-            let ship_id = spec.ship_id;
-            // Keep the hull's current position, velocity, and damage while applying
-
+            // Keep the hull's current position, velocity, and damage while applying the new pilot's spec.
             pilot.ship.spec = spec;
             pilot.bound = widow.bound;
             pilot.entered = self.next_entry();
             pilot.sees = widow.sees;
+            let pilot_knows_ball = pilot.sees.remove(&unpiloted_session);
             pilot.sees_wrecks = widow.sees_wrecks;
             pilot.sees_abyssal_traces = widow.sees_abyssal_traces;
             pilot.sees_asteroids = widow.sees_asteroids;
             self.pilots.insert(session, pilot);
-            let mut out = self.announce_departure(unpiloted_session, ship_id, now);
-            if widow.bound
-                && let Some(actions) = self.introduction(session, now)
-            {
-                out.push(Self::update(session, actions));
-            }
+            self.rekey_ship_in_views(unpiloted_session, session);
+            let mut out = self.refresh_boarded_ship(session, pilot_knows_ball, now);
             out.extend(self.announce_arrival(session, now));
             return Ok(out);
         }

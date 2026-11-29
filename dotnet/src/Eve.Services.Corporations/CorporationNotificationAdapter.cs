@@ -95,13 +95,13 @@ internal static class CorporationNotificationAdapter
         });
     }
 
-public static void ApplicationChanged(CharacterSessions? sessions,ServiceCall call,long corporationId,
+    public static void ApplicationChanged(CharacterSessions? sessions,ServiceCall call,long corporationId,
         long applicantId,long applicationId,PyValue applicationRow,IEnumerable<long> recipientIds)
     {
         if (sessions is null) return;
         var ids = recipientIds.Distinct().ToArray();
-        var payload = Py.Tuple(CorporationWire.Id(corporationId),CorporationWire.Id(applicantId),
-            CorporationWire.Id(applicationId),applicationRow);
+        PyValue[] args = [CorporationWire.Id(corporationId),CorporationWire.Id(applicantId),
+            CorporationWire.Id(applicationId),applicationRow];
         call.Session.AfterResponse(() =>
         {
             var targets = new HashSet<ClientSession>();
@@ -109,7 +109,7 @@ public static void ApplicationChanged(CharacterSessions? sessions,ServiceCall ca
                 if (sessions.Of(id) is { } recipient) targets.Add(recipient);
             if (call.Session.CharacterId is { } actor && ids.Contains(actor)) targets.Add(call.Session);
             foreach (var recipient in targets)
-                Send(recipient,"OnCorporationApplicationChanged","clientID",payload);
+                Send(recipient,"OnCorporationApplicationChanged","clientID",args);
         });
     }
 

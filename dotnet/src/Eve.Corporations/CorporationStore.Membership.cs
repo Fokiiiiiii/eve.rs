@@ -99,6 +99,9 @@ public sealed partial class CorporationStore
     public async Task<long> ApplyAsync(long character,long corporation,string text,bool invitation = false,long? inviter = null,CancellationToken token = default) =>
         (await ApplyCoreAsync(character,corporation,text,invitation,inviter,token)).Application.Id;
 
+    public async Task<Application> SubmitApplicationAsync(long character,long corporation,string text,CancellationToken token = default) =>
+        (await ApplyCoreAsync(character,corporation,text,false,null,token)).Application;
+
     public async Task<(long ApplicationId,long InvitationId)> CreateInvitationAsync(long character,long corporation,long inviter,CancellationToken token = default)
     {
         var result = await CreateInvitationWithApplicationAsync(character,corporation,inviter,token);

@@ -13,6 +13,13 @@ public sealed partial class CorporationService(
     Func<long, CancellationToken, ValueTask<IReadOnlyList<Employment>>>? readEmploymentHistory = null,
     Func<long,CancellationToken,ValueTask<bool>>? readWarEligibility = null)
 {
+    private static readonly Descriptor CorpMedalDescriptor = CorporationWire.DescriptorOf(
+        ("medalID", 0x03), ("ownerID", 0x03), ("creatorID", 0x03), ("title", 0x82),
+        ("description", 0x82), ("date", 0x40), ("noRecepients", 0x03));
+
+    private static readonly Descriptor MedalGraphicDescriptor = CorporationWire.DescriptorOf(
+        ("medalID", 0x03), ("part", 0x03), ("layer", 0x03), ("graphic", 0x82), ("color", 0x03));
+
     [Method("GetEmploymentRecord")]
     public async ValueTask<PyValue> GetEmploymentRecord(ServiceCall call)
     {
@@ -71,11 +78,12 @@ public sealed partial class CorporationService(
             CorporationWire.Id(r.Medal.Id), CorporationWire.Id(r.Award.IssuerId), CorporationWire.Id(r.Medal.CorporationId),
             CorporationWire.Id(r.Award.Status), new PyWString(r.Award.Reason),
             CorporationWire.Time(r.Award.CreatedMs != 0 ? r.Award.CreatedMs : r.Medal.CreatedMs),
-            new PyInt(r.Award.Status == 1 || r.Medal.IsDeleted ? 1 : 0)));
+            new PyInt(r.Award.Status == 1 || r.Medal.IsDeleted ? 1 : 0),
+            new PyWString(r.Medal.Title), new PyWString(r.Medal.Description)));
         var graphics = received.DistinctBy(r => r.Medal.Id)
             .SelectMany(r => r.Medal.Graphics.Select(g => (r.Medal.Id, g)));
         return Py.Tuple(
-            Py.Rowset(["medalID","issuerID","ownerID","status","reason","date","isDeleted"], info),
+            Py.Rowset(["medalID","issuerID","ownerID","status","reason","date","isDeleted","title","description"], info),
             MedalGraphicsRowset(graphics));
     }
 
@@ -157,12 +165,14 @@ public sealed partial class CorporationService(
         var medals = await store.MedalsAsync(requested > 0 ? requested : 0, call.Cancellation);
         if (requested <= 0 || requested != currentCorporationId)
             medals = medals.Where(medal => medal.Status == 3).ToArray();
-        var medalRows = medals.Select(m => (PyValue)Py.List(
+        var medalRows = medals.Select(m => new PyPackedRow(CorpMedalDescriptor,
+        [
             CorporationWire.Id(m.Id), CorporationWire.Id(m.CorporationId), CorporationWire.Id(m.CreatorId),
             new PyWString(m.Title), new PyWString(m.Description), CorporationWire.Time(m.CreatedMs),
-            new PyInt(m.RecipientCount)));
+            new PyInt(m.RecipientCount),
+        ]));
         var payload = Py.Tuple(
-            Py.Rowset(["medalID", "ownerID", "creatorID", "title", "description", "date", "noRecepients"], medalRows),
+            Py.CRowset(CorpMedalDescriptor, medalRows),
             MedalGraphicsRowset(medals.SelectMany(m => m.Graphics.Select(g => (m.Id, g)))));
         return ObjectCaching.MethodResult(payload, store.ClockMs, "1 hour");
     }
@@ -215,10 +225,22 @@ public sealed partial class CorporationService(
         return PyNone.Instance;
     }
 
-    private static PyValue MedalGraphicsRowset(IEnumerable<(long MedalId, CorporationStore.MedalGraphic Graphic)> graphics) =>
-        Py.Rowset(["medalID","part","graphic","color"], graphics.Select(g => (PyValue)Py.List(
-            CorporationWire.Id(g.MedalId), CorporationWire.Id(g.Graphic.Part),
-            new PyWString(g.Graphic.Graphic), CorporationWire.Id(g.Graphic.Color))));
+    private static PyValue MedalGraphicsRowset(IEnumerable<(long MedalId, CorporationStore.MedalGraphic Graphic)> graphics)
+    {
+        // CRowset.Filter returns a dict whose get(key) accepts the client's one-argument lookup.
+        var layers = new Dictionary<(long MedalId, long Part), int>();
+        return Py.CRowset(MedalGraphicDescriptor, graphics.Select(g =>
+        {
+            var key = (g.MedalId, g.Graphic.Part);
+            var layer = layers.GetValueOrDefault(key);
+            layers[key] = layer + 1;
+            return new PyPackedRow(MedalGraphicDescriptor,
+            [
+                CorporationWire.Id(g.MedalId), new PyInt(g.Graphic.Part), new PyInt(layer),
+                new PyWString(g.Graphic.Graphic), new PyInt(unchecked((int)g.Graphic.Color)),
+            ]);
+        }));
+    }
 
     private async Task<long> CurrentCorporationIdAsync(ServiceCall call)
     {

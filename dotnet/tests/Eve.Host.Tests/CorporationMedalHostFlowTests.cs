@@ -74,36 +74,59 @@ public sealed partial class HostServerTests
                 return WireResult(MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload));
             }
 
-            var graphics = new PyList([Py.Tuple(new PyInt(1), new PyWString("medal.host"), new PyInt(7))]);
+            const int ribbonColor = -330271;
+            var graphics = Py.List(
+                Py.List(new PyInt(1), new PyStr("amarr.1_1"), new PyInt(-1)),
+                Py.List(new PyInt(1), new PyStr("amarr.1_2"), new PyInt(ribbonColor)),
+                Py.List(new PyInt(2), new PyStr("star.7_4"), new PyInt(-1)));
+            var before = Assert.IsType<PyTuple>(CachedPayload(await Call("GetAllCorpMedals", new PyInt(corporation.Id))));
+            Assert.Empty(MedalPackedRows(before.Items[0]));
+            Assert.Empty(MedalPackedRows(before.Items[1]));
+
             var medalId = MedalNumber(await Call("CreateMedal", new PyWString("Host medal"),
                 new PyWString("Awarded through Host"), graphics));
             Assert.True(medalId > 0);
-            Assert.Equal("OnCorporationMedalAdded", ReadCorporationNotification(
-                Assert.IsType<Send>(await front.ReceiveAsync())).Name);
+            var createdNotice = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
+            Assert.Equal(("OnCorporationMedalAdded", "corpid"), (createdNotice.Name, createdNotice.IdType));
+            Assert.Equal(medalId, MedalNumber(Assert.Single(createdNotice.Args)));
             Assert.Equal(medalId, (await store.MedalAsync(medalId))!.Id);
 
             var all = Assert.IsType<PyTuple>(CachedPayload(await Call("GetAllCorpMedals", new PyInt(corporation.Id))));
-            var medalRow = Assert.Single(Lines(all.Items[0]), row =>
-                MedalNumber(Assert.IsType<PyList>(row).Items[0]) == medalId);
-            Assert.Equal(new PyWString("Host medal"), Assert.IsType<PyList>(medalRow).Items[3]);
-            Assert.Equal(new PyWString("medal.host"),
-                Assert.IsType<PyList>(Assert.Single(Lines(all.Items[1]))).Items[2]);
+            var medalRow = Assert.Single(MedalPackedRows(all.Items[0]), row => MedalNumber(row.Values[0]) == medalId);
+            Assert.Equal(["medalID", "ownerID", "creatorID", "title", "description", "date", "noRecepients"],
+                medalRow.Descriptor.Columns.Select(column => column.Name));
+            Assert.Equal(new PyWString("Host medal"), medalRow.Values[3]);
+            Assert.Equal(new PyInt(0), medalRow.Values[6]);
+            var graphicRows = MedalPackedRows(all.Items[1]);
+            Assert.Equal(3, graphicRows.Length);
+            Assert.Equal(["medalID", "part", "layer", "graphic", "color"],
+                graphicRows[0].Descriptor.Columns.Select(column => column.Name));
+            Assert.All(graphicRows, row => Assert.Equal(medalId, MedalNumber(row.Values[0])));
+            Assert.Equal([(1L, 0L, "amarr.1_1", -1L), (1L, 1L, "amarr.1_2", (long)ribbonColor), (2L, 0L, "star.7_4", -1L)],
+                graphicRows.Select(row => (MedalNumber(row.Values[1]), MedalNumber(row.Values[2]),
+                    JsSemantics.StringValue(row.Values[3]), MedalNumber(row.Values[4]))));
 
             Assert.Same(PyNone.Instance, await Call("GiveMedalToCharacters", new PyInt(medalId),
                 new PyList([new PyLong(founder)]), new PyWString("Host award")));
-            Assert.Equal("OnMedalIssued", ReadCorporationNotification(
-                Assert.IsType<Send>(await front.ReceiveAsync())).Name);
+            var issuedNotice = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
+            Assert.Equal(("OnMedalIssued", "clientID"), (issuedNotice.Name, issuedNotice.IdType));
 
-            var received = Assert.IsType<PyTuple>(await Call("GetMedalsReceived"));
+            var received = Assert.IsType<PyTuple>(await Call("GetMedalsReceived", new PyInt(founder)));
             var receivedRow = Assert.IsType<PyList>(Assert.Single(Lines(received.Items[0])));
             Assert.Equal(new PyWString("Host award"), receivedRow.Items[4]);
-            Assert.Single(Lines(received.Items[1]));
+            var receivedHeader = Assert.IsType<PyList>(MedalField(received.Items[0], "header"));
+            Assert.Equal("title", JsSemantics.StringValue(receivedHeader.Items[7]));
+            Assert.Equal("description", JsSemantics.StringValue(receivedHeader.Items[8]));
+            Assert.Equal(new PyWString("Host medal"), receivedRow.Items[7]);
+            Assert.Equal(new PyWString("Awarded through Host"), receivedRow.Items[8]);
+            Assert.Equal<PyPackedRow>(graphicRows, MedalPackedRows(received.Items[1]));
 
             var details = await Call("GetMedalDetails", new PyLong(medalId));
             var detail = Assert.Single(Assert.IsType<PyList>(MedalField(details, "info")).Items);
             Assert.Equal(new PyInt(medalId), MedalField(detail, "medalID"));
             Assert.Equal(new PyInt(founder), MedalField(detail, "creatorID"));
             Assert.Equal(new PyInt(1), MedalField(detail, "numberOfRecipients"));
+            Assert.Equal(3, MedalPackedRows(MedalField(details, "graphics")).Length);
 
             var confirmedMedalId = MedalNumber(await Call("CreateMedal", new PyWString("Confirmed medal"),
                 new PyWString("Client confirmation path"), graphics, PyBool.True));
@@ -143,6 +166,16 @@ public sealed partial class HostServerTests
 
     private static IReadOnlyList<PyValue> Lines(PyValue value) =>
         Assert.IsType<PyList>(MedalField(value, "lines")).Items;
+
+    private static PyPackedRow[] MedalPackedRows(PyValue value)
+    {
+        var rowset = Assert.IsType<PyObjectEx>(value);
+        Assert.Equal(ObjectExKind.Ex2, rowset.Kind);
+        var header = Assert.IsType<PyTuple>(rowset.Header);
+        var constructor = Assert.IsType<PyTuple>(header.Items[0]);
+        Assert.Equal(new PyToken("carbon.common.script.sys.crowset.CRowset"), Assert.Single(constructor.Items));
+        return rowset.List.Select(row => Assert.IsType<PyPackedRow>(row)).ToArray();
+    }
 
     private static PyValue MedalField(PyValue value, string name) =>
         Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries

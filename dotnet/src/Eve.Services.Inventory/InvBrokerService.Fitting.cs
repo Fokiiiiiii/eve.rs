@@ -187,9 +187,23 @@ public sealed partial class InvBrokerService
     public async ValueTask<PyValue> FitFitting(ServiceCall call)
     {
         RequireMutableInventory(call);
-        if (!IsMap(call.Arg(2)) || !IsMap(call.Arg(4)) || !IsMap(call.Arg(5)))
+        var itemEntries = call.Arg(2) switch
+        {
+            PyObjectEx
+            {
+                Kind: ObjectExKind.Ex1,
+                Header: PyTuple
+                {
+                    Items: [PyToken { Value: "collections.defaultdict" },
+                        PyTuple { Items: [PyToken { Value: "__builtin__.set" }] }]
+                },
+                List.Count: 0,
+            } candidatesByType => candidatesByType.Dict,
+            var value when IsMap(value) => Entries(value),
+            _ => null,
+        };
+        if (itemEntries is null || !IsMap(call.Arg(4)) || !IsMap(call.Arg(5)))
             throw MachoErrors.ThrowUserError("INVENTORY_OPERATION_INVALID");
-        var itemEntries = Entries(call.Arg(2));
         var keyVal = Entries(call.Arg(4));
         var rawItems = 0;
         void AddRawItems(int count)

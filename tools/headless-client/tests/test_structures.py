@@ -185,6 +185,29 @@ def _anchor(client, item_id: int):
     """structureDeployment.Anchor as the client sends it (Deploy/ConfirmDeployment: item, x, z, yaw, profile, name, bio, reinforce weekday and hour)."""
     return client.call("structureDeployment", "Anchor", item_id, 1000.0, 1000.0, 0.0, None, "Refused anchor", "", None, None, None)
 
+def _dock_and_wait(client, ship_id: int, structure: int) -> None:
+    seen = _structure_ready_for_docking(client, structure)
+    assert _structure_slim(seen, structure) is not None, f"the structure {structure} is not in the ballpark of system {SYSTEM} within 30 s"
+
+    # The Host clears its 10 s timer asynchronously. Retry just the generic
+    # timer refusal briefly if the callback has not run yet.
+    started = time.monotonic()
+    while True:
+        try:
+            client.call("structureDocking", "Dock", structure, int(ship_id))
+            break
+        except p.MachoError as failure:
+            label, payload = _refusal(failure)
+            elapsed = time.monotonic() - started
+            if label == "DockingRequestDenied" and "Docking request denied." in payload and elapsed < 11.0:
+                timed_events(client, 0.5)
+            elif label == "DockingApproach" and elapsed < 120.0:
+                timed_events(client, 5.0)
+            else:
+                pytest.fail(f"the docking was refused: the server answered {label}: {payload}")
+    finished = timed_events(client, 60.0, until=lambda events: _named(events, "OnDockingFinished") != [])
+    assert _named(finished, "OnDockingFinished"), "the docking was not finished within 60 s"
+
 def test_a_pilot_in_the_system_sees_the_structure_with_its_state_and_timer():
     with base.connect(f"walk-structure-{run_token()}") as client:
         _undocked_pilot(client)
@@ -204,26 +227,7 @@ def test_a_pilot_docks_at_the_structure_and_undocks_from_it():
     """
     with base.connect(f"walk-structure-{run_token()}") as client:
         _, ship_id = _undocked_pilot(client)
-        seen = _structure_ready_for_docking(client)
-        assert _structure_slim(seen) is not None, f"the structure {STRUCTURE} is not in the ballpark"
-        time.sleep(10.0)
-
-        deadline = time.monotonic() + 120.0
-        while True:
-            try:
-                client.call("structureDocking", "Dock", STRUCTURE, int(ship_id))
-                break
-            except p.MachoError as failure:
-                if _refusal(failure)[0] != "DockingApproach" or time.monotonic() >= deadline:
-                    pytest.fail(f"the docking was refused: the server answered {_refusal(failure)[0]}: {describe(failure.payload)}")
-                timed_events(client, 5.0)
-        finished = timed_events(
-            client,
-            60.0,
-            until=lambda events: any(_plain_name(event["name"]) == "OnDockingFinished" for event in events if "name" in event),
-        )
-        docked = [event for event in finished if "name" in event and _plain_name(event["name"]) == "OnDockingFinished"]
-        assert docked, "the docking was not finished within 60 s (no OnDockingFinished)"
+        _dock_and_wait(client, ship_id, STRUCTURE)
 
         client.call("structureDocking", "Undock", STRUCTURE, int(ship_id), ignoreContraband=False)
         left = timed_events(
@@ -317,26 +321,7 @@ def test_a_moon_extraction_started_from_space_is_refused_as_not_controlling():
 def _docked_pilot(client, structure: int = STRUCTURE) -> tuple[int, int]:
     """A new pilot of the recorded race, docked after the undock session timer (character id, ship id)."""
     character, ship_id = _undocked_pilot(client)
-    seen = _structure_ready_for_docking(client, structure)
-    assert _structure_slim(seen, structure) is not None, f"the structure {structure} is not in the ballpark of system {SYSTEM} within 30 s"
-    time.sleep(10.0)
-    deadline = time.time() + 120
-    waited_for_session_change = False
-    while True:
-        try:
-            client.call("structureDocking", "Dock", structure, int(ship_id))
-            break
-        except p.MachoError as failure:
-            label = _refusal(failure)[0]
-            if label == "DockingRequestDenied" and not waited_for_session_change:
-                waited_for_session_change = True
-                timed_events(client, 11.0)
-                continue
-            if label != "DockingApproach" or time.time() > deadline:
-                pytest.fail(f"the docking was refused: the server answered {label}: {describe(failure.payload)}")
-        timed_events(client, 5.0)
-    finished = timed_events(client, 60.0, until=lambda events: _named(events, "OnDockingFinished") != [])
-    assert _named(finished, "OnDockingFinished"), "the docking was not finished within 60 s"
+    _dock_and_wait(client, ship_id, structure)
     return character, ship_id
 
 def called(client, service: str, method: str, *args):
@@ -469,6 +454,7 @@ def test_a_pilot_in_space_drops_cargo_at_the_structure_and_is_answered_the_moved
             assert dbseed.flag_of(item) == DELIVERIES_FLAG
             assert dbseed.location_of(item) == STRUCTURE
 
+@pytest.mark.structure_lifecycle
 def test_the_controlling_pilot_starts_a_moon_extraction_at_the_refinery_and_the_extraction_is_told():
     """moonExtractions.StartNewExtraction by the pilot in control of the refinery (V24.01 moonExtractionsService.js Handle_StartNewExtraction): the
     answer is the extraction (a KeyVal of its id, structure, moon, system, owner, times, duration and yield), the pilot is sent
@@ -519,6 +505,7 @@ def _relocate(character: int, ship_id: int) -> None:
                f"solar_system_id = {LEGAL_SYSTEM}, constellation_id = {LEGAL_CONSTELLATION}, region_id = {LEGAL_REGION} where id = {character}")
     dbseed.sql(f"update {dbseed.schema('INVENTORY')}.items set location_id = {LEGAL_STATION}, flag = {dbseed.HANGAR} where id = {ship_id}")
 
+@pytest.mark.structure_lifecycle
 def test_a_director_anchors_an_astrahus_from_its_ship_in_a_legal_system_and_the_structure_is_placed_and_told():
     """structureDeployment.Anchor by a Director of a player corporation at least seven days old, in a system the pinned SDE allows (V24.01
     sovPlayerDeployment.js; the wiki's Anchoring structures): the Astrahus leaves the ship (the item is consumed), the structure is created in the
@@ -621,8 +608,8 @@ def _seed_ship_place(ship_id: int, system: int = SYSTEM) -> None:
 
 def _reselect_in_space(client, character: int, system: int = SYSTEM) -> None:
     """The character logs off (its place is saved), the place is seeded, and the character is selected again into the system's ballpark."""
+    # The logoff RPC awaits the space leave hook and its saved position before replying.
     client.call("userSvc", "UserLogOffCharacter")
-    time.sleep(3)  # the server saves the pilot's place as it logs off: the seed is written after that save
     _seed_ship_place(_ship_of(character))
     assert base.attempt(client, "charUnboundMgr", "SelectCharacterID", character, None, False) == ("ok", None)
     client.call("beyonce", "MachoBindObject", system, None)
@@ -664,6 +651,7 @@ def _owner_notifications(type_id: int, structure: int) -> list:
                 found.append(node)
     return found
 
+@pytest.mark.structure_lifecycle
 def test_a_moon_chunk_is_refused_until_ready_then_fractured_and_completed_and_its_owners_are_told():
     """FractureChunkWithStructure (V24.01 moonExtractionsService; EVE.js Handle_FractureChunkWithStructure): a chunk that is not ready is refused by name; a ready one
     fires: the extraction is fracturing, the owners are sent the laser-fired notice (type 205, the mailbox row), and 30 s later the fracture completes as
@@ -707,6 +695,7 @@ def test_a_moon_chunk_is_refused_until_ready_then_fractured_and_completed_and_it
         assert _owner_notifications(205, STRUCTURE), "the laser-fired notice of the fire is not in the owners' rows any more"
         assert client.call("structureControl", "ReleaseControl") is None
 
+@pytest.mark.structure_lifecycle
 @pytest.mark.timeout(600)
 def test_a_corporation_unanchors_and_scoops_its_control_tower():
     """V24 ship.Drop, posMgr.UnanchorStructure and ship.Scoop walk: reject an online tower, then unanchor, drop and recover its hull."""

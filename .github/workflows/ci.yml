@@ -161,46 +161,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Space uses 32 method shards: the 27- and 28-method diagnostic slices pass, while the 55-method 16-way shard times out.
+        # Keep all 32 Space method slices: larger filters have timed out. Each runner loads SDE once
+        # and gives each of its four slices a fresh database and test process.
         shard:
-          - { name: "space tests 1/32", artifact: "space-1", only: "Eve.Services.Space.Tests", index: 0, count: 32 }
-          - { name: "space tests 2/32", artifact: "space-2", only: "Eve.Services.Space.Tests", index: 1, count: 32 }
-          - { name: "space tests 3/32", artifact: "space-3", only: "Eve.Services.Space.Tests", index: 2, count: 32 }
-          - { name: "space tests 4/32", artifact: "space-4", only: "Eve.Services.Space.Tests", index: 3, count: 32 }
-          - { name: "space tests 5/32", artifact: "space-5", only: "Eve.Services.Space.Tests", index: 4, count: 32 }
-          - { name: "space tests 6/32", artifact: "space-6", only: "Eve.Services.Space.Tests", index: 5, count: 32 }
-          - { name: "space tests 7/32", artifact: "space-7", only: "Eve.Services.Space.Tests", index: 6, count: 32 }
-          - { name: "space tests 8/32", artifact: "space-8", only: "Eve.Services.Space.Tests", index: 7, count: 32 }
-          - { name: "space tests 9/32", artifact: "space-9", only: "Eve.Services.Space.Tests", index: 8, count: 32 }
-          - { name: "space tests 10/32", artifact: "space-10", only: "Eve.Services.Space.Tests", index: 9, count: 32 }
-          - { name: "space tests 11/32", artifact: "space-11", only: "Eve.Services.Space.Tests", index: 10, count: 32 }
-          - { name: "space tests 12/32", artifact: "space-12", only: "Eve.Services.Space.Tests", index: 11, count: 32 }
-          - { name: "space tests 13/32", artifact: "space-13", only: "Eve.Services.Space.Tests", index: 12, count: 32 }
-          - { name: "space tests 14/32", artifact: "space-14", only: "Eve.Services.Space.Tests", index: 13, count: 32 }
-          - { name: "space tests 15/32", artifact: "space-15", only: "Eve.Services.Space.Tests", index: 14, count: 32 }
-          - { name: "space tests 16/32", artifact: "space-16", only: "Eve.Services.Space.Tests", index: 15, count: 32 }
-          - { name: "space tests 17/32", artifact: "space-17", only: "Eve.Services.Space.Tests", index: 16, count: 32 }
-          - { name: "space tests 18/32", artifact: "space-18", only: "Eve.Services.Space.Tests", index: 17, count: 32 }
-          - { name: "space tests 19/32", artifact: "space-19", only: "Eve.Services.Space.Tests", index: 18, count: 32 }
-          - { name: "space tests 20/32", artifact: "space-20", only: "Eve.Services.Space.Tests", index: 19, count: 32 }
-          - { name: "space tests 21/32", artifact: "space-21", only: "Eve.Services.Space.Tests", index: 20, count: 32 }
-          - { name: "space tests 22/32", artifact: "space-22", only: "Eve.Services.Space.Tests", index: 21, count: 32 }
-          - { name: "space tests 23/32", artifact: "space-23", only: "Eve.Services.Space.Tests", index: 22, count: 32 }
-          - { name: "space tests 24/32", artifact: "space-24", only: "Eve.Services.Space.Tests", index: 23, count: 32 }
-          - { name: "space tests 25/32", artifact: "space-25", only: "Eve.Services.Space.Tests", index: 24, count: 32 }
-          - { name: "space tests 26/32", artifact: "space-26", only: "Eve.Services.Space.Tests", index: 25, count: 32 }
-          - { name: "space tests 27/32", artifact: "space-27", only: "Eve.Services.Space.Tests", index: 26, count: 32 }
-          - { name: "space tests 28/32", artifact: "space-28", only: "Eve.Services.Space.Tests", index: 27, count: 32 }
-          - { name: "space tests 29/32", artifact: "space-29", only: "Eve.Services.Space.Tests", index: 28, count: 32 }
-          - { name: "space tests 30/32", artifact: "space-30", only: "Eve.Services.Space.Tests", index: 29, count: 32 }
-          - { name: "space tests 31/32", artifact: "space-31", only: "Eve.Services.Space.Tests", index: 30, count: 32 }
-          - { name: "space tests 32/32", artifact: "space-32", only: "Eve.Services.Space.Tests", index: 31, count: 32 }
-          - { name: "host tests 1/6", artifact: "host-1", only: "Eve.Host.Tests", index: 0, count: 6 }
-          - { name: "host tests 2/6", artifact: "host-2", only: "Eve.Host.Tests", index: 1, count: 6 }
-          - { name: "host tests 3/6", artifact: "host-3", only: "Eve.Host.Tests", index: 2, count: 6 }
-          - { name: "host tests 4/6", artifact: "host-4", only: "Eve.Host.Tests", index: 3, count: 6 }
-          - { name: "host tests 5/6", artifact: "host-5", only: "Eve.Host.Tests", index: 4, count: 6 }
-          - { name: "host tests 6/6", artifact: "host-6", only: "Eve.Host.Tests", index: 5, count: 6 }
+          - { name: "space tests 1/8", artifact: "space-1", only: "Eve.Services.Space.Tests", index: 0, count: 32, stride: 8 }
+          - { name: "space tests 2/8", artifact: "space-2", only: "Eve.Services.Space.Tests", index: 1, count: 32, stride: 8 }
+          - { name: "space tests 3/8", artifact: "space-3", only: "Eve.Services.Space.Tests", index: 2, count: 32, stride: 8 }
+          - { name: "space tests 4/8", artifact: "space-4", only: "Eve.Services.Space.Tests", index: 3, count: 32, stride: 8 }
+          - { name: "space tests 5/8", artifact: "space-5", only: "Eve.Services.Space.Tests", index: 4, count: 32, stride: 8 }
+          - { name: "space tests 6/8", artifact: "space-6", only: "Eve.Services.Space.Tests", index: 5, count: 32, stride: 8 }
+          - { name: "space tests 7/8", artifact: "space-7", only: "Eve.Services.Space.Tests", index: 6, count: 32, stride: 8 }
+          - { name: "space tests 8/8", artifact: "space-8", only: "Eve.Services.Space.Tests", index: 7, count: 32, stride: 8 }
+          # Host changes process-wide settings in tests, so parallelize across runners.
+          - { name: "host tests 1/12", artifact: "host-1", only: "Eve.Host.Tests", index: 0, count: 12 }
+          - { name: "host tests 2/12", artifact: "host-2", only: "Eve.Host.Tests", index: 1, count: 12 }
+          - { name: "host tests 3/12", artifact: "host-3", only: "Eve.Host.Tests", index: 2, count: 12 }
+          - { name: "host tests 4/12", artifact: "host-4", only: "Eve.Host.Tests", index: 3, count: 12 }
+          - { name: "host tests 5/12", artifact: "host-5", only: "Eve.Host.Tests", index: 4, count: 12 }
+          - { name: "host tests 6/12", artifact: "host-6", only: "Eve.Host.Tests", index: 5, count: 12 }
+          - { name: "host tests 7/12", artifact: "host-7", only: "Eve.Host.Tests", index: 6, count: 12 }
+          - { name: "host tests 8/12", artifact: "host-8", only: "Eve.Host.Tests", index: 7, count: 12 }
+          - { name: "host tests 9/12", artifact: "host-9", only: "Eve.Host.Tests", index: 8, count: 12 }
+          - { name: "host tests 10/12", artifact: "host-10", only: "Eve.Host.Tests", index: 9, count: 12 }
+          - { name: "host tests 11/12", artifact: "host-11", only: "Eve.Host.Tests", index: 10, count: 12 }
+          - { name: "host tests 12/12", artifact: "host-12", only: "Eve.Host.Tests", index: 11, count: 12 }
           - { name: "other tests 1/3", artifact: "other-1", only: "", index: 0, count: 3 }
           - { name: "other tests 2/3", artifact: "other-2", only: "", index: 1, count: 3 }
           - { name: "other tests 3/3", artifact: "other-3", only: "", index: 2, count: 3 }
@@ -267,13 +251,34 @@ jobs:
           ONLY: ${{ matrix.shard.only }}
           SHARD_INDEX: ${{ matrix.shard.index }}
           SHARD_COUNT: ${{ matrix.shard.count }}
+          SHARD_STRIDE: ${{ matrix.shard.stride }}
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           status=0
           if [ "$ONLY" = "Eve.Host.Tests" ] || [ "$ONLY" = "Eve.Services.Space.Tests" ]; then
             proj="tests/$ONLY/$ONLY.csproj"
-            dotnet test "$proj" -c Release --no-build -nologo --verbosity minimal -nodeReuse:false --list-tests > /tmp/test-list.txt
-            filter="$(python3 ../tools/dev/shard-dotnet-tests.py /tmp/test-list.txt "$SHARD_INDEX" "$SHARD_COUNT" --split-methods)"
-            dotnet test "$proj" -c Release --no-build -nologo --verbosity minimal -nodeReuse:false --blame --filter "$filter" --results-directory test-results --logger "trx;LogFileName=$ONLY-$SHARD_INDEX.trx" || status=1
+            test_list="$RUNNER_TEMP/$ONLY.txt"
+            dotnet test "$proj" -c Release --no-build -nologo --verbosity minimal -nodeReuse:false --list-tests > "$test_list"
+            run_slice() {
+              local index="$1" filter report="$ONLY-$1.trx"
+              filter="$(python3 ../tools/dev/shard-dotnet-tests.py "$test_list" "$index" "$SHARD_COUNT" --split-methods)" || return 1
+              dotnet test "$proj" -c Release --no-build -nologo --verbosity minimal -nodeReuse:false --blame --filter "$filter" --results-directory test-results --logger "trx;LogFileName=$report" || return 1
+              if [ ! -s "test-results/$report" ]; then
+                echo "Missing test report: $report" >&2
+                return 1
+              fi
+            }
+            if [ "$ONLY" = "Eve.Services.Space.Tests" ]; then
+              pg=(docker exec "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1)
+              for ((index=SHARD_INDEX; index<SHARD_COUNT; index+=SHARD_STRIDE)); do
+                database="eve_space_$index"
+                "${pg[@]}" -c "CREATE DATABASE $database TEMPLATE eve STRATEGY FILE_COPY"
+                EVE_PG_URL="Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres;Database=$database" run_slice "$index" || status=1
+                "${pg[@]}" -c "DROP DATABASE $database WITH (FORCE)"
+              done
+            else
+              run_slice "$SHARD_INDEX" || status=1
+            fi
           else
             projects="$(python3 ../tools/dev/shard-dotnet-projects.py "$SHARD_INDEX" "$SHARD_COUNT" tests/*/*.csproj)"
             for name in $projects; do
@@ -365,14 +370,18 @@ jobs:
           python3 tools/dev/gen_project_map.py --check
 
   live:
-    name: End to end (server stack + headless client, ${{ matrix.sde }})
+    name: End to end (server stack + headless client, ${{ matrix.lane }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     if: ${{ github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(inputs.jobs, 'live')) }}
     strategy:
       fail-fast: false
       matrix:
-        sde: [runtime, reference]
+        include:
+          - { lane: runtime, sde: runtime }
+          - { lane: runtime-structures, sde: runtime }
+          - { lane: runtime-structure-lifecycle, sde: runtime }
+          - { lane: reference, sde: reference }
     services:
       postgres:
         image: postgres:18
@@ -434,10 +443,22 @@ jobs:
         run: command -v psql >/dev/null || sudo apt-get install -y --no-install-recommends postgresql-client
       - name: Run the server stack and the fast live tests
         env:
-          PYTEST_ADDOPTS: ${{ matrix.sde == 'reference' && '-m reference_sde' || '-m "not reference_sde"' }}
+          LIVE_LANE: ${{ matrix.lane }}
           EVE_LIVE_LOG_DIR: ${{ github.workspace }}/.live-logs
           KEEP_LOGS: "1"
-        run: tools/dev/run-eve-live.sh
+        run: |
+          report=(--junitxml="$EVE_LIVE_LOG_DIR/pytest.xml" --durations=20 -vv)
+          case "$LIVE_LANE" in
+            runtime)
+              tools/dev/run-eve-live.sh "${report[@]}" -m 'not reference_sde' --deselect=tests/test_structures.py ;;
+            runtime-structures)
+              tools/dev/run-eve-live.sh -- tests/test_structures.py "${report[@]}" -m 'not reference_sde and not structure_lifecycle' ;;
+            runtime-structure-lifecycle)
+              tools/dev/run-eve-live.sh -- tests/test_structures.py "${report[@]}" -m 'not reference_sde and structure_lifecycle' ;;
+            reference)
+              tools/dev/run-eve-live.sh "${report[@]}" -m reference_sde ;;
+            *) echo "Unknown live lane: $LIVE_LANE" >&2; exit 1 ;;
+          esac
       - name: Show Space and Host logs on failure
         if: failure()
         run: |
@@ -448,7 +469,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: live-logs-${{ matrix.sde }}
+          name: live-logs-${{ matrix.lane }}
           path: .live-logs
           include-hidden-files: true
           if-no-files-found: ignore

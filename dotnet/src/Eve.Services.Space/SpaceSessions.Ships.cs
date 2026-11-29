@@ -167,13 +167,55 @@ public sealed partial class SpaceSessions
         return None;
     }
 
-    /// <summary>Boards another ship from the current station hangar and updates the active session ship.</summary>
-    /// <summary>Leaves a docked ship, activates the character's capsule, and keeps the ship in the hangar.</summary>
-    /// <summary>Boards a ship already in the character's station hangar.</summary>
-    public async ValueTask<PyValue> EjectAsync(ClientSession session, CancellationToken cancellationToken)
+    internal async ValueTask RequireBoardingSkillsAsync(long characterId, long shipId, CancellationToken cancellationToken)
     {
-        var result = await EjectPhysicalShipAsync(session, ShipIdOf(session) ?? 0, false, cancellationToken);
-        return result;
+        if (await _ships.MissingBoardingSkillsAsync(characterId, shipId, cancellationToken) is not { } result)
+            return;
+
+        await _statics.EnsureTypesAsync(result.Missing.Select(required => required.Skill).ToArray(), cancellationToken);
+        var names = result.Missing.Select(required =>
+        {
+            var name = _statics.Type(required.Skill)?.Name;
+            return FormattableString.Invariant(
+                $"{(string.IsNullOrEmpty(name) ? required.Skill.ToString(System.Globalization.CultureInfo.InvariantCulture) : name)} : Level {required.Level}");
+        });
+        throw MachoErrors.ThrowUserError("ShipHasSkillPrerequisites",
+            ("requiredSkills", new PyStr(string.Join(", ", names))),
+            ("item", new PyInt(result.ShipTypeId)),
+            ("skillCount", new PyInt(result.Missing.Length)));
+    }
+
+    internal async ValueTask RequireShipLifecycleAsync(
+        ShipLifecycleAction action, ClientSession session, long? shipId, CancellationToken cancellationToken)
+    {
+        var eject = action == ShipLifecycleAction.Eject;
+        var unavailable = eject ? "Unable to eject from this ship." : "Unable to board this ship.";
+        if (LifecycleBlockers is not { } readBlockers)
+            throw Notify(unavailable);
+        IReadOnlyList<string> blockers;
+        try
+        {
+            blockers = await readBlockers(action, session, shipId, cancellationToken);
+        }
+        catch (Exception error) when (error is not (OperationCanceledException or MachoWrappedException))
+        {
+            _log?.Invoke($"{action} conditions for session {session.SessionId} could not be checked: {error.Message}");
+            throw Notify(unavailable);
+        }
+        if (blockers.Contains("concord_pursuit"))
+            throw Notify(eject ? "You cannot eject while CONCORD is pursuing you."
+                : "You cannot board another ship while CONCORD is pursuing you.");
+        if (eject && blockers.Contains("weapon_timer"))
+            throw MachoErrors.ThrowUserError("CannotEjectActiveWeaponsTimer");
+        if (blockers.Any(blocker => eject || blocker != "weapon_timer"))
+            throw Notify(unavailable);
+    }
+
+    public ValueTask<PyValue> EjectAsync(ClientSession session, CancellationToken cancellationToken)
+    {
+        if (!IsInSpace(session) && (session.GetInt("stationid") ?? session.GetInt("structureid")) is > 0)
+            throw MachoErrors.ThrowUserError("NoEjectingToSpaceInStation");
+        return EjectPhysicalShipAsync(session, ShipIdOf(session) ?? 0, false, cancellationToken);
     }
 
     private async ValueTask<PyValue> EjectPhysicalShipAsync(ClientSession session, long expectedSessionShipId, bool exitStructure, CancellationToken cancellationToken)
@@ -181,47 +223,34 @@ public sealed partial class SpaceSessions
         AssertAbyssalShipSwapAllowed(session);
         var id = (ulong)session.SessionId;
         CancelSafeLogoff(session);
-        if (LifecycleBlockers is not { } readBlockers
-            || !_pilots.TryGetValue(id, out var pilot)
+        if (!_pilots.TryGetValue(id, out var pilot)
             || session.CharacterId != pilot.CharacterId || session.GetInt("shipid") != expectedSessionShipId
-            || !IsInSpace(session)
-            || await _ships.LoadAsync(pilot.CharacterId, cancellationToken) is not { } fitting
-            || fitting.Ship.Id != pilot.ShipId
-            || fitting.Ship.TypeId == CharacterShips.CapsuleTypeId)
-        {
-            return None;
-        }
+            || !IsInSpace(session))
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        if (_dying.ContainsKey(pilot.ShipId) || _deaths.ContainsKey(pilot.ShipId))
+            throw Notify("You cannot eject while your ship is being destroyed.");
+        if (await _ships.LoadAsync(pilot.CharacterId, cancellationToken) is not { } fitting || fitting.Ship.Id != pilot.ShipId)
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        if (fitting.Ship.TypeId == CharacterShips.CapsuleTypeId)
+            throw Notify("You are already in a capsule.");
+        if (fitting.Fitted.Any(module => pilot.ActiveModules.ContainsKey(module.Id)
+            && _statics.Type(module.TypeId)?.EffectIds.Any(effect => _statics.Effect(effect)?.Name == Effects.EntosisLinkEffect.Name) == true))
+            throw Notify("You cannot eject while your Entosis Link is active.");
 
-        IReadOnlyList<string> blockers;
-        try
-        {
-            blockers = await readBlockers(ShipLifecycleAction.Eject, session, null, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception error)
-        {
-            _log?.Invoke($"eject conditions for session {session.SessionId} could not be checked: {error.Message}");
-            return SafeLogoffRefusal();
-        }
-        if (blockers.Count != 0)
-            return new PyList([.. blockers.Select(label => new PyStr(label))]);
-        // a running module that prevents ejection (disallowEarlyDeactivation 906, the SDE's "prevent ejection from the ship it is fitted to"): the
-        // refusal is the reference's shape (a CustomNotify, as the entosis link's), in words of ours: no client or EVE.js text names this module
+        await RequireShipLifecycleAsync(ShipLifecycleAction.Eject, session, null, cancellationToken);
         if (await FlownShipAsync(pilot, cancellationToken) is { } flown
             && flown.Fitted.Any(module => pilot.ActiveModules.ContainsKey(module.Id)
-                && flown.World.Get(module.Id, Eve.Services.Space.Effects.ModuleAttributes.DisallowEarlyDeactivation) == 1))
+                && flown.World.Get(module.Id, ModuleAttributes.DisallowEarlyDeactivation) == 1))
         {
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You cannot eject while a module that prevents ejection is active.")));
+            throw Notify("You cannot eject while a module that prevents ejection is active.");
         }
 
         var position = await PositionOfAsync(session, pilot.ShipId, cancellationToken);
         if (position is not { } place)
-            return None;
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
 
         var simulationFailed = false;
+        PyValue? activationState = null;
         var transition = await _transitions.ExecuteAsync(
             token => _ships.EjectAsync(pilot.CharacterId, pilot.ShipId, token),
             result => result is not null,
@@ -262,6 +291,10 @@ public sealed partial class SpaceSessions
                     simulationFailed = true;
                     session.Close();
                 }
+                else
+                {
+                    activationState = new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(capsule, FileTimeNow());
+                }
             },
             (result, _) =>
             {
@@ -279,6 +312,7 @@ public sealed partial class SpaceSessions
                     session, pilot.CharacterId, ejected.PilotShip.Id, ejected.PilotShip.TypeId, pilot.SolarSystemId, 0);
                 if (!_pilots.TryUpdate(id, capsulePilot, pilot))
                 {
+                    simulationFailed = true;
                     session.Close();
                     return Task.FromResult(false);
                 }
@@ -305,9 +339,9 @@ public sealed partial class SpaceSessions
             cancellationToken,
             id);
 
-        return transition is not null && !simulationFailed
-            ? Py.Tuple(new PyDict([]), new PyDict([]), new PyDict([]), new PyDict([]))
-            : None;
+        return transition is not null && !simulationFailed && activationState is not null
+            ? activationState
+            : throw Notify("Unable to eject from this ship.");
     }
 
     public async ValueTask<PyValue> BoardAsync(ClientSession session, long shipId, long currentShipId, CancellationToken cancellationToken)
@@ -315,78 +349,77 @@ public sealed partial class SpaceSessions
         AssertAbyssalShipSwapAllowed(session);
         CancelSafeLogoff(session);
         var id = (ulong)session.SessionId;
-        if (session.CharacterId is not { } characterId
+        if (session.CharacterId is not { } characterId || currentShipId <= 0 || shipId <= 0
             || session.GetInt("shipid") != currentShipId)
-            return None;
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
         var inSpace = IsInSpace(session);
         if (inSpace && _transitions.SessionChangeActive(id))
-            return None;
-
-        if (LifecycleBlockers is not { } readBlockers)
-            return SafeLogoffRefusal();
-        IReadOnlyList<string> blockers;
-        try
-        {
-            blockers = await readBlockers(ShipLifecycleAction.Board, session, shipId, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception error)
-        {
-            _log?.Invoke($"board conditions for session {session.SessionId} could not be checked: {error.Message}");
-            return SafeLogoffRefusal();
-        }
-        if (blockers.Count != 0)
-            return new PyList([.. blockers.Select(label => new PyStr(label))]);
+            throw MachoErrors.ThrowUserError("PerformSessionChangeInProgress",
+                ("reason", new PyStr("A session change is already in progress.")));
+        if (_dying.ContainsKey(currentShipId) || _deaths.ContainsKey(currentShipId)
+            || _dying.ContainsKey(shipId) || _deaths.ContainsKey(shipId))
+            throw Notify("The ship is being destroyed.");
 
         var locationId = session.GetInt("stationid") ?? session.GetInt("structureid");
         if (!inSpace)
         {
             if (locationId is not { } dockLocationId)
-                return None;
+                throw MachoErrors.ThrowUserError("ShipNotInHangar");
+            await RequireBoardingSkillsAsync(characterId, shipId, cancellationToken);
+            PyValue? dockedState = null;
             var changed = await _transitions.ExecuteAsync(
                 token => _ships.BoardAsync(characterId, dockLocationId, currentShipId, shipId, token),
                 result => result,
                 applySimulation: null,
-                applySession: (_, _) =>
+                applySession: async (_, token) =>
                 {
+                    if (await _ships.LoadAsync(characterId, token) is not { } fitting || fitting.Ship.Id != shipId)
+                    {
+                        session.Close();
+                        return false;
+                    }
+                    dockedState = new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(fitting, FileTimeNow());
                     session.Change(("shipid", new PyLong(shipId)));
-                    return Task.FromResult(true);
+                    return true;
                 },
                 notify: null,
                 cancellationToken,
                 id);
             if (!changed)
-                return None;
-            var dockedEmpty = new PyDict([]);
-            return Py.Tuple(dockedEmpty, dockedEmpty, dockedEmpty, dockedEmpty);
+                throw MachoErrors.ThrowUserError("ShipNotInHangar");
+            return dockedState ?? throw Notify("Unable to board this ship.");
         }
 
         if (!_pilots.TryGetValue(id, out var currentPilot)
             || currentPilot.CharacterId != characterId
-            || currentPilot.ShipId != currentShipId
-            || !_ejectedShips.TryGetValue(shipId, out var abandoned)
+            || currentPilot.ShipId != currentShipId)
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        if (!_ejectedShips.TryGetValue(shipId, out var abandoned)
             || abandoned.ShipTypeId == CharacterShips.CapsuleTypeId
             || abandoned.SolarSystemId != currentPilot.SolarSystemId)
-            return None;
+            throw Notify("That ship is not available to board.");
+
+        await RequireBoardingSkillsAsync(characterId, shipId, cancellationToken);
+        await RequireShipLifecycleAsync(ShipLifecycleAction.Board, session, shipId, cancellationToken);
 
         var currentPosition = await PositionOfAsync(session, currentShipId, cancellationToken);
         var shipPosition = await PositionOfAsync(session, shipId, cancellationToken);
-        if (currentPosition is not { } from || shipPosition is not { } to || from.SolarSystemId != to.SolarSystemId)
-            return None;
+        if (currentPosition is not { } from)
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        if (shipPosition is not { } to || from.SolarSystemId != to.SolarSystemId)
+            throw Notify("That ship is not available to board.");
         var dx = from.X - to.X;
         var dy = from.Y - to.Y;
         var dz = from.Z - to.Z;
         if (dx * dx + dy * dy + dz * dz > 6_500d * 6_500d)
-            return None;
+            throw MachoErrors.ThrowUserError("GenericTooFarAway");
 
         if (abandoned.OwnerCharacterId != characterId && IsTargetedByAnotherPlayer(id, shipId))
-            return None;
+            throw Notify("You cannot board that ship while another pilot has it locked.");
 
         var simulationFailed = false;
         var nextShipTypeId = 0;
+        PyValue? activationState = null;
         var transition = await _transitions.ExecuteAsync(
             token => _ships.BoardInSpaceAsync(
                 characterId, currentPilot.SolarSystemId, currentShipId, shipId, token),
@@ -422,6 +455,10 @@ public sealed partial class SpaceSessions
                     simulationFailed = true;
                     session.Close();
                 }
+                else
+                {
+                    activationState = new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(fitting, FileTimeNow());
+                }
             },
             (result, _) =>
             {
@@ -434,6 +471,7 @@ public sealed partial class SpaceSessions
                 currentPilot.End();
                 if (!_pilots.TryUpdate(id, nextPilot, currentPilot))
                 {
+                    simulationFailed = true;
                     session.Close();
                     return Task.FromResult(false);
                 }
@@ -466,22 +504,22 @@ public sealed partial class SpaceSessions
             cancellationToken,
             id);
 
-        if (transition is null || simulationFailed)
-            return None;
-            await NotifyPilotEnteredSystemAsync(characterId, (ulong)session.SessionId, currentPilot.SolarSystemId);
-        var empty = new PyDict([]);
-        return Py.Tuple(empty, empty, empty, empty);
+        if (transition is null || simulationFailed || activationState is null)
+            throw Notify("Unable to board this ship.");
+        await NotifyPilotEnteredSystemAsync(characterId, id, currentPilot.SolarSystemId);
+        return activationState;
     }
 
     /// <summary>Prepares a capsule; the client's following Board call performs the active ship switch.</summary>
     public async ValueTask<PyValue> LeaveShipAsync(ClientSession session, long shipId, CancellationToken cancellationToken)
     {
         var locationId = session.GetInt("stationid") ?? session.GetInt("structureid");
-        if (session.CharacterId is not { } characterId || locationId is not { } dockLocationId
-            || session.GetInt("shipid") != shipId || IsInSpace(session))
-        {
-            return None;
-        }
+        if (session.CharacterId is not { } characterId || session.GetInt("shipid") != shipId)
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        if (locationId is not { } dockLocationId || IsInSpace(session))
+            throw MachoErrors.ThrowUserError("ShipNotInHangar");
+        if (_dying.ContainsKey(shipId) || _deaths.ContainsKey(shipId))
+            throw Notify("The ship is being destroyed.");
 
         var sessionId = (ulong)session.SessionId;
         var capsule = await _transitions.ExecuteAsync(
@@ -496,7 +534,7 @@ public sealed partial class SpaceSessions
             notify: null,
             cancellationToken,
             sessionId);
-        return capsule is null ? None : InventoryWire.Id(capsule.Id);
+        return capsule is null ? throw MachoErrors.ThrowUserError("ShipNotInHangar") : InventoryWire.Id(capsule.Id);
     }
 
     private static ItemRow ShipRow(Item ship, TypeDef? type) =>

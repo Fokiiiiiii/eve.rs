@@ -211,8 +211,14 @@ internal sealed partial class CharacterServicesComposition
 
             if (spaceSessions is { } space)
             {
-                if (await space.BoardAsync(session, shipPreparation.Ship.Id, currentShipId, cancellationToken) is not PyTuple)
+                try
+                {
+                    await space.BoardAsync(session, shipPreparation.Ship.Id, currentShipId, cancellationToken);
+                }
+                catch (MachoWrappedException)
+                {
                     throw MachoErrors.ThrowUserError("ErrorCreatingNewbieShip");
+                }
             }
             else
             {

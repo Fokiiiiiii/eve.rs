@@ -148,14 +148,26 @@ public sealed partial class ShipService(
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
         var place = Binding.PlaceOf(call.Arg(0));
-        if (place is null || (call.Session.GetInt("stationid") != place && call.Session.GetInt("solarsystemid") != place))
+        if (place is null || (call.Session.GetInt("stationid") != place && call.Session.GetInt("solarsystemid") != place
+            && (space.IsInSpace(call.Session) || call.Session.GetInt("structureid") != place)))
         {
+            if (call.Arg(1) is PyTuple { Items.Count: > 0 } nested
+                && JsSemantics.StringValue(nested.Items[0]) is "Board" or "ActivateShip" or "BoardStoredShip" or "LeaveShip" or "Eject")
+                throw MachoErrors.ThrowUserError("DeniedShipChanged");
             return None;
         }
         var (bound, oid) = _binding.Bind(call.Session);
-        if (call.Session.GetInt("stationid") is null)
-            await space.RefreshSelfDestructCountdownAsync(call.Session, call.Cancellation);
-        return Py.Tuple(bound, await Binding.NestedAsync(this, call, oid));
+        try
+        {
+            if (call.Session.GetInt("stationid") is null)
+                await space.RefreshSelfDestructCountdownAsync(call.Session, call.Cancellation);
+            return Py.Tuple(bound, await Binding.NestedAsync(this, call, oid));
+        }
+        catch
+        {
+            _binding.Release(oid);
+            throw;
+        }
     }
 
     private static long? IdOf(PyValue value) => value switch
@@ -368,11 +380,24 @@ public sealed partial class ShipService(
     [Method("Board")]
     public async ValueTask<PyValue> Board(ServiceCall call)
     {
-        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || IdOf(call.Arg(1)) is not { } currentShipId)
-        {
-            return None;
-        }
+        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0
+            || IdOf(call.Arg(1)) is not { } currentShipId || currentShipId <= 0)
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
         return await space.BoardAsync(call.Session, shipId, currentShipId, call.Cancellation);
+    }
+
+    /// <summary>Activates a ship in the current dock, using the same state response as <c>Board</c>.</summary>
+    [Method("ActivateShip")]
+    public ValueTask<PyValue> ActivateShip(ServiceCall call)
+    {
+        if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0)
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        if (space.IsInSpace(call.Session) || (call.Session.GetInt("stationid") ?? call.Session.GetInt("structureid")) is not > 0)
+            throw MachoErrors.ThrowUserError("ShipNotInHangar");
+        var currentShipId = call.Arg(1) is PyNone ? call.Session.GetInt("shipid") : IdOf(call.Arg(1));
+        if (currentShipId is not > 0)
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        return space.BoardAsync(call.Session, shipId, currentShipId.Value, call.Cancellation);
     }
 
     /// <summary><c>BoardStoredShip(sourceID, shipID)</c> swaps the active ship with a ship stored in an accessible maintenance bay.</summary>
@@ -381,14 +406,14 @@ public sealed partial class ShipService(
     {
         if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } sourceId || sourceId <= 0
             || IdOf(call.Arg(1)) is not { } shipId || shipId <= 0)
-            return None;
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (!space.IsInSpace(call.Session))
             return call.Session.GetInt("shipid") is { } currentShipId
                 ? await space.BoardAsync(call.Session, shipId, currentShipId, call.Cancellation)
-                : None;
-        return containers is null
-            ? None
-            : await containers.BoardStoredShipAsync(call.Session, sourceId, shipId, call.Cancellation);
+                : throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        if (containers is null)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unable to use this ship maintenance bay.")));
+        return await containers.BoardStoredShipAsync(call.Session, sourceId, shipId, call.Cancellation);
     }
 
     /// <summary><c>LeaveShip(shipID)</c>: makes a capsule available for the client's following Board call.</summary>
@@ -396,9 +421,7 @@ public sealed partial class ShipService(
     public async ValueTask<PyValue> LeaveShip(ServiceCall call)
     {
         if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0)
-        {
-            return None;
-        }
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
         return await space.LeaveShipAsync(call.Session, shipId, call.Cancellation);
     }
 
@@ -430,8 +453,9 @@ public sealed partial class ShipService(
     [Method("Eject")]
     public async ValueTask<PyValue> Eject(ServiceCall call)
     {
-        if (!_binding.Owns(call)) return None;
-        var result = await space.EjectAsync(call.Session, call.Cancellation);
-        return result is PyTuple ? None : result;
+        if (!_binding.Owns(call))
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        await space.EjectAsync(call.Session, call.Cancellation);
+        return None;
     }
 }

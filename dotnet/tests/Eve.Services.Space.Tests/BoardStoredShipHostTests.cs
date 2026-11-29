@@ -1,6 +1,7 @@
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services;
 using Eve.Ships;
 using Eve.Space;
 
@@ -14,6 +15,13 @@ public sealed class BoardStoredShipHostTests
         await using var rig = await Rig.CreateAsync();
         rig.UseShipInventoryService();
         var scenario = await PrepareAsync(rig, CharacterShips.CapsuleTypeId);
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>(["concord_pursuit"]);
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.RegisteredCallAsync(scenario.Session, scenario.Bound,
+            "BoardStoredShip", new PyLong(scenario.SourceId), new PyLong(scenario.StoredShipId)));
+        Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
+        Assert.Equal(scenario.PreviousShipId, scenario.Session.GetInt("shipid"));
+        Assert.Equal(scenario.SourceId, (await rig.Items.GetAsync(scenario.StoredShipId))!.LocationId);
+
         rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
         Events.Of(scenario.Session);
 
@@ -80,6 +88,9 @@ public sealed class BoardStoredShipHostTests
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
+            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
+                Eve.Fitting.FittingRules.RequiredSkills(rig.Statics.Type(storedShipTypeId)!)
+                    .Select(skill => new Eve.Skills.CharacterSkill(skill.Skill, skill.Level, 0)));
             sourceId = await rig.Items.CreateAsync(connection, transaction,
                 new NewItem(orcaTypeId, character.CharacterId, systemId, CharacterShips.InSpaceFlag, 1, Singleton: true));
             storedShipId = await rig.Items.CreateAsync(connection, transaction,

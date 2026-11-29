@@ -25,11 +25,11 @@ public sealed partial class SpaceSessions
             currentPilot.CharacterId != characterId ||
             session.GetInt("shipid") != currentPilot.ShipId ||
             _transitions.SessionChangeActive(id) || position.Count < 3 || direction.Count < 3)
-            return PyNone.Instance;
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
 
         var simulationFailed = false;
         var nextShipTypeId = 0;
-        PyValue activationState = PyNone.Instance;
+        PyValue? activationState = null;
         var transition = await _transitions.ExecuteAsync(
             _ => Task.FromResult(boarding),
             _ => true,
@@ -78,6 +78,7 @@ public sealed partial class SpaceSessions
                 currentPilot.End();
                 if (!_pilots.TryUpdate(id, nextPilot, currentPilot))
                 {
+                    simulationFailed = true;
                     session.Close();
                     return Task.FromResult(false);
                 }
@@ -113,6 +114,8 @@ public sealed partial class SpaceSessions
             cancellationToken,
             id);
 
-        return transition is not null && !simulationFailed ? activationState : PyNone.Instance;
+        return transition is not null && !simulationFailed && activationState is not null
+            ? activationState
+            : throw Notify("Unable to board this ship from the maintenance bay.");
     }
 }

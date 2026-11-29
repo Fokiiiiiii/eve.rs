@@ -96,7 +96,7 @@ public interface ISpaceContainers
 
     /// <summary><c>ship.BoardStoredShip(sourceID, itemID)</c>: boards an assembled ship from a maintenance bay and stores the previous non-capsule ship there.</summary>
     Task<PyValue> BoardStoredShipAsync(ClientSession session, long sourceId, long itemId, CancellationToken cancellationToken) =>
-        throw new NotSupportedException("This space container provider cannot board ships from maintenance bays.");
+        throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unable to use this ship maintenance bay.")));
 }
 
 public interface ISpaceDroneBays

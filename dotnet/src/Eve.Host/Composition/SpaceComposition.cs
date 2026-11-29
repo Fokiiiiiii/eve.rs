@@ -351,33 +351,22 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.CrimewatchStateOf = crimewatchRuntime.StateOfAsync;
             spaceSessions.RecordNpcTimerAsync = crimewatchRuntime.RecordNpcTimerAsync;
               spaceSessions.PilotEnteredSystem = crimewatchRuntime.OnSystemEnteredAsync;
-            spaceSessions.LifecycleBlockers = async (action, session, shipId, token) =>
+            spaceSessions.LifecycleBlockers = async (action, session, _, token) =>
             {
                 if (session.CharacterId is not { } characterId || characterId <= 0)
                     return Array.Empty<string>();
                 var blockers = new List<string>();
-                if (action == Eve.Services.Space.ShipLifecycleAction.Board && shipId is { } boardShipId &&
-                    await items.GetAsync(boardShipId, token) is { } ship)
-                {
-                    await dogma.EnsureTypesAsync([ship.TypeId], token);
-                    if (dogma.Type(ship.TypeId) is { } shipType)
-                    {
-                        var trained = (await skills.ForCharacterAsync(characterId, token)).ToDictionary(skill => skill.TypeId, skill => (int)skill.Level);
-                        if (!Eve.Fitting.FittingRules.HasRequiredSkills(shipType, skillTypeId => trained.GetValueOrDefault(skillTypeId)))
-                            blockers.Add("missing_ship_skill");
-                    }
-                }
                 var state = await crimewatchRuntime.StateOfAsync(characterId, token);
                 var currentTime = now();
-                if (state.HasWeaponsTimer(currentTime))
-                    blockers.Add("weapon_timer");
-                if (action == Eve.Services.Space.ShipLifecycleAction.SafeLogoff &&
-                    (state.PvpUntilMs > currentTime || state.NpcUntilMs > currentTime))
-                    blockers.Add("combat_timer");
                 if ((action is Eve.Services.Space.ShipLifecycleAction.Board or Eve.Services.Space.ShipLifecycleAction.Eject) &&
                     state.IsCriminal(currentTime) && state.SolarSystemId is > 0 and <= int.MaxValue &&
                     solarSystems.Get((int)state.SolarSystemId)?.Security >= 0.5)
                     blockers.Add("concord_pursuit");
+                if (action != Eve.Services.Space.ShipLifecycleAction.Board && state.HasWeaponsTimer(currentTime))
+                    blockers.Add("weapon_timer");
+                if (action == Eve.Services.Space.ShipLifecycleAction.SafeLogoff &&
+                    (state.PvpUntilMs > currentTime || state.NpcUntilMs > currentTime))
+                    blockers.Add("combat_timer");
                 return blockers;
             };
             spaceSessions.InvalidateInsuranceForBoarding = async (boarded, token) =>

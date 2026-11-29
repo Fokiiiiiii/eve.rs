@@ -635,10 +635,16 @@ public class SpaceServiceTests
         await using var _ = rig;
         await InSpaceAsync(rig, session);
         await Rig.UntilAsync(() => timers.Count == 0);
-        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
+        IReadOnlyList<string> blockers = ["weapon_timer"];
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult(blockers);
         var shipId = character.ShipId;
         var systemId = (int)session.GetInt("solarsystemid")!.Value;
         var oid = await rig.BindShipInSpaceAsync(session);
+
+        var blockedEject = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(session, "Eject", oid));
+        Assert.Equal("CannotEjectActiveWeaponsTimer", blockedEject.Error.UserErrorMessage);
+        Assert.Equal(shipId, session.GetInt("shipid"));
+        blockers = [];
 
         var ejected = await rig.ShipCallAsync(session, "Eject", oid);
 
@@ -652,10 +658,18 @@ public class SpaceServiceTests
             ((await rig.Items.GetAsync(capsuleId))!.LocationId, (await rig.Items.GetAsync(capsuleId))!.Flag, (await rig.Items.GetAsync(capsuleId))!.TypeId));
 
         await sessionChangeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var earlyBoard = await rig.ShipCallAsync(session, "Board", oid, new PyLong(shipId), new PyLong(capsuleId));
-        Assert.IsType<PyNone>(earlyBoard);
+        var earlyBoard = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.ShipCallAsync(session, "Board", oid, new PyLong(shipId), new PyLong(capsuleId)));
+        Assert.Equal("PerformSessionChangeInProgress", earlyBoard.Error.UserErrorMessage);
         releaseSessionChange.TrySetResult();
         await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive((ulong)session.SessionId));
+
+        blockers = ["concord_pursuit"];
+        var pursuit = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.ShipCallAsync(session, "Board", oid, new PyLong(shipId), new PyLong(capsuleId)));
+        Assert.Equal("CustomNotify", pursuit.Error.UserErrorMessage);
+        Assert.Equal(capsuleId, session.GetInt("shipid"));
+        blockers = ["weapon_timer"];
 
         var board = await rig.ShipCallAsync(session, "Board", oid, new PyLong(shipId), new PyLong(capsuleId));
 
@@ -853,9 +867,9 @@ public class SpaceServiceTests
         ownerCapsuleId = (await rig.Characters.GetAsync(owner.CharacterId))!.ShipId!.Value;
         rig.Sim.PositionAnswers[ownerCapsuleId] = [0, 0, 0];
 
-        var lockedBoard = await rig.Space.BoardAsync(
-            outsiderSession, ownerShipId, outsiderCapsuleId, CancellationToken.None);
-        Assert.IsType<PyNone>(lockedBoard);
+        var lockedBoard = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Space.BoardAsync(
+            outsiderSession, ownerShipId, outsiderCapsuleId, CancellationToken.None).AsTask());
+        Assert.Equal("CustomNotify", lockedBoard.Error.UserErrorMessage);
 
         rig.Sim.TargetAnswer = new CommandReply(true, 0, null) { Pending = false, Targets = [] };
         await rig.Space.OrderAsync(observerSession, TargetingOrder.Remove, [ownerShipId], CancellationToken.None);
@@ -883,12 +897,23 @@ public class SpaceServiceTests
         var oid = await rig.BindShipAsync(session);
         var beforeSimulation = rig.Sim.Heard.Count;
 
-        var results = await Task.WhenAll(
-            rig.ShipCallAsync(session, "Board", oid, new PyLong(first.Id), new PyLong(character.ShipId)),
-            rig.ShipCallAsync(session, "Board", oid, new PyLong(second.Id), new PyLong(character.ShipId)));
+        async Task<PyValue> TryBoard(long shipId)
+        {
+            try
+            {
+                return await rig.ShipCallAsync(session, "Board", oid, new PyLong(shipId), new PyLong(character.ShipId));
+            }
+            catch (MachoWrappedException error)
+            {
+                Assert.Contains(error.Error.UserErrorMessage, new[] { "DeniedShipChanged", "ShipNotInHangar" });
+                return error.Error.Payload;
+            }
+        }
+
+        var results = await Task.WhenAll(TryBoard(first.Id), TryBoard(second.Id));
 
         var reply = Assert.IsType<PyTuple>(Assert.Single(results, result => result is PyTuple));
-        Assert.Single(results, result => result is PyNone);
+        Assert.Single(results, result => result is PyObjectEx);
         Assert.Equal(4, reply.Items.Count);
         Assert.All(reply.Items, item => Assert.IsType<PyDict>(item));
 
@@ -924,30 +949,16 @@ public class SpaceServiceTests
         }
 
         var ship = (await rig.Ships.GrantAsync(character.CharacterId, tenguTypeId, 1, singleton: true))!.Single().After;
-        rig.Space.LifecycleBlockers = async (action, requestSession, shipId, token) =>
-        {
-            if (action != Eve.Services.Space.ShipLifecycleAction.Board)
-                return Array.Empty<string>();
-            if (shipId is not { } targetShipId)
-                return new[] { "missing_ship_type" };
-            var target = await rig.Items.GetAsync(targetShipId, token);
-            if (target is null)
-                return new[] { "missing_ship_type" };
-            await rig.Statics.EnsureTypesAsync([target.TypeId], token);
-            var type = rig.Statics.Type(target.TypeId);
-            if (type is null)
-                return new[] { "missing_ship_type" };
-            var levels = (await rig.Skills.ForCharacterAsync(requestSession.CharacterId!.Value, token))
-                .ToDictionary(skill => skill.TypeId, skill => (int)skill.Level);
-            return Eve.Fitting.FittingRules.HasRequiredSkills(type, skill => levels.GetValueOrDefault(skill))
-                ? Array.Empty<string>()
-                : new[] { "missing_ship_skill" };
-        };
-
         var oid = await rig.BindShipAsync(session);
-        var denied = Assert.IsType<PyList>(await rig.ShipCallAsync(
+        var denied = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(
             session, "Board", oid, new PyLong(ship.Id), new PyLong(character.ShipId)));
-        Assert.Equal("missing_ship_skill", Assert.IsType<PyStr>(Assert.Single(denied.Items)).Value);
+        Assert.Equal("ShipHasSkillPrerequisites", denied.Error.UserErrorMessage);
+        var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(denied.Error.Payload).Header).Items[1]);
+        var parameters = Assert.IsType<PyDict>(args.Items[1]).Entries.ToDictionary(
+            pair => Assert.IsType<PyStr>(pair.Key).Value, pair => pair.Value);
+        Assert.Equal(new PyInt(tenguTypeId), parameters["item"]);
+        Assert.Equal(new PyInt(required.Length), parameters["skillCount"]);
+        Assert.Contains($" : Level {required[0].Level}", Assert.IsType<PyStr>(parameters["requiredSkills"]).Value);
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
         Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar),
@@ -977,14 +988,14 @@ public class SpaceServiceTests
         var offered = Assert.Single(offers);
         var oid = await rig.BindShipAsync(session);
 
-        var result = await rig.ShipCallAsync(
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(
             session,
             "Board",
             oid,
             new PyLong(offered.After.Id),
-            new PyLong(character.ShipId + 1));
+            new PyLong(character.ShipId + 1)));
 
-        Assert.Equal(PyNone.Instance, result);
+        Assert.Equal("DeniedShipChanged", error.Error.UserErrorMessage);
         Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
         var hulls = new[]
@@ -993,6 +1004,81 @@ public class SpaceServiceTests
             (await rig.Items.GetAsync(offered.After.Id))!,
         };
         Assert.All(hulls, hull => Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (hull.LocationId, hull.Flag)));
+    }
+
+    [PgTheory]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    public async Task Docked_capsule_can_board_a_local_ship_with_combat_timers_or_a_stale_location(
+        bool staleLocation, bool weaponsTimer, bool concordPursuit)
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var _ = rig;
+        var oid = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "LeaveShip", oid, new PyLong(character.ShipId));
+        var capsuleId = session.GetInt("shipid")!.Value;
+        Assert.NotEqual(character.ShipId, capsuleId);
+
+        var capsuleLocation = staleLocation ? Rig.Station + 1 : Rig.Station;
+        if (staleLocation)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await rig.Items.MoveAsync(connection, transaction, capsuleId, capsuleLocation, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+
+        var blockers = new List<string>();
+        if (weaponsTimer) blockers.Add("weapon_timer");
+        if (concordPursuit) blockers.Add("concord_pursuit");
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>(blockers);
+
+        var response = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "ship", "MachoBindObject",
+            [Py.Tuple(new PyLong(Rig.Station), new PyInt(15)),
+             Py.Tuple(new PyStr("Board"), Py.Tuple(new PyLong(character.ShipId), new PyLong(capsuleId)), PyNone.Instance)]));
+        var state = Assert.IsType<PyTuple>(response.Items[1]);
+        Assert.Equal(4, state.Items.Count);
+        Assert.All(state.Items, field => Assert.IsType<PyDict>(field));
+        Assert.Contains(Assert.IsType<PyDict>(state.Items[0]).Entries,
+            entry => entry.Key.Equals(InventoryWire.Id(character.ShipId)));
+        Assert.Equal(character.ShipId, session.GetInt("shipid"));
+        Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
+        Assert.Equal(capsuleLocation, (await rig.Items.GetAsync(capsuleId))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task Docked_ship_switch_refusals_are_user_errors()
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var _ = rig;
+        var oid = await rig.BindShipAsync(session);
+        var target = (await rig.Ships.GrantAsync(character.CharacterId, Rig.Cockroach, 1, singleton: true))!.Single().After;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.MoveAsync(connection, transaction, target.Id, Rig.Station + 1, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+
+        foreach (var method in new[] { "Board", "ActivateShip" })
+        {
+            var packet = await rig.WireReplyAsync(session, "ship", "MachoBindObject",
+                [Py.Tuple(new PyLong(Rig.Station), new PyInt(15)),
+                 Py.Tuple(new PyStr(method), Py.Tuple(new PyLong(target.Id), new PyLong(character.ShipId)), PyNone.Instance)]);
+            Assert.Equal(MachoMessage.ErrorResponse, packet.Type);
+            var payload = Assert.IsType<PyTuple>(packet.Payload);
+            var wrapped = Assert.IsType<PySubStream>(Assert.Single(Assert.IsType<PyTuple>(payload.Items[2]).Items));
+            var error = new MachoError((int)Assert.IsType<PyInt>(payload.Items[1]).Value, wrapped.Decoded!);
+            Assert.Equal("ShipNotInHangar", error.UserErrorMessage);
+        }
+        var leave = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(
+            session, "LeaveShip", oid, new PyLong(target.Id)));
+        Assert.Equal("DeniedShipChanged", leave.Error.UserErrorMessage);
+        var eject = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(session, "Eject", oid));
+        Assert.Equal("NoEjectingToSpaceInStation", eject.Error.UserErrorMessage);
+        Assert.Equal(character.ShipId, session.GetInt("shipid"));
+        Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
     }
 
     [PgFact]

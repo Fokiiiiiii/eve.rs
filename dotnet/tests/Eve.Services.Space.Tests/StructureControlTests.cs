@@ -110,7 +110,9 @@ public sealed class StructureControlTests
         Assert.Equal(ship, rig.Space.ShipIdOf(session));
         Assert.Equal(ship, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
         Assert.Equal(ship, (await rig.Ships.LoadAsync(character.CharacterId))!.Ship.Id);
-        Assert.IsType<PyNone>(await rig.Space.EjectAsync(session, CancellationToken.None));
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Space.EjectAsync(session, CancellationToken.None).AsTask());
+        Assert.Equal("DeniedShipChanged", refused.Error.UserErrorMessage);
         Assert.Equal(ship, rig.Space.ShipIdOf(session));
         Assert.Equal(["$sessionchange", "OnShipCosmeticsChanged"], Sequence.Of(session));
         rig.Sim.Deliver(new SimNotify((ulong)session.SessionId, "OnDamageStateChange", "clientID",

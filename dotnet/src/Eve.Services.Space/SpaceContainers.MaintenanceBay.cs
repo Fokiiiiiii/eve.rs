@@ -220,19 +220,16 @@ public sealed partial class SpaceContainers
         if (sourceId <= 0 || shipId <= 0 || sourceId == shipId || session.CharacterId is not { } characterId ||
             session.GetInt("shipid") is not { } activeShipId || activeShipId <= 0 || !_space.IsInSpace(session) ||
             _space.SolarSystemOf(session) is not { } systemId || _source is null)
-            return PyNone.Instance;
+            throw MaintenanceBayRefuse("Unable to use this ship maintenance bay.");
         if (sourceId == activeShipId)
-            throw MaintenanceBayRefuse("Unable to board this ship from the maintenance bay.");
+            throw MaintenanceBayRefuse("You cannot use your active ship as the target maintenance bay.");
         if (_space.IsWarping(session))
             throw MachoErrors.ThrowUserError("ShipInWarp");
         if (_space.IsInAbyssalRun(session))
             throw MaintenanceBayRefuse("You cannot eject, board, launch, or store ships inside Abyssal Deadspace.");
         _space.RequirePublicMoveSettled(session);
-        if (_space.LifecycleBlockers is not { } readBlockers)
-            return PyNone.Instance;
-        var blockers = await readBlockers(ShipLifecycleAction.Board, session, shipId, cancellationToken);
-        if (blockers.Count != 0)
-            return new PyList([.. blockers.Select(label => new PyStr(label))]);
+        await _space.RequireBoardingSkillsAsync(characterId, shipId, cancellationToken);
+        await _space.RequireShipLifecycleAsync(ShipLifecycleAction.Board, session, shipId, cancellationToken);
 
         var source = await _items.GetAsync(sourceId, cancellationToken);
         if (source is not { LocationId: var sourceLocation, Flag: CharacterShips.InSpaceFlag } || sourceLocation != systemId)

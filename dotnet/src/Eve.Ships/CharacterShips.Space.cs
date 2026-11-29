@@ -137,7 +137,24 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
                 ConstellationId = destination?.ConstellationId ?? character.ConstellationId, RegionId = destination?.RegionId ?? character.RegionId }));
     }
 
-    /// <summary>Changes the active ship to another ship in the same station hangar without moving either item.</summary>
+    public async Task<(int ShipTypeId, (int Skill, int Level)[] Missing)?> MissingBoardingSkillsAsync(
+        long characterId, long shipId, CancellationToken cancellationToken)
+    {
+        if (await items.GetAsync(shipId, cancellationToken) is not { } ship)
+            return null;
+        await statics.EnsureTypesAsync([ship.TypeId], cancellationToken);
+        if (statics.Type(ship.TypeId) is not { CategoryId: 6 } type)
+            return null;
+        var required = FittingRules.RequiredSkills(type).ToArray();
+        if (required.Length == 0)
+            return null;
+        var levels = (await skills.ForCharacterAsync(characterId, cancellationToken))
+            .ToDictionary(skill => skill.TypeId, skill => (int)skill.Level);
+        var missing = required.Where(skill => levels.GetValueOrDefault(skill.Skill) < skill.Level).ToArray();
+        return missing.Length == 0 ? null : (ship.TypeId, missing);
+    }
+
+    /// <summary>Changes the active ship to a ship in the current station hangar without moving either item.</summary>
     public async Task<bool> BoardAsync(long characterId, long stationId, long currentShipId, long shipId, CancellationToken cancellationToken = default)
     {
         if (currentShipId <= 0 || shipId <= 0 || currentShipId == shipId)
@@ -154,7 +171,9 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             || await items.LockAndGetAsync(connection, transaction, currentShipId, cancellationToken) is not { } current
             || await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } next
             || current.OwnerId != characterId || next.OwnerId != characterId
-            || current.LocationId != stationId || next.LocationId != stationId
+            // A clone jump may have left the active capsule in its former hangar.
+            || (current.LocationId != stationId && current.TypeId != CapsuleTypeId)
+            || next.LocationId != stationId
             || current.Flag != ItemFlags.Hangar || next.Flag != ItemFlags.Hangar
             || !current.Singleton || !next.Singleton)
         {

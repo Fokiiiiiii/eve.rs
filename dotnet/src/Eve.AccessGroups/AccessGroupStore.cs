@@ -89,6 +89,51 @@ public sealed partial class AccessGroupStore
             return AccessRules.CanManage(AccessRules.RoleOf(group, members, who)) ? members : (IReadOnlyList<AccessMember>)[];
         }, token);
 
+    /// <summary>Entries applicable to a pilot in the requested lists, including exclusions and empty existing lists.</summary>
+    public async Task<IReadOnlyDictionary<long, List<AccessMember>>> ApplicableMembersAsync(
+        Affiliation who, long[] groupIds, CancellationToken token = default)
+    {
+        var result = new Dictionary<long, List<AccessMember>>();
+        if (groupIds.Length == 0)
+            return result;
+
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = new NpgsqlCommand($"""
+            SELECT g.group_id, g.corp_built_in, g.creator_id, m.member_id, m.member_kind, m.membership_type
+            FROM {_schema}.groups g
+            LEFT JOIN {_schema}.members m ON m.group_id = g.group_id AND m.member_id = ANY($2)
+            WHERE g.group_id = ANY($1)
+            """, connection);
+        command.Parameters.AddWithValue(groupIds);
+        command.Parameters.AddWithValue(new[] { who.CharacterId, who.CorporationId, who.AllianceId, 0L });
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            var id = reader.GetInt64(0);
+            if (!result.TryGetValue(id, out var members))
+            {
+                result[id] = members = [];
+                if (reader.GetBoolean(1) && who.CorporationId > 0 && reader.GetInt64(2) == who.CorporationId)
+                    members.Add(new(who.CorporationId, MemberKind.Corporation, MembershipType.Member));
+            }
+            if (reader.GetBoolean(1) || reader.IsDBNull(3))
+                continue;
+            var memberId = reader.GetInt64(3);
+            var kind = (MemberKind)reader.GetInt16(4);
+            var applies = kind switch
+            {
+                MemberKind.Character => memberId == who.CharacterId,
+                MemberKind.Corporation => memberId > 0 && memberId == who.CorporationId,
+                MemberKind.Alliance => memberId > 0 && memberId == who.AllianceId,
+                MemberKind.Everyone => memberId == 0,
+                _ => false,
+            };
+            if (applies)
+                members.Add(new(memberId, kind, (MembershipType)reader.GetInt16(5)));
+        }
+        return result;
+    }
+
     /// <summary>The change log of a group, for a character that manages it (oldest first).</summary>
     public Task<IReadOnlyList<AccessLogEntry>> LogsAsync(Affiliation who, long groupId, CancellationToken token = default) =>
         InTransactionAsync(0, async (connection, tx) =>

@@ -789,7 +789,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             attributes[1] = ("shipName", new PyStr(ship.CustomName ?? type?.Name ?? "Ship"));
         }
 
-        if (_stations.Get(character.StationId) is not null)
+        var dockedStructureId = character.StructureId ?? character.StationId;
+        if (character.StructureId is null && _stations.Get(character.StationId) is not null)
         {
             attributes.AddRange([
                 ("stationid", new PyInt(character.StationId)),
@@ -804,12 +805,12 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             ]);
         }
         else if (StructureExistsAsync is not null &&
-                 await StructureExistsAsync(character.StationId, cancellationToken))
+                 await StructureExistsAsync(dockedStructureId, cancellationToken))
         {
             attributes.AddRange([
                 ("stationid", None),
                 ("stationid2", None),
-                ("structureid", new PyLong(character.StationId)),
+                ("structureid", new PyLong(dockedStructureId)),
                 ("solarsystemid", new PyInt(character.SolarSystemId)),
                 ("solarsystemid2", new PyInt(character.SolarSystemId)),
                 ("constellationid", new PyInt(character.ConstellationId)),

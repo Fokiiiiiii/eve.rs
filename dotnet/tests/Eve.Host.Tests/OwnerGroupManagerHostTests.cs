@@ -1,5 +1,7 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using Eve.AccessGroups;
+using Eve.GameStore;
 using Eve.Host;
 using Eve.Macho;
 using Eve.Marshal;
@@ -10,6 +12,116 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [PgFact]
+    public async Task Saved_docking_profile_uses_membership_added_through_owner_group_rpc()
+    {
+        const long owner = 90_000_001, guest = 90_000_002, stranger = 90_000_003;
+        const long ownerCorp = 98_000_001, guestCorp = 98_000_002, structureId = 1_990_000_001;
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = Npgsql.NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(url));
+        var schema = $"dock_acl_{Guid.NewGuid():N}"[..21];
+        var profilesSchema = schema + "_p";
+        try
+        {
+            await AccessGroupStore.MigrateAsync(source, schema);
+            var groups = new AccessGroupStore(source, schema, () => FixedNowMs);
+            await using var store = new PersistenceStore(source, profilesSchema);
+            await store.EnsureSchemaAsync();
+            await using var ownerSession = await OwnerSession.StartAsync(store, PersistenceRoles.World, schema);
+            await using var cache = new GameStoreCache(store, ownerSession,
+                new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World, FlushDelay = TimeSpan.FromHours(1) });
+            await cache.RecoverAsync();
+            await cache.LoadAsync("structureProfiles");
+            var structure = new JsonObject
+            {
+                ["structureID"] = structureId, ["typeID"] = 35832, ["solarSystemID"] = 30_000_142,
+                ["ownerCorpID"] = ownerCorp, ["state"] = 110,
+            };
+            Task<JsonObject> ReadTable(string name, CancellationToken _) => Task.FromResult(name switch
+            {
+                "structures" => new JsonObject { ["1990000001"] = structure.DeepClone() },
+                "structureProfiles" => cache.Read(name, "/").Data as JsonObject ?? new JsonObject(),
+                _ => new JsonObject(),
+            });
+            var profileBackend = new PersistenceStructureProfilesRpcBackend(ReadTable, cache, new CharacterSessions(),
+                (ids, profileId, _) =>
+                {
+                    Assert.Equal(structureId, Assert.Single(ids));
+                    structure["profileID"] = profileId;
+                    return Task.CompletedTask;
+                });
+            var directory = new PersistenceStructureDirectoryReadModel(ReadTable,
+                (character, _) => Task.FromResult(new Eve.Relations.Affiliation(character == owner ? ownerCorp : guestCorp, null, null)),
+                null!, null, dockingAccessGroups: groups);
+            Start(configure: registry =>
+            {
+                registry.Register(new OwnerGroupRefusals(new OwnerGroupManagerService(groups,
+                    _ => ValueTask.FromResult<MemberKind?>(MemberKind.Character), sessions: null)));
+                registry.Register(new StructureRpcService("structureProfiles", new StructureRpcCallbacks
+                {
+                    CreateProfileAsync = (call, corporation, name, description) =>
+                        profileBackend.CreateProfileAsync(corporation, name, description, call.Cancellation),
+                    SaveProfileSettingsAsync = (call, corporation, profile, settings) =>
+                        profileBackend.SaveProfileSettingsAsync(corporation, profile, settings, call.Cancellation),
+                    ChangeProfilesAsync = (call, corporation, ids, profile) =>
+                        profileBackend.ChangeProfilesAsync(corporation, ids, profile, call.Cancellation),
+                }));
+            }, sessionOpened: session =>
+            {
+                session.Set("charid", InventoryWire.Id(owner));
+                session.Set("corpid", InventoryWire.Id(ownerCorp));
+                session.Set("corprole", new PyLong(1L << 11));
+            });
+            var front = await Handshaken(await ConnectAsync());
+            var open = Open();
+            await front.SendAsync(open);
+            _ = await front.ReceiveAsync();
+            uint callId = 0;
+            async Task<PyValue> Call(string service, string method, params PyValue[] args)
+            {
+                await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
+                    open, ++callId, service, method, new PyTuple(args), MachoVersion()))));
+                var reply = Assert.IsType<Send>(await front.ReceiveAsync());
+                Assert.Equal(MachoMessage.CallRsp, Envelope(reply).Type);
+                return Result(MarshalCodec.Decode(reply.Payload)) ?? PyNone.Instance;
+            }
+            async Task<bool> Allowed(long character, long corporation)
+            {
+                var snapshot = Assert.Single(await directory.GetDockingAccessSnapshotsAsync(
+                    character, corporation, 0, [structureId], default));
+                return StructureDirectoryService.CanDock(snapshot, structureId, character, corporation, 0);
+            }
+
+            var group = OwnerGroupFields(await Call("ownerGroupManager", "Create", new PyStr("Docking list"), new PyStr("")));
+            var groupId = group["groupID"];
+            var profileId = await Call("structureProfiles", "CreateProfile", new PyStr("Docking profile"), new PyStr(""));
+            Assert.IsType<PyNone>(await Call("structureProfiles", "SaveProfileSettings", profileId,
+                new PyList([new PyTuple([new PyInt(19), new PyInt(1), groupId])])));
+            Assert.IsType<PyNone>(await Call("structureProfiles", "ChangeProfiles",
+                new PyList([InventoryWire.Id(structureId)]), profileId));
+            Assert.False(await Allowed(guest, guestCorp));
+
+            Assert.Empty(Assert.IsType<PyList>(await Call("ownerGroupManager", "AddMembers", groupId,
+                new PyDict([new(InventoryWire.Id(guest), new PyInt((int)MembershipType.Member))]))).Items);
+            var members = Assert.IsType<PyList>(await Call("ownerGroupManager", "GetMembers", groupId));
+            AssertOwnerGroupMember(Assert.Single(members.Items, item => OwnerGroupFields(item)["memberID"].Equals(InventoryWire.Id(guest))),
+                guest, (int)MembershipType.Member);
+            Assert.True(await Allowed(guest, guestCorp));
+            Assert.False(await Allowed(stranger, guestCorp));
+
+            Assert.Empty(Assert.IsType<PyList>(await Call("ownerGroupManager", "DeleteMembers", groupId,
+                new PyList([InventoryWire.Id(guest)]))).Items);
+            Assert.False(await Allowed(guest, guestCorp));
+        }
+        finally
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            foreach (var name in new[] { schema, profilesSchema })
+                await using (var command = new Npgsql.NpgsqlCommand($"DROP SCHEMA IF EXISTS {name} CASCADE", connection))
+                    await command.ExecuteNonQueryAsync();
+        }
+    }
+
     [PgFact]
     public async Task Owner_group_summary_RPCs_require_a_role_or_everyone_membership()
     {

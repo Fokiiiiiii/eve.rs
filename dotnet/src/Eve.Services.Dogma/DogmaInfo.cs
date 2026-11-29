@@ -270,13 +270,16 @@ public sealed class DogmaInfo(DogmaStatic statics)
     /// <c>GetAllInfo</c> for a character in its ship in a station. What is left out follows the reference: the character and
     /// ship info asked for; a docked ship asked for on its own brings the character with it.
     /// </summary>
-    public PyValue GetAllInfo(ShipSnapshot s, bool getCharInfo, bool getShipInfo, bool getStructureInfo, long fileTime, bool docked = true, Brain? brain = null)
+    public PyValue GetAllInfo(ShipSnapshot s, bool getCharInfo, bool getShipInfo, bool getStructureInfo, long fileTime,
+        bool docked = true, Brain? brain = null, Eve.Inventory.Item? dockedStructureHull = null)
     {
         var shipAttributes = getShipInfo ? ShipAttributes(s) : null;
-        var structureInfo = getStructureInfo && s.World.StructureId == s.Ship.Id
-            ? new PyDict([new(InventoryWire.Id(s.Ship.Id), DogmaWire.ItemInfo(
-                s.Ship.Id, Row(RowOf(s.Ship, statics.Type(s.Ship.TypeId)), false), new PyDict([]),
-                DogmaWire.Attributes(WithIntrinsics(s, s.Ship.Id)), fileTime))])
+        var controlled = s.World.StructureId == s.Ship.Id;
+        var structure = controlled ? s.Ship : dockedStructureHull;
+        var structureInfo = getStructureInfo && structure is not null && statics.Type(structure.TypeId) is { } structureType
+            ? new PyDict([new(InventoryWire.Id(structure.Id), DogmaWire.ItemInfo(
+                structure.Id, Row(RowOf(structure, structureType), false), new PyDict([]),
+                DogmaWire.Attributes(controlled ? WithIntrinsics(s, structure.Id) : structureType.Attributes), fileTime))])
             : new PyDict([]);
         var dockedShipOnly = getShipInfo && !getCharInfo && docked;
         var spaceShipOnlyPrime = getShipInfo && !getCharInfo && !docked && !getStructureInfo && s.World.StructureId == 0;

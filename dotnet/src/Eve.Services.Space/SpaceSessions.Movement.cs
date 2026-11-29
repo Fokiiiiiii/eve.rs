@@ -676,7 +676,9 @@ public sealed partial class SpaceSessions
                     if (destination is { } place)
                         CharacterSessionRelocation.Docked(session, stationId, place.SolarSystemId, place.ConstellationId, place.RegionId, pilot.ShipId);
                     else if (inStructure)
-                        session.Change(("stationid", None), ("structureid", new PyInt(stationId)), ("locationid", new PyInt(pilot.SolarSystemId)), ("solarsystemid", new PyInt(pilot.SolarSystemId)));
+                        session.Change(("stationid", None), ("structureid", InventoryWire.Id(stationId)),
+                            ("locationid", new PyInt(pilot.SolarSystemId)), ("solarsystemid", new PyInt(pilot.SolarSystemId)),
+                            ("stationid2", None), ("solarsystemid2", new PyInt(pilot.SolarSystemId)));
                     else
                         session.Change(("stationid", new PyInt(stationId)), ("locationid", new PyInt(stationId)), ("solarsystemid", None));
                     return true;

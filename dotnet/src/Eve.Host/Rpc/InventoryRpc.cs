@@ -46,6 +46,9 @@ internal sealed partial class CharacterServicesComposition
         industryMonitor = new IndustryMonitorRpcService(mailCache, items, nowUnixMs: now, itemTypes: itemTypes,
             authorizedInputLocation: HostInventoryServiceFactory.IndustryMonitorLocationOf(
                 items, itemTypes, corporations, corporationOfficeStore));
+        var structureInventory = new StructureCoreInventoryAuthority(source, structureStore, items, ships, dogma, structureTimers,
+            foundations.Scheduler, foundations.Events, HostInventoryServiceFactory.HangarAccessOf(corporations),
+            HostInventoryServiceFactory.CapsuleerDeliveriesAccessOf(corporations));
         marketInventoryBroker = WithCustoms(HostInventoryServiceFactory.CreateInvBroker(items, itemTypes, stations, ships, dogma, now,
             spaceContainers, spaceDrones, corporations, characterEntryHooks,
             controlledStructureInventory: structureControlReadModel.InventoryAsync,
@@ -54,9 +57,7 @@ internal sealed partial class CharacterServicesComposition
             officeStore: corporationOfficeStore,
             capsuleerDeliveriesAccess: HostInventoryServiceFactory.CapsuleerDeliveriesAccessOf(corporations),
             characterSessions: characterSessions,
-            structureCores: new StructureCoreInventoryAuthority(source, structureStore, items, ships, dogma, structureTimers,
-                foundations.Scheduler, foundations.Events, HostInventoryServiceFactory.HangarAccessOf(corporations),
-                HostInventoryServiceFactory.CapsuleerDeliveriesAccessOf(corporations))));
+            structureCores: structureInventory));
         var inventoryBroker = new IndustryInventoryChangePublisher(marketInventoryBroker, industryMonitor);
         var characterEnergy = new Eve.Services.Space.Beacons.AnalysisBeaconStore(source, spaceSchema);
 
@@ -114,7 +115,8 @@ internal sealed partial class CharacterServicesComposition
                 updateDroneSettings: characters.UpdateDroneSettingsAsync,
                 createNewbieShip: CreateNewbieShipAsync,
                 unloadAmmoToContainer: UnloadAmmoToContainerAsync,
-                ammoContainerSourceOwner: AmmoContainerSourceOwnerAsync).ListeningForDryGuns(),
+                ammoContainerSourceOwner: AmmoContainerSourceOwnerAsync,
+                dockedStructureHull: structureInventory.HullAsync).ListeningForDryGuns(),
         ];
     }
 

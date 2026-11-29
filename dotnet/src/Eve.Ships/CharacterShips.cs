@@ -161,22 +161,33 @@ public sealed partial class CharacterShips(
     }
 
     public async Task<ShipOutcome> MoveAsync(
-        long characterId, long itemId, long sourceLocationId, long destinationLocationId, int? flag, long? quantity, CancellationToken cancellationToken = default, long? sourceOwnerId = null, long? destinationOwnerId = null)
+        long characterId, long itemId, long sourceLocationId, long destinationLocationId, int? flag, long? quantity,
+        CancellationToken cancellationToken = default, long? sourceOwnerId = null, long? destinationOwnerId = null,
+        Item? structureHull = null, int? structureSourceFlag = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
+        if (structureHull is not null && destinationLocationId == structureHull.Id && flag == FighterBayFlag)
+            await LockAsync(connection, transaction, structureHull.Id, cancellationToken);
 
         var activeSnapshot = await LoadAsync(characterId, cancellationToken);
         if (activeSnapshot is null
             || await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } item
-            || (item.OwnerId != characterId && item.OwnerId != sourceOwnerId) || item.Id == activeSnapshot.Ship.Id)
+            || (item.OwnerId != characterId && item.OwnerId != sourceOwnerId) || item.Id == activeSnapshot.Ship.Id
+            || item.Flag == ItemFlags.StructureDeed
+            || (structureSourceFlag is { } sourceFlag && (sourceFlag != item.Flag || item.OwnerId != sourceOwnerId)))
         {
             return new NothingHappened();
         }
 
         var activeShip = activeSnapshot.Ship;
         var station = activeShip.LocationId;
+        var dockedAt = activeSnapshot.Character.StructureId ?? activeSnapshot.Character.StationId;
+        if (structureHull is not null &&
+            (station != structureHull.Id || dockedAt != station || activeShip.Flag != ItemFlags.Hangar
+                || activeSnapshot.Character.CorporationId != structureHull.OwnerId))
+            return new NothingHappened();
         var selectedShipId = destinationLocationId != station && destinationLocationId != activeShip.Id
             ? destinationLocationId
             : sourceLocationId != station && sourceLocationId != activeShip.Id
@@ -212,7 +223,7 @@ public sealed partial class CharacterShips(
         }
         var inShip = item.LocationId == ship.Id;
         var inHangar = item.LocationId == station;
-        var inContainer = !inShip && !inHangar && activeSnapshot.Character.StationId == station
+        var inContainer = !inShip && !inHangar && dockedAt == station
             && await IsOwnedDockedInventoryAsync(item.LocationId, sourceOwnerId ?? characterId, station, cancellationToken);
         var toShip = destinationLocationId == ship.Id;
         var toHangar = destinationLocationId == station;
@@ -255,7 +266,24 @@ public sealed partial class CharacterShips(
         int destinationFlag;
         if (toHangar)
         {
-            if (flag is { } requestedHangarFlag && ItemFlags.IsCorporationHangar(requestedHangarFlag))
+            if (structureHull is not null && flag is { } bay && IsDockedStructureStorageFlag(bay)
+                && destinationOwnerId == structureHull.OwnerId)
+            {
+                if (!CanStoreInStructureBay(bay, structureHull.TypeId, type))
+                    return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: structureHull.TypeId);
+                if (bay == FighterBayFlag && !(item.LocationId == station && item.Flag == bay && item.OwnerId == structureHull.OwnerId))
+                {
+                    await statics.EnsureTypesAsync([structureHull.TypeId], cancellationToken);
+                    var contents = await items.InContainerAsync(connection, transaction, station, cancellationToken);
+                    var used = await VolumeOfAsync(contents.Where(row => row.Flag == bay && row.OwnerId == structureHull.OwnerId), cancellationToken);
+                    var requested = await VolumeOfAsync([item with { Quantity = splits ? quantity!.Value : item.Quantity }], cancellationToken);
+                    var capacity = StructureFighterBayCapacity(statics, structureHull.TypeId);
+                    if (used + requested > capacity || capacity <= 0)
+                        return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: structureHull.TypeId);
+                }
+                destinationFlag = bay;
+            }
+            else if (flag is { } requestedHangarFlag && ItemFlags.IsCorporationHangar(requestedHangarFlag))
             {
                 if (destinationOwnerId is not { } corporationId || corporationId <= 0 || corporationId == characterId)
                     return new NothingHappened();
@@ -315,6 +343,9 @@ public sealed partial class CharacterShips(
             return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
 
         var destinationItemOwnerId = destinationOwnerId ?? characterId;
+        if (structureHull is not null && destinationLocationId == item.LocationId
+            && destinationFlag == item.Flag && destinationItemOwnerId == item.OwnerId)
+            return new NothingHappened();
 
         // what the ship is once the item is where it goes
         var landsInSlot = toShip && Slots.IsSlotFlag(destinationFlag);

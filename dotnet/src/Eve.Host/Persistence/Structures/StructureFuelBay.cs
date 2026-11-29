@@ -14,10 +14,9 @@ namespace Eve.Host;
 public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dogma, EventBus events) : IStructureFuelBay
 {
     private const int FuelBlockGroup = 1136;
-    private const int StructureFuelBayFlag = 172;
 
     public async Task<long> QuantityAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long structureId, CancellationToken cancellationToken) =>
-        FuelBlocks(await items.InContainerAsync(connection, transaction, structureId, cancellationToken)).Sum(stack => stack.Quantity);
+        (await FuelBlocksAsync(connection, transaction, structureId, cancellationToken)).Sum(stack => stack.Quantity);
 
     public async Task<StructureFuelTake> TakeAsync(
         NpgsqlConnection connection,
@@ -31,9 +30,11 @@ public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dog
             return new StructureFuelTake(0, []);
 
         var lockedStacks = new List<Item>();
-        foreach (var stack in FuelBlocks(await items.InContainerAsync(connection, transaction, structureId, cancellationToken)))
+        foreach (var stack in await FuelBlocksAsync(connection, transaction, structureId, cancellationToken))
         {
-            if (await items.LockAndGetAsync(connection, transaction, stack.Id, cancellationToken) is { Quantity: > 0 } locked)
+            if (await items.LockAndGetAsync(connection, transaction, stack.Id, cancellationToken) is
+                { Quantity: > 0, Flag: ItemFlags.StructureFuel } locked && locked.LocationId == structureId
+                && locked.TypeId == stack.TypeId)
                 lockedStacks.Add(locked);
         }
 
@@ -95,6 +96,12 @@ public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dog
         return new StructureFuelTake(taken, fuelChanges);
     }
 
-    private IEnumerable<Item> FuelBlocks(IEnumerable<Item> contents) =>
-        contents.Where(stack => stack.Flag == StructureFuelBayFlag && dogma.Type(stack.TypeId)?.GroupId == FuelBlockGroup);
+    private async Task<IEnumerable<Item>> FuelBlocksAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        long structureId, CancellationToken cancellationToken)
+    {
+        var candidates = (await items.InContainerAsync(connection, transaction, structureId, cancellationToken))
+            .Where(stack => stack.Flag == ItemFlags.StructureFuel).ToArray();
+        await dogma.EnsureTypesAsync(candidates.Select(stack => stack.TypeId), cancellationToken);
+        return candidates.Where(stack => dogma.Type(stack.TypeId)?.GroupId == FuelBlockGroup);
+    }
 }

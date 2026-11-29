@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Eve.Dogma;
 using Eve.Fitting;
+using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services.Ships;
@@ -46,7 +47,8 @@ public sealed partial class DogmaIMService(
     StructureServiceModuleToggleHandler? structureServiceModuleToggle = null,
     Func<long, IReadOnlyDictionary<int, bool>, CancellationToken, Task>? updateDroneSettings = null,
     Func<ClientSession, long, long, IReadOnlyList<long>, long, long?, int?, long?, CancellationToken, Task<ShipOutcome>>? unloadAmmoToContainer = null,
-    Func<ClientSession, long, long, long, CancellationToken, Task<long?>>? ammoContainerSourceOwner = null) : IBoundObjectReleaseHandler
+    Func<ClientSession, long, long, long, CancellationToken, Task<long?>>? ammoContainerSourceOwner = null,
+    Func<ClientSession, long, CancellationToken, ValueTask<Item?>>? dockedStructureHull = null) : IBoundObjectReleaseHandler
 {
     private readonly CharacterDogmaSync _sync = sync ?? new CharacterDogmaSync(statics, ships, nowUnixMs);
 
@@ -101,7 +103,8 @@ public sealed partial class DogmaIMService(
     [Method("MachoBindObject")]
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
-        var parameters = call.Arg(0) switch { PyTuple t when t.Items.Count > 0 => t.Items[0], PyList l when l.Items.Count > 0 => l.Items[0], var other => other };
+        var bindArguments = call.Arg(0) switch { PyTuple t => t.Items, PyList l => l.Items, _ => [] };
+        var parameters = bindArguments.Count > 0 ? bindArguments[0] : call.Arg(0);
         // the place the client is in: the station it is docked at, or, when it is in space, the solar system
         var place = call.Session.DockedLocationId ?? (space is not null ? call.Session.GetInt("solarsystemid") : null);
         if (IdOf(parameters) is not > 0 || place is not > 0)
@@ -109,7 +112,11 @@ public sealed partial class DogmaIMService(
             return None;
         }
         var location = IdOf(parameters)!.Value;
-        if (place != location)
+        // Docked Upwell clients still route their Dogma moniker through the enclosing solar system.
+        if (place != location && call.Session.GetInt("structureid") == place
+            && bindArguments.Count > 1 && IdOf(bindArguments[1]) == 5 && call.Session.GetInt("solarsystemid") == location)
+            location = place.Value;
+        else if (place != location)
         {
             // A delayed space-prime can arrive after the session has moved again.
             // Prime the current location, while retaining the normal location checks
@@ -162,10 +169,19 @@ public sealed partial class DogmaIMService(
         var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
         var wantCharacter = Flag(call.Arg(0), true);
         var wantShip = Flag(call.Arg(1), true);
+        var structureId = call.Session.GetInt("structureid");
+        var wantStructure = Flag(call.Arg(2), structureId is > 0);
+        Item? structureHull = null;
+        if (wantStructure && structureId is > 0 && structureId != snapshot.Ship.Id && dockedStructureHull is not null)
+        {
+            structureHull = await dockedStructureHull(call.Session, structureId.Value, call.Cancellation);
+            if (structureHull is not null)
+                await statics.EnsureTypesAsync([structureHull.TypeId], call.Cancellation);
+        }
         var syncCharacter = wantCharacter || (wantShip && !wantCharacter);
         var brain = syncCharacter ? _info.BuildBrain(snapshot) : null;
-        var answer = _info.GetAllInfo(snapshot, wantCharacter, wantShip, Flag(call.Arg(2), call.Session.GetInt("structureid") is > 0), fileTime,
-            docked: call.Session.DockedLocationId is not null, brain: brain);
+        var answer = _info.GetAllInfo(snapshot, wantCharacter, wantShip, wantStructure, fileTime,
+            docked: call.Session.DockedLocationId is not null, brain: brain, dockedStructureHull: structureHull);
         if (syncCharacter)
         {
             // sent after the answer: the client has the character before it is told how the character's attributes came to be

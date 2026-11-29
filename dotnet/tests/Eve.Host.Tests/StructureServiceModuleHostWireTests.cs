@@ -12,9 +12,11 @@ using Eve.Sde;
 using Eve.Services;
 using Eve.Services.Core;
 using Eve.Services.Dogma;
+using Eve.Services.Inventory;
 using Eve.Ships;
 using Eve.Skills;
 using Eve.Structures;
+using Eve.Universe;
 using Npgsql;
 using System.Text.Json.Nodes;
 using Xunit;
@@ -128,27 +130,37 @@ public partial class HostServerTests
                 (_, _) => ValueTask.FromResult<PyValue?>(null));
             await events.PumpAsync();
             var ships = new CharacterShips(source, dogma, characters, items, skills, modules);
+            var structureInventory = new StructureCoreInventoryAuthority(source, structures, items, ships, dogma, timers, scheduler, events);
             var service = new DogmaIMService(dogma, ships, () => nowMs,
                 (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null),
                 controlledStructureSnapshot: control.DogmaAsync,
-                structureServiceModuleToggle: authority.ToggleAsync);
+                structureServiceModuleToggle: authority.ToggleAsync,
+                dockedStructureHull: structureInventory.HullAsync);
 
             long characterId;
             long personalShipId;
             long moduleId;
             long wrongOwnerModuleId;
+            long fuelToMove;
+            long ammoToMove;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 characterId = await characters.InsertAsync(connection, transaction,
                     new NewCharacter(1, "Service Module Test", 1, 1, 1, 1, 1, 1, ServiceToggleCorporation, null,
-                        ServiceToggleStation, ServiceToggleSystem, 20_000_020, 10_000_002, null, null));
+                        ServiceToggleStructure, ServiceToggleSystem, 20_000_020, 10_000_002, null, null));
                 personalShipId = await items.CreateAsync(connection, transaction,
-                    new NewItem(11_019, characterId, ServiceToggleStation, ItemFlags.Hangar, 1, true));
+                    new NewItem(587, characterId, ServiceToggleStructure, ItemFlags.Hangar, 1, true));
                 await characters.SetShipAsync(connection, transaction, characterId, personalShipId);
                 Assert.True(await structures.CreateAsync(connection, transaction,
                     new NewStructure(ServiceToggleStructure, ServiceToggleAstrahus, ServiceToggleSystem, 1, 2, 3, 0,
                         ServiceToggleCorporation, 0, "Service Module Test Astrahus", "")));
+                await structures.SaveAsync(connection, transaction, new StructureSnapshot
+                {
+                    StructureId = ServiceToggleStructure,
+                    State = StructureState.ShieldVulnerable,
+                    CoreInstalled = true,
+                });
                 moduleId = await items.CreateAsync(connection, transaction,
                     new NewItem(MarketHubModule, ServiceToggleCorporation, ServiceToggleStructure,
                         StructureServiceIds.ServiceSlotFirst, 1, true));
@@ -158,6 +170,12 @@ public partial class HostServerTests
                 _ = await items.CreateAsync(connection, transaction,
                     new NewItem(HydrogenFuelBlock, ServiceToggleCorporation, ServiceToggleStructure,
                         StructureFuelBayFlag, 2_159, false));
+                fuelToMove = await items.CreateAsync(connection, transaction,
+                    new NewItem(HydrogenFuelBlock, characterId, personalShipId, CharacterShips.CargoFlag, 3, false));
+                ammoToMove = await items.CreateAsync(connection, transaction,
+                    new NewItem(185, characterId, ServiceToggleStructure, ItemFlags.Hangar, 10, false));
+                _ = await items.CreateAsync(connection, transaction,
+                    new NewItem(56_201, ServiceToggleCorporation, ServiceToggleStructure, ItemFlags.StructureDeed, 1, true));
                 await transaction.CommitAsync();
             }
 
@@ -170,13 +188,18 @@ public partial class HostServerTests
             {
                 registry.Register(service);
                 registry.Register(structureSettings);
+                registry.Register(new InvBrokerService(items, new ItemTypeCatalog(sde), new StationCatalog([]), ships, dogma, () => nowMs)
+                {
+                    StructureCores = structureInventory,
+                });
             }, sessionOpened: session =>
             {
                 client = session;
                 session.Set("charid", new PyLong(characterId));
                 session.Set("corpid", new PyLong(ServiceToggleCorporation));
                 session.Set("corprole", new PyLong(StationManagerRole));
-                session.Set("stationid", new PyLong(ServiceToggleStructure));
+                session.Set("solarsystemid", new PyInt(ServiceToggleSystem));
+                session.Set("solarsystemid2", new PyInt(ServiceToggleSystem));
                 session.Set("shipid", new PyLong(ServiceToggleStructure));
                 session.Set("structureid", new PyLong(ServiceToggleStructure));
                 characterSessions.Enter(characterId, session);
@@ -202,7 +225,7 @@ public partial class HostServerTests
                 await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
                     open, callId, "dogmaIM", "MachoBindObject",
                     new PyTuple([
-                        new PyTuple([new PyLong(ServiceToggleStructure), new PyInt(15)]),
+                        new PyTuple([new PyInt(ServiceToggleSystem), new PyInt(5)]),
                         new PyTuple([new PyStr("GetRequiredSkillLevels"), new PyTuple([new PyInt(MarketHubModule)]), PyNone.Instance]),
                     ]), MachoVersion()))));
                 var reply = Assert.IsType<Send>(await front.ReceiveAsync());
@@ -271,14 +294,102 @@ public partial class HostServerTests
                 await transaction.CommitAsync();
             }
 
-            await using (var connection = await source.OpenConnectionAsync())
-            await using (var transaction = await connection.BeginTransactionAsync())
+            client!.Set("shipid", InventoryWire.Id(personalShipId));
+            uint inventoryCallId = 40;
+            async Task<(PyValue Result, IReadOnlyList<string> Notices)> InventoryCall(PyValue packet)
             {
-                _ = await items.CreateAsync(connection, transaction,
-                    new NewItem(HydrogenFuelBlock, ServiceToggleCorporation, ServiceToggleStructure,
-                        StructureFuelBayFlag, 1, false));
-                await transaction.CommitAsync();
+                await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(packet)));
+                var notices = new List<string>();
+                while (true)
+                {
+                    var reply = Assert.IsType<Send>(await front.ReceiveAsync());
+                    if (Envelope(reply).Type == MachoMessage.Notification)
+                    {
+                        notices.Add(DecodeClientNotification(reply).Name);
+                        continue;
+                    }
+                    Assert.Equal(MachoMessage.CallRsp, Envelope(reply).Type);
+                    return (Result(MarshalCodec.Decode(reply.Payload)) ?? PyNone.Instance, notices);
+                }
             }
+            string InventoryOid(PyValue value)
+            {
+                var bound = Assert.IsType<PySubStruct>(value);
+                var tuple = Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(bound.Value).Decoded);
+                return System.Text.Encoding.UTF8.GetString(Assert.IsType<PyBytes>(tuple.Items[0]).Value.Span);
+            }
+            var prime = Assert.IsType<PyTuple>((await InventoryCall(Packets.CallWithKwargs(
+                open, ++inventoryCallId, "dogmaIM", "MachoBindObject",
+                Py.Tuple(Py.Tuple(new PyInt(ServiceToggleSystem), new PyInt(5)),
+                    Py.Tuple(new PyStr("GetAllInfo"), Py.Tuple(PyBool.False, PyBool.False, PyBool.True), PyNone.Instance)),
+                MachoVersion()))).Result);
+            var primeFields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(prime.Items[1]).Args).Entries;
+            var structureInfo = Assert.IsType<PyDict>(Assert.Single(primeFields,
+                field => JsSemantics.StringValue(field.Key) == "structureInfo").Value);
+            Assert.Equal(InventoryWire.Id(ServiceToggleStructure), Assert.Single(structureInfo.Entries).Key);
+            var manager = Assert.IsType<PyTuple>((await InventoryCall(Packets.CallWithKwargs(
+                open, ++inventoryCallId, "invbroker", "MachoBindObject",
+                Py.Tuple(Py.Tuple(new PyInt(ServiceToggleSystem), new PyInt(5)), PyNone.Instance), MachoVersion()))).Result);
+            async Task<PyValue> OpenInventory(long id) => (await InventoryCall(Packets.BoundCall(
+                open, ++inventoryCallId, InventoryOid(manager.Items[0]), "GetInventoryFromId",
+                Py.Tuple(InventoryWire.Id(id), new PyInt(0)), MachoVersion()))).Result;
+            var structureInventory = InventoryOid(await OpenInventory(ServiceToggleStructure));
+            var shipInventory = InventoryOid(await OpenInventory(personalShipId));
+            var listed = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "List",
+                Py.Tuple(new PyInt(StructureFuelBayFlag)), MachoVersion()));
+            Assert.Single(Assert.IsType<PyList>(listed.Result).Items);
+            var coreRoom = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "List",
+                Py.Tuple(new PyInt(ItemFlags.StructureDeed)), MachoVersion()));
+            Assert.Single(Assert.IsType<PyList>(coreRoom.Result).Items);
+
+            PyDict MoveKwargs(int flag, int quantity) => new([
+                .. MachoVersion().Entries,
+                new(new PyStr("flag"), new PyInt(flag)),
+                new(new PyStr("qty"), new PyInt(quantity)),
+            ]);
+            client.Set("corpid", InventoryWire.Id(ServiceToggleCorporation + 1));
+            var hidden = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "List",
+                Py.Tuple(new PyInt(StructureFuelBayFlag)), MachoVersion()));
+            Assert.Empty(Assert.IsType<PyObjectEx>(hidden.Result).List);
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.BoundCall(
+                open, ++inventoryCallId, structureInventory, "Add",
+                Py.Tuple(InventoryWire.Id(fuelToMove), InventoryWire.Id(personalShipId)), MoveKwargs(StructureFuelBayFlag, 3)))));
+            var refusedDeposit = Assert.IsType<Send>(await front.ReceiveAsync());
+            Assert.Equal(MachoMessage.ErrorResponse, Envelope(refusedDeposit).Type);
+            Assert.Contains("CrpAccessDenied", System.Text.Encoding.UTF8.GetString(refusedDeposit.Payload.Span));
+            Assert.Equal(personalShipId, (await items.GetAsync(fuelToMove))?.LocationId);
+            client.Set("corpid", InventoryWire.Id(ServiceToggleCorporation));
+
+            var ammoDeposit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "MultiAdd",
+                Py.Tuple(new PyList([InventoryWire.Id(ammoToMove)]), InventoryWire.Id(ServiceToggleStructure)),
+                MoveKwargs(CharacterShips.CargoFlag, 10)));
+            Assert.Equal(PyBool.True, ammoDeposit.Result);
+            Assert.Contains("OnItemChange", ammoDeposit.Notices);
+            var ammoBay = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "List",
+                Py.Tuple(new PyInt(CharacterShips.CargoFlag)), MachoVersion()));
+            Assert.Single(Assert.IsType<PyList>(ammoBay.Result).Items);
+            var ammoWithdrawal = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "Add",
+                Py.Tuple(InventoryWire.Id(ammoToMove), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 10)));
+            Assert.Equal(InventoryWire.Id(ammoToMove), ammoWithdrawal.Result);
+            var restoredAmmo = Assert.IsType<Item>(await items.GetAsync(ammoToMove));
+            Assert.Equal((characterId, ItemFlags.Hangar), (restoredAmmo.OwnerId, restoredAmmo.Flag));
+
+            var deposit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, structureInventory, "Add",
+                Py.Tuple(InventoryWire.Id(fuelToMove), InventoryWire.Id(personalShipId)), MoveKwargs(StructureFuelBayFlag, 3)));
+            Assert.Equal(InventoryWire.Id(fuelToMove), deposit.Result);
+            Assert.Contains("OnItemChange", deposit.Notices);
+            var depositedFuel = Assert.IsType<Item>(await items.GetAsync(fuelToMove));
+            Assert.Equal((ServiceToggleCorporation, ServiceToggleStructure, StructureFuelBayFlag, 3L),
+                (depositedFuel.OwnerId, depositedFuel.LocationId, depositedFuel.Flag, depositedFuel.Quantity));
+
+            var withdrawal = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, shipInventory, "MultiAdd",
+                Py.Tuple(new PyList([InventoryWire.Id(fuelToMove)]), InventoryWire.Id(ServiceToggleStructure)),
+                MoveKwargs(CharacterShips.CargoFlag, 2)));
+            Assert.Equal(PyBool.True, withdrawal.Result);
+            Assert.Contains("OnItemChange", withdrawal.Notices);
+            var returned = Assert.Single(await items.InContainerAsync(personalShipId), item => item.TypeId == HydrogenFuelBlock);
+            Assert.Equal((characterId, CharacterShips.CargoFlag, 2L), (returned.OwnerId, returned.Flag, returned.Quantity));
+            client.Set("shipid", InventoryWire.Id(ServiceToggleStructure));
             var online = await ToggleAsync(4, oid);
             Assert.Equal(MachoMessage.CallRsp, Envelope(online.Response).Type);
             Assert.IsType<PyNone>(Result(MarshalCodec.Decode(online.Response.Payload)));

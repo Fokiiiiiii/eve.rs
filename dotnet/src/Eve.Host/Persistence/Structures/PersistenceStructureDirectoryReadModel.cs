@@ -43,7 +43,8 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
     Func<long, CancellationToken, ValueTask<bool>>? cynoJammedAsync = null,
     Func<long, long, CancellationToken, Task<bool>>? stationManagerOfAsync = null,
     Func<long, long, CancellationToken, Task<bool>>? corporationStructureDirectoryAccessAsync = null,
-    Eve.Universe.StationCatalog? stationCatalog = null) :
+    Eve.Universe.StationCatalog? stationCatalog = null,
+    Eve.AccessGroups.AccessGroupStore? dockingAccessGroups = null) :
     Eve.Services.Core.IStructureDirectoryReadCallbacks,
     Eve.Services.Core.IStructureSettingsReadCallbacks
 {
@@ -300,7 +301,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
 
         var structures = await readTable("structures", cancellationToken);
         var profileState = await readTable("structureProfiles", cancellationToken);
-        var accessGroupState = await readTable("accessGroups", cancellationToken);
+        var accessGroupState = dockingAccessGroups is null ? await readTable("accessGroups", cancellationToken) : new JsonObject();
         var result = new List<Eve.Services.Core.StructureDockingAccessSnapshot>();
 
         foreach (var structureId in structureIds.Distinct())
@@ -325,6 +326,29 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
                 access.AccessLists));
         }
 
+        if (dockingAccessGroups is not null)
+        {
+            var groupIds = result.SelectMany(snapshot => snapshot.AccessLists ?? [])
+                .OfType<StructureAccessListSnapshot>().Select(list => list.AccessListId).Where(id => id > 0).Distinct().ToArray();
+            var memberships = await dockingAccessGroups.ApplicableMembersAsync(
+                new Eve.AccessGroups.Affiliation(characterId, corporationId, allianceId), groupIds, cancellationToken);
+            for (var i = 0; i < result.Count; i++)
+            {
+                var snapshot = result[i];
+                if (snapshot.AccessLists is not { } lists)
+                    continue;
+                result[i] = snapshot with
+                {
+                    AccessLists = lists.Select(list => list is { AccessListId: > 0 } &&
+                            memberships.TryGetValue(list.AccessListId, out var members)
+                        ? new StructureAccessListSnapshot(list.AccessListId, true,
+                            members.Select(member => new StructureAccessListMember(member.MemberId,
+                                member.Type is Eve.AccessGroups.MembershipType.Member or Eve.AccessGroups.MembershipType.Manager
+                                    or Eve.AccessGroups.MembershipType.Admin)).ToArray())
+                        : list).ToArray(),
+                };
+            }
+        }
         return result;
     }
 

@@ -382,7 +382,7 @@ public sealed partial class CharUnboundMgrService(
                 ("constellationid", new PyInt(character.ConstellationId)),
                 ("regionid", new PyInt(character.RegionId)),
                 ("shipid", character.ShipId is { } ship ? new PyLong(ship) : None),
-                ("locationid", character.StructureId is { } currentStructure ? new PyLong(currentStructure) : new PyInt(character.StationId)),
+                ("locationid", new PyInt(character.StructureId is null ? character.StationId : character.SolarSystemId)),
                 ("worldspaceid", None),
                 ("homeStationID", new PyInt(character.HomeStationId)),
                 ("cloneStationID", new PyInt(character.HomeStationId)),

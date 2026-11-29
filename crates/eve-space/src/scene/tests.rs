@@ -4694,6 +4694,11 @@ fn a_wormhole_slim_item_has_the_client_fields_for_its_destination_age_size_and_s
     assert!(field("nebulaType").is_some(), "client wormhole.py reads slimItem.nebulaType");
     assert!(field("wormholeAge").is_some(), "client info window reads slimItem.wormholeAge");
     assert!(field("wormholeSize").is_some(), "client info window reads slimItem.wormholeSize");
+    assert_eq!(
+        field("isDestTriglavian"),
+        Some(eve_marshal::Value::Bool(false)),
+        "the client graphic reads it"
+    );
     assert!(field("maxShipJumpMass").is_some(), "client info window reads slimItem.maxShipJumpMass");
 }
 

@@ -91,7 +91,7 @@ public partial class HostServerTests
             Assert.Equal(MachoMessage.CallRsp, Assert.IsType<MachoPacket>(MachoPacket.Decode(create)).Type);
             var contractId = Assert.IsType<PyInt>(Assert.Single(Assert.IsType<PyList>(Result(create)).Items,
                 item => item is PyInt { Value: > 0 })).Value;
-            var sellerAfterCreation = await wallets.AccountBalanceAsync(new WalletAccount(sellerId), CancellationToken.None);
+            var sellerAfterCreation = (await wallets.AccountBalanceAsync(new WalletAccount(sellerId), CancellationToken.None))!.Value;
 
             async Task<PyPackedRow> OfferedRowAsync(long callId)
             {

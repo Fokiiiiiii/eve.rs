@@ -1,4 +1,9 @@
+using System.Globalization;
+using Eve.GameStore;
 using Eve.Host.PublicGateway;
+using Eve.Inventory;
+using Eve.Marshal;
+using Eve.Services;
 using Npgsql;
 
 namespace Eve.Host.Tests;
@@ -6,6 +11,78 @@ namespace Eve.Host.Tests;
 [Collection("host-composition")]
 public sealed class ShipSkinrNoticeDeliveryTests
 {
+    [PgFact]
+    public async Task Applying_and_clearing_an_owned_first_party_skin_publishes_the_saved_ship_state()
+    {
+        const string api = "eve_public.cosmetic.ship.api.";
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var catalog = await ShipCosmeticsCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var skin = catalog.Skins.Values.First(entry => entry.ShipTypeIds.Count > 0);
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        var shipIds = new long[2];
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var hull = new NewItem(skin.ShipTypeIds.Min(), character, rig.Station, 4, 1, true);
+            shipIds[0] = await items.CreateAsync(connection, transaction, hull);
+            await using var sequence = new NpgsqlCommand($"SELECT setval('{rig.InventorySchema}.item_ids', {int.MaxValue})", connection, transaction);
+            await sequence.ExecuteNonQueryAsync();
+            shipIds[1] = await items.CreateAsync(connection, transaction, hull);
+            await transaction.CommitAsync();
+        }
+        Assert.True(shipIds[1] > int.MaxValue);
+
+        var session = new ClientSession { CharacterId = character };
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        var service = Assert.IsType<ShipCosmeticsMgrRpcService>(rig.Registry.Lookup("shipCosmeticsMgr"));
+        await service.CallAsync(new ServiceCall
+        {
+            Method = "GiveSkin", Session = session, Args = [new PyInt(skin.SkinId)],
+        });
+        var subscriber = rig.Gateway.Notices.Subscribe(account: 1);
+        subscriber.Character = character;
+        var other = rig.Gateway.Notices.Subscribe(account: 2);
+        other.Character = character + 1;
+        await using var persistence = new PersistenceStore(rig.Source, rig.GameStoreSchema);
+
+        foreach (var (shipId, skinId) in shipIds.SelectMany(id => new[] { (id, (long)skin.SkinId), (id, 0L) }))
+        {
+            var ship = new ProtoWriter();
+            ship.Uint(1, (ulong)shipId);
+            var payload = new ProtoWriter();
+            payload.Message(1, ship.ToArray());
+            var request = new GatewayRequest([], GatewayEnvelope.TypeUrlPrefix + api + "GetRequest", payload.ToArray(), character);
+            Assert.IsType<PyNone>(await service.CallAsync(new ServiceCall
+            {
+                Method = "ApplySkinToShip", Session = session,
+                Args = [new PyLong(shipId), skinId > 0 ? new PyInt(skinId) : PyNone.Instance],
+            }));
+            var response = await rig.Gateway.Handlers[api + "GetRequest"](request, CancellationToken.None);
+            Assert.Equal(200u, response.StatusCode);
+            Assert.Equal(api + "GetResponse", response.ResponseTypeName);
+            var state = Message(response.Payload, 1);
+            Assert.Equal((ulong)character, Scalar(Message(state, 1), 1));
+            Assert.Equal((ulong)shipId, Scalar(Message(state, 2), 1));
+            var activeSkin = Message(state, 3);
+            if (skinId > 0)
+                Assert.Equal((ulong)skinId, Scalar(Message(Message(activeSkin, 1), 1), 1));
+            else
+                Assert.Equal(1UL, Scalar(activeSkin, 3));
+
+            Assert.True(subscriber.Frames.Reader.TryRead(out var frame));
+            Assert.Equal(api + "SetNotice", NoticeType(frame));
+            Assert.Equal((ulong)character, NoticeCharacter(frame));
+            Assert.Equal(response.Payload, NoticePayload(frame).ToArray());
+            Assert.False(other.Frames.Reader.TryRead(out _));
+
+            var persisted = await persistence.LoadTableAsync("shipCosmetics");
+            var row = Assert.IsType<System.Text.Json.Nodes.JsonObject>(
+                persisted["ships"]?[shipId.ToString(CultureInfo.InvariantCulture)]);
+            Assert.Equal(skinId > 0 ? (long?)skinId : null, row["skinID"]?.GetValue<long>());
+        }
+    }
+
     [PgFact]
     public async Task Completion_notices_survive_a_restart_before_the_stream_writes_the_queued_frames()
     {
@@ -120,8 +197,7 @@ public sealed class ShipSkinrNoticeDeliveryTests
     }
 
     private static ulong NoticeCharacter(byte[] frame) =>
-        ProtoReader.Fields(Message(GatewayEnvelope.TakeFrames(frame.ToList()).Single(), 6))
-            .Single(field => field.Number == 4 && field.WireType == 0).Scalar;
+        Scalar(Message(GatewayEnvelope.TakeFrames(frame.ToList()).Single(), 6), 4);
 
     private static ulong LicenseCharacter(ReadOnlyMemory<byte> payload)
     {
@@ -138,12 +214,12 @@ public sealed class ShipSkinrNoticeDeliveryTests
     }
 
     private static ulong Scalar(ReadOnlyMemory<byte> payload, int number) =>
-        ProtoReader.Fields(payload).Single(field => field.Number == number && field.WireType == 0).Scalar;
+        Assert.Single(ProtoReader.Fields(payload), field => field.Number == number && field.WireType == 0).Scalar;
 
     private static ulong ScalarOrDefault(ReadOnlyMemory<byte> payload, int number) =>
         ProtoReader.Fields(payload).Where(field => field.Number == number && field.WireType == 0)
             .Select(field => field.Scalar).DefaultIfEmpty().Single();
 
     private static ReadOnlyMemory<byte> Message(ReadOnlyMemory<byte> payload, int number) =>
-        ProtoReader.Fields(payload).Single(field => field.Number == number && field.WireType == 2).Bytes;
+        Assert.Single(ProtoReader.Fields(payload), field => field.Number == number && field.WireType == 2).Bytes;
 }

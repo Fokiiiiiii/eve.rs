@@ -10,7 +10,7 @@ use self::dispatch::*;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use eve_destiny::Vec3;
 
@@ -36,20 +36,20 @@ use crate::wreck::{LootRights, WRECK_LIFETIME, Wreck};
 /// How often the host's clock is polled for what is due (dockings); the link says it in `HelloAck`.
 pub const POLL_HZ: u32 = 4;
 
-/// The solar systems, built from the static data the first time each is asked for.
+/// The solar systems, indexed from the static data before the simulation starts.
 pub struct Universe {
     world: Option<World>,
-    systems: Mutex<HashMap<i32, Arc<SolarSystem>>>,
+    systems: HashMap<i32, Arc<SolarSystem>>,
 }
 
 impl Universe {
     pub fn new(world: World) -> Self {
-        Self { world: Some(world), systems: Mutex::new(HashMap::new()) }
+        Self { world: Some(world), systems: HashMap::new() }
     }
 
     /// A universe of systems made by hand (tests).
     pub fn with_systems(systems: impl IntoIterator<Item = SolarSystem>) -> Self {
-        Self { world: None, systems: Mutex::new(systems.into_iter().map(|s| (s.id, Arc::new(s))).collect()) }
+        Self { world: None, systems: systems.into_iter().map(|s| (s.id, Arc::new(s))).collect() }
     }
 
     /// A scene for a system: it knows which wreck each ship leaves when the universe has the static data to say.
@@ -70,14 +70,10 @@ impl Universe {
     }
 
     pub fn system(&self, id: i32) -> Result<Arc<SolarSystem>, String> {
-        let mut cache = self.systems.lock().expect("the cache lock is never held across a panic");
-        if let Some(system) = cache.get(&id) {
-            return Ok(Arc::clone(system));
+        if let Some(world) = &self.world {
+            return world.shared_system(id).map_err(|e| format!("UNKNOWN_SYSTEM {id}: {e}"));
         }
-        let world = self.world.as_ref().ok_or_else(|| format!("UNKNOWN_SYSTEM {id}"))?;
-        let system = Arc::new(world.system(id).map_err(|e| format!("UNKNOWN_SYSTEM {id}: {e}"))?);
-        cache.insert(id, Arc::clone(&system));
-        Ok(system)
+        self.systems.get(&id).cloned().ok_or_else(|| format!("UNKNOWN_SYSTEM {id}"))
     }
 }
 

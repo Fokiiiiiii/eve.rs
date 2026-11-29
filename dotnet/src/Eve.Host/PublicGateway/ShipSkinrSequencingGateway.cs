@@ -89,10 +89,10 @@ internal sealed class ShipSkinrSequencingGateway(
         if (cosmetics is null) return Error(503, "SKIN_COSMETICS_UNAVAILABLE", responseType);
         var saved = cosmetics.Read("shipCosmetics", $"/ships/{shipId.ToString(CultureInfo.InvariantCulture)}").Data as JsonObject;
         if (saved is null) return Error(404, "SHIP_SKIN_STATE_NOT_FOUND", responseType);
-        var character = saved["characterID"]?.GetValue<long>() ?? 0;
+        var character = ReadSavedId(saved["characterID"]);
         if (character <= 0) return Error(404, "SHIP_SKIN_STATE_NOT_FOUND", responseType);
         var hex = saved["skinHex"]?.GetValue<string>();
-        var firstParty = saved["skinID"]?.GetValue<long>() ?? 0;
+        var firstParty = ReadSavedId(saved["skinID"]);
         SkinDesign? design = null;
         if (!string.IsNullOrEmpty(hex))
         {
@@ -101,6 +101,14 @@ internal sealed class ShipSkinrSequencingGateway(
         }
         return Success(responseType, EncodeShipSkinState(shipId, character, firstParty, hex, design?.Layout));
     }
+
+    // Cache rows can contain CLR int/long values; on reload their numbers are JSON elements.
+    private static long ReadSavedId(JsonNode? value) =>
+        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : 0;
+
+    internal static void PublishFirstPartyShipSkinState(NoticeHub notices, long character, long shipId, long? skinId) =>
+        notices.Publish("eve_public.cosmetic.ship.api.SetNotice",
+            EncodeShipSkinState(shipId, character, skinId ?? 0, null, null), character: character);
 
     internal static byte[] EncodeShipSkinState(long shipId, long character, long firstParty, string? hex, byte[]? layout)
     {

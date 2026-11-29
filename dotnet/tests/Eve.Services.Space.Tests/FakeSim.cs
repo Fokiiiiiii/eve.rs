@@ -10,6 +10,7 @@ internal sealed class FakeSim : ISimulation
     public bool DropPublicMoveReply { get; set; }
 
     public bool FailNextSlimField { get; set; }
+    public Func<CancellationToken, Task>? TetherAdmission { get; set; }
 
     public TaskCompletionSource? PublicMoveStarted { get; set; }
     public TaskCompletionSource? PublicMoveRelease { get; set; }
@@ -382,16 +383,18 @@ internal sealed class FakeSim : ISimulation
 
     public void RemoveWreck(long wreckId, int effect) => Heard.Enqueue(new SimRemoveWreck(wreckId, effect));
 
-    public Task<bool> QueueOneWayAsync(SimMessage message, CancellationToken cancellationToken = default)
+    public async Task<bool> QueueOneWayAsync(SimMessage message, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (message is SimTetherPolicy && TetherAdmission is { } wait)
+            await wait(cancellationToken);
         if (!IsConnected)
-            return Task.FromResult(false);
+            return false;
         if (message is SimSetSlimField slim)
             SetSlimField(slim.ItemId, slim.FieldName, slim.Value);
         else
             Heard.Enqueue(message);
-        return Task.FromResult(true);
+        return true;
     }
 
     public void RestoreDeployed(SimDeployed deployed) => Heard.Enqueue(deployed);

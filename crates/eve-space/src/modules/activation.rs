@@ -74,6 +74,7 @@ impl Scene {
         error: Option<Value>,
     ) -> Out {
         let effect = &run.effect;
+        let cloak = matches!(effect.action, Some(Action::Cloak { .. }));
         let environment = tuple([
             id(effect.module_id),
             id(owner),
@@ -95,9 +96,9 @@ impl Scene {
                 int(i64::from(on)),
                 environment,
                 filetime(started),
-                real(effect.duration_ms),
+                if cloak { int(-1) } else { real(effect.duration_ms) },
                 // an effect that ends for want of rounds says so (and says it repeats)
-                if on { int(i64::from(run.effect.repeat)) } else { Value::Bool(error.is_some()) },
+                if on && !cloak { int(i64::from(effect.repeat)) } else { Value::Bool(error.is_some()) },
                 error.unwrap_or(Value::None),
             ],
         )
@@ -723,7 +724,12 @@ impl Scene {
         }
         // Tell turret effects before their attribute changes.
         let fx_target = if beacon_id > 0 { beacon_id } else { run.effect.target_id };
-        let fx = self.tell_all(session, vec![Self::fx_action(stamp, &ship, &run.effect, true, fx_target)]);
+        let fx_actions = if matches!(run.effect.action, Some(Action::Cloak { .. })) {
+            vec![payload::cloak(stamp, ship_id), payload::cloak_ball(stamp, ship_id)]
+        } else {
+            vec![Self::fx_action(stamp, &ship, &run.effect, true, fx_target)]
+        };
+        let fx = self.tell_all(session, fx_actions);
         if run.effect.turret.is_some() {
             out.extend(fx);
             out.extend(Self::changes_told(session, owner, &run.effect, &run.effect.on_changes, now));
@@ -1131,7 +1137,7 @@ impl Scene {
         out
     }
 
-    /// The pilot asks for an effect to stop: it does at the end of the cycle it is in. `Refused` (`NOT_ACTIVE`) when it is not running.
+    /// Stops a cloak immediately; a cycling effect normally stops at its cycle boundary.
     fn deactivate_one(&mut self, session: SessionId, module_id: i64, now: i64) -> Vec<Out> {
         const CODE: u8 = 16;
         if !self.pilots.contains_key(&session) {
@@ -1161,10 +1167,11 @@ impl Scene {
             return vec![Out::Refused { session, command: CODE, reason: "NOT_ACTIVE" }];
         };
         let run = &pilot.modules.running[index];
-        if run.pending_reload
+        if matches!(run.effect.action, Some(Action::Cloak { .. }))
+            || run.pending_reload
             || run.pending_work.is_some() && run.effect.command_burst(run.charged_this_cycle).is_none()
         {
-            // parked on a work cycle or a reload: there is no cycle left to finish, so the effect stops now
+            // A cloak or a parked module has no cycle left to finish.
             let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
             let run = pilot.modules.running.remove(index);
             let mut out = vec![Out::Accepted { session, command: CODE, at: now }];
@@ -1383,6 +1390,10 @@ impl Scene {
             consider(start.sent_at + WORK_RESEND_TICKS, Moment::StartResend(index));
         }
         for (index, run) in pilot.modules.running.iter().enumerate() {
+            if matches!(run.effect.action, Some(Action::Cloak { .. })) {
+                // A cloaking device is a toggle; its nominal duration never schedules an end.
+                continue;
+            }
             if run.effect.offensive() {
                 consider(run.combat_activity_heartbeat_at, Moment::CombatActivityHeartbeat(index));
             }

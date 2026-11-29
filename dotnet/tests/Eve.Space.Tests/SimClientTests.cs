@@ -1124,6 +1124,49 @@ public class SimClientTests
     }
 
     [Fact]
+    public async Task A_reconnected_link_announces_readiness_and_replays_more_than_one_queue_of_placements()
+    {
+        var first = new GatedWriteStream(failOutbound: true);
+        var second = new GatedWriteStream();
+        var attempts = 0;
+        await using var client = new SimClient(_ => Task.FromResult<Stream>(
+            Interlocked.Increment(ref attempts) == 1 ? first : second));
+        var replayStarted = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lost = 0;
+        client.Lost += () => Interlocked.Increment(ref lost);
+        client.Received += message =>
+        {
+            if (message is SimHelloAck && Volatile.Read(ref lost) == 1)
+                replayStarted.TrySetResult(ReplayAsync());
+        };
+        client.Start();
+        await Until(() => client.IsConnected);
+
+        Assert.True(await client.QueueOneWayAsync(new SimRemoveWormhole(1)));
+        await first.OutboundWriteStarted.Task.WaitAsync(Patience);
+        first.ReleaseWrites();
+
+        var replay = await Within(replayStarted.Task);
+        await second.OutboundWriteStarted.Task.WaitAsync(Patience);
+        Assert.False(replay.IsCompleted);
+        Assert.True(client.IsConnected);
+        second.ReleaseWrites();
+
+        await replay.WaitAsync(Patience);
+        await Until(() => second.CompletedWrites == 2 * SimClient.OutboundQueueCapacity + 1);
+        Assert.True(client.IsConnected);
+        Assert.Equal(1, Volatile.Read(ref lost));
+
+        async Task ReplayAsync()
+        {
+            for (var i = 0; i < 2 * SimClient.OutboundQueueCapacity; i++)
+                Assert.True(await client.QueueOneWayAsync(new SimPlaceWormhole(
+                    100 + i, 30_000_001, "Wormhole", 30_000, 988, [1d, 2d, 3d], 1,
+                    31_000_001, 1000 + i, 1, 0, 0, 1, 1, [1d, 2d, 3d], 1, 1)));
+        }
+    }
+
+    [Fact]
     public async Task A_bulk_update_waiting_for_room_does_not_survive_link_loss()
     {
         var stream = new GatedWriteStream(failOutbound: true);

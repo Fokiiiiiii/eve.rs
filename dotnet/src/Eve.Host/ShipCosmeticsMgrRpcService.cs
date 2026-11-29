@@ -172,11 +172,11 @@ public sealed class ShipCosmeticsMgrRpcService : IService
     private async ValueTask<PyValue> ApplySkinToShipAsync(ServiceCall call)
     {
         if (_store is null || _items is null) Notify("SKIN application is unavailable.");
-        var shipId = Positive(call.Arg(0));
-        var skinId = call.Arg(1) is PyNone ? 0 : Positive(call.Arg(1));
+        var shipId = Long(call.Arg(0));
+        var skinId = Math.Max(0L, Long(call.Arg(1)));
         var characterId = call.Session.CharacterId ?? 0;
-        var item = await _items.GetAsync(shipId, call.Cancellation);
-        var activeShipId = Positive(call.Session.Get("shipid") ?? PyNone.Instance);
+        var item = shipId > 0 ? await _items.GetAsync(shipId, call.Cancellation) : null;
+        var activeShipId = call.Session.GetInt("shipid");
         if (item is null || (item.OwnerId != characterId && shipId != activeShipId))
         {
             Notify("You can only apply a SKIN to a ship you own or are actively piloting.");
@@ -184,18 +184,20 @@ public sealed class ShipCosmeticsMgrRpcService : IService
         }
         if (skinId > 0)
         {
-            var skin = _catalog?.Skins.GetValueOrDefault(skinId);
+            var skin = skinId <= int.MaxValue ? _catalog?.Skins.GetValueOrDefault((int)skinId) : null;
             if (skin is null) Notify("That SKIN could not be found.");
             if (EffectiveLicense(characterId > 0 ? characterId : item!.OwnerId, skinId) is null) Notify("That SKIN is not licensed on this character.");
             if (skin is { ShipTypeIds.Count: > 0 } && !skin.ShipTypeIds.Contains(item!.TypeId)) Notify("That SKIN is not valid for this ship type.");
         }
-        var write = _store.Write("shipCosmetics", $"/ships/{shipId}", new JsonObject
+        var pilotId = characterId > 0 ? characterId : item.OwnerId;
+        var write = _store.Write("shipCosmetics", $"/ships/{shipId.ToString(CultureInfo.InvariantCulture)}", new JsonObject
         {
-            ["shipID"] = shipId, ["ownerID"] = item!.OwnerId, ["characterID"] = characterId > 0 ? characterId : item.OwnerId,
+            ["shipID"] = shipId, ["ownerID"] = item.OwnerId, ["characterID"] = pilotId,
             ["typeID"] = item.TypeId, ["skinID"] = skinId > 0 ? skinId : null, ["updatedAt"] = NowIso(),
         });
         if (!write.Success) throw new InvalidOperationException($"Could not save ship skin: {write.ErrorMsg}");
-        _shipSkinChanged?.Invoke(characterId > 0 ? characterId : item.OwnerId, shipId, skinId > 0 ? skinId : null);
+        await _store.FlushTableAndWaitAsync("shipCosmetics");
+        _shipSkinChanged?.Invoke(pilotId, shipId, skinId > 0 ? skinId : null);
         return PyNone.Instance;
     }
 

@@ -470,6 +470,14 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
 
 /// `OnSpecialFX` announcing the ship (the uncloak effect the client plays when it appears in space).
 pub fn uncloak(stamp: u32, ship_id: i64) -> Value {
+    cloak_render_effect(stamp, ship_id, "effects.Uncloak")
+}
+
+pub(crate) fn cloak(stamp: u32, ship_id: i64) -> Value {
+    cloak_render_effect(stamp, ship_id, "effects.Cloak")
+}
+
+fn cloak_render_effect(stamp: u32, ship_id: i64, guid: &'static str) -> Value {
     action(
         stamp,
         "OnSpecialFX",
@@ -479,7 +487,7 @@ pub fn uncloak(stamp: u32, ship_id: i64) -> Value {
             Value::None,
             Value::None,
             Value::None,
-            text("effects.Uncloak"),
+            text(guid),
             int(0),
             int(1),
             int(0),
@@ -492,7 +500,12 @@ pub fn uncloak(stamp: u32, ship_id: i64) -> Value {
     )
 }
 
-/// `UncloakBall` clears the owner's native cloaked flag when a gate cloak ends.
+/// `CloakBall` changes the client's native ball state after the render effect starts.
+pub(crate) fn cloak_ball(stamp: u32, ship_id: i64) -> Value {
+    action(stamp, "CloakBall", [id(ship_id), int(1), real(crate::scene::CLOAK_PROXIMITY_METERS)])
+}
+
+/// `UncloakBall` clears the owner's native cloaked flag.
 pub(crate) fn uncloak_ball(stamp: u32, ship_id: i64) -> Value {
     action(stamp, "UncloakBall", [id(ship_id)])
 }

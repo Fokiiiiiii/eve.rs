@@ -129,7 +129,6 @@ fn an_immune_ship_is_not_held_by_a_bubble() {
 #[test]
 fn a_cloak_that_is_not_warp_safe_holds_its_ship_and_a_covert_one_does_not() {
     let (mut scene, t) = crowd();
-    // a cycle of two seconds: the cloak runs until its cycle ends (the simulation keeps an effect to the end of its cycle)
     assert!(accepted(&scene.activate(
         B,
         module(MODULE, Action::Cloak { warp_safe: false, targeting_delay_ms: 0.0 }, 2_000.0),
@@ -139,6 +138,11 @@ fn a_cloak_that_is_not_warp_safe_holds_its_ship_and_a_covert_one_does_not() {
     let held = warp(&mut scene, B, t + SECOND);
     assert!(refused_with(&held, "WARP_BLOCKED_BY_CLOAK"), "{held:?}");
     let (_, t2) = poll_for(&mut scene, t + SECOND, 6.0);
+    assert_eq!(scene.pilots[&B].cloak, CloakState::Cloaked);
+    let still_held = warp(&mut scene, B, t2);
+    assert!(refused_with(&still_held, "WARP_BLOCKED_BY_CLOAK"), "{still_held:?}");
+    let stopped = scene.deactivate(B, MODULE, t2);
+    assert!(accepted(&stopped), "{stopped:?}");
     assert_eq!(scene.pilots[&B].cloak, CloakState::Uncloaked);
     assert!(accepted(&scene.activate(
         B,

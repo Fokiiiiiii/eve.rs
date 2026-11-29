@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
-//! One host at a time; its scenes, ships and sessions end when it disconnects.
+//! One host at a time; its scenes, ships and sessions end when it disconnects or is replaced.
 
+use std::future::{Future, pending};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use std::time::Duration;
 use eve_net::frame::FrameReader;
 use eve_space::link::{Message, PROTOCOL_VERSION};
 use eve_space::sim::{POLL_HZ, Sim, Universe};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::time::{Instant, Interval, MissedTickBehavior, timeout};
 
 /// The largest frame accepted (a ship's numbers are a few hundred bytes; this is generous).
@@ -45,11 +46,14 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
     C: Fn() -> i64,
 {
-    let (reader, mut writer) = tokio::io::split(stream);
+    serve_session(read_hello(stream).await?, universe, clock).await
+}
+
+type HostLink<S> = (FrameReader<ReadHalf<S>>, WriteHalf<S>);
+
+async fn read_hello<S: AsyncRead + AsyncWrite + Unpin>(stream: S) -> io::Result<HostLink<S>> {
+    let (reader, writer) = tokio::io::split(stream);
     let mut reader = FrameReader::new(reader, MAX_FRAME);
-    let mut sim = Sim::new(universe);
-    let mut poll = tokio::time::interval(Duration::from_millis(1000 / u64::from(POLL_HZ)));
-    poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     // the host speaks first
     let hello = timeout(HELLO_TIMEOUT, reader.next())
@@ -59,24 +63,84 @@ where
             io::Error::new(io::ErrorKind::UnexpectedEof, "the host closed before it said hello")
         })?;
     match Message::decode(&hello) {
-        Ok(Message::Hello { version }) if version == PROTOCOL_VERSION => {
-            let replies = sim.handle(Message::Hello { version }, clock()).map_err(io::Error::other)?;
-            write_all(&mut writer, &replies).await?;
-        }
-        Ok(Message::Hello { version }) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("the host speaks version {version}, this is {PROTOCOL_VERSION}"),
-            ));
-        }
-        Ok(other) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("the host said kind {} before hello", other.kind()),
-            ));
-        }
-        Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
+        Ok(Message::Hello { version }) if version == PROTOCOL_VERSION => Ok((reader, writer)),
+        Ok(Message::Hello { version }) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the host speaks version {version}, this is {PROTOCOL_VERSION}"),
+        )),
+        Ok(other) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the host said kind {} before hello", other.kind()),
+        )),
+        Err(error) => Err(io::Error::new(io::ErrorKind::InvalidData, error)),
     }
+}
+
+/// A valid hello replaces the old session, including its unread input and any blocked write.
+/// An incomplete or invalid hello never displaces the active host.
+pub async fn serve_hosts<S, A, F, C>(accept: A, universe: Arc<Universe>, clock: C) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    A: Fn() -> F,
+    F: Future<Output = io::Result<S>>,
+    C: Fn() -> i64 + Copy,
+{
+    let next_hello = || async {
+        loop {
+            match accept().await {
+                Ok(stream) => match read_hello(stream).await {
+                    Ok(link) => return link,
+                    Err(error) => eprintln!("eve-sim: the host handshake ended: {error}"),
+                },
+                Err(error) => {
+                    eprintln!("eve-sim: accept failed: {error}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    let mut incoming = Box::pin(next_hello());
+    let mut current = None;
+    loop {
+        tokio::select! {
+            biased;
+            link = &mut incoming => {
+                current = Some(Box::pin(serve_session(link, Arc::clone(&universe), clock)));
+                eprintln!("eve-sim: the host connected");
+                incoming.set(next_hello());
+            }
+            ended = async {
+                match current.as_mut() {
+                    Some(session) => session.await,
+                    None => pending().await,
+                }
+            } => {
+                current = None;
+                match ended {
+                    Ok(()) => eprintln!("eve-sim: the host went away"),
+                    Err(error) => eprintln!("eve-sim: the host connection ended: {error}"),
+                }
+            }
+        }
+    }
+}
+
+async fn serve_session<S, C>(
+    (mut reader, mut writer): HostLink<S>,
+    universe: Arc<Universe>,
+    clock: C,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    C: Fn() -> i64,
+{
+    let mut sim = Sim::new(universe);
+    let replies =
+        sim.handle(Message::Hello { version: PROTOCOL_VERSION }, clock()).map_err(io::Error::other)?;
+    write_all(&mut writer, &replies).await?;
+    let mut poll = tokio::time::interval(Duration::from_millis(1000 / u64::from(POLL_HZ)));
+    poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -106,6 +170,8 @@ where
                 give_host_time_after_poll(&mut poll, poll_started);
             }
         }
+        // Frames already buffered in memory must not keep the accept loop from seeing a new hello.
+        tokio::task::yield_now().await;
     }
 }
 

@@ -108,6 +108,49 @@ fn start() -> Host {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_new_hello_supersedes_the_previous_hosts_blocked_replies() {
+    let (accept, connections) = tokio::sync::mpsc::channel(2);
+    let hello = Message::Hello { version: PROTOCOL_VERSION }.encode();
+    let ack = Message::HelloAck { version: PROTOCOL_VERSION, poll_hz: POLL_HZ }.encode();
+    let (mut old_host, old_peer) = tokio::io::duplex(ack.len());
+    accept.send(old_peer).await.unwrap();
+    old_host.write_all(&hello).await.unwrap();
+    let server = tokio::spawn(async move {
+        let connections = tokio::sync::Mutex::new(connections);
+        eve_sim::serve_hosts(
+            || async { Ok(connections.lock().await.recv().await.unwrap()) },
+            universe(),
+            || NOON,
+        )
+        .await
+    });
+    let mut received = vec![0; ack.len()];
+    old_host.read_exact(&mut received).await.unwrap();
+    assert_eq!(received, ack);
+    // The old session has no ship yet; a command generates a refusal larger than the stream buffer.
+    old_host
+        .write_all(&Message::Command { session_id: SESSION, command: 1, args: vec![0.5] }.encode())
+        .await
+        .unwrap();
+    let mut byte = [0];
+    old_host.read_exact(&mut byte).await.unwrap();
+
+    let (mut new_host, new_peer) = tokio::io::duplex(64);
+    accept.send(new_peer).await.unwrap();
+    new_host.write_all(&hello).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), new_host.read_exact(&mut received)).await.unwrap().unwrap();
+    assert_eq!(received, ack);
+
+    let mut discarded = Vec::new();
+    tokio::time::timeout(Duration::from_secs(1), old_host.read_to_end(&mut discarded))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(discarded.len() <= ack.len());
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_partial_hello_releases_the_connection_slot() {
     let mut host = start();
     host.stream.write_all(&[3, 0]).await.unwrap();

@@ -616,7 +616,7 @@ public sealed partial class SpaceSessions
             _log?.Invoke($"final docking checks for character {pilot.CharacterId} at {stationId} failed: {error.Message}");
         }
 
-        _sim.Command(sessionId, SimCommands.DockingDecision, stationId, allowed ? 1 : 0);
+        await _sim.QueueOneWayAsync(new SimCommand(sessionId, SimCommands.DockingDecision, [stationId, allowed ? 1 : 0]));
         if (!allowed && shouldEndClientDocking)
         {
             // The V24 client clears its docking travel state only on this terminal notification; location remains in space.

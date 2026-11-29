@@ -8,11 +8,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use eve_sim::{filetime_now, serve_connection};
+use eve_sim::{filetime_now, serve_hosts};
 use eve_space::sde::Sde;
 use eve_space::sim::Universe;
 use eve_space::world::World;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
@@ -26,41 +25,13 @@ fn env_or(name: &str, default: &str) -> String {
     std::env::var(name).ok().filter(|value| !value.is_empty()).unwrap_or_else(|| default.to_owned())
 }
 
-/// Returns true when Ctrl-C arrives first; the accept loop pauses while a host is connected.
-async fn serve_host<S>(stream: S, universe: Arc<Universe>) -> bool
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    tokio::select! {
-        served = serve_connection(stream, universe, filetime_now) => {
-            match served {
-                Ok(()) => eprintln!("eve-sim: the host went away"),
-                Err(error) => eprintln!("eve-sim: the host connection ended: {error}"),
-            }
-            false
-        }
-        _ = tokio::signal::ctrl_c() => true,
-    }
-}
-
 async fn serve_tcp(address: &str, universe: Arc<Universe>) -> std::io::Result<()> {
     let listener = TcpListener::bind(address).await?;
     eprintln!("eve-sim: listening on {}", listener.local_addr()?);
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => {
-                    eprintln!("eve-sim: the host connected");
-                    if serve_host(stream, Arc::clone(&universe)).await {
-                        break;
-                    }
-                }
-                Err(error) => eprintln!("eve-sim: accept failed: {error}"),
-            },
-            _ = tokio::signal::ctrl_c() => break,
-        }
+    tokio::select! {
+        served = serve_hosts(|| async { listener.accept().await.map(|(stream, _)| stream) }, universe, filetime_now) => served,
+        stopped = tokio::signal::ctrl_c() => stopped,
     }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -76,22 +47,12 @@ async fn serve_unix(socket: PathBuf, universe: Arc<Universe>) -> std::io::Result
     }
     let listener = UnixListener::bind(&socket)?;
     eprintln!("eve-sim: listening on {}", socket.display());
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => {
-                    eprintln!("eve-sim: the host connected");
-                    if serve_host(stream, Arc::clone(&universe)).await {
-                        break;
-                    }
-                }
-                Err(error) => eprintln!("eve-sim: accept failed: {error}"),
-            },
-            _ = tokio::signal::ctrl_c() => break,
-        }
-    }
+    let served = tokio::select! {
+        served = serve_hosts(|| async { listener.accept().await.map(|(stream, _)| stream) }, universe, filetime_now) => served,
+        stopped = tokio::signal::ctrl_c() => stopped,
+    };
     let _ = std::fs::remove_file(&socket);
-    Ok(())
+    served
 }
 
 #[tokio::main(flavor = "current_thread")]

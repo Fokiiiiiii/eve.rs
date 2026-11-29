@@ -106,17 +106,40 @@ public sealed partial class SpaceSessions
                 pilot.TetherPolicyExpiresMs = checked(_nowUnixMs() + (long)TetherPolicyLeaseMs);
                 pilot.TetherPolicyBlockedUntilMs = blocked > (ulong)(long.MaxValue - _nowUnixMs())
                     ? long.MaxValue : _nowUnixMs() + (long)blocked;
-                _sim.SetTetherPolicy(new SimTetherPolicy(id, blocked, TetherPolicyLeaseMs, candidates));
-
+                using var admission = CancellationTokenSource.CreateLinkedTokenSource(token);
+                admission.CancelAfter(TetherPolicyRefreshMs);
+                try
+                {
+                    if (!await _sim.QueueOneWayAsync(new SimTetherPolicy(id, blocked, TetherPolicyLeaseMs, candidates), admission.Token))
+                        pilot.TetherPolicyExpiresMs = 0;
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                {
+                    // Let the old lease expire if this refresh could not reach the queue while fresh.
+                    pilot.TetherPolicyExpiresMs = 0;
+                }
             }
         }
         finally { pilot.TetherPolicyGate.Release(); }
     }
 
-    private void WithdrawTetherPolicy(ulong id)
+    private async Task WithdrawTetherPolicyAsync(Pilot pilot)
     {
-        if (_sim.IsConnected)
-            _sim.SetTetherPolicy(new SimTetherPolicy(id, 0, TetherPolicyLeaseMs, []));
+        var id = (ulong)pilot.Session.SessionId;
+        await pilot.TetherPolicyGate.WaitAsync();
+        try
+        {
+            if (!_pilots.TryGetValue(id, out var current) || ReferenceEquals(current, pilot))
+                await _sim.QueueOneWayAsync(new SimTetherPolicy(id, 0, TetherPolicyLeaseMs, []));
+        }
+        finally { pilot.TetherPolicyGate.Release(); }
+    }
+
+    private void WithdrawTetherPolicy(Pilot pilot)
+    {
+        var withdrawal = WithdrawTetherPolicyAsync(pilot);
+        if (!withdrawal.IsCompletedSuccessfully)
+            Background(() => withdrawal);
     }
 
     private void StopTetherRefresh()
@@ -171,7 +194,7 @@ public sealed partial class SpaceSessions
         var expectedShipId = pilot.ShipId;
         if (change.StructureId > 0 && !TetherPolicyAllows(pilot, change.StructureId))
         {
-            WithdrawTetherPolicy(change.SessionId);
+            WithdrawTetherPolicy(pilot);
             return;
         }
         var previous = Interlocked.Exchange(ref pilot.TetherStructureId, change.StructureId);
@@ -211,7 +234,7 @@ public sealed partial class SpaceSessions
             }
             catch
             {
-                WithdrawTetherPolicy(change.SessionId);
+                await WithdrawTetherPolicyAsync(pilot);
                 throw;
             }
         });
@@ -220,7 +243,7 @@ public sealed partial class SpaceSessions
     private void EndTetherPilot(Pilot pilot)
     {
         var previous = Interlocked.Exchange(ref pilot.TetherStructureId, 0);
-        if (pilot.TetherPolicyExpiresMs > 0) WithdrawTetherPolicy((ulong)pilot.Session.SessionId);
+        if (pilot.TetherPolicyExpiresMs > 0 && _sim.IsConnected) WithdrawTetherPolicy(pilot);
         if (previous > 0) BroadcastTetherFx(pilot, previous, pilot.TetherGeometry, false, pilot.TetherRepairing);
         pilot.TetherAllowedCandidates = [];
         pilot.TetherRepairing = false;

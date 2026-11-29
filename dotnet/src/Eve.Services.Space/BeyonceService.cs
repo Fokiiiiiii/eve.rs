@@ -297,66 +297,66 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
 
     /// <summary><c>UpdateStateRequest()</c>: the client wants the state of every ball again.</summary>
     [Method("UpdateStateRequest")]
-    public PyValue UpdateStateRequest(ServiceCall call)
+    public async ValueTask<PyValue> UpdateStateRequest(ServiceCall call)
     {
         if (_binding.Owns(call))
         {
-            space.UpdateState(call.Session);
+            await space.UpdateStateAsync(call.Session, call.Cancellation);
         }
         return None;
     }
 
     /// <summary><c>CmdSetSpeedFraction(fraction)</c>: how much of its top speed the ship is to fly at.</summary>
     [Method("CmdSetSpeedFraction")]
-    public PyValue CmdSetSpeedFraction(ServiceCall call)
+    public async ValueTask<PyValue> CmdSetSpeedFraction(ServiceCall call)
     {
         if (_binding.Owns(call) && Number(call.Arg(0)) is { } fraction)
         {
-            space.Command(call.Session, SimCommands.SetSpeedFraction, fraction);
+            await space.QueueCommandAsync(call.Session, SimCommands.SetSpeedFraction, call.Cancellation, fraction);
         }
         return None;
     }
 
     /// <summary><c>CmdGotoDirection(x, y, z)</c>: fly along this direction.</summary>
     [Method("CmdGotoDirection")]
-    public PyValue CmdGotoDirection(ServiceCall call)
+    public async ValueTask<PyValue> CmdGotoDirection(ServiceCall call)
     {
         if (_binding.Owns(call) && Number(call.Arg(0)) is { } x && Number(call.Arg(1)) is { } y && Number(call.Arg(2)) is { } z)
         {
-            space.Command(call.Session, SimCommands.GotoDirection, x, y, z);
+            await space.QueueCommandAsync(call.Session, SimCommands.GotoDirection, call.Cancellation, x, y, z);
         }
         return None;
     }
 
     /// <summary><c>CmdStop()</c>: slow to a stop.</summary>
     [Method("CmdStop")]
-    public PyValue CmdStop(ServiceCall call)
+    public async ValueTask<PyValue> CmdStop(ServiceCall call)
     {
         if (_binding.Owns(call))
         {
-            space.Command(call.Session, SimCommands.Stop);
+            await space.QueueCommandAsync(call.Session, SimCommands.Stop, call.Cancellation);
         }
         return None;
     }
 
     /// <summary><c>CmdFollowBall(targetID, range)</c>: go to a body and stay <c>range</c> metres off it.</summary>
     [Method("CmdFollowBall")]
-    public PyValue CmdFollowBall(ServiceCall call)
+    public async ValueTask<PyValue> CmdFollowBall(ServiceCall call)
     {
         if (_binding.Owns(call) && Number(call.Arg(0)) is { } target)
         {
-            space.Command(call.Session, SimCommands.FollowBall, target, Number(call.Arg(1)) ?? 0);
+            await space.QueueCommandAsync(call.Session, SimCommands.FollowBall, call.Cancellation, target, Number(call.Arg(1)) ?? 0);
         }
         return None;
     }
 
     /// <summary><c>CmdOrbit(targetID, distance)</c>: circle a body <c>distance</c> metres off it.</summary>
     [Method("CmdOrbit")]
-    public PyValue CmdOrbit(ServiceCall call)
+    public async ValueTask<PyValue> CmdOrbit(ServiceCall call)
     {
         if (_binding.Owns(call) && Number(call.Arg(0)) is { } target)
         {
-            space.Command(call.Session, SimCommands.Orbit, target, Number(call.Arg(1)) ?? 0);
+            await space.QueueCommandAsync(call.Session, SimCommands.Orbit, call.Cancellation, target, Number(call.Arg(1)) ?? 0);
         }
         return None;
     }
@@ -374,7 +374,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         }
         if (target is > 0)
         {
-            space.Command(call.Session, SimCommands.AlignTo, target.Value);
+            await space.QueueCommandAsync(call.Session, SimCommands.AlignTo, call.Cancellation, target.Value);
             return None;
         }
 
@@ -388,7 +388,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
 
         if (bookmark.ItemId is > 0)
         {
-            space.Command(call.Session, SimCommands.AlignTo, bookmark.ItemId.Value);
+            await space.QueueCommandAsync(call.Session, SimCommands.AlignTo, call.Cancellation, bookmark.ItemId.Value);
         }
         else if (bookmark.X is { } x && bookmark.Y is { } y && bookmark.Z is { } z
             && double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z)
@@ -402,7 +402,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             var length = Math.Sqrt(dx * dx + dy * dy + dz * dz);
             if (double.IsFinite(length) && length > 0)
             {
-                space.Command(call.Session, SimCommands.GotoDirection, dx / length, dy / length, dz / length);
+                await space.QueueCommandAsync(call.Session, SimCommands.GotoDirection, call.Cancellation, dx / length, dy / length, dz / length);
             }
         }
         return None;

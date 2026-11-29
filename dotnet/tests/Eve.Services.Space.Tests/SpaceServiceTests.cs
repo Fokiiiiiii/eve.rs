@@ -633,6 +633,7 @@ public class SpaceServiceTests
         });
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
         await InSpaceAsync(rig, session);
         await Rig.UntilAsync(() => timers.Count == 0);
         IReadOnlyList<string> blockers = ["weapon_timer"];
@@ -814,6 +815,8 @@ public class SpaceServiceTests
         var (rig, owner, ownerSession) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
         var outsider = await rig.NewCharacterAsync("Boarding Outsider", account: 2);
+        await TrainBoardingSkillsAsync(rig, owner.CharacterId, Rig.Cockroach);
+        await TrainBoardingSkillsAsync(rig, outsider.CharacterId, Rig.Cockroach);
         var outsiderSession = await rig.SessionAsync(outsider, id: 2);
         var observer = await rig.NewCharacterAsync("Targeting Observer", account: 3);
         var observerSession = await rig.SessionAsync(observer, id: 3);
@@ -890,6 +893,7 @@ public class SpaceServiceTests
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
         rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
         var ships = (await rig.Ships.GrantAsync(character.CharacterId, Rig.Cockroach, 2, singleton: true))!;
         var first = ships[0].After;
@@ -964,13 +968,7 @@ public class SpaceServiceTests
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar),
             ((await rig.Items.GetAsync(ship.Id))!.LocationId, (await rig.Items.GetAsync(ship.Id))!.Flag));
 
-        await using (var connection = await rig.Source.OpenConnectionAsync())
-        await using (var transaction = await connection.BeginTransactionAsync())
-        {
-            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
-                required.Select(skill => new Eve.Skills.CharacterSkill(skill.Skill, skill.Level, 0)));
-            await transaction.CommitAsync();
-        }
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, tenguTypeId);
 
         var boarded = Assert.IsType<PyTuple>(await rig.ShipCallAsync(
             session, "Board", oid, new PyLong(ship.Id), new PyLong(character.ShipId)));
@@ -1015,6 +1013,7 @@ public class SpaceServiceTests
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
         var oid = await rig.BindShipAsync(session);
         await rig.ShipCallAsync(session, "LeaveShip", oid, new PyLong(character.ShipId));
         var capsuleId = session.GetInt("shipid")!.Value;
@@ -1057,6 +1056,7 @@ public class SpaceServiceTests
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
+            await rig.Skills.ClearCharacterAsync(connection, transaction, character.CharacterId);
             await rig.Items.MoveAsync(connection, transaction, target.Id, Rig.Station + 1, ItemFlags.Hangar);
             await transaction.CommitAsync();
         }
@@ -1086,6 +1086,7 @@ public class SpaceServiceTests
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
         rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
         var oid = await rig.BindShipAsync(session);
 
@@ -1110,6 +1111,19 @@ public class SpaceServiceTests
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
         var hull = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (hull.LocationId, hull.Flag));
+    }
+
+    private static async Task TrainBoardingSkillsAsync(Rig rig, long characterId, int shipTypeId)
+    {
+        await rig.Statics.EnsureTypesAsync([shipTypeId], CancellationToken.None);
+        var type = Assert.IsType<Eve.Dogma.TypeDef>(rig.Statics.Type(shipTypeId));
+        var levels = (await rig.Skills.ForCharacterAsync(characterId)).ToDictionary(skill => skill.TypeId, skill => skill.Level);
+        var needed = FittingRules.RequiredSkills(type).Where(skill => levels.GetValueOrDefault(skill.Skill) < skill.Level);
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await rig.Skills.GrantAsync(connection, transaction, characterId,
+            needed.Select(skill => new Eve.Skills.CharacterSkill(skill.Skill, skill.Level, 0)));
+        await transaction.CommitAsync();
     }
 
     /// <summary>Binds the ship service and undocks.</summary>

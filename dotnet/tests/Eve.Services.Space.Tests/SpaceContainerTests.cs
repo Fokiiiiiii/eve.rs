@@ -14,6 +14,20 @@ public class SpaceContainerTests
 {
     private const int Tritanium = 34, Pyerite = 35;
 
+    private static async Task TrainBoardingSkillsAsync(Rig rig, long characterId, int shipTypeId)
+    {
+        await rig.Statics.EnsureTypesAsync([shipTypeId]);
+        var type = Assert.IsType<Eve.Dogma.TypeDef>(rig.Statics.Type(shipTypeId));
+        var levels = (await rig.Skills.ForCharacterAsync(characterId)).ToDictionary(skill => skill.TypeId, skill => skill.Level);
+        var needed = Eve.Fitting.FittingRules.RequiredSkills(type)
+            .Where(skill => levels.GetValueOrDefault(skill.Skill) < skill.Level);
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await rig.Skills.GrantAsync(connection, transaction, characterId,
+            needed.Select(skill => new Eve.Skills.CharacterSkill(skill.Skill, skill.Level, 0)));
+        await transaction.CommitAsync();
+    }
+
     private sealed record Flying(Rig Rig, ClientSession Session, Created Character, long Stack);
 
     /// <summary>A pilot in space with <paramref name="quantity"/> tritanium in its hold.</summary>
@@ -686,6 +700,7 @@ public class SpaceContainerTests
         const int rifterTypeId = 587;
         await using var rig = await Rig.CreateAsync();
         var character = await rig.NewCharacterAsync(shipTypeId: Eve.Ships.CharacterShips.CapsuleTypeId);
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, rifterTypeId);
         var carrier = (await rig.Ships.GrantAsync(character.CharacterId, orcaTypeId, 1, singleton: true))!
             .Single().After;
         var launched = (await rig.Ships.GrantAsync(character.CharacterId, rifterTypeId, 1, singleton: true))!
@@ -776,6 +791,7 @@ public class SpaceContainerTests
         const long corporationId = 98_000_651;
         await using var rig = await Rig.CreateAsync();
         var character = await rig.NewCharacterAsync(shipTypeId: Eve.Ships.CharacterShips.CapsuleTypeId);
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, rifterTypeId);
         var session = await rig.SessionAsync(character, id: 9);
         var bound = await rig.BindShipAsync(session);
         Assert.Same(PyNone.Instance, await rig.ShipCallAsync(session, "Undock", bound,

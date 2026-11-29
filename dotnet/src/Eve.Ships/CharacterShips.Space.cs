@@ -1,6 +1,7 @@
 using Eve.Characters;
 using Eve.Fitting;
 using Eve.Inventory;
+using Eve.Skills;
 
 namespace Eve.Ships;
 
@@ -20,6 +21,8 @@ public sealed record ShipEjection(
 }
 
 public sealed record ShipBoarding(long ShipId, long PreviousOwnerId, long BoarderCharacterId, long BoarderCorporationId);
+
+public sealed record BoardingSkillDeficit(int ShipTypeId, (int Skill, int Level)[] Missing);
 
 /// <summary>The committed inventory changes made when a pilot boards a ship from a maintenance bay.</summary>
 public sealed record StoredShipBoarding(ShipBoarding Boarding, ShipChanged Change, int ShipTypeId);
@@ -137,7 +140,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
                 ConstellationId = destination?.ConstellationId ?? character.ConstellationId, RegionId = destination?.RegionId ?? character.RegionId }));
     }
 
-    public async Task<(int ShipTypeId, (int Skill, int Level)[] Missing)?> MissingBoardingSkillsAsync(
+    public async Task<BoardingSkillDeficit?> MissingBoardingSkillsAsync(
         long characterId, long shipId, CancellationToken cancellationToken)
     {
         if (await items.GetAsync(shipId, cancellationToken) is not { } ship)
@@ -145,21 +148,35 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         await statics.EnsureTypesAsync([ship.TypeId], cancellationToken);
         if (statics.Type(ship.TypeId) is not { CategoryId: 6 } type)
             return null;
+        return await MissingBoardingSkillsAsync(type, () => skills.ForCharacterAsync(characterId, cancellationToken));
+    }
+
+    private static async Task<BoardingSkillDeficit?> MissingBoardingSkillsAsync(
+        TypeDef type, Func<Task<IReadOnlyList<CharacterSkill>>> readSkills)
+    {
         var required = FittingRules.RequiredSkills(type).ToArray();
         if (required.Length == 0)
             return null;
-        var levels = (await skills.ForCharacterAsync(characterId, cancellationToken))
-            .ToDictionary(skill => skill.TypeId, skill => (int)skill.Level);
+        var levels = (await readSkills()).ToDictionary(skill => skill.TypeId, skill => skill.Level);
         var missing = required.Where(skill => levels.GetValueOrDefault(skill.Skill) < skill.Level).ToArray();
-        return missing.Length == 0 ? null : (ship.TypeId, missing);
+        return missing.Length == 0 ? null : new BoardingSkillDeficit(type.TypeId, missing);
     }
 
     /// <summary>Changes the active ship to a ship in the current station hangar without moving either item.</summary>
-    public async Task<bool> BoardAsync(long characterId, long stationId, long currentShipId, long shipId, CancellationToken cancellationToken = default)
+    public async Task<bool> BoardAsync(long characterId, long stationId, long currentShipId, long shipId, CancellationToken cancellationToken = default) =>
+        (await BoardDockedAsync(characterId, stationId, currentShipId, shipId, requireSkills: false, cancellationToken)).Changed;
+
+    /// <summary>Validates the docked ship change and checks skills for an eligible target before committing.</summary>
+    public Task<(bool Changed, BoardingSkillDeficit? MissingSkills)> BoardDockedAsync(
+        long characterId, long stationId, long currentShipId, long shipId, CancellationToken cancellationToken) =>
+        BoardDockedAsync(characterId, stationId, currentShipId, shipId, requireSkills: true, cancellationToken);
+
+    private async Task<(bool Changed, BoardingSkillDeficit? MissingSkills)> BoardDockedAsync(
+        long characterId, long stationId, long currentShipId, long shipId, bool requireSkills, CancellationToken cancellationToken)
     {
         if (currentShipId <= 0 || shipId <= 0 || currentShipId == shipId)
         {
-            return false;
+            return default;
         }
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -177,21 +194,24 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             || current.Flag != ItemFlags.Hangar || next.Flag != ItemFlags.Hangar
             || !current.Singleton || !next.Singleton)
         {
-            return false;
+            return default;
         }
 
         await statics.EnsureTypesAsync([current.TypeId, next.TypeId], cancellationToken);
-        if (statics.Type(current.TypeId)?.CategoryId != 6 || statics.Type(next.TypeId)?.CategoryId != 6)
+        if (statics.Type(current.TypeId)?.CategoryId != 6 || statics.Type(next.TypeId) is not { CategoryId: 6 } nextType)
         {
-            return false;
+            return default;
         }
+        if (requireSkills && await MissingBoardingSkillsAsync(nextType,
+            () => skills.ForCharacterAsync(connection, transaction, characterId, cancellationToken)) is { } missing)
+            return (false, missing);
 
         await characters.SetShipAsync(connection, transaction, characterId, shipId, cancellationToken);
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("board", characterId, shipId, currentShipId, stationId, ItemFlags.Hangar,
                 stationId, ItemFlags.Hangar), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return true;
+        return (true, null);
     }
 
     /// <summary>

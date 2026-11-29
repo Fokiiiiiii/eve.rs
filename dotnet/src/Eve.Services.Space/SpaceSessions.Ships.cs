@@ -169,9 +169,12 @@ public sealed partial class SpaceSessions
 
     internal async ValueTask RequireBoardingSkillsAsync(long characterId, long shipId, CancellationToken cancellationToken)
     {
-        if (await _ships.MissingBoardingSkillsAsync(characterId, shipId, cancellationToken) is not { } result)
-            return;
+        if (await _ships.MissingBoardingSkillsAsync(characterId, shipId, cancellationToken) is { } missing)
+            throw await BoardingSkillErrorAsync(missing, cancellationToken);
+    }
 
+    private async ValueTask<MachoWrappedException> BoardingSkillErrorAsync(BoardingSkillDeficit result, CancellationToken cancellationToken)
+    {
         await _statics.EnsureTypesAsync(result.Missing.Select(required => required.Skill).ToArray(), cancellationToken);
         var names = result.Missing.Select(required =>
         {
@@ -179,7 +182,7 @@ public sealed partial class SpaceSessions
             return FormattableString.Invariant(
                 $"{(string.IsNullOrEmpty(name) ? required.Skill.ToString(System.Globalization.CultureInfo.InvariantCulture) : name)} : Level {required.Level}");
         });
-        throw MachoErrors.ThrowUserError("ShipHasSkillPrerequisites",
+        return MachoErrors.ThrowUserError("ShipHasSkillPrerequisites",
             ("requiredSkills", new PyStr(string.Join(", ", names))),
             ("item", new PyInt(result.ShipTypeId)),
             ("skillCount", new PyInt(result.Missing.Length)));
@@ -365,11 +368,10 @@ public sealed partial class SpaceSessions
         {
             if (locationId is not { } dockLocationId)
                 throw MachoErrors.ThrowUserError("ShipNotInHangar");
-            await RequireBoardingSkillsAsync(characterId, shipId, cancellationToken);
             PyValue? dockedState = null;
-            var changed = await _transitions.ExecuteAsync(
-                token => _ships.BoardAsync(characterId, dockLocationId, currentShipId, shipId, token),
-                result => result,
+            var boarding = await _transitions.ExecuteAsync(
+                token => _ships.BoardDockedAsync(characterId, dockLocationId, currentShipId, shipId, token),
+                result => result.Changed,
                 applySimulation: null,
                 applySession: async (_, token) =>
                 {
@@ -385,7 +387,9 @@ public sealed partial class SpaceSessions
                 notify: null,
                 cancellationToken,
                 id);
-            if (!changed)
+            if (boarding.MissingSkills is { } missing)
+                throw await BoardingSkillErrorAsync(missing, cancellationToken);
+            if (!boarding.Changed)
                 throw MachoErrors.ThrowUserError("ShipNotInHangar");
             return dockedState ?? throw Notify("Unable to board this ship.");
         }

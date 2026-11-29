@@ -54,7 +54,7 @@ public sealed class StructureControlTests
         {
             Session = session, Method = "UpdateStateRequest", BoundObjectId = oid, Args = [],
         };
-        beyonce.UpdateStateRequest(updateCall);
+        await beyonce.UpdateStateRequest(updateCall);
         Assert.Equal(count + 2, sim.Heard.Count);
         sim.Deliver(new SimNotify(7, "OnSlimItemChange", "clientID", MarshalCodec.Encode(Py.Tuple(new PyLong(Structure)))));
         Assert.Equal(["OnSlimItemChange"], Sequence.Of(session));
@@ -66,7 +66,7 @@ public sealed class StructureControlTests
         Assert.Equal(["$sessionchange", "OnShipCosmeticsChanged"], Sequence.Of(session));
         count = sim.Heard.Count;
         await beyonce.MachoBindObject(bindCall);
-        beyonce.UpdateStateRequest(updateCall);
+        await beyonce.UpdateStateRequest(updateCall);
         Assert.Equal(count, sim.Heard.Count);
     }
 

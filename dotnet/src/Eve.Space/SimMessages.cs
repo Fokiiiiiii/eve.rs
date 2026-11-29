@@ -1361,7 +1361,9 @@ public sealed record SimRemoveMoonChunk(int SolarSystemId, long ChunkId, int Eff
 
 /// <summary>The simulation says a hit emptied a layer of a structure (<c>Depleted</c>: 0 none, 1 shield, 2 armor, 3 hull) or paused its repair
 /// (<c>OverThreshold</c>), to the host (simulation to host, protocol 60).</summary>
-public sealed record SimStructureDamaged(long StructureId, int Depleted, bool OverThreshold) : SimMessage;
+public sealed record SimStructureDamaged(long StructureId, int Depleted, bool OverThreshold, SimStructureAttack? Attack = null) : SimMessage;
+
+public sealed record SimStructureAttack(long AggressorId, int State, double Shield, double Armor, double Hull);
 
 /// <summary>The host takes a structure out of space (protocol 59); a body that is not a structure is left alone.</summary>
 public sealed record SimRemoveStructure(long StructureId) : SimMessage;

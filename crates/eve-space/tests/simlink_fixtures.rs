@@ -1770,6 +1770,13 @@ fn message_of(case: &Value) -> Message {
                 _ => Some(eve_space::health::Layer::Structure),
             },
             over_threshold: case["overThreshold"].as_bool().unwrap(),
+            attack: case.get("attack").map(|attack| eve_space::link::StructureAttack {
+                aggressor_id: wide(attack, "aggressorId"),
+                state: attack["state"].as_i64().unwrap() as i32,
+                shield: attack["shield"].as_f64().unwrap(),
+                armor: attack["armor"].as_f64().unwrap(),
+                hull: attack["hull"].as_f64().unwrap(),
+            }),
         },
         "TetherPolicy" => Message::TetherPolicy {
             session_id: wide(case, "sessionId") as u64,

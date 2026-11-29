@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 107;
+    public const ushort ProtocolVersion = 108;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1755,7 +1755,16 @@ public static partial class SimCodec
                     {
                         throw new SimLinkException(SimLinkError.BadValue, "structure layer");
                     }
-                    message = new SimStructureDamaged(structure, depleted, ReadFlag(ref r, "structure damage"));
+                    var overThreshold = ReadFlag(ref r, "structure damage");
+                    SimStructureAttack? attack = null;
+                    if (r.Remaining > 0)
+                    {
+                        attack = new SimStructureAttack(r.I64(), r.I32(), r.F64(), r.F64(), r.F64());
+                        if (attack.AggressorId <= 0 || !(attack.Shield is >= 0 and <= 1
+                            && attack.Armor is >= 0 and <= 1 && attack.Hull is >= 0 and <= 1))
+                            throw new SimLinkException(SimLinkError.BadValue, "structure attack");
+                    }
+                    message = new SimStructureDamaged(structure, depleted, overThreshold, attack);
                     break;
                 }
             case Kind.RemoveStructure:

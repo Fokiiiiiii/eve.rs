@@ -579,9 +579,38 @@ impl Scene {
             kinematics.radius.max(1.0)
         };
         let applied = missile.spec.applied(missile.raw_damage, signature, length(vec(kinematics.velocity)));
-        // a structure takes the warhead in its layers (the host hears of an emptied one); no pilot is told, and no dot applies
         let Some(target_session) = target.session else {
-            return self.damage_structure(missile.target, applied, at);
+            let shooter = &missile.shooter;
+            let player = !is_npc_session(shooter.session);
+            let (mut out, taken) = self.damage_structure_from(
+                missile.target,
+                applied,
+                at,
+                if player { shooter.owner_id } else { 0 },
+            );
+            let same_ship = self
+                .pilots
+                .get(&shooter.session)
+                .is_some_and(|pilot| pilot.ship.spec.ship_id == shooter.ship_id)
+                || self.controlled_structure_id(shooter.session) == Some(shooter.ship_id);
+            if let Some(taken) = taken.filter(|_| player && same_ship) {
+                out.push(Out::Notify {
+                    session: shooter.session,
+                    name: "OnDamageMessage",
+                    id_type: "clientID",
+                    args: vec![crate::weapons::quality_message(
+                        true,
+                        shooter.ship_id,
+                        missile.target,
+                        shooter.weapon_type_id,
+                        taken,
+                        applied,
+                        if applied.iter().sum::<f64>() > 0.0 { 3 } else { 0 },
+                        shooter.owner_id,
+                    )],
+                });
+            }
+            return out;
         };
         let (mut out, hit) = self.damage(missile.target, applied, at);
         self.tournament_metrics.record(

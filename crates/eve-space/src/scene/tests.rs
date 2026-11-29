@@ -3841,7 +3841,7 @@ fn a_hit_on_a_structure_is_cut_to_its_layers_limit_each_second_and_an_emptied_sh
 
     let told = scene.damage_structure(STRUCTURE, [1_000.0, 0.0, 0.0, 0.0], NOON);
     assert!(
-        told.iter().any(|o| matches!(o, Out::StructureDamaged { structure_id, over_threshold: true, depleted: None } if *structure_id == STRUCTURE)),
+        told.iter().any(|o| matches!(o, Out::StructureDamaged { structure_id, over_threshold: true, depleted: None, attack: None } if *structure_id == STRUCTURE)),
         "a shield that took 400 in a second is above its pause: {told:?}"
     );
     assert_eq!(shield(&scene, NOON), 0.6, "a hit of 1000 takes the shield's 400 of this second");
@@ -4033,6 +4033,11 @@ fn a_docked_controller_observes_the_real_structure_and_is_released_when_it_is_re
 
     let bound = scene.bind(SESSION, NOON);
     assert_eq!(ego_in_state(&bound), Some(crate::wire::id(STRUCTURE)));
+    for out in &bound {
+        if let Out::Notify { name: "DoDestinyUpdate", args, .. } = out {
+            assert!(matches!(&args[..], [Value::List(actions), Value::Bool(_)] if !actions.is_empty()));
+        }
+    }
     assert_eq!(
         structure_damage_in_state(&bound, STRUCTURE),
         Some(crate::payload::damage_state(&scene.structure_health[&STRUCTURE].state_at(NOON), NOON)),

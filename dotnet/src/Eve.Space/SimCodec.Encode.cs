@@ -1793,6 +1793,14 @@ private static void WriteStructureDamageCorrelation(
                 w.I64(m.StructureId);
                 w.U8((byte)m.Depleted);
                 w.U8(m.OverThreshold ? (byte)1 : (byte)0);
+                if (m.Attack is { } attack)
+                {
+                    w.I64(attack.AggressorId);
+                    w.I32(attack.State);
+                    w.F64(attack.Shield);
+                    w.F64(attack.Armor);
+                    w.F64(attack.Hull);
+                }
                 break;
             case SimPlaceWormhole m:
                 if (!(double.IsFinite(m.Radius) && m.Radius >= 0 && double.IsFinite(m.DestinationRadius) && m.DestinationRadius >= 0

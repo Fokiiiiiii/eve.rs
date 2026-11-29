@@ -1756,7 +1756,26 @@ impl Message {
                     _ => return Err(DecodeError::BadValue("structure layer")),
                 };
                 let over_threshold = read_flag(&mut r, "structure damage")?;
-                Message::StructureDamaged { structure_id, depleted, over_threshold }
+                let attack = if r.data.is_empty() {
+                    None
+                } else {
+                    let attack = StructureAttack {
+                        aggressor_id: r.i64()?,
+                        state: r.i32()?,
+                        shield: r.f64()?,
+                        armor: r.f64()?,
+                        hull: r.f64()?,
+                    };
+                    if attack.aggressor_id <= 0
+                        || [attack.shield, attack.armor, attack.hull]
+                            .iter()
+                            .any(|fraction| !(0.0..=1.0).contains(fraction))
+                    {
+                        return Err(DecodeError::BadValue("structure attack"));
+                    }
+                    Some(attack)
+                };
+                Message::StructureDamaged { structure_id, depleted, over_threshold, attack }
             }
             kind::PLACE_WORMHOLE => {
                 let wormhole_id = r.i64()?;

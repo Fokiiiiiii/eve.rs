@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 107;
+pub const PROTOCOL_VERSION: u16 = 108;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
 /// occupier, 0 for none) and its next point time (a FILETIME, 0 for none) are the dynamic slim fields the client reads from it.
@@ -357,6 +357,16 @@ pub struct StructurePlacement {
     pub modules: Vec<StructureModule>,
     /// The refinery moon its Standup Moon Drill aims at; zero means no profile is set.
     pub closest_moon_id: i64,
+}
+
+/// A player hit that begins an attack on the structure's active layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StructureAttack {
+    pub aggressor_id: i64,
+    pub state: i32,
+    pub shield: f64,
+    pub armor: f64,
+    pub hull: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1623,6 +1633,7 @@ pub enum Message {
         structure_id: i64,
         depleted: Option<Layer>,
         over_threshold: bool,
+        attack: Option<StructureAttack>,
     },
     PlaceProbe(Box<ProbePlacement>),
     /// The host takes a scanner probe out of space (protocol 45); a deployable that is not a probe, or not in space, is left alone.

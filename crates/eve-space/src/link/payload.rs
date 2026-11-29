@@ -1748,7 +1748,7 @@ impl Message {
             }
             Self::RemoveWormhole { wormhole_id } => out.extend_from_slice(&wormhole_id.to_le_bytes()),
             Self::RemoveStructure { structure_id } => out.extend_from_slice(&structure_id.to_le_bytes()),
-            Self::StructureDamaged { structure_id, depleted, over_threshold } => {
+            Self::StructureDamaged { structure_id, depleted, over_threshold, attack } => {
                 out.extend_from_slice(&structure_id.to_le_bytes());
                 out.push(match depleted {
                     None => 0,
@@ -1757,6 +1757,13 @@ impl Message {
                     Some(Layer::Structure) => 3,
                 });
                 out.push(u8::from(*over_threshold));
+                if let Some(attack) = attack {
+                    out.extend_from_slice(&attack.aggressor_id.to_le_bytes());
+                    out.extend_from_slice(&attack.state.to_le_bytes());
+                    for fraction in [attack.shield, attack.armor, attack.hull] {
+                        out.extend_from_slice(&fraction.to_le_bytes());
+                    }
+                }
             }
             Self::SetStructureState { solar_system_id, structure_id, status } => {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());

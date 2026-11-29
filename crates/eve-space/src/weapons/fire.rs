@@ -216,9 +216,16 @@ impl Scene {
             }
             out.extend(self.damage_ship(session, effect.module_type, target, damage, at));
         }
-        // the structures in its range take the blast in their layers (the host hears of an emptied layer); a structure is not a pilot, so no one is aggressed
+        let shooter = Shooter {
+            reporter: session,
+            attacker_ship: attacker_id,
+            aggressor_ship: attacker_id,
+            owner,
+            weapon: effect.module_type,
+        };
+        let shot = Shot { hit: true, wrecking: false, quality: 1.0, chance_to_hit: 1.0, roll: 0.0, damage };
         for structure in self.structures_in_range(session, range) {
-            out.extend(self.damage_structure(structure, damage, at));
+            out.extend(self.damage_structure_for_shot(shooter, structure, &shot, at));
         }
         out
     }
@@ -466,10 +473,54 @@ impl Scene {
         };
         let roll = self.rng.random();
         let shot = resolve_shot(turret, &attacker, &target, roll);
-        if !shot.hit {
+        let Some(attacker_ship) = self
+            .controlled_structure_id(session)
+            .or_else(|| self.pilots.get(&session).map(|pilot| pilot.ship.spec.ship_id))
+        else {
             return Vec::new();
+        };
+        let reporter = self.controller_of_drone(session).unwrap_or(session);
+        let shooter = Shooter {
+            reporter,
+            attacker_ship,
+            aggressor_ship: if reporter == session { attacker_ship } else { self.ship_id_of(reporter) },
+            owner: self.combat_owner(session),
+            weapon: turret.weapon_type_id,
+        };
+        self.damage_structure_for_shot(shooter, effect.target_id, &shot, at)
+    }
+
+    fn damage_structure_for_shot(
+        &mut self,
+        shooter: Shooter,
+        target_id: i64,
+        shot: &Shot,
+        at: i64,
+    ) -> Vec<Out> {
+        let npc = shooter.reporter == 0 || is_npc_session(shooter.reporter);
+        let (mut out, applied) = if shot.hit {
+            let aggressor = if npc { 0 } else { self.combat_owner(shooter.reporter) };
+            self.damage_structure_from(target_id, shot.damage, at, aggressor)
+        } else {
+            (Vec::new(), self.struck_structure(target_id).then_some(0.0))
+        };
+        if let Some(amount) = applied.filter(|_| !npc) {
+            out.push(Out::Notify {
+                session: shooter.reporter,
+                name: "OnDamageMessage",
+                id_type: "clientID",
+                args: vec![damage_message(
+                    true,
+                    shooter.attacker_ship,
+                    target_id,
+                    shooter.weapon,
+                    amount,
+                    shot,
+                    shooter.owner,
+                )],
+            });
         }
-        self.damage_structure(effect.target_id, shot.damage, at)
+        out
     }
 
     /// A shot lands on the ship of `target`: its damage is taken (whoever sees it is told its damage state), the shot is an offensive act (the crimewatch
@@ -672,11 +723,7 @@ impl Scene {
                 signature_radius: body.radius,
             };
             let struck = explosion(&aoe, raw_damage, &target);
-            return if struck.hit {
-                self.damage_structure(target_id, struck.damage, now)
-            } else {
-                Vec::new()
-            };
+            return self.damage_structure_for_shot(shooter, target_id, &struck, now);
         }
         Vec::new()
     }

@@ -65,19 +65,26 @@ public sealed class StructureControlBackend
         await _gate.WaitAsync(token);
         try
         {
+            var controlling = session.GetInt("shipid") == structureId;
             if (session.CharacterId is not { } character || session.GetInt("corpid") is not > 0
-                || !_space.IsStructureObserver(session) || _space.IsInSpace(session)
-                || session.DockedLocationId != structureId || session.GetInt("shipid") != structureId)
+                || session.DockedLocationId != structureId || session.GetInt("structureid") != structureId
+                || (controlling ? !_space.IsStructureObserver(session) : _space.IsInSpace(session)))
                 return new NothingHappened();
             return await ships.MoveAsync(character, itemId, structureId, structureId, flag, null, token,
                 sourceOwnerId: flag == ItemFlags.Hangar ? session.GetInt("corpid") : null,
                 structureFitting: async (personal, item, cancellation) =>
                 {
-                    if (await readModel.DogmaAsync(session, personal, cancellation) is not { } snapshot)
-                        return null;
                     await _statics.EnsureTypesAsync([item.TypeId], cancellation);
-                    if (_statics.Type(item.TypeId) is { } type && Slots.FamilyOfType(type) == SlotFamily.Service)
-                        CheckServiceFitting(session, snapshot, type, flag, systems);
+                    var type = _statics.Type(item.TypeId);
+                    var service = type is not null && Slots.FamilyOfType(type) == SlotFamily.Service;
+                    if (!controlling && (!service || (flag == ItemFlags.Hangar
+                        ? Slots.FamilyOfFlag(item.Flag) != SlotFamily.Service
+                        : flag is not { } slot || Slots.FamilyOfFlag(slot) != SlotFamily.Service)))
+                        return null;
+                    if (await readModel.ServiceFittingDogmaAsync(session, personal, cancellation) is not { } snapshot)
+                        return null;
+                    if (service)
+                        CheckServiceFitting(session, snapshot, type!, flag, systems);
                     return snapshot;
                 });
         }

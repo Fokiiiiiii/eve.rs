@@ -14,6 +14,31 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public async Task Hangar_dirt_lookup_can_finish_while_a_docked_GM_move_is_changing_the_session()
+    {
+        const int oldStationId = 60_015_249;
+        const int destinationSystemId = 30_000_142;
+        const int shipId = 900_001;
+        using var timers = new Eve.Scheduler.LocalTimers();
+        using var space = new SpaceSessions(DispatchProxy.Create<ISimulation, InertWormholeSimulation>(), null!, null!,
+            new StationCatalog([]), new SolarSystemCatalog([]), () => FixedNowMs, localTimers: timers);
+        Start(configure: registry => registry.Register(new ShipService(space, () => FixedNowMs)),
+            sessionOpened: session =>
+            {
+                session.Set("solarsystemid", new PyInt(destinationSystemId));
+                session.Set("shipid", new PyInt(shipId));
+            });
+        var (front, open) = await OpenFrontAsync();
+
+        var result = Assert.IsType<PyTuple>(await HostRpcAsync(front, open, 1, "ship", "MachoBindObject",
+            Py.Tuple(new PyInt(oldStationId), new PyInt(15)),
+            Py.Tuple(new PyStr("GetDirtTimestamp"), Py.Tuple(new PyInt(shipId)), PyNone.Instance)));
+
+        Assert.IsType<PySubStruct>(result.Items[0]);
+        Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(FixedNowMs)), result.Items[1]);
+    }
+
+    [Fact]
     public async Task Ship_launch_from_container_forwards_client_ids_and_returns_none_over_the_bound_host_route()
     {
         const int solarSystemId = 30_000_142;

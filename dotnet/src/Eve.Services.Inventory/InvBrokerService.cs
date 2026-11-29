@@ -1578,6 +1578,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             || IdOf(call.Arg(0)) is not { } itemId
             || context.Kind == Kind.Space)
             return None;
+        if (!fitting && await IsDockedServiceFittingMoveAsync(call, context, source, itemId, flag))
+            return await MoveControlledFitItemAsync(call, context, character, itemId, flag);
         if (context.Kind == Kind.Structure && (bayFlag || withdrawFromStructure)
             && await ControlledStructureAsync(call.Session, context.ItemId, call.Cancellation) is null)
             throw StructureBayAccessDenied();

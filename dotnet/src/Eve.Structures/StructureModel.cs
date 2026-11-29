@@ -187,7 +187,9 @@ public abstract record StructureEvent;
 public sealed record AnchorPlaced : StructureEvent;
 
 /// <summary>A layer took damage. <paramref name="Depleted"/>: the layer is gone. <paramref name="PausesRepair"/>: the layer took at least the pause threshold (10 percent of its per-second damage cap) in one second.</summary>
-public sealed record Damaged(StructureLayer Layer, bool Depleted, bool PausesRepair) : StructureEvent;
+public sealed record Damaged(StructureLayer Layer, bool Depleted, bool PausesRepair, StructureAttackHit? Attack = null) : StructureEvent;
+
+public sealed record StructureAttackHit(long AggressorId, int State, double Shield, double Armor, double Hull);
 
 /// <summary>The clock passed a deadline of the structure: apply everything that is due.</summary>
 public sealed record TimerDue : StructureEvent;

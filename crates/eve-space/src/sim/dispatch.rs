@@ -195,8 +195,8 @@ impl Sim {
                 Message::ShipForceFieldHarmonic { session_id: session, ship_id, harmonic }
             }
             Out::DeployedLit { placement, .. } => Message::Deployed(placement),
-            Out::StructureDamaged { structure_id, depleted, over_threshold } => {
-                Message::StructureDamaged { structure_id, depleted, over_threshold }
+            Out::StructureDamaged { structure_id, depleted, over_threshold, attack } => {
+                Message::StructureDamaged { structure_id, depleted, over_threshold, attack }
             }
             Out::Arrived { session, belt_id, position } => Message::Arrived {
                 session_id: session,

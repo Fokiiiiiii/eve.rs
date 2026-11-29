@@ -19,6 +19,7 @@ pub struct StructureHit {
     pub depleted: Option<Layer>,
     pub emptied: Vec<Layer>,
     pub over_threshold: bool,
+    pub taken: Layers,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,7 +108,12 @@ impl StructureHealth {
         let over_threshold =
             self.taken.iter().zip(self.limits.repair_pause).any(|(taken, pause)| *taken >= pause);
         let emptied = emptied(&applied);
-        Some(StructureHit { depleted: emptied.last().copied(), emptied, over_threshold })
+        Some(StructureHit {
+            depleted: emptied.last().copied(),
+            emptied,
+            over_threshold,
+            taken: applied.taken,
+        })
     }
 }
 

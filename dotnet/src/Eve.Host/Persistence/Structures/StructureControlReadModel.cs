@@ -28,12 +28,24 @@ public sealed class StructureControlReadModel(
             : null;
     }
 
-    public async ValueTask<ShipSnapshot?> DogmaAsync(
-        ClientSession session, ShipSnapshot personal, CancellationToken cancellationToken)
+    public ValueTask<ShipSnapshot?> DogmaAsync(
+        ClientSession session, ShipSnapshot personal, CancellationToken cancellationToken) =>
+        ReadDogmaAsync(session, personal, false, cancellationToken);
+
+    internal ValueTask<ShipSnapshot?> ServiceFittingDogmaAsync(
+        ClientSession session, ShipSnapshot personal, CancellationToken cancellationToken) =>
+        ReadDogmaAsync(session, personal, true, cancellationToken);
+
+    internal async ValueTask<bool> CanManageDockedServicesAsync(ClientSession session, long structureId, CancellationToken cancellationToken) =>
+        session.CharacterId is { } character
+        && await ReadAsync(session, character, structureId, cancellationToken, allowDockedServices: true) is not null;
+
+    private async ValueTask<ShipSnapshot?> ReadDogmaAsync(
+        ClientSession session, ShipSnapshot personal, bool allowDockedServices, CancellationToken cancellationToken)
     {
         if (session.CharacterId is not { } character || personal.Character.Id != character
             || session.GetInt("structureid") is not { } structureId
-            || await ReadAsync(session, character, structureId, cancellationToken) is not { } read)
+            || await ReadAsync(session, character, structureId, cancellationToken, allowDockedServices) is not { } read)
             return null;
         var slots = read.Contents.Where(item => Slots.IsSlotFlag(item.Flag)).OrderBy(item => item.Flag).ThenBy(item => item.Id).ToArray();
         var mutations = await items.Mutations.GetManyAsync(slots.Select(item => item.Id).ToArray(), cancellationToken);
@@ -122,20 +134,26 @@ public async Task<long?> ControlLeaseGenerationAsync(
         new(record.Snapshot.StructureId, record.TypeId, record.OwnerCorporationId, record.SolarSystemId, 0, 1, true, record.Name);
 
     private async Task<(StructureRecord Record, IReadOnlyList<Item> Contents)?> ReadAsync(
-        ClientSession session, long character, long structureId, CancellationToken cancellationToken)
+        ClientSession session, long character, long structureId, CancellationToken cancellationToken, bool allowDockedServices = false)
     {
-        if (session.SessionId <= 0 || structureId <= 0 || session.GetInt("shipid") != structureId
-            || session.GetInt("structureid") != structureId)
+        var controlling = session.GetInt("shipid") == structureId;
+        if (session.SessionId <= 0 || structureId <= 0 || session.GetInt("structureid") != structureId
+            || !controlling && (!allowDockedServices || session.DockedLocationId != structureId
+                || ((session.GetInt("corprole") ?? 0) & Eve.Corporations.CorporationRoles.StationManager) == 0))
             return null;
         if (!await hasSetting(character, structureId, StructureControlBackend.DefenseCanControlStructure, cancellationToken))
             return null;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        var pilot = await pilots.GetBySessionAsync(connection, transaction, session.SessionId, cancellationToken);
-        if (pilot is null || pilot.CharacterId != character || pilot.StructureId != structureId || pilot.SessionId != session.SessionId)
-            return null;
+        if (controlling)
+        {
+            var pilot = await pilots.GetBySessionAsync(connection, transaction, session.SessionId, cancellationToken);
+            if (pilot is null || pilot.CharacterId != character || pilot.StructureId != structureId || pilot.SessionId != session.SessionId)
+                return null;
+        }
         var record = await structures.GetAsync(connection, transaction, structureId, false, cancellationToken);
-        if (record is null || record.Snapshot.DestroyedMs != 0 || record.OwnerCorporationId <= 0 || record.SolarSystemId <= 0)
+        if (record is null || record.Snapshot.DestroyedMs != 0 || record.OwnerCorporationId <= 0 || record.SolarSystemId <= 0
+            || !controlling && session.GetInt("corpid") != record.OwnerCorporationId)
             return null;
         var contents = await items.InContainerAsync(connection, transaction, structureId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);

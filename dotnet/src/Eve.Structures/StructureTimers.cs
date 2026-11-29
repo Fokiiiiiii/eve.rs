@@ -19,6 +19,9 @@ public sealed record StructureStateChanged(long StructureId, int SolarSystemId, 
 /// <summary>The payload of <c>structure.anchored</c> (<c>StructureAnchorAuthority.AnchoredTopic</c>): an Upwell structure was anchored from an item of the pilot's ship.</summary>
 public sealed record StructureAnchored(long StructureId, int SolarSystemId, int TypeId, long OwnerCorporationId);
 
+public sealed record StructureUnderAttack(long StructureId, int SolarSystemId, int TypeId, long OwnerCorporationId,
+    int State, long RepairStartedMs, StructureAttackHit Hit);
+
 /// <summary>The payload of <see cref="StructureTimers.ServiceChangedTopic"/>: a service module went online (<c>OnlineSinceMs</c> is when) or offline (0).</summary>
 public sealed record StructureServiceChanged(long StructureId, int SolarSystemId, int ServiceId, int State, long OnlineSinceMs);
 
@@ -34,6 +37,7 @@ public sealed class StructureTimers
 {
     public const string JobKind = "structure.timer";
     public const string StateChangedTopic = "structure.state_changed";
+    public const string UnderAttackTopic = "structure.under_attack";
     public const string ServiceChangedTopic = "structure.service_changed";
     public const string ServiceModulesOfflinedTopic = "structure.service_modules_offlined";
 
@@ -119,6 +123,16 @@ public sealed class StructureTimers
                 $"structure:{structureId}", cancellationToken);
         }
         await PublishServiceModulesOfflinedAsync(connection, transaction, structureId, offlinedModuleIds, cancellationToken);
+        if (e is Damaged { Depleted: false, Attack: { } hit } && transition.Refusal is null
+            && hit.State == record.Snapshot.State && transition.Next.State == hit.State
+            && record.OwnerCorporationId > 0)
+        {
+            // A running repair can extend without opening a new notification window.
+            var repairStart = transition.Next.StateEndsMs > 0 ? transition.Next.StateStartedMs : 0;
+            await _events.PublishInTransactionAsync(connection, transaction, UnderAttackTopic,
+                new StructureUnderAttack(structureId, record.SolarSystemId, record.TypeId, record.OwnerCorporationId,
+                    hit.State, repairStart, hit), $"structure:{structureId}", cancellationToken);
+        }
         await ScheduleAsync(connection, transaction, transition.Next, rules, cancellationToken);
         return transition;
     }

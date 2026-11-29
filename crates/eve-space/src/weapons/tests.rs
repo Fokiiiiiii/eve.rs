@@ -2576,6 +2576,40 @@ fn a_structure_out_of_a_turret_lock_or_not_in_space_is_not_shot_at() {
 }
 
 #[test]
+fn player_turret_hits_on_a_structure_reach_the_combat_log_and_report_the_shield_threshold_once() {
+    let (mut scene, _, now) = duel();
+    structure_ahead(&mut scene, PLAYER, 62_000.0, 1_000.0, now);
+    let now = lock_target(&mut scene, PLAYER, SHIP_STRUCTURE, now);
+    let effect = laser_effect(SHIP_STRUCTURE, turret([32.0, 0.0, 0.0, 0.0], 100.0, 40.0, 20_000.0, 1_000.0));
+    let mut attacks = Vec::new();
+    for cycle in 0..4 {
+        let out = scene.fire_turret(PLAYER, &effect, now + cycle * SECOND);
+        let mut messages = out.iter().filter_map(|item| match item {
+            Out::Notify { session: PLAYER, name: "OnDamageMessage", args, .. } => Some(args),
+            _ => None,
+        });
+        let Some([Value::Dict(fields)]) = messages.next().map(Vec::as_slice) else {
+            panic!("expected a combat message for cycle {cycle}: {out:?}");
+        };
+        assert!(fields.contains(&(crate::wire::text("target"), crate::wire::id(SHIP_STRUCTURE))));
+        assert!(
+            fields
+                .iter()
+                .any(|(key, value)| *key == crate::wire::text("damage") && *value != crate::wire::int(0))
+        );
+        assert!(messages.next().is_none());
+        attacks.extend(out.into_iter().filter_map(|item| match item {
+            Out::StructureDamaged { attack, .. } => attack,
+            _ => None,
+        }));
+    }
+    assert_eq!(attacks.len(), 1);
+    assert_eq!(attacks[0].aggressor_id, spec().character_id);
+    assert!((0.0..0.95).contains(&attacks[0].shield));
+    assert_eq!((attacks[0].armor, attacks[0].hull), (1.0, 1.0));
+}
+
+#[test]
 fn a_missile_flown_at_a_structure_lands_on_it_and_its_warhead_takes_the_shield() {
     let (mut scene, npc, now) = duel();
     structure_ahead(&mut scene, npc, 62_000.0, 1.0, now);

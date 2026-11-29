@@ -340,7 +340,12 @@ pub enum Out {
     /// A cynosural field was lit by the ship of `session`: the host keeps its record (`Message::Deployed`).
     DeployedLit { session: SessionId, placement: Box<crate::link::DeployedPlacement> },
     /// A hit emptied a layer of a structure or paused its repair; the host decides what that means (protocol 60).
-    StructureDamaged { structure_id: i64, depleted: Option<crate::health::Layer>, over_threshold: bool },
+    StructureDamaged {
+        structure_id: i64,
+        depleted: Option<crate::health::Layer>,
+        over_threshold: bool,
+        attack: Option<crate::link::StructureAttack>,
+    },
     /// A tether transition; the host owns its client FX and access policy (protocol 62).
     TetherChanged { session: SessionId, previous_structure_id: i64, structure_id: i64, repairing: bool },
     /// A pilot's ship harmonic changed in the simulation; the host keeps the ship's slim harmonic in step with it (protocol 105).

@@ -148,18 +148,25 @@ public sealed partial class ShipService(
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
         var place = Binding.PlaceOf(call.Arg(0));
-        if (place is null || (call.Session.GetInt("stationid") != place && call.Session.GetInt("solarsystemid") != place
-            && (space.IsInSpace(call.Session) || call.Session.GetInt("structureid") != place)))
+        var atRequestedPlace = place is > 0 && (call.Session.GetInt("stationid") == place
+            || call.Session.GetInt("solarsystemid") == place
+            || call.Session.GetInt("structureid") == place && !space.IsInSpace(call.Session));
+        var nested = call.Arg(1) as PyTuple;
+        var method = nested is { Items.Count: > 0 } ? JsSemantics.StringValue(nested.Items[0]) : null;
+        // The old hangar can finish loading after a move has changed the session location.
+        var readsActiveShipDirt = place is > 0 && method == "GetDirtTimestamp"
+            && nested is { Items: [_, PyTuple { Items: [var ship] }, ..] }
+            && IdOf(ship) is > 0 && IdOf(ship) == call.Session.GetInt("shipid");
+        if (!atRequestedPlace && !readsActiveShipDirt)
         {
-            if (call.Arg(1) is PyTuple { Items.Count: > 0 } nested
-                && JsSemantics.StringValue(nested.Items[0]) is "Board" or "ActivateShip" or "BoardStoredShip" or "LeaveShip" or "Eject")
+            if (method is "Board" or "ActivateShip" or "BoardStoredShip" or "LeaveShip" or "Eject")
                 throw MachoErrors.ThrowUserError("DeniedShipChanged");
             return None;
         }
         var (bound, oid) = _binding.Bind(call.Session);
         try
         {
-            if (call.Session.GetInt("stationid") is null)
+            if (atRequestedPlace && call.Session.GetInt("stationid") is null)
                 await space.RefreshSelfDestructCountdownAsync(call.Session, call.Cancellation);
             return Py.Tuple(bound, await Binding.NestedAsync(this, call, oid));
         }

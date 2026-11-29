@@ -47,7 +47,8 @@ internal sealed class PersistenceTransactionMailbox
         JsonObject data,
         CancellationToken cancellationToken = default,
         EventContext? context = null,
-        long? createdFileTime = null)
+        long? createdFileTime = null,
+        bool emitLive = true)
     {
 
         if (senderId < 0) throw new ArgumentOutOfRangeException(nameof(senderId));
@@ -149,8 +150,9 @@ internal sealed class PersistenceTransactionMailbox
                         throw new InvalidOperationException("The committed notification could not update the mailbox cache.");
                 }
 
-                foreach (var (recipientId, notificationId) in liveNotifications)
-                    _sendNotification(recipientId, WireArguments(notificationId, typeId, senderId, created, data));
+                if (emitLive)
+                    foreach (var (recipientId, notificationId) in liveNotifications)
+                        _sendNotification(recipientId, WireArguments(notificationId, typeId, senderId, created, data));
                 return Task.CompletedTask;
             }
             if (context is null)

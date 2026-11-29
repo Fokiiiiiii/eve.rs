@@ -373,6 +373,10 @@ internal sealed partial class CharacterServicesComposition
             source, structureStore, moonExtractionStore, characters, mailbox).Subscribe(foundations.Events);
         new Eve.Host.Persistence.Structures.ReinforcementChangedNotifications(characters, mailbox)
             .Subscribe(foundations.Events);
+        new Eve.Host.Persistence.Structures.StructureAttackNotifications(characters,
+            async (id, token) => (await corporations.GetAsync(id, token))?.Name,
+            async (id, token) => (await corporations.AllianceAsync(id, token))?.Name,
+            mailbox).Subscribe(foundations.Events);
         new Eve.Host.Persistence.Sovereignty.EntosisOwnerNotifications(
             async (allianceId, ct) => (await corporations.AllianceMembersAsync(allianceId, ct)).Select(member => member.CorporationId).ToArray(),
             characters, mailbox).Subscribe(foundations.Events);

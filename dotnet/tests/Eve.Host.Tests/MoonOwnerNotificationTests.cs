@@ -1,10 +1,15 @@
 using System.Text.Json.Nodes;
 using Eve.Characters;
 using Eve.Data;
+using Eve.Events;
 using Eve.GameStore;
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Host.Persistence.Mail;
 using Eve.Host.Persistence.Structures;
+using Eve.Scheduler;
+using Eve.Services;
+using Eve.Services.Core;
 using Eve.Structures;
 using Npgsql;
 using Xunit;
@@ -24,6 +29,63 @@ public sealed class MoonOwnerNotificationTests
     private const long StartMs = 1_700_000_000_000;
     private const long NowMs = 1_700_000_123_456;
     private const long DurationSeconds = MoonExtractions.MinimumDurationSeconds;
+
+    private sealed class AttackRules : IStructureRulesSource
+    {
+        public StructureRules RulesOf(int typeId, int solarSystemId) => StructureRules.Of(StructureSize.Medium, SecurityBand.HighSec);
+    }
+
+    [PgFact]
+    public async Task An_attack_from_the_owner_corporation_is_persisted_once_per_repair_window_and_read_through_notification_mgr()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await DurableScheduler.MigrateAsync(fixture.Source, fixture.MailSchema);
+        await EventBus.MigrateAsync(fixture.Source, fixture.MailSchema);
+        var scheduler = new DurableScheduler(fixture.Source, () => NowMs, null, fixture.MailSchema);
+        var bus = new EventBus(fixture.Source, scheduler, null, fixture.MailSchema);
+        var mailbox = fixture.CreateMailbox();
+        new StructureAttackNotifications(fixture.Characters,
+            (id, _) => Task.FromResult<string?>(id == CorporationId ? "Test Corporation" : null),
+            (_, _) => Task.FromResult<string?>(null), mailbox).Subscribe(bus);
+        await bus.PumpAsync();
+        var timers = new StructureTimers(fixture.Structures, scheduler, bus, new AttackRules());
+        timers.Register();
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await fixture.Structures.SaveAsync(connection, transaction, new StructureSnapshot
+            {
+                StructureId = StructureId, State = StructureState.ShieldVulnerable, StateStartedMs = StartMs,
+                Upkeep = UpkeepState.FullPower, OnlineServices = 1,
+            });
+            var attack = new Damaged(StructureLayer.Shield, false, false,
+                new StructureAttackHit(fixture.ActorCharacterId, StructureState.ShieldVulnerable, 0.9375, 1, 1));
+            var transition = Assert.IsType<StructureTransition>(await timers.ApplyAsync(connection, transaction, StructureId, attack));
+            Assert.True(transition.Next.StateEndsMs > NowMs);
+            await timers.ApplyAsync(connection, transaction, StructureId, attack);
+            await transaction.CommitAsync();
+        }
+        await bus.PumpAsync();
+
+        var notifications = new NotificationMgrService(async (id, _) => await fixture.ReadPersistedBoxAsync(id), () => NowMs);
+        async Task<PyList> ReadAsync(long characterId) => Assert.IsType<PyList>(await ((IService)notifications).CallAsync(new ServiceCall
+        {
+            Session = new ClientSession { CharacterId = characterId }, Method = "GetAllNotifications", Args = [new PyInt(0)],
+        }));
+        foreach (var recipient in new[] { fixture.ActorCharacterId, fixture.OfflineCharacterId })
+        {
+            var row = Assert.IsType<PyObject>(Assert.Single((await ReadAsync(recipient)).Items));
+            var fields = Assert.IsType<PyDict>(row.Args).Entries;
+            PyValue Field(string name) => Assert.Single(fields, entry => JsSemantics.StringValue(entry.Key) == name).Value;
+            Assert.Equal(new PyInt(184), Field("typeID"));
+            Assert.Equal(new PyInt(CorporationId), Field("senderID"));
+            var data = Assert.IsType<PyDict>(Field("data")).Entries;
+            Assert.Equal(new PyReal(93.75), Assert.Single(data, entry => JsSemantics.StringValue(entry.Key) == "shieldPercentage").Value);
+            Assert.Equal(new PyInt(fixture.ActorCharacterId), Assert.Single(data, entry => JsSemantics.StringValue(entry.Key) == "charID").Value);
+        }
+        Assert.Empty((await ReadAsync(fixture.ForeignCharacterId)).Items);
+        Assert.Empty(fixture.LiveRecipientIds);
+    }
 
     [Fact]
     public async Task Moon_event_notifications_match_client_data_and_only_reach_owner_corporation_characters()
@@ -233,6 +295,7 @@ public sealed class MoonOwnerNotificationTests
         }
 
         public NpgsqlDataSource Source => _source;
+        public string MailSchema => _mailSchema;
         public SemaphoreSlim MutationGate => _mutationGate;
         public PersistenceStore MailStore { get; }
         public OwnerSession MailOwner { get; private set; }
@@ -339,9 +402,8 @@ public sealed class MoonOwnerNotificationTests
             CreateWorker();
         }
 
-        private void CreateWorker()
-        {
-            var mailbox = new PersistenceTransactionMailbox(
+        public PersistenceTransactionMailbox CreateMailbox() =>
+            new(
                 _source, MailStore, MailCache, MailOwner, _mutationGate, () => NowMs,
                 (recipient, arguments) =>
                 {
@@ -353,8 +415,9 @@ public sealed class MoonOwnerNotificationTests
                         LivePayloads.Add((recipient, arguments));
                     }
                 });
-            Worker = new MoonOwnerNotifications(_source, Structures, Extractions, Characters, mailbox);
-        }
+
+        private void CreateWorker() =>
+            Worker = new MoonOwnerNotifications(_source, Structures, Extractions, Characters, CreateMailbox());
 
         private static NewCharacter NewCharacter(string name, long corporationId) =>
             new(1, name, 0, 1, 1, 1, 1, 1373, corporationId, null,

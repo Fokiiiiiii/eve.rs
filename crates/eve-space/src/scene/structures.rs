@@ -6,7 +6,7 @@ use eve_destiny::Vec3;
 
 use super::{Out, Scene, SessionId};
 use crate::health::{Damage, StructureHealth};
-use crate::link::StructurePlacement;
+use crate::link::{StructureAttack, StructurePlacement};
 use crate::payload;
 use crate::world::{Body, BodyKind, Detail, ORBITAL_CATEGORY, STRUCTURE_CATEGORY, StructureStatus};
 
@@ -306,32 +306,80 @@ impl Scene {
     /// A hit on a structure of this system: its layers take what the hit does, cut to the per-second limit of the layer it lands in. Told to the host
     /// when a layer is emptied or a layer's repair is paused in this second (`StructureDamaged`). A structure not in space is left alone.
     pub(crate) fn damage_structure(&mut self, structure_id: i64, raw: Damage, now: i64) -> Vec<Out> {
+        self.damage_structure_from(structure_id, raw, now, 0).0
+    }
+
+    pub(crate) fn damage_structure_from(
+        &mut self,
+        structure_id: i64,
+        raw: Damage,
+        now: i64,
+        aggressor_id: i64,
+    ) -> (Vec<Out>, Option<f64>) {
         let Some(index) = self.structure_index(structure_id) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let body = &self.system.bodies[index];
         if body.group_id == FW_INFRASTRUCTURE_HUB_GROUP_ID
             && !matches!(&body.detail, Detail::Structure { status, .. } if status.state == FW_CONTROL_BUNKER_VULNERABLE_STATE)
         {
-            return Vec::new();
+            return (Vec::new(), None);
         }
-        let Some(health) = self.structure_health.get_mut(&structure_id) else { return Vec::new() };
-        let Some(hit) = health.apply(now, raw) else { return Vec::new() };
+        let Some(health) = self.structure_health.get_mut(&structure_id) else { return (Vec::new(), None) };
+        let attack_state = match &body.detail {
+            Detail::Structure { status, .. }
+                if body.category_id == STRUCTURE_CATEGORY && aggressor_id > 0 =>
+            {
+                Some(status.state)
+            }
+            _ => None,
+        };
+        let before = attack_state.map(|_| health.state_at(now));
+        let Some(hit) = health.apply(now, raw) else { return (Vec::new(), None) };
+        let applied = Some(hit.taken.shield + hit.taken.armor + hit.taken.structure);
         if hit.emptied.is_empty() {
-            return if hit.over_threshold {
-                vec![Out::StructureDamaged { structure_id, depleted: None, over_threshold: true }]
+            let attack = attack_state.zip(before).and_then(|(state, before)| {
+                let after = health.state_at(now);
+                // Only the active layer counts. The shield starts a repair window below 95%.
+                let starts_attack = match state {
+                    110 => before.shield >= 0.95 && after.shield < 0.95 && hit.taken.shield > 0.0,
+                    112 => before.armor >= 1.0 && hit.taken.armor > 0.0,
+                    102 | 114..=116 => before.structure >= 1.0 && hit.taken.structure > 0.0,
+                    _ => false,
+                };
+                starts_attack.then_some(StructureAttack {
+                    aggressor_id,
+                    state,
+                    shield: after.shield,
+                    armor: after.armor,
+                    hull: after.structure,
+                })
+            });
+            return if hit.over_threshold || attack.is_some() {
+                (
+                    vec![Out::StructureDamaged {
+                        structure_id,
+                        depleted: None,
+                        over_threshold: hit.over_threshold,
+                        attack,
+                    }],
+                    applied,
+                )
             } else {
-                Vec::new()
+                (Vec::new(), applied)
             };
         }
         // one notice per emptied layer, from the shallowest: the host's timeline takes the shield's depletion before the armor's
-        hit.emptied
+        let told = hit
+            .emptied
             .into_iter()
             .map(|layer| Out::StructureDamaged {
                 structure_id,
                 depleted: Some(layer),
                 over_threshold: hit.over_threshold,
+                attack: None,
             })
-            .collect()
+            .collect();
+        (told, applied)
     }
 }

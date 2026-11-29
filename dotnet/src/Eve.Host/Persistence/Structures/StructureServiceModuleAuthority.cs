@@ -32,19 +32,26 @@ internal sealed class StructureServiceModuleAuthority(
     {
         if (dogma.CategoryId("Structure") is not { } structureCategory)
             return null;
-        var bound = boundLocationId > 0 ? await structures.GetAsync(boundLocationId, cancellationToken) : null;
         var requested = locationId > 0 ? await structures.GetAsync(locationId, cancellationToken) : null;
+        var bound = boundLocationId == locationId ? requested
+            : boundLocationId > 0 ? await structures.GetAsync(boundLocationId, cancellationToken) : null;
+        if (requested is not null || bound is not null)
+            await dogma.EnsureTypesAsync(new[] { requested?.TypeId, bound?.TypeId }.OfType<int>().Distinct(), cancellationToken);
         var boundIsStructure = bound is not null && dogma.Type(bound.TypeId)?.CategoryId == structureCategory;
         var requestedIsStructure = requested is not null && dogma.Type(requested.TypeId)?.CategoryId == structureCategory;
         if (!boundIsStructure && !requestedIsStructure)
             return null;
 
-        if (!boundIsStructure || !requestedIsStructure || boundLocationId != locationId || moduleId <= 0
+        var controlling = session.GetInt("shipid") == locationId;
+        // The client can retain its solar-system Dogma moniker when docking or taking control in that system.
+        var boundHere = boundLocationId == locationId || requested is not null
+            && boundLocationId == requested.SolarSystemId && session.GetInt("solarsystemid") == boundLocationId;
+        if (!boundHere || !requestedIsStructure || moduleId <= 0
             || session.DockedLocationId != locationId
-            || session.GetInt("shipid") != locationId || session.GetInt("structureid") != locationId)
+            || session.GetInt("structureid") != locationId)
             return Refused("DeniedShipChanged");
         if (session.CharacterId is not { } character
-            || await control.InventoryAsync(session, locationId, cancellationToken) is null)
+            || !await control.CanManageDockedServicesAsync(session, locationId, cancellationToken))
             return Refused("CrpAccessDenied");
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -54,9 +61,12 @@ internal sealed class StructureServiceModuleAuthority(
             || (session.GetInt("corpid") ?? session.GetInt("corporationID")) != record.OwnerCorporationId)
             return await RollbackAsync(transaction, Refused("CrpAccessDenied"), cancellationToken);
 
-        var pilot = await pilots.GetBySessionAsync(connection, transaction, session.SessionId, cancellationToken, forUpdate: true);
-        if (pilot is null || pilot.CharacterId != character || pilot.StructureId != locationId || pilot.SessionId != session.SessionId)
-            return await RollbackAsync(transaction, Refused("CrpAccessDenied"), cancellationToken);
+        if (controlling)
+        {
+            var pilot = await pilots.GetBySessionAsync(connection, transaction, session.SessionId, cancellationToken, forUpdate: true);
+            if (pilot is null || pilot.CharacterId != character || pilot.StructureId != locationId || pilot.SessionId != session.SessionId)
+                return await RollbackAsync(transaction, Refused("CrpAccessDenied"), cancellationToken);
+        }
 
         var item = await items.LockAndGetAsync(connection, transaction, moduleId, cancellationToken);
         var serviceIds = item is null ? [] : fuel.ServicesOfModule(item.TypeId);

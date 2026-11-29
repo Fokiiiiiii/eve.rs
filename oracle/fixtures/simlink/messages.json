@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 107,
-   "hex": "03000000016b00"
+   "version": 108,
+   "hex": "03000000016c00"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 107,
+   "version": 108,
    "pollHz": 4,
-   "hex": "07000000026b0004000000"
+   "hex": "07000000026c0004000000"
   },
   {
    "name": "active Crimewatch flag",
@@ -5708,6 +5708,21 @@
    "depleted": 1,
    "overThreshold": true,
    "hex": "0b0000004d010091dedfb103000101"
+  },
+  {
+   "name": "a player hit starts a structure attack",
+   "kind": "StructureDamaged",
+   "structureId": "1040000000000001",
+   "depleted": 0,
+   "overThreshold": false,
+   "attack": {
+    "aggressorId": "140000001",
+    "state": 110,
+    "shield": 0.94,
+    "armor": 1.0,
+    "hull": 1.0
+   },
+   "hex": "2f0000004d010091dedfb103000000013b5808000000006e00000014ae47e17a14ee3f000000000000f03f000000000000f03f"
   },
   {
    "name": "bind a structure control observer",

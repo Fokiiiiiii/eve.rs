@@ -419,8 +419,10 @@ impl Scene {
             ]);
         }
         told.push(update(vec![state]));
-        let numbers = ships.iter().flat_map(|ship| Self::numbers_of(ship, second)).collect();
-        told.push(update(numbers));
+        let numbers: Vec<_> = ships.iter().flat_map(|ship| Self::numbers_of(ship, second)).collect();
+        if !numbers.is_empty() {
+            told.push(update(numbers));
+        }
         if let Some(observer) = self.controlled_structures.get_mut(&session) {
             observer.needs_initial_ballpark = false;
         }

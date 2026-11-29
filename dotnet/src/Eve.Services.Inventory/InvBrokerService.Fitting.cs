@@ -19,7 +19,7 @@ public sealed partial class InvBrokerService
 
     private bool IsControlledFittingMove(ServiceCall call, Context context, long source, PyValue? requestedFlag)
     {
-        var flag = IdOf(requestedFlag ?? None);
+        var flag = requestedFlag is PyNone ? 0 : IdOf(requestedFlag ?? None);
         return MoveControlledFittingAsync is not null
             && call.Session.GetInt("shipid") == context.ItemId
             && call.Session.GetInt("structureid") == context.ItemId
@@ -28,6 +28,18 @@ public sealed partial class InvBrokerService
             && context.Kind is (Kind.Structure or Kind.Hangar)
             && flag is >= 0 and <= int.MaxValue
             && (flag == 0 || flag == ItemFlags.Hangar || Slots.IsSlotFlag((int)flag.Value));
+    }
+
+    private async ValueTask<bool> IsDockedServiceFittingMoveAsync(ServiceCall call, Context context, long source, long itemId, int? flag)
+    {
+        if (MoveControlledFittingAsync is null || context.Kind != Kind.Hangar
+            || call.Session.GetInt("shipid") == context.ItemId || call.Session.GetInt("structureid") != context.ItemId
+            || DockedLocationOf(call.Session) != context.ItemId || source != context.ItemId)
+            return false;
+        if (flag is { } slot && Slots.FamilyOfFlag(slot) == SlotFamily.Service)
+            return true;
+        return flag == ItemFlags.Hangar && await items.GetAsync(itemId, call.Cancellation) is { } item
+            && item.LocationId == context.ItemId && Slots.FamilyOfFlag(item.Flag) == SlotFamily.Service;
     }
 
     private async Task<PyValue> MoveControlledFitItemAsync(ServiceCall call, Context context, long character, long itemId, int? flag)

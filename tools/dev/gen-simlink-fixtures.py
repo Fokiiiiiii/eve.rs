@@ -813,7 +813,10 @@ def build(m):
     if k == "TetherChanged":
         return frame(k, u64(m["sessionId"]) + i64(m["previousStructureId"]) + i64(m["structureId"]) + bytes([1 if m["repairing"] else 0]))
     if k == "StructureDamaged":  # sent by the simulation: the layer a hit emptied (0 none, 1 shield, 2 armor, 3 hull) and whether a repair is paused
-        return frame(k, i64(m["structureId"]) + bytes([m["depleted"]]) + bytes([1 if m["overThreshold"] else 0]))
+        attack = m.get("attack")
+        detail = b"" if attack is None else struct.pack(
+            "<qi3d", int(attack["aggressorId"]), attack["state"], attack["shield"], attack["armor"], attack["hull"])
+        return frame(k, i64(m["structureId"]) + bytes([m["depleted"]]) + bytes([1 if m["overThreshold"] else 0]) + detail)
     if k == "PlaceCapturePoint":  # a battlefield's capture point (protocol 77): its ball, its attacker and occupier factions (0 none), its next point time (FILETIME, 0 none)
         return frame(k, i64(m["deployableId"]) + struct.pack("<i", m["solarSystemId"]) + s(m["typeName"]) + struct.pack("<ii", m["typeId"], m["groupId"])
                      + struct.pack("<3d", *m["position"]) + struct.pack("<d", m["radius"]) + struct.pack("<ii", m["attackerFaction"], m["occupierFaction"])
@@ -929,8 +932,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
             condition={"damage": 0.0, "armorDamage": 0.0, "shieldCharge": 1.0, "charge": 1.0})
 
 valid = [
-    {"name": "hello", "kind": "Hello", "version": 107},
-    {"name": "hello ack", "kind": "HelloAck", "version": 107, "pollHz": 4},
+    {"name": "hello", "kind": "Hello", "version": 108},
+    {"name": "hello ack", "kind": "HelloAck", "version": 108, "pollHz": 4},
     {"name": "active Crimewatch flag", "kind": "CrimewatchFlagActive", "sessionId": "1001",
      "isCriminal": True, "expiresAtUnixMs": "1800000000000"},
     {"name": "Empire sentry offense", "kind": "EmpireSentryOffense", "sessionId": "1001"},
@@ -1671,6 +1674,8 @@ valid = [
      "structureId": "1040000000000001",
      "status": {"state": 111, "upkeepState": 3, "timer": [132000000000000000, 132000860000000000, 132000100000000000], "unanchoring": 132000900000000000, "repairing": True}},
     {"name": "a hit empties a structure's shield and pauses its repair", "kind": "StructureDamaged", "structureId": "1040000000000001", "depleted": 1, "overThreshold": True},
+    {"name": "a player hit starts a structure attack", "kind": "StructureDamaged", "structureId": "1040000000000001", "depleted": 0, "overThreshold": False,
+     "attack": {"aggressorId": "140000001", "state": 110, "shield": 0.94, "armor": 1.0, "hull": 1.0}},
     {"name": "bind a structure control observer", "kind": "ControlStructure", "sessionId": "77", "solarSystemId": 30000142, "structureId": "1040000000000001", "characterId": "90000001", "active": True, "controlLeaseGeneration": "19"},
     {"name": "release a structure control observer", "kind": "ControlStructure", "sessionId": "77", "solarSystemId": 30000142, "structureId": "0", "characterId": "0", "active": False, "controlLeaseGeneration": "20"},
     {"name": "structure-damage candidate request for one pulse (candidate IDs may be ships or other damageable entities)", "kind": "StructureDamageCandidatesRequest",

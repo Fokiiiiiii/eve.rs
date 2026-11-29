@@ -146,7 +146,11 @@ public sealed class SpaceStructures
                 3 => StructureLayer.Hull,
                 _ => LayerOf(record.Snapshot.State),
             };
-            await _timers.ApplyAsync(connection, transaction, damaged.StructureId, new Damaged(layer, damaged.Depleted != 0, damaged.OverThreshold), cancellationToken);
+            var attack = damaged.Attack is { } hit
+                ? new StructureAttackHit(hit.AggressorId, hit.State, hit.Shield, hit.Armor, hit.Hull)
+                : null;
+            await _timers.ApplyAsync(connection, transaction, damaged.StructureId,
+                new Damaged(layer, damaged.Depleted != 0, damaged.OverThreshold, attack), cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
         catch (Exception error)

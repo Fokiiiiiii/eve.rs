@@ -1,10 +1,20 @@
+using Eve.Characters;
 using Eve.Data;
 using Eve.Dogma;
+using Eve.Events;
+using Eve.Fitting;
 using Eve.Host.Persistence.Structures;
 using Eve.Inventory;
+using Eve.Macho;
+using Eve.Marshal;
+using Eve.Scheduler;
 using Eve.Sde;
+using Eve.Services;
+using Eve.Services.Inventory;
 using Eve.Ships;
+using Eve.Skills;
 using Eve.Structures;
+using Eve.Universe;
 using Npgsql;
 using Xunit;
 
@@ -20,6 +30,148 @@ public sealed class StructureUnanchorDropTests
     private const int Tritanium = 34;
     private const int NitrogenFuelBlock = 4051;
     private const int SmallShieldBooster = 1103;
+
+    [PgFact]
+    public Task Add_installs_one_core_and_unanchor_drops_the_installed_item() => InstallCoreAndDropAsync(destroy: false);
+
+    [PgFact]
+    public Task MultiAdd_installs_one_core_and_destruction_drops_the_installed_item() => InstallCoreAndDropAsync(destroy: true);
+
+    private static async Task InstallCoreAndDropAsync(bool destroy)
+    {
+        const long characterId = 140_000_011;
+        const long now = 1_800_000_000_000;
+        const int deedFlag = 180;
+        await using var fixture = await Fixture.CreateAsync(coreInstall: true);
+        var items = fixture.Items;
+        var dogma = fixture.Statics;
+        var structures = fixture.Structures;
+        var coreType = (int)dogma.Type(Astrahus)!.Attributes[3101];
+        const int fortizar = 35_833;
+        await dogma.EnsureTypesAsync([fortizar]);
+        var otherCoreType = (int)dogma.Type(fortizar)!.Attributes[3101];
+        long stack;
+        long second;
+        long wrong;
+        long nonDeed;
+        long foreign;
+        long remote;
+        long sourceId = StructureId;
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await structures.CreateAsync(connection, transaction,
+                new NewStructure(StructureId, Astrahus, SolarSystemId, 1.25, 2.5, -3.75, 0.5,
+                    CorporationId, AllianceId, "Astrahus", "")));
+            var structure = (await structures.GetAsync(connection, transaction, StructureId, true))!;
+            await structures.SaveAsync(connection, transaction, structure.Snapshot with
+            {
+                State = StructureState.OnliningVulnerable, Upkeep = UpkeepState.LowPower, LowPowerSinceMs = now,
+            });
+            if (destroy)
+                sourceId = await items.CreateAsync(connection, transaction,
+                    new NewItem(603, characterId, StructureId, ItemFlags.Hangar, Singleton: true)); // Merlin
+            var sourceFlag = destroy ? ItemFlags.Cargo : ItemFlags.Hangar;
+            stack = await items.CreateAsync(connection, transaction, new NewItem(coreType, characterId, sourceId, sourceFlag, 3));
+            second = await items.CreateAsync(connection, transaction, new NewItem(coreType, characterId, sourceId, sourceFlag));
+            wrong = await items.CreateAsync(connection, transaction, new NewItem(otherCoreType, characterId, StructureId, ItemFlags.Hangar));
+            nonDeed = await items.CreateAsync(connection, transaction, new NewItem(Tritanium, characterId, StructureId, ItemFlags.Hangar));
+            foreign = await items.CreateAsync(connection, transaction, new NewItem(coreType, characterId + 1, StructureId, ItemFlags.Hangar));
+            remote = await items.CreateAsync(connection, transaction, new NewItem(coreType, characterId, StructureId + 10, ItemFlags.Hangar));
+            await transaction.CommitAsync();
+        }
+
+        var clock = now;
+        var scheduler = new DurableScheduler(fixture.Source, () => clock, new SchedulerOptions(), fixture.SchedulerSchema);
+        var events = new EventBus(fixture.Source, scheduler, new EventBusOptions(), fixture.EventSchema);
+        var timers = new StructureTimers(structures, scheduler, events, new CoreInstallRules());
+        timers.Register();
+        var ships = new CharacterShips(fixture.Source, dogma, new PgCharacterStore(fixture.Source), items,
+            new PgSkillStore(fixture.Source), new PgModuleStateStore(fixture.Source));
+        IService broker = new InvBrokerService(items, new ItemTypeCatalog(fixture.Sde), new StationCatalog([]), ships, dogma, () => now)
+        {
+            StructureCores = new StructureCoreInventoryAuthority(fixture.Source, structures, items, ships, dogma, timers, scheduler, events),
+        };
+        var sink = new CorePacketSink();
+        var session = new ClientSession(sink) { SessionId = 1, ClientId = 2, CharacterId = characterId };
+        session.Set("structureid", new PyLong(StructureId));
+        session.Set("corpid", new PyLong(CorporationId));
+        var binding = Assert.IsType<PySubStruct>(await broker.CallAsync(new ServiceCall
+        {
+            Method = "GetInventoryFromId", Session = session, Args = [new PyLong(StructureId), new PyInt(0)],
+        }));
+        var oid = JsSemantics.StringValue(Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(binding.Value).Decoded).Items[0]);
+        ValueTask<PyValue> Call(string method, IReadOnlyList<PyValue> args, int flag) => broker.CallAsync(new ServiceCall
+        {
+            Method = method, Session = session, BoundObjectId = oid, Args = args,
+            Kwargs = new PyDict([new(new PyStr("flag"), new PyInt(flag)), new(new PyStr("qty"), new PyInt(3))]),
+        });
+        ValueTask<PyValue> Add(long item, long from = StructureId, int flag = deedFlag) => Call("Add", [new PyLong(item), new PyLong(from)], flag);
+
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(wrong).AsTask());
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(nonDeed).AsTask());
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(foreign).AsTask());
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(remote, StructureId + 10).AsTask());
+        session.Set("corpid", new PyLong(CorporationId + 1));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(stack, sourceId).AsTask());
+        session.Set("corpid", new PyLong(CorporationId));
+        session.Set("structureid", new PyLong(StructureId + 1));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(stack, sourceId).AsTask());
+        session.Set("structureid", new PyLong(StructureId));
+        Assert.False((await structures.GetAsync(StructureId))!.Snapshot.CoreInstalled);
+        Assert.Equal(3, (await items.GetAsync(stack))!.Quantity);
+        Assert.Empty(sink.Sent);
+
+        var result = destroy
+            ? await Call("MultiAdd", [new PyList([new PyLong(stack), new PyLong(second)]), new PyLong(sourceId)], deedFlag)
+            : await Add(stack, sourceId);
+        var core = Assert.Single(await items.InContainerAsync(StructureId), item => item.Flag == deedFlag);
+        Assert.Equal(destroy ? PyBool.True : InventoryWire.Id(core.Id), result);
+        Assert.Equal((coreType, CorporationId, true, 1L), (core.TypeId, core.OwnerId, core.Singleton, core.Quantity));
+        Assert.Equal(2, (await items.GetAsync(stack))!.Quantity);
+        Assert.Equal(sourceId, (await items.GetAsync(second))!.LocationId);
+        var installed = (await structures.GetAsync(StructureId))!.Snapshot;
+        Assert.True(installed.CoreInstalled);
+        Assert.Equal(now + StructureTimes.RepairMs, installed.StateEndsMs);
+        Assert.NotEqual(PyNone.Instance, await Call("GetItem", [], deedFlag));
+        var listed = Assert.Single(Assert.IsType<PyList>(await Call("List", [], deedFlag)).Items,
+            row => row is PyPackedRow packed && packed.Values[0] == new PyLong(core.Id));
+        Assert.Equal(new PyInt(deedFlag), Assert.IsType<PyPackedRow>(listed).Values[4]);
+        Assert.Single(sink.Sent, packet => CoreNotification(packet) == ("OnItemsChanged", "shipid"));
+        Assert.Single(sink.Sent, packet => CoreNotification(packet) == ("OnItemsChanged", "charid"));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(second, sourceId).AsTask());
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Add(core.Id, flag: ItemFlags.Hangar).AsTask());
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Call("MultiAdd",
+            [new PyList([new PyLong(core.Id)]), new PyLong(StructureId)], ItemFlags.Hangar).AsTask());
+
+        clock = now + StructureTimes.RepairMs;
+        Assert.Equal(1, await scheduler.RunDueAsync());
+        var repaired = (await structures.GetAsync(StructureId))!.Snapshot;
+        Assert.Equal(StructureState.ShieldVulnerable, repaired.State);
+        Assert.Equal(UpkeepState.LowPower, repaired.Upkeep);
+
+        var drop = destroy ? (await fixture.CompleteDestructionAsync())! : await fixture.CompleteAsync();
+        var dropped = Assert.Single(await items.InContainerAsync(drop.FittingsContainerItemId), item => item.TypeId == coreType);
+        Assert.Equal((core.Id, ItemFlags.Hangar), (dropped.Id, dropped.Flag));
+    }
+
+    private static (string?, string?) CoreNotification(PyValue packet)
+    {
+        var fields = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(packet).Args).Items;
+        var address = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(fields[2]).Args).Items;
+        return (JsSemantics.StringValue(address[1]), JsSemantics.StringValue(address[3]));
+    }
+
+    private sealed class CorePacketSink : IPacketSink
+    {
+        public List<PyValue> Sent { get; } = [];
+        public void Send(PyValue packet) => Sent.Add(packet);
+    }
+
+    private sealed class CoreInstallRules : IStructureRulesSource
+    {
+        public StructureRules RulesOf(int typeId, int solarSystemId) => StructureRules.Of(StructureSize.Medium, SecurityBand.HighSec);
+    }
 
     [PgFact]
     public async Task Destruction_loot_moves_fittings_fuel_and_core_into_one_container_and_destroys_the_rigs()
@@ -85,6 +237,15 @@ public sealed class StructureUnanchorDropTests
     {
         await using var fixture = await Fixture.CreateAsync();
         var assets = await fixture.SeedAsync();
+        var coreTypeId = (int)fixture.Statics.Type(Astrahus)!.Attributes[3101];
+        long coreId;
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            coreId = await fixture.Items.CreateAsync(connection, transaction,
+                new NewItem(coreTypeId, CorporationId, StructureId, ItemFlags.StructureDeed, Singleton: true));
+            await transaction.CommitAsync();
+        }
         var (model, schemas) = await RealWrapAsync(fixture);
         try
         {
@@ -109,9 +270,8 @@ public sealed class StructureUnanchorDropTests
             Assert.NotEqual(drop!.FittingsContainerItemId, fitted.LocationId);
             Assert.Equal(CorporationId, (await fixture.Items.GetAsync(fitted.LocationId))!.OwnerId);
             Assert.Null(await fixture.Items.GetAsync(assets.Rig));
-            // the loot holds only what the wrap left: the Quantum Core that the installed core makes
-            var coreTypeId = (int)fixture.Statics.Type(Astrahus)!.Attributes[3101];
-            Assert.Equal([coreTypeId], (await fixture.Items.InContainerAsync(drop.FittingsContainerItemId)).Select(item => item.TypeId).ToArray());
+            var core = Assert.Single(await fixture.Items.InContainerAsync(drop.FittingsContainerItemId), item => item.TypeId == coreTypeId);
+            Assert.Equal(coreId, core.Id);
         }
         finally
         {
@@ -272,6 +432,8 @@ public sealed class StructureUnanchorDropTests
 
         public SdeReader Sde { get; }
         public string ItemSchema => _schemas[0];
+        public string SchedulerSchema => _schemas[3];
+        public string EventSchema => _schemas[4];
 
         public NpgsqlDataSource Source { get; }
         public PgItemStore Items { get; }
@@ -280,7 +442,7 @@ public sealed class StructureUnanchorDropTests
         public DogmaStatic Statics { get; }
         public StructureUnanchorDropAuthority Authority { get; }
 
-        public static async Task<Fixture> CreateAsync()
+        public static async Task<Fixture> CreateAsync(bool coreInstall = false)
         {
             var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
             var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -288,7 +450,13 @@ public sealed class StructureUnanchorDropTests
             Assert.NotNull(await sde.BuildAsync());
             var statics = await DogmaStatic.LoadAsync(sde);
             var suffix = Guid.NewGuid().ToString("N")[..12];
-            var schemas = new[] { $"ud_i_{suffix}", $"ud_p_{suffix}", $"ud_s_{suffix}" };
+            string[] schemas = [$"ud_i_{suffix}", $"ud_p_{suffix}", $"ud_s_{suffix}"];
+            if (coreInstall)
+            {
+                schemas = [.. schemas, $"ud_q_{suffix}", $"ud_e_{suffix}"];
+                await DurableScheduler.MigrateAsync(source, schemas[3]);
+                await EventBus.MigrateAsync(source, schemas[4]);
+            }
             await PgItemStore.MigrateAsync(source, schemas[0]);
             await PgSpaceItemStore.MigrateAsync(source, schemas[1]);
             await StructureStore.MigrateAsync(source, schemas[2]);

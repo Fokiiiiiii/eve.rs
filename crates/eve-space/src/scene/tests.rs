@@ -3936,29 +3936,31 @@ fn near_the_structure(type_id: i32, group: i32, state: i32) -> Scene {
 
 #[test]
 fn a_structure_in_a_state_that_takes_ships_docks_a_ship_as_a_station_does() {
-    let mut scene = near_the_structure(35_832, 27, 111);
-    let out = scene.command(SESSION, Command::Dock { station_id: STRUCTURE }, NOON);
-    assert!(
-        matches!(&out[0], Out::Notify { name: "OnDockingAccepted", id_type: "charid", args, .. } if args == &[Value::Long(STRUCTURE)]),
-        "{out:?}"
-    );
-    assert_eq!(
-        scene.poll(NOON + seconds(4)),
-        [Out::Accepted { session: SESSION, command: DOCKING_READY_COMMAND, at: STRUCTURE }]
-    );
-    assert_eq!(
-        scene.command(
-            SESSION,
-            Command::DockingDecision { station_id: STRUCTURE, allowed: true },
-            NOON + seconds(4),
-        ),
-        [Out::Docked { session: SESSION, station_id: STRUCTURE, condition: Condition::FULL }]
-    );
+    for state in [102, 111] {
+        let mut scene = near_the_structure(35_832, 27, state);
+        let out = scene.command(SESSION, Command::Dock { station_id: STRUCTURE }, NOON);
+        assert!(
+            matches!(&out[0], Out::Notify { name: "OnDockingAccepted", id_type: "charid", args, .. } if args == &[Value::Long(STRUCTURE)]),
+            "state {state}: {out:?}"
+        );
+        assert_eq!(
+            scene.poll(NOON + seconds(4)),
+            [Out::Accepted { session: SESSION, command: DOCKING_READY_COMMAND, at: STRUCTURE }]
+        );
+        assert_eq!(
+            scene.command(
+                SESSION,
+                Command::DockingDecision { station_id: STRUCTURE, allowed: true },
+                NOON + seconds(4),
+            ),
+            [Out::Docked { session: SESSION, station_id: STRUCTURE, condition: Condition::FULL }]
+        );
+    }
 }
 
 #[test]
 fn a_structure_in_a_state_that_disables_docking_refuses_the_ship() {
-    for state in [0, 1, 2, 102, 113, 114, 115, 116] {
+    for state in [0, 1, 2, 113, 114, 115, 116] {
         let mut scene = near_the_structure(35_832, 27, state);
         let out = scene.command(SESSION, Command::Dock { station_id: STRUCTURE }, NOON);
         assert_eq!(

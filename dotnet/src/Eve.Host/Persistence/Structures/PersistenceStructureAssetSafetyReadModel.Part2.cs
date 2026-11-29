@@ -476,7 +476,9 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         if (ejected && source.Position is null)
             return (Eve.Services.Core.AssetSafetyActionState.StructureUnavailable, 0);
 
-        var contents = await LockItemTreeAsync(connection, transaction, structureId, ownerId, cancellationToken);
+        // Installed cores stay with the structure until its destruction or unanchor drop.
+        var contents = (await LockItemTreeAsync(connection, transaction, structureId, ownerId, cancellationToken))
+            .Where(item => item.LocationId != structureId || item.Flag != Eve.Inventory.ItemFlags.StructureDeed).ToArray();
         var roots = contents.Where(i => i.LocationId == structureId && i.OwnerId == ownerId).ToArray();
         if (roots.Length == 0)
             return (Eve.Services.Core.AssetSafetyActionState.NoItemsToMove, 0);

@@ -118,7 +118,7 @@ public async Task<long?> ControlLeaseGenerationAsync(
     private bool IsStructure(int typeId) =>
         statics.CategoryId("Structure") is { } category && statics.Type(typeId)?.CategoryId == category;
 
-    private static Item ItemOf(StructureRecord record) =>
+    internal static Item ItemOf(StructureRecord record) =>
         new(record.Snapshot.StructureId, record.TypeId, record.OwnerCorporationId, record.SolarSystemId, 0, 1, true, record.Name);
 
     private async Task<(StructureRecord Record, IReadOnlyList<Item> Contents)?> ReadAsync(

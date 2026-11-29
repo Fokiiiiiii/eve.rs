@@ -13,7 +13,6 @@ public sealed class StructureUnanchorDropAuthority(
 {
     private const int QuantumCoreTypeAttributeId = 3101;
     private const int StructureRadiusAttributeId = 162;
-    private const int StructureDeedFlag = 180;
     private const int StructureFuelBayFlag = 172;
     private const int InSpaceFlag = 0;
     private const long NeverExpires = long.MaxValue;
@@ -76,7 +75,7 @@ public sealed class StructureUnanchorDropAuthority(
             coreType = statics.Type(coreTypeId)
                 ?? throw new InvalidOperationException($"SDE Quantum Core type {coreTypeId} is missing.");
             matchingCores = attached
-                .Where(item => item.Flag == StructureDeedFlag && item.TypeId == coreTypeId && item.Singleton && item.Quantity == 1)
+                .Where(item => item.Flag == ItemFlags.StructureDeed && item.TypeId == coreTypeId && item.Singleton && item.Quantity == 1)
                 .ToArray();
             if (matchingCores.Length > 1)
             {
@@ -166,5 +165,5 @@ public sealed class StructureUnanchorDropAuthority(
     private static bool IsRigFlag(int flag) => flag is >= 92 and <= 99;
 
     private static bool IsAttachedFlag(int flag) =>
-        flag is >= 11 and <= 34 or >= 125 and <= 132 or >= 158 and <= 163 or >= 164 and <= 171 or StructureFuelBayFlag or StructureDeedFlag;
+        flag is >= 11 and <= 34 or >= 125 and <= 132 or >= 158 and <= 163 or >= 164 and <= 171 or StructureFuelBayFlag or ItemFlags.StructureDeed;
 }

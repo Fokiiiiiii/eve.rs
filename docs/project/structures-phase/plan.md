@@ -16,7 +16,7 @@ Source priority: stats = SDE; mechanics = wiki, then EveJS/CCP/client equal; wir
 ## 1. Rules adopted (wiki first)
 
 Structure timeline [W Vulnerability, W Anchoring_structures; J `services/structure/structureConstants.js:3-248`]:
-- Anchor: 15 min `anchor_vulnerable` (damage ≥10 % of damage cap pauses it; destroyable without timers) → 24 h anchoring (invulnerable; J ANCHORING 86400) → no core: hull only, Low Power. Core inserted → 15 min onlining repair (`onlining_vulnerable`) → full heal; online a service module with fuel → `shield_vulnerable`, upkeep `full_power`.
+- Anchor: 15 min `anchor_vulnerable` (damage ≥10 % of damage cap pauses it; destroyable without timers) → 24 h anchoring (invulnerable; J ANCHORING 86400) → no core: hull only, Low Power. Core inserted → 15 min onlining repair (`onlining_vulnerable`) → full heal and `shield_vulnerable`. A fueled online service is required for `full_power`.
 - Sov-null not owned by your alliance: anchoring +24 h per Strategic Index level [W Anchoring_structures] (needs sov index; ST-2 reads it from `PersistenceSovFwReadModel`, else 24 h, DEVIATIONS).
 - Damage cap per second per layer: SDE `shieldDamageLimit` 2034, `armorDamageLimit` 2035, `structureDamageLimit` 2036 (Astrahus: 14 400 000 / 5000 / 5000) [S]; repair pause thresholds `pause{Shield,Armor,Hull}RepairDpsThreshold` 3354-3356 = 500 (= 10 % of cap, matches wiki) [S].
 - Shield depleted: Medium/Large/XL with an online service → `armor_reinforce`; FLEX, abandoned, Large/XL in Low Power skip it. Armor reinforce durations (medium) WH 2.5 d, null/low 3.5 d, high 4.5 d, ±1.5 h; Large/XL 24 h ±3 h [W] = J `ARMOR_REINFORCE_*` 216000/302400/388800/86400, jitter 5400/10800 [J]. Then 15 min repair timer → `armor_vulnerable`.

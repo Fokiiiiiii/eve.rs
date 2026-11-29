@@ -34,6 +34,7 @@ public static class ItemFlags
     public const int CorpSAG7 = 121;
     public const int HiddenModifiers = 156;
     public const int RaffleEscrow = 178;
+    public const int StructureDeed = 180;
     public static bool IsCorporationHangar(int flag) => flag is CorpDeliveries or (>= CorpSAG1 and <= CorpSAG7);
 
     /// <summary>The first of the eight low slots of a ship (11 to 18).</summary>

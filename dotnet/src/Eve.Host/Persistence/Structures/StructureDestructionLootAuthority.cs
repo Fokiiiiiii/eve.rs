@@ -28,7 +28,6 @@ public sealed class StructureDestructionLootAuthority(
             readModel().WrapDestroyedOwnerAsync(connection, transaction, structureId, solarSystemId, ownerId, corporation, token);
 
     private const int QuantumCoreTypeAttributeId = 3101;
-    private const int StructureDeedFlag = 180;
     private const long NeverExpires = long.MaxValue;
 
 
@@ -71,7 +70,7 @@ public sealed class StructureDestructionLootAuthority(
 
         var contents = await items.InContainerAsync(connection, transaction, structureId, cancellationToken);
         var hadCore = coreTypeId > 0 && contents.Any(item =>
-            item.Flag == StructureDeedFlag && item.TypeId == coreTypeId && item.Singleton && item.Quantity == 1);
+            item.Flag == ItemFlags.StructureDeed && item.TypeId == coreTypeId && item.Singleton && item.Quantity == 1);
 
         foreach (var owner in contents.Select(item => item.OwnerId).Where(owner => owner > 0).Distinct().OrderBy(owner => owner))
         {

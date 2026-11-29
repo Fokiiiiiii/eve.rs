@@ -53,7 +53,10 @@ internal sealed partial class CharacterServicesComposition
                 .ToDictionary(item => item.Id, Eve.Ships.CrystalDamageState.DamageOf),
             officeStore: corporationOfficeStore,
             capsuleerDeliveriesAccess: HostInventoryServiceFactory.CapsuleerDeliveriesAccessOf(corporations),
-            characterSessions: characterSessions));
+            characterSessions: characterSessions,
+            structureCores: new StructureCoreInventoryAuthority(source, structureStore, items, ships, dogma, structureTimers,
+                foundations.Scheduler, foundations.Events, HostInventoryServiceFactory.HangarAccessOf(corporations),
+                HostInventoryServiceFactory.CapsuleerDeliveriesAccessOf(corporations))));
         var inventoryBroker = new IndustryInventoryChangePublisher(marketInventoryBroker, industryMonitor);
         var characterEnergy = new Eve.Services.Space.Beacons.AnalysisBeaconStore(source, spaceSchema);
 

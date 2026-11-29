@@ -198,10 +198,13 @@ public static class StructureStateMachine
             case StructureState.Anchoring:
                 return (Enter(s, StructureState.OnliningVulnerable, at, s.CoreInstalled ? at + StructureTimes.RepairMs : 0), false);
             case StructureState.OnliningVulnerable:
-                // the onlining repair is done: with a service online the structure is a working one, otherwise it waits for one
+                if (!s.CoreInstalled)
+                    return (s with { StateEndsMs = 0, TimerPausedMs = 0 }, false);
+                // Completing the core repair opens the shield; fueled services determine upkeep separately.
+                var online = Enter(s, StructureState.ShieldVulnerable, at, 0) with { FightWeekday = -1, FightHour = -1 };
                 return s.OnlineServices > 0
-                    ? (Enter(s, StructureState.ShieldVulnerable, at, 0) with { Upkeep = UpkeepState.FullPower, LowPowerSinceMs = 0, FightWeekday = -1, FightHour = -1 }, true)
-                    : (s with { StateEndsMs = 0, TimerPausedMs = 0 }, true);
+                    ? (online with { Upkeep = UpkeepState.FullPower, LowPowerSinceMs = 0, AbandonAtMs = 0 }, true)
+                    : (online, true);
             case StructureState.ArmorReinforce:
                 return (Enter(s, StructureState.ArmorVulnerable, at, Repairs(rules, StructureState.ArmorVulnerable) ? at + StructureTimes.RepairMs : 0), false);
             case StructureState.HullReinforce:

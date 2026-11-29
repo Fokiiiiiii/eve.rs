@@ -175,7 +175,7 @@ public sealed partial class CharacterShips
         return moved;
     }
 
-    private bool IsCargoContainerType(TypeDef type)
+    public bool IsCargoContainerType(TypeDef type)
     {
         if (type.TypeId == CargoContainerTypeId) return true;
         var capacityAttribute = statics.AttributeId("capacity");

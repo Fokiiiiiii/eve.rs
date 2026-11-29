@@ -48,7 +48,8 @@ public class StateMachineTests
 
         var t = StructureStateMachine.Apply(s, Medium, new TimerDue(), coreAt + RepairMs);
         Assert.True(t.Repaired); // the onlining repair heals fully
-        Assert.Equal(StructureState.OnliningVulnerable, t.Next.State); // and waits for a service
+        Assert.Equal(StructureState.ShieldVulnerable, t.Next.State);
+        Assert.Equal(UpkeepState.LowPower, t.Next.Upkeep); // a service is required for full power
         Assert.Equal(0, t.Next.StateEndsMs);
 
         s = t.Next with { OnlineServices = 1 };

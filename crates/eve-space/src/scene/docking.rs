@@ -378,9 +378,8 @@ pub(super) fn surface_distance(ship: &Ship, station: Vec3, station_radius: f64) 
     ((dx * dx + dy * dy + dz * dz).sqrt() - ship.spec.radius - station_radius).max(0.0)
 }
 
-/// The states of an Upwell structure in which it takes no ship (EVE.js `STRUCTURE_DISABLED_STATES`, `structureConstants.js`): unknown, unanchored,
-/// anchoring, onlining, hull reinforce and hull vulnerable, anchor and deploy vulnerable.
-const STRUCTURE_DISABLED_STATES: [i32; 8] = [0, 1, 2, 102, 113, 114, 115, 116];
+/// As in EveJS `isDockingServiceOnline`, onlining allows docking so the Quantum Core can be installed.
+const STRUCTURE_DISABLED_STATES: [i32; 7] = [0, 1, 2, 113, 114, 115, 116];
 
 /// How far past the surface of its anchor body a ship that is put in space at the anchor is placed, metres (the clearance of EVE.js's spawn state).
 const ANCHOR_CLEARANCE: f64 = 5_000.0;

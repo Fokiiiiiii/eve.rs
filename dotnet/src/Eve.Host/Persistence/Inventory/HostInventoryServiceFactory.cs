@@ -53,7 +53,8 @@ public static class HostInventoryServiceFactory
         Func<long, CancellationToken, ValueTask<DockableAssetLocation?>>? dockableAssetLocation = null,
         Eve.Corporations.CorporationOfficeStore? officeStore = null,
         Func<long, long, CancellationToken, ValueTask<bool>>? capsuleerDeliveriesAccess = null,
-        Eve.Services.CharacterSessions? characterSessions = null) =>
+        Eve.Services.CharacterSessions? characterSessions = null,
+        IStructureCoreInventory? structureCores = null) =>
         new(
             items,
             types,
@@ -71,7 +72,10 @@ public static class HostInventoryServiceFactory
             capsuleerDeliveriesAccess: capsuleerDeliveriesAccess,
             hasCorporationOffice: officeStore is null ? null : async (corporationId, locationId, token) =>
                 (await officeStore.ForCorporationAsync(corporationId, token)).Any(office => office.StationId == locationId),
-            characterSessions: characterSessions);
+            characterSessions: characterSessions)
+        {
+            StructureCores = structureCores,
+        };
 
     /// <summary>Capsuleer Deliveries can be viewed and taken by Project Managers and Directors only.</summary>
     public static Func<long, long, CancellationToken, ValueTask<bool>> CapsuleerDeliveriesAccessOf(

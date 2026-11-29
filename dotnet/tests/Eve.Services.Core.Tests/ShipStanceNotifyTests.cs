@@ -72,7 +72,9 @@ public sealed class ShipStanceNotifyTests
         var refusal = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await service.CallAsync(Call(session, new PyLong(ShipId), new PyInt(3))));
 
-        Assert.Equal("CustomNotify", refusal.Error.ClassName);
+        // The client can only construct eveexceptions.UserError; the dialog name is its message.
+        Assert.Equal("eveexceptions.UserError", refusal.Error.ClassName);
+        Assert.Equal("CustomNotify", refusal.Error.UserErrorMessage);
         Assert.Equal(0, changed);
         Assert.Empty(sink.Packets);
     }

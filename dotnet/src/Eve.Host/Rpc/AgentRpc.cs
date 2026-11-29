@@ -237,6 +237,9 @@ internal sealed partial class CharacterServicesComposition
                     InitiateBeaconLink = AnalysisBeaconLink,
                     LaunchTargetForCharacter = LaunchWarpTargetForCharacterAsync,
                     AnomalyWarpForSystem = cosmicSites is { } anomalySites ? anomalySites.ResolveAnomalyWarpAsync : null,
+                    RestoreScanSiteContainersAsync = spaceContainers is { } scanContainers
+                        ? (systemId, siteId, token) => scanContainers.RestoreSiteContainersAsync(systemId, siteId, token)
+                        : null,
                     MoonMiningPointForSystem = (moonId, systemId, token) => ResolveMoonMiningPointForSystemAsync(sde, moonId, systemId, token),
                     EpicInstanceForSystem = async (instanceId, systemId, token) =>
                     {

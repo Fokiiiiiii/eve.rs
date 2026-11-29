@@ -245,6 +245,28 @@ impl Scene {
                 static_body: false,
             });
         }
+        // DeployedPlacement restores site containers as CynoField balls, and PositionOf already reads them there.
+        // Limit locking to the SDE groups the Host uses for site containers.
+        if let Some(container) = self.deployables.get(&target).filter(|deployed| {
+            deployed.role == crate::deployable::Role::CynoField
+                && matches!(deployed.spec.group_id, 306 | 314 | 1207)
+                && deployed.ends_at > now
+        }) {
+            return Some(Subject {
+                id: target,
+                session: None,
+                position: container.position,
+                radius: container.spec.radius,
+                type_id: container.spec.charge_type_id,
+                group_id: container.spec.group_id,
+                signature_radius: container.spec.radius,
+                state: DamageState::whole(0.0),
+                has_damage_state: false,
+                warping: false,
+                protected: false,
+                static_body: false,
+            });
+        }
         let body = self.system().body(target)?;
         if body.kind == BodyKind::Structure {
             let health = self.structure_health.get(&target)?;

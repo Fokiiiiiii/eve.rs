@@ -9,8 +9,8 @@ public sealed partial class SpaceContainers
     /// <summary>The site containers (their rows are in <see cref="SiteContainerStore"/>). Null: no site container is put in the scene.</summary>
     public SiteContainerStore? SiteContainers { get; set; }
 
-    /// <summary>Puts the hackable containers of a system back in the scene: on a pilot's entry, and after a site is filled in it.</summary>
-    public async Task RestoreSiteContainersAsync(int system)
+    /// <summary>Restores system containers on entry, or the containers of one site before a scan warp.</summary>
+    public async Task RestoreSiteContainersAsync(int system, long? siteId = null, CancellationToken cancellationToken = default)
     {
         if (SiteContainers is not { } store)
         {
@@ -18,8 +18,9 @@ public sealed partial class SpaceContainers
         }
         try
         {
+            var containers = await store.InSystemAsync(system, cancellationToken, siteId);
             var now = _nowUnixMs();
-            foreach (var container in await store.InSystemAsync(system))
+            foreach (var container in containers)
             {
                 if (container.ExpiresAtMs <= now)
                 {
@@ -27,7 +28,7 @@ public sealed partial class SpaceContainers
                 }
                 if (!await _sim.QueueOneWayAsync(new SimDeployed(
                     container.SolarSystemId, container.ContainerId, "Site container", container.TypeId, container.GroupId, container.Position, container.Radius,
-                    0, 0, 0, 0, container.ExpiresAtMs - now)))
+                    0, 0, 0, 0, container.ExpiresAtMs - now), cancellationToken))
                     return;
             }
         }

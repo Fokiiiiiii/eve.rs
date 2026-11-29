@@ -1262,6 +1262,52 @@ fn a_mineable_rock_in_range_is_locked_and_an_out_of_range_one_is_refused() {
 }
 
 #[test]
+fn a_site_container_can_be_locked_and_queried_until_it_is_removed() {
+    let (mut scene, now) = crowd(1);
+    let at = beside_a(&scene, 2_000.0);
+    let container = 1_990_000_102;
+    let placement = crate::link::DeployedPlacement {
+        solar_system_id: scene.system().id,
+        deployable_id: container,
+        name: "Site container".to_string(),
+        type_id: 17,
+        group_id: 306,
+        position: [at.x, at.y, at.z],
+        radius: 50.0,
+        owner_id: 0,
+        corporation_id: 0,
+        alliance_id: 0,
+        ship_id: 0,
+        lifetime_ms: 60_000.0,
+    };
+    assert!(!scene.restore_field(placement.clone(), now).is_empty());
+
+    let asked = scene.target_order(A, Order::Lock(container), now);
+    assert_eq!(answer(&asked), (true, vec![]), "{asked:?}");
+    let (out, now) = poll_until(&mut scene, now, 10.0);
+    assert_eq!(on_target(&out), vec![(A, words(&["add", "1990000102"]))], "{out:?}");
+    assert_eq!(scene.locked_by(A), vec![container]);
+    let position = scene.command(A, Command::PositionOf { target_id: container }, now);
+    assert!(
+        position.iter().any(|out| matches!(out,
+            Out::Position { position, radius: Some(radius), .. } if *position == at && *radius == 50.0
+        )),
+        "{position:?}"
+    );
+
+    let cyno = container + 1;
+    scene.restore_field(crate::link::DeployedPlacement { deployable_id: cyno, group_id: 897, ..placement }, now);
+    let out = scene.target_order(A, Order::Lock(cyno), now);
+    assert_eq!(refusal(&out).reason, "TARGET_NOT_FOUND");
+
+    scene.remove_field(container, now);
+    let (_, now) = poll_until(&mut scene, now, 1.0);
+    assert!(scene.locked_by(A).is_empty());
+    let out = scene.target_order(A, Order::Lock(container), now);
+    assert_eq!(refusal(&out).reason, "TARGET_NOT_FOUND");
+}
+
+#[test]
 fn a_depleted_rock_refuses_a_new_lock_and_drops_the_lock_held_on_it() {
     let (mut scene, now) = crowd(2);
     let at = scene.pilots[&B].ship.position;

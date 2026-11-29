@@ -150,11 +150,15 @@ public sealed class SiteContainerStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>The containers of a system that are still hackable.</summary>
-    public async Task<IReadOnlyList<SiteContainerRecord>> InSystemAsync(int solarSystemId, CancellationToken cancellationToken = default)
+    /// <summary>The secure or looted containers in a system, optionally limited to one site.</summary>
+    public async Task<IReadOnlyList<SiteContainerRecord>> InSystemAsync(
+        int solarSystemId, CancellationToken cancellationToken = default, long? siteId = null)
     {
-        await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.site_containers WHERE solar_system_id = $1 AND state IN ('secure', 'looted') ORDER BY container_id");
+        var siteFilter = siteId.HasValue ? " AND site_id = $2" : "";
+        await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.site_containers WHERE solar_system_id = $1 AND state IN ('secure', 'looted'){siteFilter} ORDER BY container_id");
         command.Parameters.Add(new NpgsqlParameter { Value = solarSystemId });
+        if (siteId is { } site)
+            command.Parameters.Add(new NpgsqlParameter { Value = site });
         return await ReadAllAsync(command, cancellationToken);
     }
 

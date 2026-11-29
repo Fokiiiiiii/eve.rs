@@ -10,17 +10,19 @@ namespace Eve.Services.Space.Scanning;
 /// </summary>
 public sealed class ProbeScanWarpAuthority
 {
-    private sealed record Completed(int SolarSystemId, IReadOnlyDictionary<string, double[]> Places);
+    internal sealed record Destination(double[] Position, long? SiteId);
+
+    private sealed record Completed(int SolarSystemId, IReadOnlyDictionary<string, Destination> Places);
 
     private readonly ConditionalWeakTable<ClientSession, Completed> _bySession = new();
 
     /// <summary>Records what a completed scan of the session's ship found at 100 percent (it replaces what was recorded before).</summary>
     public void Record(ClientSession session, int solarSystemId, IEnumerable<ScanResultRow> results)
     {
-        var places = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+        var places = new Dictionary<string, Destination>(StringComparer.OrdinalIgnoreCase);
         foreach (var result in results.Where(result => result.Perfect))
         {
-            places[result.Key] = result.Position;
+            places[result.Key] = new Destination(result.Position, result.Code is not null ? result.Id : null);
         }
         _bySession.AddOrUpdate(session, new Completed(solarSystemId, places));
     }
@@ -30,6 +32,9 @@ public sealed class ProbeScanWarpAuthority
         Resolve(session, solarSystemId, targetId.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     public double[]? Resolve(ClientSession session, int solarSystemId, string target) =>
+        ResolveDestination(session, solarSystemId, target)?.Position;
+
+    internal Destination? ResolveDestination(ClientSession session, int solarSystemId, string target) =>
         _bySession.TryGetValue(session, out var completed) && completed.SolarSystemId == solarSystemId && completed.Places.TryGetValue(target.Trim(), out var place)
             ? place
             : null;

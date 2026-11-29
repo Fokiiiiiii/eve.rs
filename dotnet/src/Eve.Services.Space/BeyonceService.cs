@@ -41,6 +41,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     /// <summary>Resolves a published anomaly by its overlay item ID or its scanner code in the pilot's system.</summary>
     public Func<int, long, string?, CancellationToken, Task<WarpCoordinates?>>? AnomalyWarpForSystem { get; set; }
 
+    /// <summary>Publishes a scanned cosmic site's containers before the warp is sent to the simulation.</summary>
+    public Func<int, long, CancellationToken, Task>? RestoreScanSiteContainersAsync { get; set; }
+
     public Func<long, long, CancellationToken, Task<int>>? SkillLevelOfCharacter { get; set; }
 
     /// <summary>The live cosmic signatures the probe scanner reads in each system.</summary>
@@ -559,11 +562,12 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             {
                 throw WarpRefusal();
             }
-            var place = scanCode is null
-                ? space.WarpAuthority.Resolve(call.Session, scanSystem, targetId)
-                : space.WarpAuthority.Resolve(call.Session, scanSystem, scanCode);
-            if (place is not null)
+            var destination = space.WarpAuthority.ResolveDestination(call.Session, scanSystem,
+                scanCode ?? targetId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (destination is { Position: var place, SiteId: var siteId })
             {
+                if (siteId is { } site && RestoreScanSiteContainersAsync is { } restore)
+                    await restore(scanSystem, site, call.Cancellation);
                 coordinate = new WarpCoordinates(scanSystem, place[0], place[1], place[2]);
             }
             else if (AnomalyWarpForSystem is { } resolveAnomaly

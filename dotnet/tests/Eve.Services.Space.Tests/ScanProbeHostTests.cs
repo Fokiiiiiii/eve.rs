@@ -1,5 +1,6 @@
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services.Space.Scanning;
 using Eve.Ships;
 using Eve.Space;
 
@@ -970,6 +971,45 @@ public class ScanProbeHostTests
         Assert.Equal(SimCommands.WarpToPoint, warp.Code);
         Assert.Equal(new double[] { 0, 0, 0, 5_000 }, warp.Args.ToArray());
         await WarpArrivalAssertions.AssertArrivalAllowsAnotherWarpAndDockAsync(rig, session, oid);
+    }
+
+    [PgFact]
+    public async Task A_warp_to_a_newly_scanned_site_publishes_its_live_containers_before_the_warp()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var sites = await SiteContainerRig.CreateAsync();
+        var (session, _, _) = await LaunchersInSpaceAsync(rig, 8);
+        var oid = await rig.BindBeyonceAsync(session);
+        var system = checked((int)session.GetInt("solarsystemid")!.Value);
+        rig.Containers.SiteContainers = sites.Store;
+        rig.Beyonce.RestoreScanSiteContainersAsync = (systemId, siteId, token) =>
+            rig.Containers.RestoreSiteContainersAsync(systemId, siteId, token);
+
+        const long site = 5_300_000_000_910L, container = 1_990_000_102;
+        const string code = "WLE-915";
+        double[] destination = [1e9, 2e9, 3e9];
+        double[] containerPosition = [destination[0] + 1_000, destination[1], destination[2]];
+        SiteContainerRecord Row(long itemId, long siteId, long expiry) =>
+            new(itemId, siteId, system, "containment_facility", false, 17, 306, containerPosition, 50, 4, 0, "secure", expiry);
+
+        // These rows were committed after undock, so the entry path could not have restored them.
+        await sites.InsertAsync(Row(container, site, rig.Now + 60_000), Row(container + 1, site + 1, rig.Now + 60_000),
+            Row(container + 2, site, rig.Now - 1));
+        rig.Space.WarpAuthority.Record(session, system, [new ScanResultRow(site, 3, 502, 19_728, 0, site, 1,
+            destination, 0, true, Code: code)]);
+        var before = rig.Sim.Heard.Count;
+
+        Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(session, "CmdWarpToStuff", oid,
+            [new PyStr("scan"), new PyStr(code)]));
+
+        var sent = rig.Sim.Heard.Skip(before).ToArray();
+        var placed = Assert.IsType<SimDeployed>(Assert.Single(sent, message => message is SimDeployed));
+        Assert.Equal(container, placed.DeployableId);
+        Assert.Equal(containerPosition, placed.Position.ToArray());
+        Assert.Equal(50d, placed.Radius);
+        var warp = Assert.Single(sent.OfType<SimCommand>(), message => message.Code == SimCommands.WarpToPoint);
+        Assert.Equal(new double[] { destination[0], destination[1], destination[2], 0 }, warp.Args.ToArray());
+        Assert.True(Array.IndexOf(sent, placed) < Array.IndexOf(sent, warp));
     }
 
     [PgFact]

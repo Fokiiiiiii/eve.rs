@@ -2646,11 +2646,34 @@ fn a_granted_mining_cycle_tells_the_other_pilot_what_came_off_the_rock_and_not_t
     let (cycle, ..) = work_cycles(&first)[0];
 
     let told = scene.module_mined(A, MODULE, rock, cycle, 90, at);
+    let ore_notices: Vec<_> =
+        told.iter().filter(|out| !matches!(out, Out::Notify { name: "DoDestinyUpdate", .. })).collect();
     assert!(
-        matches!(told.as_slice(), [Out::Notify { session: B, name: "OnOreMinedByOther", id_type: "charid", args, .. }]
+        matches!(ore_notices.as_slice(), [Out::Notify { session: B, name: "OnOreMinedByOther", id_type: "charid", args, .. }]
             if args == &[crate::wire::id(rock), crate::wire::int(10)]),
         "{told:?}"
     );
+    assert_eq!(told.len(), 3, "one ore notice and one slim update per viewer: {told:?}");
+    for viewer in [A, B] {
+        let Some(Out::Notify { args, .. }) = told.iter().find(|out| {
+            matches!(out, Out::Notify { session, name: "DoDestinyUpdate", id_type: "clientID", .. }
+                if *session == viewer)
+        }) else {
+            panic!("no Destiny update for {viewer}: {told:?}");
+        };
+        let [Value::List(actions), Value::Bool(false)] = args.as_slice() else { panic!("{args:?}") };
+        let [Value::Tuple(stamped)] = actions.as_slice() else { panic!("{actions:?}") };
+        let [_, Value::Tuple(action)] = stamped.as_slice() else { panic!("{stamped:?}") };
+        let [name, Value::Tuple(slim_change)] = action.as_slice() else { panic!("{action:?}") };
+        assert_eq!(*name, word("OnSlimItemChange"));
+        let [item_id, Value::Object { name, args }] = slim_change.as_slice() else {
+            panic!("{slim_change:?}");
+        };
+        assert_eq!(*item_id, id(rock));
+        assert_eq!(**name, word("foo.SlimItem"));
+        let Value::Dict(fields) = &**args else { panic!("{args:?}") };
+        assert!(fields.contains(&(word("quantity"), int(90))), "{fields:?}");
+    }
     assert_eq!(scene.asteroids[&rock].units_remaining, 90, "the rock's stock follows the grant");
 
     // the answer settles the cycle, so a repeat of the same grant tells nobody again

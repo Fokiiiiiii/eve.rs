@@ -79,7 +79,7 @@ public sealed class StructureControlBackend
                     var service = type is not null && Slots.FamilyOfType(type) == SlotFamily.Service;
                     if (!controlling && (!service || (flag == ItemFlags.Hangar
                         ? Slots.FamilyOfFlag(item.Flag) != SlotFamily.Service
-                        : flag is not { } slot || Slots.FamilyOfFlag(slot) != SlotFamily.Service)))
+                        : flag is { } slot && Slots.FamilyOfFlag(slot) != SlotFamily.Service)))
                         return null;
                     if (await readModel.ServiceFittingDogmaAsync(session, personal, cancellation) is not { } snapshot)
                         return null;

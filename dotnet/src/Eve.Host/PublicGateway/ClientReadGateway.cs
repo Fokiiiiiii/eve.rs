@@ -12,6 +12,8 @@ internal static class ClientReadGateway
     private const string DailyGoalGetAllWithRewardsResponse = "eve_public.dailygoal.api.GetAllWithRewardsResponse";
     private const string StructurePaintworkGetAllRequest = "eve_public.cosmetic.structure.paintwork.api.GetAllInSolarSystemRequest";
     private const string StructurePaintworkGetAllResponse = "eve_public.cosmetic.structure.paintwork.api.GetAllInSolarSystemResponse";
+    private const string StructurePaintworkGetRequest = "eve_public.cosmetic.structure.paintwork.api.GetRequest";
+    private const string StructurePaintworkGetResponse = "eve_public.cosmetic.structure.paintwork.api.GetResponse";
     private const string ShipEntitlementGetAllRequest = "eve_public.entitlement.character.GetAllRequest";
     private const string ShipEntitlementGetAllResponse = "eve_public.entitlement.character.GetAllResponse";
 
@@ -22,6 +24,9 @@ internal static class ClientReadGateway
             [CampaignGetAllRequest] = (_, _) => Empty(CampaignGetAllResponse),
             [DailyGoalGetAllWithRewardsRequest] = CharacterEmpty(DailyGoalGetAllWithRewardsResponse),
             [StructurePaintworkGetAllRequest] = CharacterEmpty(StructurePaintworkGetAllResponse),
+            [StructurePaintworkGetRequest] = (request, _) => Task.FromResult(request.CharacterId is null
+                ? new GatewayAnswer(400, "no active character", StructurePaintworkGetResponse, [])
+                : new GatewayAnswer(404, "paintwork not found", StructurePaintworkGetResponse, [])),
             [ShipEntitlementGetAllRequest] = CharacterEmpty(ShipEntitlementGetAllResponse),
             // These services have no authoritative progress, rewards, goals, activities or gate locks in this Host.
             ["eve_public.achievement.category.api.GetRequest"] = CharacterEmpty("eve_public.achievement.category.api.GetResponse"),

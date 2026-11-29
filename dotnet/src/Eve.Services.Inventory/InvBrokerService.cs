@@ -1578,14 +1578,14 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             || IdOf(call.Arg(0)) is not { } itemId
             || context.Kind == Kind.Space)
             return None;
-        if (!fitting && await IsDockedServiceFittingMoveAsync(call, context, source, itemId, flag))
-            return await MoveControlledFitItemAsync(call, context, character, itemId, flag);
+        if (!fitting && await DockedServiceFittingTargetAsync(call, context, source, itemId, flagValue, flag) is { } structureId)
+            return await MoveControlledFitItemAsync(call, structureId, character, itemId, flag);
         if (context.Kind == Kind.Structure && (bayFlag || withdrawFromStructure)
             && await ControlledStructureAsync(call.Session, context.ItemId, call.Cancellation) is null)
             throw StructureBayAccessDenied();
         if (fitting)
         {
-            var fitted = await MoveControlledFitItemAsync(call, context, character, itemId, flag);
+            var fitted = await MoveControlledFitItemAsync(call, context.ItemId, character, itemId, flag);
             if (flag != ItemFlags.Hangar || fitted is not PyNone)
                 return fitted;
         }
@@ -1786,7 +1786,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         {
             var fitted = false;
             foreach (var itemId in ids)
-                if (await MoveControlledFitItemAsync(call, context, fitter, itemId, explicitFlag) is not PyNone)
+                if (await MoveControlledFitItemAsync(call, context.ItemId, fitter, itemId, explicitFlag) is not PyNone)
                     fitted = true;
             return fitted ? PyBool.True : None;
         }
@@ -1909,7 +1909,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 continue;
             if (fitting && flag == ItemFlags.Hangar && Eve.Fitting.Slots.IsSlotFlag(item.Flag))
             {
-                moved |= await MoveControlledFitItemAsync(call, context, character, itemId, explicitFlag) is not PyNone;
+                moved |= await MoveControlledFitItemAsync(call, context.ItemId, character, itemId, explicitFlag) is not PyNone;
                 continue;
             }
             var bayHull = destinationHull ?? await StructureMoveHullAsync(call, item, null);

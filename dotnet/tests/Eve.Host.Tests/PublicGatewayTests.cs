@@ -435,6 +435,21 @@ public sealed class PublicGatewayTests
     }
 
     [PgFact]
+    public async Task Unpainted_structure_returns_not_found_over_the_host_gateway()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway);
+
+        var response = await SendOneAsync(server.Port, "eve_public.cosmetic.structure.paintwork.api.GetRequest", character,
+            [.. Message(1, Varint(1, 8_710_001)), .. Message(2, Varint(1, 30_000_142))]);
+
+        Assert.Equal(404u, response.Status);
+        Assert.Equal("eve_public.cosmetic.structure.paintwork.api.GetResponse", response.TypeName);
+        Assert.Empty(response.Payload);
+    }
+
+    [PgFact]
     public async Task Owned_ship_cosmetic_entitlements_answer_over_the_host_gateway_with_no_local_entitlements()
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();

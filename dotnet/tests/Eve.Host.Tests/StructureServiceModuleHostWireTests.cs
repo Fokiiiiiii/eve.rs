@@ -158,7 +158,7 @@ public partial class HostServerTests
                 characterId = await characters.InsertAsync(connection, transaction,
                     new NewCharacter(1, "Service Module Test", 1, 1, 1, 1, 1, 1, ServiceToggleCorporation, null,
                         ServiceToggleStructure, ServiceToggleSystem, 20_000_020, 10_000_002, null, null));
-                await characters.SetStructureAsync(connection, transaction, characterId, ServiceToggleStructure);
+                // Normal docking stores the Upwell ID in station_id, with structure_id unset.
                 personalShipId = await items.CreateAsync(connection, transaction,
                     new NewItem(587, characterId, ServiceToggleStructure, ItemFlags.Hangar, 1, true));
                 await characters.SetShipAsync(connection, transaction, characterId, personalShipId);
@@ -674,15 +674,27 @@ public partial class HostServerTests
 
             var reprocessingRule = Assert.IsType<StructureServiceModuleFuelRule>(
                 serviceFuelRules.RuleOfModule(moduleToFitType, ServiceToggleAstrahus));
+            var startupFuel = (long)Math.Ceiling(reprocessingRule.FuelToOnline);
+            Assert.True(startupFuel > 0);
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 _ = await items.CreateAsync(connection, transaction,
                     new NewItem(HydrogenFuelBlock, ServiceToggleCorporation, ServiceToggleStructure,
-                        StructureFuelBayFlag, (long)Math.Ceiling(reprocessingRule.FuelToOnline), false));
+                        StructureFuelBayFlag, startupFuel + 1, false));
                 await transaction.CommitAsync();
             }
-            var fittedWhileDocked = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, dockedStructureOid, "Add",
+            var dockedAutoFit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, dockedStructureOid, "Add",
+                Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(0, 1)));
+            Assert.Equal(InventoryWire.Id(fitted.Id), dockedAutoFit.Result);
+            Assert.Equal(fitted.Flag, Assert.IsType<Item>(await items.GetAsync(fitted.Id)).Flag);
+            var dockedAutoUnfit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, dockedStructureOid, "Add",
+                Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 1)));
+            Assert.Equal(InventoryWire.Id(fitted.Id), dockedAutoUnfit.Result);
+
+            // TryFit binds the active ship's inventory, which still names the personal ship while docked.
+            var activeShipOid = InventoryOid(await OpenInventory(personalShipId));
+            var fittedWhileDocked = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, activeShipOid, "Add",
                 Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(fitted.Flag, 1)));
             Assert.Equal(InventoryWire.Id(fitted.Id), fittedWhileDocked.Result);
             Assert.Equal(["OnItemsChanged"], fittedWhileDocked.Notices);
@@ -695,6 +707,8 @@ public partial class HostServerTests
                 Assert.Equal(ItemState.Online, await modules.StateAsync(connection, transaction, fitted.Id));
                 Assert.Equal(ServiceState.Online,
                     (await structures.ServicesAsync(connection, transaction, ServiceToggleStructure))[StructureServiceIds.Reprocessing]);
+                Assert.Equal(1L, await bay.QuantityAsync(connection, transaction, ServiceToggleStructure, default));
+                Assert.NotNull(await structures.ServiceModuleFuelCycleAsync(connection, transaction, ServiceToggleStructure, fitted.Id));
                 await transaction.CommitAsync();
             }
         }

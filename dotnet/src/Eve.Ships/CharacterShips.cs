@@ -205,7 +205,8 @@ public sealed partial class CharacterShips(
         if (structureFitting is not null)
         {
             await LockAsync(connection, transaction, station, cancellationToken);
-            if (activeSnapshot.Character.StructureId != station || activeShip.Flag != ItemFlags.Hangar
+            // Docking can store an Upwell location in station_id. The structure authority validates the live hull and session.
+            if (dockedAt != station || activeShip.Flag != ItemFlags.Hangar
                 || sourceLocationId != station || destinationLocationId != station
                 || item.LocationId != station
                 || (unfittingStructure

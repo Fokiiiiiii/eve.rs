@@ -58,8 +58,8 @@ public sealed class StructureRpcServiceTests
         var session = new ClientSession();
         session.Set("corpid", new PyInt(98000001));
         session.Set("corprole", new PyInt(2048));
-        var settings = Assert.IsType<PyDict>(await Call(
-            new StructureRpcService("structureProfiles"), "GetProfileSettings", [new PyInt(1)], session));
+        var settings = Assert.IsType<PyDict>(MarshalCodec.Decode(MarshalCodec.Encode(await Call(
+            new StructureRpcService("structureProfiles"), "GetProfileSettings", [new PyInt(1)], session))));
         Assert.Empty(settings.Entries);
         await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await Call(new StructureRpcService("structureDeliveries"), "Deliver",

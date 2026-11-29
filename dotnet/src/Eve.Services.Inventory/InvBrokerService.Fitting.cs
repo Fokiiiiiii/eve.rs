@@ -30,21 +30,33 @@ public sealed partial class InvBrokerService
             && (flag == 0 || flag == ItemFlags.Hangar || Slots.IsSlotFlag((int)flag.Value));
     }
 
-    private async ValueTask<bool> IsDockedServiceFittingMoveAsync(ServiceCall call, Context context, long source, long itemId, int? flag)
+    private async ValueTask<long?> DockedServiceFittingTargetAsync(ServiceCall call, Context context, long source, long itemId, PyValue? requestedFlag, int? flag)
     {
-        if (MoveControlledFittingAsync is null || context.Kind != Kind.Hangar
-            || call.Session.GetInt("shipid") == context.ItemId || call.Session.GetInt("structureid") != context.ItemId
-            || DockedLocationOf(call.Session) != context.ItemId || source != context.ItemId)
-            return false;
+        if (MoveControlledFittingAsync is null || call.Session.GetInt("structureid") is not { } structureId
+            || call.Session.GetInt("shipid") is not { } activeShip || activeShip == structureId
+            || DockedLocationOf(call.Session) != structureId || source != structureId)
+            return null;
+        var structureHangar = context.Kind == Kind.Hangar && context.ItemId == structureId;
+        // ClientDogmaLocation.TryFit opens the active ship even when the selected slot belongs to the docked structure.
+        if (!structureHangar && (context.Kind != Kind.Ship || context.ItemId != activeShip))
+            return null;
         if (flag is { } slot && Slots.FamilyOfFlag(slot) == SlotFamily.Service)
-            return true;
-        return flag == ItemFlags.Hangar && await items.GetAsync(itemId, call.Cancellation) is { } item
-            && item.LocationId == context.ItemId && Slots.FamilyOfFlag(item.Flag) == SlotFamily.Service;
+            return structureId;
+        var autoFit = requestedFlag is PyNone || (requestedFlag is not null && IdOf(requestedFlag) == 0);
+        if (!autoFit && !(structureHangar && flag == ItemFlags.Hangar))
+            return null;
+        if (await items.GetAsync(itemId, call.Cancellation) is not { } item || item.LocationId != structureId)
+            return null;
+        if (!autoFit)
+            return Slots.FamilyOfFlag(item.Flag) == SlotFamily.Service ? structureId : null;
+        await statics.EnsureTypesAsync([item.TypeId], call.Cancellation);
+        return statics.Type(item.TypeId) is { } type && Slots.FamilyOfType(type) == SlotFamily.Service
+            ? structureId : null;
     }
 
-    private async Task<PyValue> MoveControlledFitItemAsync(ServiceCall call, Context context, long character, long itemId, int? flag)
+    private async Task<PyValue> MoveControlledFitItemAsync(ServiceCall call, long structureId, long character, long itemId, int? flag)
     {
-        switch (await MoveControlledFittingAsync!(call.Session, context.ItemId, itemId, flag, call.Cancellation))
+        switch (await MoveControlledFittingAsync!(call.Session, structureId, itemId, flag, call.Cancellation))
         {
             case ShipChanged changed:
                 await SendDockedMoveAsync(call.Session, character, changed, null);

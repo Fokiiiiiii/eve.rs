@@ -1332,11 +1332,7 @@ impl Scene {
                 args: vec![crate::wire::id(target_id), crate::wire::int(taken)],
             })
             .collect();
-        if units_remaining <= 0 {
-            out.extend(self.remove_asteroid(target_id, true, now));
-        } else if let Some(asteroid) = self.asteroids.get_mut(&target_id) {
-            asteroid.units_remaining = units_remaining;
-        }
+        out.extend(self.change_asteroid(target_id, units_remaining, now));
         out
     }
 }

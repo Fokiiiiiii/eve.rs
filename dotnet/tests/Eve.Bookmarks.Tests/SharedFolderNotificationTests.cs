@@ -97,20 +97,20 @@ public sealed class SharedFolderNotificationTests
 
         member.Change(("corpid", group));
         Assert.DoesNotContain(Entries((await Prime())[0]), IsSharedFolder);
-        var found = Fields(Assert.Single(Entries(await Call(service, member, "SearchFoldersWithAdminAccess")).Where(IsSharedFolder)));
+        var found = Fields(Assert.Single(Entries(await Call(service, member, "SearchFoldersWithAdminAccess")), IsSharedFolder));
         Assert.Equal(FolderAccess.Admin, Num(found["accessLevel"]));
         var info = Fields(await Call(service, member, "GetFolderInfo", folderId));
         Assert.Same(PyBool.False, info["isActive"]);
         await Call(service, member, "AddToKnownFolders", folderId, PyBool.False);
         var inactive = await Prime();
         Assert.Equal(3, inactive.Count);
-        Assert.Same(PyBool.False, Fields(Assert.Single(Entries(inactive[0]).Where(IsSharedFolder)))["isActive"]);
+        Assert.Same(PyBool.False, Fields(Assert.Single(Entries(inactive[0]), IsSharedFolder))["isActive"]);
         Assert.Empty(Entries(inactive[1]));
 
         var activated = Entries(await Call(service, member, "UpdateKnownFolderState", folderId, PyBool.True));
         Assert.Equal(Num(created.Items[0]), Num(Fields(Assert.Single(Entries(activated[1])))["bookmarkID"]));
         var active = await Prime();
-        Assert.Same(PyBool.True, Fields(Assert.Single(Entries(active[0]).Where(IsSharedFolder)))["isActive"]);
+        Assert.Same(PyBool.True, Fields(Assert.Single(Entries(active[0]), IsSharedFolder))["isActive"]);
         Assert.Equal(Num(created.Items[0]), Num(Fields(Assert.Single(Entries(active[1])))["bookmarkID"]));
 
         var next = await AddLocation("Another location");

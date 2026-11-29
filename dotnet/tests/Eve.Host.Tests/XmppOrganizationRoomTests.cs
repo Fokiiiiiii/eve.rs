@@ -64,12 +64,12 @@ public sealed class XmppOrganizationRoomTests
         var room = $"corp_{corporation}@conference.chat.example";
 
         founder.OnStanza(Parse("<presence id='id1' to='corp_100@conference.chat.example/42'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        var initial = Parse(Assert.Single(founderOutput.Where(stanza => stanza.Contains("id='id1'", StringComparison.Ordinal))));
+        var initial = Parse(Assert.Single(founderOutput, stanza => stanza.Contains("id='id1'", StringComparison.Ordinal)));
         Assert.Equal("110", initial.Child("x")?.Child("status")?.Attribute("code"));
 
         founderSession.Change(("corpid", new PyInt(corporation)));
         member.OnStanza(Parse($"<message id='id2' to='{room}' type='groupchat' xml:lang='en'><body>denied</body></message>"));
-        var refusal = Parse(Assert.Single(memberOutput.Where(stanza => stanza.Contains("id='id2'", StringComparison.Ordinal))));
+        var refusal = Parse(Assert.Single(memberOutput, stanza => stanza.Contains("id='id2'", StringComparison.Ordinal)));
         Assert.Equal("error", refusal.Attribute("type"));
         Assert.Equal("403", refusal.Child("error")?.Attribute("code"));
         Assert.DoesNotContain(founderOutput, stanza => stanza.Contains("<body>denied</body>", StringComparison.Ordinal));
@@ -79,8 +79,8 @@ public sealed class XmppOrganizationRoomTests
             && stanza.Contains("role='participant'", StringComparison.Ordinal));
         founder.OnStanza(Parse($"<presence id='id3' to='{room}/42'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         member.OnStanza(Parse($"<presence id='id4' to='{room}/77'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        var founderJoin = Parse(Assert.Single(founderOutput.Where(stanza => stanza.Contains("id='id3'", StringComparison.Ordinal))));
-        var memberJoin = Parse(Assert.Single(memberOutput.Where(stanza => stanza.Contains("id='id4'", StringComparison.Ordinal))));
+        var founderJoin = Parse(Assert.Single(founderOutput, stanza => stanza.Contains("id='id3'", StringComparison.Ordinal)));
+        var memberJoin = Parse(Assert.Single(memberOutput, stanza => stanza.Contains("id='id4'", StringComparison.Ordinal)));
         Assert.Equal($"{room}/42", founderJoin.Attribute("from"));
         Assert.Equal($"{room}/77", memberJoin.Attribute("from"));
         Assert.Equal("110", founderJoin.Child("x")?.Child("status")?.Attribute("code"));
@@ -121,7 +121,7 @@ public sealed class XmppOrganizationRoomTests
 
         first.OnStanza(Parse($"<message id='id2' to='{room}' type='groupchat' xml:lang='en'><body>first message</body></message>"));
 
-        var echo = Parse(Assert.Single(firstOutput.Where(stanza => stanza.Contains("id='id2'", StringComparison.Ordinal))));
+        var echo = Parse(Assert.Single(firstOutput, stanza => stanza.Contains("id='id2'", StringComparison.Ordinal)));
         Assert.Equal("groupchat", echo.Attribute("type"));
         Assert.Equal("first message", echo.Child("body")?.Text);
         Assert.Contains(secondOutput, stanza => stanza.Contains($"from='{room}/42'", StringComparison.Ordinal)
@@ -817,7 +817,7 @@ public sealed class XmppOrganizationRoomTests
         sender.OnStanza(Parse("<message id='rate-limited' type='groupchat' to='corp_100@conference.chat.example'><body>too soon</body></message>"));
         Assert.Contains(recipientOutput, item => item.Contains("<body>first</body>", StringComparison.Ordinal));
         Assert.DoesNotContain(recipientOutput, item => item.Contains("<body>too soon</body>", StringComparison.Ordinal));
-        var error = Parse(Assert.Single(senderOutput.Where(item => item.Contains("id='rate-limited'", StringComparison.Ordinal)))).Child("error");
+        var error = Parse(Assert.Single(senderOutput, item => item.Contains("id='rate-limited'", StringComparison.Ordinal))).Child("error");
         Assert.Equal("500", error?.Attribute("code"));
         Assert.NotNull(error?.Child("resource-constraint"));
         Assert.Equal("Rate limited", error?.Child("text")?.Text);

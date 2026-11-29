@@ -164,7 +164,7 @@ public sealed class SharedFolderTests
         Assert.Equal(4, shared.Count);
         Assert.Equal(new[] { first, second, third }.OrderBy(id => id),
             shared.Where(view => view.IsActive).Select(view => view.Folder.FolderId).OrderBy(id => id));
-        Assert.Equal(fourth, Assert.Single(shared.Where(view => !view.IsActive)).Folder.FolderId);
+        Assert.Equal(fourth, Assert.Single(shared, view => !view.IsActive).Folder.FolderId);
         Assert.Contains(Bob, await rig.Store.ActiveViewersAsync(first, Alice));
         Assert.DoesNotContain(Alice, await rig.Store.ActiveViewersAsync(first, Alice));
     }

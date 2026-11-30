@@ -260,10 +260,17 @@ public sealed partial class Colony(PlanetCatalog catalog, IResourceField field, 
     /// </summary>
     public void RunTo(long end)
     {
+        if (end <= CurrentSimTime) return;
+
         _queue.Clear();
         _scheduled.Clear();
         foreach (var pin in Pins.Values.OrderBy(p => p.Id))
+        {
+            // Customs imports only change storage; idle processors must pull before they can be scheduled.
+            if (IsConsumer(pin) && pin.State == 0 && pin.SchematicId is not null && !HasEnoughInputs(pin))
+                RouteInput(pin);
             if (CanRun(pin, end)) Schedule(pin);
+        }
         while (_queue.TryDequeue(out var pinId, out var key))
         {
             var (time, _) = key;

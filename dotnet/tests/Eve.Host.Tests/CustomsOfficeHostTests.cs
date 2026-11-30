@@ -744,6 +744,91 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
         }
     }
 
+    [PgFact]
+    public async Task Customs_import_starts_an_idle_processor_and_get_planet_info_shows_the_product()
+    {
+        var host = await HostComposition.BuildAsync(Settings());
+        try
+        {
+            await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
+            var pilot = await InsertPilotAsync(source, new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA")));
+            var session = Session(pilot);
+            var inventorySchema = Schema("EVE_INVENTORY_SCHEMA");
+            var items = new PgItemStore(source, inventorySchema);
+            var wallets = new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA"));
+            var skills = new PgSkillStore(source, Schema("EVE_SKILLS_SCHEMA"));
+            var store = new PlanetStore(source, Schema("EVE_PLANETS_SCHEMA"));
+            var catalog = await PlanetCatalogLoader.LoadAsync(source);
+            var field = new DeterministicResourceField();
+            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var importTime = Py.FileTimeFromUnixMs(nowMs);
+            const long planetId = 40486618, padId = 2, processorId = 3;
+            const int input = 2307, product = 9828;
+            var planet = (await PlanetCatalogLoader.PlanetAsync(source, planetId))!;
+            var colony = new Colony(catalog, field, planetId, planet.TypeId, planet.Radius, pilot)
+            {
+                CurrentSimTime = importTime - 2 * PlanetRules.Hour,
+            };
+            colony.ApplyCommands(
+            [
+                new CreatePinCommand(1, 2524, 0.5, 1.0),
+                new UpgradeCommandCenterCommand(1, 5),
+                new CreatePinCommand(padId, 2544, 0.5, 1.01),
+                new CreatePinCommand(processorId, 2473, 0.52, 1.01),
+                new CreateLinkCommand(padId, processorId, catalog.LinkTypeId, 0),
+                new SetSchematicCommand(processorId, 130),
+                new CreateRouteCommand(1, [padId, processorId], input, 3000),
+                new CreateRouteCommand(2, [processorId, padId], product, 20),
+            ], new ColonyContext(0, 1, 5, long.MaxValue));
+            colony.RunTo(importTime);
+            colony.Pins[processorId].Contents[input] = 20;
+
+            var planets = new PlanetMgrService(source, store, catalog, field, items, wallets, skills, () => nowMs,
+                (_, _) => Task.CompletedTask, _ => Task.CompletedTask, inventorySchema);
+            var officeId = Customs.OfficeId(planetId);
+            var rate = Assert.IsType<double>(await planets.TaxRateAsync(officeId, pilot, CancellationToken.None));
+            long stockId;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await wallets.EnsureAsync(connection, transaction, pilot);
+                await wallets.AdjustAsync(connection, transaction, pilot, 10_000_000m, 0, 0,
+                    "planetary customs test funds", nowMs, $"poco-processor:{Guid.NewGuid():N}");
+                stockId = await items.CreateAsync(connection, transaction, new NewItem(input, pilot, officeId, 4, Quantity: 6000));
+                await store.SaveAsync(connection, transaction, pilot, planetId, ColonyDocument.From(colony), importTime);
+                await transaction.CommitAsync();
+            }
+
+            var office = Assert.IsType<Item>(await items.GetAsync(officeId));
+            var inventory = new InvBrokerService(items, null!, null!, null!, null!, () => nowMs, new CustomsOfficeTestSpace(office))
+            {
+                Customs = planets,
+            };
+            await ImportExportWithPlanetAsync(inventory, session, officeId, padId,
+                new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(stockId), new PyLong(6000))]), new PyDict([]), rate);
+            nowMs += 1000;
+            await ImportExportWithPlanetAsync(inventory, session, officeId, padId, new PyDict([]),
+                new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(input), new PyLong(20))]), rate);
+
+            static PyValue Field(PyValue value, string name) =>
+                Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries.Single(pair => pair.Key is PyStr key && key.Value == name).Value;
+
+            nowMs += 30 * 60 * 1000;
+            var snapshot = await planets.GetPlanetInfo(new ServiceCall
+            {
+                Method = "GetPlanetInfo", Args = [new PyLong(planetId)], Session = session,
+            });
+            var pins = Assert.IsType<PyList>(Field(snapshot, "pins"));
+            var pad = Assert.Single(pins.Items, pin => Field(pin, "pinID") is PyLong { Value: padId });
+            var contents = Assert.IsType<PyDict>(Field(pad, "contents"));
+            Assert.Contains(contents.Entries, pair => pair.Key is PyInt { Value: product } && pair.Value is PyInt { Value: 20 });
+        }
+        finally
+        {
+            await host.ShutdownAsync();
+        }
+    }
+
     private static PyValue Rates(double corporation, double alliance) => Py.KeyVal(
         ("corporation", new PyReal(corporation)), ("alliance", new PyReal(alliance)),
         ("standingHigh", new PyReal(0.17)), ("standingGood", new PyReal(0.13)),

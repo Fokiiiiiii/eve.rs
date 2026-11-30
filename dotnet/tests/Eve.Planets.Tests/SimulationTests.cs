@@ -74,4 +74,57 @@ public class SimulationTests
         Assert.Equal(20, colony.Pins[2].Contents.GetValueOrDefault(TestCatalog.Water));
         Assert.Equal(0, colony.Pins[2].Contents.GetValueOrDefault(TestCatalog.AqueousLiquids));
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void An_idle_processor_uses_inputs_imported_after_its_routes_were_submitted(int exportDelaySeconds)
+    {
+        const int input = TestCatalog.AqueousLiquids;
+        const int product = TestCatalog.Water;
+        const long padId = 2, processorId = 3;
+        var colony = Fixtures.NewColony();
+        colony.ApplyCommands(
+        [
+            new CreatePinCommand(1, TestCatalog.CommandCenter, 0.5, 1.0),
+            new UpgradeCommandCenterCommand(1, 5),
+            new CreatePinCommand(padId, TestCatalog.Launchpad, 0.5, 1.01),
+            new CreatePinCommand(processorId, TestCatalog.Processor, 0.52, 1.01),
+            new CreateLinkCommand(padId, processorId, TestCatalog.Link, 0),
+            new SetSchematicCommand(processorId, TestCatalog.Schematic),
+            new CreateRouteCommand(1, [padId, processorId], input, 3000),
+            new CreateRouteCommand(2, [processorId, padId], product, 20),
+        ], Fixtures.Ctx());
+
+        var importTime = Fixtures.Now + 2 * PlanetRules.Hour;
+        colony.RunTo(importTime);
+        var processor = colony.Pins[processorId];
+        Assert.Equal(0, processor.State);
+        Assert.False(processor.HasReceivedInputs);
+        Assert.False(processor.ReceivedInputsLastCycle);
+        // Preserve the partial batch already in the observed idle processor.
+        processor.Contents[input] = 20;
+
+        colony.ImportToLaunchpad(padId, input, 6000);
+        colony.RunTo(importTime + exportDelaySeconds * PlanetRules.Sec);
+        colony.ExportFromLaunchpad(padId, input, 20);
+        if (exportDelaySeconds == 0)
+        {
+            Assert.Equal(5980, colony.Pins[padId].Contents[input]);
+            Assert.Equal(20, processor.Contents[input]);
+            Assert.Equal(0, processor.State);
+        }
+
+        var loaded = ColonyDocument.FromJson(ColonyDocument.From(colony).ToJson())
+            .ToColony(colony.Catalog, new TestCatalog.ConstantField(1));
+        var pad = loaded.Pins[padId];
+        var cycleEnd = importTime + PlanetRules.Hour / 2;
+        loaded.RunTo(cycleEnd - 1);
+        Assert.Equal(0, pad.Contents.GetValueOrDefault(product));
+
+        loaded.RunTo(cycleEnd + 1);
+        Assert.Equal(20, pad.Contents.GetValueOrDefault(product));
+        Assert.Equal(0, pad.Contents.GetValueOrDefault(input));
+        Assert.Equal(cycleEnd, loaded.Pins[processorId].LastRunTime);
+    }
 }

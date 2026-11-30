@@ -10,7 +10,7 @@ impl Scene {
             return refused("BAD_RANGE");
         }
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
-        let Some((raw, stop)) = self.warp_target_point(pilot, target_id, range, now) else {
+        let Some((raw, stop)) = self.warp_target_point(session, pilot, target_id, range, now) else {
             return refused("TARGET_NOT_FOUND");
         };
         self.begin_warp(session, code, Some(target_id), raw, stop, now)
@@ -190,6 +190,7 @@ impl Scene {
 
     pub(super) fn warp_target_point(
         &self,
+        session: SessionId,
         pilot: &Pilot,
         target_id: i64,
         range: f64,
@@ -230,6 +231,12 @@ impl Scene {
             return Some((wreck.position, entity_stop_distance(wreck.radius)));
         }
 
+        if let Some(asteroid) = self.asteroids.get(&target_id) {
+            return self
+                .asteroid_visible_to(session, asteroid)
+                .then(|| (asteroid.position, entity_stop_distance(asteroid.radius)));
+        }
+
         self.pilots
             .values()
             .find(|target| target.ship.spec.ship_id == target_id)
@@ -249,7 +256,7 @@ impl Scene {
             return refused("BAD_RANGE");
         }
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
-        let Some((raw, stop)) = self.warp_target_point(pilot, target_id, range, now) else {
+        let Some((raw, stop)) = self.warp_target_point(session, pilot, target_id, range, now) else {
             return refused("TARGET_NOT_FOUND");
         };
         let toward = motion::unit(Vec3::new(

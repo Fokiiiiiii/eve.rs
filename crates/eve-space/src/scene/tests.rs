@@ -1306,6 +1306,54 @@ fn a_warp_to_what_is_not_there_or_too_near_is_refused() {
 }
 
 #[test]
+fn a_visible_asteroid_is_a_warp_target_at_the_entity_stop_distance() {
+    let mut scene = scene_with_a_planet();
+    scene.bind(SESSION, NOON);
+    let ship = scene.ship(SESSION, NOON).unwrap();
+    let origin = ship.position;
+    let ship_radius = ship.spec.radius;
+    let target = Vec3::new(origin.x + 300_000.0, origin.y, origin.z);
+    let radius = 2_000.0;
+
+    for (id, x) in
+        [(41, target.x), (42, origin.x + 100_000.0), (43, origin.x + 2.0 * crate::visibility::GRID_BOX)]
+    {
+        scene.place_asteroid(
+            crate::wreck::Asteroid {
+                id,
+                type_id: 1230,
+                group_id: 450,
+                category_id: 25,
+                name: "Veldspar".into(),
+                graphic_id: None,
+                position: Vec3::new(x, origin.y, origin.z),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                radius,
+                units_remaining: 100,
+            },
+            NOON,
+        );
+    }
+
+    for (target_id, reason) in
+        [(42, "WARP_DISTANCE_TOO_CLOSE"), (43, "TARGET_NOT_FOUND"), (44, "TARGET_NOT_FOUND")]
+    {
+        assert_eq!(
+            scene.command(SESSION, Command::WarpTo { target_id, range: 0.0 }, NOON),
+            vec![Out::Refused { session: SESSION, command: 8, reason }]
+        );
+    }
+
+    let warp = scene.command(SESSION, Command::WarpTo { target_id: 41, range: 0.0 }, NOON);
+    assert!(matches!(warp.last(), Some(Out::Accepted { command: 8, .. })), "{warp:?}");
+    assert!(matches!(
+        scene.ship(SESSION, NOON).unwrap().course,
+        Course::Warp { raw_destination, stop_distance, .. }
+            if raw_destination == target && stop_distance == radius + 2.0 * ship_radius
+    ));
+}
+
+#[test]
 fn a_warp_to_an_arbitrary_coordinate_uses_the_supplied_point() {
     let mut scene = scene_with_a_planet();
     let destination = Vec3::new(2_000_000.0, 3_000_000.0, 4_000_000.0);

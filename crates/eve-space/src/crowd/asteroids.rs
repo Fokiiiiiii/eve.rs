@@ -1,7 +1,7 @@
 use super::*;
 
 impl Scene {
-    pub(super) fn asteroid_visible_to(&self, observer: SessionId, asteroid: &crate::wreck::Asteroid) -> bool {
+    pub(crate) fn asteroid_visible_to(&self, observer: SessionId, asteroid: &crate::wreck::Asteroid) -> bool {
         self.presence(observer)
             .is_some_and(|o| can_see(o, Presence { position: asteroid.position, warping: false }))
     }

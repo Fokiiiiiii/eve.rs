@@ -355,7 +355,10 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (await OpenContainerAsync(session, containerId, toShip ? "NotCloseEnoughToLoot" : "NotCloseEnoughToAdd", cancellationToken) is not { } opened)
             return null;
         var (container, site) = opened;
-        if (toShip)
+        var customs = container.TypeId == Customs.OfficeTypeId;
+        if (customs && !toShip)
+            return null;
+        if (toShip && !customs)
         {
             if (IsPosProductionInventory(container))
             {
@@ -365,20 +368,27 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             else if (!site && !await MayTakeFromAsync(characterId, container, cancellationToken))
                 throw MachoErrors.ThrowUserError("SafetyActivated");
         }
-        else if (site)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This site container only holds loot.")));
-        else if (await _items.GetAsync(itemId, cancellationToken) is not { } item)
-            return null;
-        else if (!await MayDepositIntoAsync(session, container, item, cancellationToken))
-            throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_PROVISION_INVALID");
-        var wasEmpty = (await _items.InContainerAsync(containerId, cancellationToken)).Count == 0;
+        else if (!toShip)
+        {
+            if (site)
+                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This site container only holds loot.")));
+            if (await _items.GetAsync(itemId, cancellationToken) is not { } item)
+                return null;
+            if (!await MayDepositIntoAsync(session, container, item, cancellationToken))
+                throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_PROVISION_INVALID");
+        }
+        var wasEmpty = !customs && (await _items.InContainerAsync(containerId, cancellationToken)).Count == 0;
         var targetFlag = toShip ? destinationFlag ?? CargoFlag : CharacterShips.ContainerFlag;
-        switch (await _ships.MoveInSpaceAsync(characterId, itemId, sourceId, destinationId, quantity, targetFlag, cancellationToken))
+        switch (await _ships.MoveInSpaceAsync(characterId, itemId, sourceId, destinationId, quantity, targetFlag, cancellationToken,
+            personalSourceFlag: customs ? ItemFlags.Hangar : null))
         {
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, _statics);
             case ShipChanged { Stacks: { } stacks } changed:
-                await TellMoveAsync(session, shipId, container, toShip, site, wasEmpty, stacks, targetFlag, cancellationToken);
+                if (customs)
+                    TellCustomsWithdrawal(session, stacks);
+                else
+                    await TellMoveAsync(session, shipId, container, toShip, site, wasEmpty, stacks, targetFlag, cancellationToken);
                 return changed.ItemId;
             default:
                 return null;
@@ -425,24 +435,38 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (await OpenContainerAsync(session, sourceId, "NotCloseEnoughToLoot", cancellationToken) is not { } opened)
             return null;
         var (container, site) = opened;
-        if (IsPosProductionInventory(container))
+        var customs = container.TypeId == Customs.OfficeTypeId;
+        if (!customs)
         {
-            if (!await MayTakeFromAsync(session, container, cancellationToken))
-                throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
+            if (IsPosProductionInventory(container))
+            {
+                if (!await MayTakeFromAsync(session, container, cancellationToken))
+                    throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
+            }
+            else if (!site && !await MayTakeFromAsync(characterId, container, cancellationToken))
+                throw MachoErrors.ThrowUserError("SafetyActivated");
         }
-        else if (!site && !await MayTakeFromAsync(characterId, container, cancellationToken))
-            throw MachoErrors.ThrowUserError("SafetyActivated");
         var flag = destinationFlag ?? CargoFlag;
-        switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity))
+        switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity,
+            personalSourceFlag: customs ? ItemFlags.Hangar : null))
         {
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, _statics);
             case ShipChanged { Stacks: { } stacks }:
-                await TellMoveAllAsync(session, shipId, container, site, stacks, flag, cancellationToken);
+                if (customs)
+                    TellCustomsWithdrawal(session, stacks);
+                else
+                    await TellMoveAllAsync(session, shipId, container, site, stacks, flag, cancellationToken);
                 return true;
             default:
                 return false;
         }
+    }
+
+    private void TellCustomsWithdrawal(ClientSession session, IReadOnlyList<ItemChanged> stacks)
+    {
+        foreach (var stack in stacks)
+            ShipNotifications.SendItemChange(session, stack, RowOf);
     }
 
     public Task RefreshShipNameAsync(ClientSession session, long itemId, CancellationToken cancellationToken) =>

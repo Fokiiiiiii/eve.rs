@@ -52,6 +52,8 @@ public sealed partial class InvBrokerService(
 
         CorporationOffice,
 
+        CustomsOffice,
+
         /// <summary>The current corporation's one-way Capsuleer Deliveries inventory.</summary>
         CapsuleerDeliveries,
 
@@ -483,6 +485,10 @@ public sealed partial class InvBrokerService(
                 ShipSnapshot.SkillItemId(character, skill.TypeId), skill.TypeId, character, character,
                 ShipSnapshot.SkillFlag, 1, true, null)), cancellationToken);
         }
+        if (context.Kind == Kind.CustomsOffice)
+            return space is not null && await space.OpenAsync(session, context.ItemId, cancellationToken) is not null
+                ? await RowsAsync(await CustomsContentsAsync(context.ItemId, character, cancellationToken), cancellationToken)
+                : [];
         if (context.Kind is not (Kind.Container or Kind.Ship))
             return [];
 
@@ -640,7 +646,7 @@ public sealed partial class InvBrokerService(
         else if (Customs is not null && await Customs.IsOfficeAsync(id, call.Cancellation))
         {
             result = space is not null && await space.OpenAsync(call.Session, id, call.Cancellation) is not null
-                ? Bind(new Context(Kind.Container, id, 0, CharacterShips.ContainerFlag), call.Session)
+                ? Bind(new Context(Kind.CustomsOffice, id, 0, ItemFlags.Hangar), call.Session)
                 : None;
         }
         else if (DockedLocationOf(call.Session) is not { } station)
@@ -696,7 +702,7 @@ public sealed partial class InvBrokerService(
     [Method("ImportExportWithPlanet")]
     public async ValueTask<PyValue> ImportExportWithPlanet(ServiceCall call)
     {
-        if (ContextOf(call) is not { Kind: Kind.Container } office || Customs is null)
+        if (ContextOf(call) is not { Kind: Kind.CustomsOffice } office || Customs is null)
             throw MachoErrors.ThrowUserError("CustomsOfficeAccessDenied");
         if (space is null || await space.OpenAsync(call.Session, office.ItemId, call.Cancellation) is null)
             throw MachoErrors.ThrowUserError("CustomsOfficeAccessDenied");
@@ -1020,9 +1026,11 @@ public sealed partial class InvBrokerService(
                 return new Context(Kind.Space, system, 0);
             if (session.GetInt("shipid") == itemId)
                 return new Context(Kind.Ship, itemId, 0, CharacterShips.CargoFlag);
-            return await space.OpenAsync(session, itemId, cancellationToken) is { } container
-                ? new Context(Kind.Container, container.Id, 0, CharacterShips.ContainerFlag)
-                : null;
+            if (await space.OpenAsync(session, itemId, cancellationToken) is not { } container)
+                return null;
+            return Customs is not null && await Customs.IsOfficeAsync(container.Id, cancellationToken)
+                ? new Context(Kind.CustomsOffice, container.Id, 0, ItemFlags.Hangar)
+                : new Context(Kind.Container, container.Id, 0, CharacterShips.ContainerFlag);
         }
         if (itemId == station)
             return new Context(Kind.Hangar, station, 0);
@@ -1257,6 +1265,10 @@ public sealed partial class InvBrokerService(
         return askedLocation is null || stations.Get(askedLocation.Value) is null || askedLocation == location ? PyBool.True : PyBool.False;
     }
 
+    private async Task<Item[]> CustomsContentsAsync(long officeId, long character, CancellationToken cancellationToken) =>
+        (await items.InLocationAsync(officeId, character, cancellationToken))
+            .Where(item => item.Flag == ItemFlags.Hangar).ToArray();
+
     /// <summary>
     /// The pilot's stack from its ship's hold into a customs office in its system (importExportUI.MoveFromInventory). Only the ship's hold is a
     /// source here: a station hangar is refused (shortcut: a station's hangar into an office in the station's system, when a walk needs it).
@@ -1273,7 +1285,7 @@ public sealed partial class InvBrokerService(
         if (moving <= 0)
             return None;
         // the office is not a cargo container (no room of the container model): its room is its type's capacity less what is in it
-        var used = await ships.VolumeOfAsync(await items.InContainerAsync(officeId, call.Cancellation), call.Cancellation);
+        var used = await ships.VolumeOfAsync(await CustomsContentsAsync(officeId, character, call.Cancellation), call.Cancellation);
         var required = await ships.VolumeOfAsync([stack with { Quantity = moving }], call.Cancellation);
         var available = Customs!.OfficeCapacity - used;
         if (required - available > 1e-5)
@@ -1338,11 +1350,17 @@ public sealed partial class InvBrokerService(
         }
         if (context.Kind == Kind.Space)
             return None;
+        if (context.Kind == Kind.CustomsOffice)
+        {
+            if (Customs is null || space is null || await space.OpenAsync(call.Session, context.ItemId, call.Cancellation) is null)
+                return None;
+            return flag is null or ItemFlags.Hangar
+                ? KeyVal(Customs.OfficeCapacity, await ships.VolumeOfAsync(
+                    await CustomsContentsAsync(context.ItemId, character, call.Cancellation), call.Cancellation))
+                : KeyVal(0, 0);
+        }
         if (context.Kind == Kind.Container)
         {
-            // a customs office is an NPC's: its room is its capacity less what is in it, for any pilot (the import window reads it)
-            if (Customs is not null && await Customs.IsOfficeAsync(context.ItemId, call.Cancellation))
-                return KeyVal(Customs.OfficeCapacity, await ships.VolumeOfAsync(await items.InContainerAsync(context.ItemId, call.Cancellation), call.Cancellation));
             if (await items.GetAsync(context.ItemId, call.Cancellation) is not { } container
                 || container.OwnerId != character
                     && !await CanAccessCorporationItemAsync(call.Session, container, CorporationHangarOperation.Query, call.Cancellation))
@@ -1509,6 +1527,9 @@ public sealed partial class InvBrokerService(
         {
             return None;
         }
+        if (context.Kind == Kind.CustomsOffice
+            && (space is null || await space.OpenAsync(call.Session, context.ItemId, call.Cancellation) is null))
+            return None;
         var container = context.Kind switch
         {
             Kind.Hangar => StationOf(call.Session),
@@ -1521,7 +1542,7 @@ public sealed partial class InvBrokerService(
         }
         var flag = FlagOf(call) ?? context.Kind switch
         {
-            Kind.Hangar => ItemFlags.Hangar,
+            Kind.Hangar or Kind.CustomsOffice => ItemFlags.Hangar,
             Kind.Container => CharacterShips.ContainerFlag,
             _ => CharacterShips.CargoFlag,
         };
@@ -1595,10 +1616,10 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         if (flag == ItemFlags.StructureDeed)
             return await InstallCoreAsync(call, context, source, [itemId]) is { } core ? InventoryWire.Id(core) : None;
         long? quantity = (call.Kwarg("qty") ?? call.Kwarg("quantity")) is { } asked ? IdOf(asked) : null;
-        // a customs office in space takes the pilot's stacks from its ship's hold (the office is an inventory of its own, not a can)
-        if (context.Kind == Kind.Container && Customs is not null && space is not null && space.IsInSpace(call.Session)
-            && await Customs.IsOfficeAsync(context.ItemId, call.Cancellation))
-            return await AddToCustomsOfficeAsync(call, character, itemId, source, context.ItemId, quantity);
+        if (context.Kind == Kind.CustomsOffice)
+            return Customs is not null && flag is null or ItemFlags.Hangar
+                ? await AddToCustomsOfficeAsync(call, character, itemId, source, context.ItemId, quantity)
+                : None;
         if (space is not null && space.IsInSpace(call.Session))
         {
             if (context.Kind == Kind.Ship && flag == CharacterShips.DroneBayFlag)

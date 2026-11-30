@@ -3,6 +3,8 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Planets;
 using Eve.Services;
+using Eve.Services.Ships;
+using Eve.Ships;
 using Eve.Space;
 using Eve.Structures;
 using Npgsql;
@@ -186,6 +188,7 @@ public sealed partial class PlanetMgrService
 
     var pad = colony.Pins.GetValueOrDefault(launchpadId) ?? throw MachoErrors.ThrowUserError("CannotImportEndpointNotFound");
     var imported = new Dictionary<int, long>();
+    var changes = new List<ItemChanged>();
     foreach (var (itemId, quantity) in imports)
     {
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken)
@@ -196,13 +199,19 @@ public sealed partial class PlanetMgrService
             throw MachoErrors.ThrowUserError("RouteFailedValidationExpeditedSourceLacksCommodityQty");
         colony.ImportToLaunchpad(launchpadId, item.TypeId, quantity);
         imported[item.TypeId] = imported.GetValueOrDefault(item.TypeId) + quantity;
-        if (quantity == item.Quantity) await items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
-        else await items.SetQuantityAsync(connection, transaction, item.Id, item.Quantity - quantity, cancellationToken);
+        var remaining = item.Quantity - quantity;
+        if (remaining == 0) await items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
+        else await items.SetQuantityAsync(connection, transaction, item.Id, remaining, cancellationToken);
+        var after = remaining == 0
+            ? item with { LocationId = CharacterShips.JunkLocation }
+            : item with { Quantity = remaining };
+        changes.Add(new ItemChanged(after, officeId, item.Flag, item.Quantity));
     }
     foreach (var (type, quantity) in exports)
     {
         colony.ExportFromLaunchpad(launchpadId, type, quantity);
-        await AddToOfficeAsync(connection, transaction, officeId, owner, type, quantity, cancellationToken);
+        var change = await AddToOfficeAsync(connection, transaction, officeId, owner, type, quantity, cancellationToken);
+        changes.Add(change with { PreviousLocationId = launchpadId });
     }
 
     var (importTax, exportTax) = Customs.Taxes(catalog, pad.TypeId, imported, exports, rate);
@@ -218,31 +227,40 @@ public sealed partial class PlanetMgrService
     await store.SaveAsync(connection, transaction, owner, planetId, ColonyDocument.From(colony), now, cancellationToken);
     await transaction.CommitAsync(cancellationToken);
     await notify(owner, new PyInt(planetId));
+    session.SendNotification("OnRefreshPins", "clientID", new PyList([InventoryWire.Id(launchpadId)]));
+    await NotifyCustomsItemsAsync(session, changes, planetaryTransfer: true);
 }
 
     public async ValueTask<long> MoveToOfficeAsync(ClientSession session, long officeId, long itemId, long quantity, CancellationToken cancellationToken)
     {
-        if (session.CharacterId is not { } owner) return 0;
+        if (session.CharacterId is not { } owner || session.GetInt("shipid") is not { } shipId) return 0;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
-        if (item is null || item.OwnerId != owner || quantity <= 0 || quantity > item.Quantity) return 0;
-        var moved = itemId;
+        if (item is null || item.OwnerId != owner || item.LocationId != shipId || quantity <= 0 || quantity > item.Quantity)
+            return 0;
+
+        ItemChanged landed;
+        List<ItemChanged> changes = [];
         if (quantity == item.Quantity)
         {
             await items.MoveAsync(connection, transaction, itemId, officeId, HangarFlag, cancellationToken);
+            landed = new ItemChanged(item with { LocationId = officeId, Flag = HangarFlag }, shipId, item.Flag, item.Quantity);
         }
         else
         {
-            // a part of the stack: the rest stays where it was, the part is in the office's stack of its type
-            await items.SetQuantityAsync(connection, transaction, itemId, item.Quantity - quantity, cancellationToken);
-            moved = await AddToOfficeAsync(connection, transaction, officeId, owner, item.TypeId, quantity, cancellationToken);
+            var remaining = item.Quantity - quantity;
+            await items.SetQuantityAsync(connection, transaction, itemId, remaining, cancellationToken);
+            changes.Add(new ItemChanged(item with { Quantity = remaining }, shipId, item.Flag, item.Quantity));
+            landed = await AddToOfficeAsync(connection, transaction, officeId, owner, item.TypeId, quantity, cancellationToken);
         }
+        changes.Add(landed);
         await transaction.CommitAsync(cancellationToken);
-        return moved;
+        await NotifyCustomsItemsAsync(session, changes, planetaryTransfer: false);
+        return landed.After.Id;
     }
 
-    private async Task<long> AddToOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long officeId, long owner, int typeId, long quantity, CancellationToken cancellationToken)
+    private async Task<ItemChanged> AddToOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long officeId, long owner, int typeId, long quantity, CancellationToken cancellationToken)
     {
         await using var find = new NpgsqlCommand($"""
             SELECT id, quantity FROM {inventorySchema}.items
@@ -258,10 +276,33 @@ public sealed partial class PlanetMgrService
             var have = reader.GetInt64(1);
             await reader.CloseAsync();
             await items.SetQuantityAsync(connection, transaction, id, have + quantity, cancellationToken);
-            return id;
+            return new ItemChanged(new Item(id, typeId, owner, officeId, HangarFlag, have + quantity, false, null),
+                officeId, HangarFlag, have);
         }
         await reader.CloseAsync();
-        return await items.CreateAsync(connection, transaction, new NewItem(typeId, owner, officeId, HangarFlag, quantity), cancellationToken);
+        var created = await items.CreateAsync(connection, transaction, new NewItem(typeId, owner, officeId, HangarFlag, quantity), cancellationToken);
+        return new ItemChanged(new Item(created, typeId, owner, officeId, HangarFlag, quantity, false, null), 0, HangarFlag, 0);
+    }
+
+    private async Task NotifyCustomsItemsAsync(ClientSession session, IReadOnlyList<ItemChanged> changes, bool planetaryTransfer)
+    {
+        if (dogma is not null && changes.Count > 0)
+            await dogma.EnsureTypesAsync(changes.Select(change => change.After.TypeId));
+
+        ItemRow Row(Item item)
+        {
+            var type = dogma?.Type(item.TypeId);
+            return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+                item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+        }
+
+        foreach (var change in changes)
+        {
+            if (planetaryTransfer)
+                ShipNotifications.SendItemsChanged(session, change, Row, idType: "charid");
+            else
+                ShipNotifications.SendItemChange(session, change, Row);
+        }
     }
 
     /// <summary>A fee, charged to the wallet in the transaction (whole cents; refused when the balance would be negative).</summary>

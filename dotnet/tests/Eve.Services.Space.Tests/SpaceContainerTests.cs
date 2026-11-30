@@ -203,6 +203,85 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task Customs_office_inventory_is_private_and_notifies_both_directions_of_a_cargo_move()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig, quantity: 10, type: 3645);
+        var session = flying.Session;
+        var pilot = flying.Character.CharacterId;
+        var ship = flying.Character.ShipId;
+        var system = session.GetInt("solarsystemid")!.Value;
+        var office = Customs.OfficeId(40_491_241);
+        var otherPilot = await rig.NewCharacterAsync("Other Pilot", 2);
+        long otherStack;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await using var insert = new Npgsql.NpgsqlCommand($"""
+                INSERT INTO {rig.InventorySchema}.items (id, type_id, owner_id, location_id, flag, quantity, singleton)
+                OVERRIDING SYSTEM VALUE VALUES ($1, $2, 1000125, $3, 0, 1, true)
+                """, connection, transaction);
+            insert.Parameters.AddWithValue(office);
+            insert.Parameters.AddWithValue(Customs.OfficeTypeId);
+            insert.Parameters.AddWithValue(system);
+            await insert.ExecuteNonQueryAsync();
+            otherStack = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(3645, otherPilot.CharacterId, office, ItemFlags.Hangar, 100));
+            await transaction.CommitAsync();
+        }
+
+        rig.Inventory.Customs = new Eve.Services.Planets.PlanetMgrService(rig.Source,
+            new PlanetStore(rig.Source, rig.InventorySchema), await PlanetCatalogLoader.LoadAsync(rig.Source),
+            new DeterministicResourceField(), rig.Items, rig.WalletTransactions, rig.Skills, () => rig.Now,
+            (_, _) => Task.CompletedTask, _ => Task.CompletedTask, rig.InventorySchema, dogma: rig.Statics);
+        rig.Sim.MeasureAnswer = 100;
+        var officeOid = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [InventoryWire.Id(office)]));
+        var shipOid = await rig.BindInventoryShipInSpaceAsync(session);
+        Events.Of(session);
+
+        long Field(PyPackedRow row, string name) => Events.Number(row.Fields().Single(field => field.Key == name).Value);
+        void AssertRow(PyValue value, long location, int flag)
+        {
+            var row = Assert.IsType<PyPackedRow>(value);
+            Assert.Equal((flying.Stack, pilot, location, (long)flag, 10L),
+                (Field(row, "itemID"), Field(row, "ownerID"), Field(row, "locationID"), Field(row, "flagID"), Field(row, "stacksize")));
+        }
+        void AssertMove(long previousLocation, int previousFlag, long location, int flag)
+        {
+            var change = Assert.Single(Events.Of(session), entry => entry.Name == "OnItemChange");
+            AssertRow(change.Args[0], location, flag);
+            Assert.Equal([(3L, previousLocation), (4L, (long)previousFlag)],
+                Assert.IsType<PyDict>(change.Args[1]).Entries.Select(entry => (Events.Number(entry.Key), Events.Number(entry.Value))));
+        }
+
+        var deposit = await rig.InventoryCallAsync(session, "Add", officeOid, [InventoryWire.Id(flying.Stack), InventoryWire.Id(ship)]);
+        Assert.Equal(flying.Stack, Events.Number(deposit));
+        AssertMove(ship, CharacterShips.CargoFlag, office, ItemFlags.Hangar);
+
+        var rows = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", officeOid, [new PyInt(ItemFlags.Hangar)]));
+        AssertRow(Assert.Single(rows.Items), office, ItemFlags.Hangar);
+        var items = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "GetItems", officeOid,
+            [Py.Tuple(InventoryWire.Id(otherStack), InventoryWire.Id(flying.Stack))]));
+        AssertRow(Assert.Single(items.Items), office, ItemFlags.Hangar);
+        var set = Assert.IsType<PyObjectEx>(await rig.InventoryCallAsync(session, "ListByFlags", officeOid, [Py.Tuple(new PyInt(ItemFlags.Hangar))]));
+        var setArgs = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(set.Header).Items[1]);
+        AssertRow(Assert.Single(Assert.IsType<PyList>(setArgs.Items[0]).Items), office, ItemFlags.Hangar);
+        var capacity = Assert.IsType<PyObject>(await rig.InventoryCallAsync(session, "GetCapacity", officeOid, []));
+        var used = Assert.IsType<PyDict>(capacity.Args).Entries.Single(entry => entry.Key is PyStr { Value: "used" }).Value;
+        Assert.Equal(await rig.Ships.VolumeOfAsync([(await rig.Items.GetAsync(flying.Stack))!]), Assert.IsType<PyReal>(used).Value);
+        Events.Of(session);
+
+        Assert.IsType<PyNone>(await rig.InventoryCallAsync(session, "Add", shipOid, [InventoryWire.Id(otherStack), InventoryWire.Id(office)]));
+        Assert.Empty(Events.Of(session));
+        Assert.Equal(office, (await rig.Items.GetAsync(otherStack))!.LocationId);
+
+        var withdrawal = await rig.InventoryCallAsync(session, "Add", shipOid, [InventoryWire.Id(flying.Stack), InventoryWire.Id(office)]);
+        Assert.Equal(flying.Stack, Events.Number(withdrawal));
+        AssertMove(office, ItemFlags.Hangar, ship, CharacterShips.CargoFlag);
+        Assert.Empty(Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", officeOid, [])).Items);
+    }
+
+    [PgFact]
     public async Task What_is_taken_out_of_a_can_splits_into_the_hold_and_the_client_is_told_in_the_reference_order()
     {
         await using var rig = await Rig.CreateAsync();

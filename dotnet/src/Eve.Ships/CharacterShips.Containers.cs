@@ -343,7 +343,8 @@ public sealed partial class CharacterShips
     /// character's to put, is nothing.
     /// </summary>
     public async Task<ShipOutcome> MoveInSpaceAsync(
-        long characterId, long itemId, long sourceId, long destinationId, long? quantity, int? requestedFlag = null, CancellationToken cancellationToken = default)
+        long characterId, long itemId, long sourceId, long destinationId, long? quantity, int? requestedFlag = null,
+        CancellationToken cancellationToken = default, int? personalSourceFlag = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -366,7 +367,8 @@ public sealed partial class CharacterShips
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         if (item is null || item.LocationId != sourceId || item.Id == ship.Id || item.Id == destinationId)
             return new NothingHappened();
-        if (fromShip && (item.OwnerId != characterId || !IsJettisonable(item.Flag)))
+        if (fromShip && (item.OwnerId != characterId || !IsJettisonable(item.Flag))
+            || personalSourceFlag is { } sourceFlag && (item.OwnerId != characterId || item.Flag != sourceFlag))
             return new NothingHappened();
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         if (quantity is { } asked && !item.Singleton && (asked <= 0 || asked > item.Quantity))
@@ -415,7 +417,7 @@ public sealed partial class CharacterShips
     /// (<c>NotEnoughCargoSpace</c> with the room left and the room it takes). An id that is not in the container is left out of the batch; when none is, nothing happens.
     /// </summary>
     public async Task<ShipOutcome> MoveAllInSpaceAsync(long characterId, IReadOnlyList<long> itemIds, long containerId, int? requestedFlag = null,
-        CancellationToken cancellationToken = default, long? quantity = null)
+        CancellationToken cancellationToken = default, long? quantity = null, int? personalSourceFlag = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -431,7 +433,8 @@ public sealed partial class CharacterShips
         foreach (var id in itemIds.Distinct())
         {
             if (id != ship.Id && id != containerId && await items.LockAndGetAsync(connection, transaction, id, cancellationToken) is { } item
-                && item.LocationId == containerId && (item.Singleton || quantity is null || quantity <= item.Quantity))
+                && item.LocationId == containerId && (item.Singleton || quantity is null || quantity <= item.Quantity)
+                && (personalSourceFlag is null || item.OwnerId == characterId && item.Flag == personalSourceFlag))
                 batch.Add(item);
         }
         if (batch.Count == 0) return new NothingHappened();

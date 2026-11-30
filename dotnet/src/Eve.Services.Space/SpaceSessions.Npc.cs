@@ -175,7 +175,7 @@ public sealed partial class SpaceSessions
 
     // ── NPCs ─────────────────────────────────────────────────────────────────
 
-    /// <summary>The item id of the first NPC ship of <c>/npc</c> (transient, like the hulls of <c>/deathtest</c>, below the ids the simulation gives wrecks).</summary>
+    // Transient IDs for sessions without a persistent NPC store.
     private const long NpcIdBase = 4_100_000_000_000_000;
 
     /// <summary>The tree an NPC of <c>/npc</c> runs (the simulation's <c>BELT_RAT</c>, deviation 46): it waits until a ship comes within its range and then fights it.</summary>
@@ -594,7 +594,9 @@ public sealed partial class SpaceSessions
             }
             var profile = profiles[index];
             var type = _statics.Type(profile.ShipTypeId)!;
-            var shipId = NpcIdBase + Interlocked.Increment(ref _npcs);
+            var shipId = _bounties is { } npcStore
+                ? await npcStore.NextNpcShipIdAsync(cancellationToken)
+                : NpcIdBase + Interlocked.Increment(ref _npcs);
             var weapon = NpcArmament.HullWeapon(type, shipId, _statics);
             var aggression = Math.Max(NpcArmament.AggressionRange(type, _statics), aggressionRangeOverride);
             var identity = new SimNpcIdentity(hostileResponseThreshold, NpcFriendlyThreshold, aggression, weapon is null ? [] : [weapon], null, HostWreck: NpcWrecks is not null, SelfRepairs: NpcArmament.SelfRepairsOf(type, _statics));

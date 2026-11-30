@@ -42,6 +42,12 @@ public sealed class PgBountyStore
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);
 
+    public async Task<long> NextNpcShipIdAsync(CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand($"SELECT nextval('{_schema}.npc_ship_id_seq')");
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     private NpgsqlCommand Command(string sql, NpgsqlConnection connection, NpgsqlTransaction? transaction, params object[] values)
     {
         var command = new NpgsqlCommand(sql.Replace("{schema}", _schema), connection, transaction);

@@ -96,6 +96,36 @@ public sealed class DungeonWaveSpaceTests
         Assert.Equal(8, rig.Sim.Heard.OfType<SimSpawn>().Count());
     }
 
+    [PgFact]
+    public async Task A_new_wave_spawns_and_completes_with_a_legacy_npc_from_an_ended_instance_still_recorded()
+    {
+        var (rig, _, session) = await InSpaceAsync();
+        await using var cleanup = rig;
+        await rig.UseBusAsync();
+        var waves = await WaveRuntime.CreateAsync(rig);
+        var systemId = (int)session.GetInt("solarsystemid2")!.Value;
+
+        var old = await waves.Director.StartForSystemAsync(systemId, [0, 0, 0], 2173, "legacy", DungeonWaveDirector.Lifetime);
+        Assert.True(old.Started, old.Refusal);
+        // The old Host handed out this ID first after each restart.
+        const long legacyShipId = 4_100_000_000_000_001;
+        await waves.SeedEndedWaveNpcAsync(old.InstanceId!.Value, legacyShipId);
+        var current = await waves.Director.StartForSystemAsync(systemId, [0, 0, 0], 2173, "current", DungeonWaveDirector.Lifetime);
+        Assert.True(current.Started, current.Refusal);
+
+        await waves.RunAsync();
+
+        var ships = rig.Sim.Heard.OfType<SimSpawn>().Select(spawn => spawn.Ship.ShipId).ToArray();
+        Assert.Equal(8, ships.Distinct().Count());
+        Assert.DoesNotContain(legacyShipId, ships);
+        foreach (var ship in ships)
+        {
+            rig.Sim.Report(new SimDestroyed((ulong)session.SessionId, ship, 0, [0, 0, 0], [1, 0, 0], 1, 0));
+        }
+        await waves.RunAsync();
+        Assert.Single(Completed(rig));
+    }
+
     private static List<(string Topic, string Json)> Announced(Rig rig, string topic)    {
         lock (rig.Announced)
         {
@@ -110,12 +140,16 @@ public sealed class DungeonWaveSpaceTests
     {
         private readonly Rig _rig;
         private readonly DurableScheduler _scheduler;
+        private readonly ContentRuntime _content;
+        private readonly string _spaceSchema;
 
-        private WaveRuntime(Rig rig, DurableScheduler scheduler, DungeonWaveDirector director)
+        private WaveRuntime(Rig rig, DurableScheduler scheduler, DungeonWaveDirector director, ContentRuntime content, string spaceSchema)
         {
             _rig = rig;
             _scheduler = scheduler;
             Director = director;
+            _content = content;
+            _spaceSchema = spaceSchema;
         }
 
         public DungeonWaveDirector Director { get; }
@@ -136,7 +170,20 @@ public sealed class DungeonWaveSpaceTests
             await director.AttachAsync();
             await content.AttachAsync();
             await rig.Bus!.PumpAsync();
-            return new WaveRuntime(rig, scheduler, director);
+            return new WaveRuntime(rig, scheduler, director, content, schemas[2]);
+        }
+
+        public async Task SeedEndedWaveNpcAsync(long instanceId, long shipId)
+        {
+            await using var connection = await _rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            Assert.True(await _content.AbandonAsync(connection, transaction, instanceId));
+            await using var command = new NpgsqlCommand(
+                $"INSERT INTO {_spaceSchema}.dungeon_wave_npcs (ship_id, instance_id, wave_index) VALUES ($1, $2, 1)", connection, transaction);
+            command.Parameters.Add(new NpgsqlParameter { Value = shipId });
+            command.Parameters.Add(new NpgsqlParameter { Value = instanceId });
+            await command.ExecuteNonQueryAsync();
+            await transaction.CommitAsync();
         }
 
         /// <summary>Lets the space's background announcements land, then runs the due jobs and delivers what they publish, until nothing is left.</summary>

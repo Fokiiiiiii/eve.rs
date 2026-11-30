@@ -159,6 +159,14 @@ pub struct Deployable {
     pub slim_fields: BTreeMap<String, SlimValue>,
 }
 
+impl Deployable {
+    /// The reference's DEFAULT_ACCELERATION_GATE_ACTIVATION_RANGE_METERS, plus both hull radii.
+    pub(crate) fn acceleration_gate_reach(&self, ship_radius: f64) -> f64 {
+        const GATE_ACTIVATION_RANGE: f64 = 2_500.0;
+        (self.spec.radius + ship_radius + GATE_ACTIVATION_RANGE).max(GATE_ACTIVATION_RANGE)
+    }
+}
+
 /// The largest radius a force field may have, in metres: a larger one's square overflows the test of what lies inside it.
 pub(crate) const FORCE_FIELD_MAX_RADIUS: f64 = 1.0e9;
 
@@ -521,9 +529,31 @@ impl Scene {
         Some(id)
     }
 
+    fn sees_deployable(&self, observer: SessionId, presence: Presence, deployable: &Deployable) -> bool {
+        can_see(presence, Presence { position: deployable.position, warping: false })
+            || (deployable.role == Role::AccelerationGate
+                && self.pilots.get(&observer).is_some_and(|pilot| {
+                    // A warp can stop within reach of the gate but just across a public grid boundary.
+                    distance(presence.position, deployable.position)
+                        <= deployable.acceleration_gate_reach(pilot.ship.spec.radius)
+                }))
+    }
+
     /// Puts a made deployable into the scene: it is kept, and those who can see its place are told of it.
     fn insert_deployable(&mut self, mut deployable: Deployable, at: i64) -> Vec<Out> {
-        let watchers = self.missile_audience(deployable.position);
+        let watchers = if deployable.role == Role::AccelerationGate {
+            self.view_sessions()
+                .into_iter()
+                .filter(|&observer| {
+                    !is_npc_session(observer)
+                        && self
+                            .presence(observer)
+                            .is_some_and(|presence| self.sees_deployable(observer, presence, &deployable))
+                })
+                .collect()
+        } else {
+            self.missile_audience(deployable.position)
+        };
         let stamp = self.next_stamp(at);
         let mut out = Vec::new();
         if let Ok(actions) = release_actions(stamp, &deployable) {
@@ -549,7 +579,7 @@ impl Scene {
             let mut gone = Vec::new();
             let mut coming = Vec::new();
             for deployable in self.deployables.values() {
-                let sees = can_see(presence, Presence { position: deployable.position, warping: false });
+                let sees = self.sees_deployable(observer, presence, deployable);
                 match (sees, deployable.watchers.contains(&observer)) {
                     (true, false) => coming.push(deployable.id),
                     (false, true) => gone.push(deployable.id),

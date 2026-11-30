@@ -1,15 +1,11 @@
 //! The walk through an acceleration gate of a dungeon room into another room of its site (command 34, protocol 75).
 //!
 //! The rules are EVE.js `activateAccelerationGateForSession`: the ship must be within the gate's reach (the gate's and the ship's radius plus
-//! [`GATE_ACTIVATION_RANGE`], at least that range), and the transit is a warp to the other room's entry point, the client's own warp sequence. The
+//! 2,500 m, at least that range), and the transit is a warp to the other room's entry point, the client's own warp sequence. The
 //! ship's modules stop and its locks are let go, as the warp begins (the reference runs the same stop for a gate transit).
 use super::*;
 
 use crate::deployable::Role;
-
-/// How far a ship may be from an acceleration gate and still walk through it, metres (EVE.js
-/// `DEFAULT_ACCELERATION_GATE_ACTIVATION_RANGE_METERS`).
-pub(crate) const GATE_ACTIVATION_RANGE: f64 = 2_500.0;
 
 impl Scene {
     /// Walks the ship through the acceleration gate `gate_id` to `destination`. The warp is begun first: it refuses a ship that cannot warp (docking, a
@@ -27,10 +23,9 @@ impl Scene {
         else {
             return refused("GATE_NOT_FOUND");
         };
-        let (gate_position, gate_radius) = (gate.position, gate.spec.radius);
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
-        let reach = (gate_radius + pilot.ship.spec.radius + GATE_ACTIVATION_RANGE).max(GATE_ACTIVATION_RANGE);
-        if distance(pilot.ship.position, gate_position) > reach {
+        let reach = gate.acceleration_gate_reach(pilot.ship.spec.radius);
+        if distance(pilot.ship.position, gate.position) > reach {
             return refused("TOO_FAR_FROM_GATE");
         }
         // The gate launches the ship directly into warp, including on short room transfers.
@@ -125,6 +120,41 @@ mod tests {
             "a warp to a placed gate is refused: {out:?}"
         );
         assert!(scene.pilots[&SESSION].flight.is_some(), "the warp to the gate starts");
+    }
+
+    #[test]
+    fn a_gate_remains_visible_when_warp_ends_on_the_other_side_of_a_grid_boundary() {
+        let mut scene = Scene::new(system());
+        let mut ship = spec();
+        ship.radius = 1_000.0;
+        scene.undock(SESSION, ship, STATION, NOON).unwrap();
+        let start = Vec3::new(22_000.0, -60_000_000.0, 1_000.0);
+        scene.pilots.get_mut(&SESSION).unwrap().ship.position = start;
+        scene.bind(SESSION, NOON);
+
+        let destination = Vec3::new(start.x, 0.0, start.z);
+        assert!(place_gate(&mut scene, GATE, destination).is_empty());
+        let out = scene.command(SESSION, Command::WarpTo { target_id: GATE, range: 0.0 }, NOON);
+        assert!(out.iter().any(|out| matches!(out, Out::Accepted { .. })));
+
+        let mut added = false;
+        let mut now = NOON;
+        for _ in 0..120 {
+            now += TICKS_PER_SECOND;
+            added |=
+                scene.poll(now).iter().any(|out| action_names(out).iter().any(|name| name == "AddBalls2"));
+            if scene.pilots[&SESSION].flight.is_none() {
+                break;
+            }
+        }
+        let pilot = &scene.pilots[&SESSION];
+        assert!(pilot.flight.is_none());
+        assert_ne!(crate::visibility::grid_of(pilot.ship.position), crate::visibility::grid_of(destination));
+        assert!(added);
+        assert!(scene.deployables[&GATE].watchers.contains(&SESSION));
+
+        let placed = place_gate(&mut scene, GATE + 1, destination);
+        assert!(placed.iter().any(|out| action_names(out).iter().any(|name| name == "AddBalls2")));
     }
 
     #[test]

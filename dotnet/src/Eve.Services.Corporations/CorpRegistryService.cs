@@ -783,13 +783,9 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     [Method("GetMemberTrackingInfoSimple")]
     public async ValueTask<PyValue> GetMemberTrackingInfoSimple(ServiceCall call)
     {
-        if (await Current(call) is not { } corporation)
-            return new PyList([]);
-        var rows = await MemberTrackingRows(call,corporation);
-        return new PyList(rows.Select(row => (PyValue)new PyList([
-            row[0],row[1],row[3],row[4],row[2],row[5],row[6],PyValue.None,row[9],PyValue.None,
-            PyValue.None,PyValue.None,PyValue.None
-        ])).ToArray());
+        return CorporationWire.MemberTrackingCRowset(await Current(call) is { } corporation
+            ? await MemberTrackingRows(call,corporation,includePrivateDetails:false)
+            : []);
     }
 
     [Method("GetMemberTrackingInfo")]
@@ -805,10 +801,10 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var roles = CorporationRoles.Session(corporation,member,character.StationId,titles).CorpRole;
         if ((roles & CorporationRoles.Director) == 0)
             throw CorporationAccessDenied();
-        return CorporationWire.MemberTrackingCRowset(await MemberTrackingRows(call,corporation));
+        return CorporationWire.MemberTrackingCRowset(await MemberTrackingRows(call,corporation,includePrivateDetails:true));
     }
 
-    private async Task<IReadOnlyList<PyValue[]>> MemberTrackingRows(ServiceCall call,Corporation corporation)
+    private async Task<IReadOnlyList<PyValue[]>> MemberTrackingRows(ServiceCall call,Corporation corporation,bool includePrivateDetails)
     {
         var members = await store.MembersAsync(corporation.Id,call.Cancellation);
         var charactersById = (await characters.GetManyAsync(
@@ -827,7 +823,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             else if (character.LastLogoffAt is { } lastLogoff)
                 lastOnline = new PyInt(Math.Max(0,(nowFileTime-lastLogoff.ToFileTime())/fileTimeTicksPerHour));
             PyValue shipTypeId = PyValue.None;
-            if (items is not null && character.ShipId is { } shipId &&
+            if (includePrivateDetails && items is not null && character.ShipId is { } shipId &&
                 await items.GetAsync(shipId,call.Cancellation) is { } ship)
                 shipTypeId = new PyInt(ship.TypeId);
 
@@ -835,15 +831,17 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                 CorporationWire.Id(member.CharacterId),CorporationWire.Id(member.CorporationId),
                 new PyWString(member.Title),new PyLong(member.Masks.Roles),new PyLong(member.Masks.GrantableRoles),
                 CorporationWire.Id(member.BaseId),CorporationWire.Time(member.StartedMs),
-                online ? CorporationWire.Time(now()) : PyValue.None,PyValue.None,lastOnline,
-                character.SolarSystemId > 0 ? new PyLong(character.SolarSystemId) : PyValue.None,shipTypeId,
-                new PyLong(member.Masks.AtHq),new PyLong(member.Masks.GrantableHq),
-                new PyLong(member.Masks.AtBase),new PyLong(member.Masks.GrantableBase),
-                new PyLong(member.Masks.AtOther),new PyLong(member.Masks.GrantableOther),
-                CorporationWire.Id(character.DirectFactionId ?? character.FactionId)
+                includePrivateDetails && online ? CorporationWire.Time(now()) : PyValue.None,PyValue.None,lastOnline,
+                includePrivateDetails && character.SolarSystemId > 0 ? new PyLong(character.SolarSystemId) : PyValue.None,shipTypeId,
+                VisibleRole(member.Masks.AtHq),VisibleRole(member.Masks.GrantableHq),
+                VisibleRole(member.Masks.AtBase),VisibleRole(member.Masks.GrantableBase),
+                VisibleRole(member.Masks.AtOther),VisibleRole(member.Masks.GrantableOther),
+                includePrivateDetails ? CorporationWire.Id(character.DirectFactionId ?? character.FactionId) : PyValue.None
             ]);
         }
         return rows;
+
+        PyValue VisibleRole(long mask) => includePrivateDetails ? new PyLong(mask) : PyValue.None;
     }
     [Method("GetTitles")]
     public async ValueTask<PyValue> GetTitles(ServiceCall call) =>
@@ -907,7 +905,11 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var member = await store.MemberAsync(actor,call.Cancellation);
         if (member is null || member.CorporationId != corporation.Id)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        return new PyWString(await store.GetCorpWelcomeMailAsync(corporation.Id,call.Cancellation));
+        var welcomeMail = await store.GetCorpWelcomeMailAsync(corporation.Id,call.Cancellation);
+        return Py.KeyVal(
+            ("characterID",welcomeMail.CharacterId is { } characterId ? CorporationWire.Id(characterId) : PyNone.Instance),
+            ("changeDate",new PyLong(welcomeMail.ChangeFiletime ?? 0)),
+            ("welcomeMail",new PyWString(welcomeMail.WelcomeMail)));
     }
 
     [Method("SetCorpWelcomeMail")]
@@ -918,7 +920,11 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var welcomeMail = Text(call.Arg(0));
         if (welcomeMail.Length > 10_000)
             throw new CorporationError("CORPORATION_WELCOME_MAIL_LIMIT_EXCEEDED");
-        await store.SetCorpWelcomeMailAsync(actor,corporation.Id,welcomeMail,call.Cancellation);
+        var changeFiletime = Py.FileTimeFromUnixMs(now());
+        var after = await store.SetCorpWelcomeMailAsync(actor,corporation.Id,welcomeMail,changeFiletime,call.Cancellation);
+        if (after.Changed)
+            CorporationNotificationAdapter.CorporationWelcomeMailChanged(characterSessions,call,corporation.Id,
+                actor,changeFiletime);
         return PyNone.Instance;
     }
 

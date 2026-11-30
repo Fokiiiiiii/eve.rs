@@ -72,7 +72,12 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
         Eve.Services.Core.LoginRewardPlayer player,
         CancellationToken cancellationToken = default)
     {
-        if (!await HasLoginRewardCharacterAsync(player, cancellationToken))
+        if (player.UserId is <= 0 or > int.MaxValue)
+            return null;
+        // Character selection queries the account's progress before a pilot has entered the session.
+        if (player.CharacterId is null
+            ? await accountDirectory.FindAsync((uint)player.UserId, cancellationToken) is null
+            : !await HasLoginRewardCharacterAsync(player, cancellationToken))
             return null;
 
         await _gate.WaitAsync(cancellationToken);

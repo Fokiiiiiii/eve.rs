@@ -64,5 +64,22 @@ public partial class HostServerTests
         Assert.Equal(
             EssReserveKeys.All.Where(key => key.Quadrant == quadrant).Select(key => (PyValue)new PyInt(key.KeyTypeId)),
             keys.Items);
+        var longIdKeys = Assert.IsType<PyList>(await CallAsync("GetESSReserveBankKeys", new PyLong(systemId)));
+        Assert.Equal(keys.Items, longIdKeys.Items);
+    }
+
+    [Fact]
+    public async Task Reserve_bank_keys_reply_without_loading_system_state_for_a_missing_id_or_quadrant()
+    {
+        var service = new DynamicResourceCacheMgrService(
+            readSystem: (_, _) => throw new InvalidOperationException("No ESS state should be read."),
+            quadrantOf: _ => null);
+        Start(configure: registry => registry.Register(service));
+        var (front, open) = await OpenFrontAsync();
+
+        Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(
+            front, open, 1, "dynamicResourceCacheMgr", "GetESSReserveBankKeys")).Items);
+        Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(
+            front, open, 2, "dynamicResourceCacheMgr", "GetESSReserveBankKeys", new PyInt(30_000_142))).Items);
     }
 }

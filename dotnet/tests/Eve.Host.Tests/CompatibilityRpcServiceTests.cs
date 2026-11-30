@@ -201,7 +201,9 @@ public sealed class CompatibilityRpcServiceTests
         IService config = new Eve.Services.CharacterInfo.ConfigService(null!, null!, null!, null!);
 
         Assert.True(config.HasMethod("GetBlackListedPlanets"));
-        Assert.Empty(Assert.IsType<PyList>(await config.CallAsync(Call("GetBlackListedPlanets"))).Items);
+        var blacklist = PyValue.PythonSetItems(await config.CallAsync(Call("GetBlackListedPlanets")));
+        Assert.NotNull(blacklist);
+        Assert.Contains(new PyInt(40_009_077), blacklist.Items);
     }
 
 

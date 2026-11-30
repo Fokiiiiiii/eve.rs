@@ -144,11 +144,14 @@ public sealed class CharacterDisconnectHostTests
 
     private static long LastOnlineHours(PyValue value, long characterId)
     {
-        var rows = Assert.IsType<PyList>(value);
-        var row = rows.Items.Select(Assert.IsType<PyList>)
-            .Single(item => Number(item.Items[0]) == characterId);
-        return Number(row.Items[8]);
+        var rows = Assert.IsType<PyObjectEx>(value);
+        var row = Assert.Single(rows.List.Select(Assert.IsType<PyPackedRow>),
+            item => Number(TrackingField(item, "characterID")) == characterId);
+        return Number(TrackingField(row, "lastOnline"));
     }
+
+    private static PyValue TrackingField(PyPackedRow row, string name) =>
+        row.Values[Array.FindIndex(row.Descriptor.Columns.ToArray(), column => column.Name == name)];
 
     private static long Number(PyValue value) => value switch
     {

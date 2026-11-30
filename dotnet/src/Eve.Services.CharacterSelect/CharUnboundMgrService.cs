@@ -41,7 +41,8 @@ public sealed partial class CharUnboundMgrService(
     Func<long, long, CancellationToken, Task<bool>>? isCorporationCeo = null,
     Func<IReadOnlyList<Character>, CancellationToken, Task<IReadOnlyList<PyValue>>>? readCharacterSelectionWarsAsync = null,
     Func<long, CancellationToken, ValueTask<long>>? warFactionOfAsync = null,
-    Action<ClientSession>? announceSubscriptionTime = null)
+    Action<ClientSession>? announceSubscriptionTime = null,
+    Func<long, CancellationToken, ValueTask<IReadOnlyList<(int Slot, long EndsAt)>>>? readActiveTrainingSlots = null)
 {
     /// <summary>What every session's role gets on top of the account's (the client shows staff roles and the base bits alike).</summary>
     public const long SessionBaseRole = 0x6000000080000000;
@@ -111,8 +112,8 @@ public sealed partial class CharUnboundMgrService(
     }
 
     /// <summary>
-    /// <c>(account rows, (None, None), character rows, [])</c>. The rows carry values that belong to modules that do not
-    /// exist yet (mail): they are the reference's for a new character, and are marked below.
+    /// <c>(account rows, training rows, character rows, war rows)</c>. Each active extra training queue contributes
+    /// one row with the FILETIME the selection screen reads as <c>trainingEnds</c>.
     /// </summary>
     [Method("GetCharacterSelectionData")]
     public async ValueTask<PyValue> GetCharacterSelectionData(ServiceCall call)
@@ -120,6 +121,10 @@ public sealed partial class CharUnboundMgrService(
         var account = AccountOf(call);
         var list = account is { } id ? await characters.ForAccountAsync(id, Token(call)) : [];
         var info = account is { } known ? await accounts.FindAsync(checked((uint)known), Token(call)) : null;
+        var trainingRows = info is not null && account is { } accountId && readActiveTrainingSlots is { } readSlots
+            ? (await readSlots(accountId, Token(call))).Select(slot => (PyValue)Py.KeyVal(
+                ("trainingEnds", Py.FileTimeLong(slot.EndsAt)))).ToArray()
+            : [];
         var walletsByOwner = await wallets.ForOwnersWithLastIskChangeAsync(list.Select(c => c.Id), Token(call));
         IReadOnlyList<PyValue> warRows = list.Count == 0
             ? []
@@ -133,7 +138,7 @@ public sealed partial class CharUnboundMgrService(
         }
         return Py.Tuple(
             new PyList(info is null ? [] : [AccountRow(info)]),
-            Py.Tuple(None, None),
+            new PyTuple(trainingRows),
             new PyList(rows),
             new PyList(warRows));
     }

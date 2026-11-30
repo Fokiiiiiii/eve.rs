@@ -103,6 +103,29 @@ public partial class HostServerTests
     }
 
     [Fact]
+    public async Task OfficeManager_bind_refuses_missing_or_unknown_locations_as_a_UserError()
+    {
+        var service = new OfficeManagerService(null!, null!, null!, null!, null!, _ => null, () => FixedNowMs);
+        Start(configure: registry => registry.Register(service));
+        var (front, open) = await OpenFrontAsync();
+
+        async Task<Send> Bind(int callId, PyTuple args)
+        {
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
+                open, callId, "officeManager", "MachoBindObject", args, TransportKwargs()))));
+            return Assert.IsType<Send>(await front.ReceiveAsync());
+        }
+
+        var missing = await Bind(1, new PyTuple([]));
+        AssertWrappedError(missing, MachoErrors.UserErrorClass, "CustomNotify");
+        AssertWrappedError(missing, MachoErrors.UserErrorClass, "A station or structure is required");
+
+        var unknown = await Bind(2, Py.Tuple(new PyInt(60_000_131), PyNone.Instance));
+        AssertWrappedError(unknown, MachoErrors.UserErrorClass, "CustomNotify");
+        AssertWrappedError(unknown, MachoErrors.UserErrorClass, "no longer exists");
+    }
+
+    [Fact]
     public async Task OfficeManager_access_denial_is_a_UserError_on_the_bound_Host_route()
     {
         const long structureId = 1_000_131;

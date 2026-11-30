@@ -221,7 +221,12 @@ public partial class HostServerTests
         Assert.Equal(new PyReal(5), PriceFields(1)["adjustedPrice"]);
         Assert.Equal(new PyReal(10), PriceFields(2)["averagePrice"]);
         Assert.Same(PyNone.Instance, PriceFields(2)["adjustedPrice"]);
-        Assert.Empty(Assert.IsType<PyList>(await Call(2, "GetBlackListedPlanets")).Items);
+        var blacklist = PyValue.PythonSetItems(await Call(2, "GetBlackListedPlanets"));
+        Assert.NotNull(blacklist);
+        Assert.Equal(180, blacklist.Items.Count);
+        Assert.Contains(new PyInt(40_009_077), blacklist.Items);
+        Assert.Contains(new PyInt(40_487_634), blacklist.Items);
+        Assert.DoesNotContain(new PyInt(40_000_001), blacklist.Items);
         Assert.Empty(Assert.IsType<PyList>(await Call(3, "GetOldStationData")).Items);
     }
 }

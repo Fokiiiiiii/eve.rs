@@ -174,8 +174,8 @@ internal sealed partial class CharacterServicesComposition
             : null;
 
     /// <summary>Every ESS as the client reads it (the agency's list).</summary>
-    private async ValueTask<IReadOnlyList<EssMgrSystemData>> ListEssSystemsAsync(CancellationToken cancellationToken) =>
-        [.. (await Ess.ListAsync(cancellationToken)).Select(PgEssStore.ToClient)];
+    private ValueTask<IReadOnlyList<EssMgrSystemData>> ListEssSystemsAsync(CancellationToken cancellationToken) =>
+        Ess.ListAgencySystemsAsync(cancellationToken);
 
     private async ValueTask<Eve.Services.Core.DynamicBountyState?> ReadDynamicBountyAsync(long? solarSystemId, CancellationToken cancellationToken)
     {

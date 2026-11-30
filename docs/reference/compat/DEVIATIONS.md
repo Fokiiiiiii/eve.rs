@@ -1637,8 +1637,8 @@ Sources. The wiki: "Jump drive" (https://wiki.eveuniversity.org/Jump_drive, fetc
   V24.01 caller exists in eve-logic (a search of the whole client tree finds neither name). A method without a caller cannot be
   checked against the client, so it is not added; a call to it gets the unknown-method error. Status: open for a client that
   calls them.
-- **`GetBlackListedPlanets`** answers the empty list. The static data and the server have no planet block list; no planet is
-  blocked. EveJS answers the same (`configService.js:862-865`).
+- **`GetBlackListedPlanets`** follows the V24.02 Agency blacklist and returns a Python set. See the
+  [V24.02 method sweep](../../project/evejs-v24.02-method-sweep.md) for the policy source.
 - **`GetAverageMarketPrices` comes from the market's fills.** The payload is each type with a recorded sale: the newest day's
   volume-weighted average over the regions (`MarketStore.LatestAverageSalesAsync`, from `market.fills`). The adjusted price is
   the same figure, because the market has none. A type with no sale has no entry, so the client's `GetAveragePrice` returns

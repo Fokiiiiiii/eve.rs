@@ -109,7 +109,7 @@ public class CharUnboundMgrTests
         var data = (PyTuple)await h.CallAsync(session, "GetCharacterSelectionData");
 
         Assert.Equal(4, data.Items.Count);
-        Assert.Equal(new PyTuple([PyNone.Instance, PyNone.Instance]), data.Items[1]);
+        Assert.Empty(Assert.IsType<PyTuple>(data.Items[1]).Items);
         Assert.Equal(new PyList([]), data.Items[2]);
         Assert.Equal(new PyList([]), data.Items[3]);
 
@@ -124,6 +124,21 @@ public class CharUnboundMgrTests
         // the account began now: its creation date is a FILETIME of today, not the reference's constant
         var created = ((PyLong)values["creationDate"]).Value;
         Assert.InRange(created, Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeMilliseconds()), Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds()));
+    }
+
+    [PgFact]
+    public async Task Character_selection_projects_only_the_accounts_active_extra_training_timers()
+    {
+        await using var h = await Harness.CreateAsync();
+        var (session, _) = await h.LoginAsync("training-timer");
+        var (otherSession, _) = await h.LoginAsync("other-training-timer");
+        const long expiry = 134_200_000_000_000_000;
+        h.ActiveTrainingSlots[session.UserId!.Value] = [(2, expiry)];
+        h.ActiveTrainingSlots[otherSession.UserId!.Value] = [(2, expiry + 1), (3, expiry + 2)];
+
+        var selection = Assert.IsType<PyTuple>(await h.CallAsync(session, "GetCharacterSelectionData"));
+        var row = Assert.Single(Assert.IsType<PyTuple>(selection.Items[1]).Items);
+        Assert.Equal(new PyLong(expiry), KeyValFields(row)["trainingEnds"]);
     }
 
     [PgFact]
@@ -670,9 +685,7 @@ public class CharUnboundMgrTests
         Assert.Equal(4, noWarsData.Items.Count);
         Assert.IsType<PyList>(noWarsData.Items[0]);
         var trainingInfo = Assert.IsType<PyTuple>(noWarsData.Items[1]);
-        Assert.Equal(2, trainingInfo.Items.Count);
-        Assert.Same(PyNone.Instance, trainingInfo.Items[0]);
-        Assert.Same(PyNone.Instance, trainingInfo.Items[1]);
+        Assert.Empty(trainingInfo.Items);
         var noWarRows = Assert.IsType<PyList>(noWarsData.Items[2]).Items;
         Assert.Equal(3, noWarRows.Count);
         Assert.Empty(Assert.IsType<PyList>(noWarsData.Items[3]).Items);

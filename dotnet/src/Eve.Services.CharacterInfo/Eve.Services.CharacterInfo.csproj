@@ -10,5 +10,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Eve.Services.CharacterInfo.Tests" />
+    <EmbeddedResource Include="Data/planet-blacklist.v24.02.json" LogicalName="Eve.Services.CharacterInfo.PlanetBlacklist" />
   </ItemGroup>
 </Project>

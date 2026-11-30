@@ -1162,7 +1162,8 @@ public class CorporationProtocolTests
                 "017_peace_treaties",
                 "018_medal_award_visibility",
                 "019_character_bills",
-                "020_alliance_contact_label_masks"
+                "020_alliance_contact_label_masks",
+                "021_corporation_welcome_mail_metadata"
             },applied);
 
             await using var read = await rig.Source.OpenConnectionAsync();
@@ -1343,14 +1344,15 @@ public class CorporationProtocolTests
         Assert.Equal(new PyInt(1),await CorpRpc("CanBeKickedOut",new PyInt(kickCandidate)));
         Assert.Equal(new PyInt(0),await registry.CallAsync(Call(memberSession,"CanBeKickedOut",new PyInt(kickCandidate))));
         Assert.Equal(new PyInt(1),await registry.CallAsync(Call(memberSession,"CanBeKickedOut",new PyInt(member))));
-        var memberTracking = Assert.IsType<PyList>(await registry.CallAsync(Call(memberSession,"GetMemberTrackingInfoSimple")));
-        Assert.Equal(3,memberTracking.Items.Count);
-        var memberTrackingRows = memberTracking.Items.Select(row => Assert.IsType<PyList>(row)).ToArray();
-        Assert.All(memberTrackingRows,row => Assert.Equal(PyValue.None,row.Items[7]));
-        Assert.All(memberTrackingRows,row => Assert.Equal(PyValue.None,row.Items[9]));
-        Assert.All(memberTrackingRows,row => Assert.Equal(PyValue.None,row.Items[10]));
-        Assert.All(memberTrackingRows,row => Assert.Equal(PyValue.None,row.Items[11]));
-        Assert.All(memberTrackingRows,row => Assert.Equal(PyValue.None,row.Items[12]));
+        var memberTracking = CheckCRowset(await registry.CallAsync(Call(memberSession,"GetMemberTrackingInfoSimple")));
+        Assert.Equal(3,memberTracking.List.Count);
+        Assert.All(memberTracking.List, entry =>
+        {
+            var row = Assert.IsType<PyPackedRow>(entry);
+            foreach (var column in new[] { "logonDateTime", "logoffDateTime", "locationID", "shipTypeID", "factionID",
+                         "rolesAtHQ", "grantableRolesAtHQ", "rolesAtBase", "grantableRolesAtBase", "rolesAtOther", "grantableRolesAtOther" })
+                Assert.Same(PyNone.Instance, MemberTrackingField(row,column));
+        });
         async Task<PyPackedRow> MemberRow() => Assert.IsType<PyPackedRow>(MarshalCodec.Decode(MarshalCodec.Encode(
             await ((IService)new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now)).CallAsync(Call(memberSession,"GetMember",new PyInt(member))))));
 
@@ -3350,17 +3352,20 @@ public class CorporationProtocolTests
             var otherCorporation = await store.CreateAsync(otherFounder,new("Other Welcome Mail","OWML","","",0m),"welcome-other-" + Guid.NewGuid().ToString("N"));
             const string welcomeMail = "Welcome, capsuleer! <b>Fly safe.</b>";
 
-            await store.SetCorpWelcomeMailAsync(founder,corporation.Id,welcomeMail);
+            await store.SetCorpWelcomeMailAsync(founder,corporation.Id,welcomeMail,(long)((PyLong)CorporationWire.Time(rig.Now)).Value);
 
-            Assert.Equal(welcomeMail,await store.GetCorpWelcomeMailAsync(corporation.Id));
-            Assert.Equal(string.Empty,await store.GetCorpWelcomeMailAsync(otherCorporation.Id));
+            Assert.Equal(welcomeMail,(await store.GetCorpWelcomeMailAsync(corporation.Id)).WelcomeMail);
+            Assert.Equal(string.Empty,(await store.GetCorpWelcomeMailAsync(otherCorporation.Id)).WelcomeMail);
             var reopened = new CorporationStore(rig.Source,rig.Characters,rig.Wallets,rig.Transactions,rig.Skills,() => rig.Now,schema);
-            Assert.Equal(welcomeMail,await reopened.GetCorpWelcomeMailAsync(corporation.Id));
+            var persisted = await reopened.GetCorpWelcomeMailAsync(corporation.Id);
+            Assert.Equal(welcomeMail,persisted.WelcomeMail);
+            Assert.Equal(founder,persisted.CharacterId);
+            Assert.Equal((long)((PyLong)CorporationWire.Time(rig.Now)).Value,persisted.ChangeFiletime);
 
             var outsider = await rig.CharacterAsync("Welcome Mail Outsider");
             await Assert.ThrowsAnyAsync<Exception>(() =>
-                store.SetCorpWelcomeMailAsync(outsider,corporation.Id,"unauthorized"));
-            Assert.Equal(welcomeMail,await store.GetCorpWelcomeMailAsync(corporation.Id));
+                store.SetCorpWelcomeMailAsync(outsider,corporation.Id,"unauthorized",(long)((PyLong)CorporationWire.Time(rig.Now)).Value));
+            Assert.Equal(welcomeMail,(await store.GetCorpWelcomeMailAsync(corporation.Id)).WelcomeMail);
         }
         finally
         {
@@ -3370,7 +3375,7 @@ public class CorporationProtocolTests
     }
 
     [PgFact]
-    public async Task Corp_registry_welcome_mail_rpc_returns_raw_text_and_requires_personnel_manager_to_set()
+    public async Task Corp_registry_welcome_mail_rpc_returns_metadata_and_requires_personnel_manager_to_set()
     {
         await using var rig = await Rig.CreateAsync();
         var schema = "corp_welcome_rpc_" + Guid.NewGuid().ToString("N")[..12];
@@ -3391,37 +3396,51 @@ public class CorporationProtocolTests
             var manager = (await store.MemberAsync(personnelManager))!;
             await store.UpdateMemberAsync(ceo,manager with { Masks=new RoleMasks(CorporationRoles.PersonnelManager) });
 
-            var registry = (IService)new CorpRegistryService(store,rig.Characters,() => rig.Now);
+            var sessions = new CharacterSessions();
+            var sinks = new Dictionary<long,PacketSink>();
+            var registry = (IService)new CorpRegistryService(store,rig.Characters,() => rig.Now,characterSessions:sessions);
             Assert.True(registry.HasMethod("GetCorpWelcomeMail"));
             Assert.True(registry.HasMethod("SetCorpWelcomeMail"));
             ClientSession Session(long characterId)
             {
-                var session = new ClientSession { CharacterId=characterId };
+                var sink = new PacketSink();
+                sinks[characterId] = sink;
+                var session = new ClientSession(sink) { CharacterId=characterId };
                 session.Set("corporationID",new PyInt(corporation.Id));
                 session.Set("corpid",new PyInt(corporation.Id));
+                sessions.Enter(characterId,session);
                 return session;
             }
 
             var managerSession = Session(personnelManager);
-            Assert.Equal("",Assert.IsType<PyWString>(await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail"))).Value);
+            var emptyMail = await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail"));
+            Assert.Equal("",Assert.IsType<PyWString>(Field(emptyMail,"welcomeMail")).Value);
+            Assert.Same(PyNone.Instance,Field(emptyMail,"characterID"));
+            Assert.Equal(new PyLong(0),Field(emptyMail,"changeDate"));
             const string welcomeMail = "Welcome to <i>New Eden</i>, capsuleer!";
             Assert.IsType<PyNone>(await registry.CallAsync(Call(managerSession,"SetCorpWelcomeMail",new PyWString(welcomeMail))));
-            Assert.Equal(welcomeMail,Assert.IsType<PyWString>(await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail"))).Value);
+            var savedMail = await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail"));
+            Assert.Equal(welcomeMail,Assert.IsType<PyWString>(Field(savedMail,"welcomeMail")).Value);
+            Assert.Equal(personnelManager,Assert.IsType<PyInt>(Field(savedMail,"characterID")).Value);
+            Assert.Equal((long)((PyLong)CorporationWire.Time(rig.Now)).Value,Assert.IsType<PyLong>(Field(savedMail,"changeDate")).Value);
+            Assert.Empty(sinks[personnelManager].Packets);
+            managerSession.RunAfterResponse();
+            Assert.Single(sinks[personnelManager].Packets,p => NotificationName(p) == "OnCorporationWelcomeMailChanged");
 
             var maximumWelcomeMail = new string('x',10_000);
             Assert.IsType<PyNone>(await registry.CallAsync(Call(managerSession,"SetCorpWelcomeMail",new PyWString(maximumWelcomeMail))));
-            Assert.Equal(maximumWelcomeMail,Assert.IsType<PyWString>(await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail"))).Value);
+            Assert.Equal(maximumWelcomeMail,Assert.IsType<PyWString>(Field(await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail")),"welcomeMail")).Value);
             var oversized = await Assert.ThrowsAsync<CorporationError>(async () =>
                 await registry.CallAsync(Call(managerSession,"SetCorpWelcomeMail",new PyWString(maximumWelcomeMail + "x"))));
             Assert.Equal("CORPORATION_WELCOME_MAIL_LIMIT_EXCEEDED",oversized.Code);
-            Assert.Equal(maximumWelcomeMail,Assert.IsType<PyWString>(await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail"))).Value);
+            Assert.Equal(maximumWelcomeMail,Assert.IsType<PyWString>(Field(await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail")),"welcomeMail")).Value);
             Assert.IsType<PyNone>(await registry.CallAsync(Call(managerSession,"SetCorpWelcomeMail",new PyWString(welcomeMail))));
 
             var ordinarySession = Session(ordinaryMember);
-            Assert.Equal(welcomeMail,Assert.IsType<PyWString>(await registry.CallAsync(Call(ordinarySession,"GetCorpWelcomeMail"))).Value);
+            Assert.Equal(welcomeMail,Assert.IsType<PyWString>(Field(await registry.CallAsync(Call(ordinarySession,"GetCorpWelcomeMail")),"welcomeMail")).Value);
             await Assert.ThrowsAnyAsync<Exception>(async () =>
                 await registry.CallAsync(Call(ordinarySession,"SetCorpWelcomeMail",new PyWString("unauthorized"))));
-            Assert.Equal(welcomeMail,Assert.IsType<PyWString>(await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail"))).Value);
+            Assert.Equal(welcomeMail,Assert.IsType<PyWString>(Field(await registry.CallAsync(Call(managerSession,"GetCorpWelcomeMail")),"welcomeMail")).Value);
         }
         finally
         {
@@ -3457,11 +3476,13 @@ public class CorporationProtocolTests
         ]);
         Assert.Equal(new[] { member },await Query(search));
 
-        var simple = Assert.IsType<PyList>(await service.CallAsync(Call(session,"GetMemberTrackingInfoSimple")));
-        var simpleRows = simple.Items.Select(row => Assert.IsType<PyList>(row)).ToArray();
+        var simple = CheckCRowset(await service.CallAsync(Call(session,"GetMemberTrackingInfoSimple")));
+        var simpleRows = simple.List.Select(row => Assert.IsType<PyPackedRow>(row)).ToArray();
         Assert.Equal(2,simpleRows.Length);
-        Assert.All(simpleRows,row => Assert.Equal(13,row.Items.Count));
-        Assert.Contains(simpleRows,row => row.Items[0] == new PyInt(member));
+        Assert.All(simpleRows,row => Assert.Equal(19,row.Values.Count));
+        var tracked = Assert.Single(simpleRows,row => MemberTrackingField(row,"characterID") == new PyInt(member));
+        Assert.Equal(new PyInt(corp.Id),MemberTrackingField(tracked,"corporationID"));
+        Assert.IsType<PyWString>(MemberTrackingField(tracked,"title"));
         var detailed = await service.CallAsync(Call(session,"GetMemberTrackingInfo"));
         Assert.Equal(2, CheckCRowset(detailed).List.Count);
 
@@ -3481,6 +3502,9 @@ public class CorporationProtocolTests
         Assert.Equal(4,ticker.Length);
         Assert.All(ticker,character => Assert.InRange(character,'A','Z'));
     }
+
+    private static PyValue MemberTrackingField(PyPackedRow row,string name) =>
+        row.Values[Array.FindIndex(row.Descriptor.Columns.ToArray(),column => column.Name == name)];
 
     [PgFact]
     public async Task Corp_member_pagination_clamps_huge_page_before_offset_arithmetic()

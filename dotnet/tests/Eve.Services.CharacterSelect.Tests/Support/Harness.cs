@@ -126,7 +126,9 @@ public sealed class Harness : IAsyncDisposable
                 ? null
                 : (id, cancellationToken) => readCharacterById(Characters, id, cancellationToken),
             warFactionOfAsync: async (characterId, cancellationToken) =>
-                (await Characters.GetAsync(characterId, cancellationToken))?.DirectFactionId ?? 0);
+                (await Characters.GetAsync(characterId, cancellationToken))?.DirectFactionId ?? 0,
+            readActiveTrainingSlots: (id, _) => ValueTask.FromResult<IReadOnlyList<(int Slot, long EndsAt)>>(
+                ActiveTrainingSlots.GetValueOrDefault(id) ?? []));
         var dogma = new Eve.Dogma.DogmaStatic([], [], []);
         Handler = new SkillHandlerService(
             SkillStore, Skills, Training, Characters, Items, dogma, Announcer, () => ClockUnixMs,
@@ -157,6 +159,7 @@ public sealed class Harness : IAsyncDisposable
     public Eve.Services.Corporations.WarsInfoMgrService WarsInfo { get; }
 
     public CharacterTraining Training { get; }
+    public Dictionary<long, (int Slot, long EndsAt)[]> ActiveTrainingSlots { get; } = [];
 
     public CharacterSessions Sessions { get; }
 

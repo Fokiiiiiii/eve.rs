@@ -196,6 +196,18 @@ internal static class CorporationNotificationAdapter
         });
     }
 
+    public static void CorporationWelcomeMailChanged(CharacterSessions? sessions,ServiceCall call,long corporationId,
+        long characterId,long changeFiletime)
+    {
+        if (sessions is null) return;
+        call.Session.AfterResponse(() =>
+        {
+            foreach (var session in sessions.OfCorporation(corporationId))
+                Send(session,"OnCorporationWelcomeMailChanged","ownerid",CorporationWire.Id(characterId),
+                    new PyLong(changeFiletime));
+        });
+    }
+
     public static void MutualWarsUpdated(CharacterSessions? sessions, ServiceCall call, params long[] ownerIds)
     {
         if (sessions is null) return;

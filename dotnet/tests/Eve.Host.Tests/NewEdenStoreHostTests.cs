@@ -707,6 +707,25 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task Daily_login_campaign_state_is_available_before_character_selection()
+    {
+        var host = await BuildHostAsync();
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var accounts = new PgAccountDirectory(source, new AccountOptions { AutoCreate = true }, Schema("EVE_IDENTITY_SCHEMA"));
+        var account = Assert.IsType<LoggedIn>(await accounts.LoginAsync(
+            new LoginAttempt("daily-campaign", new byte[] { 9, 9, 9 }, "en", "127.0.0.1"), CancellationToken.None));
+        var service = host.Registry.Lookup("loginCampaignManager")!;
+        var session = new ClientSession(new Sink()) { SessionId = 401, UserId = account.AccountId };
+        var result = await service.CallAsync(Call(session, "get_client_campaign_state", 1, []));
+        var state = Assert.IsType<PyDict>(Assert.IsType<PyObject>(MarshalCodec.Decode(MarshalCodec.Encode(result))).Args);
+        foreach (var name in new[] { "static_data", "item_progress", "bucket_progress" })
+            Assert.IsType<PyObject>(Assert.Single(state.Entries, pair => JsSemantics.StringValue(pair.Key) == name).Value);
+        Assert.Same(PyNone.Instance, await service.CallAsync(Call(session, "claim_reward", 2, [])));
+        session.UserId = null;
+        Assert.Same(PyNone.Instance, await service.CallAsync(Call(session, "get_client_campaign_state", 3, [])));
+    }
+
+    [PgFact]
     public async Task Seasonal_login_campaign_state_and_claims_are_persisted_and_claim_once()
     {
         var oldCampaign = Environment.GetEnvironmentVariable("EVE_SEASONAL_LOGIN_CAMPAIGN");

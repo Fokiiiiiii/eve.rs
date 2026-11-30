@@ -111,12 +111,17 @@ public sealed class DynamicResourceCacheMgrService(
     {
         // the keys of the system's quadrant (CCP's ESS reserve key article); a system in no quadrant lists none
         var systemId = SystemIdArgument(call);
-        var state = readSystem is null ? null : await readSystem(systemId, call.Cancellation);
-        var quadrant = quadrantOf?.Invoke((int)systemId);
-        return state is null || quadrant is null
-            ? new PyList([])
-            : new PyList([.. EssReserveKeys.All.Where(key => key.Quadrant == quadrant).Select(key => (PyValue)Py.Number(key.KeyTypeId))]);
+        if (systemId <= 0 || quadrantOf?.Invoke(systemId) is not { } quadrant ||
+            readSystem is null || await readSystem(systemId, call.Cancellation) is null)
+            return new PyList([]);
+
+        return new PyList([.. EssReserveKeys.All.Where(key => key.Quadrant == quadrant).Select(key => (PyValue)Py.Number(key.KeyTypeId))]);
     }
 
-    private static long SystemIdArgument(ServiceCall call) => call.Args.Count > 0 && call.Args[0] is PyInt { Value: > 0 } id ? id.Value : 0;
+    private static int SystemIdArgument(ServiceCall call) => call.Arg(0) switch
+    {
+        PyInt { Value: > 0 and <= int.MaxValue } id => (int)id.Value,
+        PyLong { Value: > 0 and <= int.MaxValue } id => (int)id.Value,
+        _ => 0,
+    };
 }

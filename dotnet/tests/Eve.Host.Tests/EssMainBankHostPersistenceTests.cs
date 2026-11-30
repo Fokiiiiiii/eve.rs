@@ -38,6 +38,9 @@ public partial class HostServerTests
                 quadrantOf: _ => EssReserveKeys.All[0].Quadrant);
             await store.RegisterAsync(systemId, essId, ownerId: 98_000_001, now);
             await store.CreditAsync(systemId, 10_000, 2_000);
+            const int secondSystemId = systemId + 1;
+            await store.RegisterAsync(secondSystemId, essId + 1, ownerId: null, now);
+            await store.CreditAsync(secondSystemId, 6_000, 500);
 
             var service = new EssMgrService(new EssMgrCallbacks(
                 ReadSystemStateAsync: async (requestedSystemId, cancellationToken) =>
@@ -50,7 +53,11 @@ public partial class HostServerTests
                 ExecuteAsync: async (request, cancellationToken) => await store.ExecuteAsync(request, now, cancellationToken)));
             Eve.Services.ClientSession? openedSession = null;
             Start(
-                configure: registry => registry.Register(service),
+                configure: registry =>
+                {
+                    registry.Register(service);
+                    registry.Register(new DynamicResourceCacheMgrService(listSystems: store.ListAgencySystemsAsync));
+                },
                 sessionOpened: session =>
                 {
                     openedSession = session;
@@ -63,6 +70,17 @@ public partial class HostServerTests
             await front.SendAsync(open);
             await front.ReceiveAsync();
             Assert.NotNull(openedSession);
+
+            var agency = Assert.IsType<PyDict>(await HostRpcAsync(
+                front, open, 100, "dynamicResourceCacheMgr", "GetESSAgencyData"));
+            Assert.Equal(2, agency.Entries.Count);
+            var local = Assert.IsType<PyDict>(Assert.Single(agency.Entries, entry => entry.Key == new PyInt(systemId)).Value);
+            Assert.Equal(new PyInt(10_000), Field(local, "mainValue"));
+            Assert.Equal(new PyInt(2_000), Field(local, "reserveValue"));
+            Assert.Same(PyBool.False, Field(local, "vaultOpen"));
+            var remote = Assert.IsType<PyDict>(Assert.Single(agency.Entries, entry => entry.Key == new PyInt(secondSystemId)).Value);
+            Assert.Equal(new PyInt(6_000), Field(remote, "mainValue"));
+            Assert.Equal(new PyInt(500), Field(remote, "reserveValue"));
 
             long callId = 0;
             async Task<PyValue> Rpc(string method, params PyValue[] args)

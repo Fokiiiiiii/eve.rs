@@ -107,7 +107,8 @@ internal sealed partial class CharacterServicesComposition
                     await CharacterWarsInfo.GetCharacterSelectionWarsAsync(
                         [.. selectedCharacters.Select(character => (character.Id, character.CorporationId, character.AllianceId))], cancellationToken),
                 warFactionOfAsync: WarFactionOfAsync,
-                announceSubscriptionTime: CloneGradeSource.AnnounceSubscriptionTime),
+                announceSubscriptionTime: CloneGradeSource.AnnounceSubscriptionTime,
+                readActiveTrainingSlots: storeRuntime.GetActiveSlotsAsync),
             new MultiLoginBlockerService(session => CloneGradeSource.CloneGradeOf(session.Get("userid"))),
             new PopulationCapService(characters, SystemPopulationModel),
             new Eve.Services.CharacterInfo.ConfigService(characters, corporations, stations, solarSystems,

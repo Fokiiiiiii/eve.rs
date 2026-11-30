@@ -183,26 +183,24 @@ public sealed class PgEssStore
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
-    /// <summary>Every ESS, for the agency's list.</summary>
-    public async Task<IReadOnlyList<EssState>> ListAsync(CancellationToken cancellationToken = default)
+    /// <summary>Every ESS's summary for the Agency. Links and theft histories are only needed for system details.</summary>
+    public async ValueTask<IReadOnlyList<EssMgrSystemData>> ListAgencySystemsAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        await using var command = Command($"SELECT solar_system_id FROM {{schema}}.systems ORDER BY solar_system_id", connection, null);
-        var ids = new List<int>();
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        await using var command = Command(
+            "SELECT solar_system_id, ess_id, current_output, main_value, reserve_value, reserve_pulses_remaining " +
+            "FROM {schema}.systems ORDER BY solar_system_id", connection, null);
+        var states = new List<EssMgrSystemData>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                ids.Add(reader.GetInt32(0));
-            }
-        }
-        var states = new List<EssState>();
-        foreach (var id in ids)
-        {
-            if (await LoadAsync(connection, null, id, lockRow: false, cancellationToken) is { } state)
-            {
-                states.Add(state);
-            }
+            states.Add(new EssMgrSystemData(
+                SolarSystemId: reader.GetInt32(0),
+                EssId: reader.GetInt64(1),
+                CurrentOutput: reader.GetDouble(2),
+                MainValue: (double)reader.GetDecimal(3),
+                ReserveValue: (double)reader.GetDecimal(4),
+                ReserveBankPulsesRemaining: reader.GetInt32(5)));
         }
         return states;
     }

@@ -11,6 +11,8 @@ using Npgsql;
 
 namespace Eve.Corporations;
 
+public sealed record CorporationWelcomeMail(string WelcomeMail,long? CharacterId,long? ChangeFiletime,bool Changed = false);
+
 public sealed partial class CorporationStore
 {
     private const int MaxRecruitmentAdRows = 5_000;
@@ -432,6 +434,11 @@ public sealed partial class CorporationStore
                     ALTER TABLE alliance_contact_labels ADD CONSTRAINT alliance_contact_labels_label_id_mask_check
                         CHECK (label_id BETWEEN 1 AND 4611686018427387904 AND (label_id & (label_id - 1)) = 0);
                 """),
+        new Migration("021_corporation_welcome_mail_metadata", """
+            ALTER TABLE corporations
+                ADD COLUMN welcome_mail_character_id bigint,
+                ADD COLUMN welcome_mail_change_filetime bigint;
+            """),
     ];
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);
@@ -780,16 +787,18 @@ public sealed partial class CorporationStore
             return 0;
         },token);
 
-    public async Task<string> GetCorpWelcomeMailAsync(long corporation,CancellationToken token = default)
+    public async Task<CorporationWelcomeMail> GetCorpWelcomeMailAsync(long corporation,CancellationToken token = default)
     {
         await using var connection = await _source.OpenConnectionAsync(token);
         await using var command = Command(connection,null,
-            $"SELECT welcome_mail FROM {_schema}.corporations WHERE id=$1 AND NOT deleted",corporation);
-        return await command.ExecuteScalarAsync(token) as string
-            ?? throw new CorporationError("CORPORATION_NOT_FOUND");
+            $"SELECT welcome_mail,welcome_mail_character_id,welcome_mail_change_filetime FROM {_schema}.corporations WHERE id=$1 AND NOT deleted",corporation);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token)) throw new CorporationError("CORPORATION_NOT_FOUND");
+        return new(reader.GetString(0),reader.IsDBNull(1) ? null : reader.GetInt64(1),
+            reader.IsDBNull(2) ? null : reader.GetInt64(2));
     }
 
-    public Task SetCorpWelcomeMailAsync(long actor,long corporation,string welcomeMail,CancellationToken token = default) =>
+    public Task<CorporationWelcomeMail> SetCorpWelcomeMailAsync(long actor,long corporation,string welcomeMail,long changeFiletime,CancellationToken token = default) =>
         WriteAsync(async (connection,tx) =>
         {
             var corp = await GetAsync(connection,tx,corporation,true,token)
@@ -803,11 +812,21 @@ public sealed partial class CorporationStore
                 await TitlesAsync(connection,tx,corp.Id,token)).AtAll;
             if ((roles & CorporationRoles.PersonnelManager) == 0)
                 throw new CorporationError("CORPORATION_ACCESS_DENIED");
-            await using var update = Command(connection,tx,
-                $"UPDATE {_schema}.corporations SET welcome_mail=$2 WHERE id=$1",corp.Id,welcomeMail);
-            if (await update.ExecuteNonQueryAsync(token) != 1)
-                throw new CorporationError("CORPORATION_NOT_FOUND");
-            return 0;
+            await using (var current = Command(connection,tx,
+                $"SELECT welcome_mail,welcome_mail_character_id,welcome_mail_change_filetime FROM {_schema}.corporations WHERE id=$1",
+                corp.Id))
+            await using (var reader = await current.ExecuteReaderAsync(token))
+            {
+                if (!await reader.ReadAsync(token)) throw new CorporationError("CORPORATION_NOT_FOUND");
+                if (reader.GetString(0) == welcomeMail)
+                    return new CorporationWelcomeMail(reader.GetString(0),reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                        reader.IsDBNull(2) ? null : reader.GetInt64(2));
+            }
+            await using (var update = Command(connection,tx,
+                $"UPDATE {_schema}.corporations SET welcome_mail=$2,welcome_mail_character_id=$3,welcome_mail_change_filetime=$4 WHERE id=$1",
+                corp.Id,welcomeMail,actor,changeFiletime))
+                if (await update.ExecuteNonQueryAsync(token) != 1) throw new CorporationError("CORPORATION_NOT_FOUND");
+            return new CorporationWelcomeMail(welcomeMail,actor,changeFiletime,Changed:true);
         },token);
 
     private const string RecruitmentAdColumns =

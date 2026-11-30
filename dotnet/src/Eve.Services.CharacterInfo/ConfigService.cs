@@ -63,9 +63,23 @@ public sealed partial class ConfigService(
         return new PyList(rows);
     }
 
-    /// <summary>The planets the client does not offer. The static data and the server have no such list, so none is blocked.</summary>
+    /// <summary>The planet IDs excluded by the V24.02 Agency's planetary production and colony resources screens.</summary>
     [Method("GetBlackListedPlanets")]
-    public PyValue GetBlackListedPlanets(ServiceCall call) => new PyList([]);
+    public PyValue GetBlackListedPlanets(ServiceCall call) => PlanetBlacklist.Reply;
+
+    private static class PlanetBlacklist
+    {
+        internal static readonly PyValue Reply = Load();
+
+        private static PyValue Load()
+        {
+            using var data = typeof(ConfigService).Assembly.GetManifestResourceStream("Eve.Services.CharacterInfo.PlanetBlacklist")
+                ?? throw new InvalidOperationException("Missing V24.02 planetary blacklist.");
+            var ids = System.Text.Json.JsonSerializer.Deserialize<int[]>(data)
+                ?? throw new InvalidOperationException("Invalid V24.02 planetary blacklist.");
+            return PyValue.PythonSet(ids.Select(id => (PyValue)new PyInt(id)));
+        }
+    }
 
     /// <summary>
     /// The stations that were removed from the game. The static data has no such list. The client reads the answer only when it is

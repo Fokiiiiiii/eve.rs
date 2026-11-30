@@ -396,6 +396,7 @@ internal sealed partial class CharacterServicesComposition
 
         structureDeployment = new StructureDeploymentAuthority(source, structureStore, structureTimers, foundations.Scheduler, foundations.Events);
 
+        var moonProfiles = await MoonResourceProfiles.LoadAsync(sde, moonExtractionStore, rules, refineryTypeIds, dogma);
         structureAnchor = new StructureAnchorAuthority(source, structureStore, structureTimers, rules, foundations.Scheduler, foundations.Events, items, dogma,
             CorporationCreatedMsAsync, ShipPositionForAnchorAsync, session => spaceSessions is not null && spaceSessions.IsWarping(session),
             async structureId => { if (spaceStructures is not null) await spaceStructures.PlaceAsync(structureId); },
@@ -414,7 +415,8 @@ internal sealed partial class CharacterServicesComposition
                 if (response.Error is { } error)
                     throw new InvalidOperationException($"the simulation could not read deployment balls for system {systemId}: {error}");
                 return response.Balls;
-            });
+            },
+            moonProfiles: moonProfiles);
         // ST-6a: the moon drill starts a chunk (StartNewExtraction); the fracture and the cancel follow in (d)
         var moonRules = await MoonRulesSource.LoadAsync(sde);
         var moonRigRules = new MoonRigReadModel(items, dogma, moonRules, structureStore);
@@ -447,8 +449,9 @@ internal sealed partial class CharacterServicesComposition
             return Task.CompletedTask;
         });
         structureMoon = new StructureMoonAuthority(source, structureStore, items, moonExtractions, moonRules, structurePilots,
-            (characterId, structureId, token) => structureDirectoryReadModel.CharacterHasServiceAsync(
-                characterId, structureId, Eve.Structures.StructureServiceIds.MoonMining, token));
+            (characterId, structureId, token) => structureDirectoryReadModel.CharacterHasSettingAsync(
+                characterId, structureId, StructureControlBackend.DefenseCanControlStructure, token),
+            moonProfiles);
         await using (var connection = await source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
@@ -461,7 +464,7 @@ internal sealed partial class CharacterServicesComposition
         {
             structureControl = new StructureControlBackend(source, structureStore, structurePilots, items, dogma, spaceSessions,
                 structureDirectoryReadModel.CharacterHasSettingAsync, connected,
-                message => Console.Error.WriteLine($"eve-host: structure control: {message}"));
+                message => Console.Error.WriteLine($"eve-host: structure control: {message}"), moonProfiles);
             foundations.Events.Subscribe("structure.control_owner", [Eve.Structures.StructureTimers.StateChangedTopic],
                 (_, token) => structureControl.ReconcileAsync(token));
         }

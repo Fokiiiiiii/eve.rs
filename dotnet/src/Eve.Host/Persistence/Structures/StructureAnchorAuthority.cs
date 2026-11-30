@@ -30,7 +30,6 @@ public sealed class StructureAnchorAuthority
     private const long NpcCorporationFirst = 1_000_000, NpcCorporationLimit = 2_000_000;
     private const double MaximumDistanceFromShipM = 800_000;
     private const double MinimumMoonDistanceM = 4_000_000;
-    private const double MaximumMiningBeaconDistanceM = 250_000;
     private const long MinimumCorporationAgeMs = 7 * StructureTimes.Day;
     private const int AutoMoonMinerTypeId = 81_826;
     private const int MoonMiningBeaconTypeId = 46_329;
@@ -74,6 +73,7 @@ public sealed class StructureAnchorAuthority
     private readonly Func<CancellationToken, ValueTask<(SovFwReadSnapshot Snapshot, IReadOnlyList<DevelopmentIndexRecord> DevelopmentIndices)>>? _sov;
     private readonly Func<NpgsqlConnection, NpgsqlTransaction, NewStructure, long, CancellationToken, Task<StructureTransition?>>? _anchorWithDuration;
     private readonly Func<int, CancellationToken, Task<IReadOnlyList<SimDeploymentBall>>>? _readDeploymentBalls;
+    private readonly MoonResourceProfiles? _moonProfiles;
 
     public StructureAnchorAuthority(
         NpgsqlDataSource source, StructureStore store, StructureTimers timers, StructureRulesSource rules, DurableScheduler scheduler, EventBus events,
@@ -84,7 +84,8 @@ public sealed class StructureAnchorAuthority
         Func<NpgsqlConnection, NpgsqlTransaction, NewStructure, long, CancellationToken, Task<StructureTransition?>>? anchorWithDuration = null,
         Func<ClientSession, int?>? solarSystemOf = null,
         Func<ClientSession, long?>? shipIdOf = null,
-        Func<int, CancellationToken, Task<IReadOnlyList<SimDeploymentBall>>>? readDeploymentBalls = null)
+        Func<int, CancellationToken, Task<IReadOnlyList<SimDeploymentBall>>>? readDeploymentBalls = null,
+        MoonResourceProfiles? moonProfiles = null)
     {
         _source = source;
         _store = store;
@@ -99,6 +100,7 @@ public sealed class StructureAnchorAuthority
         _solarSystemOf = solarSystemOf;
         _shipIdOf = shipIdOf;
         _readDeploymentBalls = readDeploymentBalls;
+        _moonProfiles = moonProfiles;
         _isWarping = isWarping;
         _placed = placed;
         _profiles = profiles;
@@ -209,6 +211,8 @@ public sealed class StructureAnchorAuthority
         {
             throw Notice("That inventory item ID is already in use by a live structure.");
         }
+        if (_moonProfiles is not null)
+            await _moonProfiles.SeedAsync(connection, transaction, structure, cancellationToken);
         await _events.PublishInTransactionAsync(connection, transaction, AnchoredTopic,
             new StructureAnchored(item.Id, systemId, item.TypeId, corporationId), $"structure:{item.Id}", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -285,7 +289,7 @@ public sealed class StructureAnchorAuthority
             if (!ball.IsWarpInPoint && blocker.GroupId == MoonGroupId)
             {
                 var beacon = Eve.Services.Space.MoonMiningPointCatalog.Resolve(ball.ItemId, systemId);
-                var beaconInRange = beacon is { } point && Distance(x, y, z, point.X, point.Y, point.Z) < MaximumMiningBeaconDistanceM;
+                var beaconInRange = beacon is { } point && Distance(x, y, z, point.X, point.Y, point.Z) < MoonMiningPointCatalog.PlacementRangeM;
                 hasMiningBeaconInRange |= beaconInRange;
                 if (distance < MinimumMoonDistanceM + deployedRadius + blockerRadius && !(isDrillingPlatform && beaconInRange))
                     throw MachoErrors.ThrowUserError("CantDeployBlocked", ("typeID", new PyInt(ball.TypeId)));

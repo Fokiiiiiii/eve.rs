@@ -1,5 +1,11 @@
 # Deviations from the reference server
 
+## Moon ore composition
+
+The pinned CCP SDE build 3396210 defines moon locations (`mapMoons`), ore types (`types`) and extraction attributes (`typeDogma`), but no per-moon ore assay. EveJS binds a refinery to the nearest mining point in range and seeds its resources from an installed composition source (`moonMiningBindingRuntime.js:101-152,181-239`). Its composition runtime looks up the moon in the selected dataset (`moonCompositionRuntime.js:414-433`); the reference also provides a deterministic pack generator (`moonCompositionPackGenerator.js:449-506`).
+
+eve.rs uses its existing mining point catalog and generates a stable, synthetic composition from the SDE's base moon ore types and the moon ID. High security and wormhole systems use ubiquitous ores; low and null security systems can include rarer ores. This is not a Tranquility or EveJS assay. Existing nonempty imported profiles are preserved. A refinery already deployed at a qualifying position gets a profile on its first authorized resource read or successful extraction start.
+
 ## Probe display after session changes (2026-11-29)
 
 The local EveJS 261126.2 reference keeps valid probes by character and solar system. Its launch limit and explicit reconnect both use the active, unexpired set (`server/src/services/exploration/probes/probeRuntimeState.js:760-788`). Login, gate and wormhole transit, GM relocation, docking, boarding, and ship loss do not delete those records. Space attachment and detachment (`server/src/space/runtime/spaceRuntime/sessions.js:129,535`) and ship destruction (`server/src/space/runtime/combatDestruction.js:429-530`) manage the pilot and hull independently. `Handle_ReconnectToLostProbes` restores the current system's probe entities and sends `OnNewProbe` followed by `OnProbesIdle` (`server/src/services/exploration/scanMgrService.js:1312-1329,3009-3031`).
@@ -2973,9 +2979,9 @@ eve.rs reads the saved recipient charge through the existing character-setting p
 - **Duration.** EVE.js clamps the requested duration to 518 460 to 4 838 400 s and answers `None` for a duration that is not positive. We clamp the same
   way; a duration that is not positive is refused by name (`MoonminingEventTooShort`, the client's own user error), because the client reports success on
   any reply.
-- **Moon binding.** EVE.js binds a structure to its moon at read time (`moonMiningBindingRuntime.ensureMoonMiningReady`). We use the seeded resource profile
-  (`structure_moon_resources`, imported from the game store): a structure without one is refused with `This structure has no moon to mine.` (our wording;
-  EVE.js returned `None` and logged).
+- **Moon binding.** The refinery's saved position must be within 250 km of the nearest mining point in the same system to fit a drill. The binding is stored
+  in `structure_moon_resources` when anchoring or when a refinery with no profile is first used (see "Moon ore composition"). A structure without a resource
+  profile is refused with `This structure has no moon to mine.`; EveJS returned `None` and logged.
 - **Drill check.** The drill is the Moon Mining service (id 14) online; its module is Standup Moon Drill I, type 45009 (EVE.js `TYPE_STANDUP_MOON_DRILL`).
   The check reads the structure's service state, as the reprocessing and jammer checks do.
 - **Chunk volume.** 720 000 m3 a day times the duration and the profile's yield multiplier, as the EVE.js planner (`moonExtractionRules.js:129`), which is

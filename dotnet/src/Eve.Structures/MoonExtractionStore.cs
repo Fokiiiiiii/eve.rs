@@ -178,12 +178,27 @@ public sealed class MoonExtractionStore
             e.DurationSeconds, e.YieldMultiplier, e.CalendarEventId, e.State, e.ReadyNotifiedMs, e.FractureStartedMs, e.FractureCompleteMs, OreJson(e.OreVolumeM3),
             e.CreatedMs, e.CompletedMs, e.CompletedReason, e.FieldDecayMs, e.ChunkExplodedMs);
 
-    private async Task<int> InsertProfileAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, MoonResourceProfile p, CancellationToken cancellationToken) =>
-        await Sql.ExecuteAsync(connection, transaction, Q("""
+    /// <summary>Seeds a missing or empty profile without overwriting an imported composition.</summary>
+    public Task<int> SeedProfileAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, MoonResourceProfile profile, CancellationToken token) =>
+        InsertProfileAsync(connection, transaction, profile, token, fillEmpty: true);
+
+    private async Task<int> InsertProfileAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, MoonResourceProfile p,
+        CancellationToken cancellationToken, bool fillEmpty = false)
+    {
+        var conflict = fillEmpty
+            ? """
+                DO UPDATE SET moon_id = EXCLUDED.moon_id, solar_system_id = EXCLUDED.solar_system_id,
+                    owner_corporation_id = EXCLUDED.owner_corporation_id, yield_multiplier = EXCLUDED.yield_multiplier,
+                    resources = EXCLUDED.resources
+                WHERE structure_moon_resources.resources = '{}'::jsonb
+                """
+            : "DO NOTHING";
+        return await Sql.ExecuteAsync(connection, transaction, Q($$"""
             INSERT INTO {schema}.structure_moon_resources (structure_id, moon_id, solar_system_id, owner_corporation_id, yield_multiplier, resources)
             VALUES ($1, $2, $3, $4, $5, $6::text::jsonb)
-            ON CONFLICT (structure_id) DO NOTHING
+            ON CONFLICT (structure_id) {{conflict}}
             """), cancellationToken, p.StructureId, p.MoonId, p.SolarSystemId, p.OwnerCorporationId, p.YieldMultiplier, OreJson(p.Resources));
+    }
 
     // ---- the EVE.js shape --------------------------------------------------------------------------------------------------------------------------
 

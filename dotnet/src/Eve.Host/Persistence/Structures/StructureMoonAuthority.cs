@@ -25,9 +25,11 @@ public sealed class StructureMoonAuthority
     private readonly MoonRulesSource _rules;
     private readonly StructurePilotStore _pilots;
     private readonly Func<long, long, CancellationToken, ValueTask<bool>> _hasMoonAccess;
+    private readonly MoonResourceProfiles? _moonProfiles;
 
     public StructureMoonAuthority(NpgsqlDataSource source, StructureStore structures, PgItemStore items, MoonExtractions moons, MoonRulesSource rules,
-        StructurePilotStore pilots, Func<long, long, CancellationToken, ValueTask<bool>> hasMoonAccess)
+        StructurePilotStore pilots, Func<long, long, CancellationToken, ValueTask<bool>> hasMoonAccess,
+        MoonResourceProfiles? moonProfiles = null)
     {
         _source = source;
         _structures = structures;
@@ -36,6 +38,7 @@ public sealed class StructureMoonAuthority
         _rules = rules;
         _pilots = pilots;
         _hasMoonAccess = hasMoonAccess;
+        _moonProfiles = moonProfiles;
     }
 
     /// <summary>Answers a mutation of the moon service. A start replies the extraction (the client's KeyVal); a fracture and a cancel reply None, as EVE.js does.</summary>
@@ -75,20 +78,25 @@ public sealed class StructureMoonAuthority
         var structure = await _structures.GetAsync(connection, null, structureId, false, call.Cancellation);
         if (structure is null)
             return;
-        if (structure.OwnerCorporationId == PositiveId(call.Session.Get("corpid")) && HasStationManagerRole(call.Session))
-            return;
-
-        var characterId = call.Session.CharacterId;
-        if (characterId is not null && call.Session.SessionId > 0 &&
-            PositiveId(call.Session.Get("structureid")) == structureId && PositiveId(call.Session.Get("shipid")) == structureId)
+        if (structure.OwnerCorporationId != PositiveId(call.Session.Get("corpid")) || !HasStationManagerRole(call.Session))
         {
+            if (call.Session.CharacterId is not { } characterId || call.Session.SessionId <= 0 ||
+                PositiveId(call.Session.Get("structureid")) != structureId || PositiveId(call.Session.Get("shipid")) != structureId)
+                throw StructureDefenseDenied();
             var pilot = await _pilots.GetBySessionAsync(connection, null, call.Session.SessionId, call.Cancellation);
-            if (pilot is { } && pilot.CharacterId == characterId && pilot.StructureId == structureId &&
-                await _hasMoonAccess(characterId.Value, structureId, call.Cancellation))
-                return;
+            if (pilot is null || pilot.CharacterId != characterId || pilot.StructureId != structureId ||
+                !await _hasMoonAccess(characterId, structureId, call.Cancellation))
+                throw StructureDefenseDenied();
         }
 
-        throw StructureDefenseDenied();
+        if (call.Method == "GetMoonResourcesForStructure" && _moonProfiles?.MoonAt(structure) is not null)
+        {
+            await using var transaction = await connection.BeginTransactionAsync(call.Cancellation);
+            var locked = await _structures.GetAsync(connection, transaction, structureId, true, call.Cancellation);
+            if (locked is not null)
+                await _moonProfiles.SeedAsync(connection, transaction, locked, call.Cancellation);
+            await transaction.CommitAsync(call.Cancellation);
+        }
     }
 
     private async ValueTask<PyValue> StartAsync(ServiceCall call)
@@ -101,7 +109,9 @@ public sealed class StructureMoonAuthority
 
         await using var connection = await _source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation);
-        await GateAsync(call, connection, transaction, structureId);
+        var structure = await GateAsync(call, connection, transaction, structureId);
+        if (_moonProfiles is not null)
+            await _moonProfiles.SeedAsync(connection, transaction, structure, call.Cancellation);
         var result = await _moons.StartAsync(connection, transaction, structureId, durationSeconds, addToCalendar, call.Cancellation, actorCharacterId: call.Session.CharacterId ?? 0);
         switch (result.Outcome)
         {

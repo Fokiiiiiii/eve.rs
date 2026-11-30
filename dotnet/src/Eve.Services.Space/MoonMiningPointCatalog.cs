@@ -9,9 +9,32 @@ public static class MoonMiningPointCatalog
     private const string DatasetVersion = "evejs-moon-mining-points-3396210-v1";
     private const string SourceSha256 = "cfd0da86c148980dd140462526e373128d72d3bc5860cb99b2f549db6e2d536b";
     private const string ContentHash = "6e8821d54c191e0a9e9324e95d2eae17130a97ac36fe744c95d0a1deecf6aebd";
+    public const double PlacementRangeM = 250_000;
     private const long BeaconIdBase = 1_000_000_000;
     private sealed record MoonMiningPoint(WarpCoordinates Coordinates, double DistanceFromMoon);
     private static readonly Lazy<IReadOnlyDictionary<long, MoonMiningPoint>> Points = new(Load);
+
+    private static readonly Lazy<ILookup<int, KeyValuePair<long, MoonMiningPoint>>> PointsBySystem =
+        new(() => Points.Value.OrderBy(entry => entry.Key).ToLookup(entry => entry.Value.Coordinates.SolarSystemId));
+
+    public static long? FindNearest(int solarSystemId, double x, double y, double z)
+    {
+        var nearestSquared = PlacementRangeM * PlacementRangeM;
+        long? moonId = null;
+        foreach (var (id, point) in PointsBySystem.Value[solarSystemId])
+        {
+            var dx = point.Coordinates.X - x;
+            var dy = point.Coordinates.Y - y;
+            var dz = point.Coordinates.Z - z;
+            var squared = dx * dx + dy * dy + dz * dz;
+            if (squared < nearestSquared)
+            {
+                nearestSquared = squared;
+                moonId = id;
+            }
+        }
+        return moonId;
+    }
 
     public static WarpCoordinates? Resolve(long moonId, int solarSystemId)
     {

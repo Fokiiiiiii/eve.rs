@@ -2705,6 +2705,19 @@ public class SpaceServiceTests
         Assert.Null(MoonMiningPointCatalog.Resolve(1, 30_100_032));
     }
 
+    [Fact]
+    public void Moon_mining_placement_uses_the_nearby_beacon_in_the_same_system()
+    {
+        const long moonId = 40_089_181;
+        const int systemId = 30_001_400;
+        var point = Assert.IsType<WarpCoordinates>(MoonMiningPointCatalog.Resolve(moonId, systemId));
+
+        Assert.Equal(moonId, MoonMiningPointCatalog.FindNearest(systemId, point.X + 35_000, point.Y, point.Z));
+        Assert.Null(MoonMiningPointCatalog.FindNearest(systemId + 1, point.X, point.Y, point.Z));
+        Assert.Null(MoonMiningPointCatalog.FindNearest(systemId, point.X + 250_001, point.Y, point.Z));
+        Assert.Null(MoonMiningPointCatalog.FindNearest(systemId, double.NaN, point.Y, point.Z));
+    }
+
     [PgTheory]
     [InlineData("moonMiningPoint", 40_491_234L)]
     [InlineData("epinstance", 40_491_234L)]

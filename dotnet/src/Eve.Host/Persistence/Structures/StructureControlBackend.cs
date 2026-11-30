@@ -29,16 +29,18 @@ public sealed class StructureControlBackend
     private readonly Func<long, long, long, CancellationToken, ValueTask<bool>> _hasSetting;
     private readonly ConnectedSessions _connected;
     private readonly Action<string>? _log;
+    private readonly MoonResourceProfiles? _moonProfiles;
     // Control transitions are infrequent; one lane also orders takeover against logout/rights-loss without two-session deadlocks.
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public StructureControlBackend(NpgsqlDataSource source, StructureStore structures, StructurePilotStore pilots,
         PgItemStore items, DogmaStatic statics, SpaceSessions space,
         Func<long, long, long, CancellationToken, ValueTask<bool>> characterHasSettingAsync,
-        ConnectedSessions connected, Action<string>? log = null)
+        ConnectedSessions connected, Action<string>? log = null, MoonResourceProfiles? moonProfiles = null)
     {
         _source = source; _structures = structures; _pilots = pilots; _items = items;
         _statics = statics; _space = space; _hasSetting = characterHasSettingAsync; _connected = connected; _log = log;
+        _moonProfiles = moonProfiles;
         _space.StructureControlLeavingAsync = OnSessionLeavingAsync;
     }
 
@@ -84,14 +86,15 @@ public sealed class StructureControlBackend
                     if (await readModel.ServiceFittingDogmaAsync(session, personal, cancellation) is not { } snapshot)
                         return null;
                     if (service)
-                        CheckServiceFitting(session, snapshot, type!, flag, systems);
+                        await CheckServiceFittingAsync(session, snapshot, type!, flag, systems, cancellation);
                     return snapshot;
                 });
         }
         finally { _gate.Release(); }
     }
 
-    private void CheckServiceFitting(ClientSession session, ShipSnapshot structure, TypeDef type, int? flag, SolarSystemCatalog systems)
+    private async Task CheckServiceFittingAsync(ClientSession session, ShipSnapshot structure, TypeDef type, int? flag,
+        SolarSystemCatalog systems, CancellationToken token)
     {
         // The integrated services are installed by the corresponding structure lifecycle.
         if (type.TypeId is 35912 or 35913 or 35914 or 82941)
@@ -113,7 +116,8 @@ public sealed class StructureControlBackend
                 || _statics.Type(structure.Ship.TypeId) is not { } hull || _statics.GroupName(hull.GroupId) != "Refinery"))
             throw FitDenied("Reaction service modules require a refinery outside high security space.");
         // A moon drill needs a verified moon mining location before it can be fitted.
-        if (type.TypeId == 45009)
+        if (type.TypeId == 45009 &&
+            (await _structures.GetAsync(structure.Ship.Id, token) is not { } record || _moonProfiles?.MoonAt(record) is null))
             throw FitDenied("A verified moon mining location is required to fit a moon drill.");
     }
 

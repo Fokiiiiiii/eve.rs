@@ -1,4 +1,12 @@
+using Eve.Characters;
+using Eve.Dogma;
+using Eve.Fitting;
 using Eve.Macho;
+using Eve.Services.Space;
+using Eve.Ships;
+using Eve.Skills;
+using Eve.Space;
+using Eve.Universe;
 using Eve.Events;
 using Eve.Scheduler;
 using Eve.Inventory;
@@ -29,12 +37,15 @@ public sealed class MoonExtractionStartHostTests
         private readonly string _inventorySchema;
 
         private Route(string schema, string inventorySchema, NpgsqlDataSource source, StructureStore structures, PgItemStore items,
-            MoonExtractionStore store, MoonExtractionsRpcService moon, Sink packets, DurableScheduler scheduler, TestClock clock)
+            MoonExtractionStore store, MoonExtractionsRpcService moon, Sink packets, DurableScheduler scheduler, TestClock clock,
+            EventBus bus, MoonResourceProfiles? profiles)
         {
             _schema = schema;
             _inventorySchema = inventorySchema;
             Scheduler = scheduler;
             Clock = clock;
+            Bus = bus;
+            Profiles = profiles;
             Source = source;
             Structures = structures;
             Items = items;
@@ -48,6 +59,8 @@ public sealed class MoonExtractionStartHostTests
         public string EventsSchema => _schema + "_evt";
         public DurableScheduler Scheduler { get; }
         public TestClock Clock { get; }
+        public EventBus Bus { get; }
+        public MoonResourceProfiles? Profiles { get; }
         public StructureStore Structures { get; }
         public PgItemStore Items { get; }
         public MoonExtractionStore Store { get; }
@@ -57,7 +70,7 @@ public sealed class MoonExtractionStartHostTests
         public bool MoonAccessAllowed { get; set; } = true;
         public Func<ValueTask>? BeforeMoonAccess { get; set; }
 
-        public static async Task<Route> CreateAsync(string pgUrl)
+        public static async Task<Route> CreateAsync(string pgUrl, bool withMoonSetup = false)
         {
             var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(pgUrl));
             var sde = new SdeReader(source);
@@ -70,6 +83,8 @@ public sealed class MoonExtractionStartHostTests
             var structures = new StructureStore(source, schema);
             var items = new PgItemStore(source, inventorySchema);
             var store = new MoonExtractionStore(source, schema);
+            var profiles = withMoonSetup ? await MoonResourceProfiles.LoadAsync(sde, store, await StructureRulesSource.LoadAsync(sde),
+                await PersistenceMarketStructureDirectory.ReadRefineryTypeIdsAsync(sde), await DogmaStatic.LoadAsync(sde)) : null;
             await DurableScheduler.MigrateAsync(source, schema + "_sch");
             await EventBus.MigrateAsync(source, schema + "_evt");
             var clock = new TestClock();
@@ -83,12 +98,12 @@ public sealed class MoonExtractionStartHostTests
                 {
                     if (route?.BeforeMoonAccess is { } before) await before();
                     return route?.MoonAccessAllowed == true;
-                });
+                }, profiles);
             var sink = new Sink();
             route = new Route(schema, inventorySchema, source, structures, items, store, new MoonExtractionsRpcService(
                 readState: async () => (JsonObject?)await store.ReadLegacyAsync(),
                 mutationBackend: authority.CallAsync,
-                readAccess: authority.ValidateReadAccessAsync), sink, scheduler, clock);
+                readAccess: authority.ValidateReadAccessAsync), sink, scheduler, clock, bus, profiles);
             return route;
         }
 
@@ -156,6 +171,14 @@ public sealed class MoonExtractionStartHostTests
             await using (var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{_inventorySchema}\" CASCADE", connection)) await command.ExecuteNonQueryAsync();
             await using (var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{_schema}_sch\" CASCADE", connection)) await command.ExecuteNonQueryAsync();
             await using (var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{_schema}_evt\" CASCADE", connection)) await command.ExecuteNonQueryAsync();
+            if (Profiles is not null)
+            {
+                foreach (var suffix in new[] { "_chr", "_skl", "_mod" })
+                {
+                    await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{EventsSchema}{suffix}\" CASCADE", connection);
+                    await command.ExecuteNonQueryAsync();
+                }
+            }
             await Source.DisposeAsync();
         }
     }
@@ -213,6 +236,168 @@ public sealed class MoonExtractionStartHostTests
         var fields = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(response).Args).Items;
         Assert.Equal(MachoMessage.CallRsp, Assert.IsType<PyInt>(fields[0]).Value);
         return Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(fields[4]).Items[0]).Decoded!;
+    }
+
+    [PgFact]
+    public Task An_anchored_refinery_fits_and_onlines_its_drill_and_receives_a_chunk() =>
+        RunMoonMiningSetupAsync(alreadyAnchored: false);
+
+    [PgFact]
+    public Task An_existing_refinery_at_the_moon_mining_point_can_extract_without_reanchoring() =>
+        RunMoonMiningSetupAsync(alreadyAnchored: true);
+
+    private static async Task RunMoonMiningSetupAsync(bool alreadyAnchored)
+    {
+        const long moonId = 40_089_181;
+        const int systemId = 30_001_400;
+        const long duration = 7 * 86_400;
+        var point = Assert.IsType<WarpCoordinates>(MoonMiningPointCatalog.Resolve(moonId, systemId));
+        await using var route = await Route.CreateAsync(PgUrl(), withMoonSetup: true);
+        var source = route.Source;
+        var sde = new SdeReader(source);
+        var dogma = await DogmaStatic.LoadAsync(sde);
+        var rules = await StructureRulesSource.LoadAsync(sde);
+        var timers = new StructureTimers(route.Structures, route.Scheduler, route.Bus, rules);
+        timers.Register();
+        var profiles = Assert.IsType<MoonResourceProfiles>(route.Profiles);
+        var characters = new PgCharacterStore(source, route.EventsSchema + "_chr");
+        var skills = new PgSkillStore(source, route.EventsSchema + "_skl");
+        var modules = new PgModuleStateStore(source, route.EventsSchema + "_mod");
+        await PgCharacterStore.MigrateAsync(source, route.EventsSchema + "_chr");
+        await PgSkillStore.MigrateAsync(source, route.EventsSchema + "_skl");
+        await PgModuleStateStore.MigrateAsync(source, route.EventsSchema + "_mod");
+        var fuel = new StructureFuel(route.Structures, route.Scheduler, timers, await ServiceFuelRulesSource.LoadAsync(dogma, sde),
+            new InventoryStructureFuelBay(route.Items, dogma, route.Bus), new PgStructureServiceModuleStates(modules));
+        fuel.Register();
+        var pilots = new StructurePilotStore(route.Structures);
+        var ships = new CharacterShips(source, dogma, characters, route.Items, skills, modules);
+        var systems = new SolarSystemCatalog([]);
+        var sim = System.Reflection.DispatchProxy.Create<ISimulation, StructureControlBackendTests.ControlSim>();
+        using var space = new SpaceSessions(sim, ships, dogma, new StationCatalog([]), systems, () => route.Clock.Now);
+        var controlRead = new StructureControlReadModel(source, route.Structures, pilots, route.Items, modules, dogma,
+            (_, _, _, _) => ValueTask.FromResult(true));
+        var fitting = new StructureControlBackend(source, route.Structures, pilots, route.Items, dogma, space,
+            (_, _, _, _) => ValueTask.FromResult(true), new ConnectedSessions(), moonProfiles: profiles);
+        var anchor = new StructureAnchorAuthority(source, route.Structures, timers, rules, route.Scheduler, route.Bus, route.Items, dogma,
+            (_, _, _, _) => Task.FromResult<long?>(route.Clock.Now - 30 * StructureTimes.Day),
+            (_, _, _) => Task.FromResult<WarpCoordinates?>(point),
+            _ => false, _ => Task.CompletedTask, (_, _) => ValueTask.FromResult<IReadOnlyList<StructureProfileRecord>>([new(41, "Default", "", true)]),
+            moonProfiles: profiles);
+
+        await dogma.EnsureTypesAsync([Athanor]);
+        var coreType = StructureCoreInventoryAuthority.RequiredCoreType(dogma.Type(Athanor)) ?? throw new InvalidOperationException();
+        long structureId, characterId, shipId, drillId, coreId;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            structureId = await route.Items.CreateAsync(connection, transaction, new NewItem(Athanor, Character, 1, ItemFlags.Cargo, 1, true));
+            characterId = await characters.InsertAsync(connection, transaction,
+                new NewCharacter(1, "Moon Mining Test", 1, 1, 1, 1, 1, 1, Corporation, null, structureId, systemId, 20_000_020, 10_000_002, null, null));
+            shipId = await route.Items.CreateAsync(connection, transaction, new NewItem(587, characterId, structureId, ItemFlags.Hangar, 1, true));
+            await characters.SetShipAsync(connection, transaction, characterId, shipId);
+            await route.Items.MoveToOwnerAsync(connection, transaction, structureId, characterId, shipId, ItemFlags.Cargo);
+            drillId = await route.Items.CreateAsync(connection, transaction, new NewItem(MoonDrillTypeId, characterId, structureId, ItemFlags.Hangar, 1, true));
+            coreId = await route.Items.CreateAsync(connection, transaction, new NewItem(coreType, characterId, structureId, ItemFlags.Hangar, 1, true));
+            _ = await route.Items.CreateAsync(connection, transaction, new NewItem(4_246, Corporation, structureId, 172, 50_000, false));
+            if (alreadyAnchored)
+            {
+                await route.Items.DeleteAsync(connection, transaction, structureId);
+                Assert.True(await route.Structures.CreateAsync(connection, transaction, new NewStructure(
+                    structureId, Athanor, systemId, point.X, point.Y, point.Z, 0, Corporation, 0, "Legacy Athanor", "")));
+                await route.Structures.SaveAsync(connection, transaction, new StructureSnapshot
+                {
+                    StructureId = structureId, State = StructureState.ShieldVulnerable, CoreInstalled = true,
+                });
+            }
+            await transaction.CommitAsync();
+        }
+        var session = new ClientSession(route.Packets) { SessionId = 100, ClientId = characterId };
+        session.Set("charid", new PyLong(characterId));
+        session.Set("corpid", new PyLong(Corporation));
+        session.Set("corprole", new PyInt(2048));
+        session.Set("solarsystemid2", new PyInt(systemId));
+        session.Set("shipid", new PyLong(shipId));
+
+        if (!alreadyAnchored)
+        {
+            await anchor.AnchorAsync(new ServiceCall { Method = "Anchor", Args = [], Session = session },
+                new StructureAnchorRequest(structureId, 0, 0, 0, 41, "Moon Athanor", "", 2, 10, PyNone.Instance));
+            Assert.Single((await route.Store.ReadLegacyAsync())["resourcesByStructureID"]!.AsObject());
+            await AdvanceStructureAsync(StructureState.AnchorVulnerable);
+            await AdvanceStructureAsync(StructureState.Anchoring);
+        }
+        else
+        {
+            Assert.Empty((await route.Store.ReadLegacyAsync())["resourcesByStructureID"]!.AsObject());
+        }
+
+        session.Set("structureid", new PyLong(structureId));
+        if (!alreadyAnchored)
+        {
+            var core = new StructureCoreInventoryAuthority(source, route.Structures, route.Items, ships, dogma, timers, route.Scheduler, route.Bus);
+            Assert.Equal(coreId, await core.InstallAsync(session, structureId, structureId, [coreId], default));
+            await AdvanceStructureAsync(StructureState.OnliningVulnerable);
+        }
+        Assert.Equal(StructureState.ShieldVulnerable, (await route.Structures.GetAsync(structureId))!.Snapshot.State);
+
+        await fitting.MoveFittingAsync(session, structureId, drillId, StructureServiceIds.ServiceSlotFirst, ships, controlRead, systems, default);
+        var fitted = Assert.IsType<Item>(await route.Items.GetAsync(drillId));
+        Assert.Equal((Corporation, StructureServiceIds.ServiceSlotFirst), (fitted.OwnerId, fitted.Flag));
+
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var pilot = await pilots.AcquireAsync(connection, transaction,
+                new StructurePilotRequest(structureId, characterId, session.SessionId, shipId, structureId, false), false);
+            Assert.Equal(StructurePilotAcquireStatus.Acquired, pilot.Status);
+            await transaction.CommitAsync();
+        }
+        session.Set("shipid", new PyLong(structureId));
+        session.Set("corprole", new PyInt(0)); // The read uses the controller's access even with the drill offline.
+        var resourcesCall = new ServiceCall { Method = "GetMoonResourcesForStructure", Args = [new PyLong(structureId)], Session = session };
+        var resources = Assert.IsType<PyDict>(await route.Moon.CallAsync(resourcesCall));
+        Assert.Equal(2, resources.Entries.Count);
+        Assert.All(resources.Entries, entry => Assert.InRange(Assert.IsType<PyInt>(entry.Key).Value, 45_490L, 45_493L));
+        Assert.Equal(1d, resources.Entries.Sum(entry => Assert.IsType<PyReal>(entry.Value).Value), 12);
+        Assert.Equal("An online Standup Moon Drill is required.", Notice(await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            route.Moon.CallAsync(route.Start(session, new PyLong(structureId), duration)).AsTask())));
+
+        var toggle = new StructureServiceModuleAuthority(source, route.Structures, pilots, controlRead, route.Items, modules, dogma, fuel);
+        var onlined = await toggle.ToggleAsync(session, structureId, structureId, drillId, true, default);
+        Assert.NotNull(onlined);
+        Assert.Null(onlined.Error);
+
+        var started = await route.Moon.CallAsync(route.Start(session, new PyLong(structureId), duration));
+        Assert.Equal(new PyInt(moonId), Field(started, "moonID"));
+        Assert.Equal(new PyInt(duration), Field(started, "durationSeconds"));
+        Assert.Equal(Field(started, "extractionID"),
+            Field(await route.Moon.CallAsync(route.Start(session, new PyLong(structureId), duration)), "extractionID"));
+        Assert.Single(NotificationNames(route.Packets), name => name == "OnMoonExtractionUpdate");
+        var extraction = await ReadExtractionAsync();
+        Assert.Equal(route.Clock.Now + duration * 1000, extraction.ChunkAvailableMs);
+        Assert.Equal(resources.Entries.Count, extraction.OreVolumeM3.Count);
+        Assert.Equal(0, extraction.ReadyNotifiedMs);
+
+        route.Clock.Now = extraction.ChunkAvailableMs;
+        await route.Scheduler.RunDueAsync();
+        Assert.Equal(route.Clock.Now, (await ReadExtractionAsync()).ReadyNotifiedMs);
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var arrived = new NpgsqlCommand($"SELECT count(*) FROM {route.EventsSchema}.outbox WHERE topic = 'moon.chunk_arrived'", connection))
+            Assert.Equal(1L, (long)(await arrived.ExecuteScalarAsync())!);
+
+        async Task AdvanceStructureAsync(int expectedState)
+        {
+            var snapshot = (await route.Structures.GetAsync(structureId))!.Snapshot;
+            Assert.Equal(expectedState, snapshot.State);
+            route.Clock.Now = snapshot.StateEndsMs;
+            await route.Scheduler.RunDueAsync();
+        }
+
+        async Task<MoonExtraction> ReadExtractionAsync()
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            return Assert.IsType<MoonExtraction>(await route.Store.ActiveForStructureAsync(connection, null, structureId));
+        }
     }
 
     [PgFact]

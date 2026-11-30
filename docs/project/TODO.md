@@ -2518,7 +2518,7 @@ Document readback observed parent main HEAD `c114dc0d8e292c056e8d71b37f496084f48
 ## V24.02 docked control and contract journal follow-up
 
 - Implemented, verification pending: docked structure controllers can bind the system ballpark with the structure as ego, preserving the same session location on take and release as EveJS `structureControlState.js`. `structureHangarViewState.js` supplies the extended object shape used for the hangar RPC and notification. The client sun loader indexes the system from `session.solarsystemid`; the reported sun, sentry and native model exceptions with an NPC station session do not establish a malformed structure slim item.
-- Added RPC regression coverage for fuel deposit and withdrawal and fitting an offline service module from the personal hangar. Moon drill fitting still needs verified moon placement; loaded or online modules must be unloaded or taken offline before removal. No V24.02 graphical retest was run for this follow-up.
+- Added RPC regression coverage for fuel deposit and withdrawal and fitting an offline service module from the personal hangar. Moon drill fitting checks the saved location against the mining point catalog; loaded or online modules must be unloaded or taken offline before removal. No V24.02 graphical retest was run for this follow-up.
 - Contract journals now use the matching V24 `appConst.py` reference types for settlement; added assertions for the issuer's price credit and the acceptor's price debit and reward credit.
 
 ## Structure ST-8a skill inputs (2026-10-13)

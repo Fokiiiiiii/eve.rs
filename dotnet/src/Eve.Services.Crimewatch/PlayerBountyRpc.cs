@@ -84,9 +84,10 @@ public sealed class PlayerBountyRpc(
             return Payload(placed);
         }
         var now = nowUnixMs();
+        WalletSettlement settlement;
         try
         {
-            await wallets.AdjustAsync(connection, transaction, new WalletAccount(placer), -amount, 0, BountyJournalEntryType,
+            settlement = await wallets.AdjustAsync(connection, transaction, new WalletAccount(placer), -amount, 0, BountyJournalEntryType,
                 $"Bounty placed on {targetId}", now, key, $"bounty:{targetId}", call.Cancellation, referenceId: targetId);
         }
         catch (InsufficientFundsException)
@@ -98,6 +99,7 @@ public sealed class PlayerBountyRpc(
         var pool = await store.RecordPlacementAsync(connection, transaction,
             new BountyPool(targetId, owner.Kind, owner.CorporationId, owner.AllianceId, 0), placer, amount, key, now, call.Cancellation);
         await transaction.CommitAsync(call.Cancellation);
+        wallets.AnnounceSettlements(settlement);
         await NotifyPlacedAsync(placement, call.Cancellation);
         return Payload(pool);
     }

@@ -12,15 +12,19 @@ public static class OfficeRentSettlement
         CorporationOfficeRentBill bill, WalletAccount payer, long creditorId, long paidAtMs, CancellationToken cancellationToken)
     {
         if (bill.AmountIsk <= 0) return [];
-        var payerBalance = (await wallets.AdjustAsync(connection, transaction, payer, -bill.AmountIsk, creditorId, OfficeRentReferenceType,
-            "Corporation office rental", paidAtMs, $"office-rent-bill:{bill.BillId}:payment", "office_rental_fee", cancellationToken)).Entries[0].Balance;
+        var debit = await wallets.AdjustAsync(connection, transaction, payer, -bill.AmountIsk, creditorId, OfficeRentReferenceType,
+            "Corporation office rental", paidAtMs, $"office-rent-bill:{bill.BillId}:payment", "office_rental_fee", cancellationToken);
         await wallets.EnsureAsync(connection, transaction, creditorId, cancellationToken);
-        var creditorBalance = (await wallets.AdjustAsync(connection, transaction, new WalletAccount(creditorId), bill.AmountIsk, payer.OwnerId, OfficeRentReferenceType,
-            "Corporation office rental", paidAtMs, $"office-rent-bill:{bill.BillId}:credit", "office_rental_fee", cancellationToken)).Entries[0].Balance;
-        return
-        [
-            new WalletBalanceChange(payer.OwnerId, payer.AccountKey, payerBalance),
-            new WalletBalanceChange(creditorId, 1000, creditorBalance),
-        ];
+        var creditor = new WalletAccount(creditorId);
+        var credit = await wallets.AdjustAsync(connection, transaction, creditor, bill.AmountIsk, payer.OwnerId, OfficeRentReferenceType,
+            "Corporation office rental", paidAtMs, $"office-rent-bill:{bill.BillId}:credit", "office_rental_fee", cancellationToken);
+
+        if (payer == creditor && !debit.Replayed && !credit.Replayed) return [];
+        var changes = new List<WalletBalanceChange>(2);
+        if (!debit.Replayed)
+            changes.Add(new(payer.OwnerId, payer.AccountKey, debit.Entries[0].Balance));
+        if (!credit.Replayed)
+            changes.Add(new(creditor.OwnerId, creditor.AccountKey, credit.Entries[0].Balance));
+        return changes;
     }
 }

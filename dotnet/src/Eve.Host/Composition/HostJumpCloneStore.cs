@@ -90,18 +90,20 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         var cloneId = await clones.InsertAsync(connection, transaction, characterId, install.LocationId, install.LocationKind, cancellationToken);
         var timeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var operationKey = $"jump-clone-install:{cloneId}";
+        WalletSettlement? settlement = null;
+        (decimal Balance, bool Replayed)? personal = null;
         try
         {
             if (install.Fee > 0 && install.OwnerCorporationId > 0)
             {
 
-                await wallet.TransferAsync(connection, transaction, new WalletAccount(characterId), new WalletAccount(install.OwnerCorporationId, CorporationWalletKey),
+                settlement = await wallet.TransferAsync(connection, transaction, new WalletAccount(characterId), new WalletAccount(install.OwnerCorporationId, CorporationWalletKey),
                     install.Fee, JumpCloneInstallationReference, "jump clone installation", timeMs, operationKey, operationKey, cancellationToken, install.LocationId);
             }
             else if (install.Fee > 0)
             {
 
-                await wallet.AdjustAsync(connection, transaction, characterId, -install.Fee, install.OfferingCharacterId, JumpCloneInstallationReference,
+                personal = await wallet.AdjustWithReceiptAsync(connection, transaction, characterId, -install.Fee, install.OfferingCharacterId, JumpCloneInstallationReference,
                     "jump clone installation", timeMs, operationKey, cancellationToken);
             }
         }
@@ -112,6 +114,9 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         await clones.InsertSettlementAsync(connection, transaction, operationKey, characterId, cloneId, new JumpCloneInstallRecord(
             install.LocationId, install.LocationKind, install.Fee, install.OwnerCorporationId, install.OfferingCharacterId), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wallet.AnnounceSettlements(settlement);
+        if (personal is { Replayed: false } committed)
+            wallet.AnnounceCommitted(new(characterId, 1000, committed.Balance));
         return new JumpCloneRecord(cloneId, install.LocationId, install.LocationKind, "", []);
     }
 
@@ -192,17 +197,19 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         }
         if (station is null && structure is null && target.LocationKind != "ship")
             return new CloneJumpResult("CLONE_NOT_FOUND");
+        WalletSettlement? settlement = null;
+        (decimal Balance, bool Replayed)? personal = null;
         try
         {
             if (fee > 0)
             {
                 var operationKey = $"jump-clone-activation:{characterId}:{nowFileTime}";
                 if (ownerCorporationId > 0)
-                    await wallet.TransferAsync(connection, transaction, new WalletAccount(characterId), new WalletAccount(ownerCorporationId, CorporationWalletKey),
+                    settlement = await wallet.TransferAsync(connection, transaction, new WalletAccount(characterId), new WalletAccount(ownerCorporationId, CorporationWalletKey),
                         fee, JumpCloneActivationReference, "jump clone activation", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), operationKey,
                         "jump-clone-activation", cancellationToken, target.LocationId);
                 else
-                    await wallet.AdjustAsync(connection, transaction, characterId, -fee, 0, JumpCloneActivationReference,
+                    personal = await wallet.AdjustWithReceiptAsync(connection, transaction, characterId, -fee, 0, JumpCloneActivationReference,
                         "jump clone activation", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), operationKey, cancellationToken);
             }
         }
@@ -243,6 +250,9 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
 
         var endedBoosters = await boosters.EndNormalBoostersAsync(connection, transaction, characterId, nowFileTime, statics, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wallet.AnnounceSettlements(settlement);
+        if (personal is { Replayed: false } committed)
+            wallet.AnnounceCommitted(new(characterId, 1000, committed.Balance));
         if (endedBoosters)
             await boosters.AnnounceEndedAsync(characterId, cancellationToken);
         return station is not null

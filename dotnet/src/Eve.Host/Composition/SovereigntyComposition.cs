@@ -172,6 +172,7 @@ internal sealed partial class CharacterServicesComposition
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var balances = new Dictionary<long, decimal>();
         foreach (var charge in charges)
         {
             if (charge.CorporationId <= 0 || charge.AmountIsk <= 0 ||
@@ -179,7 +180,7 @@ internal sealed partial class CharacterServicesComposition
                 charge.ReferenceTypeId <= 0 || string.IsNullOrWhiteSpace(charge.OperationKey))
                 return false;
 
-            await economyWallets.AdjustAsync(
+            var settlement = await economyWallets.AdjustWithReceiptAsync(
                 connection,
                 transaction,
                 charge.CorporationId,
@@ -190,9 +191,13 @@ internal sealed partial class CharacterServicesComposition
                 now(),
                 charge.OperationKey,
                 cancellationToken);
+            if (!settlement.Replayed)
+                balances[charge.CorporationId] = settlement.Balance;
         }
 
         await transaction.CommitAsync(cancellationToken);
+        foreach (var (corporationId, balance) in balances)
+            economyWallets.AnnounceCommitted(new(corporationId, 1000, balance));
         return true;
     }
 

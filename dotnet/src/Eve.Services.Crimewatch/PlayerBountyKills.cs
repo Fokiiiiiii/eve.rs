@@ -99,12 +99,13 @@ public sealed class PlayerBountyKills(
             2, MidpointRounding.AwayFromZero);
 
     /// <summary>Credits a pending payout to its hunter's wallet and marks it paid, in the job's transaction. A payout that is not pending is left as it is.</summary>
-    public async Task SettlePayoutAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string payoutId, long nowMs, CancellationToken cancellationToken = default)
+    public async Task<WalletSettlement?> SettlePayoutAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string payoutId, long nowMs, CancellationToken cancellationToken = default)
     {
         if (await PlayerBountyStore.PendingPayoutAsync(connection, transaction, schema, payoutId, cancellationToken) is not { } due)
-            return;
-        await wallets.AdjustAsync(connection, transaction, new WalletAccount(due.HunterId), due.Amount, 0, BountyPrizeJournalEntry,
+            return null;
+        var settlement = await wallets.AdjustAsync(connection, transaction, new WalletAccount(due.HunterId), due.Amount, 0, BountyPrizeJournalEntry,
             "Player bounty payout", nowMs, due.CommandId, $"player-bounty:{payoutId}", cancellationToken);
         await store.MarkPaidAsync(connection, transaction, payoutId, nowMs, cancellationToken);
+        return settlement;
     }
 }

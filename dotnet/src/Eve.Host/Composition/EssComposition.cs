@@ -36,7 +36,7 @@ internal sealed partial class CharacterServicesComposition
     private sealed record EssGeometry(int GroupId, double Radius, double ShieldCapacity, double ArmorHp, double StructureHp);
 
     private PgEssStore Ess => _ess ??= new PgEssStore(
-        source, new WalletTransactions(source, walletSchema), essSchema,
+        source, economyWallets, essSchema,
         message => Console.Error.WriteLine($"eve-host: ess: {message}"),
         holderOf: async (systemId, characterId, essId, cancellationToken) =>
             spaceSessions is { } space ? await space.EssHolderAsync(systemId, characterId, essId, cancellationToken) : null,

@@ -267,11 +267,13 @@ public sealed partial class WarRegistryService
                 }
             }
 
+            WalletSettlement? transfer = null;
+            WalletSettlement? registration = null;
             try
             {
                 if (amount > 0)
                 {
-                    await wallets.TransferAsync(connection, transaction, payerAccount, receiverAccount, amount,
+                    transfer = await wallets.TransferAsync(connection, transaction, payerAccount, receiverAccount, amount,
                         refTypeId: 10,
                         reason: typeId == AllyOfferType ? $"War ally fee for war {currentNegotiation.WarId}" : $"War surrender fee for war {currentNegotiation.WarId}",
                         timeMs: nowMs(), operationKey: $"war-negotiation:{negotiationId}:transfer",
@@ -279,7 +281,7 @@ public sealed partial class WarRegistryService
                 }
                 if (concordFee > 0)
                 {
-                    await wallets.AdjustAsync(connection, transaction, payerAccount, -concordFee, ConcordCorporationId,
+                    registration = await wallets.AdjustAsync(connection, transaction, payerAccount, -concordFee, ConcordCorporationId,
                         refTypeId: 10, reason: $"CONCORD ally registration fee for war {currentNegotiation.WarId}",
                         timeMs: nowMs(), operationKey: $"war-negotiation:{negotiationId}:concord-fee",
                         reference: "war negotiation concord fee", token: call.Cancellation);
@@ -320,6 +322,7 @@ public sealed partial class WarRegistryService
                 NegotiationAccepted, acceptedAt, call.Cancellation) ?? currentNegotiation;
             if (accepted.State != NegotiationAccepted) return PyNone.Instance;
             await transaction.CommitAsync(call.Cancellation);
+            wallets.AnnounceSettlements(transfer, registration);
         }
 
         var wars = await WarsAsync(call.Cancellation);

@@ -39,8 +39,16 @@ public sealed class ContractExpiryJobs(
 
     public void Register() => scheduler.Register(JobKind, async (job, token) =>
     {
-        if (await SettleAsync(job.Payload<Payload>()!.ContractId, job.Connection, job.Transaction, job.NowMs, job.ScheduleAsync, token))
-            events?.Wake();
+        var settlements = new List<WalletSettlement>();
+        var settled = await SettleAsync(job.Payload<Payload>()!.ContractId, job.Connection, job.Transaction,
+            job.NowMs, job.ScheduleAsync, settlements, token);
+        if (settled || settlements.Count > 0)
+            job.AfterCommit(_ =>
+            {
+                wallets.AnnounceSettlements([.. settlements]);
+                if (settled) events?.Wake();
+                return Task.CompletedTask;
+            });
     });
 
     public static long ToUnixMs(long fileTime) => checked((fileTime - FileTimeUnixEpoch) / TicksPerMillisecond);
@@ -64,8 +72,10 @@ public sealed class ContractExpiryJobs(
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var settled = await SettleAsync(contractId, connection, transaction, nowMs, null, cancellationToken);
+        var settlements = new List<WalletSettlement>();
+        var settled = await SettleAsync(contractId, connection, transaction, nowMs, null, settlements, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceSettlements([.. settlements]);
         if (settled) events?.Wake();
         return settled;
     }
@@ -74,9 +84,11 @@ public sealed class ContractExpiryJobs(
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var settled = await SettleAsync(contractId, connection, transaction, nowMs, null, cancellationToken, force: true);
+        var settlements = new List<WalletSettlement>();
+        var settled = await SettleAsync(contractId, connection, transaction, nowMs, null, settlements, cancellationToken, force: true);
         if (settled) await CancelAsync(connection, transaction, contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceSettlements([.. settlements]);
         if (settled) events?.Wake();
         return settled;
     }
@@ -163,6 +175,7 @@ public sealed class ContractExpiryJobs(
         }
 
         var issuerOwner = corporationIssued ? issuerCorporationId : issuerId;
+        var settlements = new List<WalletSettlement>();
         var nextStatus = (short)(status == 0 ? (isIssuer ? 2 : 3) : 4);
         if (bidderId == 0)
         {
@@ -192,25 +205,25 @@ public sealed class ContractExpiryJobs(
             settledTax = Math.Min(settledTax, amount + deposit);
             var salesTaxFromSale = Math.Min(amount, settledTax);
             var salesTaxFromDeposit = Math.Max(0m, settledTax - amount);
-            await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
+            settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
                 amount, bidderId, ContractAuctionSoldRef, "Contract auction sale proceeds", nowMs,
                 $"contract:{contractId}:auction:seller-proceeds", $"contract:{contractId}", cancellationToken,
-                referenceId: contractId);
+                referenceId: contractId));
             if (salesTaxFromSale > 0)
-                await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
                     -salesTaxFromSale, 0, ContractSalesTaxRef, "Contract auction sales tax", nowMs,
                     $"contract:{contractId}:auction:sales-tax", $"contract:{contractId}", cancellationToken,
-                    referenceId: contractId);
+                    referenceId: contractId));
             if (salesTaxFromDeposit > 0)
-                await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
                     -salesTaxFromDeposit, 0, ContractDepositSalesTaxRef, "Contract auction deposit used for sales tax", nowMs,
                     $"contract:{contractId}:auction:deposit-sales-tax", $"contract:{contractId}", cancellationToken,
-                    referenceId: contractId);
+                    referenceId: contractId));
             if (deposit > 0)
-                await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
                     deposit, 0, ContractDepositRefundRef, "Contract auction deposit returned", nowMs,
                     $"contract:{contractId}:auction:deposit-return", $"contract:{contractId}", cancellationToken,
-                    referenceId: contractId);
+                    referenceId: contractId));
         }
         else
         {
@@ -266,12 +279,13 @@ public sealed class ContractExpiryJobs(
             }
         }
         await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceSettlements([.. settlements]);
         events?.Wake();
         return true;
     }
 
     private async Task<bool> SettleAsync(long contractId, NpgsqlConnection connection, NpgsqlTransaction transaction,
-        long nowMs, Func<JobSpec, CancellationToken, Task<long>>? schedule, CancellationToken cancellationToken,
+        long nowMs, Func<JobSpec, CancellationToken, Task<long>>? schedule, List<WalletSettlement> settlements, CancellationToken cancellationToken,
         bool force = false)
     {
         ExpiredContract contract;
@@ -338,15 +352,15 @@ public sealed class ContractExpiryJobs(
                     contract.AcceptorIsCorporation, cancellationToken);
             }
             if (contract.CollateralEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
                     contract.CollateralEscrow, contract.AcceptorId, PersistenceContractWriteModel.ContractCollateralPayoutRef,
                     "Courier contract collateral paid to issuer", nowMs,
-                    $"contract:{contractId}:courier:collateral-forfeit", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                    $"contract:{contractId}:courier:collateral-forfeit", $"contract:{contractId}", cancellationToken, referenceId: contractId));
             if (contract.RewardEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
                     contract.RewardEscrow, contract.AcceptorId, PersistenceContractWriteModel.ContractRewardRefundRef,
                     "Courier contract reward returned", nowMs,
-                    $"contract:{contractId}:courier:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                    $"contract:{contractId}:courier:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId));
             await items.DeleteAsync(connection, transaction, contract.WrapItemId, cancellationToken);
             await PublishItemChangeAsync(connection, transaction, contractId, contract.AcceptorId,
                 wrap with { OwnerId = 0, LocationId = 0, Flag = 0, Quantity = 0 }, wrap,
@@ -391,13 +405,13 @@ public sealed class ContractExpiryJobs(
             foreach (var itemId in offeredItems)
                 await MoveAndNotifyAsync(connection, transaction, contractId, itemId, bid.BidderId, contract.StartStationId,
                     bid.IsCorporation ? 62 : 4, bid.IsCorporation, cancellationToken);
-            await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
+            settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
                 bid.Amount, bid.BidderId, ContractAuctionSoldRef, "Contract auction settled at expiry", nowMs,
-                $"contract:{contractId}:expiry:auction-payout", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                $"contract:{contractId}:expiry:auction-payout", $"contract:{contractId}", cancellationToken, referenceId: contractId));
             if (contract.Deposit > 0)
-                await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
                     contract.Deposit, 0, ContractDepositRefundRef, "Contract deposit returned", nowMs,
-                    $"contract:{contractId}:expiry:deposit-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                    $"contract:{contractId}:expiry:deposit-return", $"contract:{contractId}", cancellationToken, referenceId: contractId));
             await using var delivered = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction);
             delivered.Parameters.AddWithValue(contractId);
             await delivered.ExecuteNonQueryAsync(cancellationToken);
@@ -420,10 +434,10 @@ public sealed class ContractExpiryJobs(
         if (contract.WrapItemId > 0)
             await items.DeleteAsync(connection, transaction, contract.WrapItemId, cancellationToken);
         if (contract.RewardEscrow > 0)
-            await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
+            settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, contract.IssuerWalletKey),
                 contract.RewardEscrow, 0, PersistenceContractWriteModel.ContractRewardRefundRef,
                 "Contract reward returned at expiry", nowMs,
-                $"contract:{contractId}:expiry:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                $"contract:{contractId}:expiry:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId));
         await using (var returned = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction))
         {
             returned.Parameters.AddWithValue(contractId);

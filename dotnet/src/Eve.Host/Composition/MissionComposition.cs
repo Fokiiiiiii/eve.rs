@@ -876,6 +876,7 @@ internal sealed partial class CharacterServicesComposition
     {
         var member = loyaltyAmount > 0 ? await corporations.MemberAsync(characterId, cancellationToken) : null;
         var taxCorporation = member is null ? null : await corporations.GetAsync(member.CorporationId, cancellationToken);
+        var balances = new Dictionary<long, decimal>();
         return await CompleteInTransactionAsync(source, agentMissionStore, foundations.Relations, items, characterId, agentId, now, reference, standings, consume,
             cancellationToken, storylineCounters, await CountedFactionOfAsync(characterId, agentId, cancellationToken), loyaltyPoints,
             loyaltyAmount, issuerCorporationId, taxCorporation?.Id ?? 0, taxCorporation?.LoyaltyPointTaxRate ?? 0m,
@@ -885,7 +886,8 @@ internal sealed partial class CharacterServicesComposition
                 return Task.CompletedTask;
             }, deliveryStationId: deliveryStationId, activeShipId: activeShipId, walletRewards: walletRewards,
             settleWalletRewards: (connection, transaction, rewards, token) => SettleMissionWalletRewardsAsync(
-                connection, transaction, characterId, rewards, this.now(), token));
+                connection, transaction, characterId, rewards, this.now(), balances, token),
+            afterWalletCommit: () => AnnounceMissionBalances(balances));
     }
 
     /// <summary>Commits a decline and, for a second decline inside four hours, its direct agent and corporation losses together.</summary>
@@ -992,7 +994,8 @@ internal sealed partial class CharacterServicesComposition
         LoyaltyPointStore? loyalty = null, long loyaltyAmount = 0, long issuerCorporationId = 0, long taxCorporationId = 0, decimal loyaltyTaxRate = 0,
         Func<PyValue, Task>? afterStandingCommit = null, long deliveryStationId = 0, long activeShipId = 0,
         IReadOnlyList<MissionWalletReward>? walletRewards = null,
-        Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlyList<MissionWalletReward>, CancellationToken, Task>? settleWalletRewards = null)
+        Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlyList<MissionWalletReward>, CancellationToken, Task>? settleWalletRewards = null,
+        Action? afterWalletCommit = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1094,6 +1097,7 @@ internal sealed partial class CharacterServicesComposition
             ]));
         }
         await transaction.CommitAsync(cancellationToken);
+        afterWalletCommit?.Invoke();
         foreach (var loyaltyChange in loyaltyChanges) loyalty!.AnnounceCommitted(loyaltyChange);
         if (standingModifications.Count > 0 && afterStandingCommit is not null)
             await afterStandingCommit(new PyList(standingModifications));
@@ -1175,13 +1179,22 @@ internal sealed partial class CharacterServicesComposition
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var balances = new Dictionary<long, decimal>();
         await SettleMissionWalletRewardsAsync(connection, transaction, characterId,
-            [new MissionWalletReward(amount, counterpartyId, refTypeId, reason, operationKey)], now(), cancellationToken);
+            [new MissionWalletReward(amount, counterpartyId, refTypeId, reason, operationKey)], now(), balances, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        AnnounceMissionBalances(balances);
+    }
+
+    private void AnnounceMissionBalances(Dictionary<long, decimal> balances)
+    {
+        foreach (var (walletOwner, balance) in balances)
+            economyWallets.AnnounceCommitted(new(walletOwner, 1000, balance));
     }
 
     private async Task SettleMissionWalletRewardsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        long characterId, IReadOnlyList<MissionWalletReward> rewards, long paidAt, CancellationToken cancellationToken)
+        long characterId, IReadOnlyList<MissionWalletReward> rewards, long paidAt, Dictionary<long, decimal> balances,
+        CancellationToken cancellationToken)
     {
         foreach (var reward in rewards)
         {
@@ -1201,15 +1214,19 @@ internal sealed partial class CharacterServicesComposition
                 : reward.Reason;
             if (reward.Amount - tax > 0)
             {
-                await economyWallets.AdjustAsync(connection, transaction, characterId, reward.Amount - tax, reward.CounterpartyId,
+                var settlement = await economyWallets.AdjustWithReceiptAsync(connection, transaction, characterId, reward.Amount - tax, reward.CounterpartyId,
                     reward.RefTypeId, memberReason, paidAt, reward.OperationKey, cancellationToken);
+                if (!settlement.Replayed)
+                    balances[characterId] = settlement.Balance;
             }
 
             if (tax > 0 && terms is { IsNpc: false, CorporationId: > 0 })
             {
-                await economyWallets.AdjustAsync(connection, transaction, new WalletAccount(terms.CorporationId), tax, characterId, 59885,
+                var settlement = await economyWallets.AdjustAsync(connection, transaction, new WalletAccount(terms.CorporationId), tax, characterId, 59885,
                     "Corporation tax on agent mission rewards", paidAt, reward.OperationKey + ":corp-tax",
                     reward.OperationKey + ":corp-tax", cancellationToken);
+                if (!settlement.Replayed)
+                    balances[terms.CorporationId] = settlement.Entries.Single().Balance;
             }
         }
     }

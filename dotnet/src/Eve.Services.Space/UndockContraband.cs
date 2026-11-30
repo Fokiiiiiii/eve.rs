@@ -329,9 +329,17 @@ public sealed class UndockContraband
         var charged = Math.Min(balance, fine);
         if (charged > 0)
         {
-
-            await _wallets.AdjustAsync(connection, transaction, character, -charged, settlement.FactionId, FineRefType, FineReason, job.NowMs,
+            var settlementResult = await _wallets.AdjustAsync(connection, transaction, character, -charged, settlement.FactionId, FineRefType, FineReason, job.NowMs,
                 $"contraband-penalty:{settlement.OperationId}:wallet", $"contraband-penalty:{settlement.OperationId}", ct, referenceId: settlement.FactionId);
+            if (!settlementResult.Replayed)
+            {
+                var entry = settlementResult.Entries.Single();
+                job.AfterCommit(_ =>
+                {
+                    _wallets.AnnounceCommitted(new(entry.OwnerId, entry.AccountKey, entry.Balance));
+                    return Task.CompletedTask;
+                });
+            }
         }
 
         var loss = taken.Sum(line => line.StandingLoss);

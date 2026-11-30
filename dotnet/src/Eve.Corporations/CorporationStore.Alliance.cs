@@ -71,12 +71,13 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
         AllianceAffiliationMutationCallback writeAffiliation, CancellationToken token = default) =>
         CreateAllianceCoreAsync(founder, input, operationKey, writeAffiliation, token);
 
-    private Task<Alliance> CreateAllianceCoreAsync(long founder, NewAlliance input, string operationKey,
+    private async Task<Alliance> CreateAllianceCoreAsync(long founder, NewAlliance input, string operationKey,
         AllianceAffiliationMutationCallback? writeAffiliation, CancellationToken token)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationKey);
         var request = AllianceRules.Validate(input);
-        return WriteAsync(async (connection, tx) =>
+        decimal? balance = null;
+        var alliance = await WriteAsync(async (connection, tx) =>
         {
             var character = await _characters.LockAndGetAsync(connection, tx, founder, token) ?? throw new CorporationError("ALLIANCE_FOUNDER_INVALID");
             Alliance? priorAlliance = null;
@@ -118,11 +119,14 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
                 VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8,$9)
                 """, id, request.Name, request.ShortName, request.Description, request.Url, corp.Id, founder, now, operationKey))
                 await insert.ExecuteNonQueryAsync(token);
-            await _wallets.AdjustAsync(connection, tx, founder, -AllianceFoundingCost, 1000125, 48, "Alliance registration fee", now,
+            balance = await _wallets.AdjustAsync(connection, tx, founder, -AllianceFoundingCost, 1000125, 48, "Alliance registration fee", now,
                 operationKey + ":alliance-fee", token, referenceId: id, referenceType: 16159);
             await JoinAllianceAsync(connection, tx, id, corp.Id, corp.Id, now, writeAffiliation, token);
             return (await AllianceAsync(connection, tx, id, false, token))!;
         }, token);
+        if (balance is { } committedBalance)
+            _wallets.AnnounceCommitted(new(founder, 1000, committedBalance));
+        return alliance;
     }
 
     private async Task JoinAllianceAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long alliance, long corporation,

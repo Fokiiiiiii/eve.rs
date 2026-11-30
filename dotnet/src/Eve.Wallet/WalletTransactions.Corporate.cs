@@ -13,6 +13,20 @@ public sealed record WalletSettlement(string OperationKey, IReadOnlyList<Journal
 
 public sealed partial class WalletTransactions
 {
+    /// <summary>Announce the final balance of each account changed by these settlements, after commit.</summary>
+    public void AnnounceSettlements(params WalletSettlement?[] settlements)
+    {
+        var accounts = settlements.OfType<WalletSettlement>()
+            .Where(settlement => !settlement.Replayed)
+            .SelectMany(settlement => settlement.Entries)
+            .GroupBy(entry => new WalletAccount(entry.OwnerId, entry.AccountKey));
+        foreach (var account in accounts)
+        {
+            if (account.Sum(entry => entry.Amount) != 0)
+                AnnounceCommitted(new(account.Key.OwnerId, account.Key.AccountKey, account.Last().Balance));
+        }
+    }
+
     public async Task OpenCorporationDivisionsAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,long corporationId,CancellationToken token = default)
     {
         await using var command = new NpgsqlCommand($"INSERT INTO {_schema}.balances(owner_id,account_key,isk,plex) SELECT $1,key,0,0 FROM generate_series(1001,1006) key ON CONFLICT DO NOTHING",connection,transaction);

@@ -74,7 +74,7 @@ internal sealed partial class CharacterServicesComposition
         var contrabandSchema = Env("EVE_CONTRABAND_SCHEMA", UndockContraband.DefaultSchema);
         await UndockContraband.MigrateAsync(source, contrabandSchema);
         // the pilot's smuggling chance is the attribute 445 of its implants and skills (EVE.js resolveCharacterSmugglingChance)
-        customs = await UndockContraband.LoadAsync(sde, items, solarSystems, source, new WalletTransactions(source, walletSchema),
+        customs = await UndockContraband.LoadAsync(sde, items, solarSystems, source, economyWallets,
             scheduler: foundations.Scheduler, relations: foundations.Relations,
             smugglingChance: (character, token) => SkillHandlerService.SmugglingChanceAsync(items, dogma, skills, character, token),
             nowMs: now, schema: contrabandSchema);
@@ -92,8 +92,17 @@ internal sealed partial class CharacterServicesComposition
             async (characterId, token) => await characters.GetAsync(characterId, token) is { } character
                 ? (character.CorporationId, character.AllianceId ?? 0)
                 : null);
-        foundations.Scheduler.Register(Eve.Services.Crimewatch.PlayerBountyKills.PayoutJobKind, (context, token) =>
-            playerBountyKills.SettlePayoutAsync(context.Connection, context.Transaction, context.Payload<Eve.Services.Crimewatch.PlayerBountyPayoutDue>()!.PayoutId, now(), token));
+        foundations.Scheduler.Register(Eve.Services.Crimewatch.PlayerBountyKills.PayoutJobKind, async (context, token) =>
+        {
+            var settlement = await playerBountyKills.SettlePayoutAsync(context.Connection, context.Transaction,
+                context.Payload<Eve.Services.Crimewatch.PlayerBountyPayoutDue>()!.PayoutId, now(), token);
+            if (settlement is { Replayed: false })
+                context.AfterCommit(_ =>
+                {
+                    economyWallets.AnnounceSettlements(settlement);
+                    return Task.CompletedTask;
+                });
+        });
     }
 
     private async Task<IReadOnlyDictionary<long, decimal>> ReadBasePricesAsync(IReadOnlyList<long> typeIds, CancellationToken cancellationToken)
@@ -298,36 +307,40 @@ internal sealed partial class CharacterServicesComposition
                 spaceSessions.BindWormholes(wormholes);
             }
 
-            var tollWallets = new Eve.Wallet.WalletTransactions(source, walletSchema);
             spaceSessions.ChargeGateToll = async (character, amount, key, token) =>
             {
                 await using var connection = await source.OpenConnectionAsync(token);
                 await using var transaction = await connection.BeginTransactionAsync(token);
+                (decimal Balance, bool Replayed) settlement;
                 try
                 {
-                    await tollWallets.AdjustAsync(connection, transaction, character, -amount, 0, Eve.Services.Space.Gates.GateRules.AlignmentBasedGateTollRefType,
-                        "Gate toll", now(), key, token);
+                    settlement = await economyWallets.AdjustWithReceiptAsync(connection, transaction, character, -amount, 0,
+                        Eve.Services.Space.Gates.GateRules.AlignmentBasedGateTollRefType, "Gate toll", now(), key, token);
                 }
                 catch (Eve.Wallet.InsufficientFundsException)
                 {
                     return false;
                 }
                 await transaction.CommitAsync(token);
+                if (!settlement.Replayed)
+                    economyWallets.AnnounceCommitted(new(character, 1000, settlement.Balance));
                 return true;
             };
             spaceSessions.RefundGateToll = async (character, amount, key, token) =>
             {
                 await using var connection = await source.OpenConnectionAsync(token);
                 await using var transaction = await connection.BeginTransactionAsync(token);
-                await tollWallets.AdjustAsync(connection, transaction, character, amount, 0, Eve.Services.Space.Gates.GateRules.AlignmentBasedGateTollRefType,
-                    "Gate toll refund", now(), key, token);
+                var settlement = await economyWallets.AdjustWithReceiptAsync(connection, transaction, character, amount, 0,
+                    Eve.Services.Space.Gates.GateRules.AlignmentBasedGateTollRefType, "Gate toll refund", now(), key, token);
                 await transaction.CommitAsync(token);
+                if (!settlement.Replayed)
+                    economyWallets.AnnounceCommitted(new(character, 1000, settlement.Balance));
             };
             spaceSessions.InspectUndockContrabandAsync = customs.InspectAsync;
             spaceSessions.ApplyContrabandPenaltyAsync = customs.ApplyAsync;
             npcWrecks.Warm();
             // the periodic work of the space features is jobs of the shared scheduler, not timers of their own
-            bountyStore = new PgBountyStore(source, new WalletTransactions(source, walletSchema), npcSchema, message => Console.Error.WriteLine($"eve-host: bounty: {message}"),
+            bountyStore = new PgBountyStore(source, economyWallets, npcSchema, message => Console.Error.WriteLine($"eve-host: bounty: {message}"),
                 async (characterId, token) =>   // the member's corporation and its ISK tax rate, read when the bounty is paid
                 {
                     var member = await corporations.MemberAsync(characterId, token);

@@ -348,7 +348,10 @@ public sealed partial class KillRightMgrService(
             buyerOwnerIds.Add(allianceId);
         }
 
-        Eve.Crimewatch.KillRightPayment? payment = walletTransactions is null ? null : PayKillRightAsync;
+        IReadOnlyDictionary<Eve.Wallet.WalletAccount, decimal>? balances = null;
+        Eve.Crimewatch.KillRightPayment? payment = walletTransactions is null ? null :
+            (connection, transaction, activationId, buyer, seller, amount, time, token) =>
+                PayKillRightAsync(connection, transaction, activationId, buyer, seller, amount, time, value => balances = value, token);
         var result = await store.BuyKillRightAsync(
             killRightId, buyerCharacterId, buyerOwnerIds, expectedPrice,
             NowUnixMs, payment, call.Cancellation);
@@ -357,6 +360,9 @@ public sealed partial class KillRightMgrService(
             return await ErrorAsync(result.ErrorKey, buyerCharacterId, result.RequiredAmount ?? expectedPrice, call.Cancellation);
         }
 
+        if (balances is not null)
+            foreach (var (account, balance) in balances)
+                walletTransactions!.AnnounceCommitted(new(account.OwnerId, account.AccountKey, balance));
         await runtime.ApplyKillRightActivationAsync(
             result.Activation!,
             call.Session.GetInt("solarsystemid") ?? call.Session.GetInt("solarsystemid2") ?? 0,
@@ -373,6 +379,7 @@ public sealed partial class KillRightMgrService(
         long sellerCharacterId,
         decimal amount,
         long timeUnixMs,
+        Action<IReadOnlyDictionary<Eve.Wallet.WalletAccount, decimal>> onPayment,
         CancellationToken cancellationToken)
     {
         if (walletTransactions is null)
@@ -384,6 +391,8 @@ public sealed partial class KillRightMgrService(
             await walletTransactions.TransferAsync(
                 connection, transaction, buyerCharacterId, sellerCharacterId, amount,
                 116, "Kill right fee", timeUnixMs, $"killright-fee:{activationId}", cancellationToken);
+            onPayment(await walletTransactions.LockBalancesAsync(connection, transaction,
+                [new(buyerCharacterId), new(sellerCharacterId)], cancellationToken));
             return Eve.Crimewatch.KillRightPaymentResult.Paid;
         }
         catch (Eve.Wallet.InsufficientFundsException)

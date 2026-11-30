@@ -132,9 +132,10 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
 
         var contents = await LockItemTreeAsync(connection, transaction, wrapId, wrap.OwnerId, cancellationToken);
         var fee = await FeeAsync(contents, wrap.SourceSystemId == station.SolarSystemId, cancellationToken);
+        decimal? balance = null;
         if (fee > 0)
         {
-            await _wallets.AdjustAsync(
+            balance = await _wallets.AdjustAsync(
                 connection, transaction, wrap.OwnerId, -fee, station.Id, AssetSafetyRecoveryTaxRefTypeId,
                 "Asset Safety automatic recovery", _now(), $"asset-safety-wrap:{wrapId}", cancellationToken, wrapId);
         }
@@ -144,6 +145,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         await _items.DeleteAsync(connection, transaction, wrapId, cancellationToken);
         await SetDeliveredAsync(connection, transaction, wrapId, station.Id, _now(), cancellationToken);
         await FinishReceiptAsync(connection, transaction, operationKey, Eve.Services.Core.AssetSafetyActionState.WrapDelivered, wrapId, cancellationToken);
+        if (balance is { } committedBalance)
+            _wallets.AnnounceCommitted(new(wrap.OwnerId, 1000, committedBalance));
     }
 
     private async System.Threading.Tasks.Task<DestinationCheck> ValidateDestinationAsync(

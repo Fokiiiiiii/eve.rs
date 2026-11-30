@@ -4,6 +4,7 @@ using Eve.Corporations;
 using Eve.Identity;
 using Eve.Data;
 using Eve.Inventory;
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Planets;
 using Eve.Services;
@@ -143,8 +144,10 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                 await transaction.CommitAsync();
             }
 
-            var session = Session(pilot);
+            var constructionWallet = new AccountChangeSink();
+            var session = Session(pilot, constructionWallet);
             session.Set("corpid", new PyLong(corporationId));
+            host.CharacterSessions!.Enter(pilot, session);
             var planetMgr = host.Registry.Lookup("planetMgr")!;
             async Task UpdateNetwork(params PyValue[] changes)
             {
@@ -159,7 +162,10 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
 
             await UpdateNetwork(PyTuple.Of(new PyInt(1),
                 PyTuple.Of(new PyLong(commandCenterId), new PyInt(commandCenterType), new PyReal(0.5), new PyReal(1.0))));
+            constructionWallet.Packets.Clear();
             await UpdateNetwork(PyTuple.Of(new PyInt(9), PyTuple.Of(new PyLong(commandCenterId), new PyInt(5))));
+            AssertAccountChange(constructionWallet, "clientID", pilot,
+                (await wallets.AccountBalanceAsync(new WalletAccount(pilot)))!.Value);
             await UpdateNetwork(PyTuple.Of(new PyInt(1),
                 PyTuple.Of(PyTuple.Of(new PyInt(1), new PyInt(3)), new PyInt(launchpadType), new PyReal(0.5), new PyReal(1.02))));
 
@@ -187,9 +193,12 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                 .Where(row => row.RefTypeId is 96 or 97).Sum(row => row.Amount);
             var ownerCreditsBefore = (await wallets.JournalForAccountAsync(corporationId, 1000))
                 .Where(row => row.RefTypeId is 96 or 97).Sum(row => row.Amount);
+            constructionWallet.Packets.Clear();
             await ImportExportWithPlanetAsync(inventory, session, officeId, padId,
                 new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(stockId), new PyLong(1))]),
                 new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(waterType), new PyLong(1))]), rate);
+            AssertAccountChange(constructionWallet, "clientID", pilot,
+                (await wallets.AccountBalanceAsync(new WalletAccount(pilot)))!.Value);
             var customerFeesAfter = (await wallets.JournalForAccountAsync(pilot, 1000))
                 .Where(row => row.RefTypeId is 96 or 97).Sum(row => row.Amount);
             var ownerCreditsAfter = (await wallets.JournalForAccountAsync(corporationId, 1000))
@@ -364,7 +373,7 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
     }
 
     [PgFact]
-    public async Task A_customs_office_tax_credit_journals_corporation_income_and_survives_host_restart()
+    public async Task Customs_taxes_notify_both_wallets_and_journal_corporation_income_across_restart()
     {
         var host = await HostComposition.BuildAsync(Settings());
         try
@@ -415,8 +424,14 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                 new NewCorporation("Customs Owner Corporation", "PCOWN", "", "", 0.05m),
                 $"poco-owner:{Guid.NewGuid():N}");
 
-            var session = Session(pilot);
+            var pilotWallet = new AccountChangeSink();
+            var ownerWallet = new AccountChangeSink();
+            var session = Session(pilot, pilotWallet);
             session.Set("corpid", new PyLong(visitorCorporation.Id));
+            var ownerSession = Session(ownerFounder, ownerWallet);
+            ownerSession.Set("corpid", new PyLong(ownerCorporation.Id));
+            ownerSession.Set("rolesAtAll", new PyLong(CorporationRoles.Director));
+            host.CharacterSessions!.Enter(ownerFounder, ownerSession);
             var planetMgr = host.Registry.Lookup("planetMgr")!;
             var customs = Assert.IsAssignableFrom<ICustomsOffices>(planetMgr);
             async Task UpdateNetwork(params PyValue[] changes)
@@ -628,9 +643,14 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                 Args = [new PyInt(0)],
                 Session = session,
             })).Value;
+            host.CharacterSessions!.Enter(pilot, session);
             var colonyBeforeImport = await ColonyDocumentAsync();
             await customs.ImportExportAsync(session, officeId, padId, new Dictionary<long, long> { [stockId] = 1 },
                 new Dictionary<int, long>(), rate, CancellationToken.None);
+            AssertAccountChange(pilotWallet, "clientID", pilot, await CharacterBalanceAsync());
+            AssertAccountChange(ownerWallet, "*corpid&corpAccountKey", ownerCorporation.Id, await OwnerBalanceAsync());
+            pilotWallet.Packets.Clear();
+            ownerWallet.Packets.Clear();
             Assert.Equal(1L, await StockQuantityAsync());
             var colonyAfterImport = await ColonyDocumentAsync();
             Assert.NotEqual(colonyBeforeImport, colonyAfterImport);
@@ -642,6 +662,10 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
             Assert.True(importTax > 0);
             await customs.ImportExportAsync(session, officeId, padId, new Dictionary<long, long>(),
                 new Dictionary<int, long> { [waterType] = 1 }, rate, CancellationToken.None);
+            AssertAccountChange(pilotWallet, "clientID", pilot, await CharacterBalanceAsync());
+            AssertAccountChange(ownerWallet, "*corpid&corpAccountKey", ownerCorporation.Id, await OwnerBalanceAsync());
+            pilotWallet.Packets.Clear();
+            ownerWallet.Packets.Clear();
             Assert.Equal(2L, await StockQuantityAsync());
             var customerTaxEntries = (await wallets.JournalForAccountAsync(pilot, 1000))
                 .Where(row => row.RefTypeId is 96 or 97).ToArray();
@@ -693,6 +717,8 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                 emptyWallet.Parameters.AddWithValue(pilot);
                 Assert.Equal(1, await emptyWallet.ExecuteNonQueryAsync());
             }
+            host.CharacterSessions!.Enter(pilot, session);
+            host.CharacterSessions!.Enter(ownerFounder, ownerSession);
             var colonyBeforeFailedSettlement = await ColonyDocumentAsync();
             var ownerBalanceBeforeFailedSettlement = await OwnerBalanceAsync();
             var customerTaxEntriesBeforeFailedSettlement = (await reopenedWallets.JournalForAccountAsync(pilot, 1000))
@@ -701,6 +727,8 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                 await customs.ImportExportAsync(session, officeId, padId,
                     new Dictionary<long, long> { [stockId] = 1 }, new Dictionary<int, long> { [waterType] = 1 },
                     rate, CancellationToken.None));
+            Assert.Empty(pilotWallet.Packets);
+            Assert.Empty(ownerWallet.Packets);
             Assert.Equal(importTax, await CharacterBalanceAsync());
             Assert.Equal(2L, await StockQuantityAsync());
             Assert.Equal(colonyBeforeFailedSettlement, await ColonyDocumentAsync());
@@ -866,9 +894,34 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
         Assert.Equal(PyNone.Instance, response.Items[1]);
     }
 
-    private static ClientSession Session(long pilot)
+    private sealed class AccountChangeSink : IPacketSink
     {
-        var session = new ClientSession { CharacterId = pilot };
+        public List<MachoPacket> Packets { get; } = [];
+
+        public void Send(PyValue packet)
+        {
+            if (MachoPacket.Decode(packet) is { Type: MachoMessage.Notification } notification &&
+                notification.Dest.BroadcastId == "OnAccountChange")
+                Packets.Add(notification);
+        }
+    }
+
+    private static void AssertAccountChange(AccountChangeSink sink, string idType, long owner, decimal balance)
+    {
+        var notice = Assert.Single(sink.Packets);
+        Assert.Equal(idType, notice.Dest.IdType);
+        var payload = Assert.IsType<PyTuple>(notice.Payload);
+        var envelope = Assert.IsType<PyTuple>(Assert.Single(payload.Items));
+        var inner = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(envelope.Items[1]).Value));
+        var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(inner.Items[1]).Items[1]);
+        Assert.Equal(new PyStr("cash"), args.Items[0]);
+        Assert.Equal(owner, args.Items[1] is PyLong large ? large.Value : Assert.IsType<PyInt>(args.Items[1]).Value);
+        Assert.Equal(new PyReal((double)balance), args.Items[2]);
+    }
+
+    private static ClientSession Session(long pilot, IPacketSink? sink = null)
+    {
+        var session = new ClientSession(sink) { CharacterId = pilot };
         session.Set("corpid", new PyLong(CorporationId));
         session.Set("solarsystemid2", new PyLong(Jita));
         return session;

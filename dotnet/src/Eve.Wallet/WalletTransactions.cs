@@ -117,6 +117,12 @@ public sealed partial class WalletTransactions
     /// <summary>Journal a mint, burn, escrow reservation or refund in the same transaction as its owning operation.</summary>
     public async Task<decimal> AdjustAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long owner,
         decimal delta, long counterparty, int refTypeId, string reason, long timeMs, string operationKey, CancellationToken cancellationToken = default,
+        long? referenceId = null, int? referenceType = null) =>
+        (await AdjustWithReceiptAsync(connection, transaction, owner, delta, counterparty, refTypeId, reason, timeMs, operationKey,
+            cancellationToken, referenceId, referenceType)).Balance;
+
+    public async Task<(decimal Balance, bool Replayed)> AdjustWithReceiptAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long owner,
+        decimal delta, long counterparty, int refTypeId, string reason, long timeMs, string operationKey, CancellationToken cancellationToken = default,
         long? referenceId = null, int? referenceType = null)
     {
         if (delta == 0 || decimal.Round(delta, 2) != delta)
@@ -142,14 +148,14 @@ public sealed partial class WalletTransactions
             {
                 throw new WalletOperationConflictException(operationKey);
             }
-            return previous.Balance;
+            return (previous.Balance, true);
         }
         if (isk + delta < 0)
         {
             throw new InsufficientFundsException(owner, isk);
         }
         if (delta > WalletLimits.MaximumIsk - isk) throw new MoneyLimitException();
-        return await ApplyAsync(connection, transaction, owner, counterparty, delta, refTypeId, reason, timeMs, operationKey, cancellationToken, referenceId, referenceType);
+        return (await ApplyAsync(connection, transaction, owner, counterparty, delta, refTypeId, reason, timeMs, operationKey, cancellationToken, referenceId, referenceType), false);
     }
 
     public async Task LockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, IEnumerable<long> owners,

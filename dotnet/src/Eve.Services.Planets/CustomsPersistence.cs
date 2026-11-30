@@ -179,16 +179,16 @@ public sealed partial class PlanetMgrService
         return policy.Rates.TierRate(standing);
     }
 
-    private async Task CreditOfficeOwnerAsync(
+    private async Task<decimal?> CreditOfficeOwnerAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long ownerCorporationId, long payerCharacterId,
         long planetId, double fee, int reference, long nowUnixMs, CancellationToken cancellationToken)
     {
         var amount = Math.Round((decimal)fee, 2);
         if (ownerCorporationId <= 0 || ownerCorporationId == CustomsOfficeOwner || amount <= 0)
-            return;
+            return null;
         await wallets.EnsureAsync(connection, transaction, ownerCorporationId, cancellationToken);
         var description = reference == RefPlanetaryImportTax ? "Planetary import tax" : "Planetary export tax";
-        await wallets.AdjustAsync(connection, transaction, ownerCorporationId, amount, payerCharacterId,
+        return await wallets.AdjustAsync(connection, transaction, ownerCorporationId, amount, payerCharacterId,
             reference, description, nowUnixMs,
             $"poco-tax:{ownerCorporationId}:{payerCharacterId}:{reference}:{nowUnixMs}:{Guid.NewGuid():N}",
             cancellationToken, planetId);

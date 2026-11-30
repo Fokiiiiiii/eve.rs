@@ -60,7 +60,7 @@ public sealed class LoginMilestoneStore(NpgsqlDataSource source, string schema, 
             if (!await reader.ReadAsync(cancellationToken) || !reader.GetBoolean(0) || reader.GetBoolean(1))
                 return false;
         }
-        await wallets.AdjustAsync(connection, transaction, characterId, reward, 0, 0, "Two-hour login milestone", nowMs,
+        var balance = await wallets.AdjustAsync(connection, transaction, characterId, reward, 0, 0, "Two-hour login milestone", nowMs,
             $"login-milestone:{accountId}:{milestoneId}", cancellationToken, referenceId: milestoneId);
         await using (var mark = new NpgsqlCommand($"UPDATE {schema}.login_milestones SET claimed = TRUE, updated_ms = $2 WHERE account_id = $1", connection, transaction))
         {
@@ -69,6 +69,7 @@ public sealed class LoginMilestoneStore(NpgsqlDataSource source, string schema, 
             await mark.ExecuteNonQueryAsync(cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceCommitted(new(characterId, 1000, balance));
         return true;
     }
 }

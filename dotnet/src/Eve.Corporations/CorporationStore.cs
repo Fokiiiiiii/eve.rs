@@ -629,7 +629,7 @@ public sealed partial class CorporationStore
         return (new WalletAccount(corp.Id,key),roles);
     }
 
-    public Task<Corporation> CreateAsync(long founder,NewCorporation request,string operationKey,CancellationToken token = default)
+    public async Task<Corporation> CreateAsync(long founder,NewCorporation request,string operationKey,CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationKey);
         var name = request.Name.Normalize(NormalizationForm.FormC).Trim();
@@ -642,7 +642,8 @@ public sealed partial class CorporationStore
         settings.TryAdd("shape1",419);
         settings["applicationsEnabled"] = request.ApplicationsEnabled;
         var settingsText = JsonSerializer.Serialize(settings);
-        return WriteAsync(async (connection,tx) =>
+        decimal? balance = null;
+        var corporation = await WriteAsync(async (connection,tx) =>
         {
             var character = await _characters.LockAndGetAsync(connection,tx,founder,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
             await using (var prior = Command(connection,tx,$"SELECT {CorpColumns}, settings=$2::jsonb AS settings_match FROM {_schema}.corporations WHERE founding_key=$1",operationKey,settingsText))
@@ -684,7 +685,7 @@ public sealed partial class CorporationStore
             await CanLeaveAsync(connection,tx,character,token);
             await using (var titles = Command(connection,tx,$"INSERT INTO {_schema}.titles(corporation_id,id,name) SELECT $1,1 << n,'' FROM generate_series(0,15) n",id))
                 await titles.ExecuteNonQueryAsync(token);
-            await _wallets.AdjustAsync(connection,tx,founder,-CorporationFoundingCost,1000125,39,"Corporation registration fee",now,operationKey + ":fee",token);
+            balance = await _wallets.AdjustAsync(connection,tx,founder,-CorporationFoundingCost,1000125,39,"Corporation registration fee",now,operationKey + ":fee",token);
             await _walletStore.OpenAsync(connection,tx,id,0,0,token);
             await using (var shares = Command(connection,tx,$"""
                 INSERT INTO {_schema}.vote_shareholders(corporation_id,shareholder_id,shares)
@@ -696,6 +697,9 @@ public sealed partial class CorporationStore
             await MoveAsync(connection,tx,character,id,null,now,true,token);
             return (await GetAsync(connection,tx,id,false,token))!;
         },token);
+        if (balance is { } committedBalance)
+            _wallets.AnnounceCommitted(new(founder, 1000, committedBalance));
+        return corporation;
     }
 
     private async Task MoveAsync(NpgsqlConnection connection,NpgsqlTransaction tx,Character character,long corporation,long? alliance,long now,bool founder,CancellationToken token)

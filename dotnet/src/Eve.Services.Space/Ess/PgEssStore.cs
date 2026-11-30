@@ -434,6 +434,7 @@ public sealed class PgEssStore
             return [];
         }
         var events = new List<EssEvent>();
+        var walletBalances = new Dictionary<WalletAccount, decimal>();
 
         if (state.MainLink is { } link)
         {
@@ -456,8 +457,10 @@ public sealed class PgEssStore
                 var thiefPayout = EssRules.ThiefPayout(taken);
                 if (thiefPayout > 0)
                 {
-                    await _wallet.AdjustAsync(connection, transaction, link.CharacterId, thiefPayout, state.OwnerId ?? 0, EssRules.EssRefType,
+                    var adjustment = await _wallet.AdjustWithReceiptAsync(connection, transaction, link.CharacterId, thiefPayout, state.OwnerId ?? 0, EssRules.EssRefType,
                         "ESS main bank theft", nowMs, $"ess:theft:{link.Id}", cancellationToken);
+                    if (!adjustment.Replayed)
+                        walletBalances[new WalletAccount(link.CharacterId)] = adjustment.Balance;
                     await InsertTheftAsync(connection, transaction, systemId, "main", link.CharacterId, thiefPayout, nowMs, cancellationToken);
                 }
                 state = state with { MainValue = 0, MainLink = null, MainThefts = [.. state.MainThefts, new(link.CharacterId, thiefPayout, nowMs)] };
@@ -471,8 +474,10 @@ public sealed class PgEssStore
             owner ??= state.OwnerId;
             if (owner is { } payee && state.MainValue > 0)
             {
-                await _wallet.AdjustAsync(connection, transaction, payee, state.MainValue, 0, EssRules.EssRefType, "ESS main bank autopayment",
+                var adjustment = await _wallet.AdjustWithReceiptAsync(connection, transaction, payee, state.MainValue, 0, EssRules.EssRefType, "ESS main bank autopayment",
                     nowMs, $"ess:autopay:{systemId}:{state.NextPayoutMs}", cancellationToken);
+                if (!adjustment.Replayed)
+                    walletBalances[new WalletAccount(payee)] = adjustment.Balance;
                 events.Add(new EssEvent(EssEventKind.Changed, systemId, string.Empty, payee, state.MainValue, 0));
                 state = state with { MainValue = 0 };
             }
@@ -509,9 +514,12 @@ public sealed class PgEssStore
                     foreach (var (corporationId, amount) in sharesByCorporation.OrderBy(pair => pair.Key))
                     {
                         await _wallet.OpenCorporationDivisionsAsync(connection, transaction, corporationId, cancellationToken);
-                        await _wallet.AdjustAsync(connection, transaction, new WalletAccount(corporationId, 1001), amount, 0, EssRules.EssRefType,
+                        var account = new WalletAccount(corporationId, 1001);
+                        var settlement = await _wallet.AdjustAsync(connection, transaction, account, amount, 0, EssRules.EssRefType,
                             "ESS reserve bank payout", due, $"ess:reserve:{systemId}:{state.ReserveOpenedMs}:{pulse}:{corporationId}",
                             "ess-reserve", cancellationToken);
+                        if (!settlement.Replayed)
+                            walletBalances[account] = settlement.Entries.Single().Balance;
                     }
                     state = state with { ReserveValue = state.ReserveValue - share * linked.Count };
                 }
@@ -548,6 +556,8 @@ public sealed class PgEssStore
             await save.ExecuteNonQueryAsync(cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
+        foreach (var (account, balance) in walletBalances)
+            _wallet.AnnounceCommitted(new(account.OwnerId, account.AccountKey, balance));
         return events;
     }
 

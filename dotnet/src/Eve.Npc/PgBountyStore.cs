@@ -246,20 +246,24 @@ public sealed class PgBountyStore
         }
         var corporationId = split.CorporationId ?? 0;
         decimal balance;
+        var pilotChanged = false;
         if (split.Net > 0)
         {
-            balance = await _wallet.AdjustAsync(
+            var adjustment = await _wallet.AdjustWithReceiptAsync(
                 connection, transaction, bucket.CharacterId, split.Net, bucket.CharacterId, NpcBounty.RefType(bucket.Kills),
                 split.Tax > 0 ? NpcBounty.DescriptionWithTax(bucket, corporationId, split.Tax) : NpcBounty.Description(bucket), nowMs,
                 NpcBounty.OperationKey(bucket.Key), cancellationToken);
+            balance = adjustment.Balance;
+            pilotChanged = !adjustment.Replayed;
         }
         else
         {
             balance = (await _wallet.LockBalancesAsync(connection, transaction, [new WalletAccount(bucket.CharacterId)], cancellationToken))[new WalletAccount(bucket.CharacterId)];
         }
+        WalletSettlement? corporationSettlement = null;
         if (split.Credit)
         {
-            await _wallet.AdjustAsync(
+            corporationSettlement = await _wallet.AdjustAsync(
                 connection, transaction, new WalletAccount(corporationId), split.Tax, bucket.CharacterId, NpcBounty.CorporationTaxRefType,
                 "Corporation tax on pirate bounties", nowMs, NpcBounty.OperationKey(bucket.Key) + ":corp-tax",
                 NpcBounty.OperationKey(bucket.Key) + ":corp-tax", cancellationToken);
@@ -269,6 +273,9 @@ public sealed class PgBountyStore
             await delete.ExecuteNonQueryAsync(cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
+        if (pilotChanged)
+            _wallet.AnnounceCommitted(new(bucket.CharacterId, 1000, balance));
+        _wallet.AnnounceSettlements(corporationSettlement);
         return new BountyPaid(bucket.CharacterId, bucket.Amount, bucket.Kills, balance, bucket.Key);
     }
 

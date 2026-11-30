@@ -216,16 +216,20 @@ public sealed partial class PlanetMgrService
 
     var (importTax, exportTax) = Customs.Taxes(catalog, pad.TypeId, imported, exports, rate);
     var (ownerImportTax, ownerExportTax) = Customs.Taxes(catalog, pad.TypeId, imported, exports, ownerRate.Value);
-    await ChargeTaxComponentsAsync(connection, transaction, owner, office.OwnerId, planetId,
+    var payerAfterImport = await ChargeTaxComponentsAsync(connection, transaction, owner, office.OwnerId, planetId,
         importTax, ownerImportTax, RefPlanetaryImportTax, nowUnixMs, cancellationToken);
-    await ChargeTaxComponentsAsync(connection, transaction, owner, office.OwnerId, planetId,
+    var payerAfterExport = await ChargeTaxComponentsAsync(connection, transaction, owner, office.OwnerId, planetId,
         exportTax, ownerExportTax, RefPlanetaryExportTax, nowUnixMs, cancellationToken);
-    await CreditOfficeOwnerAsync(connection, transaction, office.OwnerId, owner, planetId,
+    var officeAfterImport = await CreditOfficeOwnerAsync(connection, transaction, office.OwnerId, owner, planetId,
         ownerImportTax, RefPlanetaryImportTax, nowUnixMs, cancellationToken);
-    await CreditOfficeOwnerAsync(connection, transaction, office.OwnerId, owner, planetId,
+    var officeAfterExport = await CreditOfficeOwnerAsync(connection, transaction, office.OwnerId, owner, planetId,
         ownerExportTax, RefPlanetaryExportTax, nowUnixMs, cancellationToken);
     await store.SaveAsync(connection, transaction, owner, planetId, ColonyDocument.From(colony), now, cancellationToken);
     await transaction.CommitAsync(cancellationToken);
+    if ((payerAfterExport ?? payerAfterImport) is { } payerBalance)
+        wallets.AnnounceCommitted(new(owner, 1000, payerBalance));
+    if ((officeAfterExport ?? officeAfterImport) is { } officeBalance)
+        wallets.AnnounceCommitted(new(office.OwnerId, 1000, officeBalance));
     await notify(owner, new PyInt(planetId));
     session.SendNotification("OnRefreshPins", "clientID", new PyList([InventoryWire.Id(launchpadId)]));
     await NotifyCustomsItemsAsync(session, changes, planetaryTransfer: true);
@@ -306,25 +310,27 @@ public sealed partial class PlanetMgrService
     }
 
     /// <summary>A fee, charged to the wallet in the transaction (whole cents; refused when the balance would be negative).</summary>
-    private async Task ChargeTaxComponentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long owner, long officeOwnerId,
+    private async Task<decimal?> ChargeTaxComponentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long owner, long officeOwnerId,
         long planetId, double totalFee, double officeOwnerFee, int reference, long nowUnixMs, CancellationToken cancellationToken)
     {
         var total = Math.Round((decimal)totalFee, 2);
-        if (total <= 0) return;
+        if (total <= 0) return null;
+        decimal? balance = null;
         var officeOwner = Math.Clamp(Math.Round((decimal)officeOwnerFee, 2), 0m, total);
         var concord = total - officeOwner;
         var description = reference == RefPlanetaryImportTax ? "Planetary import tax" : "Planetary export tax";
         if (officeOwner > 0)
         {
-            var balance = await wallets.AdjustAsync(connection, transaction, owner, -officeOwner, officeOwnerId, reference, description, nowUnixMs,
+            balance = await wallets.AdjustAsync(connection, transaction, owner, -officeOwner, officeOwnerId, reference, description, nowUnixMs,
                 $"pi-customs:{owner}:{reference}:office:{nowUnixMs}:{Guid.NewGuid():N}", cancellationToken, planetId);
             if (balance < 0) throw MachoErrors.ThrowUserError("CannotBuildNotEnoughCash");
         }
         if (concord > 0)
         {
-            var balance = await wallets.AdjustAsync(connection, transaction, owner, -concord, CustomsOfficeOwner, reference, description, nowUnixMs,
+            balance = await wallets.AdjustAsync(connection, transaction, owner, -concord, CustomsOfficeOwner, reference, description, nowUnixMs,
                 $"pi-customs:{owner}:{reference}:concord:{nowUnixMs}:{Guid.NewGuid():N}", cancellationToken, planetId);
             if (balance < 0) throw MachoErrors.ThrowUserError("CannotBuildNotEnoughCash");
         }
+        return balance;
     }
 }

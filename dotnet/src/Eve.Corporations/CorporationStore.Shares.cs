@@ -189,7 +189,7 @@ public sealed partial class CorporationStore
         },token);
     }
 
-    public Task ExecuteMemberGrantsAsync(long corporationId,long actorId,IReadOnlyList<long> targetIds,
+    public async Task ExecuteMemberGrantsAsync(long corporationId,long actorId,IReadOnlyList<long> targetIds,
         IReadOnlyList<CorporationMemberGrant> grants,int walletAccountKey,string? operationKey,
         CancellationToken token = default)
     {
@@ -219,7 +219,8 @@ public sealed partial class CorporationStore
         var stableKey = ShareOperationKey(operationKey);
         var fingerprint = ShareOperationFingerprint("memberGrants",corporationId,actorId,
             new { targetIds,grants,walletAccountKey });
-        return WriteAsync(async (connection,tx) =>
+        var settlements = new List<Eve.Wallet.WalletSettlement>();
+        await WriteAsync(async (connection,tx) =>
         {
             if (await ShareOperationWasAppliedAsync(connection,tx,stableKey,fingerprint,token)) return true;
             var actor = await _characters.LockAndGetAsync(connection,tx,actorId,token)
@@ -259,9 +260,9 @@ public sealed partial class CorporationStore
                     if (grant.Property == 6)
                     {
                         var key = $"{stableKey}:cash:{targetId}:{grantIndex}";
-                        await _wallets.TransferAsync(connection,tx,new WalletAccount(corporationId,walletAccountKey),
+                        settlements.Add(await _wallets.TransferAsync(connection,tx,new WalletAccount(corporationId,walletAccountKey),
                             new WalletAccount(targetId),grant.Amount,CorporationMemberCashGrantRefTypeId,"Corporation member grant",now,key,
-                            $"member-grant:{corporationId}:{actorId}:{targetId}:{grantIndex}",token);
+                            $"member-grant:{corporationId}:{actorId}:{targetId}:{grantIndex}",token));
                     }
                     else
                     {
@@ -273,6 +274,7 @@ public sealed partial class CorporationStore
             await RecordShareOperationAsync(connection,tx,stableKey,fingerprint,token);
             return true;
         },token);
+        _wallets.AnnounceSettlements([.. settlements]);
     }
 
 private static string ShareOperationKey(string? operationKey) =>

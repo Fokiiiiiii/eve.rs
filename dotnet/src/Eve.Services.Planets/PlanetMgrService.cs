@@ -467,9 +467,10 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         foreach (var removed in before.Where(id => !colony.Pins.ContainsKey(id)))
             if (await items.GetAsync(removed, cancellationToken) is { } item && item.OwnerId == owner && item.LocationId == planetId)
                 await items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
+        decimal? balance = null;
         if (outcome.IskCost > 0)
         {
-            var balance = await wallets.AdjustAsync(connection, transaction, owner, -outcome.IskCost, 0, PlanetaryConstructionRef, "planetary interaction",
+            balance = await wallets.AdjustAsync(connection, transaction, owner, -outcome.IskCost, 0, PlanetaryConstructionRef, "planetary interaction",
                 nowUnixMs, $"pi:{owner}:{planetId}:{now}:{Guid.NewGuid():N}", cancellationToken, planetId);
             if (balance < 0) throw MachoErrors.ThrowUserError("CannotBuildNotEnoughCash");
         }
@@ -487,6 +488,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 inventoryTypes[typeId] = staticData.Type(typeId) ?? throw new InvalidOperationException($"The SDE has no item type {typeId}.");
         }
         await transaction.CommitAsync(cancellationToken);
+        if (balance is { } committedBalance)
+            wallets.AnnounceCommitted(new(owner, 1000, committedBalance));
         if (context.Session is { } changedSession)
         {
             foreach (var change in context.InventoryChanges)

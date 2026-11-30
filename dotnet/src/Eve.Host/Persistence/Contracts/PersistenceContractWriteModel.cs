@@ -175,10 +175,10 @@ public sealed class PersistenceContractWriteModel(
 
         var wallet = new WalletAccount(ownerId, request.WalletAccountKey);
         var operationPrefix = $"contract:{contractId}:create";
-        await DebitAsync(wallet, request.Reward, request.IsCorporationIssued ? ContractRewardAddedCorporationRef : ContractRewardAddedRef, $"{operationPrefix}:reward", contractId, nowMs, transaction, connection, cancellationToken);
-        await DebitAsync(wallet, request.BrokerFee, request.IsCorporationIssued ? ContractBrokerFeeCorporationRef : ContractBrokerFeeRef, $"{operationPrefix}:broker", contractId, nowMs, transaction, connection, cancellationToken);
-        await DebitAsync(wallet, request.SalesTax, ContractSalesTaxRef, $"{operationPrefix}:tax", contractId, nowMs, transaction, connection, cancellationToken);
-        await DebitAsync(wallet, request.Deposit,
+        var rewardSettlement = await DebitAsync(wallet, request.Reward, request.IsCorporationIssued ? ContractRewardAddedCorporationRef : ContractRewardAddedRef, $"{operationPrefix}:reward", contractId, nowMs, transaction, connection, cancellationToken);
+        var brokerFeeSettlement = await DebitAsync(wallet, request.BrokerFee, request.IsCorporationIssued ? ContractBrokerFeeCorporationRef : ContractBrokerFeeRef, $"{operationPrefix}:broker", contractId, nowMs, transaction, connection, cancellationToken);
+        var salesTaxSettlement = await DebitAsync(wallet, request.SalesTax, ContractSalesTaxRef, $"{operationPrefix}:tax", contractId, nowMs, transaction, connection, cancellationToken);
+        var depositSettlement = await DebitAsync(wallet, request.Deposit,
             request.IsCorporationIssued ? ContractDepositCorporationRef : ContractDepositRef,
             $"{operationPrefix}:deposit", contractId, nowMs, transaction, connection, cancellationToken);
         if (expiryJobs is not null)
@@ -194,6 +194,7 @@ public sealed class PersistenceContractWriteModel(
                 request.Availability == 3 ? request.AssigneeId : 0,
                 "OnContractAssigned", contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceSettlements(rewardSettlement, brokerFeeSettlement, salesTaxSettlement, depositSettlement);
         events?.Wake();
         return new CreatedContract(contractId, escrowItemIds);
     }
@@ -432,8 +433,9 @@ public sealed class PersistenceContractWriteModel(
         await PublishItemChangeAsync(connection, transaction, contractId, acceptorId,
             wrap with { OwnerId = acceptorId, LocationId = startStationId, Flag = acceptorFlag }, wrap, cancellationToken, acceptForCorporation);
         var acceptorWallet = new WalletAccount(acceptorId, acceptForCorporation ? acceptorWalletKey : 1000);
+        WalletSettlement? collateralSettlement = null;
         if (collateral > 0)
-            await wallets.AdjustAsync(connection, transaction, acceptorWallet, -collateral, isCorporationIssued ? issuerCorporationId : issuerId,
+            collateralSettlement = await wallets.AdjustAsync(connection, transaction, acceptorWallet, -collateral, isCorporationIssued ? issuerCorporationId : issuerId,
                 acceptForCorporation ? ContractCollateralCorporationRef : ContractCollateralRef,
                 "Courier contract collateral escrowed", nowMs, $"contract:{contractId}:courier:collateral-debit",
                 $"contract:{contractId}", cancellationToken, referenceId: contractId);
@@ -457,6 +459,7 @@ public sealed class PersistenceContractWriteModel(
         await PublishNotificationAsync(connection, transaction, isCorporationIssued ? 0 : issuerId,
             isCorporationIssued ? issuerCorporationId : 0, 0, "OnContractAccepted", contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceSettlements(collateralSettlement);
         events?.Wake();
         return new AcceptedContract(contractId, type, 1, issuerId, issuerCorporationId, isCorporationIssued,
             acceptorId, startStationId, endStationId, nowFileTime, numDays);
@@ -584,26 +587,27 @@ public sealed class PersistenceContractWriteModel(
         }
         var acceptorWallet = new WalletAccount(acceptorId, acceptorIsCorporation ? acceptorWalletKey : 1000);
         var issuerWallet = new WalletAccount(issuerOwnerId, issuerWalletKey);
+        var settlements = new List<WalletSettlement>();
         if (targetStatus == 4)
         {
             if (collateralEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, acceptorWallet, collateralEscrow, issuerOwnerId, ContractCollateralRefundRef,
-                    "Courier contract collateral returned", nowMs, $"contract:{contractId}:courier:collateral-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, acceptorWallet, collateralEscrow, issuerOwnerId, ContractCollateralRefundRef,
+                    "Courier contract collateral returned", nowMs, $"contract:{contractId}:courier:collateral-return", $"contract:{contractId}", cancellationToken, referenceId: contractId));
             if (rewardEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, acceptorWallet, rewardEscrow, issuerOwnerId, ContractRewardRef,
-                    "Courier contract reward received", nowMs, $"contract:{contractId}:courier:reward", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, acceptorWallet, rewardEscrow, issuerOwnerId, ContractRewardRef,
+                    "Courier contract reward received", nowMs, $"contract:{contractId}:courier:reward", $"contract:{contractId}", cancellationToken, referenceId: contractId));
             if (deposit > 0)
-                await wallets.AdjustAsync(connection, transaction, issuerWallet, deposit, acceptorId, ContractDepositRefundRef,
-                    "Courier contract deposit returned", nowMs, $"contract:{contractId}:courier:deposit-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, issuerWallet, deposit, acceptorId, ContractDepositRefundRef,
+                    "Courier contract deposit returned", nowMs, $"contract:{contractId}:courier:deposit-return", $"contract:{contractId}", cancellationToken, referenceId: contractId));
         }
         else
         {
             if (collateralEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, issuerWallet, collateralEscrow, acceptorId, ContractCollateralPayoutRef,
-                    "Courier contract collateral paid to issuer", nowMs, $"contract:{contractId}:courier:collateral-forfeit", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, issuerWallet, collateralEscrow, acceptorId, ContractCollateralPayoutRef,
+                    "Courier contract collateral paid to issuer", nowMs, $"contract:{contractId}:courier:collateral-forfeit", $"contract:{contractId}", cancellationToken, referenceId: contractId));
             if (rewardEscrow > 0)
-                await wallets.AdjustAsync(connection, transaction, issuerWallet, rewardEscrow, acceptorId, ContractRewardRefundRef,
-                    "Courier contract reward returned", nowMs, $"contract:{contractId}:courier:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, issuerWallet, rewardEscrow, acceptorId, ContractRewardRefundRef,
+                    "Courier contract reward returned", nowMs, $"contract:{contractId}:courier:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId));
         }
         await items.DeleteAsync(connection, transaction, wrapItemId, cancellationToken);
         await PublishItemChangeAsync(connection, transaction, contractId, acceptorId,
@@ -630,6 +634,7 @@ public sealed class PersistenceContractWriteModel(
         if (expiryJobs is not null)
             await expiryJobs.CancelAsync(connection, transaction, contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceSettlements([.. settlements]);
         events?.Wake();
         return true;
     }
@@ -725,6 +730,7 @@ public sealed class PersistenceContractWriteModel(
         }
         if (status is not (0 or 6)) throw new ContractUserErrorException("ConContractNotOutstanding");
 
+        var settlements = new List<WalletSettlement>();
         var bids = new List<(long BidId, long BidderId, decimal Amount, bool IsCorporation, int WalletKey)>();
         if (contractType == 2)
         {
@@ -739,11 +745,11 @@ public sealed class PersistenceContractWriteModel(
         }
         foreach (var bid in bids)
         {
-            await wallets.AdjustAsync(connection, transaction,
+            settlements.Add(await wallets.AdjustAsync(connection, transaction,
                 new WalletAccount(bid.BidderId, bid.IsCorporation ? bid.WalletKey : 1000), bid.Amount,
                 issuerOwner, ContractAuctionBidRefundRef, "Contract auction bid returned on deletion", nowMs,
                 $"contract:{contractId}:delete:bid:{bid.BidId}:refund", $"contract:{contractId}", cancellationToken,
-                referenceId: contractId);
+                referenceId: contractId));
             await using var refunded = new NpgsqlCommand($"UPDATE {_schema}.contract_bids SET is_refunded = true WHERE bid_id = $1", connection, transaction);
             refunded.Parameters.AddWithValue(bid.BidId);
             await refunded.ExecuteNonQueryAsync(cancellationToken);
@@ -767,9 +773,9 @@ public sealed class PersistenceContractWriteModel(
         if (contractType == 3 && wrapItemId > 0)
             await items.DeleteAsync(connection, transaction, wrapItemId, cancellationToken);
         if (rewardEscrow > 0)
-            await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey), rewardEscrow,
+            settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey), rewardEscrow,
                 0, ContractRewardRefundRef, "Contract reward escrow refunded", nowMs,
-                $"contract:{contractId}:delete:reward-refund", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+                $"contract:{contractId}:delete:reward-refund", $"contract:{contractId}", cancellationToken, referenceId: contractId));
         await using (var command = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction))
         {
             command.Parameters.AddWithValue(contractId);
@@ -788,6 +794,7 @@ public sealed class PersistenceContractWriteModel(
         if (expiryJobs is not null)
             await expiryJobs.CancelAsync(connection, transaction, contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceSettlements([.. settlements]);
         events?.Wake();
         return true;
     }
@@ -858,22 +865,23 @@ public sealed class PersistenceContractWriteModel(
         var isBuyout = buyoutPrice > 0 && amount == buyoutPrice;
         var issuerOwner = isCorporationIssued ? issuerCorporationId : issuerId;
         var bidderWallet = new WalletAccount(bidderId, bidForCorporation ? bidderWalletKey : 1000);
+        var settlements = new List<WalletSettlement>();
         if (previousBidId > 0)
         {
             var previousWalletOwner = previousBidderId;
-            await wallets.AdjustAsync(connection, transaction,
+            settlements.Add(await wallets.AdjustAsync(connection, transaction,
                 new WalletAccount(previousWalletOwner, previousForCorporation ? previousWalletKey : 1000), previousAmount,
                 bidderId, ContractAuctionBidRefundRef, "Contract auction bid refunded", nowMs,
                 $"contract:{contractId}:bid:{previousBidId}:refund", $"contract:{contractId}", cancellationToken,
-                referenceId: contractId);
+                referenceId: contractId));
             await using var refund = new NpgsqlCommand($"UPDATE {_schema}.contract_bids SET is_refunded = true WHERE bid_id = $1", connection, transaction);
             refund.Parameters.AddWithValue(previousBidId);
             await refund.ExecuteNonQueryAsync(cancellationToken);
         }
-        await wallets.AdjustAsync(connection, transaction, bidderWallet, -amount, issuerOwner,
+        settlements.Add(await wallets.AdjustAsync(connection, transaction, bidderWallet, -amount, issuerOwner,
             bidForCorporation ? ContractAuctionBidCorporationRef : ContractAuctionBidRef,
             "Contract auction bid escrowed", nowMs,
-            $"contract:{contractId}:bid:{Guid.NewGuid():N}", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+            $"contract:{contractId}:bid:{Guid.NewGuid():N}", $"contract:{contractId}", cancellationToken, referenceId: contractId));
         long bidId;
         await using (var command = new NpgsqlCommand($"""
             INSERT INTO {_schema}.contract_bids (contract_id, bidder_id, amount, created_at_filetime, bidder_is_corporation, wallet_account_key)
@@ -923,6 +931,7 @@ public sealed class PersistenceContractWriteModel(
             await PublishNotificationAsync(connection, transaction, isCorporationIssued ? 0 : issuerId,
                 isCorporationIssued ? issuerCorporationId : 0, 0, "OnContractBuyout", contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wallets.AnnounceSettlements([.. settlements]);
         events?.Wake();
         return true;
     }
@@ -979,12 +988,12 @@ public sealed class PersistenceContractWriteModel(
                     before?.Flag ?? 0, before is { Singleton: true } ? -1 : before?.Quantity ?? 0)),
             $"contract:{contractId}:OnItemChange:{characterId}:{after.Id}", cancellationToken);
 
-    private async Task DebitAsync(WalletAccount wallet, decimal amount, int refType, string operationKey,
+    private async Task<WalletSettlement?> DebitAsync(WalletAccount wallet, decimal amount, int refType, string operationKey,
         long contractId, long nowMs, NpgsqlTransaction transaction, NpgsqlConnection connection,
         CancellationToken cancellationToken)
     {
-        if (amount <= 0) return;
-        await wallets.AdjustAsync(connection, transaction, wallet, -amount, 0, refType,
+        if (amount <= 0) return null;
+        return await wallets.AdjustAsync(connection, transaction, wallet, -amount, 0, refType,
             "Contract creation", nowMs, operationKey, $"contract:{contractId}", cancellationToken,
             referenceId: contractId);
     }

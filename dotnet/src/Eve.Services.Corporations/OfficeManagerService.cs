@@ -128,6 +128,7 @@ public sealed partial class OfficeManagerService(
         var atStation = now();
         CorporationOffice? changedOffice;
         decimal rentPrice = 0m;
+        Eve.Wallet.WalletSettlement? debit = null, credit = null;
         try
         {
             changedOffice = await store.WriteAsync<CorporationOffice?>(async (connection, transaction) =>
@@ -147,12 +148,12 @@ public sealed partial class OfficeManagerService(
                         Eve.Inventory.ItemFlags.Hangar, Singleton: true), call.Cancellation);
                 var office = await store.RentAsync(connection, transaction, corporationId, officeFolderId, station, rentPrice, atStation,
                     call.Cancellation, creditorId: station.OwnerId);
-                await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(corporationId), -rentPrice,
+                debit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(corporationId), -rentPrice,
                     station.OwnerId, OfficeRentReferenceType, "Corporation office rental", atStation,
                     $"office-rent:{office.OfficeId}:charge", "office_rental_fee", call.Cancellation);
 
                 await wallets.EnsureAsync(connection, transaction, station.OwnerId, call.Cancellation);
-                await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(station.OwnerId), rentPrice,
+                credit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(station.OwnerId), rentPrice,
                     corporationId, OfficeRentReferenceType, "Corporation office rental", atStation,
                     $"office-rent:{office.OfficeId}:credit", "office_rental_fee", call.Cancellation);
                 if (structures is not null)
@@ -168,6 +169,7 @@ public sealed partial class OfficeManagerService(
         {
             throw NotEnoughMoney(rentPrice, error.AvailableBalance);
         }
+        wallets.AnnounceSettlements(debit, credit);
         if (changedOffice is not null && characterSessions is { } sessions && notificationType is { } type)
             CorporationOfficeNotifications.Rented(sessions, corporationId, station.Id, changedOffice.OfficeFolderId, type);
         if (changedOffice is not null && characterSessions is { } billSessions)
@@ -222,6 +224,7 @@ public sealed partial class OfficeManagerService(
         if (impounded.Length == 0) return PyNone.Instance;
         var atStation = now();
         decimal fee = 0m;
+        Eve.Wallet.WalletSettlement? debit = null, credit = null;
         try
         {
             await store.WriteAsync(async (connection, transaction) =>
@@ -231,12 +234,12 @@ public sealed partial class OfficeManagerService(
                 // The client quote is display-only; settle at the server's current release fee.
                 fee = decimal.Round(rent / 2m, 2, MidpointRounding.AwayFromZero);
 
-                await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(corporationId), -fee,
+                debit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(corporationId), -fee,
                     station.OwnerId, ImpoundReleaseReferenceType, "Corporation impound release", atStation,
                     $"office-impound-release:{corporationId}:{station.Id}:{atStation}",
                     "office_impound_release", call.Cancellation);
                 await wallets.EnsureAsync(connection, transaction, station.OwnerId, call.Cancellation);
-                await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(station.OwnerId), fee,
+                credit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(station.OwnerId), fee,
                     corporationId, ImpoundReleaseReferenceType, "Corporation impound release", atStation,
                     $"office-impound-release:{corporationId}:{station.Id}:{atStation}:credit",
                     "office_impound_release", call.Cancellation);
@@ -250,6 +253,7 @@ public sealed partial class OfficeManagerService(
         {
             throw NotEnoughMoney(fee, error.AvailableBalance);
         }
+        wallets.AnnounceSettlements(debit, credit);
         return PyNone.Instance;
     }
 
@@ -455,6 +459,7 @@ public sealed partial class OfficeManagerService(
         var atStructure = now();
         var structureStation = new CorporationOfficeStation(site.StructureId, site.TypeId, site.OwnerCorporationId, site.SolarSystemId, 0);
         CorporationOffice? changedOffice;
+        Eve.Wallet.WalletSettlement? debit = null, credit = null;
         try
         {
             changedOffice = await store.WriteAsync<CorporationOffice?>(async (connection, transaction) =>
@@ -471,10 +476,10 @@ public sealed partial class OfficeManagerService(
                     call.Cancellation, creditorId: site.OwnerCorporationId);
                 if (rent > 0)
                 {
-                    await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(corporationId), -rent,
+                    debit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(corporationId), -rent,
                         site.OwnerCorporationId, OfficeRentReferenceType, "Corporation office rental", atStructure,
                         $"office-rent:{office.OfficeId}:charge", "office_rental_fee", call.Cancellation);
-                    await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(site.OwnerCorporationId), rent,
+                    credit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(site.OwnerCorporationId), rent,
                         corporationId, OfficeRentReferenceType, "Corporation office rental", atStructure,
                         $"office-rent:{office.OfficeId}:credit", "office_rental_fee", call.Cancellation);
                 }
@@ -486,6 +491,7 @@ public sealed partial class OfficeManagerService(
         {
             throw NotEnoughMoney(rent, error.AvailableBalance);
         }
+        wallets.AnnounceSettlements(debit, credit);
         if (changedOffice is not null && characterSessions is { } sessions && notificationType is { } type)
             CorporationOfficeNotifications.Rented(sessions, corporationId, site.StructureId, changedOffice.OfficeFolderId, type);
         if (changedOffice is not null && characterSessions is { } billSessions)

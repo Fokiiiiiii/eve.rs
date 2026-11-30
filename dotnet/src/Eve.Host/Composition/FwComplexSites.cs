@@ -99,6 +99,8 @@ internal sealed class FwComplexSites(
 
     public async Task<IReadOnlyList<FwComplexPilot>> PilotsInsideAsync(long solarSystemId, long instanceId, CancellationToken cancellationToken)
     {
+        if (!PilotsIn(solarSystemId))
+            return [];
         var point = await CapturePointPositionAsync(instanceId, cancellationToken);
         return point is null ? [] : await ReadPilotsNearAsync(solarSystemId, point, CaptureRadiusMeters, canCapture, cancellationToken);
     }

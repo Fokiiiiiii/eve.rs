@@ -304,7 +304,9 @@ public interface ISimulation
     /// <summary>The host sets a CRAB's state (protocol 61).</summary>
     void SetAnalysisBeaconState(long deployableId, SimAnalysisBeaconState state);
     /// <summary>The host sets a dynamic field of a deployable's slim item (protocol 76).</summary>
-    void SetSlimField(long itemId, string fieldName, SimSlimValue value, ulong? recipient = null);
+    void SetSlimField(long itemId, string fieldName, SimSlimValue value);
+    /// <summary>Sends a slim-field update only to the given session, without changing the shared slim item.</summary>
+    void SetSlimFieldForSession(long itemId, string fieldName, SimSlimValue value, ulong recipient);
     /// <summary>Queues a slim-field update and completes after its frame is written to the connected simulation stream.</summary>
     Task<bool> TrySetSlimFieldAsync(long itemId, string fieldName, SimSlimValue value, CancellationToken cancellationToken = default);
     /// <summary>Puts a Mobile Cynosural Inhibitor in space where its pilot dropped it, anchored or not (protocol 50).</summary>

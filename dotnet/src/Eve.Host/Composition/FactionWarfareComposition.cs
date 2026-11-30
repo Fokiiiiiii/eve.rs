@@ -301,7 +301,7 @@ internal sealed partial class CharacterServicesComposition
             foreach (var session in space.SessionsInSystem((int)state.SolarSystemId))
             {
                 if (session.CharacterId is { } characterId && state.PilotIds.Contains(characterId))
-                    simulation.SetSlimField(pointId, "capturePoint", value, (ulong)session.SessionId);
+                    simulation.SetSlimFieldForSession(pointId, "capturePoint", value, (ulong)session.SessionId);
             }
         }
         if (state.Closed)

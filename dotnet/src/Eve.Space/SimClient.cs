@@ -1363,7 +1363,9 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
 
     public void SetAnalysisBeaconState(long deployableId, SimAnalysisBeaconState state) => Send(new SimSetAnalysisBeaconState(deployableId, state));
 
-    public void SetSlimField(long itemId, string fieldName, SimSlimValue value, ulong? recipient = null) =>
+    public void SetSlimField(long itemId, string fieldName, SimSlimValue value) => Send(new SimSetSlimField(itemId, fieldName, value));
+
+    public void SetSlimFieldForSession(long itemId, string fieldName, SimSlimValue value, ulong recipient) =>
         Send(new SimSetSlimField(itemId, fieldName, value, recipient));
 
     public Task<bool> TrySetSlimFieldAsync(long itemId, string fieldName, SimSlimValue value, CancellationToken cancellationToken = default) =>

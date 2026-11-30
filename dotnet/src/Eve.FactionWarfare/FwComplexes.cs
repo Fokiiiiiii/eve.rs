@@ -145,7 +145,7 @@ public static class FwComplexTicker
         int day = FwRules.DayOf(nowMs);
         foreach (var complex in open.OrderBy(complex => complex.SolarSystemId).ThenBy(complex => complex.Size))
         {
-            if (complex.InstanceId <= 0 || !sites.PilotsIn(complex.SolarSystemId))
+            if (complex.InstanceId <= 0)
                 continue;
             var system = systems.Single(s => s.SolarSystemId == complex.SolarSystemId);
             var spec = FwComplexes.SpecOf(complex.Size);
@@ -165,7 +165,7 @@ public static class FwComplexTicker
                 progress = FwComplexes.Advance(progress, attackers, defenders, elapsed, (long)FwComplexes.Tick.TotalMilliseconds);
             }
             var won = FwComplexes.Resolved(progress, spec);
-            if (publishCapture is not null)
+            if (publishCapture is not null && (won is not null || inside.Length > 0 || sites.PilotsIn(complex.SolarSystemId)))
             {
                 long limit = spec.CaptureSeconds * 1000L;
                 var state = new FwComplexCaptureState(complex.ComplexId, complex.InstanceId, complex.SolarSystemId, complex.Size, system.OccupierId, attackerFaction,

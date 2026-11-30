@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 108;
+    public const ushort ProtocolVersion = 109;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1887,7 +1887,8 @@ public static partial class SimCodec
                     {
                         throw new SimLinkException(SimLinkError.BadValue, "bad slim field name");
                     }
-                    message = new SimSetSlimField(itemId, name, ReadSlimValue(ref r, 0));
+                    var value = ReadSlimValue(ref r, 0);
+                        message = new SimSetSlimField(itemId, name, value, r.Remaining == 0 ? null : r.U64());
                     break;
                 }
             case Kind.Measured:

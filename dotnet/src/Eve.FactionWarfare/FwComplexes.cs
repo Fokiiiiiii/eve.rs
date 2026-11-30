@@ -59,6 +59,11 @@ public sealed record FwComplexPilot(long CharacterId, long WarFactionId, long Co
 /// </summary>
 public sealed record FwComplexResolution(long ComplexId, long SolarSystemId, ComplexSize Size, long OccupierId, long AttackerId, bool AttackersWon,
     long VictoryPoints, long AttackerPoints, IReadOnlyList<long> WinnerIds, long PilotShare, long PreviousAttackerPoints = 0);
+
+/// <summary>A committed tick of the complex's capture display, including its eligible audience.</summary>
+public sealed record FwComplexCaptureState(long ComplexId, long InstanceId, long SolarSystemId, ComplexSize Size, long OccupierId, long AttackerId,
+    long ActiveFactionId, long ProgressMs, int CaptureSeconds, long UpdatedMs, IReadOnlyList<long> PilotIds, bool Closed);
+
 public static class FwComplexes
 {
 
@@ -108,7 +113,7 @@ public static class FwComplexes
 public static class FwComplexTicker
 {
     public static async Task<IReadOnlyList<FwComplexResolution>> TickAsync(FwStore store, IFwComplexSites sites, NpgsqlConnection connection, NpgsqlTransaction transaction,
-        long nowMs, CancellationToken cancellationToken)
+        long nowMs, CancellationToken cancellationToken, Func<FwComplexCaptureState, CancellationToken, Task>? publishCapture = null)
     {
         var systems = await store.SystemsAsync(connection, transaction, cancellationToken);
         var open = (await store.OpenComplexesAsync(connection, transaction, cancellationToken)).ToList();
@@ -140,19 +145,33 @@ public static class FwComplexTicker
         int day = FwRules.DayOf(nowMs);
         foreach (var complex in open.OrderBy(complex => complex.SolarSystemId).ThenBy(complex => complex.Size))
         {
+            if (complex.InstanceId <= 0 || !sites.PilotsIn(complex.SolarSystemId))
+                continue;
             var system = systems.Single(s => s.SolarSystemId == complex.SolarSystemId);
             var spec = FwComplexes.SpecOf(complex.Size);
             long elapsed = nowMs - complex.ProgressUpdatedMs;
             long progress = complex.ProgressMs;
-            IReadOnlyList<FwComplexPilot> inside = [];
-            if (await sites.DefendersClearedAsync(complex.InstanceId, cancellationToken))
+            long attackerFaction = FwFactions.OccupationEnemyOf(system.OccupierId);
+            var inside = (await sites.PilotsInsideAsync(complex.SolarSystemId, complex.InstanceId, cancellationToken))
+                .Where(pilot => pilot.WarFactionId == attackerFaction || pilot.WarFactionId == system.OccupierId)
+                .DistinctBy(pilot => pilot.CharacterId).ToArray();
+            bool attackers = inside.Any(pilot => pilot.WarFactionId == attackerFaction);
+            bool defenders = inside.Any(pilot => pilot.WarFactionId == system.OccupierId);
+            long activeFaction = 0;
+            // The dungeon only exposes whole-wave clearance, so keep the timer paused until all defenders are cleared.
+            if (attackers != defenders && await sites.DefendersClearedAsync(complex.InstanceId, cancellationToken))
             {
-                inside = await sites.PilotsInsideAsync(complex.SolarSystemId, complex.InstanceId, cancellationToken);
-                bool attackers = inside.Any(pilot => pilot.WarFactionId == FwFactions.OccupationEnemyOf(system.OccupierId));
-                bool defenders = inside.Any(pilot => pilot.WarFactionId == system.OccupierId);
+                activeFaction = attackers ? attackerFaction : system.OccupierId;
                 progress = FwComplexes.Advance(progress, attackers, defenders, elapsed, (long)FwComplexes.Tick.TotalMilliseconds);
             }
             var won = FwComplexes.Resolved(progress, spec);
+            if (publishCapture is not null)
+            {
+                long limit = spec.CaptureSeconds * 1000L;
+                var state = new FwComplexCaptureState(complex.ComplexId, complex.InstanceId, complex.SolarSystemId, complex.Size, system.OccupierId, attackerFaction,
+                    activeFaction, Math.Clamp(progress, -limit, limit), spec.CaptureSeconds, nowMs, inside.Select(pilot => pilot.CharacterId).ToArray(), won is not null);
+                await publishCapture(state, cancellationToken);
+            }
             if (won is null)
             {
                 await store.SetComplexProgressAsync(connection, transaction, complex.ComplexId, progress, nowMs, cancellationToken);
@@ -160,7 +179,6 @@ public static class FwComplexTicker
             }
             var beforeSystem = await store.SystemAsync(connection, transaction, system.SolarSystemId, forUpdate: true, cancellationToken);
             long previousAttackerPoints = beforeSystem?.AttackerPoints ?? system.AttackerPoints;
-            long attackerFaction = FwFactions.OccupationEnemyOf(system.OccupierId);
             long points = await store.AddAttackerPointsSignedAsync(connection, transaction, system.SolarSystemId, won.Value ? spec.VictoryPoints : -spec.VictoryPoints,
                 nowMs, cancellationToken);
 

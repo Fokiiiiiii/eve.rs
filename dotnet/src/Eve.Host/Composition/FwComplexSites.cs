@@ -19,7 +19,8 @@ internal sealed class FwComplexSites(
     ContentRuntime content,
     Func<int, IReadOnlyList<ClientSession>> sessionsInSystem,
     Func<ClientSession, CancellationToken, Task<WarpCoordinates?>> positionOf,
-    Func<long, CancellationToken, Task<FwComplexPilot>> pilotOfCharacter) : IFwComplexSites
+    Func<long, CancellationToken, Task<FwComplexPilot>> pilotOfCharacter,
+    Func<ClientSession, bool> canCapture) : IFwComplexSites
 {
     /// <summary>The site templates of each complex size: the dungeons of its archetype that can start (ids in order).</summary>
     public IReadOnlyDictionary<ComplexSize, IReadOnlyList<long>> Templates { get; } = FwComplexes.Specs.ToDictionary(
@@ -37,6 +38,8 @@ internal sealed class FwComplexSites(
         long dungeon = templates[(int)(complexId % templates.Count)];
         // the site sits outside its system's star (the star is at the origin: a site at its centre puts its pilots inside the star's collision)
         var origin = await SiteOriginAsync(connection, transaction, solarSystemId, cancellationToken);
+        // Separate the rooms of different complex sizes by more than a dungeon's layout.
+        origin[0] -= (int)size * 10_000_000d;
         var start = await sites.StartForSystemAsync((int)solarSystemId, origin, dungeon, $"factionwarfare:{complexId}", FwComplexes.Lifetime,
             connection, transaction, cancellationToken);
         return start.InstanceId ?? throw new InvalidOperationException($"complex {complexId} ({size}, dungeon {dungeon}): {start.Refusal}");
@@ -72,18 +75,20 @@ internal sealed class FwComplexSites(
         return [0d, 0d, radius + SiteClearanceMeters];
     }
 
-    /// <summary>The point a complex's site was started at (its dungeon instance's origin).</summary>
-    private async Task<double[]> OriginOfAsync(long instanceId, CancellationToken cancellationToken) =>
-        await content.GetAsync(instanceId, cancellationToken) is { } instance && instance.Data<DungeonInstanceData>() is { } data
-            ? data.Origin
-            : [0d, 0d, 0d];
-
-    /// <summary>Whether a pilot's point is within the capture radius of a complex's site point.</summary>
-    private async Task<bool> WithinCaptureAsync(WarpCoordinates at, long instanceId, CancellationToken cancellationToken)
+    public async Task<double[]?> CapturePointPositionAsync(long instanceId, CancellationToken cancellationToken)
     {
-        var origin = await OriginOfAsync(instanceId, cancellationToken);
-        var (dx, dy, dz) = (at.X - origin[0], at.Y - origin[1], at.Z - origin[2]);
-        return Math.Sqrt(dx * dx + dy * dy + dz * dz) <= CaptureRadiusMeters;
+        if (await content.GetAsync(instanceId, cancellationToken) is not { State: "active" or "completed" } instance
+            || instance.Data<DungeonInstanceData>() is not { } data
+            || catalog.GetDungeon(data.DungeonID) is not DungeonFound found)
+            return null;
+
+        return CapturePointPosition(DungeonRoomLayout.Build(found.Dungeon, data.Origin, sites.GateRadii), data.Origin);
+    }
+
+    internal static double[] CapturePointPosition(DungeonLayout layout, double[] origin)
+    {
+        var entrance = layout.Gates.FirstOrDefault(gate => layout.Room(gate.SourceRoomKey)?.Index == 0);
+        return entrance is not null ? layout.Room(entrance.DestinationRoomKey)!.Anchor : origin;
     }
 
     public async Task<bool> DefendersClearedAsync(long instanceId, CancellationToken cancellationToken) =>
@@ -94,8 +99,8 @@ internal sealed class FwComplexSites(
 
     public async Task<IReadOnlyList<FwComplexPilot>> PilotsInsideAsync(long solarSystemId, long instanceId, CancellationToken cancellationToken)
     {
-        // shortcut: the server's read of the current dungeon knows the mission dungeons only, so presence is the distance to the site's point
-        return await PilotsNearAsync(solarSystemId, await OriginOfAsync(instanceId, cancellationToken), CaptureRadiusMeters, cancellationToken);
+        var point = await CapturePointPositionAsync(instanceId, cancellationToken);
+        return point is null ? [] : await ReadPilotsNearAsync(solarSystemId, point, CaptureRadiusMeters, canCapture, cancellationToken);
     }
 
     /// <summary>
@@ -109,19 +114,28 @@ internal sealed class FwComplexSites(
     }
 
     /// <summary>The pilots of a system within a radius of a point, with their war factions (the pilots with a ship in space and a position).</summary>
-    public async Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken) =>
+        ReadPilotsNearAsync(solarSystemId, at, radius, _ => true, cancellationToken);
+
+    private async Task<IReadOnlyList<FwComplexPilot>> ReadPilotsNearAsync(long solarSystemId, double[] at, double radius, Func<ClientSession, bool> eligible,
+        CancellationToken cancellationToken)
     {
         var pilots = new List<FwComplexPilot>();
         foreach (var session in sessionsInSystem((int)solarSystemId))
         {
-            if (session.CharacterId is not { } characterId || await positionOf(session, cancellationToken) is not { } where || where.SolarSystemId != solarSystemId)
+            if (!eligible(session) || session.CharacterId is not { } characterId || await positionOf(session, cancellationToken) is not { } where || where.SolarSystemId != solarSystemId)
                 continue;
-            var (dx, dy, dz) = (where.X - at[0], where.Y - at[1], where.Z - at[2]);
-            if (Math.Sqrt(dx * dx + dy * dy + dz * dz) > radius)
+            if (!WithinRange(where, at, radius))
                 continue;
             pilots.Add(await pilotOfCharacter(characterId, cancellationToken));
         }
         return pilots;
+    }
+
+    internal static bool WithinRange(WarpCoordinates pilot, double[] point, double radius)
+    {
+        var (dx, dy, dz) = (pilot.X - point[0], pilot.Y - point[1], pilot.Z - point[2]);
+        return dx * dx + dy * dy + dz * dz <= radius * radius;
     }
 
     public bool PilotsIn(long solarSystemId) => sessionsInSystem((int)solarSystemId).Count > 0;

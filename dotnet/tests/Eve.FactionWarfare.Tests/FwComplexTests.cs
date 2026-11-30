@@ -120,6 +120,56 @@ public sealed class FwComplexTickerTests
         Assert.Equal(scout.ComplexId + 1_000_000, (await OpenSizeAsync(rig, SystemId, ComplexSize.Scout))!.InstanceId);
     }
 
+    [PgFact]
+    public async Task An_open_complex_publishes_only_local_militia_and_closes_at_full_progress()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        const long occupier = FwFactions.AmarrEmpire;
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, occupier);
+        long attacker = FwFactions.OccupationEnemyOf(occupier);
+        var sites = new FakeSites([attacker, 0, attacker]) { FilteredPilotId = 1002, Cleared = false };
+
+        var (_, started) = await TickAsync();
+        Assert.Equal(started.ComplexId + 1_000_000, started.InstanceId);
+        Assert.Equal(0, started.ActiveFactionId);
+        Assert.Equal(0, started.ProgressMs);
+        Assert.Equal(new long[] { 1000 }, started.PilotIds);
+
+        sites.Cleared = true;
+        var (_, running) = await TickAsync();
+        Assert.Equal(attacker, running.ActiveFactionId);
+        Assert.Equal(10_000, running.ProgressMs);
+
+        sites.Factions = [attacker, occupier];
+        var (_, contested) = await TickAsync();
+        Assert.Equal(0, contested.ActiveFactionId);
+        Assert.Equal(running.ProgressMs, contested.ProgressMs);
+        Assert.Equal(new long[] { 1000, 1001 }, contested.PilotIds);
+
+        sites.Factions = [attacker];
+        for (int i = 0; i < 28; i++)
+            await TickAsync();
+        var (resolved, completed) = await TickAsync();
+        Assert.True(completed.Closed);
+        Assert.Equal(300_000, completed.ProgressMs);
+        Assert.Equal(new long[] { 1000 }, completed.PilotIds);
+        Assert.Equal(new long[] { 1000 }, Assert.Single(resolved, r => r.ComplexId == completed.ComplexId).WinnerIds);
+        Assert.Contains(completed.InstanceId, sites.Ended);
+        Assert.Null(await OpenSizeAsync(rig, SystemId, ComplexSize.Scout));
+
+        async Task<(IReadOnlyList<FwComplexResolution>, FwComplexCaptureState)> TickAsync()
+        {
+            rig.Now += 10_000;
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var states = new List<FwComplexCaptureState>();
+            var resolved = await FwComplexTicker.TickAsync(rig.Store, sites, connection, transaction, rig.Now, CancellationToken.None,
+                (state, _) => { states.Add(state); return Task.CompletedTask; });
+            await transaction.CommitAsync();
+            return (resolved, Assert.Single(states, s => s.SolarSystemId == SystemId && s.Size == ComplexSize.Scout));
+        }
+    }
+
     private static async Task TickWithAsync(FwRig rig, IFwComplexSites sites, int ticks)
     {
         for (int i = 0; i < ticks; i++)
@@ -152,6 +202,10 @@ public sealed class FwComplexTickerTests
     private sealed class FakeSites(long[] factions) : IFwComplexSites
     {
         public bool Pilots { get; set; } = true;
+        public bool Cleared { get; set; } = true;
+        public long FilteredPilotId { get; init; }
+        public long[] Factions { get; set; } = factions;
+        public List<long> Ended { get; } = [];
         public int Starts { get; private set; }
 
         public bool PilotsIn(long solarSystemId) => Pilots;
@@ -164,14 +218,20 @@ public sealed class FwComplexTickerTests
             Starts++;
             return Task.FromResult(complexId + 1_000_000);
         }
-        public Task<bool> DefendersClearedAsync(long instanceId, CancellationToken cancellationToken) => Task.FromResult(true);
+        public Task<bool> DefendersClearedAsync(long instanceId, CancellationToken cancellationToken) => Task.FromResult(Cleared);
         public Task<IReadOnlyList<FwComplexPilot>> PilotsInsideAsync(long solarSystemId, long instanceId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<FwComplexPilot>>(factions.Select((faction, index) => new FwComplexPilot(1000 + index, faction)).ToList());
-        public Task EndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, CancellationToken cancellationToken) => Task.CompletedTask;
+            Task.FromResult<IReadOnlyList<FwComplexPilot>>(Factions.Select((faction, index) => new FwComplexPilot(1000 + index, faction))
+                .Where(pilot => pilot.CharacterId != FilteredPilotId).ToList());
+        public Task EndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, CancellationToken cancellationToken)
+        {
+            Ended.Add(instanceId);
+            return Task.CompletedTask;
+        }
         public Task<double[]> OriginAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, CancellationToken cancellationToken) =>
             Task.FromResult<double[]>([0d, 0d, 1e9]);
         public Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<FwComplexPilot>>(factions.Select((faction, index) => new FwComplexPilot(1000 + index, faction)).ToList());
+            Task.FromResult<IReadOnlyList<FwComplexPilot>>(Factions.Select((faction, index) => new FwComplexPilot(1000 + index, faction))
+                .Where(pilot => pilot.CharacterId != FilteredPilotId).ToList());
     }
 
     private static async Task<FwComplex?> OpenSizeAsync(FwRig rig, long systemId, ComplexSize size)

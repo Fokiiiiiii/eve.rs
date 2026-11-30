@@ -1430,11 +1430,13 @@ public sealed record SimSlimText(string Value) : SimSlimValue;
 
 public sealed record SimSlimTuple(IReadOnlyList<SimSlimValue> Items) : SimSlimValue;
 
+public sealed record SimSlimDict(IReadOnlyList<(string Key, SimSlimValue Value)> Entries) : SimSlimValue;
+
 /// <summary>
 /// The host sets a dynamic field of a deployable's slim item (protocol 76). The client reads it on the slim item, so whoever has the deployable in view is
 /// told the whole slim item again; a value already set is not told again, and an item not in space is left alone.
 /// </summary>
-public sealed record SimSetSlimField(long ItemId, string FieldName, SimSlimValue Value) : SimMessage;
+public sealed record SimSetSlimField(long ItemId, string FieldName, SimSlimValue Value, ulong? Recipient = null) : SimMessage;
 
 /// <summary>A Mobile Cynosural Inhibitor the host keeps a record of, put in space where its pilot dropped it (protocol 50): the same placement as a disruptor's,
 /// with the inhibitor's range in metres (no cynosural field lights within it while it is anchored).</summary>

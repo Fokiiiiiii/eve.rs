@@ -943,6 +943,14 @@ fn slim_value_of_case(value: &Value) -> SlimValue {
         "tuple" => {
             SlimValue::Tuple(value["items"].as_array().unwrap().iter().map(slim_value_of_case).collect())
         }
+        "dict" => SlimValue::Dict(
+            value["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| (text(entry, "key"), slim_value_of_case(&entry["value"])))
+                .collect(),
+        ),
         other => panic!("slim value tag {other}"),
     }
 }
@@ -2063,6 +2071,7 @@ fn message_of(case: &Value) -> Message {
             item_id: wide(case, "itemId"),
             name: text(case, "fieldName"),
             value: slim_value_of_case(&case["value"]),
+            recipient: case["recipient"].as_str().map(|session| session.parse().unwrap()),
         },
         "SetAnalysisBeaconState" => Message::SetAnalysisBeaconState {
             deployable_id: wide(case, "deployableId"),

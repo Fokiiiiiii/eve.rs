@@ -215,6 +215,24 @@ public static partial class SimCodec
                     }
                     return new SimSlimTuple(items);
                 }
+            case 6:
+                {
+                    var count = r.U16();
+                    if (depth >= SlimFieldDepthMax || count > SlimFieldTupleMax)
+                    {
+                        throw new SimLinkException(SimLinkError.BadValue, "bad slim field dictionary");
+                    }
+                    var entries = new List<(string, SimSlimValue)>(count);
+                    for (var index = 0; index < count; index++)
+                    {
+                        if (ReadSlimValue(ref r, depth + 1) is not SimSlimText key)
+                        {
+                            throw new SimLinkException(SimLinkError.BadValue, "bad slim field dictionary key");
+                        }
+                        entries.Add((key.Value, ReadSlimValue(ref r, depth + 1)));
+                    }
+                    return new SimSlimDict(entries);
+                }
             default:
                 throw new SimLinkException(SimLinkError.BadValue, "bad slim field value");
         }

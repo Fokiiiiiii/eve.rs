@@ -39,8 +39,13 @@ KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateSt
           "SentryPolicy": 192, "SentryBattery": 193, "SentryPilot": 194,
           "RemoveSpawnedShip": 195, "RemoveSpawnedShipReply": 196}
 
-def slim_value(v):  # a dynamic slim-item field value (protocol 76): a tag (0 none, 1 int, 2 real, 3 bool, 4 text, 5 tuple), then its payload
+def slim_value(v):  # a tagged dynamic slim-item field
     tag = v["tag"]
+    if tag == "dict":
+        entries = v["entries"]
+        return bytes([6]) + struct.pack("<H", len(entries)) + b"".join(
+            slim_value({"tag": "text", "value": entry["key"]}) + slim_value(entry["value"]) for entry in entries
+        )
     if tag == "none":
         return bytes([0])
     if tag == "int":
@@ -825,7 +830,8 @@ def build(m):
         return frame(k, i64(m["deployableId"]) + struct.pack("<i", m["solarSystemId"]) + s(m["typeName"]) + struct.pack("<ii", m["typeId"], m["groupId"])
                      + struct.pack("<3d", *m["position"]) + struct.pack("<d", m["radius"]))
     if k == "SetSlimField":
-        return frame(k, i64(m["itemId"]) + s(m["fieldName"]) + slim_value(m["value"]))
+        recipient = u64(m["recipient"]) if "recipient" in m else b""
+        return frame(k, i64(m["itemId"]) + s(m["fieldName"]) + slim_value(m["value"]) + recipient)
     if k == "SetStructureState":
         return frame(k, struct.pack("<i", m["solarSystemId"]) + i64(m["structureId"]) + structure_status(m["status"]))
     if k in ("PlaceDisruptor", "PlaceInhibitor", "PlaceCynoBeacon", "PlaceObservatory", "PlaceControlTower", "PlaceDeadspacePocket", "PlaceAccelerationGate"):  # a beacon, an observatory, a tower, a pocket and a gate have no range: they go as 0
@@ -932,8 +938,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
             condition={"damage": 0.0, "armorDamage": 0.0, "shieldCharge": 1.0, "charge": 1.0})
 
 valid = [
-    {"name": "hello", "kind": "Hello", "version": 108},
-    {"name": "hello ack", "kind": "HelloAck", "version": 108, "pollHz": 4},
+    {"name": "hello", "kind": "Hello", "version": 109},
+    {"name": "hello ack", "kind": "HelloAck", "version": 109, "pollHz": 4},
     {"name": "active Crimewatch flag", "kind": "CrimewatchFlagActive", "sessionId": "1001",
      "isCriminal": True, "expiresAtUnixMs": "1800000000000"},
     {"name": "Empire sentry offense", "kind": "EmpireSentryOffense", "sessionId": "1001"},
@@ -1662,6 +1668,15 @@ valid = [
     {"name": "host removes a fractured moon chunk", "kind": "RemoveMoonChunk", "solarSystemId": 30000001, "chunkId": "1040000000003", "effect": 3},
     {"name": "host sets a text slim field of a deployable (fwAttackMethod)", "kind": "SetSlimField", "itemId": "4250000000000016", "fieldName": "fwAttackMethod", "value": {"tag": "text", "value": "attackFwAllEnemies"}},
     {"name": "host sets a capture point's faction tuple (attacker, occupier)", "kind": "SetSlimField", "itemId": "4250000000000016", "fieldName": "component_fwCapturePoint_factionInfo", "value": {"tag": "tuple", "items": [{"tag": "int", "value": "500003"}, {"tag": "int", "value": "500001"}]}},
+    {"name": "host sends complex capture progress to one pilot", "kind": "SetSlimField",
+     "itemId": "4310000000000016", "fieldName": "capturePoint", "recipient": "1001",
+     "value": {"tag": "dict", "entries": [
+         {"key": "captureID", "value": {"tag": "int", "value": "500004"}},
+         {"key": "lastIncident", "value": {"tag": "int", "value": "133900000000000000"}},
+         {"key": "points", "value": {"tag": "real", "value": 25.0}},
+         {"key": "captureTime", "value": {"tag": "real", "value": 5.0}},
+         {"key": "lastCapturing", "value": {"tag": "int", "value": "500004"}},
+     ]}},
     {"name": "host sets a real threshold slim field", "kind": "SetSlimField", "itemId": "4250000000000016", "fieldName": "hostile_response_threshold", "value": {"tag": "real", "value": -5.0}},
     {"name": "host sets a bool slim field", "kind": "SetSlimField", "itemId": "4250000000000016", "fieldName": "group_standings_disabled", "value": {"tag": "bool", "value": True}},
     {"name": "host clears a slim field to none", "kind": "SetSlimField", "itemId": "4250000000000016", "fieldName": "fwAttackMethod", "value": {"tag": "none"}},

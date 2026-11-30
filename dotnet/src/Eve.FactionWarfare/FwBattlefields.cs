@@ -34,10 +34,7 @@ public static class FwBattlefields
     public const long LpPool = 50_000;
     public const int LpParticipants = 30;
     public const long LpEach = LpPool / LpParticipants;
-    /// <summary>
-    /// How far a battlefield's site point is from the complexes' site point of its system, along x (metres). shortcut: the complexes of a system share
-    /// one site point, so a battlefield is laid out this far apart; the site point of each complex needs its own offset when several sizes share a system.
-    /// </summary>
+    /// <summary>The battlefield's offset along the positive x axis from the system's common site origin. New complexes use negative offsets.</summary>
     public const double SiteOffsetMeters = 300_000;
 
     public const long SiteArchetypeId = 68;

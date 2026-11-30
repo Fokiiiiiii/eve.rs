@@ -165,6 +165,19 @@ public static partial class SimCodec
                     WriteSlimValue(w, item, depth + 1);
                 }
                 break;
+            case SimSlimDict m:
+                if (depth >= SlimFieldDepthMax || m.Entries.Count > SlimFieldTupleMax)
+                {
+                    throw new SimLinkException(SimLinkError.BadValue, "bad slim field dictionary");
+                }
+                w.U8(6);
+                w.U16((ushort)m.Entries.Count);
+                foreach (var (key, item) in m.Entries)
+                {
+                    WriteSlimValue(w, new SimSlimText(key), depth + 1);
+                    WriteSlimValue(w, item, depth + 1);
+                }
+                break;
             default:
                 throw new SimLinkException(SimLinkError.BadValue, "bad slim field value");
         }
@@ -2016,6 +2029,10 @@ private static void WriteStructureDamageCorrelation(
                 w.I64(m.ItemId);
                 w.Text(m.FieldName);
                 WriteSlimValue(w, m.Value, 0);
+                if (m.Recipient is { } recipient)
+                {
+                    w.U64(recipient);
+                }
                 break;
             case SimPlaceAsteroid m:
                 w.U8(Kind.PlaceAsteroid);

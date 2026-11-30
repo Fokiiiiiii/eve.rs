@@ -11,6 +11,7 @@ public sealed class FwComplexDirector
 {
     public const string TickJob = "factionwarfare.complexes.tick";
     public const string ResolvedTopic = "factionwarfare.complex_resolved";
+    public const string CaptureStateTopic = "factionwarfare.complex_capture_state";
     /// <summary>A battlefield's balls and score after a tick (the host places and updates the balls; a closed battlefield's are taken out).</summary>
     public const string BattlefieldStateTopic = "factionwarfare.battlefield_state";
     /// <summary>A battlefield won in a tick (the host notifies its system).</summary>
@@ -36,7 +37,9 @@ public sealed class FwComplexDirector
 
     private async Task TickAsync(JobContext context, CancellationToken cancellationToken)
     {
-        var resolved = await FwComplexTicker.TickAsync(_store, _sites, context.Connection, context.Transaction, context.NowMs, cancellationToken);
+        var resolved = await FwComplexTicker.TickAsync(_store, _sites, context.Connection, context.Transaction, context.NowMs, cancellationToken,
+            (state, token) => _bus.PublishInTransactionAsync(context.Connection, context.Transaction, CaptureStateTopic, state,
+                $"{state.ComplexId}:{context.NowMs}", token));
         foreach (var resolution in resolved)
             await _bus.PublishInTransactionAsync(context.Connection, context.Transaction, ResolvedTopic, resolution, resolution.ComplexId.ToString(), cancellationToken);
         var (states, wins) = await FwBattlefieldTicker.TickAsync(_store, _sites, _rewards, context.Connection, context.Transaction, context.NowMs, cancellationToken);

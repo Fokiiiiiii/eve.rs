@@ -1069,6 +1069,64 @@ fn a_dynamic_slim_field_the_host_sets_is_told_with_the_slim_item_only_when_it_ch
 }
 
 #[test]
+fn a_complex_capture_point_sends_progress_only_to_the_selected_watcher() {
+    let (mut scene, t) = crowd();
+    let position = scene.pilots[&A].ship.position;
+    place(&mut scene, B, position);
+    let point_id = CRAB + 11;
+    let placed = scene.place_capture_point(
+        crate::link::CapturePointPlacement {
+            deployable_id: point_id,
+            solar_system_id: 30_100_032,
+            name: "30km Caldari Capture Point".to_string(),
+            type_id: 29_421,
+            group_id: 922,
+            position: [position.x, position.y, position.z],
+            radius: 300.0,
+            attacker_faction: 500_004,
+            occupier_faction: 500_001,
+            next_point_time: 0,
+        },
+        t,
+    );
+    let placed_text = format!("{placed:?}");
+    assert!(
+        placed_text.contains("AddBalls2") && placed_text.contains("component_fwCapturePoint_factionInfo")
+    );
+    assert!(scene.deployables[&point_id].watchers.contains(&B), "both pilots see the point");
+
+    let progress = SlimValue::Dict(vec![
+        ("captureID".into(), SlimValue::Int(500_004)),
+        ("lastIncident".into(), SlimValue::Int(t)),
+        ("points".into(), SlimValue::Real(25.0)),
+        ("captureTime".into(), SlimValue::Real(5.0)),
+        ("lastCapturing".into(), SlimValue::Int(500_004)),
+    ]);
+    let message = crate::link::Message::SetSlimField {
+        item_id: point_id,
+        name: "capturePoint".into(),
+        value: progress.clone(),
+        recipient: Some(A),
+    };
+    assert_eq!(crate::link::Message::decode(&message.payload()).unwrap(), message);
+    let told = scene.set_slim_field_for(point_id, "capturePoint".into(), progress.clone(), Some(A), t);
+    assert!(matches!(told.as_slice(), [Out::Notify { session: A, .. }]));
+    let text = format!("{told:?}");
+    assert!(
+        text.contains("OnSlimItemChange") && text.contains("captureID") && text.contains("Real(25.0)"),
+        "{text}"
+    );
+    assert!(!scene.deployables[&point_id].slim_fields.contains_key("capturePoint"));
+
+    place(&mut scene, B, eve_destiny::Vec3::new(position.x + 20_000_000.0, position.y, position.z));
+    scene.reconcile_deployables(t + SECOND);
+    assert!(
+        scene.set_slim_field_for(point_id, "capturePoint".into(), progress, Some(B), t + SECOND).is_empty(),
+        "a pilot outside the point's view does not receive a slim update"
+    );
+}
+
+#[test]
 fn a_capture_point_is_put_in_space_once_with_the_factions_and_next_point_time_the_host_gives() {
     let (mut scene, t) = crowd();
     let a = scene.pilots[&A].ship.position;

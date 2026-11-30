@@ -1,6 +1,7 @@
 using Eve.Dungeons;
 using Eve.FactionWarfare;
 using Eve.Services.Space;
+using Eve.Space;
 using Eve.Marshal;
 using Eve.Wallet;
 using Eve.Services;
@@ -226,7 +227,13 @@ internal sealed partial class CharacterServicesComposition
             (session, cancellationToken) => spaceSessions is { } space && space.ShipIdOf(session) is > 0 and var ship
                 ? space.PositionOfAsync(session, ship, cancellationToken)
                 : Task.FromResult<WarpCoordinates?>(null),
-            FwPilotOfCharacterAsync);
+            FwPilotOfCharacterAsync,
+            session => spaceSessions is { } space && !space.IsWarping(session) && !space.IsCloaked(session)
+                && space.ShipTypeIdOf(session) is { } hull && dogma.Type(hull)?.GroupId is not (29 or 328));
+        var captureTypes = (await sde.ReadAsync("types", new long[] { 500001, 500002, 500003, 500004 }.Select(ComplexCaptureTypeOf)))
+            .ToDictionary(type => type.Key);
+        foundations.Events.Subscribe("factionwarfare.complex-capture", [FwComplexDirector.CaptureStateTopic],
+            (context, cancellation) => NotifyComplexCaptureAsync(sites, captureTypes, context.Event.Payload<FwComplexCaptureState>()!, cancellation));
         var complexes = new FwComplexDirector(factionWarfareStore, foundations.Scheduler, foundations.Events, sites,
             new FwLoyaltyRewards(() => loyaltyPoints, MemberLpTermsAsync));
         await complexes.AttachAsync();
@@ -246,6 +253,59 @@ internal sealed partial class CharacterServicesComposition
             {
                 return NotifyBattlefieldWonAsync(context.Event.Payload<FwBattlefieldWon>()!, cancellation);
             });
+    }
+
+    // These are the four 30 km faction capture point types in the SDE (group 922).
+    private static long ComplexCaptureTypeOf(long occupierId) => occupierId switch
+    {
+        500001 => 29421,
+        500002 => 29423,
+        500003 => 29311,
+        500004 => 29422,
+        _ => 0,
+    };
+
+    private async Task NotifyComplexCaptureAsync(FwComplexSites sites, IReadOnlyDictionary<long, Eve.Sde.SdeRow> types, FwComplexCaptureState state,
+        CancellationToken cancellationToken)
+    {
+        if (sim is not { } simulation)
+            return;
+        long pointId = 4_310_000_000_000_000 + state.InstanceId;
+        if (!state.Closed)
+        {
+            var position = await sites.CapturePointPositionAsync(state.InstanceId, cancellationToken);
+            if (position is null)
+            {
+                simulation.RemoveDeployed(pointId);
+                return;
+            }
+            if (!types.TryGetValue(ComplexCaptureTypeOf(state.OccupierId), out var type))
+                return;
+            simulation.PlaceCapturePoint(new SimPlaceCapturePoint(pointId, (int)state.SolarSystemId, Eve.Sde.SdeReader.English(type.Doc.GetProperty("name")),
+                (int)type.Key, 922, position, type.Doc.GetProperty("radius").GetDouble(), (int)state.AttackerId, (int)state.OccupierId, 0));
+        }
+
+        long signedProgress = state.Closed || state.ActiveFactionId == 0 ? Math.Abs(state.ProgressMs)
+            : state.ActiveFactionId == state.AttackerId ? state.ProgressMs : -state.ProgressMs;
+        SimSlimValue captureId = state.Closed || state.ActiveFactionId == 0
+            ? new SimSlimText("contested") : new SimSlimInt(state.ActiveFactionId);
+        var value = new SimSlimDict([
+            ("captureID", captureId),
+            ("lastIncident", new SimSlimInt(DateTimeOffset.FromUnixTimeMilliseconds(state.UpdatedMs).UtcDateTime.ToFileTimeUtc())),
+            ("points", new SimSlimReal(signedProgress / (10d * state.CaptureSeconds))),
+            ("captureTime", new SimSlimReal(state.CaptureSeconds / 60d)),
+            ("lastCapturing", new SimSlimInt(state.ProgressMs > 0 ? state.AttackerId : state.OccupierId)),
+        ]);
+        if (spaceSessions is { } space && state.PilotIds.Count != 0)
+        {
+            foreach (var session in space.SessionsInSystem((int)state.SolarSystemId))
+            {
+                if (session.CharacterId is { } characterId && state.PilotIds.Contains(characterId))
+                    simulation.SetSlimField(pointId, "capturePoint", value, (ulong)session.SessionId);
+            }
+        }
+        if (state.Closed)
+            simulation.RemoveDeployed(pointId);
     }
 
     /// <summary>

@@ -260,6 +260,9 @@ fn slim_value(value: &SlimValue) -> Value {
         SlimValue::Bool(flag) => Value::Bool(*flag),
         SlimValue::Text(text_value) => text(text_value.clone()),
         SlimValue::Tuple(items) => tuple(items.iter().map(slim_value)),
+        SlimValue::Dict(entries) => {
+            Value::Dict(entries.iter().map(|(key, value)| (text(key.clone()), slim_value(value))).collect())
+        }
     }
 }
 
@@ -1678,18 +1681,41 @@ impl Scene {
         value: SlimValue,
         at: i64,
     ) -> Vec<Out> {
+        self.set_slim_field_for(deployable_id, name, value, None, at)
+    }
+
+    pub(crate) fn set_slim_field_for(
+        &mut self,
+        deployable_id: i64,
+        name: String,
+        value: SlimValue,
+        recipient: Option<SessionId>,
+        at: i64,
+    ) -> Vec<Out> {
         let Some(deployable) = self.deployables.get_mut(&deployable_id) else { return Vec::new() };
-        if deployable.slim_fields.get(&name) == Some(&value) {
-            return Vec::new();
-        }
-        deployable.slim_fields.insert(name, value);
-        let changed = deployable.clone();
+        let changed = if let Some(session) = recipient {
+            if !deployable.watchers.contains(&session) {
+                return Vec::new();
+            }
+            let mut changed = deployable.clone();
+            changed.slim_fields.insert(name, value);
+            changed
+        } else {
+            if deployable.slim_fields.get(&name) == Some(&value) {
+                return Vec::new();
+            }
+            deployable.slim_fields.insert(name, value);
+            deployable.clone()
+        };
         let stamp = self.next_stamp(at);
         let change = payload::action(
             stamp,
             "OnSlimItemChange",
             [id(changed.id), slim_item(&changed, category_of(&changed))],
         );
+        if let Some(session) = recipient {
+            return vec![Self::update(session, vec![change])];
+        }
         self.missile_audience(changed.position)
             .into_iter()
             .map(|session| Self::update(session, vec![change.clone()]))

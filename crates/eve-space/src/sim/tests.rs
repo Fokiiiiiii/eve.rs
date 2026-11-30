@@ -1282,6 +1282,7 @@ fn host_wormhole_slim_updates_reach_bound_pilots_as_slim_item_changes() {
                 item_id: 1_050_000_001,
                 name: "wormholeAge".into(),
                 value: crate::link::SlimValue::Int(2),
+                recipient: None,
             },
             NOON + 1,
         )
@@ -1292,6 +1293,7 @@ fn host_wormhole_slim_updates_reach_bound_pilots_as_slim_item_changes() {
                 item_id: 1_050_000_001,
                 name: "wormholeSize".into(),
                 value: crate::link::SlimValue::Real(0.4),
+                recipient: None,
             },
             NOON + 2,
         )
@@ -5851,5 +5853,5 @@ fn tether_host_policy_dispatches_to_the_real_scene_and_transitions_return_to_the
         .unwrap_err();
     assert!(wrong_direction.0.contains("kind 81"));
     // The Host and simulation carry Abyssal FOLLOW pose state in SimLink v100.
-    assert_eq!(crate::link::PROTOCOL_VERSION, 108);
+    assert_eq!(crate::link::PROTOCOL_VERSION, 109);
 }

@@ -95,6 +95,12 @@ public partial class HostServerTests
             .First(entry => gated ? entry.Layout.Gates.Count > 0 : entry.Dungeon.Gates.Count == 0);
         var gate = candidate.Layout.Gates.FirstOrDefault();
         var expectedPosition = gate?.Position ?? origin;
+        var capturePoint = FwComplexSites.CapturePointPosition(candidate.Layout, origin);
+        var arrival = gate is null ? origin : candidate.Layout.Room(gate.DestinationRoomKey)!.EntryPoint;
+        var outside = new WarpCoordinates(system, capturePoint[0] + FwComplexSites.CaptureRadiusMeters + 1, capturePoint[1], capturePoint[2]);
+        Assert.False(FwComplexSites.WithinRange(outside, capturePoint, FwComplexSites.CaptureRadiusMeters));
+        Assert.True(FwComplexSites.WithinRange(new WarpCoordinates(system, arrival[0], arrival[1], arrival[2]),
+            capturePoint, FwComplexSites.CaptureRadiusMeters));
         var schema = "fw_warp_" + Guid.NewGuid().ToString("N");
         try
         {

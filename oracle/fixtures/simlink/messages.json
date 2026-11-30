@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 108,
-   "hex": "03000000016c00"
+   "version": 109,
+   "hex": "03000000016d00"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 108,
+   "version": 109,
    "pollHz": 4,
-   "hex": "07000000026c0004000000"
+   "hex": "07000000026d0004000000"
   },
   {
    "name": "active Crimewatch flag",
@@ -5547,6 +5547,54 @@
     ]
    },
    "hex": "440000005f10a04b3c5a190f002400636f6d706f6e656e745f667743617074757265506f696e745f66616374696f6e496e666f0502000123a10700000000000121a1070000000000"
+  },
+  {
+   "name": "host sends complex capture progress to one pilot",
+   "kind": "SetSlimField",
+   "itemId": "4310000000000016",
+   "fieldName": "capturePoint",
+   "recipient": "1001",
+   "value": {
+    "tag": "dict",
+    "entries": [
+     {
+      "key": "captureID",
+      "value": {
+       "tag": "int",
+       "value": "500004"
+      }
+     },
+     {
+      "key": "lastIncident",
+      "value": {
+       "tag": "int",
+       "value": "133900000000000000"
+      }
+     },
+     {
+      "key": "points",
+      "value": {
+       "tag": "real",
+       "value": 25.0
+      }
+     },
+     {
+      "key": "captureTime",
+      "value": {
+       "tag": "real",
+       "value": 5.0
+      }
+     },
+     {
+      "key": "lastCapturing",
+      "value": {
+       "tag": "int",
+       "value": "500004"
+      }
+     }
+    ]
+   },
+   "hex": "910000005f1060fb12ec4f0f000c0063617074757265506f696e740605000409006361707475726549440124a1070000000000040c006c617374496e636964656e740100c06c2f57b5db01040600706f696e7473020000000000003940040b006361707475726554696d65020000000000001440040d006c617374436170747572696e670124a1070000000000e903000000000000"
   },
   {
    "name": "host sets a real threshold slim field",

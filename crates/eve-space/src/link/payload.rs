@@ -1844,10 +1844,13 @@ impl Message {
                 out.extend_from_slice(&deployable_id.to_le_bytes());
                 put_analysis_beacon_state(&mut out, state);
             }
-            Self::SetSlimField { item_id, name, value } => {
+            Self::SetSlimField { item_id, name, value, recipient } => {
                 out.extend_from_slice(&item_id.to_le_bytes());
                 put_text(&mut out, name);
                 put_slim_value(&mut out, value);
+                if let Some(session) = recipient {
+                    out.extend_from_slice(&session.to_le_bytes());
+                }
             }
             Self::PlaceCapturePoint(point) => {
                 out.extend_from_slice(&point.deployable_id.to_le_bytes());
@@ -2218,6 +2221,15 @@ fn put_slim_value(out: &mut Vec<u8>, value: &SlimValue) {
             out.extend_from_slice(&(items.len() as u16).to_le_bytes());
             for item in items {
                 put_slim_value(out, item);
+            }
+        }
+        SlimValue::Dict(entries) => {
+            out.push(6);
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            for (key, value) in entries {
+                out.push(4);
+                put_text(out, key);
+                put_slim_value(out, value);
             }
         }
     }

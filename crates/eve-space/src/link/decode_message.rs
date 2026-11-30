@@ -2016,7 +2016,8 @@ impl Message {
                     return Err(DecodeError::BadValue("slim field name"));
                 }
                 let value = read_slim_value(&mut r, 0)?;
-                Message::SetSlimField { item_id, name, value }
+                let recipient = if r.data.is_empty() { None } else { Some(r.u64()?) };
+                Message::SetSlimField { item_id, name, value, recipient }
             }
             kind::PLACE_CAPTURE_POINT => {
                 let deployable_id = r.i64()?;
@@ -3063,6 +3064,20 @@ fn read_slim_value(reader: &mut Reader, depth: usize) -> Result<SlimValue, Decod
                 items.push(read_slim_value(reader, depth + 1)?);
             }
             SlimValue::Tuple(items)
+        }
+        6 => {
+            let count = reader.u16()? as usize;
+            if depth >= SLIM_FIELD_DEPTH_MAX || count > SLIM_FIELD_TUPLE_MAX {
+                return Err(DecodeError::BadValue("slim field dictionary"));
+            }
+            let mut entries = Vec::with_capacity(count);
+            for _ in 0..count {
+                let SlimValue::Text(key) = read_slim_value(reader, depth + 1)? else {
+                    return Err(DecodeError::BadValue("slim field dictionary key"));
+                };
+                entries.push((key, read_slim_value(reader, depth + 1)?));
+            }
+            SlimValue::Dict(entries)
         }
         _ => return Err(DecodeError::BadValue("slim field value")),
     })

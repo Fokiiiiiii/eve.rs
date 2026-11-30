@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 108;
+pub const PROTOCOL_VERSION: u16 = 109;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
 /// occupier, 0 for none) and its next point time (a FILETIME, 0 for none) are the dynamic slim fields the client reads from it.
@@ -102,6 +102,7 @@ pub enum SlimValue {
     Bool(bool),
     Text(String),
     Tuple(Vec<SlimValue>),
+    Dict(Vec<(String, SlimValue)>),
 }
 
 pub const MAX_STRUCTURE_DAMAGE_CANDIDATES: usize = 4096;
@@ -1677,6 +1678,8 @@ pub enum Message {
         item_id: i64,
         name: String,
         value: SlimValue,
+        // A private update is sent to this session without changing the shared slim item.
+        recipient: Option<u64>,
     },
     /// The host says a mobile warp disruptor is anchored (`active`) or not (protocol 48); one not in space is left alone.
     SetDisruptorActive {

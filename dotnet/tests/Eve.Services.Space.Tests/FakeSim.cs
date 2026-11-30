@@ -456,7 +456,7 @@ internal sealed class FakeSim : ISimulation
 
     public void PlaceAnalysisBeacon(SimPlaceAnalysisBeacon beacon) => Heard.Enqueue(beacon);
 
-    public void SetSlimField(long itemId, string fieldName, SimSlimValue value)
+    public void SetSlimField(long itemId, string fieldName, SimSlimValue value, ulong? recipient = null)
     {
         if (!IsConnected)
             return;
@@ -465,7 +465,7 @@ internal sealed class FakeSim : ISimulation
             FailNextSlimField = false;
             throw new InvalidOperationException("test simulation rejected a slim field update");
         }
-        Heard.Enqueue(new SimSetSlimField(itemId, fieldName, value));
+        Heard.Enqueue(new SimSetSlimField(itemId, fieldName, value, recipient));
     }
 
     public Task<bool> TrySetSlimFieldAsync(long itemId, string fieldName, SimSlimValue value, CancellationToken cancellationToken = default)

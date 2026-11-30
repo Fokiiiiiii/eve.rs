@@ -31,6 +31,7 @@ public class SimCodecTests
         "bool" => new SimSlimBool((bool)value["value"]!),
         "text" => new SimSlimText((string)value["value"]!),
         "tuple" => new SimSlimTuple(((JsonArray)value["items"]!).Select(item => SlimValueOf(item!)).ToList()),
+        "dict" => new SimSlimDict(((JsonArray)value["entries"]!).Select(entry => ((string)entry!["key"]!, SlimValueOf(entry!["value"]!))).ToList()),
         var other => throw new InvalidOperationException($"slim value tag {other}"),
     };
 
@@ -711,7 +712,8 @@ public class SimCodecTests
             "PlaceAnalysisBeacon" => new SimPlaceAnalysisBeacon(Wide(c, "deployableId"), (int)c["solarSystemId"]!, (string)c["typeName"]!, (int)c["typeId"]!, (int)c["groupId"]!,
                 VectorOf(c["position"]!), (double)c["radius"]!, Wide(c, "ownerId"), (int)c["corporationId"]!, (int)c["allianceId"]!, Wide(c, "shipId"), BeaconStateOf(c["state"]!)),
             "SetAnalysisBeaconState" => new SimSetAnalysisBeaconState(Wide(c, "deployableId"), BeaconStateOf(c["state"]!)),
-            "SetSlimField" => new SimSetSlimField(Wide(c, "itemId"), (string)c["fieldName"]!, SlimValueOf(c["value"]!)),
+            "SetSlimField" => new SimSetSlimField(Wide(c, "itemId"), (string)c["fieldName"]!, SlimValueOf(c["value"]!),
+                c["recipient"] is { } recipient ? ulong.Parse((string)recipient!, CultureInfo.InvariantCulture) : null),
             "PlaceInhibitor" => new SimPlaceInhibitor(Wide(c, "deployableId"), (int)c["solarSystemId"]!, (string)c["typeName"]!, (int)c["typeId"]!, (int)c["groupId"]!,
                 VectorOf(c["position"]!), (double)c["radius"]!, (double)c["range"]!, (bool)c["active"]!, Wide(c, "ownerId"), (int)c["corporationId"]!,
                 (int)c["allianceId"]!, Wide(c, "shipId")),

@@ -54,9 +54,17 @@ VOLATILE = {
 # the ids in a skill entry are this character's
 ITEM_FIELDS = {"itemID", "ownerID", "locationID"}
 
+def _current_training_rows(value):
+    # DEVIATION (the recording predates the client contract): recorded selection data carries (None, None) as its training
+    # rows, but the V24.02 client reads trainingEnds from every row; eve.rs and the current reference answer no rows.
+    parts = value.get("$tuple")
+    if parts is not None and len(parts) == 4 and parts[1] == {"$tuple": [None, None]}:
+        parts[1] = {"$tuple": []}
+    return value
+
 def load(name):
     with open(os.path.join(SCENARIOS, name), encoding="utf-8") as handle:
-        return json.load(handle)
+        return json.load(handle, object_hook=_current_training_rows)
 
 WALK = load("login_to_character.json")
 STARTERS = load("starters.json")["starters"]

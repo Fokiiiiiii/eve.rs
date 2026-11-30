@@ -366,7 +366,8 @@ public sealed class CharacterReSculptHostTests : IAsyncLifetime
                     Session = session,
                 }));
                 Assert.Equal(4, result.Items.Count);
-                Assert.Equal(new PyTuple([PyNone.Instance, PyNone.Instance]), result.Items[1]);
+                // no extra training queue is running; the client reads trainingEnds from every training row
+                Assert.Empty(Assert.IsType<PyTuple>(result.Items[1]).Items);
                 Assert.IsType<PyList>(result.Items[3]);
 
                 var states = new Dictionary<long, PyValue>();

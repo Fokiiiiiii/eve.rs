@@ -31,7 +31,10 @@ public partial class HostServerTests
         var (front, open) = await OpenFrontAsync();
         var reference = Assert.IsType<PySubStruct>(
             await HostRpcAsync(front, open, 1, "keeper", "GetLevelEditor"));
-        var oid = Assert.Single(BoundObjects.Registrations(reference)).Oid;
+        // the moniker comes back from the wire as (oid, refID); a Python 2 str decodes as bytes
+        static string OidOf(PySubStruct moniker) => Encoding.UTF8.GetString(Assert.IsType<PyBytes>(
+            Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(moniker.Value).Decoded).Items[0]).Value.Span);
+        var oid = OidOf(reference);
 
         async Task<PyValue?> Call(long id, string method, params PyValue[] args)
         {
@@ -49,7 +52,7 @@ public partial class HostServerTests
         Assert.Equal(new PyInt(502), await Call(6, "GetCurrentlyEditedRoomID"));
         var secondReference = Assert.IsType<PySubStruct>(
             await HostRpcAsync(front, open, 7, "keeper", "GetLevelEditor"));
-        Assert.Equal(oid, Assert.Single(BoundObjects.Registrations(secondReference)).Oid);
+        Assert.Equal(oid, OidOf(secondReference));
         Assert.Same(PyNone.Instance, await Call(8, "Reset"));
         Assert.Same(PyNone.Instance, await Call(9, "GetCurrentlyEditedRoomID"));
     }

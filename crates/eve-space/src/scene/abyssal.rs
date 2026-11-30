@@ -6,29 +6,55 @@ use crate::world::Body;
 const ABYSSAL_ROOM_PROTECTION: i64 = 60 * TICKS_PER_SECOND;
 
 impl Scene {
-    pub(crate) fn abyssal_scene_is_clear(&self) -> bool {
-        self.abyssal_scene_is_clear_except_missiles() && self.missiles.is_empty()
-    }
+    /// Retire only simulated leftovers in a room whose occupants and persistent objects are settled.
+    pub(crate) fn retire_abyssal_transients(&mut self, now: i64) -> Option<Vec<Out>> {
+        if self.abyssal.is_none()
+            || !self.widowed.is_empty()
+            || !self.abyssal_participant_deaths.is_empty()
+            || self.unpiloted.keys().any(|id| !self.abyssal_reward_caches.contains_key(id))
+            || !self.controlled_structures.is_empty()
+            || !self.structure_health.is_empty()
+            || !self.structure_modules.is_empty()
+            || !self.wrecks.is_empty()
+            || !self.abyssal_traces.is_empty()
+            || !self.asteroids.is_empty()
+            || !self.dots.is_empty()
+            // These module charges have no separate inventory item. Host-managed objects
+            // must be settled by their own lifecycle before the scene can be dropped.
+            || self.deployables.values().any(|deployable| {
+                !matches!(
+                    deployable.role,
+                    crate::deployable::Role::WarpSource { .. } | crate::deployable::Role::Bomb { .. }
+                )
+            })
+        {
+            return None;
+        }
 
-    /// Whether only in-flight missiles keep an otherwise-settled Abyssal scene alive.
-    pub(crate) fn abyssal_scene_is_clear_except_missiles(&self) -> bool {
-        self.abyssal.is_some()
-            && self
-                .pilots
-                .values()
-                .all(|pilot| self.abyssal_reward_caches.contains_key(&pilot.ship.spec.ship_id))
-            && self.widowed.is_empty()
-            && self.abyssal_participant_deaths.is_empty()
-            && self.unpiloted.keys().all(|id| self.abyssal_reward_caches.contains_key(id))
-            && self.controlled_structures.is_empty()
-            && self.structure_health.is_empty()
-            && self.structure_modules.is_empty()
-            && self.wrecks.is_empty()
-            && self.abyssal_traces.is_empty()
-            && self.asteroids.is_empty()
-            && self.deployables.is_empty()
-            && self.drones.is_empty()
-            && self.dots.is_empty()
+        let mut drones = Vec::new();
+        for (&session, pilot) in &self.pilots {
+            if self.abyssal_reward_caches.contains_key(&pilot.ship.spec.ship_id) {
+                continue;
+            }
+            let is_drone = pilot
+                .ship
+                .npc
+                .as_ref()
+                .and_then(|npc| npc.drone.as_ref())
+                .is_some_and(|link| link.kind == crate::ship::CompanionKind::Drone);
+            if !crate::npc::is_npc_session(session) || !is_drone {
+                return None;
+            }
+            drones.push(session);
+        }
+
+        let mut out = self.retire_abyssal_projectiles(now);
+        for session in drones {
+            // The normal loss event deletes the in-space item on the Host without scooping it.
+            out.extend(self.destroy(session, None, now));
+            self.drones.remove(&session);
+        }
+        Some(out)
     }
 
     pub(crate) fn set_abyssal_spec(&mut self, spec: AbyssalSceneSpec, now: i64) {

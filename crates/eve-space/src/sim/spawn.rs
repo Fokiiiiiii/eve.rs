@@ -328,10 +328,7 @@ impl Sim {
         for wreck_id in settled_npc_wreck_ids {
             out.extend(scene.remove_wreck(wreck_id, 0, now));
         }
-        if !scene.abyssal_scene_is_clear() && scene.abyssal_scene_is_clear_except_missiles() {
-            out.extend(scene.retire_abyssal_projectiles(now));
-        }
-        if !scene.abyssal_scene_is_clear() {
+        let Some(transient_removals) = scene.retire_abyssal_transients(now) else {
             eprintln!(
                 "eve-sim: abyssal.remove_scene_not_empty branch=actor_clear scene={scene_key:?} {}",
                 scene.abyssal_cleanup_diagnostic(),
@@ -340,7 +337,8 @@ impl Sim {
             let mut messages = Self::messages(out);
             messages.push(reply(Err("ABYSSAL_SCENE_NOT_EMPTY".to_string())));
             return messages;
-        }
+        };
+        out.extend(transient_removals);
         out.extend(scene.take_sim_damageable_entity_removals());
         let mut messages = Self::messages(out);
         messages.push(reply(Ok(())));

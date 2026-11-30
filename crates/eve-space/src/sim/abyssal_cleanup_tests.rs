@@ -25,6 +25,112 @@ fn cleanup(scene: SceneKey, npcs: &[i64], items: &[i64]) -> Message {
 }
 
 #[test]
+fn abyssal_room_transfer_loses_left_behind_drones_after_all_participants_leave() {
+    let mut sim = sim();
+    let source = SceneKey { location_id: SYSTEM, instance_id: 889, room_index: 1 };
+    let destination = SceneKey { room_index: 2, ..source };
+    for scene in [source, destination] {
+        ensure_abyssal(&mut sim, scene, NOON, 75_000.0, 0.0);
+    }
+    let ship_id = 8_890_001;
+    let other_ship_id = 8_890_002;
+    let drone_id = 8_890_003;
+    let cache_id = 8_890_004;
+    sim.handle(abyssal_enter(SESSION, source, ship_id, [0.0; 3]), NOON).unwrap();
+    sim.handle(abyssal_enter(SESSION + 1, source, other_ship_id, [10_000.0, 0.0, 0.0]), NOON).unwrap();
+    sim.handle(
+        Message::EnsureAbyssalRewardCache {
+            request_id: 1,
+            cache: Box::new(abyssal_reward_cache(cache_id, source, [20_000.0, 0.0, 0.0])),
+        },
+        NOON,
+    )
+    .unwrap();
+
+    let mut drone = spec();
+    drone.ship_id = drone_id;
+    drone.type_id = 2_185;
+    let flight = crate::drones::DroneFlight {
+        weapon: None,
+        graphic_id: 0,
+        orbit_distance: 700.0,
+        attack_range: 0.0,
+        cruise_fraction: 0.25,
+        work: Default::default(),
+        effect: None,
+    };
+    let (drone_session, _) =
+        sim.scenes.get_mut(&source).unwrap().launch_drone(SESSION, drone, flight, NOON).unwrap();
+    let probe_id = 8_890_005;
+    sim.scenes.get_mut(&source).unwrap().deployables.insert(
+        probe_id,
+        crate::deployable::Deployable {
+            id: probe_id,
+            spec: crate::deployable::Spec {
+                charge_type_id: 0,
+                group_id: 0,
+                name: "Interdiction Probe".into(),
+                radius: 0.0,
+            },
+            role: crate::deployable::Role::WarpSource { range: 16_000.0 },
+            position: eve_destiny::Vec3::ZERO,
+            ends_at: NOON + 60 * SECOND,
+            launcher: SESSION,
+            ship_id,
+            owner_id: ship_id + 1,
+            corporation_id: 0,
+            alliance_id: 0,
+            module_id: 0,
+            module_type: 0,
+            watchers: Default::default(),
+            slim_fields: Default::default(),
+        },
+    );
+    let transfer = |request_id, ship_id| Message::MoveAbyssalParticipant {
+        request_id,
+        ship_id,
+        source,
+        destination,
+        preserve_source_pose: false,
+        session_handoff: false,
+        position: [0.0; 3],
+        direction: [0.0, 0.0, 1.0],
+    };
+    let moved = sim.handle(transfer(2, ship_id), NOON).unwrap();
+    assert!(matches!(moved.last(), Some(Message::MoveAbyssalParticipantReply { outcome: Ok(()), .. })));
+
+    let request = cleanup(source, &[], &[]);
+    let busy = sim.handle(request.clone(), NOON).unwrap();
+    assert!(matches!(busy.last(), Some(Message::RemoveAbyssalSceneReply { outcome: Err(reason), .. })
+        if reason == "ABYSSAL_SCENE_NOT_EMPTY"));
+    assert_eq!(sim.scenes[&source].session_of(other_ship_id), Some(SESSION + 1));
+    assert_eq!(sim.scenes[&source].session_of(drone_id), Some(drone_session));
+
+    let moved = sim.handle(transfer(3, other_ship_id), NOON).unwrap();
+    assert!(matches!(moved.last(), Some(Message::MoveAbyssalParticipantReply { outcome: Ok(()), .. })));
+    let removed = sim.handle(request.clone(), NOON).unwrap();
+    assert_eq!(removed.last(), Some(&Message::RemoveAbyssalSceneReply { request_id: 99, outcome: Ok(()) }));
+    let losses: Vec<_> = removed
+        .iter()
+        .filter_map(|message| match message {
+            Message::Destroyed { ship_id, killer_ship_id, wreck_id, .. } => {
+                Some((*ship_id, *killer_ship_id, *wreck_id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(losses, [(drone_id, 0, 0)]);
+    assert!(!sim.scenes.contains_key(&source));
+    assert_eq!(sim.scenes[&destination].session_of(ship_id), Some(SESSION));
+    assert_eq!(sim.scenes[&destination].session_of(other_ship_id), Some(SESSION + 1));
+    assert_eq!(sim.scenes[&destination].session_of(drone_id), None);
+    assert_eq!(
+        sim.handle(request, NOON).unwrap(),
+        [Message::RemoveAbyssalSceneReply { request_id: 99, outcome: Ok(()) }]
+    );
+}
+
+#[test]
 fn abyssal_confirmed_teardown_rejects_participants_and_cross_room_ids_then_removes_exact_owned_objects_without_death()
  {
     let mut sim = sim();

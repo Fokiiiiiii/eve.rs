@@ -570,6 +570,21 @@ public class DroneHostTests
     }
 
     [PgFact]
+    public async Task An_abandoned_drone_lost_with_its_abyssal_room_is_deleted_from_inventory()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig);
+        await LaunchAsync(flying);
+        var launched = Assert.IsType<Item>(await rig.Items.GetAsync(flying.Drone));
+        Assert.Equal(CharacterShips.InSpaceFlag, launched.Flag);
+
+        rig.Sim.Say(new SimDroneReleased((ulong)flying.Session.SessionId, flying.Drone, [0, 0, 0]));
+        rig.Sim.Say(new SimDestroyed(1UL << 62, flying.Drone, 0, [0, 0, 0], [1, 0, 0], 15, 0));
+
+        await Rig.UntilAsync(() => rig.Items.GetAsync(flying.Drone).GetAwaiter().GetResult() is null);
+    }
+
+    [PgFact]
     public async Task A_drone_the_simulation_scoops_is_back_in_the_bay_and_one_that_is_destroyed_is_gone()
     {
         await using var rig = await Rig.CreateAsync();

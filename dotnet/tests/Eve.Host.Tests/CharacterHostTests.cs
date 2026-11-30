@@ -578,6 +578,8 @@ public sealed partial class CharacterHostTests
         var notificationNames = Notifications(sink).Select(notification => notification.Name).ToArray();
         var expectedNotificationNames = new[]
         {
+            // the jump's fee changed the balance, told as soon as it is committed
+            "OnAccountChange",
             "OnJumpCloneCacheInvalidated", "OnStationJumpCloneCacheInvalidated", "OnShipJumpCloneCacheInvalidated",
             "OnJumpCloneCacheInvalidated", "OnStationJumpCloneCacheInvalidated", "OnShipJumpCloneCacheInvalidated",
             "OnServerImplantsChanged", "OnModuleAttributeChanges", "OnModuleAttributeChanges",

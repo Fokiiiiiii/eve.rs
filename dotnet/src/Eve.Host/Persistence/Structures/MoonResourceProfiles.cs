@@ -24,7 +24,9 @@ public sealed class MoonResourceProfiles(
         var ores = types.Where(row => row.Doc.GetProperty("published").GetBoolean() &&
                 (!row.Doc.TryGetProperty("variationParentTypeID", out var parent) || parent.ValueKind == System.Text.Json.JsonValueKind.Null ||
                     parent.GetInt64() == row.Key) &&
-                !SdeReader.English(row.Doc.GetProperty("name")).StartsWith("Compressed ", StringComparison.Ordinal))
+                // The SDE does not name a parent for the graded moon ores. A base ore's name is one word; the graded and
+                // compressed ones prefix it ("Brimful Zeolites", "Compressed Zeolites").
+                !SdeReader.English(row.Doc.GetProperty("name")).Contains(' '))
             .ToLookup(row => row.Doc.GetProperty("groupID").GetInt64(), row => row.Key);
         var tiers = OreGroups.Select(group => ores[group].Order().ToArray()).ToArray();
         if (tiers.Any(tier => tier.Length < 2))

@@ -999,7 +999,8 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
         var envelope = Assert.IsType<PyTuple>(Assert.Single(payload.Items));
         var inner = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(envelope.Items[1]).Value));
         var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(inner.Items[1]).Items[1]);
-        Assert.Equal(new PyStr("cash"), args.Items[0]);
+        // a str of the client's Python 2 comes off the wire as bytes
+        Assert.Equal("cash"u8.ToArray(), Assert.IsType<PyBytes>(args.Items[0]).Value.ToArray());
         Assert.Equal(owner, args.Items[1] is PyLong large ? large.Value : Assert.IsType<PyInt>(args.Items[1]).Value);
         Assert.Equal(new PyReal((double)balance), args.Items[2]);
     }

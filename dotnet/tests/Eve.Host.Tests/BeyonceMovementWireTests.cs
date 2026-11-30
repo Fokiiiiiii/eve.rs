@@ -1,4 +1,9 @@
 using System.Text;
+using Eve.Content;
+using Eve.Dungeons;
+using Eve.FactionWarfare;
+using Eve.Services.Core;
+using Eve.Services.Space.Waves;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
@@ -62,6 +67,117 @@ public partial class HostServerTests
 
         foreach (var subject in new[] { "moonMiningPoint", "operationDungeon", "externalDungeon", "epinstance", "mercenaryDen" })
             Assert.Equal("CustomNotify", await WarpFailureCode(subject));
+    }
+
+    [PgFact]
+    public Task A_listed_faction_warfare_complex_warps_to_its_published_gate() =>
+        CheckFactionWarfareWarpAsync(ComplexSize.Scout, gated: true);
+
+    [PgFact]
+    public Task A_listed_faction_warfare_complex_without_a_gate_warps_to_its_site() =>
+        CheckFactionWarfareWarpAsync(ComplexSize.Large, gated: false);
+
+    private async Task CheckFactionWarfareWarpAsync(ComplexSize size, bool gated)
+    {
+        var simulation = DispatchProxy.Create<ISimulation, WarpCommandSimulation>();
+        var recorder = (WarpCommandSimulation)(object)simulation;
+        await using var rig = await AbyssalHostFlowTests.Rig.Create(simulation);
+        var run = await rig.CreateRun(enter: false);
+        var character = (await rig.Characters.GetAsync(run.Data.CreatorCharacterId))!;
+        var system = (int)FwWarzones.SystemsOf(FwWarzones.CaldariGallente)[0];
+        var map = (await rig.Sde.ReadAsync("mapSolarSystems", [system])).Single().Doc;
+        var catalog = DungeonCatalog.LoadEmbedded();
+        var templates = catalog.Dungeons.Where(dungeon => dungeon.ArchetypeID == FwComplexes.SpecOf(size).ArchetypeId).ToArray();
+        var radii = templates.SelectMany(dungeon => dungeon.Gates).Select(gate => gate.TypeID)
+            .OfType<long>().Distinct().ToDictionary(typeId => typeId, _ => 10_000d);
+        double[] origin = [0, 0, 1_000_000_000];
+        var candidate = templates.Select(dungeon => (Dungeon: dungeon, Layout: DungeonRoomLayout.Build(dungeon, origin, radii)))
+            .First(entry => gated ? entry.Layout.Gates.Count > 0 : entry.Dungeon.Gates.Count == 0);
+        var gate = candidate.Layout.Gates.FirstOrDefault();
+        var expectedPosition = gate?.Position ?? origin;
+        var schema = "fw_warp_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await FwStore.MigrateAsync(rig.Source, schema);
+            var store = new FwStore(rig.Source, schema);
+            var content = rig.Foundations.Content;
+            const string definition = "dungeon.fw-warp-test";
+            content.Define(new ContentDefinition(DungeonWaveDirector.Kind, definition, []));
+            long instance = 0;
+            await rig.Transaction(async (connection, transaction) =>
+            {
+                await store.SeedSystemsAsync(connection, transaction, [new FwSystem(system, FwWarzones.CaldariGallente, FwFactions.CaldariState, 0, 0, rig.Now)]);
+                var complex = await store.InsertComplexAsync(connection, transaction, system, size, rig.Now);
+                instance = (await content.StartAsync(connection, transaction, definition, 0,
+                    new DungeonInstanceData(candidate.Dungeon.DungeonID, system, origin, []))).Id;
+                await store.SetComplexInstanceAsync(connection, transaction, complex, instance);
+                await rig.Characters.SetLocationAsync(connection, transaction, character.Id, system,
+                    map.GetProperty("constellationID").GetInt32(), map.GetProperty("regionID").GetInt32());
+                await rig.Items.MoveAsync(connection, transaction, character.ShipId!.Value, system, Eve.Ships.CharacterShips.InSpaceFlag);
+            });
+            var ship = await rig.Ships.LoadAsync(character.Id) ?? throw new InvalidOperationException();
+            var placed = new List<(int System, long Id, double[] Position)>();
+            var anomalies = new FwComplexAnomalies(rig.Source, store, content, catalog, radii, (systemId, id, _, _, position, _) =>
+            {
+                Assert.Empty(recorder.Commands);
+                placed.Add((systemId, id, position));
+                return Task.CompletedTask;
+            });
+            var scanner = new IncursionAnomalyService("scanMgr",
+                _ => ValueTask.FromResult<IReadOnlyList<System.Text.Json.Nodes.JsonObject>>([]),
+                async (systemId, token) => await anomalies.ReadAsync(systemId, token));
+            var state = Assert.IsType<PyList>(await scanner.ReadFullStateForSystemAsync(system, default));
+            var row = Fields(Assert.IsType<PyObject>(Assert.Single(Assert.IsType<PyDict>(state.Items[0]).Entries).Value));
+            var position = Assert.IsType<PyTuple>(row["position"]);
+            Assert.Equal(expectedPosition, position.Items.Select(coordinate => Assert.IsType<PyReal>(coordinate).Value).ToArray());
+            Assert.Equal(instance, WireInteger(row["siteID"]));
+            Assert.Null(await anomalies.ResolveAsync(system + 1, instance, null, default));
+
+            var service = new BeyonceService(rig.Space, () => rig.Now) { AnomalyEntranceForSystem = anomalies.ResolveAsync };
+            Start(configure: registry => registry.Register(service), sessionOpened: session =>
+            {
+                session.CharacterId = character.Id;
+                session.Set("charid", new PyLong(character.Id));
+                session.Set("solarsystemid", new PyInt(system));
+                session.Set("solarsystemid2", new PyInt(system));
+                session.Set("locationid", new PyInt(system));
+                rig.Space.EnterPilotForTest(session, character.Id, ship.Ship.Id, ship.Ship.TypeId, system);
+            });
+
+            var front = await Handshaken(await ConnectAsync());
+            var open = Open();
+            await front.SendAsync(open);
+            _ = await front.ReceiveAsync();
+            var transportKwargs = new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1))]);
+            var nested = Py.Tuple(new PyStr("CmdWarpToStuff"), Py.Tuple(new PyStr("item"), row["siteID"]), new PyDict([]));
+            var bindArgs = Py.Tuple(Py.Tuple(new PyInt(system), new PyInt(6)), nested);
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
+                Packets.CallWithKwargs(open, 1, "beyonce", "MachoBindObject", bindArgs, transportKwargs))));
+
+            var response = Assert.IsType<PyTuple>(Result(MarshalCodec.Decode(
+                Assert.IsType<Send>(await front.ReceiveAsync()).Payload)));
+            Assert.Same(PyNone.Instance, response.Items[1]);
+            if (gate is not null)
+            {
+                var warp = Assert.Single(recorder.Commands, item => item.Command == SimCommands.WarpTo);
+                var placedGate = Assert.Single(placed);
+                Assert.Equal(system, placedGate.System);
+                Assert.Equal(expectedPosition, placedGate.Position);
+                Assert.Equal(SpaceContainers.AccelerationGateDeployableId(instance, gate.GateIndex), placedGate.Id);
+                Assert.Equal(new[] { (double)placedGate.Id, 0d }, warp.Args);
+            }
+            else
+            {
+                var warp = Assert.Single(recorder.Commands, item => item.Command == SimCommands.WarpToPoint);
+                Assert.Empty(placed);
+                Assert.Equal(new[] { origin[0], origin[1], origin[2], 0d }, warp.Args);
+            }
+        }
+        finally
+        {
+            await using var cleanup = rig.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
     }
 
     [PgFact]

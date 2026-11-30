@@ -1,7 +1,6 @@
 using Eve.Dungeons;
 using Eve.FactionWarfare;
 using Eve.Services.Space;
-using Eve.Services.Space.Waves;
 using Eve.Marshal;
 using Eve.Wallet;
 using Eve.Services;
@@ -175,44 +174,7 @@ internal sealed partial class CharacterServicesComposition
     private async ValueTask<IReadOnlyList<(long CorporationId, long AllianceId)>> AffiliationsAsync(CancellationToken cancellationToken) =>
         await corporations.CurrentAllianceAffiliationsAsync(cancellationToken);
 
-    /// <summary>The dungeon catalog of the complexes' sites (set when the complexes start).</summary>
-    private Eve.Dungeons.DungeonCatalog? fwDungeons;
-
-    /// <summary>
-
-    /// <c>buildAnomalySiteInfo</c>): the site is the complex's dungeon instance, the dungeon its template, and the target the first acceleration gate of its rooms.
-    /// </summary>
-    private async Task<IReadOnlyList<System.Text.Json.Nodes.JsonObject>> ComplexAnomaliesAsync(long solarSystemId, CancellationToken cancellationToken)
-    {
-        if (factionWarfareStore is null || fwDungeons is null || solarSystemId <= 0)
-            return [];
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        var rows = new List<System.Text.Json.Nodes.JsonObject>();
-        foreach (var complex in await factionWarfareStore.OpenComplexesAsync(connection, null, cancellationToken))
-        {
-            if (complex.SolarSystemId != solarSystemId || complex.InstanceId <= 0)
-                continue;
-            if (await foundations.Content.GetAsync(complex.InstanceId, cancellationToken) is not { } instance || instance.Data<DungeonInstanceData>() is not { } data)
-                continue;
-            if (fwDungeons.GetDungeon(data.DungeonID) is not DungeonFound found)
-                continue;
-            var layout = DungeonRoomLayout.Build(found.Dungeon, data.Origin, dungeonWavesDirector!.GateRadii);
-            var target = layout.Gates.Count > 0 ? SpaceContainers.AccelerationGateDeployableId(instance.Id, layout.Gates[0].GateIndex).ToString() : "";
-            rows.Add(new System.Text.Json.Nodes.JsonObject
-            {
-                ["siteID"] = instance.Id,
-                ["instanceID"] = instance.Id,
-                ["solarSystemID"] = solarSystemId,
-                ["targetID"] = target,
-                ["difficulty"] = found.Dungeon.Difficulty ?? 1,
-                ["dungeonID"] = data.DungeonID,
-                ["archetypeID"] = found.Dungeon.ArchetypeID,
-                ["position"] = new System.Text.Json.Nodes.JsonArray(0.0, 0.0, 0.0),
-                ["allowedTypes"] = new System.Text.Json.Nodes.JsonArray(),
-            });
-        }
-        return rows;
-    }
+    private FwComplexAnomalies? fwComplexAnomalies;
 
     private async Task FactionWarfare()
     {
@@ -255,7 +217,10 @@ internal sealed partial class CharacterServicesComposition
             Console.Error.WriteLine("eve-host: factional warfare complexes need the space runtime; none are started");
             return;
         }
-        fwDungeons = Eve.Dungeons.DungeonCatalog.LoadEmbedded();
+        var fwDungeons = DungeonCatalog.LoadEmbedded();
+        if (spaceContainers is { } containers)
+            fwComplexAnomalies = new(source, factionWarfareStore, foundations.Content, fwDungeons,
+                dungeonWavesDirector.GateRadii, containers.PlaceAccelerationGateAsync);
         var sites = new FwComplexSites(dungeonWavesDirector, fwDungeons, foundations.Content,
             system => spaceSessions?.SessionsInSystem(system) ?? [],
             (session, cancellationToken) => spaceSessions is { } space && space.ShipIdOf(session) is > 0 and var ship

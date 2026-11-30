@@ -9,6 +9,8 @@ public sealed record ScanBookmarkTarget(long SolarSystemId, double X, double Y, 
 
 public sealed record BookmarkWarpTarget(long SolarSystemId, long? ItemId, double? X, double? Y, double? Z);
 
+public readonly record struct AnomalyWarpTarget(long? ItemId, WarpCoordinates? Point);
+
 [Service("beyonce")]
 public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUnixMs, FleetStore? fleetStore = null, Func<long, ClientSession?>? sessionForCharacter = null) : IBoundObjectReleaseHandler
 {
@@ -40,6 +42,9 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
 
     /// <summary>Resolves a published anomaly by its overlay item ID or its scanner code in the pilot's system.</summary>
     public Func<int, long, string?, CancellationToken, Task<WarpCoordinates?>>? AnomalyWarpForSystem { get; set; }
+
+    /// <summary>Resolves the entrance of an active anomaly and publishes its gate when it has one.</summary>
+    public Func<int, long, string?, CancellationToken, Task<AnomalyWarpTarget?>>? AnomalyEntranceForSystem { get; set; }
 
     /// <summary>Publishes a scanned cosmic site's containers before the warp is sent to the simulation.</summary>
     public Func<int, long, CancellationToken, Task>? RestoreScanSiteContainersAsync { get; set; }
@@ -583,6 +588,12 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             {
                 coordinate = anomaly;
             }
+            else if (AnomalyEntranceForSystem is { } resolveEntrance
+                && await resolveEntrance(scanSystem, targetId, scanCode, call.Cancellation) is { } entrance)
+            {
+                targetId = entrance.ItemId ?? targetId;
+                coordinate = entrance.Point;
+            }
             else
             {
                 throw WarpRefusal();
@@ -594,6 +605,12 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         {
             // The overlay's site ID names content, even when there is no ball with that ID in the scene.
             coordinate = anomalyItem;
+        }
+        else if (type == "item" && callerSystem is { } entranceSystem && AnomalyEntranceForSystem is { } resolveEntranceItem
+            && await resolveEntranceItem(entranceSystem, targetId, null, call.Cancellation) is { } entranceItem)
+        {
+            targetId = entranceItem.ItemId ?? targetId;
+            coordinate = entranceItem.Point;
         }
         else if (type == "char")
         {

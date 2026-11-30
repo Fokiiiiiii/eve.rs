@@ -33,27 +33,8 @@ impl Scene {
         if distance(pilot.ship.position, gate_position) > reach {
             return refused("TOO_FAR_FROM_GATE");
         }
-        // the warp answers under its own code (21): the host asked for this transit, so its answer is under 34
-        // the room is the same site: the transit is not a player's warp, so no minimum distance applies to it
-        let warp: Vec<Out> = self
-            .begin_warp_min(
-                session,
-                Command::WarpToPoint { destination, range: 0.0 }.code(),
-                None,
-                destination,
-                0.0,
-                now,
-                0.0,
-            )
-            .into_iter()
-            .map(|out| match out {
-                Out::Accepted { session, command: 21, at } => Out::Accepted { session, command: code, at },
-                Out::Refused { session, command: 21, reason } => {
-                    Out::Refused { session, command: code, reason }
-                }
-                other => other,
-            })
-            .collect();
+        // The gate launches the ship directly into warp, including on short room transfers.
+        let warp = self.begin_warp_with(session, code, None, destination, 0.0, now, true);
         if warp.iter().any(|out| matches!(out, Out::Refused { .. })) {
             return warp;
         }
@@ -82,15 +63,24 @@ mod tests {
         scene.undock(SESSION, spec(), STATION, NOON).unwrap();
         scene.bind(SESSION, NOON);
         let ship = scene.pilots[&SESSION].ship.position;
-        let system_id = scene.solar_system_id();
-        let placed = scene.place_acceleration_gate(
+        let placed = place_gate(&mut scene, GATE, Vec3::new(ship.x + offset, ship.y, ship.z));
+        assert_eq!(scene.deployables[&GATE].role, crate::deployable::Role::AccelerationGate);
+        assert!(
+            placed.iter().any(|out| format!("{out:?}").contains("AddBalls2")),
+            "the gate's ball is added to the pilots' scene"
+        );
+        (scene, ship)
+    }
+
+    fn place_gate(scene: &mut Scene, id: i64, position: Vec3) -> Vec<Out> {
+        scene.place_acceleration_gate(
             DisruptorPlacement {
-                deployable_id: GATE,
-                solar_system_id: system_id,
+                deployable_id: id,
+                solar_system_id: scene.solar_system_id(),
                 name: "Acceleration Gate".to_string(),
                 type_id: 17_831,
                 group_id: 366,
-                position: [ship.x + offset, ship.y, ship.z],
+                position: [position.x, position.y, position.z],
                 radius: 0.0,
                 range: 0.0,
                 active: true,
@@ -100,13 +90,7 @@ mod tests {
                 ship_id: 0,
             },
             NOON,
-        );
-        assert_eq!(scene.deployables[&GATE].role, crate::deployable::Role::AccelerationGate);
-        assert!(
-            placed.iter().any(|out| format!("{out:?}").contains("AddBalls2")),
-            "the gate's ball is added to the pilots' scene"
-        );
-        (scene, ship)
+        )
     }
 
     fn refusal(out: &[Out]) -> &'static str {
@@ -206,17 +190,41 @@ mod tests {
     }
 
     #[test]
-    fn a_transit_into_a_room_nearer_than_the_minimum_warp_distance_is_still_walked() {
-        // the room's entry is a few km away (the site is one point): the transit is not a player's warp, so the 150 km minimum does not refuse it
-        let (mut scene, ship) = scene_with_gate(2_000.0);
-        let near = Vec3::new(ship.x + 7_000.0, ship.y, ship.z);
-        let out = scene.command(
-            SESSION,
-            Command::AccelerationGateTransit { gate_id: GATE, destination: near },
-            NOON,
-        );
-        assert!(!out.iter().any(|o| matches!(o, Out::Refused { .. })), "the transit is refused: {out:?}");
-        assert!(scene.pilots[&SESSION].flight.is_some(), "the pilot is warping to the room");
+    fn a_slow_ship_lands_after_gate_transit_and_receives_destiny_updates() {
+        let other_grid = 4.0 * crate::visibility::GRID_BOX;
+        for (initial_speed, room_distance) in [(0.0, 10.0), (-40.0, 10.0), (0.0, other_grid)] {
+            let (mut scene, ship) = scene_with_gate(0.0);
+            let pilot = scene.pilots.get_mut(&SESSION).unwrap();
+            pilot.ship.spec.mass = 20_000_000.0;
+            pilot.ship.spec.agility = 1.0;
+            pilot.ship.spec.max_velocity = 100.0;
+            pilot.ship.velocity = Vec3::new(initial_speed, 0.0, 0.0);
+            let destination = Vec3::new(ship.x + room_distance, ship.y, ship.z);
+            if room_distance == other_grid {
+                let placed = place_gate(&mut scene, GATE + 1, destination);
+                assert!(!placed.iter().any(|out| action_names(out).iter().any(|name| name == "AddBalls2")));
+            }
+            let started =
+                scene.command(SESSION, Command::AccelerationGateTransit { gate_id: GATE, destination }, NOON);
+            assert!(started.iter().any(|out| matches!(out, Out::Accepted { command: 34, .. })));
+
+            let mut updates = Vec::new();
+            for second in 1..=60 {
+                updates.extend(scene.poll(NOON + second * TICKS_PER_SECOND));
+            }
+            assert!(scene.pilots[&SESSION].flight.is_none(), "the gate warp did not finish");
+            assert!(distance(scene.pilots[&SESSION].ship.position, destination) < 1.0);
+            assert!(started.iter().any(|out| action_names(out).iter().any(|name| name == "EntityWarpIn")));
+            assert!(updates.iter().any(|out| matches!(out, Out::WarpExited { session: SESSION })));
+            assert!(updates.iter().any(|out| {
+                let actions = action_names(out);
+                actions.iter().any(|name| name == "SetBallPosition")
+                    && actions.iter().any(|name| name == "Stop")
+            }));
+            if room_distance == other_grid {
+                assert!(updates.iter().any(|out| action_names(out).iter().any(|name| name == "AddBalls2")));
+            }
+        }
     }
 
     #[test]

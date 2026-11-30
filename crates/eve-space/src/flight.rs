@@ -17,6 +17,7 @@ const DROPOUT_WARNING: f64 = 2.0;
 pub struct Flight {
     raw_destination: Vec3,
     stop_distance: f64,
+    gate_transit: bool,
     phase: Phase,
 }
 
@@ -85,7 +86,47 @@ fn heading(ship: &Ship) -> Vec3 {
 impl Flight {
     /// A warp asked for at `now`, to `raw_destination`, ending `stop_distance` short of it.
     pub fn begin(now: i64, raw_destination: Vec3, stop_distance: f64) -> Self {
-        Self { raw_destination, stop_distance, phase: Phase::Aligning { next_check: now + TICKS_PER_SECOND } }
+        Self {
+            raw_destination,
+            stop_distance,
+            gate_transit: false,
+            phase: Phase::Aligning { next_check: now + TICKS_PER_SECOND },
+        }
+    }
+
+    pub fn begin_gate(now: i64, destination: Vec3, ship: &mut Ship) -> Self {
+        let mut flight = Self::begin(now, destination, 0.0);
+        flight.gate_transit = true;
+        flight.start_warp(ship, now);
+        flight
+    }
+
+    fn start_warp(&mut self, ship: &mut Ship, now: i64) {
+        let toward = motion::unit(sub(self.raw_destination, ship.position)).unwrap_or(ship.direction);
+        let target_point = Vec3::new(
+            self.raw_destination.x - toward.x * self.stop_distance,
+            self.raw_destination.y - toward.y * self.stop_distance,
+            self.raw_destination.z - toward.z * self.stop_distance,
+        );
+        let total = length(sub(target_point, ship.position));
+        let profile = Profile::new(total, ship.spec.warp_speed_au, ship.spec.max_velocity);
+        let direction = motion::unit(sub(target_point, ship.position)).unwrap_or(toward);
+        ship.course = Course::Warp {
+            raw_destination: self.raw_destination,
+            target_point,
+            stop_distance: self.stop_distance,
+            total_distance: total,
+            factor: profile.factor,
+            active: true,
+        };
+        self.phase = Phase::Warping {
+            started_at: now,
+            origin: ship.position,
+            direction,
+            profile,
+            activation_speed: length(ship.velocity),
+            announced: false,
+        };
     }
 
     /// Whether the ship is in warp itself, not still lining up.
@@ -140,46 +181,22 @@ impl Flight {
                     this.fly(ship, check - at);
                     at = check;
                     if this.lined_up(ship) {
-                        let toward =
-                            motion::unit(sub(self.raw_destination, ship.position)).unwrap_or(ship.direction);
-                        let target_point = Vec3::new(
-                            self.raw_destination.x - toward.x * self.stop_distance,
-                            self.raw_destination.y - toward.y * self.stop_distance,
-                            self.raw_destination.z - toward.z * self.stop_distance,
-                        );
-                        let total = length(sub(target_point, ship.position));
-                        let profile = Profile::new(total, ship.spec.warp_speed_au, ship.spec.max_velocity);
-                        let direction = motion::unit(sub(target_point, ship.position)).unwrap_or(toward);
-                        ship.course = Course::Warp {
-                            raw_destination: self.raw_destination,
-                            target_point,
-                            stop_distance: self.stop_distance,
-                            total_distance: total,
-                            factor: profile.factor,
-                            active: true,
-                        };
-                        self.phase = Phase::Warping {
-                            started_at: check,
-                            origin: ship.position,
-                            direction,
-                            profile,
-                            activation_speed: length(ship.velocity),
-                            announced: false,
-                        };
+                        self.start_warp(ship, check);
                     } else if let Phase::Aligning { next_check } = &mut self.phase {
                         *next_check += TICKS_PER_SECOND;
                     }
                 }
                 Phase::Warping { started_at, origin, direction, profile, activation_speed, announced } => {
-                    let heads_up =
-                        *started_at + ticks((profile.dropout_seconds() - DROPOUT_WARNING).max(0.0));
+                    let dropout = profile.dropout_seconds();
+                    let heads_up = *started_at + ticks((dropout - DROPOUT_WARNING).max(0.0));
                     if !*announced && to >= heads_up {
                         *announced = true;
                         milestones.push(Milestone::Dropout { at: heads_up });
                     }
                     let elapsed = seconds(to - *started_at);
                     let progress = profile.progress(elapsed, *activation_speed);
-                    if !progress.complete {
+                    let complete = if self.gate_transit { elapsed >= dropout } else { progress.complete };
+                    if !complete {
                         ship.position = Vec3::new(
                             origin.x + direction.x * progress.traveled,
                             origin.y + direction.y * progress.traveled,
@@ -193,8 +210,20 @@ impl Flight {
                         ship.direction = *direction;
                         return Advance { milestones, finished_at: None };
                     }
-                    let dropout = profile.dropout_seconds();
                     let at_dropout = (*started_at + ticks(dropout)).min(to);
+                    if self.gate_transit {
+                        // Gate transits land at the room entry even when a normal warp would coast past it.
+                        ship.position = self.raw_destination;
+                        ship.velocity = Vec3::ZERO;
+                        ship.direction = *direction;
+                        milestones.push(Milestone::Dropped { at: at_dropout });
+                        milestones.push(Milestone::Rest {
+                            at: at_dropout,
+                            position: ship.position,
+                            velocity: ship.velocity,
+                        });
+                        return Advance { milestones, finished_at: Some(at_dropout) };
+                    }
                     let there = profile.progress(dropout, *activation_speed);
                     let position = Vec3::new(
                         origin.x + direction.x * there.traveled,

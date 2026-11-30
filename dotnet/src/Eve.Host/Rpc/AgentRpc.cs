@@ -239,6 +239,8 @@ internal sealed partial class CharacterServicesComposition
                     InitiateBeaconLink = AnalysisBeaconLink,
                     LaunchTargetForCharacter = LaunchWarpTargetForCharacterAsync,
                     AnomalyWarpForSystem = cosmicSites is { } anomalySites ? anomalySites.ResolveAnomalyWarpAsync : null,
+                    AnomalyEntranceForSystem = (system, site, code, token) => fwComplexAnomalies?.ResolveAsync(system, site, code, token)
+                        ?? Task.FromResult<AnomalyWarpTarget?>(null),
                     RestoreScanSiteContainersAsync = spaceContainers is { } scanContainers
                         ? (systemId, siteId, token) => scanContainers.RestoreSiteContainersAsync(systemId, siteId, token)
                         : null,

@@ -41,12 +41,12 @@ impl Scene {
         stop: f64,
         now: i64,
     ) -> Vec<Out> {
-        self.begin_warp_min(session, code, target_id, raw, stop, now, warp::MINIMUM_WARP_DISTANCE)
+        self.begin_warp_with(session, code, target_id, raw, stop, now, false)
     }
 
-    /// A warp that must cover at least `minimum` metres. A player's warp covers the minimum; a dungeon's gate transit (a teleport into the room of the same site) does not.
-    #[allow(clippy::too_many_arguments)] // the warp's own arguments (the code, the target and the point) plus the minimum
-    pub(super) fn begin_warp_min(
+    /// Start a normal warp or an acceleration gate transit, with the same ship state checks.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn begin_warp_with(
         &mut self,
         session: SessionId,
         code: u8,
@@ -54,7 +54,7 @@ impl Scene {
         raw: Vec3,
         stop: f64,
         now: i64,
-        minimum: f64,
+        gate_transit: bool,
     ) -> Vec<Out> {
         let refused = |reason| vec![Out::Refused { session, command: code, reason }];
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
@@ -100,7 +100,7 @@ impl Scene {
         if !finite_vector(end) || !total.is_finite() {
             return refused("BAD_WARP_POINT");
         }
-        if total < minimum {
+        if !gate_transit && total < warp::MINIMUM_WARP_DISTANCE {
             return refused("WARP_DISTANCE_TOO_CLOSE");
         }
         // the reference's order: a bubble holds the ship unless it is immune to bubbles (the bubble is tested where the ship is), then a cloak that is not
@@ -128,16 +128,29 @@ impl Scene {
         };
         pilot.ship.speed_fraction = 1.0;
         pilot.ship.direction = toward;
-        pilot.flight = Some(Flight::begin(now, raw, stop));
+        pilot.flight = Some(if gate_transit {
+            Flight::begin_gate(now, raw, &mut pilot.ship)
+        } else {
+            Flight::begin(now, raw, stop)
+        });
         pilot.warp_target = target_id;
-        let own = vec![
-            warping_effect(stamp, &ship_id),
-            payload::action(stamp, "SetSpeedFraction", [ship_id.clone(), real(1.0)]),
+        let movement = if gate_transit {
+            payload::action(
+                stamp,
+                "EntityWarpIn",
+                [ship_id.clone(), real(raw.x), real(raw.y), real(raw.z), int(profile.factor)],
+            )
+        } else {
             payload::action(
                 stamp,
                 "WarpTo",
                 [ship_id.clone(), real(raw.x), real(raw.y), real(raw.z), real(stop), int(profile.factor)],
-            ),
+            )
+        };
+        let own = vec![
+            warping_effect(stamp, &ship_id),
+            payload::action(stamp, "SetSpeedFraction", [ship_id.clone(), real(1.0)]),
+            movement,
         ];
         // The order starts the Destiny warp mode for the pilot and every current observer on the same stamp.
         out.extend(self.tell_all(session, own));

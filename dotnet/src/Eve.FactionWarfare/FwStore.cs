@@ -344,11 +344,17 @@ public sealed partial class FwStore
         return total is long value ? value : null;
     }
 
-    /// <summary>The open complexes of every system (a complex is open until it is captured).</summary>
-    public async Task<IReadOnlyList<FwComplex>> OpenComplexesAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken = default)
+    /// <summary>The open complexes, optionally restricted to a system and a dungeon instance.</summary>
+    public async Task<IReadOnlyList<FwComplex>> OpenComplexesAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        CancellationToken cancellationToken = default, long solarSystemId = 0, long instanceId = 0)
     {
         await using var command = Sql.Command(connection, transaction, Q(
-            "SELECT complex_id, solar_system_id, size, progress_ms, progress_updated_ms, spawned_ms, instance_id FROM {schema}.fw_complexes WHERE closed_ms IS NULL ORDER BY solar_system_id, size"));
+            """
+            SELECT complex_id, solar_system_id, size, progress_ms, progress_updated_ms, spawned_ms, instance_id
+            FROM {schema}.fw_complexes
+            WHERE closed_ms IS NULL AND ($1 = 0 OR solar_system_id = $1) AND ($2 = 0 OR instance_id = $2)
+            ORDER BY solar_system_id, size
+            """), solarSystemId, instanceId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = new List<FwComplex>();
         while (await reader.ReadAsync(cancellationToken))

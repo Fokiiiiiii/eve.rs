@@ -795,6 +795,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var licensedRuns = Int(row["licensedRuns"]);
         var productRows = (row["activitySnapshot"] as System.Text.Json.Nodes.JsonObject)?["products"] as System.Text.Json.Nodes.JsonArray ?? [];
         var outputIds = new List<long>();
+        var consumeBlueprint = false;
         long successfulRuns = runs;
         var nextMaterialEfficiency = blueprint.MaterialEfficiency;
         var nextTimeEfficiency = blueprint.TimeEfficiency;
@@ -809,7 +810,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             {
                 var remaining = (blueprint.BlueprintRuns ?? 0) - runs;
                 if (remaining <= 0)
-                    await _items.DeleteAsync(connection, transaction, blueprint.Id, cancellationToken);
+                    consumeBlueprint = true;
                 else
                     await _items.SetIndustryBlueprintStateAsync(
                         connection, transaction, ownerId, blueprint.Id, blueprint.TypeId, true,
@@ -824,7 +825,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         {
             var remaining = (blueprint.BlueprintRuns ?? 0) - runs;
             if (remaining <= 0)
-                await _items.DeleteAsync(connection, transaction, blueprint.Id, cancellationToken);
+                consumeBlueprint = true;
             else
                 await _items.SetIndustryBlueprintStateAsync(
                     connection, transaction, ownerId, blueprint.Id, blueprint.TypeId, true,
@@ -864,6 +865,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         });
         if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw InvalidJob();
+
+        if (consumeBlueprint)
+            await _items.DeleteAsync(connection, transaction, blueprint.Id, cancellationToken);
 
         await PublishChangedAsync(connection, transaction, request.JobId, ownerId, blueprintId,
             request.Context.Actor.CharacterId, 100, successfulRuns,

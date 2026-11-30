@@ -56,6 +56,7 @@ internal sealed partial class CharacterServicesComposition
         [
             IndustryJobsSchema.Jobs(inventorySchema),
             IndustryJobsSchema.FacilityTaxes(),
+            IndustryJobsSchema.BlueprintHistory(inventorySchema),
         ]);
         await PgSkillStore.MigrateAsync(source, skillsSchema);
         await PgWalletStore.MigrateAsync(source, walletSchema);

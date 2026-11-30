@@ -82,6 +82,48 @@ public sealed class IndustryJobPersistenceTests
     }
 
     [Fact]
+    public async Task Manufacturing_consumes_the_last_run_of_a_blueprint_copy()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var copy = await rig.Give(owner, Blueprint, 1, blueprint: true, copy: true, runs: 1);
+        await rig.Give(owner, Material, 86);
+        var jobId = await rig.Install(owner, copy, IndustryRules.Manufacturing, copy: true);
+
+        rig.Now += ((await rig.JobRow(jobId)).Seconds + 1) * 1000L;
+        await rig.Complete(owner, jobId);
+
+        Assert.Equal(100, (await rig.JobRow(jobId)).Status);
+        Assert.Equal(1, await rig.Quantity(owner, Product));
+        Assert.Empty(await rig.Items(owner, Blueprint));
+    }
+
+    [Fact]
+    public async Task Delivered_jobs_do_not_block_deleting_their_blueprint()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => rig.DeleteItem(blueprint));
+        Assert.Equal("ITEM_LOCKED", error.Message);
+
+        rig.Now += ((await rig.JobRow(jobId)).Seconds + 1) * 1000L;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(IndustryReadyJobs.StatusReady, (await rig.JobRow(jobId)).Status);
+        error = await Assert.ThrowsAsync<InvalidOperationException>(() => rig.DeleteItem(blueprint));
+        Assert.Equal("ITEM_LOCKED", error.Message);
+        await rig.Complete(owner, jobId);
+        Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);
+        await rig.DeleteItem(blueprint);
+
+        Assert.Empty(await rig.Items(owner, Blueprint));
+        Assert.Equal(100, (await rig.JobRow(jobId)).Status);
+        Assert.Equal((blueprint, 1L), await rig.JobResult(jobId));
+    }
+
+    [Fact]
     public async Task Alpha_clone_install_applies_the_client_clone_cost_modifier()
     {
         await using var rig = await IndustryRig.CreateAsync();
@@ -132,8 +174,12 @@ public sealed class IndustryJobPersistenceTests
 
         await rig.Cancel(owner, jobId);
 
-        Assert.Equal(102, (await rig.JobRow(jobId)).Status);
         Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);
+        await rig.DeleteItem(blueprint);
+
+        Assert.Equal(102, (await rig.JobRow(jobId)).Status);
+        Assert.Equal((blueprint, 0L), await rig.JobResult(jobId));
+        Assert.Empty(await rig.Items(owner, Blueprint));
         Assert.Equal(0, await rig.Quantity(owner, Material));
     }
 
@@ -345,7 +391,8 @@ internal sealed class IndustryRig : IAsyncDisposable
             await CorporationOfficeStore.MigrateAsync(source, rig._schemas[5]);
         await DurableScheduler.MigrateAsync(source, rig._schemas[6]);
         await EventBus.MigrateAsync(source, rig._schemas[7]);
-        await Migrations.ApplyAsync(source, rig._schemas[8], [IndustryJobsSchema.Jobs(rig._schemas[3])]);
+        await Migrations.ApplyAsync(source, rig._schemas[8],
+            [IndustryJobsSchema.Jobs(rig._schemas[3]), IndustryJobsSchema.BlueprintHistory(rig._schemas[3])]);
         await rig._prices.ReplaceAsync([new AdjustedPriceRow(Material, 10.0, 10.0), new AdjustedPriceRow(16657, 2.0, 2.0), new AdjustedPriceRow(16661, 3.0, 3.0)], rig.Now);
         return rig;
     }
@@ -508,6 +555,34 @@ internal sealed class IndustryRig : IAsyncDisposable
         await using var command = new NpgsqlCommand($"SELECT activity_snapshot::text FROM {_schemas[8]}.jobs WHERE job_id = $1", c);
         command.Parameters.Add(new NpgsqlParameter { Value = jobId });
         return (string)(await command.ExecuteScalarAsync())!;
+    }
+
+    public async Task SetInventionRollSeed(long jobId, int seed)
+    {
+        await using var c = await _source.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand($"""
+            UPDATE {_schemas[8]}.jobs
+               SET activity_snapshot = jsonb_set(activity_snapshot, ARRAY['rollSeed'], to_jsonb($2::text))
+             WHERE job_id = $1
+            """, c);
+        command.Parameters.Add(new NpgsqlParameter { Value = jobId });
+        command.Parameters.Add(new NpgsqlParameter { Value = Convert.ToBase64String(BitConverter.GetBytes(seed)) });
+        await command.ExecuteNonQueryAsync();
+    }
+
+    public async Task<(long BlueprintId, long SuccessfulRuns)> JobResult(long jobId)
+    {
+        var jobs = (await _operations.ReadJobsAsync(default))!["jobs"]!;
+        var job = jobs[jobId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!;
+        return (job["blueprintID"]!.GetValue<long>(), job["successfulRuns"]!.GetValue<long>());
+    }
+
+    public async Task DeleteItem(long itemId)
+    {
+        await using var c = await _source.OpenConnectionAsync();
+        await using var tx = await c.BeginTransactionAsync();
+        await _items.DeleteAsync(c, tx, itemId);
+        await tx.CommitAsync();
     }
 
     /// <summary>The job's probability, as stored at install.</summary>

@@ -62,4 +62,16 @@ public static class IndustryJobsSchema
             updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
         );
         """);
+
+    public static Migration BlueprintHistory(string inventorySchema) => new("003_blueprint_history", $$"""
+        -- Keep blueprint_item_id in history; only unfinished jobs depend on a live item.
+        ALTER TABLE jobs
+            DROP CONSTRAINT jobs_blueprint_item_id_fkey,
+            ADD COLUMN active_blueprint_item_id bigint GENERATED ALWAYS AS
+                (CASE WHEN status < 100 THEN blueprint_item_id END) STORED;
+        ALTER TABLE jobs ADD CONSTRAINT jobs_active_blueprint_item_id_fkey
+            FOREIGN KEY (active_blueprint_item_id) REFERENCES "{{inventorySchema}}".items(id) ON DELETE RESTRICT;
+        CREATE INDEX industry_jobs_active_blueprint ON jobs (active_blueprint_item_id)
+            WHERE active_blueprint_item_id IS NOT NULL;
+        """);
 }

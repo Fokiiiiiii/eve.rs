@@ -104,6 +104,36 @@ public sealed class IndustryActivityPersistenceTests
         Assert.Equal(0, await rig.Quantity(owner, Accelerant));
     }
 
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(0, 0)]
+    public async Task Invention_consumes_a_one_run_copy_on_success_and_failure(int seed, int expectedSuccesses)
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var copy = await rig.Give(owner, InventionBlueprint, 1, blueprint: true, copy: true, runs: 1);
+        await rig.Give(owner, 20416, 2);
+        await rig.Give(owner, 25887, 2);
+        await rig.Grant(owner, (11442, 1), (11454, 1), (21790, 1));
+        var jobId = await rig.Install(owner, copy, IndustryRules.Invention, blueprintType: InventionBlueprint, copy: true,
+            productTypeId: InventionProduct);
+        await rig.SetInventionRollSeed(jobId, seed);
+
+        rig.Now += ((await rig.JobRow(jobId)).Seconds + 1) * 1000L;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(IndustryReadyJobs.StatusReady, (await rig.JobRow(jobId)).Status);
+        await rig.Complete(owner, jobId);
+
+        Assert.Equal(100, (await rig.JobRow(jobId)).Status);
+        Assert.Equal((copy, (long)expectedSuccesses), await rig.JobResult(jobId));
+        Assert.Empty(await rig.Items(owner, InventionBlueprint));
+        var outputs = await rig.Items(owner, InventionProduct);
+        if (expectedSuccesses == 0)
+            Assert.Empty(outputs);
+        else
+            Assert.True(Assert.Single(outputs).BlueprintCopy);
+    }
+
     [Fact]
     public async Task Time_research_takes_the_research_skill_bonus_per_level()
     {

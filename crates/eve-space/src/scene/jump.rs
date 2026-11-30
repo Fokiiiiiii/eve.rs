@@ -406,7 +406,7 @@ impl Scene {
     /// the ballpark of the new system when its session has changed). Gives the ship back when this system has no such gate.
     pub fn arrive(&mut self, traveller: Traveller, now: i64) -> Result<Vec<Out>, Box<Traveller>> {
         let system = Arc::clone(&self.system);
-        let stargate_arrival = traveller.to_field.is_none() && traveller.to_far_end.is_none();
+        let jump_cloaked_arrival = traveller.to_field.is_none();
         // a ship that jumped to a field appears by the field while it is lit here; one that came through a gate, by that gate
         let (position, direction) = if let Some(field_id) = traveller.to_field {
             let Some(field) = self.deployables.get(&field_id).filter(|field| {
@@ -455,17 +455,17 @@ impl Scene {
         pilot.jump = None;
         pilot.tether = Default::default();
         pilot.jumped_in = true;
-        pilot.jump_cloak_until = stargate_arrival.then_some(now.saturating_add(STARGATE_JUMP_CLOAK));
-        pilot.jump_cloaked = stargate_arrival;
+        pilot.jump_cloak_until = jump_cloaked_arrival.then_some(now.saturating_add(STARGATE_JUMP_CLOAK));
+        pilot.jump_cloaked = jump_cloaked_arrival;
         pilot.cloak_ended = false;
         // the client binds the ballpark of this system afresh, and is then sent what is in view
         pilot.bound = false;
         pilot.sees.clear();
         pilot.entered = self.next_entry();
         self.pilots.insert(session, pilot);
-        // A jump-cloaked gate arrival is not delivered to destination observers yet. The owner
+        // A jump-cloaked arrival is not delivered to destination observers yet. The owner
         // binds from SetState; other pilots first get the ship after the cloak ends.
-        Ok(if stargate_arrival { Vec::new() } else { self.announce_arrival(session, now) })
+        Ok(if jump_cloaked_arrival { Vec::new() } else { self.announce_arrival(session, now) })
     }
 
     /// Ends gate cloak: the owner clears the ball's native cloak bit; reconciliation then

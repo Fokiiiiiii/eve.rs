@@ -5,7 +5,7 @@
 The world of the server has its statics from the start, but none leads into the station where a new pilot stands. So the test makes
 one: a row of the world's table, copied from an active static, whose destination is the station's system. The pilot undocks, warps to
 the near end (the simulation takes a jump only within its range), jumps through it with `wormholeMgr.WormholeJump` into the wormhole
-system, and jumps back through the far end the world places there. The row is deactivated at the end. The warp takes some seconds,
+system, and jumps back through the far end after polarization expires. The row is deactivated at the end. The round trip takes minutes,
 so this runs only with EVE_LIVE_SLOW=1. Skipped unless EVE_LIVE_HOST and EVE_PG_URL are set.
 """
 
@@ -45,17 +45,34 @@ def wait_for(predicate, seconds: float) -> bool:
         time.sleep(0.5)
     return predicate()
 
-def jump_when_in_range(who, end: int, seconds: float) -> None:
-    """Asks for the jump until the simulation takes it: a refusal (too far) is answered by the warp still going on."""
+def jump_when_in_range(who, end: int, seconds: float) -> m.List:
+    """Wait for warp/approach to finish, then require an accepted jump rather than a cancel reply."""
     deadline = time.monotonic() + seconds
     while True:
         try:
-            who.call("wormholeMgr", "WormholeJump", end)
-            return
+            answer = who.call("wormholeMgr", "WormholeJump", end)
         except p.MachoError:
             if time.monotonic() > deadline:
                 raise
             wait_quietly(who, 3.0)
+        else:
+            assert isinstance(answer, m.List) and len(answer) == 2, f"wormhole jump was not accepted: {answer!r}"
+            return answer
+
+
+def bind_arrival(who, system: int):
+    # The database can be ahead of the session notification. Wait for the
+    # notification before binding, as Michelle and dogma do.
+    def arrived(_):
+        return who.session.session_init.get("solarsystemid") == system
+
+    wait_quietly(who, JUMP_SECONDS, until=arrived)
+    assert arrived(None), f"the session did not move to {system}"
+    ballpark = who.call("beyonce", "MachoBindObject", system, None)
+    assert ballpark is not None
+    dogma = who.call("dogmaIM", "MachoBindObject", (system, 5), None)
+    assert who.call_bound(dogma[0], "GetAllInfo", False, True, False) is not None
+    return ballpark
 
 def test_a_pilot_jumps_through_a_static_wormhole_and_back_through_its_far_end():
     run = uuid.uuid4().hex[:10]
@@ -85,26 +102,25 @@ def test_a_pilot_jumps_through_a_static_wormhole_and_back_through_its_far_end():
             # the home end is a ball of the home system once the pilot undocks: the warp brings the ship in range (the simulation's jump range)
             who.call_bound(ballpark[0], "CmdWarpToStuff", "item", home_end, minRange=0)
             wait_quietly(who, WARP_SECONDS)
-            jump_when_in_range(who, home_end, JUMP_SECONDS)
+            outward = jump_when_in_range(who, home_end, JUMP_SECONDS)
+            assert outward[0] == who.bound_object(ballpark[0])[0]
             assert wait_for(lambda: system_of(character) == junction, JUMP_SECONDS), "the pilot did not come out of the wormhole system"
 
             # the pilot comes out about 12 km from the junction end, outside the jump range: it binds the wormhole system's ballpark, flies to the
             # junction end, and jumps back through it
-            # the database shows the pilot in the junction before the arrival sets the session's system: the bind is answered None until
-            # the session follows, so it is asked again (the client binds once its session change has come)
-            ballpark_j = None
-            bind_deadline = time.monotonic() + JUMP_SECONDS
-            while ballpark_j is None and time.monotonic() < bind_deadline:
-                ballpark_j = who.call("beyonce", "MachoBindObject", junction, None)
-                if ballpark_j is None:
-                    wait_quietly(who, 0.5)
-            assert ballpark_j is not None, "the junction's ballpark did not bind"
+            ballpark_j = bind_arrival(who, junction)
             wait_quietly(who, 2.5)
             # a warp needs 150 km (the simulation's minimum), so the pilot flies in: full speed, following the end to its range of zero
             who.call_bound(ballpark_j[0], "CmdSetSpeedFraction", 1.0)
             who.call_bound(ballpark_j[0], "CmdFollowBall", junction_end, 0)
             wait_quietly(who, FLY_SECONDS)
-            jump_when_in_range(who, junction_end, JUMP_SECONDS)
+            polarization = who.call("wormholeMgr", "GetWormholePolarization", junction_end)
+            assert isinstance(polarization, m.List) and len(polarization) == 2
+            wait_quietly(who, polarization[1] + 1)
+            assert who.call("wormholeMgr", "GetWormholePolarization", junction_end) is None
+            returning = jump_when_in_range(who, junction_end, JUMP_SECONDS)
+            assert returning[0] == who.bound_object(ballpark_j[0])[0]
             assert wait_for(lambda: system_of(character) == home, JUMP_SECONDS), "the pilot did not come back through the far end"
+            bind_arrival(who, home)
         finally:
             psql(f"UPDATE {WORMHOLES}.wormhole_connections SET active = false WHERE connection_id = {connection}")

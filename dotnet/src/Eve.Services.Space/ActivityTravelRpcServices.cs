@@ -457,7 +457,7 @@ public sealed class WarpVectorMgrService(
         MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 }
 
-// The simulation's Jump command accepts Stargates only; actual wormhole entity and mass handling is supplied by this full-transition callback.
+// The Host validates the durable connection; the simulation owns the ship's local jump and arrival.
 public sealed class WormholeMgrService(
     SpaceSessions? spaceSessions,
     Func<long, long, CancellationToken, ValueTask<WormholePolarization?>>? readPolarization = null,
@@ -500,7 +500,9 @@ public sealed class WormholeMgrService(
             return PyNone.Instance;
         }
 
-        if (jump is null || (spaceSessions is not null && spaceSessions.ShipIdOf(session) is not > 0))
+        if (spaceSessions is not null && spaceSessions.ShipIdOf(session) is not > 0)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You must be in space to enter a wormhole.")));
+        if (jump is null)
             return PyNone.Instance;
 
         var result = await jump(call, sourceEndpointId, call.Cancellation).ConfigureAwait(false);

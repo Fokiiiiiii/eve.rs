@@ -317,6 +317,68 @@ public sealed class WormholeJumpServiceTests
     }
 
     [PgFact]
+    public async Task An_unavailable_destination_refuses_the_rpc_without_debit_or_polarization()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var world = await JWorld.CreateAsync(rig, Type(1001, 1e9, 1e8));
+        var (session, character, oid) = await PilotInJSpaceAsync(rig);
+        var end = Assert.Single(await world.World.EndsInSystemAsync(JSystem));
+        rig.Sim.JumpAnswer = new CommandReply(false, 0, "DESTINATION_UNAVAILABLE");
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        var before = await world.World.Store.GetAsync(connection, null, end.BodyId / 2, forUpdate: false);
+        Assert.NotNull(before);
+
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(
+            () => rig.Space.WormholeJumpAsync(session, end.BodyId, oid, CancellationToken.None));
+
+        Assert.Equal("The wormhole's destination is unavailable. Please try again.", NotifyOf(refusal));
+        Assert.Equal(JSystem, session.GetInt("solarsystemid"));
+        Assert.Null(await rig.Space.PolarizationOfAsync(end.BodyId, character.CharacterId));
+        var stored = await world.World.Store.GetAsync(connection, null, end.BodyId / 2, forUpdate: false);
+        Assert.NotNull(stored);
+        Assert.True(stored.Active);
+        Assert.Equal(before.MassKg, stored.MassKg);
+    }
+
+    [PgFact]
+    public async Task Unbound_wormhole_rpc_returns_the_current_ballpark_moniker_on_each_leg()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var world = await JWorld.CreateAsync(rig, Type(1001, 1e9, 1e8));
+        var (session, _, _) = await PilotInJSpaceAsync(rig);
+        var service = new WormholeMgrService(rig.Space, jump: async (call, endId, token) =>
+            await rig.Space.WormholeJumpAsync(call.Session, endId, call.BoundObjectId, token));
+        string? previousOid = null;
+
+        foreach (var (from, to) in new[] { (JSystem, KSystem), (KSystem, JSystem) })
+        {
+            if (previousOid is not null)
+                Assert.DoesNotContain(previousOid, session.BoundOids);
+            var bind = Assert.IsType<PyTuple>(await rig.BeyonceCallAsync(session, "MachoBindObject", null,
+                new PyInt(from), PyNone.Instance));
+            var oid = Rig.OidOf(bind.Items[0]);
+            rig.Registry.RegisterBoundObjectForSession(oid, rig.Beyonce, session);
+            var end = Assert.Single(await world.World.EndsInSystemAsync(from));
+            Assert.Equal(end.BodyId, await rig.Space.WormholeEndForGmAsync(session, CancellationToken.None));
+            rig.Sim.JumpAnswer = new CommandReply(true, 0, null, null, to, end.DestinationEnd);
+
+            var answer = Assert.IsType<PyList>(await service.CallAsync(new ServiceCall
+            {
+                Method = "WormholeJump",
+                Args = [new PyLong(end.BodyId)],
+                Session = session,
+            }));
+            var decoded = Assert.IsType<PyList>(MarshalCodec.Decode(MarshalCodec.Encode(answer)));
+            Assert.Equal(oid, System.Text.Encoding.UTF8.GetString(Assert.IsType<PyBytes>(decoded.Items[0]).Value.Span));
+            Assert.IsType<PyLong>(decoded.Items[1]);
+            rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, end.BodyId, to, end.DestinationEnd));
+            await Rig.UntilAsync(() => session.GetInt("solarsystemid") == to);
+            previousOid = oid;
+            rig.Now += (long)WormholeRules.Polarization.TotalMilliseconds + 1;
+        }
+    }
+
+    [PgFact]
     public async Task An_expired_connection_is_collapsed_and_the_registered_rpc_sends_the_client_cancel_notification()
     {
         await using var rig = await Rig.CreateAsync();

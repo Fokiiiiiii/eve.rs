@@ -385,4 +385,22 @@ public sealed class TeleportCommandTests
         Assert.Equal(new double[] { 2510, 20, 30 }, destination.Position!.ToArray());
         Assert.Equal(new double[] { -1, 0, 0 }, destination.Direction!.ToArray());
     }
+
+    [Fact]
+    public async Task Warpto_wormhole_resolves_the_active_local_mouth_and_moves_to_its_live_position()
+    {
+        var relocation = WithJita();
+        relocation.Places[5] = InSpace(0, 0, 0);
+        relocation.Items[99] = InSpace(10, 20, 30);
+        long? mouth = null;
+        var commands = new TeleportCommands(relocation, (_, _) => Task.FromResult(mouth));
+        var session = Rig.Session(1001, id: 5);
+
+        Assert.Equal("No active wormhole in your solar system.", await commands.WarpToAsync(session, "wormhole", default));
+        Assert.Empty(relocation.Moves);
+        mouth = 99;
+        Assert.Equal("Warped to item 99 in Jita (30000142).", await commands.WarpToAsync(session, "wormhole", default));
+        var move = Assert.Single(relocation.Moves);
+        Assert.Equal(new double[] { 2510, 20, 30 }, move.Destination.Position!.ToArray());
+    }
 }

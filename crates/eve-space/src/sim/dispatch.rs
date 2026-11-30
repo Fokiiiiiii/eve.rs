@@ -1,6 +1,7 @@
 use super::spawn::AbyssalParticipantMove;
 use super::*;
 use crate::scene::{DOCKING_DECISION_COMMAND, MAX_CONDUIT_PASSENGERS};
+use crate::world::Detail;
 
 /// The command a code and its arguments say, if they say one.
 pub(super) fn command_of(code: u8, args: &[f64]) -> Option<Command> {
@@ -1536,6 +1537,27 @@ impl Sim {
         Ok(Self::messages(outs))
     }
 
+    /// Verify both ends before acknowledging a transit and letting the Host debit its mass.
+    fn wormhole_destination_ready(&self, session_id: u64, end_id: i64) -> bool {
+        let Some(source) = self.sessions.get(&session_id).and_then(|key| self.scenes.get(key)) else {
+            return true; // The normal command handler reports that the pilot is missing.
+        };
+        let Some(Detail::Wormhole { destination_system, destination_end, .. }) =
+            source.system().body(end_id).map(|body| &body.detail)
+        else {
+            return true; // Includes normal stargates.
+        };
+        let destination = SceneKey::solar_system(*destination_system);
+        *destination_system != source.system().id
+            && self.scenes.get(&destination).is_some_and(|scene| {
+                matches!(
+                    scene.system().body(*destination_end).map(|body| &body.detail),
+                    Some(Detail::Wormhole { destination_system, destination_end, .. })
+                        if *destination_system == source.system().id && *destination_end == end_id
+                )
+            })
+    }
+
     /// A pilot's commands to its ship, by their command codes.
     fn handle_command(&mut self, message: Message, now: i64) -> Result<Vec<Message>, ProtocolError> {
         // Commands and scene polling share the scene clock. Clock activation remains
@@ -1607,6 +1629,15 @@ impl Sim {
                     }
                 } else {
                     match command_of(command, &args) {
+                        Some(Command::Jump { gate_id, .. })
+                            if !self.wormhole_destination_ready(session_id, gate_id) =>
+                        {
+                            vec![Out::Refused {
+                                session: session_id,
+                                command,
+                                reason: "DESTINATION_UNAVAILABLE",
+                            }]
+                        }
                         Some(cmd) => match self.scene_of(session_id) {
                             Some(scene) => scene.command(session_id, cmd, now),
                             None => vec![Out::Refused {

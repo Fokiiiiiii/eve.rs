@@ -1102,9 +1102,7 @@ fn wormhole_jumps_move_the_same_ship_to_the_paired_end_and_back() {
         destination_position: near.position,
         ..near.clone()
     };
-    for end in [&near, &far] {
-        sim.handle(Message::PlaceWormhole(Box::new((*end).clone())), NOON).unwrap();
-    }
+    sim.handle(Message::PlaceWormhole(Box::new(near.clone())), NOON).unwrap();
     let ship = spec();
     let ship_id = ship.ship_id;
     sim.handle(
@@ -1120,6 +1118,18 @@ fn wormhole_jumps_move_the_same_ship_to_the_paired_end_and_back() {
         NOON,
     )
     .unwrap();
+
+    let incomplete = sim
+        .handle(
+            Message::Command { session_id: SESSION, command: 9, args: vec![near.wormhole_id as f64, 0.0] },
+            NOON,
+        )
+        .unwrap();
+    assert!(incomplete.iter().any(|message| matches!(message, Message::Refused {
+        session_id: SESSION, command: 9, reason
+    } if reason == "DESTINATION_UNAVAILABLE")));
+    assert!(!incomplete.iter().any(|message| matches!(message, Message::Jumping { .. })));
+    sim.handle(Message::PlaceWormhole(Box::new(far.clone())), NOON).unwrap();
 
     for (source, destination, now) in [(&near, &far, NOON), (&far, &near, NOON + 60 * SECOND)] {
         let source_key = SceneKey::solar_system(source.solar_system_id);
@@ -1152,6 +1162,7 @@ fn wormhole_jumps_move_the_same_ship_to_the_paired_end_and_back() {
         assert_eq!(sim.scenes[&source_key].session_of(ship_id), None);
         let scene = &sim.scenes[&destination_key];
         assert_eq!(scene.session_of(ship_id), Some(SESSION));
+        assert_eq!(scene.pilots[&SESSION].ego_cloak_mode(), 2);
         let exit = scene.system().body(destination.wormhole_id).expect("paired end in destination scene");
         let ship = &scene.pilots[&SESSION].ship;
         let distance = crate::gate::surface_distance(exit, ship.position, ship.spec.radius);

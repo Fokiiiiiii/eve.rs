@@ -103,6 +103,16 @@ public sealed partial class SpaceSessions
         end.DestinationSystemId, end.DestinationEnd, end.DestinationClass, end.NebulaTypeId, end.AgeState, end.Size,
         end.MaxShipJumpMassCategory, end.DestinationPosition, end.DestinationRadius, end.MaxJumpMass);
 
+    /// <summary>The local active mouth selected by the GM warp shortcut.</summary>
+    public async Task<long?> WormholeEndForGmAsync(ClientSession session, CancellationToken cancellationToken)
+    {
+        if (Wormholes is not { } world || SolarSystemOf(session) is not { } systemId)
+            return null;
+
+        var ends = await world.EndsInSystemAsync(systemId, cancellationToken);
+        return ends.Count == 0 ? null : ends.Min(end => end.BodyId);
+    }
+
     /// <summary>Loads the active ends once before the system is used on this simulation link.</summary>
     internal async Task PlaceWormholeEndsAsync(int systemId, CancellationToken cancellationToken)
     {
@@ -259,6 +269,15 @@ public sealed partial class SpaceSessions
         {
             throw JumpRefused("NOT_IN_SPACE");
         }
+        // The menu calls wormholeMgr unbound. The reference answers with a live
+        // space moniker, which is released when the destination session is published.
+        if (boundObjectId is null)
+        {
+            var bound = session.BoundOids;
+            boundObjectId = bound.LastOrDefault(oid => Registry?.Lookup(oid, session)?.Name == "ship")
+                ?? bound.LastOrDefault(oid => Registry?.Lookup(oid, session)?.Name == "beyonce")
+                ?? bound.LastOrDefault();
+        }
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
         {
             throw Notify("You cannot jump at this time.");
@@ -321,6 +340,8 @@ public sealed partial class SpaceSessions
                     throw JumpRefused("STARGATE_NOT_FOUND");
                 case WormholeJumpRejection.SimulationRefused:
                     _log?.Invoke($"wormhole jump of session {session.SessionId} through {endId} refused: {reply?.Reason}");
+                    if (reply?.Reason == "DESTINATION_UNAVAILABLE")
+                        throw Notify("The wormhole's destination is unavailable. Please try again.");
                     throw JumpRefused(string.IsNullOrWhiteSpace(reply?.Reason) ? "SCENE_NOT_FOUND" : reply.Reason);
             }
 

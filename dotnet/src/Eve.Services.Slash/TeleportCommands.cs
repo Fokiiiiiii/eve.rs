@@ -46,12 +46,14 @@ public interface IGmRelocation
 /// moves the caller's pilot: <c>/solar</c> to the system's anchor, <c>/tele</c> to a place beside the target pilot (or the anchor of the system a docked target is in).
 /// The move is the host's relocation (<see cref="IGmRelocation"/>): no gate, range or timer rule applies to it.
 /// </summary>
-public sealed class TeleportCommands(IGmRelocation relocation)
+public sealed class TeleportCommands(
+    IGmRelocation relocation,
+    Func<ClientSession, CancellationToken, Task<long?>>? wormholeEnd = null)
 {
     public const string SolarUsage = "Usage: /solar <system name>";
     public const string TeleUsage = "Usage: /tele <character name|characterID>";
     public const string TrUsage = "Usage: /tr <me|characterID> <destination|pos=x,y,z|offset=x,y,z>";
-    public const string WarpToUsage = "Usage: /warpto <itemID>";
+    public const string WarpToUsage = "Usage: /warpto <itemID|wormhole>";
 
     /// <summary>How far off an item <c>/warpto</c> puts the pilot, metres: the same place as <c>/tele</c> (the host's rule).</summary>
     public const double WarpToOffsetMeters = 2_500d;
@@ -157,15 +159,22 @@ public sealed class TeleportCommands(IGmRelocation relocation)
 
     /// <summary>
     /// <c>/warpto &lt;itemID&gt;</c>: the caller's ship is put <see cref="WarpToOffsetMeters"/> off the item, facing it. Only a pilot in space warps (the client's
-    /// warp-to rule); the item is a celestial or a pilot's ship of the caller's system.
+    /// warp-to rule); the item is in the caller's system. The wormhole shortcut selects an active local mouth.
     /// </summary>
     public async Task<string> WarpToAsync(ClientSession session, string argument, CancellationToken cancellationToken)
     {
         if (session.CharacterId is null) return "Select a character before using /warpto.";
         var token = argument.Trim();
-        if (!long.TryParse(token, out var itemId)) return WarpToUsage;
+        var findWormhole = token.Equals("wormhole", StringComparison.OrdinalIgnoreCase);
+        if (!long.TryParse(token, out var itemId) && !findWormhole) return WarpToUsage;
         if (await relocation.PlaceOfAsync(session, cancellationToken) is not { Position: not null })
             return "Undock before using /warpto.";
+        if (findWormhole)
+        {
+            if (wormholeEnd is null || await wormholeEnd(session, cancellationToken) is not { } endId)
+                return "No active wormhole in your solar system.";
+            itemId = endId;
+        }
         if (await relocation.ItemPlaceAsync(session, itemId, cancellationToken) is not { Position: { } at } item)
             return $"Item not found in your solar system: {itemId}.";
         var destination = new GmDestination(item.SolarSystemId, item.SolarSystemName, [at[0] + WarpToOffsetMeters, at[1], at[2]], [-1d, 0d, 0d]);

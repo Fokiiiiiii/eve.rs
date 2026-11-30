@@ -11,8 +11,10 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
-    [Fact]
-    public async Task Wormhole_cancel_from_production_space_composition_reaches_the_registered_host_route()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Wormhole_refusal_from_production_space_composition_reaches_the_registered_host_route(bool warpLandingPending)
     {
         const long characterId = 9002;
         using var timers = new Eve.Scheduler.LocalTimers();
@@ -33,7 +35,8 @@ public partial class HostServerTests
             sessionOpened: session =>
             {
                 session.CharacterId = characterId;
-                warping[(ulong)session.SessionId] = 0;
+                if (warpLandingPending)
+                    warping[(ulong)session.SessionId] = 0;
             });
 
         using var front = await Handshaken(await ConnectAsync());
@@ -47,6 +50,14 @@ public partial class HostServerTests
             "WormholeJump",
             new PyTuple([new PyLong(654)]),
             new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1))])))));
+
+        if (!warpLandingPending)
+        {
+            var error = Assert.IsType<Send>(await front.ReceiveAsync());
+            Assert.Equal(MachoMessage.ErrorResponse, Assert.IsType<MachoPacket>(
+                MachoPacket.Decode(MarshalCodec.Decode(error.Payload))).Type);
+            return;
+        }
 
         var packets = new[]
         {

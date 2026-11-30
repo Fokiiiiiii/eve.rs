@@ -4785,7 +4785,9 @@ fn a_wormhole_end_the_host_places_takes_a_ship_through_to_its_far_end_and_places
     assert_eq!(traveller.to_far_end, Some((far, 5_000.0)));
 
     let mut there = Scene::new(Arc::new(gated_systems().1));
-    there.arrive(traveller, later).unwrap();
+    assert!(there.arrive(traveller, later).unwrap().is_empty());
+    let bound = there.bind(SESSION, later);
+    assert_eq!(cloak_mode_of(&set_state_buffer(&bound[2]), spec().ship_id), 2);
     let ship = there.ship(SESSION, later).unwrap();
     let (dx, dy, dz) = (ship.position.x - far.x, ship.position.y - far.y, ship.position.z - far.z);
     let distance = (dx * dx + dy * dy + dz * dz).sqrt();

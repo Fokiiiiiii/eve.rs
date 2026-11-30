@@ -56,11 +56,7 @@ public sealed partial class FwWarzoneSolarsystemHostService(
             var adjacency = FwWarzones.AdjacencyStates(warzoneId, occupiers, neighbors);
             var payloads = states.Select(state => new KeyValuePair<long, PyValue>(
                 state.SolarSystemId,
-                Py.KeyVal(
-                    ("occupierID", new PyInt(state.OccupierId)),
-                    ("solarSystemID", new PyInt(state.SolarSystemId)),
-                    ("warzoneID", new PyInt(state.WarzoneId)),
-                    ("adjacencyState", new PyStr(adjacency[state.SolarSystemId])))));
+                FwWarzoneSolarsystemService.OccupationPayload(state, adjacency[state.SolarSystemId])));
             return new KeyValuePair<long, PyValue>(warzoneId, NumericDict(payloads));
         }));
     }

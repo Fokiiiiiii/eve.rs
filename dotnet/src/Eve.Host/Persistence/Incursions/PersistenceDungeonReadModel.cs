@@ -12,10 +12,59 @@ public sealed class PersistenceDungeonReadModel(
     Func<string, CancellationToken, Task<IReadOnlyList<SdeRow>>> readSde,
     Func<string, CancellationToken, Task<IReadOnlyList<ContentInstance>>> activeByKind,
     Func<string, CancellationToken, Task<JsonObject>> readGameStoreTable,
-    Func<long> nowUnixMs)
+    Func<long> nowUnixMs,
+    bool includeClientEditorData = false)
 {
     private readonly object _catalogLock = new();
+    private readonly object _paletteLock = new();
     private Task<DungeonEditorCatalog>? _catalogTask;
+    private Task<PyValue>? _paletteTask;
+
+    private static readonly HashSet<long> EditorPaletteCategories = [2, 3, 6, 11, 18, 22, 23, 25, 40, 46, 65, 87];
+
+    public async ValueTask<PyValue> ReadRoomObjectPaletteAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Task<PyValue> task;
+        lock (_paletteLock)
+            task = _paletteTask ??= LoadRoomObjectPaletteAsync();
+        try
+        {
+            return await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch when (task.IsFaulted)
+        {
+            lock (_paletteLock)
+                if (ReferenceEquals(_paletteTask, task))
+                    _paletteTask = null;
+            throw;
+        }
+    }
+
+    private async Task<PyValue> LoadRoomObjectPaletteAsync()
+    {
+        var groupsTask = readSde("groups", CancellationToken.None);
+        var typesTask = readSde("types", CancellationToken.None);
+        await Task.WhenAll(groupsTask, typesTask).ConfigureAwait(false);
+        var groups = (await groupsTask.ConfigureAwait(false))
+            .Where(row => row.Key > 0 && OptionalInteger(row.Doc, "categoryID") is { } category &&
+                EditorPaletteCategories.Contains(category))
+            .ToDictionary(row => row.Key, row => English(row.Doc, "name"));
+        var entries = (await typesTask.ConfigureAwait(false))
+            .Select(row => (row.Key, GroupId: OptionalInteger(row.Doc, "groupID"), Name: English(row.Doc, "name")))
+            .Where(type => type.Key > 0 && type.Name.Length > 0 && type.GroupId is { } groupId && groups.ContainsKey(groupId))
+            .GroupBy(type => type.GroupId.GetValueOrDefault())
+            .OrderBy(group => group.Key)
+            .Select(group =>
+            {
+                var name = groups[group.Key];
+                return new KeyValuePair<PyValue, PyValue>(
+                    Py.Tuple(Py.Number(group.Key), new PyStr(name.Length > 0 ? name : $"Group {group.Key}")),
+                    new PyList(group.OrderBy(type => type.Key)
+                        .Select(type => (PyValue)Py.Tuple(Py.Number(type.Key), new PyStr(type.Name))).ToArray()));
+            }).ToArray();
+        return new PyDict(entries);
+    }
 
     public async ValueTask<DungeonEditorCatalog> ReadEditorCatalogAsync(CancellationToken cancellationToken)
     {
@@ -140,11 +189,11 @@ public sealed class PersistenceDungeonReadModel(
                 OptionalInteger(row.Doc, "factionID"),
                 OptionalInteger(row.Doc, "archetypeID")))
             .Where(dungeon => dungeon.DungeonId > 0)
-            .ToArray();
+            .ToDictionary(dungeon => dungeon.DungeonId);
         var archetypes = archetypesTask.Result
             .Select(row => new DungeonEditorOption(English(row.Doc, "title"), row.Key))
             .Where(option => option.Id > 0 && option.Name.Length > 0)
-            .ToArray();
+            .ToDictionary(option => option.Id);
         var factions = factionsTask.Result
             .Select(row => row.Key)
             .Where(id => id > 0)
@@ -152,12 +201,12 @@ public sealed class PersistenceDungeonReadModel(
             .Order()
             .ToArray();
 
-        // The installed SDE has no dungeon room or editor palette tables; the service accepts these later.
+        // The palette is derived separately from item types.
         return new DungeonEditorCatalog(
-            dungeons,
-            archetypes,
+            dungeons.Values.OrderBy(dungeon => dungeon.DungeonId).ToArray(),
+            archetypes.Values.OrderBy(option => option.Id).ToArray(),
             factions,
-            new Dictionary<long, IReadOnlyList<DungeonEditorRoom>>(),
+            includeClientEditorData ? DungeonEditorClientData.ReadInstalledRooms() : new Dictionary<long, IReadOnlyList<DungeonEditorRoom>>(),
             new PyDict([]));
     }
 

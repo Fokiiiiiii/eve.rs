@@ -8,6 +8,33 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public async Task Unset_direct_enlistment_policy_allows_militias_but_saved_empty_policy_does_not()
+    {
+        Start(strictRpc: true, configure: registry => registry.Register(new FwCharacterEnlistmentMgrService()),
+            sessionOpened: session =>
+            {
+                session.Set("charid", new PyInt(42));
+                session.Set("corpid", new PyInt(98_000_001));
+            });
+        var front = await Handshaken(await ConnectAsync());
+        var open = Open();
+        await front.SendAsync(open);
+        _ = await front.ReceiveAsync();
+        const string service = "fwCharacterEnlistmentMgr";
+        var corporation = Py.Tuple(new PyInt(98_000_001));
+        var unset = Assert.IsType<PyList>(
+            await CallOverHost(front, open, 1, service, "GetCorpAllowedEnlistmentFactions", corporation));
+        Assert.Equal(new PyValue[] { new PyInt(500001), new PyInt(500002), new PyInt(500003),
+            new PyInt(500004), new PyInt(500010), new PyInt(500011) }, unset.Items);
+        var saved = Assert.IsType<PyList>(
+            await CallOverHost(front, open, 2, service, "SetMyCorpAllowedEnlistmentFactions", Py.Tuple(new PyList([]))));
+        Assert.Empty(saved.Items);
+        var cleared = Assert.IsType<PyList>(
+            await CallOverHost(front, open, 3, service, "GetCorpAllowedEnlistmentFactions", corporation));
+        Assert.Empty(cleared.Items);
+    }
+
+    [Fact]
     public async Task Faction_warfare_enlistment_methods_return_client_shapes_over_registered_host_routes()
     {
         const long characterId = 42;

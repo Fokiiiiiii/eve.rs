@@ -201,23 +201,31 @@ internal sealed partial class CharacterServicesComposition
             ReadDisabledMissions: _ => ValueTask.FromResult(agentMissionStatic.DisabledMissionIds),
             ReadPlausibleMissionIds: (agentId, _) => ValueTask.FromResult(
                 agentMissionStatic.PlausibleMissionIds(agentId)),
-            ReadEpicArcMessages: _ => ValueTask.FromResult<JsonObject?>(agentMissionStatic.EpicArcMessageMaps),
+            ReadEpicArcMessages: _ => ValueTask.FromResult<JsonObject?>(clientEpicArcJournalMaps),
             ReadSolarSystemOfAgent: (agentId, _) => ValueTask.FromResult<long?>(
                 agentMissionAgentById.TryGetValue(agentId, out var agent) ? agent.SolarSystemId : null),
             ReadHeldMission: ReadHeldMissionAsync,
+            IsKnownMissionContent: id => agentMissionStatic.Mission(id) is not null || clientMissionMessages.ContainsKey(id),
             ReadStandingGainsForMission: async (characterId, agentId, missionId, ct) =>
             {
                 var mission = agentMissionStatic.Mission(missionId);
-                if (mission is null) return new Dictionary<long, double>();
-                var gains = new SortedDictionary<long, double>();
-                foreach (var (ownerId, configuredGain) in mission.ExtraStandings)
+                var deltas = new SortedDictionary<long, double>();
+                if (mission is null || !agentMissionAgentById.TryGetValue(agentId, out var agent)) return deltas;
+                var level = agentMissionStatic.Level(missionId).Level;
+                var basic = mission.Reward is null && level is { } tagged
+                    ? ApproximateMissionRewardConfiguration.Default.BasicMissionRewardFor(tagged)
+                    : null;
+                foreach (var owner in AgentMissionStandingRules.PreviewGainsFor(mission, agent, basic)
+                    .Where(gain => double.IsFinite(gain.Amount) && Math.Abs(gain.Amount) > ZeroStandingChangeEpsilon)
+                    .GroupBy(gain => gain.EntityId))
                 {
-                    if (ownerId <= 0 || !double.IsFinite(configuredGain) || configuredGain == 0) continue;
                     var current = await foundations.Relations.ValueAsync(
-                        Eve.Relations.RelationKinds.Standing.Name, ownerId, characterId, 0, cancellationToken: ct);
-                    gains[ownerId] = (10 - current) * (configuredGain / 10);
+                        Eve.Relations.RelationKinds.Standing.Name, owner.Key, characterId, 0, cancellationToken: ct);
+                    var next = owner.Aggregate(current, (value, gain) => gain.ResultingStanding(value));
+                    if (next != current)
+                        deltas[owner.Key] = next - current;
                 }
-                return gains;
+                return deltas;
             },
             RemoveOfferFromJournal: async (characterId, agentId, ct) =>
             {
@@ -624,6 +632,8 @@ internal sealed partial class CharacterServicesComposition
 
     /// <summary>The localization IDs of the missions' texts from the client data (see LoadClientMissionMessagesAsync).</summary>
     private IReadOnlyDictionary<long, IReadOnlyDictionary<string, long>> clientMissionMessages = new Dictionary<long, IReadOnlyDictionary<string, long>>();
+    private JsonObject clientEpicArcJournalMaps = ClientMissionMessages.EpicArcJournalMaps(
+        new Dictionary<long, IReadOnlyDictionary<string, long>>());
 
     /// <summary>The client content template of each mission (see ClientMissionTemplates).</summary>
     private IReadOnlyDictionary<long, string> clientMissionTemplates = new Dictionary<long, string>();
@@ -679,6 +689,7 @@ internal sealed partial class CharacterServicesComposition
         }
         await transaction.CommitAsync();
         clientMissionMessages = messages;
+        clientEpicArcJournalMaps = ClientMissionMessages.EpicArcJournalMaps(messages);
         Console.Error.WriteLine($"eve-host: missions: client texts {messages.Count} missions, {ids.Count} message IDs ({skipped} rows not read)");
     }
 
@@ -917,7 +928,7 @@ internal sealed partial class CharacterServicesComposition
         {
             var kind = Eve.Relations.RelationKinds.Standing.Name;
             var current = await relations.ValueAsync(kind, change.EntityId, characterId, 0, connection, transaction, cancellationToken);
-            var next = Math.Clamp(Math.Floor((current + change.DeltaFrom(current)) * 1000d + 0.5d) / 1000d, -10d, 10d);
+            var next = change.ResultingStanding(current);
             var rawChange = change.Diminishing || current == next
                 ? change.Amount
                 : (next - current) / (next > current ? 10d - current : 10d + current);
@@ -1058,7 +1069,7 @@ internal sealed partial class CharacterServicesComposition
         {
             var kind = Eve.Relations.RelationKinds.Standing.Name;
             var current = await relations.ValueAsync(kind, gain.EntityId, characterId, 0, connection, transaction, cancellationToken);
-            var next = Math.Clamp(Math.Floor((current + gain.DeltaFrom(current)) * 1000d + 0.5d) / 1000d, -10d, 10d);
+            var next = gain.ResultingStanding(current);
             var rawChange = gain.Diminishing || current == next
                 ? gain.Amount
                 : (next - current) / (next > current ? 10d - current : 10d + current);

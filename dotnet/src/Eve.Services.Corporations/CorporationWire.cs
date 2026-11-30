@@ -23,14 +23,13 @@ public static class CorporationWire
         return corporation is null ? null : PositiveSetting(corporation, "factionID");
     }
 
-    public static IReadOnlyList<long> AllowedEnlistmentFactions(Corporation? corporation)
+    public static IReadOnlyList<long>? AllowedEnlistmentFactions(Corporation corporation)
     {
-        if (corporation is null ||
-            !corporation.Settings.TryGetProperty("fw", out var warfare) ||
+        if (!corporation.Settings.TryGetProperty("fw", out var warfare) ||
             warfare.ValueKind != System.Text.Json.JsonValueKind.Object ||
             !warfare.TryGetProperty("allowedEnlistmentFactions", out var values) ||
             values.ValueKind != System.Text.Json.JsonValueKind.Array)
-            return [];
+            return null;
 
         return values.EnumerateArray()
             .Where(value => value.ValueKind == System.Text.Json.JsonValueKind.Number && value.TryGetInt64(out var factionId) && factionId > 0)

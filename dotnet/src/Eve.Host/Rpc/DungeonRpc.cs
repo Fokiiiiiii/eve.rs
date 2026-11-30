@@ -58,7 +58,7 @@ internal sealed partial class CharacterServicesComposition
                 return spaceSessions?.IsInAbyssalRun(session) == true ||
                     systemId is >= 32_000_001 and <= 32_000_200;
             }),
-        new Eve.Services.Core.DungeonService(dungeonReadModel.ReadEditorCatalogAsync),
+        new Eve.Services.Core.DungeonService(dungeonReadModel.ReadEditorCatalogAsync, dungeonReadModel.ReadRoomObjectPaletteAsync),
         new Eve.Services.Core.DungeonInstanceCacheMgrService(dungeonReadModel.ReadCacheSnapshotAsync, now),
         new Eve.Services.Core.IncursionAnomalyService(
             "taleMgr",

@@ -147,6 +147,7 @@ public partial class HostServerTests
                 ReadEpicArcMessages: _ => ValueTask.FromResult<JsonObject?>(missionMessages),
                 ReadHeldMission: (characterId, agentId, _) => ValueTask.FromResult<HeldMissionView?>(
                     characterId == AgentRpcPilot && agentId == AgentRpcFirstAgent ? heldMission : null),
+                IsKnownMissionContent: contentId => contentId == missionContentId,
                 ReadSolarSystemOfAgent: (agentId, _) => ValueTask.FromResult<long?>(
                     agentId == AgentRpcFirstAgent ? 30_000_165 : null),
                 ReadDungeonShipRestrictions: (_, gateId, _) =>
@@ -338,6 +339,16 @@ public partial class HostServerTests
         Assert.Equal("Unknown Agent", T(Get(keywords, new PyStr("agentName"))));
         Assert.Equal("Courier Assignment", T(Get(keywords, new PyStr("missionName"))));
         Assert.Equal("UI/Agents/MissionTypes/Courier", T(Get(keywords, new PyStr("missionTypeLabel"))));
+        Assert.Equal(new PyInt(60_000_001), Get(keywords, new PyStr("objectiveLocationID")));
+        Assert.Equal(new PyInt(30_000_002), Get(keywords, new PyStr("objectiveDestinationSystemID")));
+        Assert.Equal(new PyInt(3), Get(keywords, new PyStr("objectiveQuantity")));
+        Assert.Equal(new PyInt(34), Get(keywords, new PyStr("objectiveTypeID")));
+        var knownContentKeywords = Assert.IsType<PyDict>(await BoundCallAsync(
+            32, noMissionOid, "GetMissionKeywords", new PyTuple([new PyInt(missionContentId)])));
+        Assert.Equal(new PyInt(30_000_165), Get(knownContentKeywords, new PyStr("dungeonSolarSystemID")));
+        Assert.Equal(new PyInt(30_000_165), Get(knownContentKeywords, new PyStr("dungeonLocationID")));
+        Assert.Equal(new PyInt(29), Get(knownContentKeywords, new PyStr("rewardTypeID")));
+        Assert.Equal(new PyInt(0), Get(knownContentKeywords, new PyStr("rewardQuantity")));
         var entryPoint = Assert.IsType<PyList>(
             await BoundCallAsync(25, oid, "GetEntryPoint", new PyTuple([])));
         Assert.Equal(new PyList([new PyReal(10), new PyReal(20), new PyReal(30)]), entryPoint);

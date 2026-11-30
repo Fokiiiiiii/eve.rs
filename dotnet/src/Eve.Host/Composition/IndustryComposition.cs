@@ -80,9 +80,7 @@ internal sealed partial class CharacterServicesComposition
                 return null;
             if (await NpcOperationAsync(station.OperationId) is not { } operation)
                 return null;
-            var tax = await ReadNpcStationTaxAsync(station.OwnerId, token);
-            // the factional warfare factor of this station for the pilot's war faction (the client's npsStationTaxModifier)
-            tax *= (decimal)Eve.FactionWarfare.FwRules.NpcStationTaxModifier(station.Id, await WarFactionOfAsync(characterId, token));
+            var tax = await NpcStationIndustryTaxAsync(station.Id, characterId, token);
             return new PersistenceIndustryJobOperations.IndustryFacility(
                 station.Id, station.SolarSystemId, station.OwnerId, tax, 1d, true, 1d, operation.Services);
         }
@@ -275,17 +273,14 @@ internal sealed partial class CharacterServicesComposition
         return rates;
     }
 
-    /// <summary>
-    /// The facility tax of an NPC station: the SDE <c>npcCorporations.taxRate</c> of the station's owning corporation
+    // The NPC industry facility rate from EveJS industryConstants.js.
+    private const decimal NpcStationIndustryTax = 0.0025m;
 
-    /// </summary>
-    async ValueTask<decimal> ReadNpcStationTaxAsync(long ownerId, CancellationToken token)
-    {
-        var rows = await sde.ReadAsync("npcCorporations", [ownerId], token);
-        if (rows.Count == 0 || !rows[0].Doc.TryGetProperty("taxRate", out var rate) || rate.ValueKind != JsonValueKind.Number)
-            return 0m;
-        return Math.Clamp(rate.GetDecimal(), 0m, 1m);
-    }
+    async ValueTask<decimal> NpcStationIndustryTaxAsync(long stationId, long characterId, CancellationToken token) =>
+        stationId == Eve.FactionWarfare.FwRules.TaxModifiedStation
+            ? NpcStationIndustryTax * (decimal)Eve.FactionWarfare.FwRules.NpcStationTaxModifier(
+                stationId, await WarFactionOfAsync(characterId, token))
+            : NpcStationIndustryTax;
 
     /// <summary>
     /// The facility modifiers of a structure, from the SDE: its own hull (role) bonuses from its type, and the bonuses of the rigs
@@ -409,7 +404,6 @@ internal sealed partial class CharacterServicesComposition
     private sealed record NpcOperation(IReadOnlySet<int> Services);
 
     private Task<Dictionary<int, NpcOperation>>? npcOperationsCache;
-    private Task<Dictionary<long, decimal>>? npcCorporationTaxesCache;
 
     /// <summary>The SDE station operations, read once for the services an NPC station runs.</summary>
     private Task<Dictionary<int, NpcOperation>> NpcOperationsAsync() =>
@@ -433,20 +427,6 @@ internal sealed partial class CharacterServicesComposition
 
     private async Task<NpcOperation?> NpcOperationAsync(int operationId) =>
         (await NpcOperationsAsync()).TryGetValue(operationId, out var operation) ? operation : null;
-
-    /// <summary>The facility tax of each NPC corporation (npcCorporations.taxRate), read once.</summary>
-    private Task<Dictionary<long, decimal>> NpcCorporationTaxesAsync() =>
-        npcCorporationTaxesCache ??= LoadNpcCorporationTaxesAsync();
-
-    private async Task<Dictionary<long, decimal>> LoadNpcCorporationTaxesAsync()
-    {
-        var rows = await sde.ReadAsync("npcCorporations", cancellationToken: CancellationToken.None);
-        var taxes = new Dictionary<long, decimal>();
-        foreach (var row in rows)
-            if (row.Doc.TryGetProperty("taxRate", out var rate) && rate.ValueKind == JsonValueKind.Number)
-                taxes[row.Key] = Math.Clamp(rate.GetDecimal(), 0m, 1m);
-        return taxes;
-    }
 
     /// <summary>The activities as the client reads them, with the job time factor of manufacturing and of the science activities.</summary>
     static PyValue ActivitiesPayload(
@@ -501,13 +481,12 @@ internal sealed partial class CharacterServicesComposition
             new KeyValuePair<PyValue, PyValue>(entry.Key, Py.Number(1))).ToList())));
 
     /// <summary>The facility payload of an NPC station (the client's GetFacility shape) with its activities.</summary>
-    async ValueTask<PyValue?> NpcFacilityPayloadAsync(Eve.Universe.Station station, CancellationToken token)
+    async ValueTask<PyValue?> NpcFacilityPayloadAsync(Eve.Universe.Station station, long characterId, CancellationToken token)
     {
         var operation = await NpcOperationAsync(station.OperationId);
         if (operation is null || !(operation.Services.Contains(FactoryServiceId) || operation.Services.Contains(LaboratoryServiceId)))
             return null;
-        var taxes = await NpcCorporationTaxesAsync();
-        var tax = taxes.TryGetValue(station.OwnerId, out var rate) ? rate : 0m;
+        var tax = await NpcStationIndustryTaxAsync(station.Id, characterId, token);
         var activities = await FacilityActivitiesPayloadAsync(
             NpcActivityIds(operation), 1d, 1d,
             station.SolarSystemId, null, token);
@@ -578,7 +557,7 @@ internal sealed partial class CharacterServicesComposition
         {
             if (region > 0 && station.RegionId != region)
                 continue;
-            if (await NpcFacilityPayloadAsync(station, token) is { } payload)
+            if (await NpcFacilityPayloadAsync(station, call.Session.CharacterId ?? 0, token) is { } payload)
                 facilities.Add((station.Id, payload));
         }
 
@@ -630,15 +609,11 @@ internal sealed partial class CharacterServicesComposition
         return new PyList(facilities.OrderBy(pair => pair.FacilityId).Select(pair => pair.Payload).ToArray());
     }
 
-    /// <summary>GetFacilityTaxes: saved facility rates or the SDE NPC-corporation rate.</summary>
+    /// <summary>GetFacilityTaxes: saved facility rates or the base NPC industry rate.</summary>
     async ValueTask<PyValue?> FacilityTaxesAsync(long facilityId, long characterId, CancellationToken token)
     {
-        if (stations.Get(facilityId) is { } station)
-        {
-            var taxes = await NpcCorporationTaxesAsync();
-            var rate = taxes.TryGetValue(station.OwnerId, out var value) ? value : 0m;
-            return TaxPayload(new JsonObject { ["taxCorporation"] = JsonValue.Create(rate) });
-        }
+        if (stations.Get(facilityId) is not null)
+            return TaxPayload(new JsonObject { ["taxCorporation"] = JsonValue.Create(NpcStationIndustryTax) });
         if (facilityId > 0 && await deployedStore.GetAsync(facilityId, token) is
             { Kind: "starbase_module" } module &&
             await ResolveStarbaseAssemblyFacilityAsync(facilityId, module.SolarSystemId, characterId, token) is { } posFacility)

@@ -17,14 +17,16 @@ public partial class HostServerTests
         await using var source = Npgsql.NpgsqlDataSource.Create(connectionString);
         var schema = "fw_wire_" + Guid.NewGuid().ToString("N")[..12];
         var walletSchema = "wallet_wire_" + Guid.NewGuid().ToString("N")[..12];
-        await FwStore.MigrateAsync(source, schema);
+        Assert.Contains("0010_fw_occupation_dates", await FwStore.MigrateAsync(source, schema));
         var store = new FwStore(source, schema);
         var systemId = FwWarzones.SystemsOf(FwWarzones.AmarrMinmatar)[0];
         await using (var connection = await source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             await store.SeedSystemsAsync(connection, transaction,
-                [new FwSystem(systemId, FwWarzones.AmarrMinmatar, FwFactions.AmarrEmpire, 0, 0, 0)]);
+                [new FwSystem(systemId, FwWarzones.AmarrMinmatar, FwFactions.MinmatarRepublic, 0, 0, 0)]);
+            await store.SetOccupierAsync(connection, transaction, systemId, FwFactions.AmarrEmpire, FixedNowMs);
+            await store.AddAttackerPointsAsync(connection, transaction, systemId, 1, FixedNowMs + 60_000);
             await transaction.CommitAsync();
         }
 
@@ -36,7 +38,7 @@ public partial class HostServerTests
                 return SovFwReadSnapshot.Empty with
                 {
                     FwOccupationStates = occupied.Select(system =>
-                        new FwOccupationRecord(system.WarzoneId, system.SolarSystemId, system.OccupierId)).ToArray(),
+                        new FwOccupationRecord(system.WarzoneId, system.SolarSystemId, system.OccupierId, system.OccupiedSinceMs)).ToArray(),
                 };
             },
             _ => ValueTask.FromResult<IReadOnlyDictionary<long, IReadOnlyCollection<long>>>(
@@ -55,7 +57,9 @@ public partial class HostServerTests
         var reply = Assert.IsType<Send>(await front.ReceiveAsync());
         var local = Assert.IsType<PyTuple>(Result(MarshalCodec.Decode(reply.Payload)));
         Assert.Equal(new PyInt(systemId), local.Items[0]);
-        Assert.Equal(new PyInt(FwFactions.AmarrEmpire), FwGet(FwFields(local.Items[1]), "occupierID"));
+        var occupation = FwOccupationArgs(local.Items[1]);
+        Assert.Equal(new PyInt(FwFactions.AmarrEmpire), occupation[0]);
+        Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(FixedNowMs)), occupation[4]);
     }
 
     [PgFact]
@@ -117,7 +121,7 @@ public partial class HostServerTests
         {
             FwOccupationStates =
             [
-                new(FwWarzones.AmarrMinmatar, amarrFrontline, FwFactions.AmarrEmpire),
+                new(FwWarzones.AmarrMinmatar, amarrFrontline, FwFactions.AmarrEmpire, FixedNowMs),
                 new(FwWarzones.AmarrMinmatar, minmatarFrontline, FwFactions.MinmatarRepublic),
                 new(FwWarzones.AmarrMinmatar, amarrCommand, FwFactions.AmarrEmpire),
                 new(FwWarzones.AmarrMinmatar, amarrRearguard, FwFactions.AmarrEmpire),
@@ -171,19 +175,26 @@ public partial class HostServerTests
 
         var all = Assert.IsType<PyDict>(await Call("GetAllWarzonesOccupationStates"));
         var amarrStates = Assert.IsType<PyDict>(FwGet(all, new PyInt(FwWarzones.AmarrMinmatar)));
-        Assert.Equal("FL", T(FwGet(FwFields(amarrStates, amarrFrontline), "adjacencyState")));
-        Assert.Equal("FL", T(FwGet(FwFields(amarrStates, minmatarFrontline), "adjacencyState")));
-        Assert.Equal("SL", T(FwGet(FwFields(amarrStates, amarrCommand), "adjacencyState")));
-        Assert.Equal("BL", T(FwGet(FwFields(amarrStates, amarrRearguard), "adjacencyState")));
+        var frontline = FwOccupationArgs(FwGet(amarrStates, new PyInt(amarrFrontline)));
+        Assert.Equal(new PyInt(FwFactions.AmarrEmpire), frontline[0]);
+        Assert.Equal(new PyBytes("FL"u8.ToArray()), frontline[1]);
+        Assert.Equal(new PyList([new PyInt(FwFactions.AmarrEmpire), new PyInt(FwFactions.MinmatarRepublic)]), frontline[2]);
+        Assert.Equal(new PyInt(FwFactions.AngelCartel), frontline[3]);
+        Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(FixedNowMs)), frontline[4]);
+        Assert.Equal("FL", T(FwOccupationArgs(FwGet(amarrStates, new PyInt(minmatarFrontline)))[1]));
+        Assert.Equal("SL", T(FwOccupationArgs(FwGet(amarrStates, new PyInt(amarrCommand)))[1]));
+        Assert.Equal("BL", T(FwOccupationArgs(FwGet(amarrStates, new PyInt(amarrRearguard)))[1]));
+        Assert.Same(PyNone.Instance, FwOccupationArgs(FwGet(amarrStates, new PyInt(amarrRearguard)))[4]);
 
         var uncached = Assert.IsType<PyDict>(await Call("GetAllWarzonesOccupationStatesUncached"));
         var uncachedAmarrStates = Assert.IsType<PyDict>(FwGet(uncached, new PyInt(FwWarzones.AmarrMinmatar)));
         Assert.Equal(amarrStates.Entries.Count, uncachedAmarrStates.Entries.Count);
-        Assert.Equal("SL", T(FwGet(FwFields(uncachedAmarrStates, amarrCommand), "adjacencyState")));
+        Assert.Equal("SL", T(FwOccupationArgs(FwGet(uncachedAmarrStates, new PyInt(amarrCommand)))[1]));
+        Assert.Equal(FwGet(amarrStates, new PyInt(amarrFrontline)), FwGet(uncachedAmarrStates, new PyInt(amarrFrontline)));
 
         var local = Assert.IsType<PyTuple>(await Call("GetLocalOccupationState"));
         Assert.Equal(new PyInt(amarrFrontline), local.Items[0]);
-        Assert.Equal("FL", T(FwGet(FwFields(local.Items[1]), "adjacencyState")));
+        Assert.Equal("FL", T(FwOccupationArgs(local.Items[1])[1]));
 
         hostSession!.Set("solarsystemid2", new PyInt(30_000_146));
         var outsideWarzone = Assert.IsType<PyTuple>(await Call("GetLocalOccupationState"));
@@ -191,18 +202,16 @@ public partial class HostServerTests
         Assert.Same(PyNone.Instance, outsideWarzone.Items[1]);
     }
 
-    private static PyDict FwFields(PyDict states, long systemId) =>
-        FwFields(FwGet(states, new PyInt(systemId)));
-
-    private static PyDict FwFields(PyValue state)
+    private static IReadOnlyList<PyValue> FwOccupationArgs(PyValue state)
     {
-        var obj = Assert.IsType<PyObject>(state);
-        Assert.Equal("util.KeyVal", JsSemantics.StringValue(obj.Name));
-        return Assert.IsType<PyDict>(obj.Args);
+        var obj = Assert.IsType<PyObjectEx>(state);
+        Assert.Equal(ObjectExKind.Ex1, obj.Kind);
+        var header = Assert.IsType<PyTuple>(obj.Header);
+        Assert.Equal(new PyToken("factionwarfare.occupationState.OccupationState"), header.Items[0]);
+        var args = Assert.IsType<PyTuple>(header.Items[1]).Items;
+        Assert.Equal(5, args.Count);
+        return args;
     }
-
-    private static PyValue FwGet(PyDict dict, string key) =>
-        dict.Entries.Single(entry => T(entry.Key) == key).Value;
 
     private static PyValue FwGet(PyDict dict, PyValue key) =>
         dict.Entries.Single(entry => entry.Key.Equals(key)).Value;

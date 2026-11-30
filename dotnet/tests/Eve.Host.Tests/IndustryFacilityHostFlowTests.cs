@@ -409,6 +409,13 @@ public sealed class IndustryFacilityHostFlowTests
         var fixture = new Fixture(rig, characterId, capture, session, ownsRig: false);
 
         var facility = await CallAsync(fixture, "GetFacility", new PyLong(station.Id));
+        Assert.Equal(new PyReal(0.0025), Field(facility, "tax"));
+        var listedFacilities = Assert.IsType<PyList>(await CallAsync(fixture, "GetFacilities"));
+        var listedStation = Assert.Single(listedFacilities.Items,
+            item => Field(item, "facilityID") == new PyLong(station.Id));
+        Assert.Equal(new PyReal(0.0025), Field(listedStation, "tax"));
+        var facilityTaxes = await CallAsync(fixture, "GetFacilityTaxes", new PyLong(station.Id));
+        Assert.Equal(new PyReal(0.0025), Field(facilityTaxes, "taxCorporation"));
         AssertClientCanReadSystemModifiers(facility);
         var activities = Assert.IsType<PyDict>(Field(facility, "activities"));
         foreach (var activityId in new[] { IndustryRules.Manufacturing, IndustryRules.ResearchMaterial, IndustryRules.Copying })

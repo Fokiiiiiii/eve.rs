@@ -57,9 +57,11 @@ internal sealed partial class CharacterServicesComposition
             (table, token) => sde.ReadAsync(table, cancellationToken: token),
             foundations.Content.ActiveByKindAsync,
             ReadGameStoreTableAsync,
-            now);
+            now,
+            includeClientEditorData: true);
         keeperRpcCallbacks = new Eve.Services.Core.KeeperRpcCallbacks(
             ReadCurrentDungeonAsync: CurrentDungeonPayloadAsync,
+            ReadEditorCatalogAsync: dungeonReadModel.ReadEditorCatalogAsync,
             ActivateAccelerationGateAsync: async (session, gate, cancellationToken) =>
             {
                 if (accelerationGates is null)

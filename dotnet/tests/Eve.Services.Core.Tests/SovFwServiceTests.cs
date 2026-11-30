@@ -156,10 +156,11 @@ public sealed class SovFwServiceTests
         Assert.Equal(2, all.Entries.Count);
         var amarrMinmatar = Assert.IsType<PyDict>(Get(all, new PyInt(1)));
         Assert.Single(amarrMinmatar.Entries);
-        Assert.Equal(new PyInt(500003), Get(KeyVal(amarrMinmatar.Entries[0].Value), "occupierID"));
-        Assert.Equal(new PyInt(30000142), Get(KeyVal(amarrMinmatar.Entries[0].Value), "solarSystemID"));
-        Assert.Equal(new PyInt(1), Get(KeyVal(amarrMinmatar.Entries[0].Value), "warzoneID"));
-        Assert.Equal(new PyInt(0), Get(KeyVal(amarrMinmatar.Entries[0].Value), "adjacencyState"));
+        Assert.Equal(new PyInt(30000142), amarrMinmatar.Entries[0].Key);
+        var occupation = Assert.IsType<PyObjectEx>(amarrMinmatar.Entries[0].Value);
+        Assert.Equal(Py.Tuple(new PyToken("factionwarfare.occupationState.OccupationState"),
+            Py.Tuple(new PyInt(500003), new PyStr("BL"), new PyList([new PyInt(500003), new PyInt(500002)]),
+                new PyInt(500011), PyNone.Instance)), occupation.Header);
         Assert.Single(Assert.IsType<PyDict>(Get(all, new PyInt(2))).Entries);
     }
 
@@ -174,7 +175,9 @@ public sealed class SovFwServiceTests
 
         var fromSession = Assert.IsType<PyTuple>(await fw.CallAsync(Call("GetLocalOccupationState", session: session)));
         Assert.Equal(new PyInt(30000145), fromSession.Items[0]);
-        Assert.Equal(new PyInt(500004), Get(KeyVal(fromSession.Items[1]), "occupierID"));
+        var occupation = Assert.IsType<PyObjectEx>(fromSession.Items[1]);
+        var header = Assert.IsType<PyTuple>(occupation.Header);
+        Assert.Equal(new PyInt(500004), Assert.IsType<PyTuple>(header.Items[1]).Items[0]);
 
         var fromArgument = Assert.IsType<PyTuple>(await fw.CallAsync(
             Call("GetLocalOccupationState", [new PyInt(30000999)], session)));

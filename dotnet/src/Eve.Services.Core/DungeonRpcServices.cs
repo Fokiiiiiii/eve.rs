@@ -13,7 +13,7 @@ public sealed record DungeonEditorDungeon(
 
 public sealed record DungeonEditorOption(string Name, long Id);
 
-public sealed record DungeonEditorRoom(long Id, string Name);
+public sealed record DungeonEditorRoom(long Id, string Name, IReadOnlySet<long>? ObjectIds = null);
 
 public sealed record DungeonEditorCatalog(
     IReadOnlyList<DungeonEditorDungeon> Dungeons,
@@ -45,7 +45,8 @@ public sealed record DungeonCacheSnapshot(
 
 /// <summary>The client dungeon editor RPCs, backed by SDE and optional editor data.</summary>
 public sealed class DungeonService(
-    Func<CancellationToken, ValueTask<DungeonEditorCatalog>>? readCatalog = null) : IService
+    Func<CancellationToken, ValueTask<DungeonEditorCatalog>>? readCatalog = null,
+    Func<CancellationToken, ValueTask<PyValue>>? readRoomObjectPalette = null) : IService
 {
     private readonly Func<CancellationToken, ValueTask<DungeonEditorCatalog>> _readCatalog =
         readCatalog ?? (static _ => ValueTask.FromResult(DungeonEditorCatalog.Empty));
@@ -61,6 +62,9 @@ public sealed class DungeonService(
         call.Cancellation.ThrowIfCancellationRequested();
         if (!HasMethod(call.Method))
             return PyNone.Instance;
+
+        if (call.Method == "DEGetRoomObjectPaletteData" && readRoomObjectPalette is not null)
+            return await readRoomObjectPalette(call.Cancellation).ConfigureAwait(false);
 
         var catalog = await _readCatalog(call.Cancellation).ConfigureAwait(false);
         return call.Method switch

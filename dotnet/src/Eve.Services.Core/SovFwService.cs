@@ -1,4 +1,5 @@
 using System.Globalization;
+using Eve.FactionWarfare;
 using Eve.Marshal;
 using Eve.Services;
 
@@ -55,7 +56,7 @@ public sealed record SovSkyhookWriteOperations(
     Func<ServiceCall, long, SovHubRecord, IReadOnlyList<long>, ValueTask<IReadOnlyList<long>>> DestroySkyhooksAsync,
     Func<ServiceCall, long, SovHubRecord, IReadOnlyList<long>, long?, ValueTask<IReadOnlyList<long>>> AcquireSkyhooksAsync);
 
-public sealed record FwOccupationRecord(long WarzoneId, long SolarSystemId, long OccupierId);
+public sealed record FwOccupationRecord(long WarzoneId, long SolarSystemId, long OccupierId, long? OccupiedSinceMs = null);
 
 /// <summary>Creates the EVE.js read-only sovMgr and fwWarzoneSolarsystem endpoints.</summary>
 public static class SovFwService
@@ -520,11 +521,17 @@ public sealed partial class FwWarzoneSolarsystemService
             .OrderBy(state => state.SolarSystemId);
     }
 
-    private static PyValue OccupationPayload(FwOccupationRecord state) => Py.KeyVal(
-        ("occupierID", new PyInt(state.OccupierId)),
-        ("solarSystemID", new PyInt(state.SolarSystemId)),
-        ("warzoneID", new PyInt(state.WarzoneId)),
-        ("adjacencyState", new PyInt(0)));
+    public static PyValue OccupationPayload(FwOccupationRecord state, string adjacency = "BL") => new PyObjectEx(
+        ObjectExKind.Ex1,
+        Py.Tuple(new PyToken("factionwarfare.occupationState.OccupationState"),
+            Py.Tuple(
+                new PyInt(state.OccupierId),
+                new PyStr(adjacency),
+                Py.List([.. FwWarzones.FactionsOf(state.WarzoneId).Select(id => (PyValue)new PyInt(id))]),
+                new PyInt(state.WarzoneId == FwWarzones.AmarrMinmatar ? FwFactions.AngelCartel : FwFactions.GuristasPirates),
+                state.OccupiedSinceMs is { } date ? Py.FileTimeLong(Py.FileTimeFromUnixMs(date)) : PyNone.Instance)),
+        [],
+        []);
 
     private static PyDict NumericDict(IEnumerable<KeyValuePair<long, PyValue>> entries) => new(
         [.. entries.Select(entry => new KeyValuePair<PyValue, PyValue>(new PyInt(entry.Key), entry.Value))]);

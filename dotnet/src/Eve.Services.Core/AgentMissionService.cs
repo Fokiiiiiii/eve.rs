@@ -46,7 +46,8 @@ public sealed record AgentMissionRpcCallbacks(
     Func<long, long?, CancellationToken, ValueTask<PyValue?>>? ReadDungeonShipRestrictions = null,
     Func<long, long, CancellationToken, ValueTask<PyValue?>>? ReadInfoServiceDetails = null,
     Func<ClientSession, AgentMissionTravelTarget, bool, double, CancellationToken, ValueTask>? TravelToLocation = null,
-    Func<ClientSession, long, CancellationToken, ValueTask>? WarpToAgentInSpace = null);
+    Func<ClientSession, long, CancellationToken, ValueTask>? WarpToAgentInSpace = null,
+    Func<long, bool>? IsKnownMissionContent = null);
 
 // Readers return persisted character mission state, character-owned bookmark records,
 // and the character's already-resolved seven-field research rows. They never write.
@@ -209,7 +210,12 @@ public sealed class AgentMissionService(
             : null;
         call.Cancellation.ThrowIfCancellationRequested();
         if (mission is not null) return MissionViews.Keywords(agent, mission);
-        var missionName = MissionContentName(call.Args.Count > 0 ? call.Arg(0) : null);
+        var content = call.Args.Count > 0 ? call.Arg(0) : null;
+        var contentId = Positive(content);
+        if (contentId > 0 && rpcCallbacks?.IsKnownMissionContent?.Invoke(contentId) == true &&
+            agent.SolarSystemId is > 0)
+            return MissionViews.DungeonKeywords(agent.SolarSystemId.Value);
+        var missionName = MissionContentName(content);
         return MissionViews.Keywords(agent, missionName);
     }
 

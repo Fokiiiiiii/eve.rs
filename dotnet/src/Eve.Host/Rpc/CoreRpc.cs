@@ -136,7 +136,10 @@ internal sealed partial class CharacterServicesComposition
                 },
                 ReadCorporationFactionIdAsync: ReadCorporationWarFactionAsync,
                 ReadAllowedFactionsAsync: async (corporationId, cancellationToken) =>
-                    Eve.Services.Corporations.CorporationWire.AllowedEnlistmentFactions(await corporations.GetAsync(corporationId, cancellationToken)),
+                    await corporations.GetAsync(corporationId, cancellationToken) is { } corporation
+                        ? Eve.Services.Corporations.CorporationWire.AllowedEnlistmentFactions(corporation)
+                            ?? Eve.FactionWarfare.FwFactions.DirectEnlistment
+                        : [],
                 SetAllowedFactionsAsync: async (characterId, corporationId, factions, cancellationToken) =>
                     await corporations.SetFactionWarfareAllowedEnlistmentFactionsAsync(characterId, corporationId, factions, cancellationToken),
                 SaveCharacterStateAsync: async (characterId, factionId, cooldown, cancellationToken) =>

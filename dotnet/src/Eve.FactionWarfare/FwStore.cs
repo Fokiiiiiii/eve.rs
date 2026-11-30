@@ -5,7 +5,7 @@ namespace Eve.FactionWarfare;
 
 /// <summary>An occupied system: its warzone, occupier, LP pool and the victory points of the occupier's enemy.</summary>
 public sealed record FwSystem(long SolarSystemId, long WarzoneId, long OccupierId, long LpPool, long AttackerPoints, long UpdatedMs,
-    long ControlBunkerId = 0, long PendingOccupierId = 0, long PendingCaptureMs = 0);
+    long ControlBunkerId = 0, long PendingOccupierId = 0, long PendingCaptureMs = 0, long? OccupiedSinceMs = null);
 
 public sealed record FwControlBunkerTransition(FwSystem Previous, FwSystem Current, bool Captured);
 
@@ -28,7 +28,7 @@ public sealed partial class FwStore
     public const int CorporationKind = 1;
     public const int AllianceKind = 2;
 
-    private const string SystemColumns = "solar_system_id, warzone_id, occupier_id, lp_pool, attacker_points, updated_ms, control_bunker_id, pending_occupier_id, pending_capture_ms";
+    private const string SystemColumns = "solar_system_id, warzone_id, occupier_id, lp_pool, attacker_points, updated_ms, control_bunker_id, pending_occupier_id, pending_capture_ms, occupied_since_ms";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -137,11 +137,9 @@ public sealed partial class FwStore
             previous.PendingOccupierId == FwFactions.OccupationEnemyOf(previous.OccupierId);
         if (captured)
         {
-            await Sql.ExecuteAsync(connection, transaction, Q(
-                "UPDATE {schema}.fw_systems SET occupier_id = $2, lp_pool = 0, attacker_points = 0, pending_occupier_id = 0, pending_capture_ms = 0, updated_ms = $3 WHERE solar_system_id = $1"),
-                cancellationToken, solarSystemId, previous.PendingOccupierId, nowMs);
+            await SetOccupierAsync(connection, transaction, solarSystemId, previous.PendingOccupierId, nowMs, cancellationToken);
             return new FwControlBunkerTransition(previous,
-                previous with { OccupierId = previous.PendingOccupierId, LpPool = 0, AttackerPoints = 0, PendingOccupierId = 0, PendingCaptureMs = 0, UpdatedMs = nowMs }, true);
+                previous with { OccupierId = previous.PendingOccupierId, LpPool = 0, AttackerPoints = 0, PendingOccupierId = 0, PendingCaptureMs = 0, UpdatedMs = nowMs, OccupiedSinceMs = nowMs }, true);
         }
         await Sql.ExecuteAsync(connection, transaction, Q(
             "UPDATE {schema}.fw_systems SET pending_occupier_id = 0, pending_capture_ms = 0, updated_ms = $2 WHERE solar_system_id = $1"),
@@ -333,7 +331,7 @@ public sealed partial class FwStore
     public Task SetOccupierAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, long occupierId, long nowMs,
         CancellationToken cancellationToken = default) =>
         Sql.ExecuteAsync(connection, transaction, Q(
-            "UPDATE {schema}.fw_systems SET occupier_id = $2, attacker_points = 0, lp_pool = 0, pending_occupier_id = 0, pending_capture_ms = 0, updated_ms = $3 WHERE solar_system_id = $1"),
+            "UPDATE {schema}.fw_systems SET occupied_since_ms = CASE WHEN occupier_id <> $2 THEN $3 ELSE occupied_since_ms END, occupier_id = $2, attacker_points = 0, lp_pool = 0, pending_occupier_id = 0, pending_capture_ms = 0, updated_ms = $3 WHERE solar_system_id = $1"),
             cancellationToken, solarSystemId, occupierId, nowMs);
 
     /// <summary>Adds victory points to the attacking side of an occupied system (null when the system is not occupied).</summary>
@@ -417,5 +415,5 @@ public sealed partial class FwStore
 
     private static FwSystem ReadSystem(NpgsqlDataReader reader) =>
         new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5),
-            reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8));
+            reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.IsDBNull(9) ? null : reader.GetInt64(9));
 }

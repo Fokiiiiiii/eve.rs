@@ -226,7 +226,7 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
     private IReadOnlyList<long> GetFallbackAllowedFactions(long corporationId)
     {
         lock (_gate)
-            return _allowedFactions.GetValueOrDefault(corporationId, []);
+            return _allowedFactions.GetValueOrDefault(corporationId, corporationId > 0 ? FwFactions.DirectEnlistment : []);
     }
 
     private bool SetFallbackAllowedFactions(long corporationId, IReadOnlyList<long> factions)

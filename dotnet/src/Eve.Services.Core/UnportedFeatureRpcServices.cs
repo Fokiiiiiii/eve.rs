@@ -101,11 +101,15 @@ public sealed record KeeperRpcCallbacks(
     Func<ClientSession, PyValue, CancellationToken, ValueTask<PyValue?>>? ActivateAccelerationGateAsync = null,
     Func<ClientSession, CancellationToken, ValueTask<PyValue?>>? ReadCurrentDungeonAsync = null,
     Func<long, long, CancellationToken, ValueTask<long?>>? ReadOperationSpawnpointSolarSystemAsync = null,
-    Func<ClientSession, long, long, CancellationToken, ValueTask<bool>>? IsOperationSiteAsync = null);
+    Func<ClientSession, long, long, CancellationToken, ValueTask<bool>>? IsOperationSiteAsync = null,
+    Func<CancellationToken, ValueTask<DungeonEditorCatalog>>? ReadEditorCatalogAsync = null);
 
 [Service("keeper")]
 public sealed partial class KeeperService(KeeperRpcCallbacks? callbacks = null)
 {
+    private readonly Func<CancellationToken, ValueTask<DungeonEditorCatalog>>? _readEditorCatalog =
+        callbacks?.ReadEditorCatalogAsync;
+
     [Method("ActivateAccelerationGate")]
     public async ValueTask<PyValue> ActivateAccelerationGate(ServiceCall call)
     {
@@ -124,9 +128,6 @@ public sealed partial class KeeperService(KeeperRpcCallbacks? callbacks = null)
             ? await read(call.Session, call.Cancellation).ConfigureAwait(false) ?? PyNone.Instance
             : PyNone.Instance;
     }
-
-    [Method("GetLevelEditor")]
-    public PyValue GetLevelEditor(ServiceCall call) => PyNone.Instance;
 
     [Method("GetOperationSpawnpointSolarSystem")]
     public async ValueTask<PyValue> GetOperationSpawnpointSolarSystem(ServiceCall call)

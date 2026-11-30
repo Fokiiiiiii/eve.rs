@@ -93,11 +93,16 @@ public class CorporationTests
         var founder = await rig.CharacterAsync("FW Policy Founder");
         var corporation = await rig.Store.CreateAsync(founder, Request("FW Policy", "FWP"), "fw-policy");
         await rig.Store.UpdateSettingsAsync(founder, corporation.Id, "{\"fw\":{\"existing\":true}}");
+        Assert.Null(Eve.Services.Corporations.CorporationWire.AllowedEnlistmentFactions((await rig.Store.GetAsync(corporation.Id))!));
 
         Assert.True(await rig.Store.SetFactionWarfareAllowedEnlistmentFactionsAsync(founder, corporation.Id, [500001, 500002]));
         var settings = (await rig.Store.GetAsync(corporation.Id))!.Settings;
         Assert.True(settings.GetProperty("fw").GetProperty("existing").GetBoolean());
         Assert.Equal([500001L, 500002L], settings.GetProperty("fw").GetProperty("allowedEnlistmentFactions").EnumerateArray().Select(value => value.GetInt64()));
+        Assert.True(await rig.Store.SetFactionWarfareAllowedEnlistmentFactionsAsync(founder, corporation.Id, []));
+        var cleared = Eve.Services.Corporations.CorporationWire.AllowedEnlistmentFactions((await rig.Store.GetAsync(corporation.Id))!);
+        Assert.NotNull(cleared);
+        Assert.Empty(cleared);
     }
 
     [PgFact]

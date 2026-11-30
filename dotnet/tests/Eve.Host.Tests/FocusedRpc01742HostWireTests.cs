@@ -11,6 +11,50 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public async Task Content_account_binds_a_level_editor_and_can_browse_installed_rooms()
+    {
+        const int dungeonId = 6001;
+        var catalog = DungeonEditorCatalog.Empty with
+        {
+            RoomsByDungeonId = new Dictionary<long, IReadOnlyList<DungeonEditorRoom>>
+            {
+                [dungeonId] = [new(501, "Entrance"), new(502, "Depot")],
+            },
+        };
+        Start(configure: registry => registry.Register(new KeeperService(new KeeperRpcCallbacks(
+            ReadEditorCatalogAsync: _ => ValueTask.FromResult(catalog)))), sessionOpened: session =>
+        {
+            session.UserId = 1;
+            session.CharacterId = 42;
+            session.Set("accountRole", new PyLong(GameMasterRoles.Content));
+        });
+        var (front, open) = await OpenFrontAsync();
+        var reference = Assert.IsType<PySubStruct>(
+            await HostRpcAsync(front, open, 1, "keeper", "GetLevelEditor"));
+        var oid = Assert.Single(BoundObjects.Registrations(reference)).Oid;
+
+        async Task<PyValue?> Call(long id, string method, params PyValue[] args)
+        {
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
+                Packets.BoundCall(open, id, oid, method, new PyTuple(args), ClientKwargs()))));
+            var packet = MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload);
+            Assert.Equal(MachoMessage.CallRsp, Assert.IsType<MachoPacket>(MachoPacket.Decode(packet)).Type);
+            return Result(packet);
+        }
+
+        Assert.Same(PyNone.Instance, await Call(2, "Bind"));
+        Assert.Same(PyNone.Instance, await Call(3, "GetCurrentlyEditedRoomID"));
+        Assert.Same(PyNone.Instance, await Call(4, "EditDungeon", new PyInt(dungeonId), new PyInt(501)));
+        Assert.Same(PyNone.Instance, await Call(5, "GotoRoom", new PyInt(502)));
+        Assert.Equal(new PyInt(502), await Call(6, "GetCurrentlyEditedRoomID"));
+        var secondReference = Assert.IsType<PySubStruct>(
+            await HostRpcAsync(front, open, 7, "keeper", "GetLevelEditor"));
+        Assert.Equal(oid, Assert.Single(BoundObjects.Registrations(secondReference)).Oid);
+        Assert.Same(PyNone.Instance, await Call(8, "Reset"));
+        Assert.Same(PyNone.Instance, await Call(9, "GetCurrentlyEditedRoomID"));
+    }
+
+    [Fact]
     public async Task Keeper_and_localization_RPCs_return_the_EveJS_shapes_through_host_registration()
     {
         Start(sessionOpened: session => session.Set("accountRole", new PyLong(GameMasterRoles.Staff)));

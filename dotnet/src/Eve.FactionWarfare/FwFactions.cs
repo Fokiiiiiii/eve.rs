@@ -17,6 +17,8 @@ public static class FwFactions
     /// <summary>The four occupier factions, in the SDE order.</summary>
     public static IReadOnlyList<long> Occupiers { get; } = [CaldariState, MinmatarRepublic, AmarrEmpire, GallenteFederation];
 
+    public static IReadOnlyList<long> DirectEnlistment { get; } = [.. Occupiers, GuristasPirates, AngelCartel];
+
     /// <summary>The two sides' fighting pairs: the occupation pairs (Amarr-Minmatar, Caldari-Gallente) and the insurgency pairs (Angel and Guristas against the occupiers).</summary>
     private static readonly (long A, long B)[] EnemyPairs =
     [

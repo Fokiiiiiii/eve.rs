@@ -159,7 +159,7 @@ public sealed class MissionStaticCatalog
     /// <summary>
     /// The journal text IDs of the epic arc missions, by message type. The build has no such IDs (see
     /// <see cref="MissionDataGaps.EpicJournalText"/>), so each type maps to an empty object: the client finds no
-    /// text for a mission and shows none, instead of an invented ID.
+    /// text for a mission from the SDE alone. The Host uses the client export when available.
     /// </summary>
     public JsonObject EpicArcMessageMaps
     {
@@ -441,7 +441,7 @@ public static class MissionDataGaps
         "The official build links no basic, storyline, research, factional-warfare, heraldry, career, tutorial or event agent to a mission. Its only agent-to-mission table is epicArcs, so these agents answer no plausible missions.";
 
     public const string EpicJournalText =
-        "The official build has no journal text IDs for epic arcs (the reference's messages.epicMission.journalText.* keys are not in it). The client shows no chapter titles.";
+        "The official build has no journal text IDs for epic arcs. The Host reads messages.epicMission.journalText.* from the client export.";
 
     public const string Standings =
         "The official build has no LP reward per mission and no LP store standing requirement. The LP store offers come from the loyalty-store source (the agents track), not from the mission data.";

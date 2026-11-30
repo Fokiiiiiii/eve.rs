@@ -151,6 +151,9 @@ public sealed record MissionStandingGain(long EntityId, double Amount, bool Dimi
     public double DeltaFrom(double current) => Diminishing
         ? (Amount < 0 ? 10 + current : 10 - current) * Amount
         : Amount;
+
+    public double ResultingStanding(double current) =>
+        Math.Clamp(Math.Floor((current + DeltaFrom(current)) * 1000d + 0.5d) / 1000d, -10d, 10d);
 }
 
 /// <summary>
@@ -388,13 +391,7 @@ public sealed class MissionDungeonRuntime(
                 AgentMissionBonusRefType, $"Agent mission time bonus: {mission.NameEn}",
                 $"agent-mission:{owner}:{record.Content.MissionId}:{rewardKey}:bonus"));
 
-        var standingMessage = string.IsNullOrWhiteSpace(mission.NameEn) ? "Agent mission standing" : mission.NameEn;
-        var gains = mission.ExtraStandings.Select(item => new MissionStandingGain(item.Id, item.Value / 10, false, standingMessage)).ToList();
-        if (gains.Count == 0 && basic is not null && place is not null)
-        {
-            gains.Add(new MissionStandingGain(record.AgentId, basic.AgentIncrease, true, standingMessage));
-            gains.Add(new MissionStandingGain(place.CorporationId, basic.CorporationIncrease, true, standingMessage));
-        }
+        var gains = AgentMissionStandingRules.CompletionGainsFor(mission, record.AgentId, place?.CorporationId, basic);
         var lp = 0L;
         var issuerCorporationId = place?.CorporationId ?? 0;
         if (place is not null && !record.Content.Important && issuerCorporationId > 0)

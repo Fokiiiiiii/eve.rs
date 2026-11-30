@@ -252,6 +252,14 @@ public static class MissionViews
             agent.AgentTypeId, agent.MissionKind, agent.MissionTypeLabel))),
     ]);
 
+    public static PyDict DungeonKeywords(long systemId) => new(
+    [
+        Field("dungeonSolarSystemID", new PyInt(systemId)),
+        Field("dungeonLocationID", new PyInt(systemId)),
+        Field("rewardTypeID", new PyInt(29)),
+        Field("rewardQuantity", new PyInt(0)),
+    ]);
+
     public static PyDict Keywords(AgentMissionAgentData agent, HeldMissionView view)
     {
         var fields = new List<KeyValuePair<PyValue, PyValue>>
@@ -264,27 +272,34 @@ public static class MissionViews
         if (view.Courier is { } courier)
         {
             fields.Add(Field("location", new PyInt(courier.Pickup.Id)));
+            fields.Add(Field("objectiveLocationID", new PyInt(courier.Pickup.Id)));
+            fields.Add(Field("objectiveLocationSystemID", new PyInt(courier.Pickup.SolarSystemId)));
             fields.Add(Field("objectiveDestinationID", new PyInt(courier.Dropoff.Id)));
+            fields.Add(Field("objectiveDestinationSystemID", new PyInt(courier.Dropoff.SolarSystemId)));
             fields.Add(Field("quantity", new PyInt(courier.Quantity)));
+            fields.Add(Field("objectiveQuantity", new PyInt(courier.Quantity)));
             fields.Add(Field("typeID", new PyInt(courier.TypeId)));
+            fields.Add(Field("objectiveTypeID", new PyInt(courier.TypeId)));
         }
         else if (view.Fetch is { } fetch)
         {
             fields.Add(Field("location", new PyInt(fetch.Station.Id)));
+            fields.Add(Field("objectiveLocationID", new PyInt(fetch.Station.Id)));
+            fields.Add(Field("objectiveLocationSystemID", new PyInt(fetch.Station.SolarSystemId)));
             fields.Add(Field("objectiveDestinationID", new PyInt(fetch.Station.Id)));
             fields.Add(Field("quantity", new PyInt(fetch.Quantity)));
+            fields.Add(Field("objectiveQuantity", new PyInt(fetch.Quantity)));
             fields.Add(Field("typeID", new PyInt(fetch.TypeId)));
+            fields.Add(Field("objectiveTypeID", new PyInt(fetch.TypeId)));
         }
-        if (view.Mission.Kill?.DungeonId is not null && view.DungeonLocation is { SolarSystemId: > 0 } dungeon)
+        var systemId = view.DungeonLocation?.SolarSystemId ?? agent.SolarSystemId;
+        if (view.Courier is null && (view.Fetch is null || view.Mission.Kill?.DungeonId is > 0) && systemId is > 0)
         {
-            fields.Add(Field("dungeonSolarSystemID", new PyInt(dungeon.SolarSystemId)));
-            fields.Add(Field("dungeonLocationID", new PyInt(dungeon.SolarSystemId)));
+            fields.Add(Field("dungeonSolarSystemID", new PyInt(systemId.Value)));
+            fields.Add(Field("dungeonLocationID", new PyInt(systemId.Value)));
         }
-        if (view.Mission.Reward is { RewardTypeId: > 0, RewardQuantity: > 0 } reward)
-        {
-            fields.Add(Field("rewardTypeID", new PyInt(reward.RewardTypeId!.Value)));
-            fields.Add(Field("rewardQuantity", new PyInt(reward.RewardQuantity)));
-        }
+        fields.Add(Field("rewardTypeID", new PyInt(view.Mission.Reward?.RewardTypeId ?? 29)));
+        fields.Add(Field("rewardQuantity", new PyInt(Math.Max(0L, view.Mission.Reward?.RewardQuantity ?? 0))));
         return new PyDict(fields);
     }
 }

@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Eve.Universe;
 
 namespace Eve.Services.Core;
@@ -21,6 +22,20 @@ public static class ClientMissionMessages
     /// <summary>The missions file of the client data (see <see cref="ClientStaticData"/>).</summary>
     public static Stream Open(string? directory) =>
         ClientStaticData.Open(typeof(ClientMissionMessages).Assembly, directory, "native/missions.jsonl.gz", "client-missions.jsonl.gz");
+
+    public static JsonObject EpicArcJournalMaps(IReadOnlyDictionary<long, IReadOnlyDictionary<string, long>> messages)
+    {
+        var maps = new JsonObject();
+        foreach (var messageType in MissionDataGaps.EpicJournalMessageTypes)
+        {
+            var byMission = new JsonObject();
+            foreach (var (missionId, ids) in messages)
+                if (ids.TryGetValue(messageType, out var id) && id > 0)
+                    byMission[missionId.ToString(System.Globalization.CultureInfo.InvariantCulture)] = id;
+            maps[messageType] = byMission;
+        }
+        return maps;
+    }
 
     /// <summary>The message IDs by mission ID (message key to localization ID). A row without a <c>messages</c> object is skipped and counted.</summary>
     public static (IReadOnlyDictionary<long, IReadOnlyDictionary<string, long>> Messages, int Skipped) Parse(Stream gzipped)

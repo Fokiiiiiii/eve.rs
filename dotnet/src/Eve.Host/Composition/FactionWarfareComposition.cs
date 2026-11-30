@@ -42,7 +42,8 @@ internal sealed partial class CharacterServicesComposition
         var occupied = await factionWarfare.OccupiedSystemsAsync(call.Cancellation);
         return snapshot with
         {
-            FwOccupationStates = occupied.Select(system => new Eve.Services.Core.FwOccupationRecord(system.WarzoneId, system.SolarSystemId, system.OccupierId)).ToArray(),
+            FwOccupationStates = occupied.Select(system => new Eve.Services.Core.FwOccupationRecord(
+                system.WarzoneId, system.SolarSystemId, system.OccupierId, system.OccupiedSinceMs)).ToArray(),
         };
     }
 

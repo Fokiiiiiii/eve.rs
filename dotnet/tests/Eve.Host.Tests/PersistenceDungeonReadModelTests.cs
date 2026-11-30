@@ -13,6 +13,40 @@ namespace Eve.Host.Tests;
 public sealed class PersistenceDungeonReadModelTests
 {
     [Fact]
+    public async Task Dungeon_room_palette_lists_placeable_SDE_types_by_named_group()
+    {
+        Task<IReadOnlyList<SdeRow>> ReadSde(string table, CancellationToken _) =>
+            Task.FromResult<IReadOnlyList<SdeRow>>(table switch
+            {
+                "groups" =>
+                [
+                    Row(10, """{"categoryID":2,"name":{"en":"Gate"}}"""),
+                    Row(19, """{"categoryID":7,"name":{"en":"Module"}}"""),
+                ],
+                "types" =>
+                [
+                    Row(101, """{"groupID":10,"name":{"en":"Jump Gate"}}"""),
+                    Row(102, """{"groupID":10,"name":{"en":"Acceleration Gate"}}"""),
+                    Row(191, """{"groupID":19,"name":{"en":"Module Type"}}"""),
+                ],
+                _ => [],
+            });
+        var model = new PersistenceDungeonReadModel(ReadSde,
+            (_, _) => Task.FromResult<IReadOnlyList<ContentInstance>>([]),
+            (_, _) => Task.FromResult(new JsonObject()), () => 0);
+        var service = new DungeonService(model.ReadEditorCatalogAsync, model.ReadRoomObjectPaletteAsync);
+        var result = await service.CallAsync(Request("DEGetRoomObjectPaletteData"));
+        var palette = Assert.IsType<PyDict>(MarshalCodec.Decode(MarshalCodec.Encode(result)));
+        var group = Assert.Single(palette.Entries);
+        Assert.Equal(Py.Tuple(new PyInt(10), new PyBytes("Gate"u8.ToArray())), group.Key);
+        Assert.Equal(new PyList(
+        [
+            Py.Tuple(new PyInt(101), new PyBytes("Jump Gate"u8.ToArray())),
+            Py.Tuple(new PyInt(102), new PyBytes("Acceleration Gate"u8.ToArray())),
+        ]), group.Value);
+    }
+
+    [Fact]
     public async Task SDE_catalog_and_active_content_and_dungeon_state_feed_the_client_services()
     {
         const long systemId = 30000142;

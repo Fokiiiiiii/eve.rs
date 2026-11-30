@@ -36,6 +36,16 @@ public class MissionViewsTests
         Assert.Equal(1, skipped);
     }
 
+    [Fact]
+    public void Epic_journal_message_maps_use_the_embedded_client_localization_ids()
+    {
+        var (messages, _) = ClientMissionMessages.Parse(ClientMissionMessages.Open(null));
+        var journal = ClientMissionMessages.EpicArcJournalMaps(messages);
+        Assert.Equal(140784, journal["messages.epicMission.journalText.chapterTitle"]!["14117"]!.GetValue<long>());
+        Assert.Equal(140983, journal["messages.epicMission.journalText.inProgressMessage"]!["14117"]!.GetValue<long>());
+        Assert.Equal(140853, journal["messages.epicMission.journalText.completedMessage"]!["14117"]!.GetValue<long>());
+    }
+
     private const string KillStep = """
         {"_key": 9301, "name": {"en": "Kill Step"}, "nameID": 57289, "factionID": 500021,
          "killMission": {"dungeonID": 3509, "objectiveQuantity": 0},
@@ -44,6 +54,24 @@ public class MissionViewsTests
 
     private static MissionStatic Kill() => MissionStaticCatalog.FromRows(3405148,
         [new SdeRow(9301, JsonDocument.Parse(KillStep).RootElement.Clone())], []).Mission(9301)!;
+
+    [Fact]
+    public void Standing_preview_uses_completion_deltas_for_the_owners_the_client_accepts()
+    {
+        var agent = new AgentMissionAgentData(
+            2, 2, 24, 3, null, 1_000_036, false, false, null, false, "encounter", "Encounter",
+            null, null, null, 30_000_165, null, null, null, FactionId: 500_001);
+        var mission = Kill() with { ExtraStandings = [(500_001, 1.25), (500_002, -1.25)] };
+        var gain = Assert.Single(AgentMissionStandingRules.PreviewGainsFor(mission, agent, null));
+        Assert.Equal(500_001, gain.EntityId);
+        Assert.Equal(4.125, gain.ResultingStanding(4), 6);
+
+        var basic = new ApproximateMissionBasicReward(100, 0.01, 0.02);
+        var basicGains = AgentMissionStandingRules.PreviewGainsFor(Kill() with { Reward = null }, agent, basic);
+        Assert.Equal(2, basicGains.Count);
+        Assert.Equal(4.06, Assert.Single(basicGains, item => item.EntityId == agent.AgentId).ResultingStanding(4), 6);
+        Assert.Equal(4.12, Assert.Single(basicGains, item => item.EntityId == agent.CorporationId).ResultingStanding(4), 6);
+    }
 
     [Fact]
     public void The_briefing_of_a_held_mission_carries_its_title_and_briefing_IDs()

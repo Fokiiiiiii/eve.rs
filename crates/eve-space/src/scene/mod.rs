@@ -1169,6 +1169,8 @@ impl Scene {
             removed.extend(self.pilots.iter().filter_map(|(&session, pilot)| {
                 crate::npc::is_npc_session(session).then_some(pilot.ship.spec.ship_id)
             }));
+            // The scene is being discarded: dropping the NPCs here keeps a second call empty.
+            self.pilots.retain(|&session, _| !crate::npc::is_npc_session(session));
         }
         removed
             .into_iter()

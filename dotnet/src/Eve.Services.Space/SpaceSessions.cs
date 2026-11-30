@@ -385,6 +385,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     // NPC death finishers run on separate tasks; keep synchronous event subscribers serialized.
     private readonly object _npcDestroyedGate = new();
+    private readonly ConcurrentDictionary<long, byte> _pendingNpcKills = new();
 
     /// <summary>
     /// An NPC the host spawned was destroyed. Raised on a thread of the host after its wreck and bounty were done, so a handler should be quick (or hand its work on) and must not
@@ -1376,9 +1377,19 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     when destroyed.SessionId >= SimUnpilotedSessionBase && destroyed.SessionId < SimNpcSessionBase:
                     Background(() => FinishPersistedCombatLogoffShipDeathAsync(destroyed));
                     break;
-                case SimDestroyed destroyed when _npcShips.TryRemove(destroyed.ShipId, out var npc):
+                case SimDestroyed destroyed when _npcShips.ContainsKey(destroyed.ShipId):
+                    _pendingNpcKills.TryAdd(destroyed.ShipId, 0);
+                    if (!_npcShips.TryRemove(destroyed.ShipId, out var npc))
+                    {
+                        _pendingNpcKills.TryRemove(destroyed.ShipId, out _);
+                        break;
+                    }
                     ForgetLockedTarget(destroyed.ShipId);
-                    Background(() => FinishNpcDeathAsync(npc, destroyed));
+                    Background(async () =>
+                    {
+                        try { await FinishNpcDeathAsync(npc, destroyed); }
+                        finally { _pendingNpcKills.TryRemove(destroyed.ShipId, out _); }
+                    });
                     break;
                 // an NPC the simulation keeps (a Pochven sentry or fighter): no profile here, so its type's bounty in the static data pays the last blow
                 case SimDestroyed destroyed when destroyed.SessionId >= SimNpcSessionBase:

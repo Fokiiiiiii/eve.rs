@@ -5667,6 +5667,46 @@ fn a_spawned_npc_remains_registered_until_its_retained_scene_is_discarded() {
 }
 
 #[test]
+fn unloading_a_public_scene_reports_live_npcs_even_without_a_damageable_registration() {
+    use crate::scene::tests::{ARRIVAL_GATE, NEAR_GATE};
+
+    let scene = SceneKey::solar_system(SYSTEM);
+    let npc_id = 980_050_000_002;
+    for jump in [false, true] {
+        let mut sim = gated_sim();
+        sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+        let position = beside_the_player(&mut sim);
+        let spawned = sim.handle(spawn(6, SYSTEM, npc_id, position), NOON).unwrap();
+        assert!(matches!(spawned.first(), Some(Message::SpawnReply { outcome: Ok(_), .. })));
+
+        // Keep the NPC in space but omit it from the damageable registry.
+        let resident = sim.scenes.get_mut(&scene).unwrap();
+        assert!(resident.sim_damageable_entities.remove(&npc_id));
+        assert!(resident.session_of(npc_id).is_some());
+
+        let messages = if jump {
+            sim.handle(jump_command(NEAR_GATE, ARRIVAL_GATE), NOON).unwrap();
+            sim.poll(NOON + 4 * SECOND)
+        } else {
+            sim.handle(Message::Leave { session_id: SESSION, why: 1 }, NOON).unwrap()
+        };
+
+        assert!(!sim.scenes.contains_key(&scene), "scene survived unload (jump={jump})");
+        let removed = Message::DamageableEntityRemoved { solar_system_id: SYSTEM, entity_id: npc_id };
+        assert_eq!(
+            messages.iter().filter(|message| **message == removed).count(),
+            1,
+            "expected one removal, got {messages:?} (jump={jump})"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| matches!(message, Message::Destroyed { ship_id, .. } if *ship_id == npc_id))
+        );
+    }
+}
+
+#[test]
 fn sim_damageable_profile_messages_round_trip_through_scene_removal() {
     let mut simulation = undocked();
     let entity_id = 77_777_777;

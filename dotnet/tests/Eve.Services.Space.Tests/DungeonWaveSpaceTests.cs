@@ -113,6 +113,7 @@ public sealed class DungeonWaveSpaceTests
         var current = await waves.Director.StartForSystemAsync(systemId, [0, 0, 0], 2173, "current", DungeonWaveDirector.Lifetime);
         Assert.True(current.Started, current.Refusal);
 
+        rig.Now += (long)DungeonWaveDirector.Sweep.TotalMilliseconds;
         await waves.RunAsync();
 
         var ships = rig.Sim.Heard.OfType<SimSpawn>().Select(spawn => spawn.Ship.ShipId).ToArray();
@@ -124,6 +125,75 @@ public sealed class DungeonWaveSpaceTests
         }
         await waves.RunAsync();
         Assert.Single(Completed(rig));
+    }
+
+    [PgFact]
+    public async Task Reloading_a_scene_restores_the_remaining_wave_npcs_and_their_kills_complete_it()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var cleanup = rig;
+        await rig.UseBusAsync();
+        var waves = await WaveRuntime.CreateAsync(rig);
+        var systemId = (int)session.GetInt("solarsystemid2")!.Value;
+        var start = await waves.Director.StartAsync(character.CharacterId, systemId, [0, 0, 0], 2173);
+        Assert.True(start.Started, start.Refusal);
+        await waves.RunAsync();
+
+        var ships = rig.Sim.Heard.OfType<SimSpawn>().Select(spawn => spawn.Ship.ShipId).ToArray();
+        Assert.Equal(8, ships.Length);
+        var sessionId = (ulong)session.SessionId;
+        rig.Sim.Report(new SimDestroyed(sessionId, ships[0], 0, [0, 0, 0], [1, 0, 0], 1, 0));
+        await waves.RunAsync();
+
+        rig.Sim.Say(new SimDocked(sessionId, Rig.Station, SimCondition.Full));
+        await Rig.UntilAsync(() => session.GetInt("stationid") == Rig.Station);
+        var spawner = new SpaceDungeonNpcs(rig.Space);
+        foreach (var ship in ships.Skip(1))
+        {
+            Assert.True(spawner.IsNpcTracked(systemId, ship));
+            rig.Sim.Say(new SimDamageableEntityRemoved(systemId, ship));
+            Assert.False(spawner.IsNpcTracked(systemId, ship));
+        }
+        rig.Now += (long)DungeonWaveDirector.Sweep.TotalMilliseconds;
+        await waves.RunAsync();
+        Assert.Equal(8, rig.Sim.Heard.OfType<SimSpawn>().Count());
+
+        var oid = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", oid, new Eve.Marshal.PyLong(session.GetInt("shipid")!.Value), Eve.Marshal.PyBool.False);
+        rig.Now += (long)DungeonWaveDirector.Sweep.TotalMilliseconds;
+        await waves.RunAsync();
+
+        var restored = rig.Sim.Heard.OfType<SimSpawn>().Skip(8).Select(spawn => spawn.Ship.ShipId).ToArray();
+        Assert.Equal(7, restored.Length);
+        Assert.Empty(restored.Intersect(ships));
+        foreach (var ship in restored)
+            rig.Sim.Report(new SimDestroyed(sessionId, ship, 0, [0, 0, 0], [1, 0, 0], 1, 0));
+        await waves.RunAsync();
+        Assert.Single(Completed(rig));
+    }
+
+    [PgFact]
+    public async Task Reentering_a_retained_scene_does_not_duplicate_its_wave_npcs()
+    {
+        var (rig, _, session) = await InSpaceAsync();
+        await using var cleanup = rig;
+        await rig.UseBusAsync();
+        var waves = await WaveRuntime.CreateAsync(rig);
+        var systemId = (int)session.GetInt("solarsystemid2")!.Value;
+        var start = await waves.Director.StartForSystemAsync(systemId, [0, 0, 0], 2173, "retained-scene", DungeonWaveDirector.Lifetime);
+        Assert.True(start.Started, start.Refusal);
+        await waves.RunAsync();
+        Assert.Equal(8, rig.Sim.Heard.OfType<SimSpawn>().Count());
+
+        // A retained scene does not send removal notices when its last pilot leaves.
+        rig.Sim.Say(new SimDocked((ulong)session.SessionId, Rig.Station, SimCondition.Full));
+        await Rig.UntilAsync(() => session.GetInt("stationid") == Rig.Station);
+        var oid = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", oid, new Eve.Marshal.PyLong(session.GetInt("shipid")!.Value), Eve.Marshal.PyBool.False);
+        rig.Now += (long)DungeonWaveDirector.Sweep.TotalMilliseconds;
+        await waves.RunAsync();
+
+        Assert.Equal(8, rig.Sim.Heard.OfType<SimSpawn>().Count());
     }
 
     private static List<(string Topic, string Json)> Announced(Rig rig, string topic)    {

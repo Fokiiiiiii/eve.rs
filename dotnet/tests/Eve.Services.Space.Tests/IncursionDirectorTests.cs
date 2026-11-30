@@ -573,6 +573,8 @@ public sealed class IncursionDirectorTests
 
         public bool IsPilotInSystem(long characterId, int solarSystemId) => false;
 
+        public bool IsNpcTracked(int solarSystemId, long shipId) => true;
+
         public void Remove(IReadOnlyList<long> shipIds)
         {
             lock (_gate)

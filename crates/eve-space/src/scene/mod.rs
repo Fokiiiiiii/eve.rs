@@ -1160,9 +1160,17 @@ impl Scene {
             .then_some(Out::SimDamageableEntityRemoved { solar_system_id: self.solar_system_id(), entity_id })
     }
 
-    /// Report the removal of tracked damageable entities before their scene is discarded.
+    /// Report damageable entities and resident NPCs discarded with the scene.
     pub(crate) fn take_sim_damageable_entity_removals(&mut self) -> Vec<Out> {
-        std::mem::take(&mut self.sim_damageable_entities)
+        let mut removed = std::mem::take(&mut self.sim_damageable_entities);
+        // Public scenes can be discarded with NPCs still in space. Report their actual
+        // ship IDs even if they were not registered as damageable entities.
+        if self.abyssal.is_none() {
+            removed.extend(self.pilots.iter().filter_map(|(&session, pilot)| {
+                crate::npc::is_npc_session(session).then_some(pilot.ship.spec.ship_id)
+            }));
+        }
+        removed
             .into_iter()
             .map(|entity_id| Out::SimDamageableEntityRemoved {
                 solar_system_id: self.solar_system_id(),

@@ -157,6 +157,45 @@ public sealed class DungeonWaveTests
     }
 
     [PgFact]
+    public async Task A_restart_restores_only_the_living_npcs_when_a_pilot_returns()
+    {
+        await using var rig = await WaveRig.CreateAsync();
+        var started = await rig.Director.StartForSystemAsync(SystemId, Origin, 2173, "restart", DungeonWaveDirector.Lifetime);
+        Assert.True(started.Started, started.Refusal);
+        await rig.RunDueAndDeliverAsync();
+        var original = Assert.Single(rig.Spawner.Batches).Ships;
+        Assert.Equal(8, original.Count);
+        await rig.KillAsync(original.Take(2));
+
+        rig.Spawner.ForgetScene();
+        rig.Spawner.Present = false;
+        await rig.RestartAsync();
+        rig.Advance(DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Single(rig.Spawner.Batches);
+
+        rig.Spawner.Present = true;
+        // This kill is durable but the wave subscriber has not consumed it yet.
+        await rig.Bus.PublishAsync(DungeonWaveDirector.NpcKilledTopic, new { shipId = original[2] });
+        rig.Advance(DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Single(rig.Spawner.Batches);
+
+        rig.Advance(DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Equal(2, rig.Spawner.Batches.Count);
+        var restored = rig.Spawner.Batches[1].Ships;
+        Assert.Equal(5, restored.Count);
+        Assert.Empty(restored.Intersect(original));
+
+        await rig.KillAsync(original.Skip(3));
+        Assert.Empty(rig.Completions);
+        await rig.KillAsync(restored);
+        Assert.Single(rig.Completions);
+        Assert.Equal("completed", (await rig.Content.GetAsync(started.InstanceId!.Value))!.State);
+    }
+
+    [PgFact]
     public async Task A_restart_keeps_the_wave_in_progress_and_does_not_spawn_it_again()
     {
         await using var rig = await WaveRig.CreateAsync();
@@ -388,6 +427,16 @@ public sealed class DungeonWaveTests
         public List<long> Removed { get; } = [];
 
         public bool Present { get; set; } = true;
+
+        private int _firstSceneBatch;
+
+        public void ForgetScene() => _firstSceneBatch = Batches.Count;
+
+        public bool IsNpcTracked(int solarSystemId, long shipId)
+        {
+            lock (_gate)
+                return Batches.Skip(_firstSceneBatch).Any(batch => batch.Ships.Contains(shipId));
+        }
 
         /// <summary>When set, each wave gets at most this many NPCs from the simulation.</summary>
         public int? MakeAtMost { get; set; }

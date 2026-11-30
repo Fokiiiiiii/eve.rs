@@ -360,8 +360,10 @@ public sealed partial class SpaceSessions
                         destroyed.ShipId, npc.TypeId, npc.SolarSystemId, _nowUnixMs(), damageTaken,
                         destroyed.KillerShipId, attackers, items, bountyClaimed),
                     $"ship:{destroyed.ShipId}");
-                Announce("npc.killed", new { characterId = kill.FinalBlowCharacterId, typeId = kill.NpcTypeId, profile = kill.Profile.Id, solarSystemId = kill.SolarSystemId, shipId = kill.ShipId, site = npc.SiteId == 0 ? (long?)null : npc.SiteId }, $"system:{kill.SolarSystemId}");
             }
+            // Keep the ship unavailable for restoration until its kill is durable.
+            if (Events is { } bus)
+                await bus.PublishAsync("npc.killed", new { characterId = kill.FinalBlowCharacterId, typeId = kill.NpcTypeId, profile = kill.Profile.Id, solarSystemId = kill.SolarSystemId, shipId = kill.ShipId, site = npc.SiteId == 0 ? (long?)null : npc.SiteId }, $"system:{kill.SolarSystemId}");
         }
     }
 

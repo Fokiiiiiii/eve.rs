@@ -24,6 +24,8 @@ public interface IDungeonNpcSpawner
     /// <summary>Whether the character is in space in the solar system.</summary>
     bool IsPilotInSystem(long characterId, int solarSystemId);
 
+    /// <summary>Whether the ship is still tracked in the simulation or its kill is being recorded.</summary>
+    bool IsNpcTracked(int solarSystemId, long shipId);
     /// <summary>Takes NPCs out of space. No kill is announced for them.</summary>
     void Remove(IReadOnlyList<long> shipIds);
 }
@@ -52,7 +54,8 @@ public sealed record DungeonPocket(
 /// Runs the NPC waves of a dungeon in order, on the shared content runtime (<c>Eve.Content</c>): one definition per dungeon, one sequential objective per wave whose target is the
 /// number of its NPCs. A wave's objective spawns its NPCs in a scheduler job when it becomes the one to do (at once, or after its delay, so a timer wave is a delayed job), and each
 /// NPC killed (its ship id is in <c>dungeon_wave_npcs</c>, and the kill is announced on the bus as <c>npc.killed</c>) advances that wave's objective. The next wave starts when the
-/// objective is done: the content runtime does the sequencing, the durable scheduler the timers and the spawns, PostgreSQL the state, so a restart resumes where it was.
+/// objective is done: the content runtime sequences the waves, the durable scheduler handles timers, and PostgreSQL keeps the state.
+/// The sweep restores surviving NPCs when a pilot returns to a recreated scene.
 /// A sweep job ends the instance when its pilot is no longer in space in its system, and takes out the NPCs of every instance that has ended (completed, failed, abandoned or expired).
 /// </summary>
 public sealed class DungeonWaveDirector
@@ -410,6 +413,70 @@ public sealed class DungeonWaveDirector
         await _content.ProgressAsync(context.Connection, context.Transaction, instanceId, ObjectiveOf(waveIndex), 1, cancellationToken);
     }
 
+    private async Task RestoreWaveNpcsAsync(long instanceId, DungeonInstanceData data, CancellationToken cancellationToken)
+    {
+        if (!_spawner.HasPilotsInSystem(data.SolarSystemId))
+            return;
+
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        // A kill can arrive as soon as a replacement appears. Hold the wave table's write lock
+        // until the new IDs are committed, so the kill subscriber can find their rows.
+        await Sql.ExecuteAsync(connection, transaction, Q("LOCK TABLE {schema}.dungeon_wave_npcs IN SHARE ROW EXCLUSIVE MODE"), cancellationToken);
+        var missing = new List<(long ShipId, int WaveIndex)>();
+        await using (var command = Sql.Command(connection, transaction,
+            Q("SELECT ship_id, wave_index FROM {schema}.dungeon_wave_npcs WHERE instance_id = $1"), instanceId))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var shipId = reader.GetInt64(0);
+                if (!_spawner.IsNpcTracked(data.SolarSystemId, shipId))
+                    missing.Add((shipId, reader.GetInt32(1)));
+            }
+        }
+        if (missing.Count == 0
+            || await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, NpcKilledTopic, long.MaxValue, cancellationToken)
+            || await _content.GetForUpdateAsync(connection, transaction, instanceId, cancellationToken) is not { State: "active" })
+            return;
+
+        var spawned = new List<long>();
+        try
+        {
+            foreach (var group in missing.GroupBy(npc => npc.WaveIndex))
+            {
+                var wave = data.Waves.Single(wave => wave.WaveIndex == group.Key);
+                var (selection, refusal) = WaveComposition.Resolve(_selector, wave.SpawnQuery);
+                if (selection is null)
+                {
+                    _log?.Invoke($"dungeon {instanceId} wave {group.Key} could not be restored: {refusal}");
+                    continue;
+                }
+
+                var oldIds = group.Select(npc => npc.ShipId).ToArray();
+                var result = await _spawner.SpawnAsync(data.SolarSystemId, data.Origin, selection, oldIds.Length, cancellationToken);
+                spawned.AddRange(result.ShipIds);
+                for (int i = 0; i < result.ShipIds.Count; i++)
+                {
+                    await Sql.ExecuteAsync(connection, transaction,
+                        Q("UPDATE {schema}.dungeon_wave_npcs SET ship_id = $1 WHERE ship_id = $2"),
+                        cancellationToken, result.ShipIds[i], oldIds[i]);
+                }
+                if (result.SceneUnavailable)
+                    break;
+                if (result.Error is not null)
+                    _log?.Invoke($"dungeon {instanceId} wave {group.Key} could not be fully restored: {result.Error}");
+            }
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            _spawner.Remove(spawned);
+            throw;
+        }
+    }
+
     private async Task SweepAsync(JobContext context, CancellationToken cancellationToken)
     {
         var abandoned = new List<long>();
@@ -431,20 +498,26 @@ public sealed class DungeonWaveDirector
                 _log?.Invoke($"dungeon {instance.Definition} (instance {instance.Id}) of pilot {instance.Owner} abandoned: the pilot has been out of system {data.SolarSystemId} for {(now - since).TotalSeconds:0} s");
             }
         }
-        var withNpcs = new List<long>();
-        await using (var command = Sql.Command(context.Connection, context.Transaction, Q("SELECT DISTINCT instance_id FROM {schema}.dungeon_wave_npcs")))
+        var withNpcs = new List<(long InstanceId, long[] ShipIds)>();
+        await using (var command = Sql.Command(context.Connection, context.Transaction,
+            Q("SELECT instance_id, array_agg(ship_id) FROM {schema}.dungeon_wave_npcs GROUP BY instance_id")))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                withNpcs.Add(reader.GetInt64(0));
+                withNpcs.Add((reader.GetInt64(0), reader.GetFieldValue<long[]>(1)));
             }
         }
         var removed = new List<long>();
-        foreach (long instanceId in withNpcs)
+        foreach (var (instanceId, shipIds) in withNpcs)
         {
-            if (!abandoned.Contains(instanceId) && await _content.GetAsync(instanceId, cancellationToken) is { State: "active" })
+            if (!abandoned.Contains(instanceId) && await _content.GetAsync(instanceId, cancellationToken) is { State: "active" } instance)
             {
+                if (instance.Data<DungeonInstanceData>() is { } data && _spawner.HasPilotsInSystem(data.SolarSystemId)
+                    && shipIds.Any(shipId => !_spawner.IsNpcTracked(data.SolarSystemId, shipId)))
+                {
+                    context.AfterCommit(token => RestoreWaveNpcsAsync(instanceId, data, token));
+                }
                 continue;
             }
             await using var command = Sql.Command(context.Connection, context.Transaction, Q("DELETE FROM {schema}.dungeon_wave_npcs WHERE instance_id = $1 RETURNING ship_id"), instanceId);

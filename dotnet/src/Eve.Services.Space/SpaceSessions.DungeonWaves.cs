@@ -49,6 +49,9 @@ public sealed partial class SpaceSessions
     public IReadOnlyList<ClientSession> SessionsInSystem(int solarSystemId) =>
         _pilots.Values.Where(pilot => pilot.SolarSystemId == solarSystemId).Select(pilot => pilot.Session).ToArray();
 
+    internal bool IsDungeonNpcTracked(int solarSystemId, long shipId) =>
+        (_npcShips.TryGetValue(shipId, out var npc) && npc.SolarSystemId == solarSystemId) || _pendingNpcKills.ContainsKey(shipId);
+
     /// <summary>
     /// Takes NPCs out of space. The host forgets them first, so their death is not announced as a kill; the simulation destroys them (it has no other way to take a ship out).
     /// </summary>
@@ -78,6 +81,8 @@ public sealed class SpaceDungeonNpcs(SpaceSessions space) : IDungeonNpcSpawner
     public bool HasPilotsInSystem(int solarSystemId) => space.HasPilotsIn(solarSystemId);
 
     public bool IsPilotInSystem(long characterId, int solarSystemId) => space.IsPilotInSystem(characterId, solarSystemId);
+
+    public bool IsNpcTracked(int solarSystemId, long shipId) => space.IsDungeonNpcTracked(solarSystemId, shipId);
 
     public void Remove(IReadOnlyList<long> shipIds) => space.RemoveDungeonNpcs(shipIds);
 }

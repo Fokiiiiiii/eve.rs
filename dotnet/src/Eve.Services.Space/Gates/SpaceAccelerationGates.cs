@@ -19,7 +19,7 @@ public sealed record ShipClass(int GroupId, int RaceId)
 /// </summary>
 public sealed class SpaceAccelerationGates(
     Func<CancellationToken, Task<IReadOnlyList<DungeonPocket>>> activePockets,
-    Func<ClientSession, CancellationToken, Task<long?>> currentInstanceOf,
+    Func<ClientSession, int?> solarSystemOf,
     Func<long, CancellationToken, Task<IReadOnlySet<string>>> clearedRooms,
     Func<ClientSession, CancellationToken, Task<ShipClass?>> shipClassOf,
     Func<ClientSession, long, double[], CancellationToken, Task<CommandReply>> transit,
@@ -45,9 +45,10 @@ public sealed class SpaceAccelerationGates(
     {
         if (GateOf(gateId) is not { } where)
             throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
-        if (await currentInstanceOf(session, cancellationToken) != where.InstanceId)
+        if (solarSystemOf(session) is not { } solarSystemId)
             throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
-        var pocket = (await activePockets(cancellationToken)).FirstOrDefault(p => p.InstanceId == where.InstanceId);
+        var pocket = (await activePockets(cancellationToken)).FirstOrDefault(p =>
+            p.InstanceId == where.InstanceId && p.SolarSystemId == solarSystemId);
         if (pocket?.Layout is not { } layout || layout.Gates.FirstOrDefault(g => g.GateIndex == where.GateIndex) is not { } gate)
             throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
         var clearanceRoomKey = gate.ClearanceRoomKey ?? gate.SourceRoomKey;

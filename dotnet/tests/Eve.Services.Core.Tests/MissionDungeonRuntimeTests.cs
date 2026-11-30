@@ -226,7 +226,7 @@ public class MissionDungeonRuntimeTests
         Assert.True(await runtime.GmCompleteAsync(Pilot, Agent));
         var credit = Assert.Single(host.Credits);
         Assert.Equal((Pilot, 100000m, Corporation, 33), (credit.Character, credit.Amount, credit.Counterparty, credit.RefType));
-        Assert.Equal("agent-mission:" + Pilot + ":9101:gm:9101", credit.Key);
+        Assert.Equal("agent-mission:" + Pilot + ":9101:gm:9101:" + Start.ToUnixTimeMilliseconds(), credit.Key);
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
 
         Assert.False(await runtime.GmCompleteAsync(Pilot, Agent));
@@ -466,9 +466,10 @@ public class MissionDungeonRuntimeTests
 
     private static Station Dest(long id, int system) => new(id, 1531, "Dest", 1000002, "", null, "", 0, 0, system, "", 0, "", 0, "", 0.5, 0, 0);
 
-    private static MissionDungeonRuntime CourierRuntime(AgentMissionStore store, FakeHost host, Station? destination) => new(store,
+    private static MissionDungeonRuntime CourierRuntime(AgentMissionStore store, FakeHost host, Station? destination,
+        Func<DateTimeOffset>? now = null) => new(store,
         MissionStaticCatalog.FromRows(3405148, [new SdeRow(9401, JsonDocument.Parse(CourierMission).RootElement.Clone())], []),
-        host, _ => new MissionAgentPlace(System, Corporation, AgentStation), () => Start, (missionId, characterId, place, level) => destination);
+        host, _ => new MissionAgentPlace(System, Corporation, AgentStation), now ?? (() => Start), (missionId, characterId, place, level) => destination);
 
     [AgentsPgFact]
     public async Task A_courier_accepted_hands_the_cargo_over_at_the_agents_station()
@@ -511,6 +512,38 @@ public class MissionDungeonRuntimeTests
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal((Pilot, Datacore, 2L), Assert.Single(host.Consumed));
         Assert.Equal(100000m, Assert.Single(host.Credits).Amount);
+    }
+
+    [AgentsPgFact]
+    public async Task Reaccepting_the_same_courier_mission_from_the_same_agent_completes_and_pays_again()
+    {
+        var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "mdr_" + Guid.NewGuid().ToString("N")[..12];
+        await using var cleanup = new Cleanup(source, schema);
+        await AgentMissionStore.MigrateAsync(source, schema);
+        var store = new AgentMissionStore(source, schema);
+        var host = new FakeHost { Store = store };
+        var now = Start;
+        var runtime = CourierRuntime(store, host, Dest(DestinationStation, (int)System), () => now);
+        var content = new AgentMissionContent(9401, 1239, "Courier Step", "", false);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            await store.OfferAsync(Pilot, Agent, content, now, $"offer:repeat:{attempt}");
+            await store.AcceptAsync(Pilot, Agent, now, $"accept:repeat:{attempt}");
+            now = now.AddSeconds(1);
+            await runtime.OnAcceptedAsync(Pilot, Agent);
+            var record = Assert.IsType<AgentMissionRecord>(await store.ReadAsync(Pilot, Agent));
+
+            Assert.True(await runtime.TryDeliverCourierAsync(record, DestinationStation, CancellationToken.None));
+            Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
+        }
+
+        Assert.Equal(2, host.Consumed.Count);
+        Assert.Collection(host.Credits,
+            first => Assert.Equal(100000m, first.Amount),
+            second => Assert.Equal(100000m, second.Amount));
+        Assert.NotEqual(host.Credits[0].Key, host.Credits[1].Key);
     }
 
     [AgentsPgFact]

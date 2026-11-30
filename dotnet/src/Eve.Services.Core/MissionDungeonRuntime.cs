@@ -234,13 +234,15 @@ public sealed class MissionDungeonRuntime(
     public async ValueTask<bool> TryDeliverCourierAsync(AgentMissionRecord record, long stationId, CancellationToken cancellationToken)
     {
         var missionId = record.Content.MissionId;
-        if (record.State != AgentMissionState.Accepted || CourierOf(missionId) is not { ObjectiveTypeId: { } typeId, ObjectiveQuantity: > 0 } courier ||
+        if (record is not { State: AgentMissionState.Accepted, AcceptedAt: { } acceptedAt } ||
+            CourierOf(missionId) is not { ObjectiveTypeId: { } typeId, ObjectiveQuantity: > 0 } courier ||
             CourierDestinationOf(record)?.Id != stationId)
             return false;
         var owner = record.CharacterId;
         if (await host.CourierDeliveryQuantityAsync(owner, missionId, (int)typeId, stationId, cancellationToken) < courier.ObjectiveQuantity)
             return false;
-        return await CompleteWithRewardAsync(owner, record, $"delivery:{missionId}", $"delivery:{missionId}:{record.AgentId}",
+        var sequence = acceptedAt.ToUnixTimeMilliseconds();
+        return await CompleteWithRewardAsync(owner, record, $"delivery:{missionId}:{sequence}", $"delivery:{missionId}:{record.AgentId}:{sequence}",
             cancellationToken, [((int)typeId, courier.ObjectiveQuantity, MissionCourierRules.CargoTag(missionId))], stationId);
     }
 
@@ -263,8 +265,10 @@ public sealed class MissionDungeonRuntime(
     public async Task<bool> GmCompleteAsync(long owner, long agentId, CancellationToken cancellationToken = default)
     {
         var record = await store.ReadAsync(owner, agentId, cancellationToken);
-        if (record is null || record.State != AgentMissionState.Accepted) return false;
-        return await CompleteWithRewardAsync(owner, record, $"gm:{record.Content.MissionId}", $"gm:{owner}:{record.Content.MissionId}:{agentId}", cancellationToken);
+        if (record is not { State: AgentMissionState.Accepted, AcceptedAt: { } acceptedAt }) return false;
+        var sequence = acceptedAt.ToUnixTimeMilliseconds();
+        return await CompleteWithRewardAsync(owner, record, $"gm:{record.Content.MissionId}:{sequence}",
+            $"gm:{owner}:{record.Content.MissionId}:{agentId}:{sequence}", cancellationToken);
     }
 
 
@@ -331,19 +335,21 @@ public sealed class MissionDungeonRuntime(
         if (!together) return;
         foreach (var record in (await store.ReadAsync(characterId, cancellationToken)).Where(item => item.State == AgentMissionState.Accepted))
         {
+            if (record.AcceptedAt is not { } acceptedAt) continue;
+            var sequence = acceptedAt.ToUnixTimeMilliseconds();
             var missionId = record.Content.MissionId;
             if (FetchOf(missionId) is { } fetch)
             {
 
                 if (record.AgentId == agentId && await host.HeldQuantityAsync(characterId, (int)fetch.TypeId, cancellationToken) >= fetch.Quantity)
                 {
-                    await CompleteWithRewardAsync(characterId, record, $"turnin:{missionId}", $"turnin:{missionId}:{agentId}", cancellationToken,
+                    await CompleteWithRewardAsync(characterId, record, $"turnin:{missionId}:{sequence}", $"turnin:{missionId}:{agentId}:{sequence}", cancellationToken,
                         [((int)fetch.TypeId, fetch.Quantity, (string?)null)]);
                 }
                 continue;
             }
             if (!catalog.IsTalkStep(missionId) || !catalog.NextAgentsOf(missionId).Contains(agentId)) continue;
-            await CompleteWithRewardAsync(characterId, record, $"talk:{missionId}", $"talk:{missionId}:{agentId}", cancellationToken);
+            await CompleteWithRewardAsync(characterId, record, $"talk:{missionId}:{sequence}", $"talk:{missionId}:{agentId}:{sequence}", cancellationToken);
         }
     }
 

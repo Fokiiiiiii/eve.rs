@@ -14,6 +14,7 @@ public sealed class AccelerationGateTests
     private static readonly Dictionary<long, double> Radii = new() { [17831] = 12706, [35776] = 14000 };
     private static readonly DungeonCatalog Catalog = DungeonCatalog.LoadEmbedded();
     private const long Instance = 4_242;
+    private const int SolarSystem = 30_000_001;
     private const long Dungeon283 = 283;
     private const long Dungeon1215 = 1215;
 
@@ -26,7 +27,7 @@ public sealed class AccelerationGateTests
         return (((PyStr)arguments[0]).Value, ((PyDict)arguments[1]).Entries.ToDictionary(e => ((PyStr)e.Key).Value, e => e.Value));
     }
 
-    /// <summary>The service over one running site (dungeon 283 in instance 4 242), the pilot in that site, a ship of the given class and a sim answer.</summary>
+    /// <summary>The service over one running site (dungeon 283 in instance 4 242), the pilot in that system, a ship of the given class and a sim answer.</summary>
     private sealed class Rig(ShipClass? ship, CommandReply reply)
     {
         public List<(long GateId, double[] Point)> Transits { get; } = [];
@@ -36,12 +37,12 @@ public sealed class AccelerationGateTests
         public ClientSession Session { get; } = new(new Sink());
         public SpaceAccelerationGates Gates { get; private set; } = null!;
 
-        public void Build(long currentInstance, long instance, DungeonLayout? layout = null, long? archetypeId = null)
+        public void Build(DungeonLayout? layout = null, long? archetypeId = null, int pocketSystem = SolarSystem)
         {
-            var pockets = new List<DungeonPocket> { new(instance, 30_000_001, Origin, layout ?? LayoutOf(Dungeon283), archetypeId) };
+            var pockets = new List<DungeonPocket> { new(Instance, pocketSystem, Origin, layout ?? LayoutOf(Dungeon283), archetypeId) };
             Gates = new SpaceAccelerationGates(
                 _ => Task.FromResult<IReadOnlyList<DungeonPocket>>(pockets),
-                (_, _) => Task.FromResult<long?>(currentInstance),
+                _ => SolarSystem,
                 (_, _) => Task.FromResult<IReadOnlySet<string>>(Cleared),
                 (_, _) => Task.FromResult(ship),
                 (_, gateId, point, _) =>
@@ -70,10 +71,10 @@ public sealed class AccelerationGateTests
     }
 
     [Fact]
-    public async Task A_pilot_outside_the_site_is_refused_before_anything_is_sent()
+    public async Task A_gate_in_another_solar_system_is_refused_before_anything_is_sent()
     {
         var rig = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(true, 0, null));
-        rig.Build(currentInstance: Instance + 1, Instance);
+        rig.Build(pocketSystem: SolarSystem + 1);
 
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             rig.Gates.ActivateAsync(rig.Session, GateIdOf(LayoutOf(Dungeon283)), CancellationToken.None));
@@ -85,7 +86,7 @@ public sealed class AccelerationGateTests
     public async Task A_gate_out_of_a_room_whose_waves_are_not_done_is_locked_and_nothing_is_sent()
     {
         var rig = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(true, 0, null));
-        rig.Build(Instance, Instance);
+        rig.Build();
         rig.Cleared = new HashSet<string>(StringComparer.Ordinal);
 
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
@@ -105,7 +106,7 @@ public sealed class AccelerationGateTests
         var single = new DungeonLayout([room], [new GatePlacement(0, "gate:1", DungeonRoomLayout.AccelerationGateTypeId, "room:entry", "room:entry", [], 12_706, Origin)]);
         var gateId = SpaceContainers.AccelerationGateDeployableId(Instance, 0);
         var rig = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(true, 0, null));
-        rig.Build(Instance, Instance, single);
+        rig.Build(single);
         rig.Cleared = new HashSet<string>(StringComparer.Ordinal);
 
         var answer = await rig.Gates.ActivateAsync(rig.Session, gateId, CancellationToken.None);
@@ -121,7 +122,7 @@ public sealed class AccelerationGateTests
         var layout = LayoutOf(Dungeon283);
         var gateId = GateIdOf(layout);
         var capsule = new Rig(new ShipClass(GroupId: 29, RaceId: 1), new CommandReply(true, 0, null));
-        capsule.Build(Instance, Instance);
+        capsule.Build();
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => capsule.Gates.ActivateAsync(capsule.Session, gateId, CancellationToken.None));
         Assert.Equal("DunBlacklistCannotWarp", UserError(refused).Name);
         Assert.Empty(capsule.Transits);
@@ -135,7 +136,7 @@ public sealed class AccelerationGateTests
         var gateId = GateIdOf(layout);
         var ship = new ShipClass(GroupId: 25, RaceId: 1) { BattlefieldAllowed = false };
         var rig = new Rig(ship, new CommandReply(true, 0, null));
-        rig.Build(Instance, Instance, archetypeId: 68);
+        rig.Build(archetypeId: 68);
 
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             rig.Gates.ActivateAsync(rig.Session, gateId, CancellationToken.None));
@@ -150,7 +151,7 @@ public sealed class AccelerationGateTests
         var gateId = GateIdOf(layout);
         var ship = new ShipClass(GroupId: 25, RaceId: 1) { BattlefieldAllowed = true };
         var rig = new Rig(ship, new CommandReply(true, 0, null));
-        rig.Build(Instance, Instance, archetypeId: 68);
+        rig.Build(archetypeId: 68);
 
         await rig.Gates.ActivateAsync(rig.Session, gateId, CancellationToken.None);
 
@@ -179,22 +180,22 @@ public sealed class AccelerationGateTests
         var gateId = SpaceContainers.AccelerationGateDeployableId(Instance, 0);
 
         var outsider = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(true, 0, null));
-        outsider.Build(Instance, Instance, raced);
+        outsider.Build(raced);
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => outsider.Gates.ActivateAsync(outsider.Session, gateId, CancellationToken.None));
         Assert.Equal("DunShipCannotWarp", UserError(refused).Name);
 
         var listed = new Rig(new ShipClass(GroupId: 29, RaceId: 4), new CommandReply(true, 0, null));
-        listed.Build(Instance, Instance, raced);
+        listed.Build(raced);
         await listed.Gates.ActivateAsync(listed.Session, gateId, CancellationToken.None);
         Assert.Single(listed.Transits);
     }
 
     [Fact]
-    public async Task An_accepted_walk_sends_the_gate_and_the_entry_point_of_the_room_it_leads_to_and_answers_none()
+    public async Task A_pilot_without_a_current_dungeon_can_use_a_running_pockets_gate_in_the_same_system()
     {
         var layout = LayoutOf(Dungeon283);
         var rig = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(true, 0, null));
-        rig.Build(Instance, Instance);
+        rig.Build();
 
         var answer = await rig.Gates.ActivateAsync(rig.Session, GateIdOf(layout), CancellationToken.None);
 
@@ -214,7 +215,7 @@ public sealed class AccelerationGateTests
         Assert.Equal("room:entry", gate.SourceRoomKey);
         var gateId = SpaceContainers.AccelerationGateDeployableId(Instance, gate.GateIndex);
         var rig = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(true, 0, null));
-        rig.Build(Instance, Instance, layout);
+        rig.Build(layout);
         rig.Cleared = new HashSet<string>(StringComparer.Ordinal) { "room:entry" };
 
         var locked = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Gates.ActivateAsync(rig.Session, gateId, CancellationToken.None));
@@ -237,12 +238,12 @@ public sealed class AccelerationGateTests
     {
         var gateId = GateIdOf(LayoutOf(Dungeon283));
         var far = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(false, 0, "TOO_FAR_FROM_GATE"));
-        far.Build(Instance, Instance);
+        far.Build();
         var tooFar = await Assert.ThrowsAsync<MachoWrappedException>(() => far.Gates.ActivateAsync(far.Session, gateId, CancellationToken.None));
         Assert.Equal("TargetTooFar", UserError(tooFar).Name);
 
         var warping = new Rig(new ShipClass(GroupId: 25, RaceId: 1), new CommandReply(false, 0, "IN_WARP"));
-        warping.Build(Instance, Instance);
+        warping.Build();
         var inWarp = await Assert.ThrowsAsync<MachoWrappedException>(() => warping.Gates.ActivateAsync(warping.Session, gateId, CancellationToken.None));
         Assert.Equal("ShipInWarp", UserError(inWarp).Name);
     }

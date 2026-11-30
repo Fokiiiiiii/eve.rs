@@ -19,8 +19,7 @@ internal sealed class FwComplexSites(
     ContentRuntime content,
     Func<int, IReadOnlyList<ClientSession>> sessionsInSystem,
     Func<ClientSession, CancellationToken, Task<WarpCoordinates?>> positionOf,
-    Func<long, CancellationToken, Task<FwComplexPilot>> pilotOfCharacter,
-    Func<long, CancellationToken, Task<IReadOnlyList<long>>> openInstancesIn) : IFwComplexSites
+    Func<long, CancellationToken, Task<FwComplexPilot>> pilotOfCharacter) : IFwComplexSites
 {
     /// <summary>The site templates of each complex size: the dungeons of its archetype that can start (ids in order).</summary>
     public IReadOnlyDictionary<ComplexSize, IReadOnlyList<long>> Templates { get; } = FwComplexes.Specs.ToDictionary(
@@ -126,22 +125,6 @@ internal sealed class FwComplexSites(
     }
 
     public bool PilotsIn(long solarSystemId) => sessionsInSystem((int)solarSystemId).Count > 0;
-
-    /// <summary>
-    /// The open complex a pilot is inside (within the capture radius of the site's point), or null: the keeper's current dungeon of a complex pilot.
-    /// shortcut: every complex of a system is at the origin, so a pilot inside one is inside all of them; the lowest instance answers.
-    /// </summary>
-    public async Task<long?> InstanceOfAsync(ClientSession session, CancellationToken cancellationToken)
-    {
-        if (await positionOf(session, cancellationToken) is not { } at)
-            return null;
-        foreach (var instance in await openInstancesIn(at.SolarSystemId, cancellationToken))
-        {
-            if (await WithinCaptureAsync(at, instance, cancellationToken))
-                return instance;
-        }
-        return null;
-    }
 
     public Task EndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, CancellationToken cancellationToken) =>
         content.AbandonAsync(connection, transaction, instanceId, "the complex was resolved", cancellationToken);

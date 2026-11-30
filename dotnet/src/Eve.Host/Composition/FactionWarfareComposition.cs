@@ -17,8 +17,6 @@ internal sealed partial class CharacterServicesComposition
     private FwService factionWarfare = default!;
     private FwCharacterAffiliationWriter fwCharacterAffiliations = default!;
     private FactionWarfareControlBunkers? fwControlBunkers;
-    /// <summary>The open complex a pilot is inside (the keeper's current dungeon of a complex pilot); set when the complexes start (FactionWarfare).</summary>
-    private Func<ClientSession, CancellationToken, Task<long?>>? complexInstanceOfPilot;
 
     private async ValueTask<long?> ReadControlBunkerIdAsync(long solarSystemId, CancellationToken cancellationToken)
     {
@@ -263,20 +261,7 @@ internal sealed partial class CharacterServicesComposition
             (session, cancellationToken) => spaceSessions is { } space && space.ShipIdOf(session) is > 0 and var ship
                 ? space.PositionOfAsync(session, ship, cancellationToken)
                 : Task.FromResult<WarpCoordinates?>(null),
-            async (characterId, cancellationToken) => await FwPilotOfCharacterAsync(characterId, cancellationToken),
-            async (solarSystemId, cancellationToken) =>
-            {
-                // the sites a pilot can be inside: the open complexes' and the open battlefields' (their rooms are entered by the same gates)
-                await using var connection = await source.OpenConnectionAsync(cancellationToken);
-                var complexes = (await factionWarfareStore.OpenComplexesAsync(connection, null, cancellationToken))
-                    .Where(complex => complex.SolarSystemId == solarSystemId && complex.InstanceId > 0)
-                    .Select(complex => complex.InstanceId);
-                var battlefields = (await factionWarfareStore.OpenBattlefieldsAsync(connection, null, cancellationToken))
-                    .Where(battlefield => battlefield.SolarSystemId == solarSystemId && battlefield.InstanceId > 0)
-                    .Select(battlefield => battlefield.InstanceId);
-                return complexes.Concat(battlefields).OrderBy(instance => instance).ToList();
-            });
-        complexInstanceOfPilot = sites.InstanceOfAsync;
+            FwPilotOfCharacterAsync);
         var complexes = new FwComplexDirector(factionWarfareStore, foundations.Scheduler, foundations.Events, sites,
             new FwLoyaltyRewards(() => loyaltyPoints, MemberLpTermsAsync));
         await complexes.AttachAsync();

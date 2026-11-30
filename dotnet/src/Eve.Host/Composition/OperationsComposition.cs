@@ -119,15 +119,4 @@ internal sealed partial class CharacterServicesComposition
         }
         await mailCache.FlushTableAsync("dungeonRuntimeState", cancellationToken);
     }
-
-    /// <summary>The instance of the dungeon the session is in, or null (the instance id is the third item of the keeper's answer).</summary>
-    private async Task<long?> CurrentDungeonInstanceAsync(ClientSession session, CancellationToken cancellationToken) =>
-        await CurrentDungeonPayloadAsync(session, cancellationToken).ConfigureAwait(false) is PyTuple { Items.Count: >= 3 } payload
-            ? payload.Items[2] switch
-            {
-                PyInt asInt => asInt.Value,
-                PyLong asLong => asLong.Value,
-                _ => null,
-            }
-            : null;
 }

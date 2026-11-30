@@ -1241,7 +1241,8 @@ impl Scene {
         self.next_stamp = if self.next_stamp < current {
             current
         } else if self.next_stamp - current >= MAX_STAMP_LEAD {
-            current + MAX_STAMP_LEAD
+            // A room transfer can seed a newer stamp to supersede the old ballpark.
+            self.next_stamp
         } else {
             self.next_stamp + 1
         };

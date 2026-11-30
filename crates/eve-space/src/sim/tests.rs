@@ -1942,7 +1942,7 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
         radius: 5_000.0,
         graphic_id: 22_130,
         name: "Transfer Conduit (Triglavian)".to_string(),
-        position: [100.0, 200.0, 300.0],
+        position: [11_000.0, 4_000.0, 4_000.0],
         direction: [0.0, 0.0, 1.0],
         is_open: false,
     };
@@ -1956,7 +1956,7 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
     let npc_id = 8_100_000_002;
     let origin = SceneKey::solar_system(SYSTEM);
     assert!(matches!(
-        sim.handle(abyssal_spawn(6, first, npc_id, [250.0, 0.0, 0.0]), NOON).unwrap()[0],
+        sim.handle(abyssal_spawn(6, first, npc_id, [5_000.0, 4_000.0, 4_000.0]), NOON).unwrap()[0],
         Message::SpawnReply { outcome: Ok(_), .. }
     ));
     let first_cache_id = 8_400_000_203;
@@ -1964,7 +1964,7 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
         sim.handle(
             Message::EnsureAbyssalRewardCache {
                 request_id: 7,
-                cache: Box::new(abyssal_reward_cache(first_cache_id, first, [250.0, 0.0, 0.0])),
+                cache: Box::new(abyssal_reward_cache(first_cache_id, first, [3_000.0, 4_000.0, 4_000.0])),
             },
             NOON
         )
@@ -1983,7 +1983,7 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
                 destination: first,
                 preserve_source_pose: false,
                 session_handoff: false,
-                position: [100.0, 0.0, 0.0],
+                position: [4_000.0, 4_000.0, 4_000.0],
                 direction: [0.0, 0.0, 1.0],
             },
             NOON + SECOND,
@@ -2001,6 +2001,8 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
     ));
     let entry_state = sim.handle(Message::UpdateState { session_id: 7 }, NOON + SECOND).unwrap();
     assert_eq!(names(&entry_state), ["DoDestinyUpdate"]);
+    let (_, old_state) = &destiny_actions(&entry_state[0])[0];
+    let old_stamp = object_field(&old_state[0], "stamp").and_then(wire_integer).unwrap();
     assert!(sim.scenes[&first].ships_in_view(7).iter().any(|ship| ship.spec.ship_id == npc_id));
     assert!(sim.scenes[&first].ships_in_view(7).iter().any(|ship| ship.spec.ship_id == first_cache_id));
     let wrong_location = sim
@@ -2038,7 +2040,7 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
         sim.handle(
             Message::EnsureAbyssalRewardCache {
                 request_id: 9,
-                cache: Box::new(abyssal_reward_cache(second_cache_id, second, second_position)),
+                cache: Box::new(abyssal_reward_cache(second_cache_id, second, [4_000.0, 6_000.0, 4_000.0])),
             },
             NOON + SECOND
         )
@@ -2046,11 +2048,12 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
         .last(),
         Some(Message::EnsureAbyssalRewardCacheReply { outcome: Ok(()), .. })
     ));
+    let first_object_id = scene_object.item_id;
     let second_object_id = 8_400_000_202;
     let second_object = crate::link::AbyssalSceneObject {
         scene: second,
         item_id: second_object_id,
-        position: [400.0, 500.0, 300.0],
+        position: [12_000.0, 5_000.0, 5_000.0],
         ..scene_object
     };
     assert!(matches!(
@@ -2070,26 +2073,51 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
                 ship_id,
                 source: first,
                 destination: second,
-                preserve_source_pose: false,
+                preserve_source_pose: true,
                 session_handoff: false,
-                position: [6_000.0, 5_000.0, 5_000.0],
-                direction: [1.0, 0.0, 0.0],
+                position: [0.0; 3],
+                direction: [0.0; 3],
             },
             NOON + SECOND,
         )
         .unwrap();
-    assert_eq!(
-        moved,
-        [Message::MoveAbyssalParticipantReply { request_id: 1, outcome: Ok(()) }],
-        "the room transfer does not proactively bind or send a full scene"
-    );
+    assert!(matches!(
+        moved.last(),
+        Some(Message::MoveAbyssalParticipantReply { request_id: 1, outcome: Ok(()) })
+    ));
+    let (_, args) = moved
+        .iter()
+        .filter(|message| matches!(message, Message::Notify { session_id: 7, name, .. } if name == "DoDestinyUpdate"))
+        .flat_map(destiny_actions)
+        .find(|(name, _)| name == "SetState")
+        .expect("the pilot must get room two without requesting a new state");
+    assert_eq!(object_field(&args[0], "ego").and_then(wire_integer), Some(ship_id));
+    let stamp = object_field(&args[0], "stamp").and_then(wire_integer).unwrap();
+    assert!(stamp > old_stamp, "the new ballpark must supersede the queued room one state");
+    let Some(Value::Buffer(balls)) = object_field(&args[0], "state") else {
+        panic!("SetState has no ball buffer");
+    };
+    let Some(Value::List(slims)) = object_field(&args[0], "slims") else {
+        panic!("SetState has no slim list");
+    };
+    let ids: Vec<_> =
+        slims.iter().filter_map(|slim| object_field(slim, "itemID").and_then(wire_integer)).collect();
+    for id in [second_npc_id, second_cache_id, second_object_id] {
+        assert!(ids.contains(&id), "room two object {id} has no slim");
+        assert!(balls.windows(8).any(|bytes| bytes == id.to_le_bytes()), "room two object {id} has no ball");
+    }
+    for id in [npc_id, first_cache_id, first_object_id] {
+        assert!(!ids.contains(&id), "room one object {id} still has a slim");
+        assert!(
+            !balls.windows(8).any(|bytes| bytes == id.to_le_bytes()),
+            "room one object {id} still has a ball"
+        );
+    }
     assert_eq!(sim.sessions.get(&7), Some(&second));
     assert!(!sim.scenes[&first].pilots.contains_key(&7));
     let moved_ship = &sim.scenes[&second].pilots[&7].ship;
     assert_eq!(moved_ship.spec.ship_id, ship_id);
-    assert_eq!(moved_ship.position, Vec3::new(6_000.0, 5_000.0, 5_000.0));
-    let room_update = sim.handle(Message::UpdateState { session_id: 7 }, NOON + SECOND).unwrap();
-    assert!(names(&room_update).iter().any(|name| name == "DoDestinyUpdate"));
+    assert_eq!(moved_ship.position, Vec3::new(4_000.0, 4_000.0, 4_000.0));
     assert!(sim.scenes[&second].ships_in_view(7).iter().any(|ship| ship.spec.ship_id == second_npc_id));
     assert!(sim.scenes[&second].ships_in_view(7).iter().any(|ship| ship.spec.ship_id == second_cache_id));
     assert!(sim.scenes[&second].system().body(second_object_id).is_some());

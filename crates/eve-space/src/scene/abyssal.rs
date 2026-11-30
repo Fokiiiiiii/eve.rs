@@ -320,6 +320,7 @@ impl Scene {
         self.settle_pilot(session, now);
         let mut told = self.abyssal_environment_fx(session, None, now, false);
         let mut pilot = self.pilots.remove(&session).expect("participant checked above");
+        let refresh_ballpark = pilot.bound && self.abyssal.is_some() && destination.abyssal.is_some();
         self.tournament_departed(pilot.ship.spec.character_id, pilot.ship.spec.ship_id, now);
         let ship_id = pilot.ship.spec.ship_id;
         told.extend(self.clear_tether_policy(session, now));
@@ -353,6 +354,12 @@ impl Scene {
         destination.boxes.clear();
         destination.take_in_view(session);
         told.extend(destination.announce_arrival(session, now));
+        if refresh_ballpark {
+            // The pilot keeps the same ballpark across rooms. Replace it at a fresh stamp so
+            // the client cannot merge SetState into a queued update from the source room.
+            destination.next_stamp = destination.next_stamp.max(self.next_stamp.saturating_add(1));
+            told.extend(destination.update_state(session, now));
+        }
         told.extend(destination.abyssal_environment_fx(session, None, now, true));
         Ok(told)
     }

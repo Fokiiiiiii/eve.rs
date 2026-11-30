@@ -421,12 +421,7 @@ internal sealed partial class CharacterServicesComposition
                         CancellationToken.None, kill.Profile.CorporationId, kill.NpcTypeId).GetAwaiter().GetResult();
                     if (standing is { } changed && characterSessions?.Of(kill.FinalBlowCharacterId) is { } pilot)
                     {
-                        pilot.SendNotification("OnStandingSet", "clientID", new Eve.Marshal.PyList(
-                        [
-                            new Eve.Marshal.PyInt(kill.Profile.FactionId),
-                            new Eve.Marshal.PyLong(kill.FinalBlowCharacterId),
-                            new Eve.Marshal.PyReal(changed),
-                        ]));
+                        StandingSetNotification.Send(pilot, kill.FinalBlowCharacterId, kill.Profile.FactionId, changed);
                     }
                 }
                 catch (Exception error)

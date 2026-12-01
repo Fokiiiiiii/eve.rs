@@ -27,6 +27,10 @@ public sealed partial class SpaceSessions
         string EffectName, long TargetId, int Repeat, IReadOnlyList<double>? Aim, IReadOnlyList<double>? AimEnd, byte[] Key, bool Reloads, long PerCycle, int ChargeTypeId,
         Guid Generation, bool SettlesMining)
     {
+        // Shared by refreshes of this activation; reloads update it on the ordered charge lane.
+        public sealed class LoadedCrystal(long itemId) { public long ItemId { get; set; } = itemId; }
+        public LoadedCrystal? Crystal { get; init; }
+
         public static RunningModule Of(string effectName, long targetId, int repeat, IReadOnlyList<double>? aim, IReadOnlyList<double>? aimEnd, SimEffect effect)
         {
             var turretCharge = effect.Turret?.Charge;

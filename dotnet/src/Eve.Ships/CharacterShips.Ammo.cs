@@ -876,7 +876,7 @@ public sealed partial class CharacterShips
             TellTransition(work, module, before, StateOf(work.Charges.GetValueOrDefault(module.Flag)), work.Charges.GetValueOrDefault(module.Flag), moduleBefore);
         }
         await transaction.CommitAsync(cancellationToken);
-        return new Reloaded(Finish(work), shortfall);
+        return new Reloaded(Finish(work), shortfall, charge?.Id ?? 0);
     }
 
     /// <summary>

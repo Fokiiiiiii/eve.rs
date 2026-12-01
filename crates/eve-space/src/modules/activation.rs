@@ -793,8 +793,16 @@ impl Scene {
         op: ChargeOp,
         now: i64,
     ) -> Vec<Out> {
-        let answer = |running, before, after| {
-            vec![Out::ChargeAdjusted { session, request_id, running, before, after }]
+        let answer = |running, before, after, charge_type, removed_wear| {
+            vec![Out::ChargeAdjusted {
+                session,
+                request_id,
+                running,
+                before,
+                after,
+                charge_type,
+                removed_wear,
+            }]
         };
         if !self.pilots.contains_key(&session)
             && self
@@ -805,14 +813,14 @@ impl Scene {
                 scene.adjust_charge(request_id, session, module_id, charge_type, op, now)
             });
         }
-        let Some(pilot) = self.pilots.get_mut(&session) else { return answer(false, 0, 0) };
+        let Some(pilot) = self.pilots.get_mut(&session) else { return answer(false, 0, 0, 0, None) };
         let Some(run) = pilot.modules.running.iter_mut().find(|r| r.effect.module_id == module_id) else {
-            return answer(false, 0, 0);
+            return answer(false, 0, 0, 0, None);
         };
         let (Some(charge), Some(rounds)) =
             (run.effect.turret.as_ref().and_then(|t| t.charge), run.rounds.as_mut())
         else {
-            return answer(false, 0, 0);
+            return answer(false, 0, 0, 0, None);
         };
         let before = *rounds;
         let added_crystal_wear = match op {
@@ -835,7 +843,13 @@ impl Scene {
         }
         // A gun waiting on reload starts its next cycle with the loaded rounds, or stops if none arrived.
         let waiting = std::mem::take(&mut run.pending_reload);
-        let mut out = answer(true, before, after);
+        let mut out = answer(
+            true,
+            before,
+            after,
+            charge.type_id,
+            if before > after { charge.crystal_wear } else { None },
+        );
         if waiting {
             out.extend(if after > 0 {
                 self.finish_cycle(session, module_id, now, Vec::new(), true)

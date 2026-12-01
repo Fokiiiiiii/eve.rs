@@ -153,6 +153,10 @@ pub(crate) enum Task {
     Home,
     /// Coming back to be scooped.
     Bay,
+    /// Within reach; the host is moving the item into this controller's bay.
+    AwaitingScoop {
+        controller: SessionId,
+    },
     MineRepeatedly {
         target: i64,
     },

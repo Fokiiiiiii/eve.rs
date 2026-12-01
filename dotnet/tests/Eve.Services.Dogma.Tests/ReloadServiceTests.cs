@@ -191,7 +191,7 @@ public class ReloadServiceTests
         var capacityAttribute = f.Rig.Statics.AttributeId("capacity")!.Value;
         var snapshot = await f.Rig.Ships.LoadAsync(f.Character.CharacterId);
         var capacity = snapshot!.World.Get(f.Character.ShipId, capacityAttribute);
-        f.Rig.Rounds.Answer = new GunRounds(true, 5, 0);
+        f.Rig.Rounds.Answer = new GunRounds(true, 5, 0, Antimatter);
 
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() => f.Rig.CallAsync(f.Session, "UnloadAmmo", f.Oid,
             new PyLong(f.Character.ShipId), new PyList([new PyLong(f.Gun)]), new PyLong(f.Character.ShipId), PyNone.Instance));
@@ -205,8 +205,9 @@ public class ReloadServiceTests
         Assert.Equal((80L, 200L), (await InGunAsync(f) ?? 0, await HoldAsync(f)));
         Assert.Empty(Events.Of(f.Session));
         Assert.Equal(
-            [$"{f.Gun} 0 Remove {{ Quantity = 0 }}", $"{f.Gun} 0 Add {{ Capacity = 5, Available = 5, CrystalWear =  }}"],
+            [$"{f.Gun} 0 Remove {{ Quantity = 0 }}", $"{f.Gun} {Antimatter} Add {{ Capacity = 5, Available = 5, CrystalWear =  }}"],
             f.Rig.Rounds.Asked);
+        Assert.Equal(5, f.Rig.Rounds.Answer.After);
     }
 
     private static async Task<double> FillCargoToLeaveRoomAsync(Flight f, int desiredRoomInAmmoUnits)

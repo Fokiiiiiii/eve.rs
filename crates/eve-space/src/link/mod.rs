@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 109;
+pub const PROTOCOL_VERSION: u16 = 110;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
 /// occupier, 0 for none) and its next point time (a FILETIME, 0 for none) are the dynamic slim fields the client reads from it.
@@ -1460,7 +1460,7 @@ pub enum Message {
         command: u8,
         results: Vec<(i64, String)>,
     },
-    /// A drone came within reach of its ship after `ReturnBay` and was taken in: the host moves its item back into the drone bay.
+    /// A drone is ready to scoop; the scene waits for the host's inventory decision before removing it.
     DroneScooped {
         session_id: u64,
         drone_id: i64,
@@ -1863,6 +1863,8 @@ pub enum Message {
         running: bool,
         before: i64,
         after: i64,
+        charge_type: i32,
+        removed_wear: Option<CrystalWear>,
     },
     /// A targeting command the scene refused, with what the client is told of the target: its type, the range the ship can lock at and how far
     /// away the target is (both 0 unless the target was out of range; for `TARGET_LOCK_LIMIT_REACHED` the range is the number of targets the ship

@@ -370,7 +370,13 @@ fn a_drone_brought_to_the_bay_is_scooped_once_it_is_near_and_the_host_is_told() 
         told.iter().any(|o| matches!(o, Out::DroneScooped { drone_id, .. } if *drone_id == DRONE_SHIP)),
         "{told:?}"
     );
-    // the ball is taken away with the drone's list entry
+    assert!(!names_of(&told).contains(&"RemoveBalls".to_string()));
+    assert!(scene.session_of(DRONE_SHIP).is_some());
+    assert_eq!(told.iter().filter(|o| matches!(o, Out::DroneScooped { .. })).count(), 1);
+    let drone = scene.session_of(DRONE_SHIP).unwrap();
+    assert!(scene.finish_scoop(PLAYER + 1, drone, true, LATER + 4 * SECOND).is_empty());
+    assert!(scene.damage_resolved(DRONE_SHIP, 500.0, LATER + 4 * SECOND).1.is_none());
+    let told = scene.finish_scoop(PLAYER, drone, true, LATER + 4 * SECOND);
     assert!(names_of(&told).contains(&"RemoveBalls".to_string()));
     assert!(scene.drones_of(PLAYER).is_empty());
     assert!(scene.session_of(DRONE_SHIP).is_none());
@@ -872,7 +878,7 @@ fn a_pilot_can_reconnect_to_a_drone_they_abandoned_while_it_remains_in_the_scene
 }
 
 #[test]
-fn another_pilot_can_scoop_only_a_nearby_abandoned_drone_and_gets_destiny_before_the_result() {
+fn another_pilot_can_scoop_only_a_nearby_abandoned_drone_and_removal_waits_for_commit() {
     let (mut scene, _, _) = launched();
     let scooper_session = PLAYER + 1;
     let mut scooper = crate::scene::tests::spec();
@@ -898,6 +904,12 @@ fn another_pilot_can_scoop_only_a_nearby_abandoned_drone_and_gets_destiny_before
         scene.drone_command(scooper_session, &[DRONE_SHIP], DroneCommand::Scoop, LATER + 2 * SECOND);
     assert_eq!(result_of(&scooped), [(DRONE_SHIP, None)]);
     assert!(scooped.iter().any(|out| matches!(out, Out::DroneScooped { session, drone_id } if *session == scooper_session && *drone_id == DRONE_SHIP)));
+    assert!(!names_of(&scooped).contains(&"RemoveBalls".to_string()));
+    let drone = scene.session_of(DRONE_SHIP).unwrap();
+    scene.finish_scoop(scooper_session, drone, false, LATER + 2 * SECOND);
+    assert!(scene.session_of(DRONE_SHIP).is_some());
+    scene.drone_command(scooper_session, &[DRONE_SHIP], DroneCommand::Scoop, LATER + 2 * SECOND);
+    let scooped = scene.finish_scoop(scooper_session, drone, true, LATER + 2 * SECOND);
     assert_eq!(
         actions_named(
             &scooped.iter().filter(|out| out.session() == scooper_session).cloned().collect::<Vec<_>>(),
@@ -906,9 +918,7 @@ fn another_pilot_can_scoop_only_a_nearby_abandoned_drone_and_gets_destiny_before
         .len(),
         1
     );
-    let destiny = scooped.iter().position(|out| matches!(out, Out::Notify { session, name: "DoDestinyUpdate", .. } if *session == scooper_session)).unwrap();
-    let result = scooped.iter().position(|out| matches!(out, Out::DroneResults { session, command: 10, results } if *session == scooper_session && results == &[(DRONE_SHIP, None)])).unwrap();
-    assert!(destiny < result, "the scene removal is sent before the command reply");
+    assert!(names_of(&scooped).contains(&"RemoveBalls".to_string()));
     assert!(scene.session_of(DRONE_SHIP).is_none());
 
     let retry = scene.drone_command(scooper_session, &[DRONE_SHIP], DroneCommand::Scoop, LATER + 3 * SECOND);

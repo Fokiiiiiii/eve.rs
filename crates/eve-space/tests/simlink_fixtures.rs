@@ -1638,6 +1638,13 @@ fn message_of(case: &Value) -> Message {
             running: case["running"].as_bool().unwrap(),
             before: wide(case, "before"),
             after: wide(case, "after"),
+            charge_type: case["chargeTypeId"].as_i64().unwrap() as i32,
+            removed_wear: case.get("removedWear").map(|wear| eve_space::weapons::CrystalWear {
+                volatility_chance: wear["volatilityChance"].as_f64().unwrap(),
+                volatility_damage: wear["volatilityDamage"].as_f64().unwrap(),
+                hit_points: wear["hitPoints"].as_f64().unwrap(),
+                damage: wear["damage"].as_f64().unwrap(),
+            }),
         },
         "Destroyed" => Message::Destroyed {
             session_id: session_id(),

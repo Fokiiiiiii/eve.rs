@@ -193,7 +193,7 @@ impl Scene {
             Some(Task::MineRepeatedly { target }) | Some(Task::Salvage { target: Some(target) }) => {
                 Value::Long(target)
             }
-            Some(Task::Home | Task::Bay) => id(link.controller_ship_id),
+            Some(Task::Home | Task::Bay | Task::AwaitingScoop { .. }) => id(link.controller_ship_id),
             _ => ai
                 .and_then(|ai| ai.follow)
                 .and_then(|follow| self.ship_of_character(follow.character_id()))
@@ -382,6 +382,10 @@ impl Scene {
                 results.push((drone_id, Some("NOT_CONTROLLED")));
                 continue;
             };
+            if self.scoop_pending(session) {
+                results.push((drone_id, Some("NOT_CONTROLLED")));
+                continue;
+            }
             if matches!(command, DroneCommand::Engage { .. })
                 && self.drones.get(&session).is_some_and(|ai| !ai.can_combat)
             {
@@ -489,7 +493,7 @@ impl Scene {
                     out.extend(self.go_home(session, DEPARTING, now));
                 }
                 DroneCommand::Scoop => {
-                    out.extend(self.take_in(session, controller, now));
+                    out.extend(self.request_scoop(session, controller));
                 }
                 DroneCommand::Abandon => out.extend(self.abandon(session, now)),
                 DroneCommand::Assist { character_id } | DroneCommand::Guard { character_id } => {

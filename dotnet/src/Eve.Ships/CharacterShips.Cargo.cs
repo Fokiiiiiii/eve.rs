@@ -508,32 +508,21 @@ private sealed record ShipHoldRule(
         return new(true, true, 1);
     }
 
-    /// <summary>Applies the simulation's absolute wear report to the laser crystal currently loaded in the named module.</summary>
+    /// <summary>Applies absolute wear to the item that fired, including a retry after a replacement was loaded.</summary>
     public async Task<CrystalWearUpdate> ApplyWeaponCrystalDamageAsync(
-        long characterId, long moduleId, int chargeTypeId, double damage, CancellationToken cancellationToken = default)
+        long characterId, long crystalId, int chargeTypeId, double damage, CancellationToken cancellationToken = default)
     {
-        if (chargeTypeId <= 0 || !double.IsFinite(damage) || damage < 0)
+        if (crystalId <= 0 || chargeTypeId <= 0 || !double.IsFinite(damage) || damage < 0)
         {
             return new(false, false, 0, 0);
         }
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
-        if (await items.GetAsync(moduleId, cancellationToken) is not { } module || module.OwnerId != characterId)
-        {
-            return new(false, false, 0, 0);
-        }
-        await statics.EnsureTypesAsync([module.TypeId, chargeTypeId], cancellationToken);
+        await statics.EnsureTypesAsync([chargeTypeId], cancellationToken);
         if (!CrystalDamageState.IsDamageable(statics, chargeTypeId)
-            || await items.InLocationAsync(module.LocationId, characterId, cancellationToken) is not { } contents)
-        {
-            return new(false, false, 0, 0);
-        }
-        var (_, charges) = await ShipSnapshot.SlotsOfAsync(statics, contents, cancellationToken);
-        var found = charges.FirstOrDefault(charge => charge.Flag == module.Flag && charge.TypeId == chargeTypeId);
-        var crystal = found is null ? null : await items.LockAndGetAsync(connection, transaction, found.Id, cancellationToken);
-        if (crystal is null || crystal.OwnerId != characterId || crystal.LocationId != module.LocationId
-            || crystal.Flag != module.Flag || crystal.TypeId != chargeTypeId)
+            || await items.LockAndGetAsync(connection, transaction, crystalId, cancellationToken) is not { } crystal
+            || crystal.OwnerId != characterId || crystal.TypeId != chargeTypeId)
         {
             return new(false, false, 0, 0);
         }

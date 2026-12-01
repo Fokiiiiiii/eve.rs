@@ -565,7 +565,7 @@ public sealed record SimBuffState(ulong SessionId, long ShipId, IReadOnlyList<Si
 public sealed record SimUpdateEffect(ulong SessionId, long ModuleId, double DurationMs, double CapacitorNeed, SimTurret? Turret, IReadOnlyList<SimChange> Changes) : SimMessage;
 
 /// <summary>The answer to <see cref="SimAdjustCharge"/>: whether the gun runs (when it does not, the host has its rounds and nothing was changed), the rounds it had and the rounds it has.</summary>
-public sealed record SimChargeAdjusted(ulong RequestId, bool Running, long Before, long After) : SimMessage;
+public sealed record SimChargeAdjusted(ulong RequestId, bool Running, long Before, long After, int ChargeTypeId = 0, SimCrystalWear? RemovedWear = null) : SimMessage;
 
 /// <summary>A turret of this session's ship spent rounds: how many it has left (the host keeps the quantity of the charge item).</summary>
 public sealed record SimChargeSpent(ulong SessionId, long ModuleId, long RoundsLeft, int ChargeTypeId = 0, double? CrystalDamage = null) : SimMessage;
@@ -1057,6 +1057,8 @@ public static class SimDroneCommands
     public const byte Reconnect = 9;
     /// <summary>Takes an abandoned drone into the pilot's bay when it is within scoop range.</summary>
     public const byte Scoop = 10;
+    /// <summary>Resolves a pending scoop: target 1 removes the committed drone, 0 leaves it in space.</summary>
+    public const byte FinishScoop = 11;
 
     public static byte Key(byte command) => (byte)(0xE0 + command);
 }
@@ -1216,7 +1218,7 @@ public sealed record SimPlaceAsteroid(
     int SolarSystemId, long AsteroidId, int TypeId, int GroupId, int CategoryId, string Name, int? GraphicId,
     IReadOnlyList<double> Position, IReadOnlyList<double> Direction, double Radius, long UnitsRemaining) : SimMessage;
 
-/// <summary>A drone came within reach of its ship after an order to return to the bay and was taken in: the host moves its item back into the drone bay.</summary>
+/// <summary>A drone is ready for a bay transaction. The scene removes it only after the host confirms the move.</summary>
 public sealed record SimDroneScooped(ulong SessionId, long DroneId) : SimMessage;
 
 /// <summary>A drone is let go (abandoned, or its controller left the scene): it is out of the scene and the host decides what becomes of its item.</summary>

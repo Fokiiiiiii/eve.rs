@@ -726,7 +726,8 @@ def build(m):
                      + bytes([0 if add else 1]) + i64(m["capacity"] if add else m["quantity"]) + i64(m["available"] if add else "0")
                      + crystal_wear(m.get("crystalWear") if add else None))
     if k == "ChargeAdjusted":
-        return frame(k, u64(m["requestId"]) + bytes([1 if m["running"] else 0]) + i64(m["before"]) + i64(m["after"]))
+        return frame(k, u64(m["requestId"]) + bytes([1 if m["running"] else 0]) + i64(m["before"]) + i64(m["after"])
+                     + struct.pack("<i", m["chargeTypeId"]) + crystal_wear(m.get("removedWear")))
     if k == "Respawn":
         return frame(k, u64(m["sessionId"]) + ship(m["ship"]) + struct.pack("<6d", *m["position"], *m["direction"]))
     if k == "PlaceWreck":
@@ -938,8 +939,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
             condition={"damage": 0.0, "armorDamage": 0.0, "shieldCharge": 1.0, "charge": 1.0})
 
 valid = [
-    {"name": "hello", "kind": "Hello", "version": 109},
-    {"name": "hello ack", "kind": "HelloAck", "version": 109, "pollHz": 4},
+    {"name": "hello", "kind": "Hello", "version": 110},
+    {"name": "hello ack", "kind": "HelloAck", "version": 110, "pollHz": 4},
     {"name": "active Crimewatch flag", "kind": "CrimewatchFlagActive", "sessionId": "1001",
      "isCriminal": True, "expiresAtUnixMs": "1800000000000"},
     {"name": "Empire sentry offense", "kind": "EmpireSentryOffense", "sessionId": "1001"},
@@ -1486,8 +1487,10 @@ valid = [
      "changes": [{"itemId": "9988400002719", "attributeId": 6, "value": 2.5}, {"itemId": "9988400002719", "attributeId": 51, "value": 4500.0}]},
     {"name": "a refresh of a running module with no gun", "kind": "UpdateEffect", "sessionId": "1790646377000015",
      "moduleId": "9988400002721", "durationMs": 3000.0, "capacitorNeed": 0.0, "changes": []},
-    {"name": "rounds of a gun that runs changed", "kind": "ChargeAdjusted", "requestId": "41", "running": True, "before": "3", "after": "80"},
-    {"name": "rounds of a gun that does not run", "kind": "ChargeAdjusted", "requestId": "44", "running": False, "before": "0", "after": "0"},
+    {"name": "rounds of a gun that runs changed", "kind": "ChargeAdjusted", "requestId": "41", "running": True, "before": "3", "after": "80", "chargeTypeId": 222},
+    {"name": "rounds of a gun that does not run", "kind": "ChargeAdjusted", "requestId": "44", "running": False, "before": "0", "after": "0", "chargeTypeId": 0},
+    {"name": "removed worn crystal", "kind": "ChargeAdjusted", "requestId": "45", "running": True, "before": "1", "after": "0", "chargeTypeId": 23071,
+     "removedWear": {"volatilityChance": 1.0, "volatilityDamage": 0.25, "hitPoints": 1.0, "damage": 0.5}},
     {"name": "targets with a lock going", "kind": "Targets", "sessionId": "1790646377000015", "command": 10,
      "pending": True, "targets": ["60015249"]},
     {"name": "targets none", "kind": "Targets", "sessionId": "1790646377000015", "command": 14, "pending": False,
@@ -1569,6 +1572,7 @@ valid = [
     {"name": "order to engage", "kind": "DroneCommand", "sessionId": "1790646377000015", "command": 1, "targetId": "980050000077",
      "droneIds": ["9988400003716", "9988400003717"], "controlRange": 40_000.0},
     {"name": "order to go home", "kind": "DroneCommand", "sessionId": "1790646377000015", "command": 2, "targetId": "0", "droneIds": ["9988400003716"], "controlRange": 20_000.0},
+    {"name": "confirm a committed scoop", "kind": "DroneCommand", "sessionId": "1790646377000015", "command": 11, "targetId": "1", "droneIds": ["9988400003716"], "controlRange": 0.0},
     {"name": "what the drones did with an order", "kind": "DroneResults", "sessionId": "1790646377000015", "command": 1,
      "results": [{"droneId": "9988400003716", "reason": ""}, {"droneId": "9988400003717", "reason": "NOT_CONTROLLED"}]},
     {"name": "what a directional scan can see in the cone", "kind": "DirectionalTargets", "sessionId": "1790646377000015", "command": 28, "targets": [{"id": "9988400003716", "kind": 1, "typeId": 586, "position": [1200.5, -300.0, 45000.25], "radius": 38.0, "cloaked": False, "warping": False}, {"id": "9988400003717", "kind": 7, "typeId": 3802, "position": [-5000.0, 0.0, 9000.0], "radius": 6000.0, "cloaked": False, "warping": True}]},

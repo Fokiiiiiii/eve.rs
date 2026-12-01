@@ -33,7 +33,7 @@ public sealed record AmmoChanged(long ShipId, IReadOnlyList<AmmoEvent> Events, b
 /// What the simulation says of a gun when the rounds in it are changed: whether the gun runs (then it keeps its rounds, and <paramref name="Before"/> and
 /// <paramref name="After"/> are what they were and what they are), or not (the character's items have the rounds and nothing was changed there).
 /// </summary>
-public sealed record GunRounds(bool Running, long Before, long After)
+public sealed record GunRounds(bool Running, long Before, long After, int ChargeTypeId = 0, CrystalWear? RemovedWear = null)
 {
     public static GunRounds Idle { get; } = new(false, 0, 0);
 }
@@ -58,4 +58,4 @@ public sealed record ReloadPlan(
 /// A reload that was done: what the client is told, and the rounds the gun was given by the simulation that the hold could not give it
 /// (<paramref name="Shortfall"/>: the stacks changed in the meantime), which the simulation takes back.
 /// </summary>
-public sealed record Reloaded(AmmoChanged Changed, long Shortfall) : ShipOutcome;
+public sealed record Reloaded(AmmoChanged Changed, long Shortfall, long ChargeItemId = 0) : ShipOutcome;

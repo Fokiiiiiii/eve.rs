@@ -2196,7 +2196,14 @@ impl Message {
                     1 => true,
                     _ => return Err(DecodeError::BadValue("running")),
                 };
-                Message::ChargeAdjusted { request_id, running, before: r.i64()?, after: r.i64()? }
+                Message::ChargeAdjusted {
+                    request_id,
+                    running,
+                    before: r.i64()?,
+                    after: r.i64()?,
+                    charge_type: r.i32()?,
+                    removed_wear: read_crystal_wear(&mut r)?,
+                }
             }
             kind::RESPAWN => Message::Respawn {
                 session_id: r.u64()?,

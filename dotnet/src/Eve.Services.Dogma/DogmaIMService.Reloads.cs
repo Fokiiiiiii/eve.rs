@@ -251,7 +251,10 @@ public sealed partial class DogmaIMService
             }
             try
             {
-                await rounds.AdjustAsync(session, moduleId, 0, new RoundsChange.Add(gun.Before, removed), _ => Task.FromResult(true), CancellationToken.None);
+                var restored = await rounds.AdjustAsync(session, moduleId, gun.ChargeTypeId, new RoundsChange.Add(gun.Before, removed, gun.RemovedWear),
+                    result => Task.FromResult(result), CancellationToken.None);
+                if (restored.Running && restored.After - restored.Before != removed)
+                    log?.Invoke($"module {moduleId} restored {restored.After - restored.Before} of {removed} removed rounds");
             }
             catch (Exception error)
             {

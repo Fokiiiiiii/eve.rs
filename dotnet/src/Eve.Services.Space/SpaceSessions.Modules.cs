@@ -480,6 +480,9 @@ public sealed partial class SpaceSessions
                 structureModuleTrackedHere = pilot.StructureModuleIds.TryAdd(moduleId, 0);
             }
             var provisional = RunningModule.Of(effectName, targetId, repeat, aim, aimEnd, package);
+            if (package.Turret?.Charge is { CrystalWear: not null } turretCharge
+                && snapshot.Charges.FirstOrDefault(item => item.Flag == turretCharge.Flag && item.TypeId == turretCharge.TypeId) is { } loaded)
+                provisional = provisional with { Crystal = new RunningModule.LoadedCrystal(loaded.Id) };
             bool markedHere;
             lock (pilot.ModuleLifecycleSync)
             {

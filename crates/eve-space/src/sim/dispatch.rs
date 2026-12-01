@@ -252,8 +252,8 @@ impl Sim {
                     crystal_damage,
                 }
             }
-            Out::ChargeAdjusted { request_id, running, before, after, .. } => {
-                Message::ChargeAdjusted { request_id, running, before, after }
+            Out::ChargeAdjusted { request_id, running, before, after, charge_type, removed_wear, .. } => {
+                Message::ChargeAdjusted { request_id, running, before, after, charge_type, removed_wear }
             }
             Out::ContainerPlaced { session, container_id, position, direction } => Message::ContainerPlaced {
                 session_id: session,
@@ -1504,6 +1504,8 @@ impl Sim {
                         running: false,
                         before: 0,
                         after: 0,
+                        charge_type: 0,
+                        removed_wear: None,
                     }],
                 }
             }
@@ -1737,6 +1739,25 @@ impl Sim {
                     FighterOrder::GotoPoint { point },
                     now,
                 )));
+            }
+            Message::DroneCommand { session_id, command: 11, target_id, drone_ids, .. } => {
+                // The pilot may have left this scene while the inventory transaction was pending.
+                let mut out = Vec::new();
+                for drone_id in drone_ids {
+                    if let Some(scene) = self.scene_of(session_id)
+                        && let Some(drone) = scene.session_of(drone_id)
+                    {
+                        out.extend(scene.finish_scoop(session_id, drone, target_id == 1, now));
+                        continue;
+                    }
+                    for scene in self.scenes.values_mut() {
+                        if let Some(drone) = scene.session_of(drone_id) {
+                            out.extend(scene.finish_scoop(session_id, drone, target_id == 1, now));
+                            break;
+                        }
+                    }
+                }
+                out
             }
             Message::DroneCommand { session_id, command, target_id, drone_ids, control_range } => {
                 let command = match command {

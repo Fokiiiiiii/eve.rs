@@ -21,6 +21,10 @@ impl Scene {
                 self.drones.remove(&session);
                 continue;
             }
+            let Some(task) = self.drones.get(&session).map(|ai| ai.task) else { continue };
+            if matches!(task, Task::AwaitingScoop { .. }) {
+                continue;
+            }
             let controller_lost =
                 self.pilots
                     .get(&session)
@@ -36,9 +40,8 @@ impl Scene {
                 out.extend(self.abandon(session, now));
                 continue;
             }
-            let Some(task) = self.drones.get(&session).map(|ai| ai.task) else { continue };
             match task {
-                Task::Idle | Task::Home => {}
+                Task::Idle | Task::Home | Task::AwaitingScoop { .. } => {}
                 Task::MineRepeatedly { target } => {
                     out.extend(self.advance_drone_work(session, target, 7, now))
                 }
@@ -320,23 +323,55 @@ impl Scene {
         if apart > reach {
             return Vec::new();
         }
-        self.take_in(session, controller, now)
+        if self.is_fighter(session) {
+            self.take_in(session, controller, now)
+        } else {
+            self.request_scoop(session, controller)
+        }
     }
 
-    /// A companion leaves the scene for its controller's ship: its ball is removed from every pilot's view and the controller is told (a drone is
-    /// scooped, a squadron lands); the host moves the item. Shared by the landing of a recalled squadron, the scoop of a drone and the scoop of an
-    /// abandoned squadron.
+    pub(super) fn request_scoop(&mut self, session: SessionId, controller: SessionId) -> Vec<Out> {
+        self.drones.get_mut(&session).unwrap().task = Task::AwaitingScoop { controller };
+        vec![Out::DroneScooped { session: controller, drone_id: self.pilots[&session].ship.spec.ship_id }]
+    }
+
+    pub(crate) fn scoop_pending(&self, session: SessionId) -> bool {
+        self.drones.get(&session).is_some_and(|ai| matches!(ai.task, Task::AwaitingScoop { .. }))
+    }
+
+    pub(crate) fn finish_scoop(
+        &mut self,
+        controller: SessionId,
+        session: SessionId,
+        moved: bool,
+        now: i64,
+    ) -> Vec<Out> {
+        let Some(ai) = self.drones.get_mut(&session) else { return Vec::new() };
+        if ai.task != (Task::AwaitingScoop { controller }) {
+            return Vec::new();
+        }
+        if moved {
+            self.take_in(session, controller, now)
+        } else {
+            ai.task = Task::Idle;
+            if self.controller_of_drone(session) == Some(controller) {
+                self.go_home(session, IDLE, now)
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    /// Remove a committed drone or a landing fighter from its observers' views.
     pub(crate) fn take_in(&mut self, session: SessionId, controller: SessionId, now: i64) -> Vec<Out> {
         let fighter = self.is_fighter(session);
         let mut out = self.stop_remote(session, now);
         let Some(pilot) = self.pilots.remove(&session) else { return Vec::new() };
         self.drones.remove(&session);
         let drone_id = pilot.ship.spec.ship_id;
-        out.push(if fighter {
-            Out::FighterLanded { session: controller, fighter_id: drone_id }
-        } else {
-            Out::DroneScooped { session: controller, drone_id }
-        });
+        if fighter {
+            out.push(Out::FighterLanded { session: controller, fighter_id: drone_id });
+        }
         // the controller's drone list drops it with the ball, the others see only the ball go
         let stamp = self.next_stamp(now);
         let watchers = self.observers_of(session);

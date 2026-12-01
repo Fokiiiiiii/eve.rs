@@ -1154,6 +1154,21 @@ fn a_laser_crystal_keeps_its_round_wears_after_each_shot_and_is_removed_at_hitpo
         "the client sees crystal damage under its slot/type tuple"
     );
 
+    let unload = scene.adjust_charge(1, npc, NPC_SHIP, 0, crate::link::ChargeOp::Remove { quantity: 1 }, now);
+    let [Out::ChargeAdjusted { before: 1, after: 0, charge_type, removed_wear, .. }] = unload.as_slice()
+    else {
+        panic!("missing unload receipt: {unload:?}");
+    };
+    let restore = scene.adjust_charge(
+        2,
+        npc,
+        NPC_SHIP,
+        *charge_type,
+        crate::link::ChargeOp::Add { capacity: 1, available: 1, crystal_wear: *removed_wear },
+        now,
+    );
+    assert!(matches!(restore.as_slice(), [Out::ChargeAdjusted { before: 0, after: 1, .. }]));
+
     let second = scene.poll(now + 2_500 * SECOND / 1_000 + 1);
     assert_eq!(rounds_left(&second), [0], "the second wear reaches hitpoints: {second:?}");
     assert!(

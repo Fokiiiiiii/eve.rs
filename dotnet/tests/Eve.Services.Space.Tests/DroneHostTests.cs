@@ -230,7 +230,6 @@ public class DroneHostTests
         await rig.Drones.CommandAsync(owner.Session, SimDroneCommands.Abandon, 0, [owner.Drone], CancellationToken.None);
         rig.Sim.Say(new SimDroneReleased((ulong)owner.Session.SessionId, owner.Drone, [0, 0, 0]));
 
-        var itemChangeBeforeReply = false;
         rig.Sim.DroneAnswer = (sessionId, command, _, droneIds) =>
         {
             var results = droneIds.Select(id => new SimDroneResult(id, "")).ToArray();
@@ -238,7 +237,6 @@ public class DroneHostTests
             {
                 var droneId = Assert.Single(droneIds);
                 rig.Sim.Say(new SimDroneScooped(sessionId, droneId));
-                itemChangeBeforeReply = Events.Of(scooper.Session, clear: false).Any(e => e.Name == "OnItemChange");
             }
             return new CommandReply(true, 0, null) { Drones = results };
         };
@@ -249,7 +247,9 @@ public class DroneHostTests
         var results = attempts.Select(attempt => Assert.IsType<PyDict>(attempt)).ToArray();
         Assert.Single(results, result => result.Entries.Count == 0);
         var retry = Assert.Single(results, result => result.Entries.Count > 0);
-        Assert.True(itemChangeBeforeReply, "the scooper receives the item change while the simulation is delivering the scoop event");
+        Assert.Contains(Events.Of(scooper.Session, clear: false), e => e.Name == "OnItemChange");
+        Assert.Contains(rig.Sim.Heard.OfType<SimDroneCommand>(), order =>
+            order.Command == SimDroneCommands.FinishScoop && order.TargetId == 1 && order.DroneIds.Contains(owner.Drone));
         var command = Assert.Single(rig.Sim.Heard.OfType<SimDroneCommand>(), order => order.Command == SimDroneCommands.Scoop);
         Assert.Equal(((ulong)scooper.Session.SessionId, SimDroneCommands.Scoop, (long)scooper.Session.GetInt("shipid")!.Value, owner.Drone),
             (command.SessionId, command.Command, command.TargetId, Assert.Single(command.DroneIds)));
@@ -592,7 +592,31 @@ public class DroneHostTests
         await LaunchAsync(flying);
         Events.Of(flying.Session);
 
-        rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone));
+        var persist = rig.Drones.ReturnToBay;
+        bool BayNotice(Events.Event notice) => notice.Name == "OnItemChange" && notice.Args[0] is PyPackedRow row
+            && Events.Number(row.Values[0]) == flying.Drone && Events.Number(row.Values[4]) == CharacterShips.DroneBayFlag;
+        var retryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        rig.Drones.ReturnToBay = async (owner, ship, drone, system, reserved, token) =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+                throw new IOException("temporary write failure");
+            retryStarted.TrySetResult();
+            await allowCommit.Task.WaitAsync(token);
+            return await persist(owner, ship, drone, system, reserved, token);
+        };
+        var ready = new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone);
+        await Task.Run(() => rig.Sim.Say(ready)).WaitAsync(TimeSpan.FromSeconds(5));
+        await retryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        rig.Sim.Say(ready);
+        Assert.NotNull(rig.Drones.DamageOwnerOf(flying.Drone));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimDroneCommand>(), order => order.Command == SimDroneCommands.FinishScoop);
+        Assert.DoesNotContain(Events.Of(flying.Session), BayNotice);
+        allowCommit.SetResult();
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimDroneCommand>().Any(order => order.Command == SimDroneCommands.FinishScoop));
+        Assert.Equal(2, attempts);
+        Assert.Equal(2, Events.Of(flying.Session, clear: false).Count(BayNotice));
         await Rig.UntilAsync(() => rig.Items.GetAsync(flying.Drone).GetAwaiter().GetResult() is { Flag: CharacterShips.DroneBayFlag });
         var back = (await rig.Items.GetAsync(flying.Drone))!;
         Assert.Equal((flying.Character == back.OwnerId, back.Singleton), (true, true));

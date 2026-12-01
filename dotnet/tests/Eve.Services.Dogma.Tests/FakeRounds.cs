@@ -25,6 +25,12 @@ internal sealed class FakeRounds : ISpaceRounds
         Asked.Add($"{moduleId} {chargeType} {change}");
         try
         {
+            if (change is RoundsChange.Add add && Answer.ChargeTypeId > 0)
+            {
+                var before = Answer.After;
+                var restored = chargeType == Answer.ChargeTypeId ? Math.Min(add.Available, add.Capacity - before) : 0;
+                Answer = Answer with { Before = before, After = before + restored };
+            }
             return await afterwards(Answer);
         }
         finally

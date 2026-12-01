@@ -439,12 +439,20 @@ pub enum Out {
         crystal_damage: Option<f64>,
     },
     /// The answer to `AdjustCharge`: whether the gun runs, the rounds it had and the rounds it has.
-    ChargeAdjusted { session: SessionId, request_id: u64, running: bool, before: i64, after: i64 },
+    ChargeAdjusted {
+        session: SessionId,
+        request_id: u64,
+        running: bool,
+        before: i64,
+        after: i64,
+        charge_type: i32,
+        removed_wear: Option<crate::weapons::CrystalWear>,
+    },
     /// A can the host asked for (`PlaceContainer`) is in space: where, and how it lies.
     ContainerPlaced { session: SessionId, container_id: i64, position: Vec3, direction: Vec3 },
     /// The answer to a question about how far a wreck or can is: metres from the ship's centre to its surface, or `None` when there is no such wreck.
     Measured { session: SessionId, command: u8, distance: Option<f64> },
-    /// A drone was taken into the drone bay of its controller's ship (it came within reach after `ReturnBay`): the host moves its item back into the bay.
+    /// A drone is in reach and reserved until the host answers its scoop.
     DroneScooped { session: SessionId, drone_id: i64 },
     /// A drone is let go (`Abandon`, or its controller left the scene): it is out of the scene and the host decides what becomes of its item.
     DroneReleased { session: SessionId, drone_id: i64, position: Vec3 },

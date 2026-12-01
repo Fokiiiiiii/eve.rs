@@ -74,14 +74,13 @@ public sealed class SpaceDrones : ISpaceDrones, ISpaceDroneBays, IDisposable
         long ItemId, int TypeId, long CharacterId, long CorporationId, long AllianceId, long WarFactionId,
         long ShipId, int SolarSystemId, ulong Controller, ClientSession Pilot, IReadOnlyDictionary<int, double> Attributes);
 
-    private sealed class PendingScoop(Launched drone, ClientSession pilot, long characterId, long shipId, int solarSystemId, IReadOnlyCollection<long> stillOut)
+    private sealed class PendingScoop(Launched drone, ClientSession pilot, long characterId, long shipId, int solarSystemId)
     {
         public Launched Drone { get; } = drone;
         public ClientSession Pilot { get; } = pilot;
         public long CharacterId { get; } = characterId;
         public long ShipId { get; } = shipId;
         public int SolarSystemId { get; } = solarSystemId;
-        public IReadOnlyCollection<long> StillOut { get; } = stillOut;
         public TaskCompletionSource<DroneScoop> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -94,6 +93,9 @@ public sealed class SpaceDrones : ISpaceDrones, ISpaceDroneBays, IDisposable
     private readonly ConcurrentDictionary<long, Launched> _launched = new();
 private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
     private readonly ConcurrentDictionary<long, PendingScoop> _pendingScoops = new();
+    private readonly ConcurrentDictionary<long, PendingScoop> _returning = new();
+    private CancellationTokenSource _sceneLifetime = new();
+    internal Func<long, long, long, int, IReadOnlyCollection<long>, CancellationToken, Task<DroneScoop>> ReturnToBay { get; set; }
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _scoopLocks = new();
     private readonly ConcurrentDictionary<long, byte> _letGo = new();
     private long _requests;
@@ -102,6 +104,7 @@ private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
     {
         _sim = sim;
         _ships = ships;
+        ReturnToBay = ships.ScoopDroneAsync;
         _statics = statics;
         _space = space;
         _nowUnixMs = nowUnixMs;
@@ -125,6 +128,9 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     {
         _sim.Received -= OnReceived;
         _sim.Lost -= OnLost;
+        _sceneLifetime.Cancel();
+        foreach (var scoop in _pendingScoops.Values)
+            scoop.Completion.TrySetCanceled();
     }
 
     private static PyValue None => PyNone.Instance;
@@ -193,6 +199,9 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
         var controller = (ulong)session.SessionId;
         // the limit is the pilot's (the Drones skill gives it to the character: the client reads it there, DEVIATIONS #12) unless the ship has one of its own
+        foreach (var request in requests)
+            if (_returning.TryGetValue(request.ItemId, out var returning))
+                await returning.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         var maxActive = Math.Max(0, (int)Math.Max(snapshot.World.Get(shipId, MaxActiveDronesAttribute), snapshot.World.Get(snapshot.Character.Id, MaxActiveDronesAttribute)));
         var bandwidth = Math.Max(0, snapshot.World.Get(shipId, DroneBandwidthAttribute));
         var alreadyOut = _launched.Values.Where(d => d.Controller == controller).ToList();
@@ -563,7 +572,7 @@ public async Task<PyValue> ReconnectAsync(ClientSession session, CancellationTok
                         continue;
                 }
 
-                var pending = new PendingScoop(drone, session, characterId, shipId, system, stillOut);
+                var pending = new PendingScoop(drone, session, characterId, shipId, system);
                 if (!_pendingScoops.TryAdd(id, pending))
                 {
                     refused.Add(new(InventoryWire.Id(id), Refusal("That drone is already being scooped.")));
@@ -590,8 +599,15 @@ public async Task<PyValue> ReconnectAsync(ClientSession session, CancellationTok
                     continue;
                 }
 
-                var outcome = await pending.Completion.Task.ConfigureAwait(false);
-                _pendingScoops.TryRemove(id, out _);
+                DroneScoop outcome;
+                try
+                {
+                    outcome = await pending.Completion.Task.ConfigureAwait(false);
+                }
+                finally
+                {
+                    _pendingScoops.TryRemove(new KeyValuePair<long, PendingScoop>(id, pending));
+                }
                 if (outcome is DroneBayFull)
                 {
                     refused.Add(new(InventoryWire.Id(id), NotEnoughDroneBaySpace()));
@@ -659,10 +675,10 @@ public async Task<PyValue> ReconnectAsync(ClientSession session, CancellationTok
             {
                 case SimDroneScooped scooped when _pendingScoops.TryGetValue(scooped.DroneId, out var pending)
                     && (ulong)pending.Pilot.SessionId == scooped.SessionId:
-                    CompleteAbandonedScoop(pending);
+                    QueueScoop(pending, abandoned: true);
                     break;
-                case SimDroneScooped scooped when _launched.TryRemove(scooped.DroneId, out var taken):
-                    TakeInAsync(taken).GetAwaiter().GetResult();
+                case SimDroneScooped scooped when _launched.TryGetValue(scooped.DroneId, out var taken) && taken.Controller == scooped.SessionId:
+                    QueueScoop(new PendingScoop(taken, taken.Pilot, taken.CharacterId, taken.ShipId, taken.SolarSystemId), abandoned: false);
                     break;
                 case SimDroneReleased released when _launched.TryRemove(released.DroneId, out var gone):
                     _letGo.TryRemove(released.DroneId, out _);
@@ -698,53 +714,82 @@ public async Task<PyValue> ReconnectAsync(ClientSession session, CancellationTok
     /// <summary>The simulation lost its scenes: every drone that was out is gone with them, and its item is where it was (the next sweep takes it into the bay of its ship).</summary>
     private void OnLost()
     {
+        Interlocked.Exchange(ref _sceneLifetime, new CancellationTokenSource()).Cancel();
+        foreach (var scoop in _pendingScoops.Values)
+            scoop.Completion.TrySetCanceled();
         _launched.Clear();
         _abandoned.Clear();
     }
-    /// <summary>A drone was taken in; persist the item and notify its pilot before the simulation's destiny removal reaches clients.</summary>
-    private async Task TakeInAsync(Launched drone)
+    private void QueueScoop(PendingScoop pending, bool abandoned)
     {
-        var stillOut = _launched.Values.Where(d => d.Controller == drone.Controller).Select(d => d.ItemId).ToArray();
-        var outcome = await _ships.ScoopDroneAsync(drone.CharacterId, drone.ShipId, drone.ItemId, drone.SolarSystemId, stillOut).ConfigureAwait(false);
-        if (outcome is DroneScooped scooped)
-        {
-            NotifyScooped(drone.Pilot, scooped);
-        }
-        else if (outcome is DroneBayFull full)
-        {
-            _log?.Invoke($"drones: drone {drone.ItemId} was taken in but the bay of ship {drone.ShipId} has {full.Available} m3 and it takes {full.Volume}: it stays in space");
-        }
-        else
-        {
-            _log?.Invoke($"drones: drone {drone.ItemId} was taken in but is not in space any more");
-        }
+        var token = _sceneLifetime.Token;
+        if (!pending.Completion.Task.IsCompleted && _returning.TryAdd(pending.Drone.ItemId, pending))
+            _ = Task.Run(() => CompleteScoopAsync(pending, abandoned, token));
     }
 
-    private void CompleteAbandonedScoop(PendingScoop pending)
+    private async Task CompleteScoopAsync(PendingScoop pending, bool abandoned, CancellationToken token)
     {
+        var id = pending.Drone.ItemId;
+        var controller = (ulong)pending.Pilot.SessionId;
+        var delay = 100;
         try
         {
-            var outcome = _ships.ScoopAbandonedDroneAsync(pending.CharacterId, pending.ShipId, pending.Drone.ItemId, pending.SolarSystemId, pending.StillOut)
-                .GetAwaiter().GetResult();
+            DroneScoop outcome;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    var stillOut = _launched.Values.Where(d => d.Controller == controller && d.ItemId != id).Select(d => d.ItemId).ToArray();
+                    outcome = abandoned
+                        ? await _ships.ScoopAbandonedDroneAsync(pending.CharacterId, pending.ShipId, id, pending.SolarSystemId, stillOut, token)
+                        : await ReturnToBay(pending.CharacterId, pending.ShipId, id, pending.SolarSystemId, stillOut, token);
+                    // Commit may have succeeded before the connection reported a failure.
+                    if (outcome is DroneNotThere && delay > 100 && await _ships.ItemAsync(id, token) is { } row
+                        && row.OwnerId == pending.CharacterId && row.LocationId == pending.ShipId && row.Flag == CharacterShips.DroneBayFlag)
+                        outcome = new DroneScooped(new ItemChanged(row, pending.SolarSystemId, CharacterShips.InSpaceFlag, row.Quantity));
+                    break;
+                }
+                catch (Exception error) when (!token.IsCancellationRequested)
+                {
+                    _log?.Invoke($"drones: retrying scoop of {id}: {error.Message}");
+                    await Task.Delay(delay, token);
+                    delay = Math.Min(delay * 2, 10000);
+                }
+            }
             if (outcome is DroneScooped scooped)
             {
-                _abandoned.TryRemove(pending.Drone.ItemId, out _);
-                NotifyScooped(pending.Pilot, scooped);
+                (abandoned ? _abandoned : _launched).TryRemove(new KeyValuePair<long, Launched>(id, pending.Drone));
+                try
+                {
+                    ShipNotifications.SendItemChange(pending.Pilot, scooped.Change, RowOf);
+                    await Task.Delay(Settle, token);
+                    var settled = scooped.Change with { PreviousLocationId = scooped.Change.After.LocationId, PreviousFlag = scooped.Change.After.Flag };
+                    ShipNotifications.SendItemChange(pending.Pilot, settled, RowOf);
+                }
+                catch (Exception error) when (!token.IsCancellationRequested)
+                {
+                    _log?.Invoke($"drones: notifying the pilot of committed scoop {id} failed: {error.Message}");
+                }
             }
+            var decision = new SimDroneCommand(controller, SimDroneCommands.FinishScoop, outcome is DroneScooped ? 1 : 0, [id], 0);
+            while (!await _sim.QueueOneWayAsync(decision, token))
+                await Task.Delay(100, token);
             pending.Completion.TrySetResult(outcome);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            pending.Completion.TrySetCanceled(token);
         }
         catch (Exception error)
         {
-            _log?.Invoke($"drones: drone {pending.Drone.ItemId} could not be scooped: {error.Message}");
+            _log?.Invoke($"drones: drone {id} could not be scooped: {error.Message}");
             pending.Completion.TrySetException(error);
         }
-    }
-
-    private void NotifyScooped(ClientSession pilot, DroneScooped scooped)
-    {
-        ShipNotifications.SendItemChange(pilot, scooped.Change, RowOf);
-        var settled = scooped.Change with { PreviousLocationId = scooped.Change.After.LocationId, PreviousFlag = scooped.Change.After.Flag };
-        Later(() => ShipNotifications.SendItemChange(pilot, settled, RowOf));
+        finally
+        {
+            _returning.TryRemove(new KeyValuePair<long, PendingScoop>(id, pending));
+        }
     }
 
     /// <summary>The reference reports the lost controller through <c>OnDroneStateChange</c>; Michelle derives <c>OnDroneControlLost</c> and the drone window consumes the cleared activity.</summary>

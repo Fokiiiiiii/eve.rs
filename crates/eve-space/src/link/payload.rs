@@ -1562,11 +1562,13 @@ impl Message {
                 }
                 put_changes(&mut out, changes);
             }
-            Self::ChargeAdjusted { request_id, running, before, after } => {
+            Self::ChargeAdjusted { request_id, running, before, after, charge_type, removed_wear } => {
                 out.extend_from_slice(&request_id.to_le_bytes());
                 out.push(u8::from(*running));
                 out.extend_from_slice(&before.to_le_bytes());
                 out.extend_from_slice(&after.to_le_bytes());
+                out.extend_from_slice(&charge_type.to_le_bytes());
+                put_crystal_wear(&mut out, *removed_wear);
             }
             Self::Respawn { session_id, ship, position, direction } => {
                 out.extend_from_slice(&session_id.to_le_bytes());

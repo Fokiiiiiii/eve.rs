@@ -288,6 +288,9 @@ impl Scene {
                         <= FIGHTER_RECOVERY_DISTANCE
                 }
             });
+            if self.scoop_pending(session) {
+                continue;
+            }
             if recovered {
                 out.extend(self.take_in(session, controller, now));
             } else {

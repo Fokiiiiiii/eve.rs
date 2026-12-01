@@ -287,6 +287,7 @@ private readonly TransitionRuntime _transitions;
         _nowUnixMs = nowUnixMs;
         _log = log;
         _charges = new ChargeSpentQueue((character, module, rounds) => (ChargeWriter ?? ((c, m, r) => _ships.SpendChargeAsync(c, m, r)))(character, module, rounds), log);
+        CrystalWriter = (owner, item, type, damage) => _ships.ApplyWeaponCrystalDamageAsync(owner, item, type, damage);
         _sim.Received += OnReceived;
         _sim.Lost += OnLost;
     }
@@ -301,12 +302,13 @@ private readonly TransitionRuntime _transitions;
     {
         var id = (ulong)session.SessionId;
         _shipStarbaseCredentials.TryRemove(id, out _);
-        if (!_pilots.ContainsKey(id))
+        if (!_pilots.TryGetValue(id, out var pilot))
         {
             await _charges.FlushAsync(id).ConfigureAwait(false);
             return await afterwards(GunRounds.Idle).ConfigureAwait(false);
         }
         var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var binding = pilot.RunningModules.GetValueOrDefault(moduleId)?.Crystal;
         var request = new SimAdjustCharge(
             (ulong)Interlocked.Increment(ref _adjustRequests), id, moduleId, chargeType,
             change switch
@@ -321,7 +323,11 @@ private readonly TransitionRuntime _transitions;
         {
             try
             {
-                done.SetResult(await afterwards(new GunRounds(answer.Running, answer.Before, answer.After)).ConfigureAwait(false));
+                var removedWear = answer.RemovedWear is { } wear ? new CrystalWear(wear.VolatilityChance, wear.VolatilityDamage, wear.HitPoints, wear.Damage) : null;
+                var result = await afterwards(new GunRounds(answer.Running, answer.Before, answer.After, answer.ChargeTypeId, removedWear)).ConfigureAwait(false);
+                if (answer.Running && result is Reloaded reloaded && binding is not null)
+                    binding.ItemId = reloaded.ChargeItemId;
+                done.SetResult(result);
             }
             catch (Exception error)
             {
@@ -350,6 +356,7 @@ private readonly TransitionRuntime _transitions;
 
     /// <summary>Where the rounds a gun has spent are written (the ships' store; a test puts its own).</summary>
     internal Func<long, long, long, Task>? ChargeWriter { get; set; }
+    internal Func<long, long, int, double, Task> CrystalWriter { get; set; }
 
     internal void EnqueueForTest(ulong session, long characterId, long moduleId, long roundsLeft) => _charges.Enqueue(session, characterId, moduleId, roundsLeft);
 
@@ -1388,17 +1395,23 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     var chargeOwnerId = shooter.ModuleChargeOwners.TryGetValue(spent.ModuleId, out var moduleOwner) ? moduleOwner : shooter.CharacterId;
                     if (spent.CrystalDamage is { } crystalDamage)
                     {
-                        _charges.EnqueueWork(spent.SessionId, async () =>
+                        if (shooter.RunningModules.GetValueOrDefault(spent.ModuleId)?.Crystal is { } crystal)
                         {
-                            try
+                            _charges.EnqueueWork(spent.SessionId, async () =>
                             {
-                                await _ships.ApplyWeaponCrystalDamageAsync(chargeOwnerId, spent.ModuleId, spent.ChargeTypeId, crystalDamage).ConfigureAwait(false);
-                            }
-                            catch (Exception error)
-                            {
-                                _log?.Invoke($"the laser crystal of module {spent.ModuleId} could not be updated: {error.Message}");
-                            }
-                        });
+                                var item = crystal.ItemId;
+                                Task Write() => CrystalWriter(chargeOwnerId, item, spent.ChargeTypeId, crystalDamage);
+                                if (spent.RoundsLeft == 0)
+                                    await _charges.RetryWriteAsync(spent.ModuleId, Write).ConfigureAwait(false);
+                                else
+                                {
+                                    try { await Write().ConfigureAwait(false); }
+                                    catch (Exception error) { _log?.Invoke($"crystal {item} wear could not be written: {error.Message}"); }
+                                }
+                            });
+                        }
+                        else
+                            _log?.Invoke($"no active crystal item for wear report from module {spent.ModuleId}");
                     }
                     else
                     {

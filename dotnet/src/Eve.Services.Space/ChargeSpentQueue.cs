@@ -150,7 +150,7 @@ internal sealed class ChargeSpentQueue(Func<long, long, long, Task> persist, Act
             }
             foreach (var key in order)
             {
-                await WriteAsync(key.Character, key.Module, last[key]).ConfigureAwait(false);
+                await RetryWriteAsync(key.Module, () => persist(key.Character, key.Module, last[key])).ConfigureAwait(false);
             }
             foreach (var entry in batch)
             {
@@ -163,14 +163,14 @@ internal sealed class ChargeSpentQueue(Func<long, long, long, Task> persist, Act
         }
     }
 
-    private async Task WriteAsync(long characterId, long moduleId, long roundsLeft)
+    internal async Task RetryWriteAsync(long moduleId, Func<Task> write)
     {
         var retryDelayMilliseconds = InitialRetryDelayMilliseconds;
         while (true)
         {
             try
             {
-                await persist(characterId, moduleId, roundsLeft).ConfigureAwait(false);
+                await write().ConfigureAwait(false);
                 return;
             }
             catch (Exception error)

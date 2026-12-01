@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 109;
+    public const ushort ProtocolVersion = 110;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1320,7 +1320,7 @@ public static partial class SimCodec
                         1 => true,
                         _ => throw new SimLinkException(SimLinkError.BadValue, "running"),
                     };
-                    message = new SimChargeAdjusted(request, running, r.I64(), r.I64());
+                    message = new SimChargeAdjusted(request, running, r.I64(), r.I64(), r.I32(), ReadCrystalWear(ref r));
                     break;
                 }
             case Kind.PlaceContainer:

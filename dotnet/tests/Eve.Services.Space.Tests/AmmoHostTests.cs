@@ -172,13 +172,32 @@ public class AmmoHostTests
         await Task.Delay(100);
         Assert.Equal("0.00025", (await rig.Items.GetAsync(crystal.Id))!.CustomInfo);
 
+        var persist = rig.Space.CrystalWriter;
+        var burnAttempts = 0;
+        rig.Space.CrystalWriter = (owner, item, type, damage) =>
+        {
+            if (damage == 1.0 && Interlocked.Increment(ref burnAttempts) == 1)
+                throw new IOException("temporary write failure");
+            return persist(owner, item, type, damage);
+        };
         rig.Sim.Say(new SimChargeSpent((ulong)session.SessionId, laser.Id, 0, crystal.TypeId, 1.0));
         for (var attempt = 0; attempt < 100 && await rig.Items.GetAsync(crystal.Id) is not null; attempt++)
         {
             await Task.Delay(50);
         }
         Assert.Null(await rig.Items.GetAsync(crystal.Id));
+        Assert.Equal(2, burnAttempts);
         Assert.Empty((await rig.Ships.LoadAsync(character.CharacterId, CancellationToken.None))!.Charges);
+
+        // A replay after an ambiguous commit must not burn a replacement of the same type.
+        await using var inventory = await rig.Source.OpenConnectionAsync();
+        await using var replacementTransaction = await inventory.BeginTransactionAsync();
+        var replacement = await rig.Items.CreateAsync(inventory, replacementTransaction,
+            new NewItem(crystal.TypeId, character.CharacterId, character.ShipId, Slot, 1));
+        await replacementTransaction.CommitAsync();
+        var replay = await rig.Ships.ApplyWeaponCrystalDamageAsync(character.CharacterId, crystal.Id, crystal.TypeId, 1.0);
+        Assert.False(replay.Changed);
+        Assert.NotNull(await rig.Items.GetAsync(replacement));
     }
 
     [PgFact]

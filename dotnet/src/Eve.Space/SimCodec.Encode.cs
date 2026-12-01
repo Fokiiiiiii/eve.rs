@@ -1523,6 +1523,8 @@ private static void WriteStructureDamageCorrelation(
                 w.U8(m.Running ? (byte)1 : (byte)0);
                 w.I64(m.Before);
                 w.I64(m.After);
+                w.I32(m.ChargeTypeId);
+                WriteCrystalWear(w, m.RemovedWear);
                 break;
             case SimRespawn m:
                 w.U8(Kind.Respawn);

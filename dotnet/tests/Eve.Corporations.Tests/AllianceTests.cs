@@ -2156,7 +2156,7 @@ public class AllianceTests
             var inheritedBill = Assert.Single(await rig.Store.CorporationBillsAsync(leaverCorp.Id));
             Assert.Equal(inheritedBillId, inheritedBill.BillId);
             Assert.Equal(4, inheritedBill.BillTypeId);
-            Assert.Equal(100_000_000m, inheritedBill.AmountIsk);
+            Assert.Equal(500_000_000m, inheritedBill.AmountIsk);
             Assert.Equal(sourceBill.DueFiletime, inheritedBill.DueFiletime);
             Assert.Equal(["OnWarChanged"], sink.Packets.Select(NotificationName));
 
@@ -2166,7 +2166,7 @@ public class AllianceTests
                 await rig.Transactions.TransferAsync(connection, transaction,
                     new Eve.Wallet.WalletAccount(executor, 1000),
                     new Eve.Wallet.WalletAccount(executorCorp.Id, 1000),
-                    100_000_000m, 17, "Fund alliance war auto-payment", rig.Now,
+                    500_000_000m, 17, "Fund alliance war auto-payment", rig.Now,
                     $"alliance-war-autopay-funding:{suffix}", "test_wallet_transfer");
                 await rig.Wallets.OpenAsync(connection, transaction, 1_000_125, 0m, 0);
                 await transaction.CommitAsync();
@@ -2189,7 +2189,7 @@ public class AllianceTests
             Assert.Equal(renewedBill.BillId,
                 renewedWar.Attrs<System.Text.Json.JsonElement>().GetProperty("billID").GetInt64());
             var balanceAfter = await rig.Transactions.AccountBalanceAsync(payerAccount);
-            Assert.Equal(100_000_000m, balanceBefore - balanceAfter);
+            Assert.Equal(500_000_000m, balanceBefore - balanceAfter);
             Assert.DoesNotContain(await rig.Store.PendingWarBillsAsync(),
                 bill => bill.BillId == inheritedBill.BillId);
 

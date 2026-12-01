@@ -204,14 +204,14 @@ internal sealed class XmppPlayerChannelStore
                     WHEN $3 IN ('owner','admin','member','none') THEN array_remove(denied_character_ids,$2)
                     ELSE denied_character_ids END
             WHERE channel_id=$1
-            RETURNING {ChannelColumns}
+            RETURNING __COLUMNS__
             """;
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         XmppPlayerChannel channel;
         await using (var command = connection.CreateCommand())
         {
-            command.CommandText = sql.Replace("__SCHEMA__", _schema, StringComparison.Ordinal);
+            command.CommandText = sql.Replace("__SCHEMA__", _schema, StringComparison.Ordinal).Replace("__COLUMNS__", ChannelColumns, StringComparison.Ordinal);
             command.Transaction = transaction;
             command.Parameters.AddWithValue(id);
             command.Parameters.AddWithValue(characterId);

@@ -6,11 +6,15 @@ namespace Eve.Host.PublicGateway;
 /// An open Notices.Consume stream: the account its bearer token names, and the active character it identified (null until a request
 /// names one the account owns). Its frames are the notices routed to it, already in the gRPC framing's message form.
 /// </summary>
-internal sealed class NoticeSubscriber(long? account)
+internal sealed class NoticeSubscriber(long? account, NoticeHub hub)
 {
     public long? Account { get; } = account;
 
-    public long? Character { get; set; }
+    public long? Character
+    {
+        get => hub.CharacterOf(this);
+        set => hub.Identify(this, value);
+    }
 
     public Channel<byte[]> Frames { get; } = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
 }
@@ -34,23 +38,59 @@ internal sealed class NoticeHub
     private sealed record Receipt((string Key, int Index) Delivery, NoticeSubscriber Subscriber);
 
     private readonly object _gate = new();
-    private readonly HashSet<NoticeSubscriber> _subscribers = [];
+    private readonly Dictionary<NoticeSubscriber, long?> _subscribers = [];
+    private readonly Dictionary<long, NoticeSubscriber[]> _byCharacter = [];
     private readonly Dictionary<(string Key, int Index), DeliveryState> _deliveries = [];
     private readonly Dictionary<byte[], Receipt> _receipts = [];
 
     public NoticeSubscriber Subscribe(long? account)
     {
-        var subscriber = new NoticeSubscriber(account);
+        var subscriber = new NoticeSubscriber(account, this);
         lock (_gate)
-            _subscribers.Add(subscriber);
+            _subscribers.Add(subscriber, null);
         return subscriber;
+    }
+
+    internal long? CharacterOf(NoticeSubscriber subscriber)
+    {
+        lock (_gate)
+            return _subscribers.GetValueOrDefault(subscriber);
+    }
+
+    internal void Identify(NoticeSubscriber subscriber, long? character)
+    {
+        lock (_gate)
+        {
+            if (!_subscribers.TryGetValue(subscriber, out var previous) || previous == character)
+                return;
+            _subscribers[subscriber] = character;
+            if (previous is { } oldId)
+                RemoveTarget(oldId, subscriber);
+            if (character is { } id)
+            {
+                // Preserve stream enumeration order across re-identification and slot reuse.
+                _byCharacter[id] = _byCharacter.ContainsKey(id)
+                    ? [.. _subscribers.Where(pair => pair.Value == id).Select(pair => pair.Key)]
+                    : [subscriber];
+            }
+        }
+    }
+
+    private void RemoveTarget(long id, NoticeSubscriber subscriber)
+    {
+        var targets = _byCharacter[id];
+        if (targets.Length == 1)
+            _byCharacter.Remove(id);
+        else
+            _byCharacter[id] = [.. targets.Where(target => target != subscriber)];
     }
 
     public void Unsubscribe(NoticeSubscriber subscriber)
     {
         lock (_gate)
         {
-            _subscribers.Remove(subscriber);
+            if (_subscribers.Remove(subscriber, out var previous) && previous is { } id)
+                RemoveTarget(id, subscriber);
             foreach (var (frame, receipt) in _receipts.Where(pair => ReferenceEquals(pair.Value.Subscriber, subscriber)).ToArray())
             {
                 _receipts.Remove(frame);
@@ -67,16 +107,16 @@ internal sealed class NoticeHub
     /// <summary>Sends a notice of a type to the streams of a character, or else of an account.</summary>
     public bool Publish(string typeName, ReadOnlySpan<byte> payload, long? character = null, long? account = null)
     {
-        var frame = GatewayEnvelope.Frame(GatewayEnvelope.EncodeNotice(typeName, payload, character, account, DateTimeOffset.UtcNow));
-        List<NoticeSubscriber> targets;
+        var timestamp = DateTimeOffset.UtcNow;
+        NoticeSubscriber[] targets;
         lock (_gate)
         {
-            targets = [.. _subscribers.Where(subscriber => character is { } id
-                ? subscriber.Character == id
-                : account is { } user && subscriber.Account == user)];
+            targets = character is { } id ? _byCharacter.GetValueOrDefault(id) ?? []
+                : account is { } user ? [.. _subscribers.Keys.Where(subscriber => subscriber.Account == user)] : [];
         }
-        if (targets.Count == 0)
+        if (targets.Length == 0)
             return false;
+        var frame = GatewayEnvelope.Frame(GatewayEnvelope.EncodeNotice(typeName, payload, character, account, timestamp));
         foreach (var subscriber in targets)
             if (!subscriber.Frames.Writer.TryWrite(frame))
                 return false;
@@ -98,7 +138,7 @@ internal sealed class NoticeHub
             if (delivery.IsDelivered)
                 return true;
 
-            var targets = _subscribers.Where(subscriber => subscriber.Character == character).ToArray();
+            var targets = _byCharacter.GetValueOrDefault(character) ?? [];
             foreach (var subscriber in targets)
             {
                 if (delivery.Pending.Contains(subscriber) || delivery.Flushed.Contains(subscriber))

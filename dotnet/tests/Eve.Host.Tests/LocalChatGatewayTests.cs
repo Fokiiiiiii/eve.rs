@@ -18,6 +18,68 @@ public sealed class LocalChatGatewayTests
     private const string MessageNotice = Prefix + "MessageBroadcastNotice";
 
     [Fact]
+    public void Notices_follow_stream_identity_changes_and_do_not_frame_payloads_for_absent_characters()
+    {
+        var hub = new NoticeHub();
+        var first = hub.Subscribe(1);
+        var second = hub.Subscribe(1);
+        first.Character = second.Character = 10;
+        Assert.True(hub.Publish(MessageNotice, [1], character: 10));
+        Assert.True(first.Frames.Reader.TryRead(out var frame));
+        Assert.True(second.Frames.Reader.TryRead(out var copy));
+        Assert.Same(frame, copy);
+
+        first.Character = 11;
+        Assert.True(hub.Publish(MessageNotice, [2], character: 10));
+        Assert.False(first.Frames.Reader.TryPeek(out _));
+        Assert.True(second.Frames.Reader.TryRead(out _));
+        second.Character = null;
+        Assert.True(hub.Publish(MessageNotice, [3], character: 11));
+        Assert.True(first.Frames.Reader.TryRead(out _));
+        Assert.True(hub.Publish(MessageNotice, [4], account: 1));
+        Assert.True(first.Frames.Reader.TryRead(out _));
+        Assert.True(second.Frames.Reader.TryRead(out _));
+        hub.Unsubscribe(first);
+        first.Character = 10;
+
+        var payload = new byte[64 * 1024];
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var published = hub.Publish(MessageNotice, payload, character: 10, account: 1);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.False(published);
+        Assert.True(allocated < payload.Length);
+        Assert.False(second.Frames.Reader.TryPeek(out _));
+        Assert.False(hub.Publish(MessageNotice, [], character: 11));
+    }
+
+    [Fact]
+    public async Task Local_delivery_uses_current_session_attributes_even_without_a_membership_event()
+    {
+        const long system = 31_000_007;
+        var sessions = new ConnectedSessions();
+        var listener = Session(12, 0, system + 1, 0);
+        sessions.Add(listener);
+        sessions.Add(Session(10, 0, system, 0));
+        var hub = new NoticeHub();
+        var gateway = new LocalChatGateway(sessions, hub).Handlers();
+        var stream = hub.Subscribe(1);
+        stream.Character = 12;
+        var body = new ProtoWriter();
+        body.String(1, "message");
+        var request = Request(BroadcastRequest, 10, body.ToArray());
+
+        Assert.Equal(200U, (await gateway[BroadcastRequest](request, CancellationToken.None)).StatusCode);
+        Assert.False(stream.Frames.Reader.TryPeek(out _));
+        listener.Set("solarsystemid2", new PyLong(system));
+        Assert.Equal(200U, (await gateway[BroadcastRequest](request, CancellationToken.None)).StatusCode);
+        Assert.True(stream.Frames.Reader.TryRead(out var frame));
+        var notice = await ReadNoticeAsync(new MemoryStream(frame));
+        Assert.Equal(MessageNotice, notice.Type);
+        Assert.Equal(system, IdentifierValue(ProtoReader.Fields(notice.Payload).Single(field => field.Number == 2).Bytes));
+        Assert.False(stream.Frames.Reader.TryPeek(out _));
+    }
+
+    [Fact]
     public async Task K_space_lists_present_pilots_and_delivers_escaped_messages()
     {
         var sessions = new ConnectedSessions();

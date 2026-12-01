@@ -86,13 +86,20 @@ internal sealed partial class CharacterServicesComposition
             };
         }
 
-        async ValueTask<IReadOnlyCollection<long>> ReadWatchlistAsync(long characterId, CancellationToken cancellationToken)
+        ValueTask<IReadOnlyCollection<long>> ReadWatchlistAsync(long characterId, CancellationToken cancellationToken) =>
+            ReadWatchlistAsync(characterId, cancellationToken, mailCache.Read, ReadGameStoreTableAsync);
+
+        internal static async ValueTask<IReadOnlyCollection<long>> ReadWatchlistAsync(long characterId, CancellationToken cancellationToken,
+            Func<string, string, ReadResult> readCache, Func<string, CancellationToken, Task<JsonObject>> readTable)
         {
-            var cached = mailCache.Read("characters");
-            var state = cached.Success && cached.Data is JsonObject cachedRow
-                ? cachedRow
-                : await ReadGameStoreTableAsync("characters", cancellationToken);
-            var contacts = (state[characterId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject)?["personalContacts"];
+            var keyId = characterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var cached = readCache("characters", $"/{keyId}/personalContacts");
+            var contacts = cached.Data;
+            if (cached.ErrorMsg == "TABLE_NOT_FOUND")
+            {
+                var state = await readTable("characters", cancellationToken);
+                contacts = (state[keyId] as JsonObject)?["personalContacts"];
+            }
             var ids = new HashSet<long>();
             if (contacts is JsonObject byId)
             {

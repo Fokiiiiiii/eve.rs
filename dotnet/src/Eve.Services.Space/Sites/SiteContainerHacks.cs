@@ -6,7 +6,7 @@ namespace Eve.Services.Space;
 
 /// <summary>
 /// A win unlocks a site container (<c>looted</c>); the last item taken clears it and publishes the site's objective fact.
-/// Two failed attempts destroy the container.
+/// Two failed attempts destroy the container and advance the same objective without granting loot.
 /// </summary>
 public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerStore store, PgItemStore items, EventBus events, Func<long> nowMs, Action<long> removeFromScene)
 {
@@ -82,6 +82,7 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         {
             if (!await store.SetStateIfSecureAsync(connection, transaction, record.ContainerId, "destroyed", cancellationToken))
                 throw new InvalidOperationException($"container {record.ContainerId} could not be destroyed after hacking failures");
+            await PublishClearedAsync(connection, transaction, record, cancellationToken);
         }
         if (!await store.CompleteHackAttemptAsync(connection, transaction, reservationId, "lost", [], nowMs(), cancellationToken))
             throw new InvalidOperationException($"hacking reservation {reservationId} was already settled");
@@ -122,9 +123,12 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
     {
         await store.SetStateAsync(connection, transaction, record.ContainerId, "cleared", cancellationToken);
         await items.DeleteAsync(connection, transaction, record.ContainerId, cancellationToken);
-        await events.PublishAsync(connection, transaction, SiteContainerTopics.Cleared,
-            new { solarSystemId = record.SolarSystemId, site = record.SiteId, container = record.ContainerId }, key: $"system:{record.SolarSystemId}", cancellationToken: cancellationToken);
+        await PublishClearedAsync(connection, transaction, record, cancellationToken);
     }
+
+    private Task PublishClearedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteContainerRecord record, CancellationToken cancellationToken) =>
+        events.PublishAsync(connection, transaction, SiteContainerTopics.Cleared,
+            new { solarSystemId = record.SolarSystemId, site = record.SiteId, container = record.ContainerId }, key: $"system:{record.SolarSystemId}", cancellationToken: cancellationToken);
 }
 
 public static class SiteContainerTopics

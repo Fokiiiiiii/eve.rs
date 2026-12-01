@@ -251,11 +251,15 @@ internal sealed partial class CharacterServicesComposition
             (int TypeId, int GroupId) FallbackOf(int group) => containerRows.Where(row => row.GroupId == group).OrderBy(row => row.TypeId).Select(row => (row.TypeId, row.GroupId)).First();
             var fallbackData = FallbackOf(306);
             var fallbackRelic = FallbackOf(1207);
+            // Only use names that resolve back to the same scatter container at placement.
+            var scatterIds = containerTypes.Values.Where(type => type.GroupId == 1207).Select(type => type.TypeId).ToArray();
+            await dogma.EnsureTypesAsync(scatterIds);
+            var templates = SiteTemplates.Load().WithHackableContainers(scatterIds.Select(dogma.Type).OfType<TypeDef>());
             // the sites of J-space: each wormhole system's class from the committed data (its plan is WormholeSites, the wormhole templates)
             var jSpaceClasses = Eve.Universe.JSpaceSystems.Load().ToDictionary(system => system.Id, system => system.WormholeClass);
             var siteAnchors = _siteAnchors ??= new Eve.Services.Space.Sites.SdeSiteAnchors(sde);
             cosmicSites = new Eve.Services.Space.Sites.CosmicSiteDirector(
-                source, foundations.Content, foundations.Scheduler, Eve.Services.Space.Sites.SiteTemplates.Load(), siteAnchors, solarSystems,
+                source, foundations.Content, foundations.Scheduler, templates, siteAnchors, solarSystems,
                 message => Console.Error.WriteLine($"eve-host: {message}"), system => spaceSessions?.HasPilotsIn(system) ?? false,
                 system => jSpaceClasses.TryGetValue(system, out var wormholeClass) ? wormholeClass : null);
             cosmicSites.Attach(foundations.Content, foundations.Events);

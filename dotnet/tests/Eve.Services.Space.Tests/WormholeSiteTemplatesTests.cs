@@ -30,7 +30,6 @@ public sealed class WormholeSiteTemplatesTests
             Assert.Equal(site.Name, template.Name);
             Assert.Equal(kind, template.Kind);
             Assert.Equal(family, template.Family);
-            Assert.Equal(1908, template.StrengthAttribute);
             if (family is "combat" or "data" or "relic")
             {
                 Assert.NotEmpty(template.Waves);
@@ -46,6 +45,19 @@ public sealed class WormholeSiteTemplatesTests
                 Assert.Null(template.Clouds);
             }
         }
+    }
+
+    [Theory]
+    [InlineData("data", 208)]
+    [InlineData("gas", 209)]
+    [InlineData("relic", 210)]
+    [InlineData("ore", 211)]
+    [InlineData("combat", 1136)]
+    public void The_scanner_identifies_the_site_family_in_wormhole_space(string family, int attribute)
+    {
+        var sites = SiteTemplates.Load().All.Where(site => site.IsWormhole && site.Family == family).ToList();
+        Assert.NotEmpty(sites);
+        Assert.All(sites, site => Assert.Equal(attribute, site.StrengthAttribute));
     }
 
     [Fact]

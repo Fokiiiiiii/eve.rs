@@ -126,8 +126,16 @@ public sealed class SiteContainerTests
         Assert.Equal(1, (await rig.Store.GetAsync(Container))!.Failures);
         Assert.Equal("secure", (await rig.Store.GetAsync(Container))!.State);
         Assert.Empty(rig.Removed);
+        await rig.DrainAsync();
+        Assert.Empty(rig.Cleared);
 
-        await EndAsync(hacks, target, won: false);
+        var reservation = Guid.NewGuid();
+        Assert.True(await hacks.TryReserveAsync(target, reservation, Character, 1, CancellationToken.None));
+        Assert.Empty(await hacks.EndedAsync(target, reservation, false, Character, CancellationToken.None));
+        Assert.Empty(await hacks.EndedAsync(target, reservation, false, Character, CancellationToken.None));
+        await rig.DrainAsync();
+        Assert.Equal([(SiteContainerRig.SolarSystemId, Site, Container)], rig.Cleared);
+        Assert.Empty(await new PgItemStore(rig.Source, rig.ItemsSchema).InLocationAsync(Container, Character));
         Assert.Equal("destroyed", (await rig.Store.GetAsync(Container))!.State);
         Assert.Equal([Container], rig.Removed);
         Assert.Null(await hacks.FindAsync(Container, CancellationToken.None));

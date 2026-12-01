@@ -50,8 +50,7 @@ internal sealed class ContainerSite(SiteContainerHacks hacks) : IHackingSite
 
 /// <summary>
 /// The whole chain of a data site: the site is filled in a system (its containers are placed with it, as inventory items), an analyzer opens an
-/// attempt on each container through the hacking service and each attempt is won. A win leaves its loot in the container's cargo; the loot is
-/// taken out, each container clears, and the last clear completes the site.
+/// attempt through the hacking service. A win leaves loot in cargo; emptying or destroying the last container completes the site.
 /// </summary>
 public sealed class ContainerSiteEndToEndTests
 {
@@ -71,8 +70,10 @@ public sealed class ContainerSiteEndToEndTests
         return new HackingGame(attempt, board);
     }
 
-    [PgFact]
-    public async Task A_data_site_is_filled_its_containers_are_hacked_through_the_service_and_the_site_completes_when_the_last_container_is_emptied()
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_data_site_completes_when_every_container_is_emptied_or_destroyed(bool destroyFirst)
     {
         await using var rig = await Rig.CreateAsync();
         var id = Guid.NewGuid().ToString("N")[..10];
@@ -119,7 +120,19 @@ public sealed class ContainerSiteEndToEndTests
         Assert.NotEmpty(containers);
         Assert.Equal(templates.All.Single(template => template.Id == site.TemplateId).ContainerCount, containers.Count);
 
-        // each container is hacked through the service: the analyzer opens the attempt, the core is revealed, then destroyed
+        if (destroyFirst)
+        {
+            var target = (await hacks.FindAsync(containers[0].ContainerId, CancellationToken.None))!;
+            for (var failure = 0; failure < SiteContainerHacks.DestroyAfterFailures; failure++)
+            {
+                var reservation = Guid.NewGuid();
+                Assert.True(await hacks.TryReserveAsync(target, reservation, Character, 1, CancellationToken.None));
+                Assert.Empty(await hacks.EndedAsync(target, reservation, false, Character, CancellationToken.None));
+            }
+            containers.RemoveAt(0);
+            Assert.NotEmpty(containers);
+        }
+        // The remaining containers are hacked through the service.
         var service = new HackingMgrService(new HackingAttempts(), new ContainerSite(hacks), WinningGame);
         var session = new ClientSession(new Sink()) { CharacterId = Character };
         var analyzer = new AnalyzerValues(22329, CanHackData: true, CanHackRelic: true, MaxRange: 54_000, VirusCoherence: 40, VirusStrength: 20, VirusSlots: 3, AccessDifficultyBonus: 0);
@@ -153,6 +166,7 @@ public sealed class ContainerSiteEndToEndTests
             Assert.Equal("cleared", (await store.GetAsync(container.ContainerId))!.State);
         }
         Assert.DoesNotContain(await director.ActiveAsync(Jita), active => active.InstanceId == site.InstanceId);
+        Assert.Contains(await director.ActiveAsync(Jita), active => active.Slot == site.Slot && active.InstanceId != site.InstanceId);
     }
 
     [PgFact]

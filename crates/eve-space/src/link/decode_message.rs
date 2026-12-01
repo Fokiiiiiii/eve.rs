@@ -1059,6 +1059,28 @@ impl Message {
                     Message::RemoveSpawnedShipReply { request_id, solar_system_id, ship_id, removed }
                 }
             }
+            kind::GET_VISIBLE_SHIPS => {
+                let request_id = r.u64()?;
+                let session_id = r.u64()?;
+                let scene = read_scene_key(&mut r)?;
+                let ship_id = r.i64()?;
+                if request_id == 0 || session_id == 0 || !scene.is_valid() || ship_id <= 0 {
+                    return Err(DecodeError::BadValue("visible ships request"));
+                }
+                Message::GetVisibleShips { request_id, session_id, scene, ship_id }
+            }
+            kind::GET_VISIBLE_SHIPS_REPLY => {
+                let request_id = r.u64()?;
+                let count = r.u32()? as usize;
+                if count > r.data.len() / size_of::<i64>() {
+                    return Err(DecodeError::Truncated);
+                }
+                let ship_ids = (0..count).map(|_| r.i64()).collect::<Result<Vec<_>, _>>()?;
+                if request_id == 0 || ship_ids.iter().any(|id| *id <= 0) {
+                    return Err(DecodeError::BadValue("visible ships reply"));
+                }
+                Message::GetVisibleShipsReply { request_id, ship_ids }
+            }
             kind::GET_SCENE_BODY => {
                 let request_id = r.u64()?;
                 let scene = read_scene_key(&mut r)?;

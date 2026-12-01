@@ -3,6 +3,42 @@ namespace Eve.Wallet.Tests;
 public class WalletIntegrationTests
 {
     [PgFact]
+    public async Task Concurrent_character_debits_share_one_vault_and_log_only_committed_purchases()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.OpenAsync(1, 0m, 0);
+        await rig.OpenAsync(2, 0m, 100);
+        await rig.OpenAsync(3, 0m, 200);
+        long[] members = [1, 2];
+
+        async Task<PlexVaultEntry?> SpendAsync(long actor, long amount, bool commit)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            try
+            {
+                var entry = await rig.Store.DebitPlexVaultAsync(connection, tx, 10, members, actor, amount, 12_345);
+                if (commit) await tx.CommitAsync();
+                return entry;
+            }
+            catch (InsufficientFundsException)
+            {
+                return null;
+            }
+        }
+
+        Assert.NotNull(await SpendAsync(1, 25, commit: false));
+        var attempts = await Task.WhenAll(SpendAsync(1, 75, commit: true), SpendAsync(2, 75, commit: true));
+        var paid = Assert.Single(attempts.OfType<PlexVaultEntry>());
+        Assert.Equal(25, await rig.Store.ReadPlexVaultBalanceAsync(members));
+        Assert.Equal(200, await rig.Store.ReadPlexVaultBalanceAsync([3]));
+        Assert.Equal(paid.Id, Assert.Single(await rig.Store.ReadPlexLogIdsAsync(10)));
+        Assert.Equal(new PlexVaultEntry(paid.Id, 12_345, -75, 25), await rig.Store.ReadPlexLogAsync(10, paid.Id));
+        Assert.Null(await rig.Store.ReadPlexLogAsync(11, paid.Id));
+        Assert.Equal(new PlexVaultStatistics(12_345, 0, 75, 1), await rig.Store.ReadPlexStatisticsAsync(10));
+    }
+
+    [PgFact]
     public async Task References_round_trip_and_reusing_a_key_with_another_reference_is_refused()
     {
         await using var rig=await Rig.CreateAsync();

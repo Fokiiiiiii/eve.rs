@@ -124,6 +124,8 @@ public interface ISimulation
     Task<SimRemoveSpawnedShipReply> RemoveSpawnedShipAsync(SimRemoveSpawnedShip request, CancellationToken cancellationToken = default);
 
     /// <summary>Reads a body from a loaded public solar-system scene.</summary>
+    Task<SimGetVisibleShipsReply> GetVisibleShipsAsync(SimGetVisibleShips request, CancellationToken cancellationToken = default) =>
+        Task.FromException<SimGetVisibleShipsReply>(new NotSupportedException("Visible ship queries are unavailable."));
     Task<SimGetSceneBodyReply> GetSceneBodyAsync(SimGetSceneBody request, CancellationToken cancellationToken = default) =>
         Task.FromException<SimGetSceneBodyReply>(new NotSupportedException("Scene body queries are unavailable."));
     Task<SimGetDeploymentBallsReply> GetDeploymentBallsAsync(SimGetDeploymentBalls request, CancellationToken cancellationToken = default) =>

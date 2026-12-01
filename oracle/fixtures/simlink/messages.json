@@ -15,6 +15,29 @@
    "hex": "07000000026f0004000000"
   },
   {
+   "name": "read visible ships in a private scene",
+   "kind": "GetVisibleShips",
+   "requestId": "52",
+   "sessionId": "1001",
+   "scene": {
+    "locationId": 30000142,
+    "instanceId": "171",
+    "roomIndex": 2
+   },
+   "shipId": "400000001",
+   "hex": "29000000c53400000000000000e9030000000000000ec4c901ab00000000000000020000000184d71700000000"
+  },
+  {
+   "name": "visible ships in the ballpark",
+   "kind": "GetVisibleShipsReply",
+   "requestId": "52",
+   "shipIds": [
+    "400000001",
+    "400000004"
+   ],
+   "hex": "1d000000c63400000000000000020000000184d717000000000484d71700000000"
+  },
+  {
    "name": "active Crimewatch flag",
    "kind": "CrimewatchFlagActive",
    "sessionId": "1001",

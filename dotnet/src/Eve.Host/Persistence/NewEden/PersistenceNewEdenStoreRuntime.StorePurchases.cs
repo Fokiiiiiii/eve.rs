@@ -101,7 +101,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         var receiptKey = $"{payerAccountId.ToString(CultureInfo.InvariantCulture)}:{callId.ToString(CultureInfo.InvariantCulture)}";
         var now = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs());
         var balance = 0L;
-        var balanceCents = 0L;
+        PlexVaultEntry? payment = null;
         DateTimeOffset? previousSubscriptionEnd = null;
         DateTimeOffset? subscriptionEnd = null;
         var redeemGateHeld = false;
@@ -126,28 +126,19 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             var accountCharacterIds = accountCharacters.Select(character => character.Id).ToArray();
             if (!accountCharacterIds.Contains(payerId))
                 return PyNone.Instance;
-            var plexBalances = await plexWallets.ReadPlexBalancesAsync(
-                connection, transaction, accountCharacterIds, cancellationToken).ConfigureAwait(false);
-            balance = plexBalances.Values.Aggregate(0L, (sum, ownerBalance) => checked(sum + ownerBalance));
-            if (totalCost > balance)
-                return PyNone.Instance;
-
-            var remainingCost = totalCost;
-            foreach (var ownerId in accountCharacterIds.OrderBy(ownerId => ownerId == payerId ? 0 : 1).ThenBy(ownerId => ownerId))
+            if (totalCost > 0)
             {
-                if (remainingCost == 0)
-                    break;
-                if (!plexBalances.TryGetValue(ownerId, out var ownerBalance) || ownerBalance <= 0)
-                    continue;
-                var debit = Math.Min(ownerBalance, remainingCost);
-                await plexWallets.AdjustPlexAsync(
-                    connection, transaction, ownerId, -debit, cancellationToken).ConfigureAwait(false);
-                remainingCost -= debit;
+                payment = await plexWallets.DebitPlexVaultAsync(connection, transaction, payerAccountId,
+                    accountCharacterIds, payerId, totalCost, now.ToUnixTimeMilliseconds(), cancellationToken).ConfigureAwait(false);
+                balance = payment.ResultingBalance;
+                _ = checked(balance * 100);
             }
-            if (remainingCost != 0)
-                return PyNone.Instance;
-            balance -= totalCost;
-            balanceCents = checked(balance * request.CentsPerPlex);
+            else
+            {
+                var balances = await plexWallets.ReadPlexBalancesAsync(
+                    connection, transaction, accountCharacterIds, cancellationToken).ConfigureAwait(false);
+                balance = balances.Values.Aggregate(0L, (sum, value) => checked(sum + value));
+            }
 
             switch (terms.Kind)
             {
@@ -254,17 +245,13 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                 _gate.Release();
         }
 
-        var transactionAt = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs());
-        var plexDeltaCents = checked(-totalCost * request.CentsPerPlex);
         if (sessions.Of(payerId) is { } payerSession)
         {
             payerSession.Set("plexBalance", Py.Number(balance));
             payerSession.Set("balanceChange", Py.Number(-totalCost));
         }
-        publishNotice(
-            "eve_public.plex.vault.api.BalanceChangedNotice",
-            EncodeBalanceChangedNotice(transactionAt, plexDeltaCents, balanceCents),
-            payerId);
+        if (payment is not null)
+            publishNotice(PlexVaultGateway.BalanceChangedNotice, PlexVaultGateway.EncodeBalanceChanged(payment), payerAccountId);
 
         if (subscriptionEnd is { } newEnd && previousSubscriptionEnd is { } oldEnd)
         {
@@ -451,27 +438,6 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         ["payer_character_id"] = payerId,
         ["character_id"] = targetId,
     };
-
-    private static byte[] EncodeBalanceChangedNotice(DateTimeOffset at, long amountCents, long balanceCents)
-    {
-        var timestamp = new ProtoWriter();
-        timestamp.Uint(1, checked((ulong)at.ToUnixTimeSeconds()));
-        timestamp.Uint(2, checked((ulong)(at.UtcDateTime.Ticks % TimeSpan.TicksPerSecond * 100)));
-        var amount = new ProtoWriter();
-        amount.Uint(1, unchecked((ulong)amountCents));
-        var balance = new ProtoWriter();
-        balance.Uint(1, checked((ulong)balanceCents));
-        var attributes = new ProtoWriter();
-        attributes.Message(1, timestamp.ToArray());
-        attributes.Message(2, amount.ToArray());
-        attributes.Message(3, balance.ToArray());
-        var identifier = new ProtoWriter();
-        identifier.Uint(1, checked((ulong)at.ToUnixTimeMilliseconds()));
-        var notice = new ProtoWriter();
-        notice.Message(1, identifier.ToArray());
-        notice.Message(2, attributes.ToArray());
-        return notice.ToArray();
-    }
 
     private static long PositiveJson(JsonNode? value, long fallback = 0)
     {

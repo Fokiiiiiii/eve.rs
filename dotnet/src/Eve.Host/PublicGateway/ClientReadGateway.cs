@@ -58,11 +58,8 @@ internal static class ClientReadGateway
         if (request.AuthenticatedAccountId is not { } account || account <= 0)
             return new GatewayAnswer(401, "no authenticated account", responseType, []);
         var balance = await readBalance(account, cancellationToken);
-        var cents = checked(balance * 100);
-        var currency = new ProtoWriter();
-        currency.Uint(1, unchecked((ulong)((cents << 1) ^ (cents >> 63))));
         var payload = new ProtoWriter();
-        payload.Message(1, currency.ToArray());
+        payload.Message(1, PlexVaultGateway.Currency(balance));
         return new GatewayAnswer(200, "", responseType, payload.ToArray());
     };
 

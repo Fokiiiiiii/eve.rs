@@ -2,6 +2,21 @@ use super::*;
 use crate::wire::int;
 
 impl Scene {
+    /// The observer's ship and the ships already present in its client ballpark.
+    pub(crate) fn visible_ship_ids(&self, session: SessionId, ship_id: i64) -> Vec<i64> {
+        let Some(pilot) = self.pilots.get(&session).filter(|pilot| pilot.ship.spec.ship_id == ship_id) else {
+            return Vec::new();
+        };
+        std::iter::once(ship_id)
+            .chain(
+                pilot
+                    .sees
+                    .iter()
+                    .filter_map(|visible| self.pilots.get(visible).map(|other| other.ship.spec.ship_id)),
+            )
+            .collect()
+    }
+
     pub(crate) fn next_entry(&mut self) -> u64 {
         self.entries += 1;
         self.entries

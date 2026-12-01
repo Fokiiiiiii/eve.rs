@@ -61,6 +61,8 @@ pub const SENTRY_BATTERY: u8 = 193;
 pub const SENTRY_PILOT: u8 = 194;
 pub const REMOVE_SPAWNED_SHIP: u8 = 195;
 pub const REMOVE_SPAWNED_SHIP_REPLY: u8 = 196;
+pub const GET_VISIBLE_SHIPS: u8 = 197;
+pub const GET_VISIBLE_SHIPS_REPLY: u8 = 198;
 /// The simulation says a pilot's ship harmonic changed: the tower of the admitted field it is inside, or -1 (simulation to host, protocol 105).
 pub const SHIP_FORCE_FIELD_HARMONIC: u8 = 186;
 pub const REGISTER_TOURNAMENT_CUTOFF: u8 = 142;

@@ -258,7 +258,7 @@ internal sealed partial class CharacterServicesComposition
         storeRuntime = new PersistenceNewEdenStoreRuntime(
             source, mailStore, mailStoreOwner.Fence, wallets, characters, items, skills, itemTypes,
             characterSessions, now, accounts,
-            (typeName, payload, characterId) => notices.Publish(typeName, payload, character: characterId));
+            (typeName, payload, accountId) => notices.Publish(typeName, payload, account: accountId));
         // a slot's end pauses the queues it no longer covers: the job is scheduled with the grant (multipleTrainingExpiry is set by TrainingSkillsAndCreation)
         storeRuntime.ScheduleSlotExpiry = (connection, transaction, accountId, endsAt, token) =>
             multipleTrainingExpiry.ScheduleAsync(connection, transaction, accountId, endsAt, token);

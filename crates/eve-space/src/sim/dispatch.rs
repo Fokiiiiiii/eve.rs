@@ -835,6 +835,7 @@ impl Sim {
             | Message::RemoveUnpilotedShip { .. }
             | Message::RemoveSpawnedShip { .. }
             | Message::GetSceneBody { .. }
+            | Message::GetVisibleShips { .. }
             | Message::GetDeploymentBalls { .. }
             | Message::GetAbyssalParticipantPose { .. }
             | Message::Enter(..)
@@ -1176,6 +1177,16 @@ impl Sim {
                     direction,
                     now,
                 ));
+            }
+            Message::GetVisibleShips { request_id, session_id, scene, ship_id } => {
+                let ship_ids = if self.sessions.get(&session_id) == Some(&scene) {
+                    self.scenes
+                        .get(&scene)
+                        .map_or_else(Vec::new, |scene| scene.visible_ship_ids(session_id, ship_id))
+                } else {
+                    Vec::new()
+                };
+                return Ok(vec![Message::GetVisibleShipsReply { request_id, ship_ids }]);
             }
             Message::GetSceneBody { request_id, scene, item_id } => {
                 return Ok(self.get_scene_body(request_id, scene, item_id));

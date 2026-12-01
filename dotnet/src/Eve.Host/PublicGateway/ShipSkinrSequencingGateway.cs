@@ -9,6 +9,7 @@ using Eve.Inventory;
 using Eve.Scheduler;
 using Eve.Services;
 using Eve.Skills;
+using Eve.Space;
 using Eve.Wallet;
 using Npgsql;
 
@@ -28,7 +29,9 @@ internal sealed class ShipSkinrSequencingGateway(
     NoticeHub notices,
     CharacterSessions sessions,
     GameStoreCache? cosmetics,
-    Func<long>? clock = null)
+    Func<long>? clock = null,
+    Func<long, CancellationToken, Task<long[]>>? plexOwners = null,
+    Func<long, CancellationToken, Task<IReadOnlyList<long>>>? visibleShips = null)
 {
     private const string Prefix = "eve_public.cosmetic.ship.skin.thirdparty.";
     private const string ComponentApi = Prefix + "component.license.api.";
@@ -73,11 +76,61 @@ internal sealed class ShipSkinrSequencingGateway(
             [LicenseApi + "UnapplyRequest"] = (request, token) => ApplySkinAsync(request, unapply: true, token),
             [DataApi + "GetRequest"] = GetSkinDataAsync,
             ["eve_public.cosmetic.ship.api.GetRequest"] = GetShipSkinStateAsync,
+            ["eve_public.cosmetic.ship.api.GetAllInBubbleRequest"] = GetAllShipSkinStatesAsync,
         };
         return handlers;
     }
 
     private long NowMs => _clock();
+
+    private async Task<GatewayAnswer> GetAllShipSkinStatesAsync(GatewayRequest request, CancellationToken cancellationToken)
+    {
+        const string responseType = "eve_public.cosmetic.ship.api.GetAllInBubbleResponse";
+        if (!ValidCharacter(request)) return Error(400, "no active character", responseType);
+        if (visibleShips is null) return Error(503, "SHIP_VISIBILITY_UNAVAILABLE", responseType);
+        IReadOnlyList<long> shipIds;
+        try
+        {
+            shipIds = await visibleShips(request.CharacterId!.Value, cancellationToken);
+        }
+        catch (SimUnavailableException)
+        {
+            return Error(503, "SHIP_VISIBILITY_UNAVAILABLE", responseType);
+        }
+        if (shipIds.Count == 0) return Success(responseType, []);
+        if (cosmetics is null) return Error(503, "SKIN_COSMETICS_UNAVAILABLE", responseType);
+
+        var applied = new List<AppliedShipSkin>();
+        foreach (var shipId in shipIds)
+            if (ReadAppliedSkin(cosmetics, shipId) is { } skin)
+                applied.Add(skin);
+
+        var layouts = new Dictionary<(long Character, string Hex), byte[]>();
+        var custom = applied.Where(row => !string.IsNullOrEmpty(row.Hex))
+            .Select(row => (row.Character, Hex: row.Hex!)).Distinct().ToArray();
+        if (custom.Length > 0)
+        {
+            await using var command = source.CreateCommand(store.Q("""
+                SELECT license.character_id, license.skin_hex, license.layout
+                FROM unnest($1::bigint[], $2::text[]) AS visible(character_id, skin_hex)
+                JOIN {schema}.skinr_ship_licenses AS license USING (character_id, skin_hex)
+                """));
+            command.Parameters.Add(new NpgsqlParameter { Value = custom.Select(row => row.Character).ToArray() });
+            command.Parameters.Add(new NpgsqlParameter { Value = custom.Select(row => row.Hex).ToArray() });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                layouts.Add((reader.GetInt64(0), reader.GetString(1)), reader.GetFieldValue<byte[]>(2));
+        }
+
+        var response = new ProtoWriter();
+        foreach (var (ship, character, firstParty, hex) in applied)
+        {
+            byte[]? layout = null;
+            if (!string.IsNullOrEmpty(hex) && !layouts.TryGetValue((character, hex), out layout)) continue;
+            response.Message(1, EncodeShipSkinStateRow(ship, character, firstParty, hex, layout));
+        }
+        return Success(responseType, response.ToArray());
+    }
 
     private async Task<GatewayAnswer> GetShipSkinStateAsync(GatewayRequest request, CancellationToken cancellationToken)
     {
@@ -87,19 +140,26 @@ internal sealed class ShipSkinrSequencingGateway(
         var shipId = identifier is null ? 0 : Varint(identifier.Value.ToArray(), 1);
         if (shipId <= 0) return Error(400, "INVALID_SHIP_IDENTIFIER", responseType);
         if (cosmetics is null) return Error(503, "SKIN_COSMETICS_UNAVAILABLE", responseType);
-        var saved = cosmetics.Read("shipCosmetics", $"/ships/{shipId.ToString(CultureInfo.InvariantCulture)}").Data as JsonObject;
-        if (saved is null) return Error(404, "SHIP_SKIN_STATE_NOT_FOUND", responseType);
-        var character = ReadSavedId(saved["characterID"]);
-        if (character <= 0) return Error(404, "SHIP_SKIN_STATE_NOT_FOUND", responseType);
-        var hex = saved["skinHex"]?.GetValue<string>();
-        var firstParty = ReadSavedId(saved["skinID"]);
+        if (ReadAppliedSkin(cosmetics, shipId) is not { } skin)
+            return Error(404, "SHIP_SKIN_STATE_NOT_FOUND", responseType);
         SkinDesign? design = null;
-        if (!string.IsNullOrEmpty(hex))
+        if (!string.IsNullOrEmpty(skin.Hex))
         {
-            design = await ReadDesignAsync(character, hex, cancellationToken);
+            design = await ReadDesignAsync(skin.Character, skin.Hex, cancellationToken);
             if (design is null) return Error(404, "SKIN_DESIGN_NOT_FOUND", responseType);
         }
-        return Success(responseType, EncodeShipSkinState(shipId, character, firstParty, hex, design?.Layout));
+        return Success(responseType, EncodeShipSkinState(shipId, skin.Character, skin.FirstParty, skin.Hex, design?.Layout));
+    }
+
+    private sealed record AppliedShipSkin(long Ship, long Character, long FirstParty, string? Hex);
+
+    private static AppliedShipSkin? ReadAppliedSkin(GameStoreCache cosmetics, long shipId)
+    {
+        var saved = cosmetics.Read("shipCosmetics", $"/ships/{shipId.ToString(CultureInfo.InvariantCulture)}").Data as JsonObject;
+        var character = ReadSavedId(saved?["characterID"]);
+        return saved is not null && character > 0
+            ? new AppliedShipSkin(shipId, character, ReadSavedId(saved["skinID"]), saved["skinHex"]?.GetValue<string>())
+            : null;
     }
 
     // Cache rows can contain CLR int/long values; on reload their numbers are JSON elements.
@@ -111,6 +171,13 @@ internal sealed class ShipSkinrSequencingGateway(
             EncodeShipSkinState(shipId, character, skinId ?? 0, null, null), character: character);
 
     internal static byte[] EncodeShipSkinState(long shipId, long character, long firstParty, string? hex, byte[]? layout)
+    {
+        var response = new ProtoWriter();
+        response.Message(1, EncodeShipSkinStateRow(shipId, character, firstParty, hex, layout));
+        return response.ToArray();
+    }
+
+    private static byte[] EncodeShipSkinStateRow(long shipId, long character, long firstParty, string? hex, byte[]? layout)
     {
         var skin = new ProtoWriter();
         if (!string.IsNullOrEmpty(hex) && layout is not null)
@@ -133,9 +200,7 @@ internal sealed class ShipSkinrSequencingGateway(
         state.Message(1, Sequential(character));
         state.Message(2, Sequential(shipId));
         state.Message(3, skin.ToArray());
-        var response = new ProtoWriter();
-        response.Message(1, state.ToArray());
-        return response.ToArray();
+        return state.ToArray();
     }
 
     internal static (long PlexCost, long DurationMs) CalculateQuote(int tier, int quantity, int durationBonusPercent)
@@ -155,11 +220,9 @@ internal sealed class ShipSkinrSequencingGateway(
         {
             var tier = new ProtoWriter();
             tier.Uint(1, (ulong)(index + 1));
-            var plex = new ProtoWriter();
-            plex.Uint(1, checked((ulong)price * 100));
             var row = new ProtoWriter();
             row.Message(1, tier.ToArray());
-            row.Message(2, plex.ToArray());
+            row.Message(2, PlexVaultGateway.Currency(price));
             response.Message(1, row.ToArray());
         }
         return response.ToArray();
@@ -346,6 +409,8 @@ internal sealed class ShipSkinrSequencingGateway(
         var requestId = RequestId(request);
         if (quantity is < 1 or > 5000 || requestId == Guid.Empty)
             return Error(400, "INVALID_SEQUENCING_REQUEST", responseType);
+        if (request.AuthenticatedAccountId is not { } account || account <= 0 || plexOwners is null)
+            return Error(401, "no authenticated account", responseType);
         var character = request.CharacterId!.Value;
         var fingerprint = Fingerprint(request.Payload);
         var now = NowMs;
@@ -376,6 +441,8 @@ internal sealed class ShipSkinrSequencingGateway(
         var jobId = Guid.NewGuid();
         IReadOnlyList<InventoryChange> binderChanges = [];
         byte[] editorConfigurations;
+        var ownerIds = await plexOwners(account, cancellationToken);
+        PlexVaultEntry payment;
 
         await using (var connection = await source.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
@@ -405,7 +472,10 @@ internal sealed class ShipSkinrSequencingGateway(
 
             try
             {
-                await wallets.AdjustPlexAsync(connection, transaction, character, -cost, cancellationToken);
+                payment = await wallets.DebitPlexVaultAsync(connection, transaction, account, ownerIds, character,
+                    cost, now, cancellationToken);
+                // A balance that cannot be sent to the client must not commit.
+                _ = checked(payment.ResultingBalance * 100);
             }
             catch (InsufficientFundsException)
             {
@@ -453,6 +523,7 @@ internal sealed class ShipSkinrSequencingGateway(
             await transaction.CommitAsync(cancellationToken);
         }
         scheduler.Wake();
+        notices.Publish(PlexVaultGateway.BalanceChangedNotice, PlexVaultGateway.EncodeBalanceChanged(payment), account: account);
         foreach (var change in binderChanges)
             NotifyInventoryChanged(character, change.Item, change.RemainingQuantity);
         var result = await ReadJobAsync(source, jobId, character, cancellationToken);

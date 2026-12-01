@@ -455,6 +455,30 @@ public static partial class SimCodec
                         : new SimRemoveSpawnedShipReply(id, solarSystem, ship, ReadFlag(ref r, "spawned ship removed"));
                     break;
                 }
+            case Kind.GetVisibleShips:
+                {
+                    var request = new SimGetVisibleShips(r.U64(), r.U64(), ReadSceneKey(ref r), r.I64());
+                    if (request.RequestId == 0 || request.SessionId == 0 || !request.Scene.IsValid || request.ShipId <= 0)
+                        throw new SimLinkException(SimLinkError.BadValue, "bad visible ships request");
+                    message = request;
+                    break;
+                }
+            case Kind.GetVisibleShipsReply:
+                {
+                    var id = r.U64();
+                    var count = r.U32();
+                    if (count > r.Remaining / sizeof(long))
+                        throw new SimLinkException(SimLinkError.Truncated, "visible ship IDs");
+                    if (id == 0) throw new SimLinkException(SimLinkError.BadValue, "bad visible ships reply");
+                    var ships = new long[count];
+                    for (var index = 0; index < ships.Length; index++)
+                    {
+                        ships[index] = r.I64();
+                        if (ships[index] <= 0) throw new SimLinkException(SimLinkError.BadValue, "bad visible ship ID");
+                    }
+                    message = new SimGetVisibleShipsReply(id, ships);
+                    break;
+                }
             case Kind.GetSceneBody:
                 {
                     var request = new SimGetSceneBody(r.U64(), ReadSceneKey(ref r), r.I64());

@@ -1116,6 +1116,16 @@ pub enum Message {
         scene: SceneKey,
         item_id: i64,
     },
+    GetVisibleShips {
+        request_id: u64,
+        session_id: u64,
+        scene: SceneKey,
+        ship_id: i64,
+    },
+    GetVisibleShipsReply {
+        request_id: u64,
+        ship_ids: Vec<i64>,
+    },
     GetSceneBodyReply {
         request_id: u64,
         scene: SceneKey,
@@ -1977,6 +1987,8 @@ impl Message {
             Self::RemoveSpawnedShip { .. } => kind::REMOVE_SPAWNED_SHIP,
             Self::RemoveSpawnedShipReply { .. } => kind::REMOVE_SPAWNED_SHIP_REPLY,
             Self::GetSceneBody { .. } => kind::GET_SCENE_BODY,
+            Self::GetVisibleShips { .. } => kind::GET_VISIBLE_SHIPS,
+            Self::GetVisibleShipsReply { .. } => kind::GET_VISIBLE_SHIPS_REPLY,
             Self::GetSceneBodyReply { .. } => kind::GET_SCENE_BODY_REPLY,
             Self::GetDeploymentBalls { .. } => kind::GET_DEPLOYMENT_BALLS,
             Self::GetDeploymentBallsReply { .. } => kind::GET_DEPLOYMENT_BALLS_REPLY,

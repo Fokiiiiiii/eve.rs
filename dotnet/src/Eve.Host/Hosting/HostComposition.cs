@@ -321,9 +321,16 @@ internal static class HostComposition
             Eve.Host.PublicGateway.ShipSkinrNoticeHandlers.Register(foundations.Events, foundations.Scheduler, notices);
             var skinrWallets = new Eve.Wallet.PgWalletStore(source, Env("EVE_WALLET_SCHEMA", Eve.Wallet.PgWalletStore.DefaultSchema));
             var skinrSessions = characterSessions ?? new CharacterSessions();
+            // The login token names an account; character requests may only act for its members.
+            var gatewayCharacters = new Eve.Characters.PgCharacterStore(source, Env("EVE_CHARACTERS_SCHEMA", Eve.Characters.PgCharacterStore.DefaultSchema));
+            async Task<long[]> PlexOwners(long account, CancellationToken token) =>
+                (await gatewayCharacters.ForAccountAsync(checked((int)account), token)).Select(character => character.Id).ToArray();
             var skinrGateway = new PublicGateway.ShipSkinrSequencingGateway(source, skinrStore, skinrCatalog,
                 skinrSkills, skinrSkillTypeIds, contractItems, Env("EVE_INVENTORY_SCHEMA", PgItemStore.DefaultSchema),
-                skinrWallets, foundations.Scheduler, notices, skinrSessions, legacy?.Cache, clock);
+                skinrWallets, foundations.Scheduler, notices, skinrSessions, legacy?.Cache, clock, PlexOwners,
+                (character, token) => space is not null && skinrSessions.Of(character) is { } session
+                    ? space.VisibleShipIdsAsync(session, token)
+                    : Task.FromResult<IReadOnlyList<long>>([]));
             foreach (var (name, handler) in skinrGateway.Handlers())
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.TitleGateway.Handlers(titleStore, titles, notices))
@@ -331,14 +338,10 @@ internal static class HostComposition
             var localChat = new PublicGateway.LocalChatGateway(connected, notices);
             foreach (var (name, handler) in localChat.Handlers())
                 gateway[name] = handler;
-            // a request's character counts only when the token's account owns it (the login JWT names the account)
-            var gatewayCharacters = new Eve.Characters.PgCharacterStore(source, Env("EVE_CHARACTERS_SCHEMA", Eve.Characters.PgCharacterStore.DefaultSchema));
             gateway["eve_public.plex.vault.api.BalanceRequest"] = PublicGateway.ClientReadGateway.PlexBalance(async (account, token) =>
-            {
-                var characters = await gatewayCharacters.ForAccountAsync(checked((int)account), token);
-                var balances = await skinrWallets.ReadPlexBalancesAsync(characters.Select(character => character.Id).ToArray(), token);
-                return balances.Values.Aggregate(0L, (sum, balance) => checked(sum + balance));
-            });
+                await skinrWallets.ReadPlexVaultBalanceAsync(await PlexOwners(account, token), token));
+            foreach (var (name, handler) in PublicGateway.PlexVaultGateway.HistoryHandlers(skinrWallets))
+                gateway[name] = handler;
             var authority = new PublicGateway.GatewayAuthority(
                 async (character, token) => (await gatewayCharacters.GetAsync(character, token))?.AccountId, () => DateTimeOffset.UtcNow,
                 Flag("EVE_DEV_PUBLIC_GATEWAY_CLIENT_TOKENS", false));

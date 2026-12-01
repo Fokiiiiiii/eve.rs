@@ -37,7 +37,7 @@ KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateSt
          "SetForceFieldAccess": 184, "ShipForceFieldPassword": 185, "ShipForceFieldHarmonic": 186,
          "BatteryFire": 190, "BatteryFired": 191,
           "SentryPolicy": 192, "SentryBattery": 193, "SentryPilot": 194,
-          "RemoveSpawnedShip": 195, "RemoveSpawnedShipReply": 196}
+         "RemoveSpawnedShip": 195, "RemoveSpawnedShipReply": 196, "GetVisibleShips": 197, "GetVisibleShipsReply": 198}
 
 def slim_value(v):  # a tagged dynamic slim-item field
     tag = v["tag"]
@@ -517,6 +517,10 @@ def build(m):
     if k in ("EnsureTournamentBeaconReply", "RemoveTournamentBeaconReply"):
         error = m.get("error")
         return frame(k, u64(m["requestId"]) + bytes([0 if error is None else 1]) + s(error or ""))
+    if k == "GetVisibleShips":
+        return frame(k, u64(m["requestId"]) + u64(m["sessionId"]) + scene_key(m) + i64(m["shipId"]))
+    if k == "GetVisibleShipsReply":
+        return frame(k, u64(m["requestId"]) + struct.pack("<I", len(m["shipIds"])) + b"".join(map(i64, m["shipIds"])))
     if k == "GetSceneBody":
         return frame(k, u64(m["requestId"]) + scene_key(m) + i64(m["itemId"]))
     if k == "GetSceneBodyReply":
@@ -944,6 +948,10 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
 valid = [
     {"name": "hello", "kind": "Hello", "version": 111},
     {"name": "hello ack", "kind": "HelloAck", "version": 111, "pollHz": 4},
+    {"name": "read visible ships in a private scene", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
+     "scene": {"locationId": 30000142, "instanceId": "171", "roomIndex": 2}, "shipId": "400000001"},
+    {"name": "visible ships in the ballpark", "kind": "GetVisibleShipsReply", "requestId": "52",
+     "shipIds": ["400000001", "400000004"]},
     {"name": "active Crimewatch flag", "kind": "CrimewatchFlagActive", "sessionId": "1001",
      "isCriminal": True, "expiresAtUnixMs": "1800000000000"},
     {"name": "Empire sentry offense", "kind": "EmpireSentryOffense", "sessionId": "1001"},

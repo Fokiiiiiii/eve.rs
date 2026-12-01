@@ -213,18 +213,18 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         }
     }
 
-    private static (string TypeUrl, byte[] Payload, long? CharacterId) DecodeGatewayNotice(byte[] frame)
+    private static (string TypeUrl, byte[] Payload, long? AccountId) DecodeGatewayNotice(byte[] frame)
     {
         var messages = GatewayEnvelope.TakeFrames([.. frame]);
         var envelope = ProtoReader.Fields(Assert.Single(messages));
         var anyField = envelope.Single(field => field.Number == 5);
         var any = ProtoReader.Fields(anyField.Bytes);
         var target = ProtoReader.Fields(envelope.Single(field => field.Number == 6).Bytes);
-        var character = target.FirstOrDefault(field => field.Number == 4);
+        var account = target.FirstOrDefault(field => field.Number == 3);
         return (
             Encoding.UTF8.GetString(any.Single(field => field.Number == 1).Bytes.Span),
             any.Single(field => field.Number == 2).Bytes.ToArray(),
-            character.Number == 4 ? checked((long)character.Scalar) : null);
+            account.Number == 3 ? checked((long)account.Scalar) : null);
     }
 
     private async Task<long> PlexBalanceAsync(IService vault, ClientSession session, long callId) =>
@@ -927,13 +927,40 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         Assert.Equal(0L, (await wallets.GetAsync(pilot))!.Plex);
         Assert.Equal(2_000L, (await wallets.GetAsync(alternate))!.Plex);
 
-        var (gatewayType, gatewayPayload, gatewayCharacter) = DecodeGatewayNotice(await subscriber.Frames.Reader.ReadAsync());
+        var (gatewayType, gatewayPayload, gatewayAccount) = DecodeGatewayNotice(await subscriber.Frames.Reader.ReadAsync());
         Assert.Equal("type.evetech.net/eve_public.plex.vault.api.BalanceChangedNotice", gatewayType);
-        Assert.Equal(pilot, gatewayCharacter);
+        Assert.Equal((long)userId, gatewayAccount);
         var noticeFields = ProtoReader.Fields(gatewayPayload);
-        var attributes = ProtoReader.Fields(noticeFields.Single(field => field.Number == 2).Bytes);
-        Assert.Equal(unchecked((ulong)(-50_000L)), ProtoReader.Fields(attributes.Single(field => field.Number == 2).Bytes).Single().Scalar);
-        Assert.Equal(200_000UL, ProtoReader.Fields(attributes.Single(field => field.Number == 3).Bytes).Single().Scalar);
+        var identifier = noticeFields.Single(field => field.Number == 1).Bytes;
+        var attributeBytes = noticeFields.Single(field => field.Number == 2).Bytes;
+        var attributes = ProtoReader.Fields(attributeBytes);
+        static long SignedCurrency(ProtoField field)
+        {
+            var wire = ProtoReader.Fields(field.Bytes).Single().Scalar;
+            return (long)(wire >> 1) ^ -(long)(wire & 1);
+        }
+        Assert.Equal(-50_000L, SignedCurrency(attributes.Single(field => field.Number == 2)));
+        Assert.Equal(200_000L, SignedCurrency(attributes.Single(field => field.Number == 3)));
+
+        const string historyApi = "eve_public.plex.vault.transaction.api.";
+        Task<GatewayAnswer> History(string method, byte[] payload, long account) =>
+            host.PublicGateway.Handlers[historyApi + method](new GatewayRequest([], historyApi + method, payload, null)
+            {
+                AuthenticatedAccountId = account,
+            }, CancellationToken.None);
+        var ids = await History("GetAllLoggedForUserRequest", [], userId);
+        Assert.Equal(200u, ids.StatusCode);
+        Assert.Equal(identifier.ToArray(), Assert.Single(ProtoReader.Fields(ids.Payload)).Bytes.ToArray());
+        var getLog = new ProtoWriter();
+        getLog.Message(1, identifier.ToArray());
+        var log = await History("GetLogRequest", getLog.ToArray(), userId);
+        Assert.Equal(200u, log.StatusCode);
+        Assert.Equal(attributeBytes.ToArray(), Assert.Single(ProtoReader.Fields(log.Payload)).Bytes.ToArray());
+        Assert.Equal(404u, (await History("GetLogRequest", getLog.ToArray(), userId + 1L)).StatusCode);
+        var statistics = await History("GetStatisticsRequest", [], userId);
+        var totals = ProtoReader.Fields(ProtoReader.Fields(statistics.Payload).Single(field => field.Number == 1).Bytes);
+        Assert.Equal(-50_000L, SignedCurrency(totals.Single(field => field.Number == 4)));
+        Assert.Equal(1UL, totals.Single(field => field.Number == 5).Scalar);
 
         var (mctResult, mctNotifications) = await StoreWireCallAsync(front, open, 502, "mct_slot_30_days", 1, pilot);
         Assert.Equal(new PyInt(485), ValueField(Assert.IsType<PyDict>(mctResult), "spent"));

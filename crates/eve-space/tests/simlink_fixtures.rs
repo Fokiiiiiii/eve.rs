@@ -1302,6 +1302,21 @@ fn message_of(case: &Value) -> Message {
             request_id: number("requestId"),
             outcome: case.get("error").and_then(Value::as_str).map_or(Ok(()), |e| Err(e.to_owned())),
         },
+        "GetVisibleShips" => Message::GetVisibleShips {
+            request_id: number("requestId"),
+            session_id: number("sessionId"),
+            scene: scene_key(&case["scene"]),
+            ship_id: wide(case, "shipId"),
+        },
+        "GetVisibleShipsReply" => Message::GetVisibleShipsReply {
+            request_id: number("requestId"),
+            ship_ids: case["shipIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().unwrap().parse().unwrap())
+                .collect(),
+        },
         "GetSceneBody" => Message::GetSceneBody {
             request_id: number("requestId"),
             scene: scene_key(&case["scene"]),
@@ -2412,6 +2427,25 @@ fn reason_of(error: DecodeError) -> &'static str {
         DecodeError::Trailing => "trailing",
         DecodeError::Utf8 => "utf8",
         DecodeError::BadValue(_) => "bad-value",
+    }
+}
+
+#[test]
+fn visible_ship_frames_match_shared_fixtures() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../oracle/fixtures/simlink/messages.json")).unwrap();
+    let cases: Vec<_> = fixture["valid"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| matches!(case["kind"].as_str(), Some("GetVisibleShips" | "GetVisibleShipsReply")))
+        .collect();
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let expected = hex(case["hex"].as_str().unwrap());
+        let message = message_of(case);
+        assert_eq!(message.encode(), expected);
+        assert_eq!(Message::decode(&expected[4..]).unwrap(), message);
     }
 }
 

@@ -902,6 +902,33 @@ fn enter(session: SessionId, station_id: i64, system: i32) -> Message {
 }
 
 #[test]
+fn visible_ship_query_uses_the_bound_ballpark_and_checks_the_observer() {
+    let mut sim = sim();
+    let scene = SceneKey::solar_system(SYSTEM);
+    let own = spec().ship_id;
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    let Message::Enter(mut neighbor) = enter(SESSION + 1, STATION, SYSTEM) else { unreachable!() };
+    neighbor.ship.ship_id = own + 1;
+    neighbor.ship.character_id += 1;
+    sim.handle(Message::Enter(neighbor), NOON).unwrap();
+    let Message::Enter(mut distant) = enter(SESSION + 2, 0, SYSTEM) else { unreachable!() };
+    distant.how = How::InSpace;
+    distant.position = Some([1.0e12, 1.0e12, 1.0e12]);
+    distant.direction = Some([1.0, 0.0, 0.0]);
+    distant.ship.ship_id = own + 2;
+    distant.ship.character_id += 2;
+    sim.handle(Message::Enter(distant), NOON).unwrap();
+    let query =
+        |scene, ship_id| Message::GetVisibleShips { request_id: 8, session_id: SESSION, scene, ship_id };
+    let answer = |ship_ids| [Message::GetVisibleShipsReply { request_id: 8, ship_ids }];
+    assert_eq!(sim.handle(query(scene, own), NOON).unwrap(), answer(vec![own]));
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    assert_eq!(sim.handle(query(scene, own), NOON).unwrap(), answer(vec![own, own + 1]));
+    assert_eq!(sim.handle(query(scene, own + 1), NOON).unwrap(), answer(vec![]));
+    assert_eq!(sim.handle(query(SceneKey::solar_system(SYSTEM + 1), own), NOON).unwrap(), answer(vec![]));
+}
+
+#[test]
 fn site_containers_are_sent_to_the_first_pilot_on_warp_in_and_to_a_pilot_already_nearby() {
     let mut sim = sim();
     let position = [1e9, 2e9, 3e9];

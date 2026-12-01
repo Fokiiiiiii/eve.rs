@@ -2417,6 +2417,8 @@ For each candidate, establish actual caller/request fields, response field numbe
 
 [GetAllLoggedForUserRequest (EJS-0622)](../../docs/project/service-response-audit/evejs-only-responses.md:899); [GetLogRequest (EJS-0623)](../../docs/project/service-response-audit/evejs-only-responses.md:900); [GetStatisticsRequest (EJS-0624)](../../docs/project/service-response-audit/evejs-only-responses.md:901).
 
+The Host now records settled New Eden Store and SKINR sequencing charges in the account PLEX log and serves the three transaction reads from it. Earlier activity is not reconstructed. SKINR early completion and cosmetic listings still need pricing and fee policy data.
+
 #### Gateway candidate namespace: eve_public.sovereignty.hub.api (1)
 
 [GetResourcesRequest (EJS-0625)](../../docs/project/service-response-audit/evejs-only-responses.md:902).

@@ -589,6 +589,20 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     public long? ShipIdOf(ClientSession session) =>
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) ? pilot.ShipId : null;
 
+    public async Task<IReadOnlyList<long>> VisibleShipIdsAsync(ClientSession session, CancellationToken cancellationToken)
+    {
+        var sessionId = (ulong)session.SessionId;
+        if (!IsInSpace(session) || !_pilots.TryGetValue(sessionId, out var pilot) ||
+            !ReferenceEquals(pilot.Session, session) || pilot.CharacterId != session.CharacterId)
+            return [];
+        var scene = pilot.SimulationScene;
+        var request = new SimGetVisibleShips(NextSpawnRequest(), sessionId, scene, pilot.ShipId);
+        var reply = await _sim.GetVisibleShipsAsync(request, cancellationToken);
+        return IsInSpace(session) && _pilots.TryGetValue(sessionId, out var current) &&
+            ReferenceEquals(current, pilot) && current.SimulationScene == scene && current.CharacterId == session.CharacterId
+            ? reply.ShipIds : [];
+    }
+
     /// <summary>The type of the ship the session flies in space, or null when it is not in space.</summary>
     public int? ShipTypeIdOf(ClientSession session) =>
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) ? pilot.TypeId : null;

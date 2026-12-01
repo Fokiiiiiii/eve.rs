@@ -485,6 +485,17 @@ impl Message {
                     out.push(u8::from(*removed));
                 }
             }
+            Self::GetVisibleShips { request_id, session_id, scene, ship_id } => {
+                assert!(*request_id > 0 && *session_id > 0 && scene.is_valid() && *ship_id > 0);
+                out.extend_from_slice(&request_id.to_le_bytes());
+                out.extend_from_slice(&session_id.to_le_bytes());
+                put_scene_key(&mut out, *scene);
+                out.extend_from_slice(&ship_id.to_le_bytes());
+            }
+            Self::GetVisibleShipsReply { request_id, ship_ids } => {
+                out.extend_from_slice(&request_id.to_le_bytes());
+                write_ids(&mut out, ship_ids);
+            }
             Self::GetSceneBody { request_id, scene, item_id } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0 && *item_id > 0);
                 out.extend_from_slice(&request_id.to_le_bytes());

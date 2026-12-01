@@ -1,0 +1,98 @@
+using Npgsql;
+
+namespace Eve.Wallet;
+
+public sealed record PlexVaultEntry(long Id, long TimestampMs, long Amount, long ResultingBalance);
+public sealed record PlexVaultStatistics(long? EarliestMs, long Income, long Expenses, long Count);
+
+public sealed partial class PgWalletStore
+{
+    public async Task<long> ReadPlexVaultBalanceAsync(
+        IReadOnlyCollection<long> ownerIds, CancellationToken cancellationToken = default) =>
+        SumPlex(await ReadPlexBalancesAsync(ownerIds, cancellationToken));
+
+    public async Task<PlexVaultEntry> DebitPlexVaultAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long accountId, IReadOnlyCollection<long> ownerIds,
+        long actor, long cost, long timestampMs, CancellationToken cancellationToken = default)
+    {
+        if (cost <= 0) throw new ArgumentOutOfRangeException(nameof(cost));
+        if (!ownerIds.Contains(actor)) throw new WalletNotFoundException(actor);
+
+        // Match the balance view and lock every backing wallet in owner order before spending.
+        var balances = await ReadPlexBalancesAsync(connection, transaction, ownerIds, cancellationToken);
+        var balance = SumPlex(balances);
+        if (balance < cost) throw new InsufficientFundsException(actor);
+
+        var remaining = cost;
+        var owners = new List<long>();
+        var updated = new List<long>();
+        foreach (var (owner, available) in balances.OrderBy(pair => pair.Key != actor).ThenBy(pair => pair.Key))
+        {
+            if (remaining == 0) break;
+            var debit = Math.Min(available, remaining);
+            if (debit == 0) continue;
+            owners.Add(owner);
+            updated.Add(available - debit);
+            remaining -= debit;
+        }
+
+        await using var command = new NpgsqlCommand($"""
+            WITH debits AS (
+                UPDATE {_schema}.balances AS balance SET plex = changes.plex
+                FROM unnest($1::bigint[], $2::bigint[]) AS changes(owner_id, plex)
+                WHERE balance.owner_id = changes.owner_id AND balance.account_key = 1000
+            )
+            INSERT INTO {_schema}.plex_vault_log (account_id, timestamp_ms, amount, resulting_balance)
+            VALUES ($3, $4, $5, $6) RETURNING id
+            """, connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = owners.ToArray() }, new() { Value = updated.ToArray() },
+                new() { Value = accountId }, new() { Value = timestampMs },
+                new() { Value = -cost }, new() { Value = balance - cost },
+            },
+        };
+        var id = (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+        return new PlexVaultEntry(id, timestampMs, -cost, balance - cost);
+    }
+
+    public async Task<IReadOnlyList<long>> ReadPlexLogIdsAsync(long accountId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand(
+            $"SELECT id FROM {_schema}.plex_vault_log WHERE account_id = $1 ORDER BY id DESC");
+        command.Parameters.Add(new NpgsqlParameter { Value = accountId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new List<long>();
+        while (await reader.ReadAsync(cancellationToken)) ids.Add(reader.GetInt64(0));
+        return ids;
+    }
+
+    public async Task<PlexVaultEntry?> ReadPlexLogAsync(long accountId, long id, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand(
+            $"SELECT timestamp_ms, amount, resulting_balance FROM {_schema}.plex_vault_log WHERE account_id = $1 AND id = $2");
+        command.Parameters.Add(new NpgsqlParameter { Value = accountId });
+        command.Parameters.Add(new NpgsqlParameter { Value = id });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new PlexVaultEntry(id, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2)) : null;
+    }
+
+    public async Task<PlexVaultStatistics> ReadPlexStatisticsAsync(long accountId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT min(timestamp_ms), COALESCE(sum(amount) FILTER (WHERE amount > 0), 0)::bigint,
+                   COALESCE(-(sum(amount) FILTER (WHERE amount < 0)), 0)::bigint, count(*)
+            FROM {_schema}.plex_vault_log WHERE account_id = $1
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = accountId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        return new PlexVaultStatistics(reader.IsDBNull(0) ? null : reader.GetInt64(0),
+            reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+    }
+
+    private static long SumPlex(IReadOnlyDictionary<long, long> balances) =>
+        balances.Values.Aggregate(0L, (sum, balance) => checked(sum + balance));
+}

@@ -7,7 +7,7 @@ public sealed record Balance(long OwnerId, decimal Isk, long Plex);
 public sealed record BalanceWithLastIskChange(Balance? Balance, decimal LastIskChange);
 
 /// <summary>Wallets in PostgreSQL, in the module's own schema (<c>wallet</c> unless told otherwise).</summary>
-public sealed class PgWalletStore
+public sealed partial class PgWalletStore
 {
     public const string DefaultSchema = "wallet";
 

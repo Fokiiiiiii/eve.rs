@@ -1149,6 +1149,16 @@ private static void WriteStructureDamageCorrelation(
                     throw new ArgumentException("Invalid spawned ship removal reply.", nameof(message));
                 w.U8(Kind.RemoveSpawnedShipReply); w.U64(m.RequestId); w.I32(m.SolarSystemId); w.I64(m.ShipId);
                 w.U8(m.Removed ? (byte)1 : (byte)0); break;
+            case SimGetVisibleShips m:
+                if (m.RequestId == 0 || m.SessionId == 0 || !m.Scene.IsValid || m.ShipId <= 0)
+                    throw new ArgumentException("Invalid visible ships request.", nameof(message));
+                w.U8(Kind.GetVisibleShips); w.U64(m.RequestId); w.U64(m.SessionId); WriteSceneKey(w, m.Scene); w.I64(m.ShipId);
+                break;
+            case SimGetVisibleShipsReply m:
+                if (m.RequestId == 0 || m.ShipIds.Any(ship => ship <= 0))
+                    throw new ArgumentException("Invalid visible ships reply.", nameof(message));
+                w.U8(Kind.GetVisibleShipsReply); w.U64(m.RequestId); WriteIds(w, m.ShipIds);
+                break;
             case SimGetSceneBody m:
                 if (m.RequestId == 0 || !m.Scene.IsValid || m.Scene.InstanceId != 0 || m.ItemId <= 0)
                     throw new ArgumentException("Invalid scene body request.", nameof(message));

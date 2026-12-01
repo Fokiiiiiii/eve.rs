@@ -2056,7 +2056,7 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
         scene: second,
         item_id: second_object_id,
         position: [12_000.0, 5_000.0, 5_000.0],
-        ..scene_object
+        ..scene_object.clone()
     };
     assert!(matches!(
         sim.handle(
@@ -2087,34 +2087,13 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
         moved.last(),
         Some(Message::MoveAbyssalParticipantReply { request_id: 1, outcome: Ok(()) })
     ));
-    let (_, args) = moved
-        .iter()
-        .filter(|message| matches!(message, Message::Notify { session_id: 7, name, .. } if name == "DoDestinyUpdate"))
-        .flat_map(destiny_actions)
-        .find(|(name, _)| name == "SetState")
-        .expect("the pilot must get room two without requesting a new state");
-    assert_eq!(object_field(&args[0], "ego").and_then(wire_integer), Some(ship_id));
-    let stamp = object_field(&args[0], "stamp").and_then(wire_integer).unwrap();
-    assert!(stamp > old_stamp, "the new ballpark must supersede the queued room one state");
-    let Some(Value::Buffer(balls)) = object_field(&args[0], "state") else {
-        panic!("SetState has no ball buffer");
-    };
-    let Some(Value::List(slims)) = object_field(&args[0], "slims") else {
-        panic!("SetState has no slim list");
-    };
-    let ids: Vec<_> =
-        slims.iter().filter_map(|slim| object_field(slim, "itemID").and_then(wire_integer)).collect();
-    for id in [second_npc_id, second_cache_id, second_object_id] {
-        assert!(ids.contains(&id), "room two object {id} has no slim");
-        assert!(balls.windows(8).any(|bytes| bytes == id.to_le_bytes()), "room two object {id} has no ball");
-    }
-    for id in [npc_id, first_cache_id, first_object_id] {
-        assert!(!ids.contains(&id), "room one object {id} still has a slim");
-        assert!(
-            !balls.windows(8).any(|bytes| bytes == id.to_le_bytes()),
-            "room one object {id} still has a ball"
-        );
-    }
+    assert_abyssal_room_update(
+        &moved,
+        7,
+        old_stamp,
+        [npc_id, first_cache_id, first_object_id],
+        [second_npc_id, second_cache_id, second_object_id],
+    );
     assert_eq!(sim.sessions.get(&7), Some(&second));
     assert!(!sim.scenes[&first].pilots.contains_key(&7));
     let moved_ship = &sim.scenes[&second].pilots[&7].ship;
@@ -2225,24 +2204,111 @@ fn abyssal_room_transfer_preserves_the_ship_and_rebinds_a_new_session_before_ori
     assert!(sim.scenes[&second].ships_in_view(77).iter().any(|ship| ship.spec.ship_id == second_cache_id));
     assert!(sim.scenes[&second].pilots[&77].bound);
 
+    let third = SceneKey { room_index: 3, ..second };
+    let third_object_id = 8_400_000_205;
+    let now = NOON + 3 * SECOND;
+    ensure_abyssal(&mut sim, third, now, 10_000.0, 0.0);
+    let third_gate =
+        crate::link::AbyssalSceneObject { scene: third, item_id: third_object_id, ..scene_object };
+    assert!(matches!(
+        sim.handle(Message::EnsureAbyssalSceneObject { request_id: 11, object: third_gate }, now)
+            .unwrap()
+            .last(),
+        Some(Message::EnsureAbyssalSceneObjectReply { outcome: Ok(()), .. })
+    ));
+    let moved = sim
+        .handle(
+            Message::MoveAbyssalParticipant {
+                request_id: 12,
+                ship_id,
+                source: second,
+                destination: third,
+                preserve_source_pose: true,
+                session_handoff: false,
+                position: [0.0; 3],
+                direction: [0.0; 3],
+            },
+            now,
+        )
+        .unwrap();
+    assert!(matches!(moved.last(), Some(Message::MoveAbyssalParticipantReply { outcome: Ok(()), .. })));
+    let (_, args) = &destiny_actions(&rebound_state[0])[0];
+    let second_stamp = object_field(&args[0], "stamp").and_then(wire_integer).unwrap();
+    assert_abyssal_room_update(
+        &moved,
+        77,
+        second_stamp,
+        [second_npc_id, second_cache_id, second_object_id],
+        [third_object_id],
+    );
+
     let returned = sim
         .handle(
             Message::MoveAbyssalParticipant {
                 request_id: 3,
                 ship_id,
-                source: second,
+                source: third,
                 destination: origin,
                 preserve_source_pose: false,
                 session_handoff: false,
                 position: [7_000.0, 8_000.0, 9_000.0],
                 direction: [0.0, 1.0, 0.0],
             },
-            NOON + 3 * SECOND,
+            NOON + 4 * SECOND,
         )
         .unwrap();
     assert!(matches!(returned.last(), Some(Message::MoveAbyssalParticipantReply { outcome: Ok(()), .. })));
     assert_eq!(sim.sessions.get(&77), Some(&origin));
     assert_eq!(sim.scenes[&origin].pilots[&77].ship.spec.ship_id, ship_id);
+}
+
+fn assert_abyssal_room_update(
+    messages: &[Message],
+    session: u64,
+    previous_stamp: i64,
+    expected_removed: impl IntoIterator<Item = i64>,
+    expected_added: impl IntoIterator<Item = i64>,
+) {
+    use std::collections::BTreeSet;
+
+    let mut removed = BTreeSet::new();
+    let mut added = BTreeSet::new();
+    for message in messages {
+        let Message::Notify { session_id, name, .. } = message else { continue };
+        if *session_id != session || name != "DoDestinyUpdate" {
+            continue;
+        }
+        for (name, args) in destiny_actions(message) {
+            match (name.as_str(), args.as_slice()) {
+                ("SetState", _) => panic!("SetState does not notify the overview of room departures"),
+                ("RemoveBalls", [Value::List(ids)]) => {
+                    assert!(added.is_empty(), "the old room must leave before the new room arrives");
+                    removed.extend(ids.iter().map(|id| wire_integer(id).unwrap()));
+                }
+                ("AddBalls2", [Value::Tuple(chunk)]) => {
+                    let [Value::Buffer(balls), Value::List(extras)] = chunk.as_slice() else {
+                        panic!("AddBalls2 must carry a ball buffer and slim dictionaries");
+                    };
+                    assert_eq!(balls[0], 1);
+                    let stamp = i64::from(u32::from_le_bytes(balls[1..5].try_into().unwrap()));
+                    assert!(stamp >= previous_stamp, "the client must not discard the new room as stale");
+                    for extra in extras {
+                        let slim = match extra {
+                            Value::Tuple(pair) => &pair[0],
+                            slim => slim,
+                        };
+                        assert!(matches!(slim, Value::Dict(_)));
+                        let id = object_field(slim, "itemID").and_then(wire_integer).unwrap();
+                        assert!(balls.windows(8).any(|bytes| bytes == id.to_le_bytes()));
+                        assert!(added.insert(id), "the same ball was added twice");
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+    assert_eq!(removed, expected_removed.into_iter().collect());
+    assert_eq!(added, expected_added.into_iter().collect());
 }
 
 #[test]

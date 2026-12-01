@@ -345,8 +345,9 @@ impl Scene {
         destination.abyssal_boundary_exposure_ms.remove(&ship_id);
         self.settle_pilot(session, now);
         let mut told = self.abyssal_environment_fx(session, None, now, false);
+        let kept_ballpark = self.is_bound(session) && self.abyssal.is_some() && destination.abyssal.is_some();
+        let departing_balls = kept_ballpark.then(|| self.take_departing_abyssal_balls(session));
         let mut pilot = self.pilots.remove(&session).expect("participant checked above");
-        let refresh_ballpark = pilot.bound && self.abyssal.is_some() && destination.abyssal.is_some();
         self.tournament_departed(pilot.ship.spec.character_id, pilot.ship.spec.ship_id, now);
         let ship_id = pilot.ship.spec.ship_id;
         told.extend(self.clear_tether_policy(session, now));
@@ -355,6 +356,13 @@ impl Scene {
             brains.forget(session);
         }
         told.extend(self.announce_departure(session, ship_id, now));
+
+        if kept_ballpark {
+            told = self.with_backlog(told);
+            destination.next_stamp = destination.next_stamp.max(self.next_stamp);
+            destination.settle_all(now);
+            told.extend(destination.with_backlog(Vec::new()));
+        }
 
         pilot.ship.position = Vec3::new(position[0], position[1], position[2]);
         pilot.ship.direction = Vec3::new(direction[0], direction[1], direction[2]);
@@ -380,14 +388,91 @@ impl Scene {
         destination.boxes.clear();
         destination.take_in_view(session);
         told.extend(destination.announce_arrival(session, now));
-        if refresh_ballpark {
-            // The pilot keeps the same ballpark across rooms. Replace it at a fresh stamp so
-            // the client cannot merge SetState into a queued update from the source room.
-            destination.next_stamp = destination.next_stamp.max(self.next_stamp.saturating_add(1));
-            told.extend(destination.update_state(session, now));
+        if let Some(departing_balls) = departing_balls {
+            told.push(destination.abyssal_room_update(session, departing_balls, now));
         }
         told.extend(destination.abyssal_environment_fx(session, None, now, true));
         Ok(told)
+    }
+
+    fn take_departing_abyssal_balls(&mut self, session: SessionId) -> Vec<i64> {
+        let pilot = &self.pilots[&session];
+        let mut balls: Vec<_> = self
+            .system
+            .bodies
+            .iter()
+            .map(|body| body.id)
+            .chain(pilot.sees.iter().filter_map(|other| self.pilots.get(other).map(|p| p.ship.spec.ship_id)))
+            .chain(pilot.sees_wrecks.iter().chain(&pilot.sees_asteroids).copied())
+            .collect();
+        balls.extend(
+            self.deployables
+                .values_mut()
+                .filter_map(|entity| entity.watchers.remove(&session).then_some(entity.id)),
+        );
+        balls.extend(
+            self.missiles
+                .values_mut()
+                .filter_map(|missile| missile.watchers.remove(&session).then_some(missile.id)),
+        );
+        balls
+    }
+
+    fn abyssal_room_update(&mut self, session: SessionId, departing_balls: Vec<i64>, now: i64) -> Out {
+        self.snapshot_asteroid_view(session);
+        let stamp = self.next_stamp(now);
+        let ego = &self.pilots[&session].ship;
+        let ship_id = id(ego.spec.ship_id);
+        let mut actions = Vec::new();
+        // SetState clears the ballpark but does not tell the overview which rows to remove.
+        if !departing_balls.is_empty() {
+            actions.push(payload::remove_ships(stamp, departing_balls));
+        }
+        actions.extend([
+            payload::action(stamp, "SetSpeedFraction", [ship_id.clone(), real(ego.speed_fraction)]),
+            payload::action(stamp, "Stop", [ship_id.clone()]),
+            payload::action(
+                stamp,
+                "SetBallPosition",
+                with_id(&ship_id, vector(ego.position.x, ego.position.y, ego.position.z)),
+            ),
+            payload::action(
+                stamp,
+                "SetBallVelocity",
+                with_id(&ship_id, vector(ego.velocity.x, ego.velocity.y, ego.velocity.z)),
+            ),
+        ]);
+        actions.extend(
+            (0..self.system.bodies.len())
+                .filter_map(|index| payload::add_abyssal_scene_object(stamp, &self.system, index).ok()),
+        );
+        let ships: Vec<_> = self
+            .ships_in_view(session)
+            .into_iter()
+            .filter(|ship| ship.spec.ship_id != ego.spec.ship_id)
+            .collect();
+        if !ships.is_empty()
+            && let Ok(added) = payload::add_ships(stamp, &ships, now)
+        {
+            actions.push(added);
+            actions.extend(
+                ships
+                    .into_iter()
+                    .filter(|ship| ship.spec.max_velocity > 0.0)
+                    .flat_map(|ship| Self::numbers_of(ship, stamp)),
+            );
+        }
+        actions.extend(
+            self.wrecks_in_view(session)
+                .into_iter()
+                .filter_map(|wreck| payload::add_wreck(stamp, wreck, now).ok()),
+        );
+        actions.extend(
+            self.asteroids_in_view(session)
+                .into_iter()
+                .filter_map(|asteroid| payload::add_asteroid(stamp, asteroid, now).ok()),
+        );
+        Self::update(session, actions)
     }
 
     /// Relocates within one public scene while retaining the single authoritative pilot.

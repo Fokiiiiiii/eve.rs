@@ -43,6 +43,12 @@ Local verification after the `origin/main` merge: Host and Corporations test pro
 Local checks for the Abyssal change: `dotnet build dotnet/tests/Eve.Host.Tests/Eve.Host.Tests.csproj --no-restore -m:1 -p:UseSharedCompilation=false` succeeded (0 warnings, 0 errors); the focused `AbyssalGateWireTests` ran 1 passed, 0 failed, 0 skipped. Filtered GitHub Actions run 40086432553 passed on `993a47d4`; push-triggered CI run 40086426904 exposed unrelated upstream Space and Reprocessing test failures. Follow-up diagnosis and checks are tracked below.
 
 
+## Overview rows on room transfer
+
+Room gates keep the same solar system session and remote ballpark. The former transfer sent a destination `SetState` with no source conduit in its ball buffer or slim list. V24.01 `michelle.py:970-991` clears native state and replaces the slim list, but it does not send the `DoBallsRemove` event from `michelle.py:1334-1370`. The overview marks the corresponding rows for removal in `overviewWindow.py:280-299`. An `AddBalls2` alone would only add new balls and slims.
+
+The simulator now sends the source view's `RemoveBalls`, the ego movement correction, and the destination view's `AddBalls2` at one stamp. This follows the remove-then-add order of the reference's grid transition (`server/src/space/runtime/scene/abyssalTrace.js:476-484`, `server/src/space/runtime/scene/visibility.js:680-703`). `SetState` is still used for bind and explicit state requests. The simulation regression checks both room crossings, including the old conduit ID in `RemoveBalls` and the new conduit in both the ball buffer and slim data. The graphical client still needs a check.
+
 ## Push-gate follow-up
 
 The push-triggered CI failures were traced to three causes: `SpaceSessions.SpawnAsync` invoked the `NO_SCENE` callback without logging the refusal, despite its helper contract and regression expecting the reason in the log; Reprocessing assertions omitted pre-existing Tritanium stacks or doubled a one-time yield; the restart test passed owner and location in reverse order to `PgItemStore.InLocationAsync(locationId, ownerId, ...)`. The follow-up commit `9f0cd231` corrected the three expected quantities (415, 416, 415) and changed the restart lookup to `(StationId, character)`. It also logged the scene refusal. A later merge of `origin/main` changed the Space regression to expect `NO_SCENE` to remain quiet and restored that behavior in `SpaceSessions.Npc.cs`; that newer upstream decision supersedes the logging change.

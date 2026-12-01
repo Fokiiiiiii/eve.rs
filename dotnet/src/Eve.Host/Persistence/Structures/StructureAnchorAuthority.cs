@@ -199,11 +199,23 @@ public sealed class StructureAnchorAuthority
         {
             throw Notice("The sovereignty anchoring delay is unavailable.");
         }
+        long structureId = item.Id;
+        Item after;
+        if (item.Quantity > 1)
+        {
+            structureId = await _items.AllocateItemIdAsync(connection, transaction, cancellationToken);
+            after = item with { Quantity = item.Quantity - 1 };
+            await _items.SetQuantityAsync(connection, transaction, item.Id, after.Quantity, cancellationToken);
+        }
+        else
+        {
+            after = item with { LocationId = CharacterShips.JunkLocation };
+            await _items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
+        }
         var structure = new NewStructure(
-            item.Id, item.TypeId, systemId, x, y, z, request.RotationYaw ?? 0, corporationId, allianceId, name, request.Bio.Trim(), profileId,
+            structureId, item.TypeId, systemId, x, y, z, request.RotationYaw ?? 0, corporationId, allianceId, name, request.Bio.Trim(), profileId,
             (int)weekday, (int)hour, AnchoringMs: anchoringMs);
 
-        await _items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
         var transition = _anchorWithDuration is null
             ? await _timers.AnchorAsync(connection, transaction, structure, cancellationToken)
             : await _anchorWithDuration(connection, transaction, structure, anchoringMs, cancellationToken);
@@ -214,12 +226,12 @@ public sealed class StructureAnchorAuthority
         if (_moonProfiles is not null)
             await _moonProfiles.SeedAsync(connection, transaction, structure, cancellationToken);
         await _events.PublishInTransactionAsync(connection, transaction, AnchoredTopic,
-            new StructureAnchored(item.Id, systemId, item.TypeId, corporationId), $"structure:{item.Id}", cancellationToken);
+            new StructureAnchored(structureId, systemId, item.TypeId, corporationId), $"structure:{structureId}", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         _scheduler.Wake();
 
-        ShipNotifications.SendItemChange(session, new ItemChanged(item with { LocationId = CharacterShips.JunkLocation }, item.LocationId, item.Flag, item.Quantity), RowOf);
-        await _placed(item.Id);
+        ShipNotifications.SendItemChange(session, new ItemChanged(after, item.LocationId, item.Flag, item.Quantity), RowOf);
+        await _placed(structureId);
     }
 
 

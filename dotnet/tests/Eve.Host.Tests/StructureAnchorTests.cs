@@ -112,11 +112,11 @@ public sealed class StructureAnchorTests
         }
 
         /// <summary>An item of the character in the given place (the ship's cargo by default).</summary>
-        public async Task<long> GiveAsync(int type, long location, int flag = ItemFlags.Cargo, long owner = Character)
+        public async Task<long> GiveAsync(int type, long location, int flag = ItemFlags.Cargo, long owner = Character, long quantity = 1)
         {
             await using var connection = await Source.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
-            var id = await Items.CreateAsync(connection, transaction, new NewItem(type, owner, location, flag, 1, true));
+            var id = await Items.CreateAsync(connection, transaction, new NewItem(type, owner, location, flag, quantity, quantity == 1));
             await transaction.CommitAsync();
             return id;
         }
@@ -218,6 +218,34 @@ public sealed class StructureAnchorTests
 
         Assert.True(await MayDock(Corporation));
         Assert.False(await MayDock(Corporation + 1));
+    }
+
+    [PgFact]
+    public async Task Anchoring_one_unit_keeps_the_remaining_stack_in_cargo()
+    {
+        await using var route = await Route.CreateAsync(PgUrl());
+        var stack = await route.GiveAsync(Astrahus, Ship, quantity: 2);
+        await route.Authority.AnchorAsync(Call(route.Pilot()), Route.Request(stack));
+
+        var remaining = Assert.IsType<Item>(await route.Items.GetAsync(stack));
+        Assert.Equal((Ship, 1L, false), (remaining.LocationId, remaining.Quantity, remaining.Singleton));
+        var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(Assert.Single(route.Packets.Sent)));
+        Assert.Equal("OnItemChange", packet.Dest.BroadcastId);
+        var envelope = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyTuple>(packet.Payload).Items));
+        var body = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(envelope.Items[1]).Value));
+        var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(body.Items[1]).Items[1]);
+        var fields = Assert.IsType<PyPackedRow>(args.Items[0]).Fields().ToDictionary();
+        Assert.Equal(stack, Assert.IsType<PyInt>(fields["itemID"]).Value);
+        Assert.Equal(Ship, Assert.IsType<PyInt>(fields["locationID"]).Value);
+        Assert.Equal(InventoryWire.Id(1), fields["stacksize"]);
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyInt(9), InventoryWire.Id(2)),
+            Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries));
+        var deployed = Assert.Single(route.Placed);
+        Assert.NotEqual(stack, deployed);
+        Assert.Null(await route.Structures.GetAsync(stack));
+        Assert.Equal(Astrahus, (await route.Structures.GetAsync(deployed))!.TypeId);
+        await route.Bus.PumpAsync();
+        Assert.Equal(new StructureAnchored(deployed, Tanoo, Astrahus, Corporation), Assert.Single(route.Anchored));
     }
 
     [PgFact]

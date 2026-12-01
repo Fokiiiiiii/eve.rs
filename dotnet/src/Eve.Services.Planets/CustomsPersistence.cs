@@ -10,18 +10,6 @@ public sealed partial class PlanetMgrService
 
     private static readonly JsonSerializerOptions CustomsJson = new(JsonSerializerDefaults.Web);
 
-    private async Task<long?> OfficeOwnerAsync(
-        NpgsqlConnection connection, NpgsqlTransaction? transaction, long officeId, CancellationToken cancellationToken)
-    {
-        await using var command = new NpgsqlCommand(
-            $"SELECT owner_id FROM {inventorySchema}.items WHERE id = $1 AND type_id = $2", connection, transaction)
-        {
-            Parameters = { new() { Value = officeId }, new() { Value = Customs.OfficeTypeId } },
-        };
-        var value = await command.ExecuteScalarAsync(cancellationToken);
-        return value is long owner ? owner : null;
-    }
-
     private async Task<CustomsPolicy> CustomsPolicyAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, long officeId, long ownerCorporationId, CancellationToken cancellationToken)
     {

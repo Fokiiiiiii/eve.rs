@@ -167,6 +167,26 @@ public sealed class StructureRpcServiceTests
         Assert.Equal(18, observed?.Hour);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Reinforcement_selection_uses_the_structure_id_from_each_browser_row(int count)
+    {
+        long[] ids = [4_000_000_001, 4_000_000_002];
+        var rows = ids.Take(count).Select(id => (PyValue)Py.Tuple(new PyLong(id), new PyInt(30000142), new PyInt(35832))).ToArray();
+        IReadOnlyList<long>? selected = null;
+        var service = new StructureRpcService("structureVulnerability", new StructureRpcCallbacks
+        {
+            UpdateReinforceTimesFromClientAsync = (_, structures, _, _) =>
+            {
+                selected = structures;
+                return ValueTask.CompletedTask;
+            },
+        });
+        await Call(service, "UpdateReinforceTimesFromClient", [new PyList(rows), new PyInt(2), new PyInt(10)]);
+        Assert.Equal(ids.Take(count).ToArray(), selected);
+    }
+
     [Fact]
     public async Task Structure_undock_only_accepts_the_clients_boolean_confirmation()
     {

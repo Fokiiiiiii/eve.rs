@@ -499,7 +499,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         await store.SaveAsync(connection, transaction, owner, planetId, outcome.Abandoned ? null : ColonyDocument.From(colony), now, cancellationToken);
         // a planet with pins has its customs office (the client's launchpad reaches it through the office's ball in space)
         var office = !outcome.Abandoned && colony.Pins.Count > 0;
-        if (office) await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken);
+        var officeOwner = office ? await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken) : null;
         var inventoryTypes = new Dictionary<int, TypeDef>();
         if (context.Session is not null && context.InventoryChanges.Count > 0)
         {
@@ -528,9 +528,9 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 }
             }
         }
-        if (office)
+        if (officeOwner is { } officeOwnerId)
         {
-            try { PlaceOffice(planetId, body); }
+            try { PlaceOffice(planetId, body, officeOwnerId); }
             catch (Exception error) { Console.Error.WriteLine($"eve-host: customs office placement failed after planet {planetId} committed: {error.Message}"); }
         }
         if (before.Count > 0 || colony.Pins.Count > 0)

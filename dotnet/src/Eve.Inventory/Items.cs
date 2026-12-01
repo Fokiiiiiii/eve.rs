@@ -368,6 +368,13 @@ public sealed class PgItemStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>Allocates an item ID for a unit split directly from inventory into space.</summary>
+    public async Task<long> AllocateItemIdAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"SELECT nextval('{_schema}.item_ids')", connection, transaction);
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     /// <summary>Gives a stack another quantity, inside the caller's transaction.</summary>
     public async Task SetQuantityAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long id, long quantity, CancellationToken cancellationToken = default)
     {

@@ -33,7 +33,7 @@ public sealed partial class PlanetMgrService
     }
 
     /// <summary>The planet's customs office item, created on first use (its id is the planet's office id).</summary>
-    private async Task EnsureOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long planetId, long solarSystemId, CancellationToken cancellationToken)
+    private async Task<long?> EnsureOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long planetId, long solarSystemId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand($"""
             INSERT INTO {inventorySchema}.items (id, type_id, owner_id, location_id, flag, quantity, singleton, custom_name, blueprint_copy, blueprint_locked,
@@ -49,23 +49,28 @@ public sealed partial class PlanetMgrService
             },
         };
         await command.ExecuteNonQueryAsync(cancellationToken);
-          await using var state = new NpgsqlCommand($"""
-              INSERT INTO {store.Schema}.customs_offices (office_id, owner_corporation_id)
-              SELECT id, owner_id FROM {inventorySchema}.items WHERE id = $1
-              ON CONFLICT (office_id) DO UPDATE SET owner_corporation_id = EXCLUDED.owner_corporation_id
-              WHERE customs_offices.owner_corporation_id <> EXCLUDED.owner_corporation_id
-              """, connection, transaction)
-          {
-              Parameters = { new() { Value = Customs.OfficeId(planetId) } },
-          };
-          await state.ExecuteNonQueryAsync(cancellationToken);
+        await using var state = new NpgsqlCommand($"""
+            WITH office AS (
+                SELECT id, owner_id FROM {inventorySchema}.items WHERE id = $1 AND type_id = $2
+            ), sync_owner AS (
+                INSERT INTO {store.Schema}.customs_offices (office_id, owner_corporation_id)
+                SELECT id, owner_id FROM office
+                ON CONFLICT (office_id) DO UPDATE SET owner_corporation_id = EXCLUDED.owner_corporation_id
+                WHERE customs_offices.owner_corporation_id <> EXCLUDED.owner_corporation_id
+            )
+            SELECT owner_id FROM office
+            """, connection, transaction)
+        {
+            Parameters = { new() { Value = Customs.OfficeId(planetId) }, new() { Value = Customs.OfficeTypeId } },
+        };
+        return await state.ExecuteScalarAsync(cancellationToken) is long owner ? owner : null;
     }
 
     /// <summary>
     /// Puts a planet's customs office in space: the simulation's ball of it, an orbital of the planet, at <see cref="Customs.OfficePosition"/>. The
     /// simulation keeps a ball that is in space as it is, so this may be called again. Nothing is put without a simulation.
     /// </summary>
-    private void PlaceOffice(long planetId, PlanetBody body)
+    private void PlaceOffice(long planetId, PlanetBody body, long ownerId)
     {
         if (simulation is null)
         {
@@ -73,7 +78,7 @@ public sealed partial class PlanetMgrService
             return;
         }
         simulation.PlaceStructure(new SimPlaceStructure(Customs.OfficeId(planetId), (int)body.SolarSystemId, "Customs Office", Customs.OfficeTypeId, Customs.OfficeGroupId,
-            Customs.OfficePosition(body), Customs.OfficeRadius, CustomsOfficeOwner, 0, 0,
+            Customs.OfficePosition(body), Customs.OfficeRadius, ownerId, 0, 0,
             // no hit points and no resonances of its own (twelve values: four kinds in each of the three layers, all one)
             new SimStructureHealth(0, 0, 0, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 0, [0, 0, 0], [0, 0, 0]),
             new SimStructureStatus(StructureState.ShieldVulnerable, UpkeepState.FullPower, null, null, null), planetId));
@@ -88,9 +93,9 @@ public sealed partial class PlanetMgrService
     {
         try
         {
-            var planets = new List<long>();
+            var offices = new List<(long PlanetId, long OwnerId)>();
             await using (var connection = await source.OpenConnectionAsync(cancellationToken))
-            await using (var command = new NpgsqlCommand($"SELECT id FROM {inventorySchema}.items WHERE type_id = $1 AND ($2::bigint IS NULL OR location_id = $2)", connection)
+            await using (var command = new NpgsqlCommand($"SELECT id, owner_id FROM {inventorySchema}.items WHERE type_id = $1 AND ($2::bigint IS NULL OR location_id = $2)", connection)
             {
                 Parameters =
                 {
@@ -101,13 +106,13 @@ public sealed partial class PlanetMgrService
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
                 while (await reader.ReadAsync(cancellationToken))
-                    if (Customs.PlanetOf(reader.GetInt64(0)) is { } planetId) planets.Add(planetId);
+                    if (Customs.PlanetOf(reader.GetInt64(0)) is { } planetId) offices.Add((planetId, reader.GetInt64(1)));
             }
-            foreach (var planetId in planets)
+            foreach (var (planetId, ownerId) in offices)
             {
                 try
                 {
-                    PlaceOffice(planetId, await BodyAsync(planetId, cancellationToken));
+                    PlaceOffice(planetId, await BodyAsync(planetId, cancellationToken), ownerId);
                 }
                 catch (Exception error)
                 {
@@ -127,8 +132,7 @@ public sealed partial class PlanetMgrService
     if (Customs.PlanetOf(officeId) is not { } planetId) return null;
     var body = await BodyAsync(planetId, cancellationToken);
     await using var connection = await source.OpenConnectionAsync(cancellationToken);
-    await EnsureOfficeAsync(connection, null, planetId, body.SolarSystemId, cancellationToken);
-    var ownerId = await OfficeOwnerAsync(connection, null, officeId, cancellationToken);
+    var ownerId = await EnsureOfficeAsync(connection, null, planetId, body.SolarSystemId, cancellationToken);
     if (ownerId is null) return null;
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
     var skill = await skills.LevelAsync(connection, transaction, characterId, Customs.CustomsCodeExpertise, cancellationToken);

@@ -15,6 +15,40 @@ public class SpaceContainerTests
     private const int Tritanium = 34, Pyerite = 35;
 
     [PgFact]
+    public async Task Restoring_customs_offices_places_each_with_its_inventory_owner()
+    {
+        await using var rig = await Rig.CreateAsync();
+        const int system = 30000001;
+        var owners = new Dictionary<long, long>
+        {
+            [Customs.OfficeId(40000002)] = 98000010,
+            [Customs.OfficeId(40000005)] = 1000125,
+        };
+        foreach (var (office, owner) in owners)
+        {
+            await using var command = rig.Source.CreateCommand($"""
+                INSERT INTO {rig.InventorySchema}.items (id, type_id, owner_id, location_id, flag, singleton)
+                VALUES ($1, $2, $3, $4, 0, true)
+                """);
+            command.Parameters.AddWithValue(office);
+            command.Parameters.AddWithValue(Customs.OfficeTypeId);
+            command.Parameters.AddWithValue(owner);
+            command.Parameters.AddWithValue(system);
+            await command.ExecuteNonQueryAsync();
+        }
+        var service = new Eve.Services.Planets.PlanetMgrService(rig.Source, new PlanetStore(rig.Source, rig.InventorySchema),
+            await PlanetCatalogLoader.LoadAsync(rig.Source), new DeterministicResourceField(), rig.Items, rig.WalletTransactions,
+            rig.Skills, () => rig.Now, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, rig.InventorySchema, rig.Sim);
+
+        await service.PlaceOfficesAsync(system);
+
+        var placed = rig.Sim.Heard.OfType<SimPlaceStructure>().ToDictionary(p => p.StructureId);
+        Assert.Equal(owners.Count, placed.Count);
+        foreach (var (office, owner) in owners)
+            Assert.Equal(owner, placed[office].OwnerId);
+    }
+
+    [PgFact]
     public async Task Looting_the_last_stack_from_a_wreck_closes_that_wreck_window()
     {
         await using var rig = await Rig.CreateAsync();

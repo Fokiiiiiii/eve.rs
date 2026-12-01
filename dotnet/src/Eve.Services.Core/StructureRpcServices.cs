@@ -252,7 +252,7 @@ public sealed class StructureRpcService : IService
                     : null);
             case ("structureVulnerability", "UpdateReinforceTimesFromClient"):
             {
-                var ids = PositiveIds(call.Arg(0));
+                var ids = PositiveIds(call.Arg(0), reinforcementSelection: true);
                 if (ids.Count == 0)
                     throwNotify("No structures were selected.");
                 var weekday = Integer(call.Arg(1), NoReinforcementWeekday);
@@ -301,7 +301,7 @@ public sealed class StructureRpcService : IService
                 ("groupID", new PyInt(group.GroupId)), ("value", group.Value))).ToArray())))
         .ToArray());
 
-    private static IReadOnlyList<long> PositiveIds(PyValue value)
+    private static IReadOnlyList<long> PositiveIds(PyValue value, bool reinforcementSelection = false)
     {
         var values = value switch
         {
@@ -312,7 +312,8 @@ public sealed class StructureRpcService : IService
         if (values.Count > MaximumBulkIds)
             throwNotify("STRUCTURE_BULK_LIMIT_EXCEEDED");
         var seen = new HashSet<long>();
-        return values.Select(value => PositiveId(value)).Where(id => id > 0 && seen.Add(id)).ToArray();
+        return values.Select(row => PositiveId(reinforcementSelection && row is PyTuple { Items.Count: 3 } entry ? entry.Items[0] : row))
+            .Where(id => id > 0 && seen.Add(id)).ToArray();
     }
 
     private static long PositiveId(PyValue? value, long fallback = 0) => value switch

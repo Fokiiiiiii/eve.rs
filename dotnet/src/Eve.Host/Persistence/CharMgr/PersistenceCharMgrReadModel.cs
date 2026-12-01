@@ -37,7 +37,7 @@ namespace Eve.Host;
 
 public sealed class PersistenceCharMgrReadModel(
     Func<string, CancellationToken, Task<JsonObject>> readTableAsync,
-    Func<long, int, int, CancellationToken, ValueTask<IReadOnlyList<PyValue>>> readRecentShipKillmailPageAsync,
+    Func<long, int, long, CancellationToken, ValueTask<IReadOnlyList<PyValue>>> readRecentShipKillmailPageAsync,
     Func<long, CancellationToken, ValueTask<string?>> readCharacterDescriptionAsync,
     Func<long, string, CancellationToken, ValueTask> writeCharacterDescriptionAsync,
     Func<string, string, JsonNode?, WriteResult>? writePath = null,
@@ -49,8 +49,8 @@ public sealed class PersistenceCharMgrReadModel(
     private const string DefaultFoldersNote = "1::F::0::Main|";
 
     public ValueTask<IReadOnlyList<PyValue>> ReadRecentShipKillmailPageAsync(
-        long characterId, int num, int startIndex, CancellationToken cancellationToken) =>
-        readRecentShipKillmailPageAsync(characterId, num, startIndex, cancellationToken);
+        long characterId, int num, long beforeKillId, CancellationToken cancellationToken) =>
+        readRecentShipKillmailPageAsync(characterId, num, beforeKillId, cancellationToken);
 
 
     public static IReadOnlyList<PyValue> PackKillmailRows(

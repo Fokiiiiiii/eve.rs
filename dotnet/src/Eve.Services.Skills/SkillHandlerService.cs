@@ -494,9 +494,10 @@ public static SkillAugmentationReader CreateAugmentationReader(
             return None;
         }
         var characterId = CharacterOf(call)!.Value;
-        // the levels the installed expert systems grant show in the skills; the training itself runs from the trained levels
-        var grants = expertSystems is null ? new Dictionary<int, int>() : await expertSystems.GrantsAsync(characterId, call.Cancellation);
-        return SkillWire.EntryDictionary(characterId, catalog, ExpertSystemRules.Effective(view.Skills, grants), view.InTraining);
+        var grants = expertSystems is null ? null : await expertSystems.GrantsAsync(characterId, call.Cancellation);
+        return grants is { Count: > 0 }
+            ? SkillWire.ExpertEntries(characterId, catalog, view.Skills, grants, view.InTraining)
+            : SkillWire.EntryDictionary(characterId, catalog, view.Skills, view.InTraining);
     }
 
     /// <summary>The skills including lapsed ones (a character that let its subscription lapse): the same until subscriptions exist.</summary>

@@ -42,6 +42,13 @@ public sealed class FwCharacterAffiliationWriterTests
         Assert.True(await rig.Writer.SaveAsync(caldariPilot, Caldari, 0, CancellationToken.None));
         Assert.False(await rig.Writer.SaveAsync(unaffiliatedPilot + 1, Minmatar, 0, CancellationToken.None));
 
+        var enlistmentDate = await rig.Writer.ReadDirectEnlistmentDateAsync(minmatarPilot, Minmatar, CancellationToken.None);
+        Assert.Equal(Eve.Services.Py.FileTimeFromUnixMs(rig.Now), enlistmentDate);
+        rig.Now += 60_000;
+        var reopened = rig.Reopen().Writer;
+        await reopened.ReconcileAsync(minmatarPilot, Minmatar, CancellationToken.None);
+        Assert.Equal(enlistmentDate, await reopened.ReadDirectEnlistmentDateAsync(minmatarPilot, Minmatar, CancellationToken.None));
+
         var persistedMinmatar = (await rig.Characters.GetAsync(minmatarPilot))!;
         Assert.Equal(Minmatar, persistedMinmatar.DirectFactionId);
         var minmatarAffiliation = await rig.Relations.AffiliationOfAsync(minmatarPilot);
@@ -65,8 +72,13 @@ public sealed class FwCharacterAffiliationWriterTests
         var removed = (await restarted.Characters.GetAsync(minmatarPilot))!;
         Assert.Null(removed.DirectFactionId);
         Assert.Equal(cooldown, removed.DirectEnlistmentCooldownFileTime);
+        Assert.Null(await restarted.Writer.ReadDirectEnlistmentDateAsync(minmatarPilot, Minmatar, CancellationToken.None));
         Assert.Equal(Amarr, (await restarted.Relations.AffiliationOfAsync(minmatarPilot)).Faction);
         Assert.False(await new RelationWars(restarted.Relations).AreAtWarAsync(amarrPilot, minmatarPilot, 1_700_000_000_000));
+        rig.Now += (long)TimeSpan.FromDays(2).TotalMilliseconds;
+        Assert.True(await restarted.Writer.SaveAsync(minmatarPilot, Minmatar, 0, CancellationToken.None));
+        Assert.Equal(Eve.Services.Py.FileTimeFromUnixMs(rig.Now),
+            await restarted.Writer.ReadDirectEnlistmentDateAsync(minmatarPilot, Minmatar, CancellationToken.None));
     }
 
     [FwAffiliationPgFact]

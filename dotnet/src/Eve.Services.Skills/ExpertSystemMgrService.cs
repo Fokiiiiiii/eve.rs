@@ -208,11 +208,12 @@ public sealed partial class ExpertSystemMgrService(
         session.SendNotification("OnExpertSystemsUpdated", "clientID", ListOf(entries, nowMs), added ? PyBool.True : PyBool.False, new PyInt(typeId));
 
         var grantsAfter = ExpertSystemRules.GrantsOf(expertSystems.Catalog, entries, nowMs);
-        var trainedAfter = await skills.ForCharacterAsync(characterId, cancellationToken);
-        var changed = ChangedSkills(trainedBefore, grantsBefore, trainedAfter, grantsAfter);
-        if (changed.Count > 0)
+        var changed = grantsBefore.Keys.Union(grantsAfter.Keys)
+            .Where(id => grantsBefore.GetValueOrDefault(id) != grantsAfter.GetValueOrDefault(id)).ToArray();
+        if (changed.Length > 0)
         {
-            var rows = SkillWire.EntryDictionary(characterId, skillCatalog, changed, metadata: false);
+            var trainedAfter = await skills.ForCharacterAsync(characterId, cancellationToken);
+            var rows = SkillWire.ExpertEntries(characterId, skillCatalog, trainedAfter, grantsAfter, changedTypes: changed);
             SkillNotifications.ServerSkillsChanged(session, rows, null, Py.FileTimeFromUnixMs(nowMs));
         }
         if (dogma is not null && (grantsBefore.Count > 0 || grantsAfter.Count > 0))
@@ -224,29 +225,6 @@ public sealed partial class ExpertSystemMgrService(
             foreach (var expiredTypeId in expiredTypeIds ?? [typeId])
                 session.SendNotification("OnExpertSystemExpired", "clientID", new PyInt(expiredTypeId));
         }
-    }
-
-    /// <summary>The skills whose level, as the client reads it, differs between the two states (a skill that lost its grant shows its trained level).</summary>
-    private static IReadOnlyList<CharacterSkill> ChangedSkills(
-        IReadOnlyList<CharacterSkill> trainedBefore, IReadOnlyDictionary<int, int> grantsBefore, IReadOnlyList<CharacterSkill> trainedAfter, IReadOnlyDictionary<int, int> grantsAfter)
-    {
-        var before = ExpertSystemRules.Effective(trainedBefore, grantsBefore).ToDictionary(skill => skill.TypeId);
-        var after = ExpertSystemRules.Effective(trainedAfter, grantsAfter).ToDictionary(skill => skill.TypeId);
-        var changed = new List<CharacterSkill>();
-        foreach (var typeId in before.Keys.Union(after.Keys).OrderBy(id => id))
-        {
-            var was = before.GetValueOrDefault(typeId)?.Level ?? 0;
-            var now = after.GetValueOrDefault(typeId);
-            if (now is null)
-            {
-                changed.Add(new CharacterSkill(typeId, 0, 0));
-            }
-            else if (now.Level != was)
-            {
-                changed.Add(now);
-            }
-        }
-        return changed;
     }
 
     private static PyDict ListOf(IReadOnlyList<ExpertSystemEntry> entries, long nowMs) => new(

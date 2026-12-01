@@ -8,6 +8,7 @@ using Eve.Services.Crimewatch;
 using Eve.Services.Ships;
 using Eve.Ships;
 using Eve.Wallet;
+using Eve.Universe;
 
 namespace Eve.Host;
 
@@ -27,7 +28,7 @@ internal sealed partial class CharacterServicesComposition
         if (call.Session.CharacterId is not { } characterId ||
             call.Session.GetInt("stationid") is not { } stationId || stationId <= 0)
             throw SecurityTagError("Security tags can only be exchanged by a docked character.");
-        if (!await IsSecurityOfficeStationAsync(stationId, cancellationToken))
+        if (!IsSecurityOfficeStation(stations.Get(stationId)))
             throw SecurityTagError("The Security Office is available at CONCORD and DED stations in low security space.");
         if (requestedStatus == clientStatus)
             return;
@@ -153,22 +154,8 @@ internal sealed partial class CharacterServicesComposition
         call.Session.SendNotification("OnSecurityStatusUpdate", "charid", Py.Number(statusAfterTags));
     }
 
-    private async Task<bool> IsSecurityOfficeStationAsync(long stationId, CancellationToken cancellationToken)
-    {
-        var stationRows = await sde.ReadAsync("staStations", [stationId], cancellationToken);
-        if (stationRows.Count != 1)
-            return false;
-        var station = stationRows[0].Doc;
-        var ownerId = station.GetProperty("corporationID").GetInt64();
-        if (ownerId is not (1000125 or 1000137))
-            return false;
-        var systemId = station.GetProperty("solarSystemID").GetInt64();
-        var systems = await sde.ReadAsync("mapSolarSystems", [systemId], cancellationToken);
-        if (systems.Count != 1)
-            return false;
-        var security = systems[0].Doc.GetProperty("security").GetDouble();
-        return security is > 0 and < 0.5;
-    }
+    internal static bool IsSecurityOfficeStation(Eve.Universe.Station? station) =>
+        station is { OwnerId: 1000125 or 1000137 } && Security.IsLowSec(Security.ClassFromLevel(station.Security));
 
     private static Exception SecurityTagError(string message) => MachoErrors.ThrowUserError(
         "CustomNotify", ("notify", new PyStr(message)));

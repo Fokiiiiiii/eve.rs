@@ -30,9 +30,11 @@ public static class SkillWire
     /// A <c>CharacterSkillEntry</c>: <c>(typeID, trainedLevel, trainedPoints, rank, virtualLevel)</c> and, with <paramref name="metadata"/>, the item's fields
     /// (the events that only carry points leave them out).
     /// </summary>
-    public static PyValue Entry(long characterId, SkillType type, CharacterSkill skill, bool inTraining = false, bool metadata = true) => MachoErrors.WrappedObject(
+    public static PyValue Entry(long characterId, SkillType type, CharacterSkill? skill, bool inTraining = false, bool metadata = true, int? virtualLevel = null) => MachoErrors.WrappedObject(
         EntryClass,
-        [new PyInt(type.TypeId), new PyInt(skill.Level), new PyInt(skill.SkillPoints), new PyInt(type.Rank), PyNone.Instance],
+        [new PyInt(type.TypeId), skill is null ? PyNone.Instance : new PyInt(skill.Level),
+         skill is null ? PyNone.Instance : new PyInt(skill.SkillPoints), new PyInt(type.Rank),
+         virtualLevel is { } level ? new PyInt(level) : PyNone.Instance],
         !metadata
             ? null
             :
@@ -54,6 +56,21 @@ public static class SkillWire
             .OrderBy(s => s.TypeId)
             .Where(s => catalog.Get(s.TypeId) is not null)
             .Select(s => new KeyValuePair<PyValue, PyValue>(new PyInt(s.TypeId), Entry(characterId, catalog.Get(s.TypeId)!, s, s.TypeId == inTraining, metadata)))]);
+
+    public static PyDict ExpertEntries(long characterId, SkillCatalog catalog, IReadOnlyList<CharacterSkill> trained,
+        IReadOnlyDictionary<int, int> grants, int? inTraining = null, IEnumerable<int>? changedTypes = null)
+    {
+        var byType = trained.ToDictionary(skill => skill.TypeId);
+        var ids = changedTypes ?? byType.Keys.Union(grants.Keys);
+        var entries = new List<KeyValuePair<PyValue, PyValue>>();
+        foreach (var id in ids.Order())
+        {
+            if (catalog.Get(id) is { } type)
+                entries.Add(new(new PyInt(id), Entry(characterId, type, byType.GetValueOrDefault(id), id == inTraining,
+                    metadata: changedTypes is null, virtualLevel: grants.TryGetValue(id, out var level) ? level : null)));
+        }
+        return new PyDict(entries);
+    }
 
     private static KeyValuePair<PyValue, PyValue> Field(string name, PyValue value) => new(new PyStr(name), value);
 }

@@ -63,7 +63,9 @@ public partial class HostServerTests
                 state = new FwCharacterWarfareState(directFactionId, cooldown);
                 return ValueTask.FromResult(true);
             },
-            CurrentFileTime: () => now));
+            CurrentFileTime: () => now,
+            ReadDirectEnlistmentDateAsync: (id, faction, _) =>
+                ValueTask.FromResult<long?>(id == characterId && faction == factionId ? now - TimeSpan.TicksPerDay : null)));
 
         Start(strictRpc: true, configure: registry => registry.Register(service), sessionOpened: session =>
         {
@@ -105,10 +107,12 @@ public partial class HostServerTests
         Assert.Equal(
             new PyList([new PyInt(factionId), new PyInt(factionId), new PyInt(corporationFactionId)]),
             await Call(1, "GetMyEnlistment"));
+        Assert.Equal(new PyLong(now - TimeSpan.TicksPerDay), await Call(8, "GetMyDirectEnlistmentDate"));
         var requested = new PyList([new PyInt(corporationFactionId), new PyInt(factionId)]);
         Assert.Equal(requested, await Call(2, "SetMyCorpAllowedEnlistmentFactions", requested));
         Assert.Equal(requested, await Call(3, "GetCorpAllowedEnlistmentFactions", new PyLong(corporationId)));
         Assert.Equal(PyNone.Instance, await Call(4, "RemoveMyDirectEnlistment"));
+        Assert.Equal(PyNone.Instance, await Call(9, "GetMyDirectEnlistmentDate"));
         Assert.Equal(new PyLong(now + TimeSpan.TicksPerDay), await Call(5, "GetMyDirectEnlistmentCooldownTimestamp"));
         Assert.Equal(
             new PyList([new PyInt(corporationFactionId), PyNone.Instance, new PyInt(corporationFactionId)]),

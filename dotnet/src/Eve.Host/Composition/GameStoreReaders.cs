@@ -106,34 +106,44 @@ internal sealed partial class CharacterServicesComposition
     }
 
     async ValueTask<IReadOnlyList<PyValue>> ReadRecentShipKillmailPageAsync(
-        long characterId, int num, int startIndex, CancellationToken cancellationToken)
+        long characterId, int num, long beforeKillId, CancellationToken cancellationToken)
     {
-        if (characterId <= 0 || num <= 0 || startIndex < 0)
+        if (characterId <= 0 || num <= 0 || beforeKillId < 0)
             return [];
         var table = await ReadGameStoreTableAsync("killmails", cancellationToken);
+        return RecentShipKillmailPage(table, characterId, num, beforeKillId);
+    }
+
+    internal static IReadOnlyList<PyValue> RecentShipKillmailPage(JsonObject table, long characterId, int num, long beforeKillId)
+    {
         var records = new Dictionary<long, JsonObject>();
         void Add(JsonNode? source)
         {
             foreach (var (key, row) in CharMgrRows(source))
             {
-                var killmailId = CharMgrJsonLong(row["killmailID"]);
+                var killmailId = CharMgrJsonLong(row["killID"] ?? row["killmailID"]);
                 if (killmailId <= 0)
                     killmailId = CharMgrJsonLong(JsonValue.Create(key));
                 var victim = CharMgrJsonLong(row["victimCharacterID"]);
                 var finalCharacter = CharMgrJsonLong(row["finalCharacterID"]);
-                if (killmailId <= 0 || victim != characterId && finalCharacter != characterId)
+                if (killmailId <= 0 || beforeKillId > 0 && killmailId >= beforeKillId || victim != characterId && finalCharacter != characterId)
                     continue;
-                records[killmailId] = (JsonObject)row.DeepClone();
+                records[killmailId] = row;
             }
         }
         Add(table["pending"]);
         Add(table["records"]);
         var page = records
-            .OrderByDescending(entry => CharMgrKillmailTime(entry.Value))
-            .ThenByDescending(entry => entry.Key)
-            .Skip(startIndex)
+            .OrderByDescending(entry => entry.Key)
             .Take(Math.Min(num, 1000))
-            .Select(entry => entry.Value)
+            .Select(entry =>
+            {
+                if (entry.Value["killID"] is not null)
+                    return entry.Value;
+                var row = (JsonObject)entry.Value.DeepClone();
+                row["killID"] = entry.Key;
+                return row;
+            })
             .ToArray();
         return PersistenceCharMgrReadModel.PackKillmailRows(page, CharMgrJsonToPy);
     }

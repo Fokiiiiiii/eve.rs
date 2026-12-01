@@ -889,7 +889,10 @@ public class RuntimeTests : IAsyncLifetime
 
         _now = Start + 20_000;
         using var resumed = Runtime();
-        resumed.SecurityOfSystem = (_, _) => Task.FromResult<double?>(0.7);
+        resumed.SecurityOfSystem = (_, _) => Task.FromResult<double?>(0.449999);
+        await resumed.ResumeCriminalResponseAsync(1);
+        Assert.Empty(_waits.Made);
+        resumed.SecurityOfSystem = (_, _) => Task.FromResult<double?>(0.456959);
         var responses = new List<ConcordResponseRequest>();
         resumed.ConcordResponseDue += response =>
         {
@@ -1446,6 +1449,13 @@ public class RuntimeTests : IAsyncLifetime
         Assert.Equal([publicSale!.Value, corpSale!.Value, allianceSale!.Value], available.Items
             .Select(row => (long)((PyLong)Assert.IsType<PyDict>(Assert.IsType<PyObject>(row).Args)
                 .Entries.Single(entry => entry.Key == new PyStr("killRightID")).Value).Value));
+        var combined = Assert.IsType<PyTuple>(await service.CallAsync(new ServiceCall
+        {
+            Method = "GetBountiesAndKillRights", Args = [PyValue.PythonSet([]), new PyList([new PyLong(2)])],
+            Session = session,
+        }));
+        Assert.Empty(Assert.IsType<PyList>(combined.Items[0]).Items);
+        Assert.Equal(available, combined.Items[1]);
         var staleSessionService = (IService)new BountyProxyKillRightService(store: Store, nowUnixMs: () => _now);
         var staleSessionAvailable = Assert.IsType<PyList>(await staleSessionService.CallAsync(new ServiceCall
         {

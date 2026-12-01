@@ -47,9 +47,9 @@ internal sealed class Rig : IAsyncDisposable
         Account = new AccountService(Wallets);
     }
 
-    public List<PyValue> KillmailRecords { get; } = [];
+    public List<(long Id, PyValue Row)> KillmailRecords { get; } = [];
 
-    public (long CharacterId, int Num, int StartIndex)? LastKillmailPage { get; private set; }
+    public (long CharacterId, int Num, long BeforeKillId)? LastKillmailPage { get; private set; }
 
     public Dictionary<long, string> Descriptions => _descriptions;
 
@@ -100,12 +100,11 @@ public static HomeStationResolver CreateHomeStationResolver(
         readCorporationOfficeCandidates);
 }
 
-    private ValueTask<IReadOnlyList<PyValue>> ReadRecentShipKillmailPageAsync(long characterId, int num, int startIndex, CancellationToken _)
+    private ValueTask<IReadOnlyList<PyValue>> ReadRecentShipKillmailPageAsync(long characterId, int num, long beforeKillId, CancellationToken _)
     {
-        LastKillmailPage = (characterId, num, startIndex);
-        IReadOnlyList<PyValue> page = startIndex >= KillmailRecords.Count
-            ? Array.Empty<PyValue>()
-            : KillmailRecords.Skip(startIndex).Take(num).ToArray();
+        LastKillmailPage = (characterId, num, beforeKillId);
+        IReadOnlyList<PyValue> page = KillmailRecords.Where(record => beforeKillId == 0 || record.Id < beforeKillId)
+            .OrderByDescending(record => record.Id).Take(num).Select(record => record.Row).ToArray();
         return ValueTask.FromResult(page);
     }
 
@@ -639,11 +638,11 @@ public class CharMgrTests
             Py.KeyVal(("killID", Id(102)), ("finalCharacterID", Id(2002)), ("victimCharacterID", Id(characterId)), ("clientField", new PyStr("second"))),
             Py.KeyVal(("killID", Id(103)), ("finalCharacterID", Id(characterId)), ("victimCharacterID", Id(2003)), ("clientField", new PyStr("third"))),
         };
-        rig.KillmailRecords.AddRange(rows);
+        rig.KillmailRecords.AddRange([(101, rows[0]), (102, rows[1]), (103, rows[2])]);
 
-        Assert.Equal(new PyList([rows[1], rows[2]]),
-            await Rig.CallAsync(rig.CharMgr, session, "GetRecentShipKillsAndLosses", Id(2), Id(1)));
-        Assert.Equal((characterId, 2, 1), rig.LastKillmailPage!.Value);
+        Assert.Equal(new PyList([rows[1], rows[0]]),
+            await Rig.CallAsync(rig.CharMgr, session, "GetRecentShipKillsAndLosses", Id(2), Id(103)));
+        Assert.Equal((characterId, 2, 103L), rig.LastKillmailPage!.Value);
 
         _ = await Rig.CallAsync(rig.CharMgr, session, "GetRecentShipKillsAndLosses", Id(1000), Id(0));
         Assert.Equal((characterId, 25, 0), rig.LastKillmailPage!.Value);

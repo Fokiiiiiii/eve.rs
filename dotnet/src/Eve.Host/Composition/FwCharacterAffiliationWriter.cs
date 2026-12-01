@@ -24,6 +24,12 @@ internal sealed class FwCharacterAffiliationWriter(
         return true;
     }
 
+    public async ValueTask<long?> ReadDirectEnlistmentDateAsync(long characterId, long factionId, CancellationToken cancellationToken)
+    {
+        var relation = await relations.GetAsync(RelationKinds.FactionMember.Name, characterId, factionId, cancellationToken: cancellationToken);
+        return relation is null ? null : Eve.Services.Py.FileTimeFromUnixMs(relation.SinceMs);
+    }
+
     public async Task ReconcileAsync(long characterId, long? factionId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);

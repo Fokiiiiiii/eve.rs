@@ -88,7 +88,8 @@ public sealed record FwCharacterEnlistmentRpcCallbacks(
     Func<long, long, IReadOnlyList<long>, CancellationToken, ValueTask<bool>>? SetAllowedFactionsAsync = null,
     Func<long, long?, long, CancellationToken, ValueTask<bool>>? SaveCharacterStateAsync = null,
     Func<long>? CurrentFileTime = null,
-    Func<long, long, CancellationToken, ValueTask<double>>? ReadStandingAsync = null);
+    Func<long, long, CancellationToken, ValueTask<double>>? ReadStandingAsync = null,
+    Func<long, long, CancellationToken, ValueTask<long?>>? ReadDirectEnlistmentDateAsync = null);
 
 public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCallbacks? callbacks = null) : IService
 {
@@ -100,7 +101,7 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
 
     public bool HasMethod(string method) => method is
         "CreateMyDirectEnlistment" or "GetCorpAllowedEnlistmentFactions" or
-        "GetMyDirectEnlistmentCooldownTimestamp" or "GetMyEnlistment" or
+        "GetMyDirectEnlistmentCooldownTimestamp" or "GetMyDirectEnlistmentDate" or "GetMyEnlistment" or
         "RemoveMyDirectEnlistment" or "SetMyCorpAllowedEnlistmentFactions";
 
     public async ValueTask<PyValue> CallAsync(ServiceCall call)
@@ -139,6 +140,15 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
                     ? await save(characterId, corporationId, factions, call.Cancellation)
                     : SetFallbackAllowedFactions(corporationId, factions);
                 return saved ? ToList(factions) : PyNone.Instance;
+            }
+            case "GetMyDirectEnlistmentDate":
+            {
+                var characterId = CharacterId(call.Session).GetValueOrDefault();
+                var state = await ReadCharacterStateAsync(characterId, call.Cancellation);
+                if (state?.DirectFactionId is not { } factionId || factionId <= 0 || callbacks?.ReadDirectEnlistmentDateAsync is not { } read)
+                    return PyNone.Instance;
+                var date = await read(characterId, factionId, call.Cancellation);
+                return date.HasValue ? new PyLong(date.Value) : PyNone.Instance;
             }
             case "GetMyDirectEnlistmentCooldownTimestamp":
             {

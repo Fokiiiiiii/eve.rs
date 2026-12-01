@@ -8,6 +8,20 @@ namespace Eve.Services.Crimewatch.Tests;
 public sealed class BountyProxyKillRightServiceTests
 {
     [Fact]
+    public async Task An_explicit_empty_bounty_set_does_not_fetch_session_owner_bounties()
+    {
+        var service = new BountyProxyKillRightService(bountyRpcHandler: _ =>
+            throw new InvalidOperationException("No bounty lookup was requested."));
+        var result = Assert.IsType<PyTuple>(await service.CallAsync(new ServiceCall
+        {
+            Method = "GetBountiesAndKillRights", Session = new ClientSession { CharacterId = 11 },
+            Args = [PyValue.PythonSet([]), new PyList([])],
+        }));
+        Assert.Empty(Assert.IsType<PyList>(result.Items[0]).Items);
+        Assert.Empty(Assert.IsType<PyList>(result.Items[1]).Items);
+    }
+
+    [Fact]
     public async Task GetMyKillRights_returns_the_reference_rows_from_the_wired_read_source()
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

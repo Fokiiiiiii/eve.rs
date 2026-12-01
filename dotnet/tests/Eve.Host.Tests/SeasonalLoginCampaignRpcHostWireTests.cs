@@ -8,6 +8,17 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public void A_campaign_rollover_starts_with_no_claims_even_when_the_account_claimed_yesterday()
+    {
+        var stored = System.Text.Json.Nodes.JsonNode.Parse("""{"campaignId":1,"history":{"738001":0}}""")!.AsObject();
+        Assert.Same(stored, PersistenceNewEdenStoreRuntime.SeasonalAccount(stored, 1));
+        var current = PersistenceNewEdenStoreRuntime.SeasonalAccount(stored, 2);
+        Assert.Equal(2, (int?)current["campaignId"]);
+        Assert.Null(current["history"]);
+        Assert.NotNull(stored["history"]);
+    }
+
+    [Fact]
     public async Task Seasonal_login_campaign_reads_and_claim_follow_client_wire_contract()
     {
         var now = DateTimeOffset.UtcNow;

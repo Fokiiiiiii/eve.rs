@@ -134,6 +134,7 @@ internal sealed partial class CharacterServicesComposition
                         ? null
                         : new Eve.Services.Core.FwCharacterWarfareState(character.DirectFactionId, character.DirectEnlistmentCooldownFileTime);
                 },
+                ReadDirectEnlistmentDateAsync: fwCharacterAffiliations.ReadDirectEnlistmentDateAsync,
                 ReadCorporationFactionIdAsync: ReadCorporationWarFactionAsync,
                 ReadAllowedFactionsAsync: async (corporationId, cancellationToken) =>
                     await corporations.GetAsync(corporationId, cancellationToken) is { } corporation

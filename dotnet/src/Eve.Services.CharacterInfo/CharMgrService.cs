@@ -50,7 +50,7 @@ public sealed record CharMgrChatUserData(
 public sealed partial class CharMgrService(
     PgCharacterStore characters,
     HomeStationResolver homeStations,
-    Func<long, int, int, CancellationToken, ValueTask<IReadOnlyList<PyValue>>> readRecentShipKillmailPage,
+    Func<long, int, long, CancellationToken, ValueTask<IReadOnlyList<PyValue>>> readRecentShipKillmailPage,
     Func<long, CancellationToken, ValueTask<string?>> readCharacterDescription,
     Func<long, string, CancellationToken, ValueTask> writeCharacterDescription,
     Func<long, CancellationToken, ValueTask<double>> readCharacterSecurityStatus,
@@ -1299,16 +1299,17 @@ public sealed partial class CharMgrService(
             return None;
         }
 
+        var beforeKillId = call.Arg(1) is PyNone ? 0L : IdOf(call.Arg(1));
         if (call.Args.Count < 2 ||
             !PageValue(call.Arg(0), out var num) ||
-            !PageValue(call.Arg(1), out var startIndex) ||
+            beforeKillId is null or < 0 ||
             num == 0)
         {
             return new PyList([]);
         }
 
         return new PyList(await readRecentShipKillmailPage(
-            characterId, Math.Min(num, 25), startIndex, call.Cancellation));
+            characterId, Math.Min(num, 25), beforeKillId.Value, call.Cancellation));
     }
 }
 

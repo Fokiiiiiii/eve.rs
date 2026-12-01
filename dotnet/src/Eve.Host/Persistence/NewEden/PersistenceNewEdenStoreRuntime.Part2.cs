@@ -75,6 +75,9 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             Rewards(json["alphaRewards"], "alpha"), Rewards(json["omegaRewards"], "omega"));
     }
 
+    internal static JsonObject SeasonalAccount(JsonObject? account, int campaignId) =>
+        account is not null && Integer(account["campaignId"]) == campaignId ? account : new JsonObject { ["campaignId"] = campaignId };
+
     public async ValueTask<Eve.Services.Core.SeasonalLoginCampaignSnapshot?> GetSeasonalLoginCampaignAsync(
         Eve.Services.Core.LoginRewardPlayer player,
         CancellationToken cancellationToken = default)
@@ -87,8 +90,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         var accountKey = player.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var table = await PersistenceReadHelpers.ReadOptionalTableAsync(store, SeasonalCampaignTable, cancellationToken);
         var accounts = table[SeasonalCampaignRow] as JsonObject ?? new JsonObject();
-        var account = accounts[accountKey] as JsonObject;
-        var historyJson = account?["history"] as JsonObject ?? new JsonObject();
+        var account = SeasonalAccount(accounts[accountKey] as JsonObject, config.CampaignId);
+        var historyJson = account["history"] as JsonObject ?? new JsonObject();
         var history = historyJson.Select(pair => (int.TryParse(pair.Key, out var ordinal) ? ordinal : 0, Integer(pair.Value)))
             .Where(pair => pair.Item1 > 0).Select(pair => new Eve.Services.Core.SeasonalLoginCampaignClaimedDay(pair.Item1, checked((int)pair.Item2), pair.Item2 == 1)).ToArray();
         var expiry = player.UserId <= uint.MaxValue ? await accountDirectory.SubscriptionEndsAtAsync((uint)player.UserId, cancellationToken) : null;
@@ -124,8 +127,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             var accountsTable = await PersistenceReadHelpers.ReadOptionalTableAsync(store, SeasonalCampaignTable, cancellationToken);
             var accounts = accountsTable[SeasonalCampaignRow] as JsonObject ?? new JsonObject();
             var accountKey = request.Player.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var account = accounts[accountKey] as JsonObject ?? new JsonObject();
-            if (Integer(account["campaignId"]) != config.CampaignId) account = new JsonObject { ["campaignId"] = config.CampaignId, ["history"] = new JsonObject() };
+            var account = SeasonalAccount(accounts[accountKey] as JsonObject, config.CampaignId);
             var history = account["history"] as JsonObject ?? new JsonObject();
             var todayKey = ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var hasToday = history.TryGetPropertyValue(todayKey, out var todayValue);

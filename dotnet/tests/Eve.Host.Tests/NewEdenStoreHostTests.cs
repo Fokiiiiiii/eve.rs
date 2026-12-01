@@ -730,9 +730,9 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
     {
         var oldCampaign = Environment.GetEnvironmentVariable("EVE_SEASONAL_LOGIN_CAMPAIGN");
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        Environment.SetEnvironmentVariable("EVE_SEASONAL_LOGIN_CAMPAIGN", System.Text.Json.JsonSerializer.Serialize(new
+        void SetCampaign(int campaignId) => Environment.SetEnvironmentVariable("EVE_SEASONAL_LOGIN_CAMPAIGN", System.Text.Json.JsonSerializer.Serialize(new
         {
-            campaignId = 2356,
+            campaignId,
             startDate = today.AddDays(-1).ToString("yyyy-MM-dd"),
             endDate = today.AddDays(1).ToString("yyyy-MM-dd"),
             turnoverTimeUtc = "00:00:00",
@@ -740,6 +740,7 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
             alphaRewards = new Dictionary<string, object> { ["0"] = new { typeId = CertificateTypeId, quantity = 1 } },
             omegaRewards = new Dictionary<string, object> { ["0"] = new { typeId = PlexTypeId, quantity = 1 } },
         }));
+        SetCampaign(2356);
         try
         {
             var host = await BuildHostAsync();
@@ -785,6 +786,13 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
                     .Single(field => field.Key == "tokenID").Value))
                 .ToArray();
             Assert.All(seasonalTokenIds, tokenId => Assert.True(tokenId > int.MaxValue));
+
+            SetCampaign(2357);
+            var next = Assert.IsType<PyTuple>(await service.CallAsync(Call(session, "get_active_campaign", 8, [])));
+            Assert.Equal(new PyInt(1), next.Items[3]);
+            Assert.Empty(Assert.IsType<PyDict>(await service.CallAsync(Call(session, "get_claim_history", 9, []))).Entries);
+            Assert.Equal(PyBool.True, await service.CallAsync(Call(session, "claim_reward", 10, [])));
+            Assert.Equal(PyBool.False, await service.CallAsync(Call(session, "claim_reward", 11, [])));
         }
         finally
         {

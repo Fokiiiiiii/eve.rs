@@ -1,12 +1,62 @@
 using Eve.Host;
 using Eve.Macho;
+using Eve.Inventory;
+using Eve.Services;
+using Eve.Wallet;
 using Eve.Marshal;
 using Eve.Services.Crimewatch;
 
 namespace Eve.Host.Tests;
 
+public sealed partial class CharacterHostTests
+{
+    [PgFact]
+    public async Task A_security_office_exchanges_the_hangar_tag_and_fee_for_security_status()
+    {
+        const long station = 60012292;
+        const int tagType = 33141;
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        long tag;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await new PgWalletStore(rig.Source, rig.WalletSchema).OpenAsync(connection, transaction, character, 10_000_000m, 0);
+            tag = await items.CreateAsync(connection, transaction, new NewItem(tagType, character, station, ItemFlags.Hangar, 1, Singleton: false));
+            await using var status = new Npgsql.NpgsqlCommand(
+                $"INSERT INTO {rig.RelationsSchema}.relations (kind, subject, object, value, since_ms, updated_ms) VALUES ('security_status', $1, 0, -0.5, 1, 1)",
+                connection, transaction);
+            status.Parameters.Add(new Npgsql.NpgsqlParameter { Value = character });
+            await status.ExecuteNonQueryAsync();
+            await transaction.CommitAsync();
+        }
+
+        var session = new ClientSession { CharacterId = character, Sink = new RecordingPacketSink() };
+        session.Set("stationid", new PyLong(station));
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("crimewatch"));
+        Assert.Equal(PyNone.Instance, await BoundAtAsync(service, session, station, "ApplyTagsForSecStatus", new PyReal(0), new PyReal(-0.5)));
+        Assert.Null(await items.GetAsync(tag));
+        Assert.Equal(4_000_000m, await BalanceAsync(rig, character));
+        Assert.Equal(1, await ScalarAsync(rig,
+            $"SELECT count(*) FROM {rig.RelationsSchema}.relations WHERE kind = 'security_status' AND subject = {character} AND object = 0 AND value = 0"));
+    }
+}
+
 public partial class HostServerTests
 {
+    [Theory]
+    [InlineData(1000125, 0.03, true)]
+    [InlineData(1000137, 0.44, true)]
+    [InlineData(1000125, 0.45, false)]
+    [InlineData(1000137, 0, false)]
+    [InlineData(1000001, 0.2, false)]
+    public void Security_office_requires_a_low_security_station_of_an_eligible_owner(long owner, double security, bool eligible)
+    {
+        var station = new Eve.Universe.Station(1, 1, "", owner, "", null, "", 0, 0, 1, "", 1, "", 1, "", security, 0, 0);
+        Assert.Equal(eligible, CharacterServicesComposition.IsSecurityOfficeStation(station));
+    }
+
     [Fact]
     public async Task Crimewatch_bound_apply_tags_for_security_status_uses_the_registered_wire_route()
     {

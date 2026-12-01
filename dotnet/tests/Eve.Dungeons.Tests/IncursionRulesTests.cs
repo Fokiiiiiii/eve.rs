@@ -12,7 +12,7 @@ public sealed class IncursionRulesTests
     [InlineData(0.44, IncursionBand.LowSec)]
     [InlineData(0.3, IncursionBand.LowSec)]
     [InlineData(0.05, IncursionBand.LowSec)]
-    [InlineData(0.04, IncursionBand.NullSec)]
+    [InlineData(0.034555, IncursionBand.LowSec)]
     [InlineData(0.0, IncursionBand.NullSec)]
     [InlineData(-0.9, IncursionBand.NullSec)]
     public void A_system_is_in_the_band_its_security_shows(double security, IncursionBand band) =>

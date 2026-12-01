@@ -15,6 +15,15 @@ namespace Eve.Host.Tests;
 [Collection("host-composition")]
 public sealed class SkillsHostTests
 {
+    [Fact]
+    public void An_expert_grant_preserves_trained_points_and_reports_its_level_separately()
+    {
+        var catalog = new SkillCatalog([new SkillType(1, "", 1, "", true, 2)], new Dictionary<int, IReadOnlyList<StartingSkill>>());
+        var skills = SkillWire.ExpertEntries(20, catalog, [new CharacterSkill(1, 2, 2829)], new Dictionary<int, int> { [1] = 4 });
+        Assert.Equal([new PyInt(1), new PyInt(2), new PyInt(2829), new PyInt(2), new PyInt(4)],
+            SkillArgs(Assert.Single(skills.Entries).Value));
+    }
+
     [PgFact]
     public async Task Expert_system_expiry_updates_virtual_skills_and_dogma_through_the_composed_host()
     {
@@ -71,7 +80,8 @@ public sealed class SkillsHostTests
         var skillHandler = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("skillHandler"));
         var activeSkills = Assert.IsType<PyDict>(await CallAsync(skillHandler, "GetAllSkills", session));
         var activeGrant = Assert.Single(activeSkills.Entries, entry => entry.Key == new PyInt(grant.TypeId));
-        Assert.Equal(new PyInt(grantLevel), SkillLevel(activeGrant.Value));
+        Assert.Equal(PyNone.Instance, SkillArgs(activeGrant.Value)[1]);
+        Assert.Equal(new PyInt(grantLevel), SkillArgs(activeGrant.Value)[4]);
 
         rig.AdvanceTo(expiresAtMs);
         var expertSystemMgr = Assert.IsType<ExpertSystemMgrService>(rig.Registry.Lookup("expertSystemMgr"));
@@ -91,7 +101,8 @@ public sealed class SkillsHostTests
         Assert.True(serverSkillsIndex > expertSystemsIndex, string.Join(", ", names));
         var changedSkill = Assert.Single(Assert.IsType<PyDict>(notifications[serverSkillsIndex].Args[0]).Entries,
             entry => entry.Key == new PyInt(grant.TypeId));
-        Assert.Equal(new PyInt(0), SkillLevel(changedSkill.Value));
+        Assert.Equal(PyNone.Instance, SkillArgs(changedSkill.Value)[2]);
+        Assert.Equal(PyNone.Instance, SkillArgs(changedSkill.Value)[4]);
         var dogmaIndex = Array.IndexOf(names, "OnServerBrainUpdated");
         Assert.True(dogmaIndex > serverSkillsIndex, string.Join(", ", names));
         Assert.Equal(2, names.Count(name => name == "OnExpertSystemExpired"));
@@ -312,8 +323,8 @@ public sealed class SkillsHostTests
         return bound.Items[1];
     }
 
-    private static PyValue SkillLevel(PyValue skill) =>
-        ((PyTuple)((PyTuple)Assert.IsType<PyObjectEx>(skill).Header).Items[1]).Items[1];
+    private static IReadOnlyList<PyValue> SkillArgs(PyValue skill) =>
+        ((PyTuple)((PyTuple)Assert.IsType<PyObjectEx>(skill).Header).Items[1]).Items;
 
     private static long ItemId(PyValue value) => value switch
     {

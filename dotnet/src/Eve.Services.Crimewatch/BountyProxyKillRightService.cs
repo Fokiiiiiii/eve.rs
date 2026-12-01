@@ -69,7 +69,10 @@ public sealed class BountyProxyKillRightService(
             CallId = call.CallId,
             Cancellation = call.Cancellation,
         };
-        var bountyRows = await BountyResponseAsync(bountyCall).ConfigureAwait(false);
+        var targets = call.Arg(0);
+        var empty = targets is PyList { Items.Count: 0 } or PyTuple { Items.Count: 0 }
+            || PyValue.PythonSetItems(targets) is { Items.Count: 0 };
+        var bountyRows = empty ? new PyList([]) : await BountyResponseAsync(bountyCall).ConfigureAwait(false);
         var killRights = await ReadAvailableKillRightsAsync(call, call.Arg(1)).ConfigureAwait(false);
         return Py.Tuple(bountyRows, killRights);
     }

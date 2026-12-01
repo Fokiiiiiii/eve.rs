@@ -814,7 +814,7 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
             return;
         }
         var security = await securityOfSystem(state.SolarSystemId, cancellationToken);
-        if (security is not { } level || level < 0.5)
+        if (security is not { } level || !Security.IsHighSecOrHigher(Security.ClassFromLevel(SecurityPenalty.PseudoSecurity(level))))
         {
             return;
         }

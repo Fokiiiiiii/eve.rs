@@ -10,6 +10,20 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public void Combat_log_cursor_selects_older_matching_kill_ids_without_repeating_the_boundary()
+    {
+        var table = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"records":{"3000000001":{"victimCharacterID":4},"98":{"finalCharacterID":4},
+                        "333":{"victimCharacterID":5},"23":{"victimCharacterID":4}}}
+            """)!.AsObject();
+        long[] Page(long before) => CharacterServicesComposition.RecentShipKillmailPage(table, 4, 2, before)
+            .Cast<PyPackedRow>().Select(row => (long)JsSemantics.NumberValue(row.Fields().Single(field => field.Key == "killID").Value)).ToArray();
+        Assert.Equal([3000000001L, 98L], Page(0));
+        Assert.Equal([23L], Page(98));
+        Assert.Empty(Page(23));
+    }
+
+    [Fact]
     public async Task Char_mgr_recent_kills_returns_client_filter_fields_over_the_registered_host_route()
     {
         const long characterId = 900201;
@@ -21,7 +35,7 @@ public partial class HostServerTests
             ("killID", new PyLong(123456)),
             ("finalCharacterID", new PyLong(characterId)),
             ("victimCharacterID", new PyLong(900202)));
-        (long CharacterId, int PageSize, int StartIndex)? requestedPage = null;
+        (long CharacterId, int PageSize, long StartIndex)? requestedPage = null;
         var service = new CharMgrService(
             characters: null!,
             homeStations: null!,
@@ -46,10 +60,10 @@ public partial class HostServerTests
 
         var rows = Assert.IsType<PyList>(await CallOverHost(
             front, open, 1, "charMgr", "GetRecentShipKillsAndLosses",
-            Py.Tuple(new PyInt(40), new PyInt(12))));
+            Py.Tuple(new PyInt(40), PyNone.Instance)));
         var row = Assert.IsType<PyObject>(Assert.Single(rows.Items));
         Assert.Equal(new PyLong(characterId), RpcCoverageWireField(row, "finalCharacterID"));
         Assert.Equal(new PyLong(900202), RpcCoverageWireField(row, "victimCharacterID"));
-        Assert.Equal((characterId, 25, 12), requestedPage);
+        Assert.Equal((characterId, 25, 0L), requestedPage);
     }
 }

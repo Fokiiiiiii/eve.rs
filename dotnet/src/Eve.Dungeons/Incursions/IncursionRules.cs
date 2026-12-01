@@ -1,3 +1,5 @@
+using Eve.Universe;
+
 namespace Eve.Dungeons.Incursions;
 
 /// <summary>The security band an incursion is focused in. Its capacity and its respawn are per band.</summary>
@@ -102,12 +104,12 @@ public static class IncursionRules
 
     public static int Capacity(IncursionBand band) => band == IncursionBand.NullSec ? 3 : 1;
 
-    /// <summary>
-    /// The band of a system from its security status: highsec from 0.45 (shown as 0.5), lowsec from 0.05 (shown as 0.1), nullsec below. The rounding is the one the
-    /// client shows.
-    /// </summary>
-    public static IncursionBand BandOf(double security) =>
-        security >= 0.45 ? IncursionBand.HighSec : security >= 0.05 ? IncursionBand.LowSec : IncursionBand.NullSec;
+    public static IncursionBand BandOf(double security) => Security.ClassFromLevel(security) switch
+    {
+        SecurityClass.ZeroSec => IncursionBand.NullSec,
+        SecurityClass.LowSec => IncursionBand.LowSec,
+        _ => IncursionBand.HighSec,
+    };
 
     public static TimeSpan? LengthOf(IncursionPhase phase) => phase switch
     {

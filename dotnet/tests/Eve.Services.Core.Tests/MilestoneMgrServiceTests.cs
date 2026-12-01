@@ -14,17 +14,14 @@ public sealed class MilestoneMgrServiceTests
     private const long Pilot = 900_020;
     private const int MilestoneId = 1;
 
-    private static string? PgUrl => Environment.GetEnvironmentVariable("EVE_PG_URL");
-
     /// <summary>A claim pays the reward once: the milestone reached is paid when claimed, a second claim pays nothing, and the claim survives a restart.</summary>
-    [Fact]
+    [PgFact]
     public async Task A_reached_milestone_is_paid_once_and_the_claim_survives_a_restart()
     {
-        if (PgUrl is null) return;
         var suffix = Guid.NewGuid().ToString("N")[..12];
         var characters = $"mc_{suffix}";
         var wallet = $"mw_{suffix}";
-        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(PgUrl));
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         await PgCharacterStore.MigrateAsync(source, characters);
         await PgWalletStore.MigrateAsync(source, wallet);
         var wallets = new WalletTransactions(source, wallet);

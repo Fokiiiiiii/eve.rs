@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use eve_sde::SdeManifest;
 use eve_sde::jsonl::{self, JsonlError};
 use eve_sde::load::{self, LoadError, copy_escape};
-use postgres::{Client, NoTls};
+
+mod common;
 
 struct Scratch(PathBuf);
 
@@ -90,23 +91,14 @@ fn copy_escaping_covers_the_text_format_specials() {
     assert_eq!(out, "a\\\\b\\tc\\nd\\re");
 }
 
-fn connect() -> Option<Client> {
-    match std::env::var("EVE_PG_URL") {
-        Ok(url) => Some(Client::connect(&url, NoTls).expect("EVE_PG_URL is set but does not connect")),
-        Err(_) => {
-            eprintln!("EVE_PG_URL is not set: skipping the database test");
-            None
-        }
-    }
-}
-
 fn scratch_schema(name: &str) -> String {
     format!("sde_test_{name}_{}", std::process::id())
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn loads_into_postgres_and_round_trips_awkward_content() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let dir = Scratch::new("load");
     mini_sde(&dir);
     let manifest = SdeManifest::read(&dir.0).unwrap();
@@ -162,8 +154,9 @@ fn loads_into_postgres_and_round_trips_awkward_content() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn a_failed_load_leaves_the_previous_one_intact() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("atomic");
 
     let good = Scratch::new("atomic-good");
@@ -187,8 +180,9 @@ fn a_failed_load_leaves_the_previous_one_intact() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn a_record_without_a_key_is_rejected() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let dir = Scratch::new("nokey");
     dir.write("t.jsonl", "{\"name\":\"no key\"}\n");
     let schema = scratch_schema("nokey");

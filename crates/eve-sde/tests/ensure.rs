@@ -1,19 +1,9 @@
 use eve_sde::ensure::{self, EnsureError, Outcome};
 use eve_sde::fetch::{Expect, FetchError, Origin};
-use postgres::{Client, NoTls};
+use postgres::Client;
 
 mod common;
 use common::{Scratch, file_url, mini_archive, options};
-
-fn connect() -> Option<Client> {
-    match std::env::var("EVE_PG_URL") {
-        Ok(url) => Some(Client::connect(&url, NoTls).expect("EVE_PG_URL is set but does not connect")),
-        Err(_) => {
-            eprintln!("EVE_PG_URL is not set: skipping the database test");
-            None
-        }
-    }
-}
 
 fn scratch_schema(name: &str) -> String {
     format!("sde_ensure_{name}_{}", std::process::id())
@@ -39,14 +29,16 @@ fn mission_build_includes_the_host_skinr_catalog_tables() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn nothing_is_loaded_before_the_first_start() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     assert_eq!(ensure::loaded_build(&mut client, &scratch_schema("never")).unwrap(), None);
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn the_first_start_fetches_and_loads_and_the_second_does_nothing() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("first");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("ensure-first");
@@ -71,8 +63,9 @@ fn the_first_start_fetches_and_loads_and_the_second_does_nothing() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn a_newer_build_replaces_the_loaded_one() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("replace");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("ensure-replace");
@@ -103,8 +96,9 @@ fn a_newer_build_replaces_the_loaded_one() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn an_archive_of_another_build_is_refused_and_nothing_is_loaded() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("mismatch");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("ensure-mismatch");
@@ -120,8 +114,9 @@ fn an_archive_of_another_build_is_refused_and_nothing_is_loaded() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn a_failed_fetch_is_an_error_and_loads_nothing() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("failed");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("ensure-failed");

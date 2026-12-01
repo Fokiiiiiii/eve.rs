@@ -214,18 +214,6 @@ public sealed class SessionStartupRpcServicesTests
         Assert.Equal("CustomInfo", unavailable.Error.UserErrorMessage);
     }
 
-    /// <summary>A test that writes through the PostgreSQL store: it is skipped (and says so) without EVE_PG_URL, and never passes silently.</summary>
-    private sealed class PgFactAttribute : FactAttribute
-    {
-        public PgFactAttribute()
-        {
-            if (Environment.GetEnvironmentVariable("EVE_PG_URL") is null)
-            {
-                Skip = "EVE_PG_URL is not set (see tools/dev/pg18.sh)";
-            }
-        }
-    }
-
     [PgFact]
     public async Task Jump_timers_read_the_fatigue_the_jumps_wrote_to_postgres_and_fall_back_only_without_a_row()
     {

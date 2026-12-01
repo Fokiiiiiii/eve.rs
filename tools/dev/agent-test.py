@@ -237,13 +237,18 @@ def main() -> int:
 
     cargo = ["cargo"]
     if rust_mode in {"tests", "all"}:
-        code, tail = run("Rust workspace tests", cargo + ["test", "--workspace"], ROOT, env, LOGS / "rust-test.log")
-        rust_log = (LOGS / "rust-test.log").read_text(encoding="utf-8", errors="replace")
-        executed, passed, skipped, found = rust_results(rust_log)
-        counts.append(f"Rust tests: {passed} passed, {len(found)} failed, {skipped} ignored")
-        failures.extend(found)
-        if code != 0 and not found:
-            add_failure(failures, "Rust workspace tests", tail)
+        for label, args, filename in [
+            ("Rust workspace tests", ["test", "--workspace"], "rust-test.log"),
+            ("Rust SDE integration tests", ["test", "-p", "eve-sde", "--test", "ensure", "--test", "load",
+                                            "--test", "missions", "--", "--ignored"], "rust-sde-test.log"),
+        ]:
+            log = LOGS / filename
+            code, tail = run(label, cargo + args, ROOT, env, log)
+            _, passed, skipped, found = rust_results(log.read_text(encoding="utf-8", errors="replace"))
+            counts.append(f"{label}: {passed} passed, {len(found)} failed, {skipped} ignored")
+            failures.extend(found)
+            if code != 0 and not found:
+                add_failure(failures, label, tail)
     if rust_mode in {"clippy", "all"}:
         if rust_mode == "all":
             code, tail = run("Rust format check", cargo + ["fmt", "--all", "--", "--check"], ROOT, env, LOGS / "rust-fmt.log")

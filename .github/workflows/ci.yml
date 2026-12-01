@@ -100,9 +100,13 @@ jobs:
           key: sde-reference-${{ hashFiles('sde/lock.json') }}
       - name: Prepare the runtime and reference SDEs
         run: |
-          cargo run -q -p eve-sde -- ensure --pg "$EVE_PG_URL"
+          dir="$(cargo run -q -p eve-sde -- ensure --pg "$EVE_PG_URL")"
+          test -f "$dir/.complete"
+          echo "EVE_SDE_MISSION_DIR=$(realpath "$dir")" >> "$GITHUB_ENV"
           env -u EVE_PG_URL cargo run -q -p eve-sde -- ensure --reference
       - run: cargo test --workspace
+      - name: Run PostgreSQL and real-data SDE tests
+        run: cargo test -p eve-sde --test ensure --test load --test missions -- --ignored
 
   rust-latest:
     name: Rust on the latest stable (advisory)

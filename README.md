@@ -72,6 +72,9 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 tools/dev/pg18.sh start                                  # a local PostgreSQL 18 for the database tests
 EVE_PG_URL=$(tools/dev/pg18.sh url) cargo test --workspace
+# Run the opt-in SDE tests with PostgreSQL and the extracted mission build:
+dir=$(cargo run -q -p eve-sde -- ensure --pg "$(tools/dev/pg18.sh url)")
+EVE_SDE_MISSION_DIR="$(realpath "$dir")" EVE_PG_URL=$(tools/dev/pg18.sh url) cargo test -p eve-sde --test ensure --test load --test missions -- --ignored
 (cd tools/headless-client && .venv/bin/python -m pytest -q)
 (cd dotnet && EVE_PG_URL=$(../tools/dev/pg18.sh url) dotnet test EveRs.slnx)      # 3,859 tests; PostgreSQL tests run with EVE_PG_URL
 cargo run --release -p eve-bench -- --compare
@@ -88,7 +91,7 @@ read side (`Eve.ReadSide`). Read [`docs/design/FOUNDATIONS.md`](docs/design/FOUN
 
 - **GitHub Codespaces / Dev Container** (`.devcontainer/`): the Rust toolchain, the .NET 10 SDK, Python and a PostgreSQL 18
   service (`docker-compose.yml` beside it). `post-create.sh` sets up the Python client, restores the packages and loads the
-  static data into PostgreSQL; `EVE_PG_URL` is set, so `cargo test --workspace` and `dotnet test` run the database tests.
+  static data into PostgreSQL and sets `EVE_PG_URL`. The Rust SDE database tests require the explicit invocation above.
 - **GitHub Actions** (`.github/workflows/`): `ci.yml` runs when it is started by hand (the automatic run on every push is switched off): Rust (fmt, clippy, tests), .NET
   (tests against a `postgres:18` service with the static data loaded), the Python client's own tests, a check that the golden
   fixtures are what their generators write, and the fast end-to-end tests (the whole server stack and the headless client,

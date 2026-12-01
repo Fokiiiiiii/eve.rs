@@ -87,13 +87,16 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
       - name: Load SDE and test Rust workspace
         run: |
-          cargo run -q -p eve-sde -- ensure --pg $env:EVE_PG_URL
+          $dir = cargo run -q -p eve-sde -- ensure --pg $env:EVE_PG_URL
           if ($LASTEXITCODE -ne 0) { throw 'SDE loading failed.' }
+          $env:EVE_SDE_MISSION_DIR = (Resolve-Path -LiteralPath $dir -ErrorAction Stop).Path
           cargo run -q -p eve-sde -- ensure --missions --pg $env:EVE_PG_URL
           if ($LASTEXITCODE -ne 0) { throw 'Mission data loading failed.' }
           cargo run -q -p eve-sde -- ensure --reference
           if ($LASTEXITCODE -ne 0) { throw 'Reference SDE preparation failed.' }
           cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { throw 'Rust workspace tests failed.' }
+          cargo test -p eve-sde --test ensure --test load --test missions -- --ignored
       - name: Build .NET solution
         working-directory: dotnet
         run: |

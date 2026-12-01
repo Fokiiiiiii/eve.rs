@@ -1,32 +1,20 @@
 //! The mission build: its pin and all mission and SKINR tables the server reads.
 //!
-//!   EVE_PG_URL=postgres://postgres@127.0.0.1:5432/eve cargo test -p eve-sde --test missions
-//!   EVE_SDE_MISSION_DIR=<extracted mission pin> ... (opt-in: loads the real tables into a scratch schema)
-//!
-//! The database tests use scratch schemas and skip (loudly) when EVE_PG_URL is not set. The fixtures
-//! are written here: tiny synthetic rows, not CCP data.
+//! Run the database tests with `cargo test -p eve-sde --test missions -- --ignored`.
+//! Set `EVE_PG_URL` for the scratch schemas and `EVE_SDE_MISSION_DIR` to the extracted
+//! mission build for the real-data test. The other tests use synthetic fixtures.
 
 use eve_sde::ensure::{self, EnsureError, MISSION_TABLES, Outcome};
 use eve_sde::fetch::{self, Expect, FetchError, Origin};
 use eve_sde::load;
 use eve_sde::manifest::SdeManifest;
-use postgres::{Client, NoTls};
+use postgres::Client;
 
 mod common;
 use common::{Scratch, file_url, make_zip, mini_archive, names_in, options, sde_meta};
 
 const MISSION_BUILD: u64 = 3720952;
 const OTHER_BUILD: u64 = 3396210;
-
-fn connect() -> Option<Client> {
-    match std::env::var("EVE_PG_URL") {
-        Ok(url) => Some(Client::connect(&url, NoTls).expect("EVE_PG_URL is set but does not connect")),
-        Err(_) => {
-            eprintln!("EVE_PG_URL is not set: skipping the database test");
-            None
-        }
-    }
-}
 
 fn scratch_schema(name: &str) -> String {
     format!("sde_missions_{name}_{}", std::process::id())
@@ -114,8 +102,9 @@ fn the_mission_tables_match_the_server_authority() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn only_the_named_tables_are_loaded_and_the_build_records_them() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("selected");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("missions-selected");
@@ -140,8 +129,9 @@ fn only_the_named_tables_are_loaded_and_the_build_records_them() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn a_named_table_the_archive_lacks_is_an_error_and_nothing_is_loaded() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("missing");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("missions-missing");
@@ -161,8 +151,9 @@ fn a_named_table_the_archive_lacks_is_an_error_and_nothing_is_loaded() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn a_schema_with_only_some_of_the_tables_is_loaded_again() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("partial");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("missions-partial");
@@ -191,8 +182,9 @@ fn a_schema_with_only_some_of_the_tables_is_loaded_again() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn the_mission_build_refuses_an_archive_of_another_build() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("mismatch");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("missions-mismatch");
@@ -209,8 +201,9 @@ fn the_mission_build_refuses_an_archive_of_another_build() {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn a_missing_mission_archive_is_a_fetch_error_and_loads_nothing() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("unreachable");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("missions-unreachable");
@@ -224,12 +217,11 @@ fn a_missing_mission_archive_is_a_fetch_error_and_loads_nothing() {
 /// Opt-in: the shared mission build extracted by `eve-sde ensure`.
 /// Loads the server mission and SKINR tables into a scratch schema and checks mission counts.
 #[test]
+#[ignore = "requires EVE_PG_URL and EVE_SDE_MISSION_DIR"]
 fn the_real_mission_build_has_the_tables_and_ids_the_server_reads() {
-    let Ok(dir) = std::env::var("EVE_SDE_MISSION_DIR") else {
-        eprintln!("EVE_SDE_MISSION_DIR is not set: skipping the real-data mission test");
-        return;
-    };
-    let Some(mut client) = connect() else { return };
+    let dir = std::env::var("EVE_SDE_MISSION_DIR")
+        .expect("EVE_SDE_MISSION_DIR must name the extracted mission build");
+    let mut client = common::connect();
     let schema = scratch_schema("real");
     drop_schema(&mut client, &schema);
     let manifest = SdeManifest::read(std::path::Path::new(&dir)).unwrap();
@@ -256,6 +248,25 @@ fn the_real_mission_build_has_the_tables_and_ids_the_server_reads() {
     drop_schema(&mut client, &schema);
 }
 
+#[test]
+fn opted_in_tests_fail_without_their_prerequisites() {
+    let runner = std::env::current_exe().unwrap();
+    for (test, required) in [
+        ("only_the_named_tables_are_loaded_and_the_build_records_them", "EVE_PG_URL is required"),
+        ("the_real_mission_build_has_the_tables_and_ids_the_server_reads", "EVE_SDE_MISSION_DIR must name"),
+    ] {
+        let output = std::process::Command::new(&runner)
+            .args(["--ignored", "--exact", test])
+            .env_remove("RUST_TEST_NOCAPTURE")
+            .env_remove("EVE_PG_URL")
+            .env_remove("EVE_SDE_MISSION_DIR")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success() && stdout.contains(required), "{test}: {stdout}");
+    }
+}
+
 /// A fake build with the mission tables and tables the server must not keep: the rest of the build.
 fn fake_full_build(path: &std::path::Path, build: u64) -> String {
     make_zip(
@@ -279,8 +290,9 @@ fn fake_full_build(path: &std::path::Path, build: u64) -> String {
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn the_loader_cleans_up_its_subset_and_preserves_the_full_extract_of_the_same_build() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("discard");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("missions-discard");
@@ -309,8 +321,9 @@ fn the_loader_cleans_up_its_subset_and_preserves_the_full_extract_of_the_same_bu
 }
 
 #[test]
+#[ignore = "requires EVE_PG_URL"]
 fn a_local_archive_is_read_in_place_and_never_removed() {
-    let Some(mut client) = connect() else { return };
+    let mut client = common::connect();
     let schema = scratch_schema("local");
     drop_schema(&mut client, &schema);
     let scratch = Scratch::new("missions-local");

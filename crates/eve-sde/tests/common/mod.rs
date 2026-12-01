@@ -6,7 +6,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use eve_sde::fetch::{self, Expect, FetchOptions};
+use postgres::{Client, NoTls};
 use zip::write::SimpleFileOptions;
+
+pub fn connect() -> Client {
+    let url = std::env::var("EVE_PG_URL").expect("EVE_PG_URL is required for database tests");
+    Client::connect(&url, NoTls).expect("EVE_PG_URL is set but does not connect")
+}
 
 /// A scratch directory under the system temp dir, removed on drop.
 pub struct Scratch(pub PathBuf);

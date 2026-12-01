@@ -14,17 +14,6 @@ public class ShipStanceTableTests
     private const int Defense = 1, Speed = 2, Sniper = 3;
 
     /// <summary>A test that reads the pinned SDE: it is skipped (and says so) without a PostgreSQL with the SDE loaded, and never passes silently.</summary>
-    private sealed class PgFactAttribute : FactAttribute
-    {
-        public PgFactAttribute()
-        {
-            if (Environment.GetEnvironmentVariable("EVE_PG_URL") is null)
-            {
-                Skip = "EVE_PG_URL is not set (see tools/dev/pg18.sh)";
-            }
-        }
-    }
-
     [PgFact]
     public async Task Every_stance_table_entry_is_a_mode_item_of_the_sde_for_its_hull()
     {

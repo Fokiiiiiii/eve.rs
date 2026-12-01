@@ -146,10 +146,40 @@ public sealed class PublicGatewayTests
         foreach (var (request, _) in CdnAssets)
         {
             var answer = await SendOneAsync(port, request, null, Varint(2, 1), UserToken, tls: tls);
-            Assert.Equal(200u, answer.Status);
-            Assert.Empty(answer.TypeName);
+            Assert.Equal(503u, answer.Status);
+            Assert.Equal(request, answer.TypeName);
             Assert.Empty(answer.Payload);
         }
+    }
+
+    [Fact]
+    public async Task Unavailable_cdn_does_not_block_other_requests_on_the_stream()
+    {
+        var routes = new PublicGatewayRoutes(ClientReadGateway.Handlers(SdeBuildPin.Standard), new NoticeHub(),
+            new GatewayAuthority((_, _) => Task.FromResult<long?>(null), () => DateTimeOffset.UtcNow));
+        await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes);
+        using var http = new HttpClient(GatewayTestTransport(tls: false)) { Timeout = TimeSpan.FromSeconds(10) };
+        var checkpoint = CdnAssets[0].Request;
+        const string other = "eve_public.campaign.api.GetAllRequest";
+        var body = GatewayEnvelope.Frame(RequestFrame(checkpoint, null, Varint(2, 1)))
+            .Concat(GatewayEnvelope.Frame(RequestFrame(other, null, []))).ToArray();
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{server.Port}/eve_public.gateway.Requests/Send")
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Content = new ByteArrayContent(body),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/grpc+proto");
+        request.Headers.TryAddWithoutValidation("authorization", UserToken);
+        using var response = await http.SendAsync(request);
+        var frames = GatewayEnvelope.TakeFrames((await response.Content.ReadAsByteArrayAsync()).ToList());
+        Assert.Equal(2, frames.Count);
+        var unavailable = Decode(frames[0]);
+        Assert.Equal(503u, unavailable.Status);
+        Assert.Equal(checkpoint, unavailable.TypeName);
+        var next = Decode(frames[1]);
+        Assert.Equal(200u, next.Status);
+        Assert.Equal("eve_public.campaign.api.GetAllResponse", next.TypeName);
     }
 
     [Theory]

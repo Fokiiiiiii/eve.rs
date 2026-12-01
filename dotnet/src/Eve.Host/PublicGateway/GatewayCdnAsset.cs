@@ -13,10 +13,10 @@ internal sealed class GatewayCdnAsset(string path, ReadOnlyMemory<byte> content)
     {
         var host = request.CdnHost;
         var hostType = Uri.CheckHostName(host);
-        // A response without an Any payload tells the FlatBuffer provider there is no update.
         // It passes the URL authority verbatim to HTTPSConnection with an explicit port, so IPv6 brackets are not stripped.
         if (host is null || hostType == UriHostNameType.IPv6)
-            return Task.FromResult(new GatewayAnswer(200, "", "", []));
+            // A mismatched Any makes the client treat the unavailable CDN as an unpack failure.
+            return Task.FromResult(new GatewayAnswer(503, "CDN unavailable", request.TypeName, []));
         if (hostType == UriHostNameType.Unknown)
             return Task.FromResult(new GatewayAnswer(400, "request host is unavailable", responseType, []));
 

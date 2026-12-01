@@ -26,6 +26,132 @@ public sealed class PublicGatewayTests
     private static string UserToken => GatewayTokens.Issue(1, null, DateTimeOffset.UtcNow);
     private static string OtherUserToken => GatewayTokens.Issue(2, null, DateTimeOffset.UtcNow);
 
+    private static readonly (string Request, string Path)[] CdnAssets =
+    [
+        ("eve_public.space.api.cdn.GetUpdateRequest", "/elysian-eve/map-tags/latest.maptags"),
+        ("eve_public.achievement.definition.api.cdn.GetLatestRequest", "/elysian-eve/achievements/empty-v1.achv"),
+        ("eve_public.cosmetic.character.title.definition.api.GetLatestRequest", "/elysian-eve/character-titles/empty-v1.chti"),
+    ];
+
+    [Theory]
+    [InlineData("h2c")]
+    [InlineData("bind")]
+    [InlineData("https")]
+    public async Task Gateway_cdn_advertises_checkpoints_only_when_the_client_can_download(string scenario)
+    {
+        var routes = new PublicGatewayRoutes(ClientReadGateway.Handlers(SdeBuildPin.Standard), new NoticeHub(),
+            new GatewayAuthority((_, _) => Task.FromResult<long?>(null), () => DateTimeOffset.UtcNow));
+        if (scenario == "h2c")
+        {
+            await using var clearText = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes, cdnPort: 443);
+            Assert.Null(clearText.CdnPort);
+            await AssertNoCdnCheckpointsAsync(clearText.Port, tls: false);
+            return;
+        }
+
+        using var key = System.Security.Cryptography.RSA.Create(2048);
+        var certificateRequest = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=localhost", key, System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var created = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        if (scenario == "bind")
+        {
+            // Binding the ports does not require a TLS handshake or a persisted private key.
+            var canBindClientPort = CanBindClientCdnPort();
+            await using var standardPort = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes, certificate: created, cdnPort: 443);
+            if (canBindClientPort)
+                Assert.Equal(443, standardPort.CdnPort);
+            await using var alternateListener = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes, certificate: created, cdnPort: 0);
+            Assert.NotNull(alternateListener.CdnPort);
+            Assert.NotEqual(alternateListener.Port, alternateListener.CdnPort);
+            await using var blockedPort = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes,
+                certificate: created, cdnPort: standardPort.CdnPort ?? alternateListener.CdnPort);
+            Assert.Null(blockedPort.CdnPort);
+            using var connection = new TcpClient();
+            await connection.ConnectAsync(IPAddress.Loopback, blockedPort.Port);
+            return;
+        }
+
+        using var certificate = LoadedAsTheHostLoadsIt(created);
+        using var http = new HttpClient(GatewayTestTransport(tls: true))
+        {
+            DefaultRequestVersion = HttpVersion.Version11,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Timeout = TimeSpan.FromSeconds(10),
+        };
+
+        await using var standard = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes, certificate: certificate, cdnPort: 443);
+        if (standard.CdnPort is not null)
+        {
+            foreach (var (request, path) in CdnAssets)
+            {
+                var answer = await SendOneAsync(standard.Port, request, null, Varint(2, 1), UserToken, tls: true);
+                Assert.Equal(200u, answer.Status);
+                var checkpoint = SkillPlanWire.Message(answer.Payload, 1)!.Value;
+                var url = SkillPlanWire.StringOf(checkpoint, 1);
+                Assert.Equal("https://127.0.0.1" + path, url);
+                using var download = await http.GetAsync(url);
+                Assert.Equal(HttpVersion.Version11, download.Version);
+                Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+                Assert.Equal("application/octet-stream", download.Content.Headers.ContentType?.MediaType);
+                var asset = await download.Content.ReadAsByteArrayAsync();
+                Assert.NotEmpty(asset);
+                Assert.Equal((long)Crc32(asset), SkillPlanWire.VarintOf(SkillPlanWire.Message(checkpoint, 3)!.Value, 1));
+            }
+        }
+        else
+        {
+            await AssertNoCdnCheckpointsAsync(standard.Port, tls: true);
+        }
+
+        await using var alternate = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes, certificate: certificate, cdnPort: 0);
+        var alternatePort = alternate.CdnPort!.Value;
+        Assert.NotEqual(alternate.Port, alternatePort);
+        Assert.NotEqual(443, alternatePort);
+        foreach (var (_, path) in CdnAssets)
+        {
+            using var download = await http.GetAsync($"https://127.0.0.1:{alternatePort}{path}");
+            Assert.Equal(HttpVersion.Version11, download.Version);
+            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+            Assert.NotEmpty(await download.Content.ReadAsByteArrayAsync());
+        }
+        await AssertNoCdnCheckpointsAsync(alternate.Port, tls: true);
+
+        await using var occupied = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes,
+            certificate: certificate, cdnPort: standard.CdnPort ?? alternatePort);
+        Assert.Null(occupied.CdnPort);
+        await AssertNoCdnCheckpointsAsync(occupied.Port, tls: true);
+    }
+
+    private static bool CanBindClientCdnPort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 443);
+        try
+        {
+            probe.Start();
+            return true;
+        }
+        catch (SocketException error) when (error.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+        {
+            return false;
+        }
+        finally
+        {
+            probe.Stop();
+        }
+    }
+
+    private static async Task AssertNoCdnCheckpointsAsync(int port, bool tls)
+    {
+        foreach (var (request, _) in CdnAssets)
+        {
+            var answer = await SendOneAsync(port, request, null, Varint(2, 1), UserToken, tls: tls);
+            Assert.Equal(200u, answer.Status);
+            Assert.Empty(answer.TypeName);
+            Assert.Empty(answer.Payload);
+        }
+    }
+
     [Theory]
     [InlineData("eve_public.achievement.definition.api.cdn", "/elysian-eve/achievements/empty-v1.achv", "ACHV", 5)]
     [InlineData("eve_public.cosmetic.character.title.definition.api", "/elysian-eve/character-titles/empty-v1.chti", "TITL", 1)]
@@ -532,7 +658,7 @@ public sealed class PublicGatewayTests
     }
 
     [PgFact]
-    public async Task Host_gateway_serves_definition_downloads_and_reads_faction_activity_from_occupation_state()
+    public async Task Host_gateway_reads_faction_activity_and_omits_checkpoints_without_TLS()
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
         var character = await rig.CreateCharacterAsync();
@@ -554,42 +680,18 @@ public sealed class PublicGatewayTests
         Assert.Equal("eve_public.faction.activity.GetSolarSystemScoresResponse", scores.TypeName);
         AssertActivityScores(scores.Payload, systemId, FwFactions.MinmatarRepublic, FwFactions.AmarrEmpire);
 
-        using var key = System.Security.Cryptography.RSA.Create(2048);
-        var certificateRequest = new System.Security.Cryptography.X509Certificates.CertificateRequest(
-            "CN=localhost", key, System.Security.Cryptography.HashAlgorithmName.SHA256,
-            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
-        using var created = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
-        using var certificate = LoadedAsTheHostLoadsIt(created);
-        await using var cdn = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway, certificate: certificate);
-        using var httpHandler = new SocketsHttpHandler();
-        httpHandler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
-        using var http = new HttpClient(httpHandler) { DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact };
-        foreach (var prefix in new[] { "eve_public.achievement.definition.api.cdn", "eve_public.cosmetic.character.title.definition.api" })
-        {
-            var answer = await SendOneAsync(server.Port, prefix + ".GetLatestRequest", null, Varint(2, 1));
-            Assert.Equal(200u, answer.Status);
-            Assert.Equal(prefix + ".GetLatestResponse", answer.TypeName);
-            var checkpoint = SkillPlanWire.Message(answer.Payload, 1)!.Value;
-            var url = new UriBuilder(SkillPlanWire.StringOf(checkpoint, 1)) { Port = cdn.Port }.Uri;
-            using var download = await http.GetAsync(url);
-            Assert.Equal(HttpVersion.Version11, download.Version);
-            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
-            var asset = await download.Content.ReadAsByteArrayAsync();
-            Assert.NotEmpty(asset);
-            Assert.Equal((long)Crc32(asset), SkillPlanWire.VarintOf(SkillPlanWire.Message(checkpoint, 3)!.Value, 1));
-        }
+        await AssertNoCdnCheckpointsAsync(server.Port, tls: false);
     }
 
-    [PgFact]
-    public async Task Map_tag_update_answers_over_the_host_gateway_with_a_client_build_checkpoint()
+    [Fact]
+    public async Task Map_tag_checkpoint_keeps_the_client_build_and_empty_universe()
     {
-        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
-        await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway);
+        const string requestType = "eve_public.space.api.cdn.GetUpdateRequest";
+        var handler = ClientReadGateway.Handlers(SdeBuildPin.Standard)[requestType];
+        var response = await handler(new GatewayRequest([], requestType, Varint(2, 1), null, "127.0.0.1"), CancellationToken.None);
 
-        var response = await SendOneAsync(server.Port, "eve_public.space.api.cdn.GetUpdateRequest", null, Varint(2, 1));
-
-        Assert.Equal(200u, response.Status);
-        Assert.Equal("eve_public.space.api.cdn.GetUpdateResponse", response.TypeName);
+        Assert.Equal(200u, response.StatusCode);
+        Assert.Equal("eve_public.space.api.cdn.GetUpdateResponse", response.ResponseTypeName);
         var checkpoint = SkillPlanWire.Message(response.Payload, 1) ?? throw new InvalidOperationException("no map-tag checkpoint");
         var url = SkillPlanWire.StringOf(checkpoint, 1);
         Assert.Equal("https://127.0.0.1/elysian-eve/map-tags/latest.maptags", url);
@@ -600,36 +702,7 @@ public sealed class PublicGatewayTests
         var checksum = SkillPlanWire.Message(checkpoint, 3) ?? throw new InvalidOperationException("no checkpoint checksum");
         Assert.Equal(2739352333L, SkillPlanWire.VarintOf(checksum, 1));
 
-        using var key = System.Security.Cryptography.RSA.Create(2048);
-        var certificateRequest = new System.Security.Cryptography.X509Certificates.CertificateRequest(
-            "CN=localhost", key, System.Security.Cryptography.HashAlgorithmName.SHA256,
-            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
-        using var created = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
-        using var certificate = LoadedAsTheHostLoadsIt(created);
-        await using var cdn = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway, certificate: certificate);
-        using var httpHandler = new SocketsHttpHandler();
-        httpHandler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
-        httpHandler.ConnectCallback = async (_, cancellationToken) =>
-        {
-            var client = new TcpClient(AddressFamily.InterNetwork);
-            await client.ConnectAsync(IPAddress.Loopback, cdn.Port, cancellationToken);
-            return client.GetStream();
-        };
-        using var http = new HttpClient(httpHandler)
-        {
-            DefaultRequestVersion = HttpVersion.Version20,
-            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-        };
-        using var assetRequest = new HttpRequestMessage(HttpMethod.Get, url)
-        {
-            Version = HttpVersion.Version20,
-            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-        };
-        using var assetResponse = await http.SendAsync(assetRequest);
-        Assert.Equal(HttpVersion.Version20, assetResponse.Version);
-        Assert.Equal(HttpStatusCode.OK, assetResponse.StatusCode);
-        Assert.Equal("application/octet-stream", assetResponse.Content.Headers.ContentType?.MediaType);
-        var asset = await assetResponse.Content.ReadAsByteArrayAsync();
+        var asset = MapTagsGateway.Asset.Content.ToArray();
         Assert.Equal(44, asset.Length);
         Assert.Equal(2739352333u, Crc32(asset));
         Assert.Equal(16u, BinaryPrimitives.ReadUInt32LittleEndian(asset));
@@ -1060,9 +1133,17 @@ public sealed class PublicGatewayTests
     private static Task<Answer> SendOneAsync(int port, string requestName, long? character, byte[] payload) =>
         SendOneAsync(port, requestName, character, payload, UserToken);
 
-    private static async Task<Answer> SendOneAsync(int port, string requestName, long? character, byte[] payload, string? authorization)
+    private static SocketsHttpHandler GatewayTestTransport(bool tls)
     {
-        using var http = new HttpClient(new SocketsHttpHandler())
+        var handler = new SocketsHttpHandler { UseProxy = false };
+        if (tls)
+            handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+        return handler;
+    }
+
+    private static async Task<Answer> SendOneAsync(int port, string requestName, long? character, byte[] payload, string? authorization, bool tls = false)
+    {
+        using var http = new HttpClient(GatewayTestTransport(tls))
         {
             DefaultRequestVersion = HttpVersion.Version20,
             DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
@@ -1070,7 +1151,8 @@ public sealed class PublicGatewayTests
         var body = GatewayEnvelope.Frame(RequestFrame(requestName, character, payload));
         using var content = new ByteArrayContent(body);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/grpc+proto");
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/eve_public.gateway.Requests/Send")
+        var scheme = tls ? "https" : "http";
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{scheme}://127.0.0.1:{port}/eve_public.gateway.Requests/Send")
         {
             Content = content,
             Version = HttpVersion.Version20,

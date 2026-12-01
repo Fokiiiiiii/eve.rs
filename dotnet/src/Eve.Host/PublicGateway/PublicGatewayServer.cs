@@ -1,4 +1,6 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -34,63 +36,155 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
     private const int StatusUnauthenticated = 16;
 
     private readonly WebApplication _app;
+    private readonly WebApplication? _cdn;
 
-    private PublicGatewayServer(WebApplication app, int port)
+    private PublicGatewayServer(WebApplication app, WebApplication? cdn, int port, int? cdnPort)
     {
         _app = app;
+        _cdn = cdn;
         Port = port;
+        CdnPort = cdnPort;
     }
 
     /// <summary>The port the listener is bound to (the one asked for, or the one the system chose for 0).</summary>
     public int Port { get; }
+
+    /// <summary>The bound asset port, if the HTTPS gateway or a separate listener is serving it.</summary>
+    public int? CdnPort { get; }
 
     public static async Task<PublicGatewayServer> StartAsync(
         IPAddress address,
         int port,
         PublicGatewayRoutes routes,
         CancellationToken cancellationToken = default,
-        System.Security.Cryptography.X509Certificates.X509Certificate2? certificate = null)
+        X509Certificate2? certificate = null,
+        int? cdnPort = null)
+    {
+        WebApplication? cdn = null;
+        try
+        {
+            var sharedPort = certificate is not null && port != 0
+                && (port == cdnPort || port == GatewayCdnAsset.ClientPort);
+            if (certificate is not null && cdnPort is { } assetPort && (assetPort != port || port == 0))
+                cdn = await TryStartCdnAsync(address, assetPort, certificate, cancellationToken);
+
+            var boundCdnPort = cdn is null ? (int?)null : BoundPort(cdn);
+            var cdnOnClientPort = boundCdnPort == GatewayCdnAsset.ClientPort;
+            var app = await ListenAsync(address, port, certificate, certificate is null ? HttpProtocols.Http2 : HttpProtocols.Http1AndHttp2,
+                context => Route(context, routes, cdnOnClientPort), cancellationToken);
+            return new PublicGatewayServer(app, cdn, BoundPort(app), boundCdnPort ?? (sharedPort ? port : null));
+        }
+        catch
+        {
+            if (cdn is not null)
+                await cdn.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task<WebApplication?> TryStartCdnAsync(
+        IPAddress address, int port, X509Certificate2 certificate, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var app = await ListenAsync(address, port, certificate, HttpProtocols.Http1, ServeCdn, cancellationToken);
+            Console.Error.WriteLine($"eve-host: public gateway CDN listening on {address}:{BoundPort(app)} (HTTPS)");
+            return app;
+        }
+        catch (Exception error) when (error is IOException or SocketException)
+        {
+            Console.Error.WriteLine($"eve-host: could not bind public gateway CDN on {address}:{port}: {error.Message}");
+            return null;
+        }
+    }
+
+    private static async Task<WebApplication> ListenAsync(
+        IPAddress address, int port, X509Certificate2? certificate, HttpProtocols protocols, RequestDelegate route,
+        CancellationToken cancellationToken)
     {
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         builder.WebHost.UseKestrelCore();
         builder.WebHost.ConfigureKestrel(options => options.Listen(address, port, listen =>
         {
-            // The client's CDN downloader uses HTTPS/1.1, while gateway requests use gRPC over HTTP/2.
-            listen.Protocols = certificate is null ? HttpProtocols.Http2 : HttpProtocols.Http1AndHttp2;
+            listen.Protocols = protocols;
             if (certificate is not null)
                 listen.UseHttps(certificate);
         }));
         var app = builder.Build();
-        app.Run(context => Route(context, routes));
-        await app.StartAsync(cancellationToken);
+        app.Run(route);
+        try
+        {
+            await app.StartAsync(cancellationToken);
+            return app;
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static int BoundPort(WebApplication app)
+    {
         var url = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-        return new PublicGatewayServer(app, new Uri(url).Port);
+        return new Uri(url).Port;
     }
 
     public async ValueTask DisposeAsync()
     {
-        await _app.StopAsync();
-        await _app.DisposeAsync();
+        try
+        {
+            await StopAsync(_app);
+        }
+        finally
+        {
+            if (_cdn is not null)
+                await StopAsync(_cdn);
+        }
     }
 
-    private static Task Route(HttpContext context, PublicGatewayRoutes routes)
+    private static async Task StopAsync(WebApplication app)
     {
-        if (HttpMethods.IsGet(context.Request.Method))
+        try
         {
-            var path = context.Request.Path.Value;
-            var asset = path == MapTagsGateway.Asset.Path ? MapTagsGateway.Asset : DefinitionGateway.AssetAt(path);
-            if (asset is not null)
-                return ServeAsset(context, asset.Content);
+            await app.StopAsync();
         }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    private static Task Route(HttpContext context, PublicGatewayRoutes routes, bool cdnOnClientPort)
+    {
+        if (AssetResponse(context) is { } response)
+            return response;
 
         return context.Request.Path.Value switch
         {
             "/eve_public.gateway.Requests/Ping" or "/eve_public.gateway.Notices/Ping" or "/eve_public.gateway.Events/Ping" => Guard(context, () => AnswerEmpty(context, false)),
-            "/eve_public.gateway.Requests/Send" => Guard(context, () => Send(context, routes)),
+            "/eve_public.gateway.Requests/Send" => Guard(context, () => Send(context, routes, cdnOnClientPort)),
             "/eve_public.gateway.Notices/Consume" => Guard(context, () => Consume(context, routes)),
             "/eve_public.gateway.Events/Publish" => Guard(context, () => PublishEvents(context, routes)),
             _ => Unimplemented(context),
         };
+    }
+
+    private static Task ServeCdn(HttpContext context)
+    {
+        if (AssetResponse(context) is { } response)
+            return response;
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return Task.CompletedTask;
+    }
+
+    private static Task? AssetResponse(HttpContext context)
+    {
+        if (!HttpMethods.IsGet(context.Request.Method))
+            return null;
+        var path = context.Request.Path.Value;
+        var asset = path == MapTagsGateway.Asset.Path ? MapTagsGateway.Asset : DefinitionGateway.AssetAt(path);
+        return asset is null ? null : ServeAsset(context, asset.Content);
     }
 
     private static async Task ServeAsset(HttpContext context, ReadOnlyMemory<byte> asset)
@@ -118,10 +212,13 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         }
     }
 
-    private static async Task Send(HttpContext context, PublicGatewayRoutes routes)
+    private static async Task Send(HttpContext context, PublicGatewayRoutes routes, bool cdnOnClientPort)
     {
         await StartGrpc(context);
         var identity = routes.Authority.IdentityOf(context.Request.Headers["authorization"], context.Connection.RemoteIpAddress);
+        var cdnHost = cdnOnClientPort || (context.Request.IsHttps && context.Connection.LocalPort == GatewayCdnAsset.ClientPort)
+            ? context.Request.Host.Host
+            : null;
         var pending = new List<byte>();
         var reader = context.Request.BodyReader;
         while (true)
@@ -132,7 +229,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
             reader.AdvanceTo(read.Buffer.End);
             foreach (var frame in GatewayEnvelope.TakeFrames(pending))
             {
-                var response = await Answer(frame, routes, identity, context.Request.Host.Host, context.RequestAborted);
+                var response = await Answer(frame, routes, identity, cdnHost, context.RequestAborted);
                 await context.Response.BodyWriter.WriteAsync(GatewayEnvelope.Frame(response), context.RequestAborted);
             }
             if (read.IsCompleted)
@@ -264,12 +361,12 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         }
     }
 
-    private static async Task<byte[]> Answer(byte[] frame, PublicGatewayRoutes routes, GatewayTokenIdentity? identity, string publicHost, CancellationToken cancellationToken)
+    private static async Task<byte[]> Answer(byte[] frame, PublicGatewayRoutes routes, GatewayTokenIdentity? identity, string? cdnHost, CancellationToken cancellationToken)
     {
         GatewayRequest request;
         try
         {
-            request = GatewayEnvelope.DecodeRequest(frame, publicHost);
+            request = GatewayEnvelope.DecodeRequest(frame, cdnHost);
         }
         catch (FormatException error)
         {

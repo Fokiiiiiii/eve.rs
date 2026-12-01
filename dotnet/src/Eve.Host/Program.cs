@@ -10,8 +10,9 @@ try
     using var listener = HostListener.Listen(settings.Endpoint);
     var gatewayListen = HostConfiguration.PublicGatewayListen();
     using var gatewayCertificate = gatewayListen is null ? null : HostConfiguration.PublicGatewayCertificate();
+    int? cdnPort = gatewayCertificate is null ? null : HostConfiguration.PublicGatewayCdnPort();
     await using var gateway = gatewayListen is { } address
-        ? await PublicGatewayServer.StartAsync(address.Address, address.Port, runtime.PublicGateway, certificate: gatewayCertificate)
+        ? await PublicGatewayServer.StartAsync(address.Address, address.Port, runtime.PublicGateway, certificate: gatewayCertificate, cdnPort: cdnPort)
         : null;
     if (gateway is not null)
         Console.Error.WriteLine($"eve-host: public gateway listening on port {gateway.Port} ({(gatewayCertificate is null ? "h2c" : "HTTP/2 TLS")})");

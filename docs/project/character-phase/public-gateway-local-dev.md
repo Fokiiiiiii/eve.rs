@@ -27,6 +27,10 @@ export EVE_PUBLIC_GATEWAY_CERT_PATH=/tmp/eve-gateway-local.pfx
 
 OpenSSL prompts for a PKCS#12 password; provide the same value through `EVE_PUBLIC_GATEWAY_CERT_PASSWORD` when starting the Host. The certificate and key stay outside the repository. A self-signed certificate is suitable for exercising the TLS listener with a test client configured to trust it. The V24.01 local address override always selects h2c, so it does not test TLS certificate validation. The tier-discovery TLS path requires a certificate chain trusted by the client's CA bundle and a matching host name.
 
+With the gateway certificate configured, the Host also serves map tags, achievement definitions, and title definitions over HTTPS on the gateway's bind address. `EVE_PUBLIC_GATEWAY_CDN_PORT` sets the asset port (default `443`). If the TLS gateway already uses that port, it serves the assets itself. If the separate asset port cannot be bound, the Host logs the failure and continues serving the gateway.
+
+The client's FlatBuffer downloader always connects to port `443`, so the Host offers a checkpoint URL only when it serves the assets there over TLS. An alternate port serves the files for HTTP clients that can select it. Without a TLS listener on `443`, the gateway returns no update and the game client keeps its cached or bundled content.
+
 Gateway tokens use HS256. Set `EVE_PUBLIC_GATEWAY_TOKEN_KEY` to a base64-encoded key of at least 32 bytes to keep token verification stable across Host restarts and instances. When unset, the Host creates a random process-local key; tokens from a previous process then stop verifying after restart.
 
 ## A graphical client started without a launcher

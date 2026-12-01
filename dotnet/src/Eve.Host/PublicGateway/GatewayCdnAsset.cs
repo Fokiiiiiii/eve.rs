@@ -2,6 +2,8 @@ namespace Eve.Host.PublicGateway;
 
 internal sealed class GatewayCdnAsset(string path, ReadOnlyMemory<byte> content)
 {
+    public const int ClientPort = 443;
+
     private readonly uint _crc = Crc32(content.Span);
 
     public string Path { get; } = path;
@@ -9,11 +11,17 @@ internal sealed class GatewayCdnAsset(string path, ReadOnlyMemory<byte> content)
 
     public GatewayHandler Checkpoint(string responseType, string prereleaseTag = "", string buildTag = "") => (request, _) =>
     {
-        if (string.IsNullOrWhiteSpace(request.PublicHost) || Uri.CheckHostName(request.PublicHost) == UriHostNameType.Unknown)
+        var host = request.CdnHost;
+        var hostType = Uri.CheckHostName(host);
+        // A response without an Any payload tells the FlatBuffer provider there is no update.
+        // It passes the URL authority verbatim to HTTPSConnection with an explicit port, so IPv6 brackets are not stripped.
+        if (host is null || hostType == UriHostNameType.IPv6)
+            return Task.FromResult(new GatewayAnswer(200, "", "", []));
+        if (hostType == UriHostNameType.Unknown)
             return Task.FromResult(new GatewayAnswer(400, "request host is unavailable", responseType, []));
 
         // The FlatBuffer downloader connects to the checkpoint's host on HTTPS port 443.
-        var url = new UriBuilder(Uri.UriSchemeHttps, request.PublicHost) { Path = Path }.Uri.AbsoluteUri;
+        var url = new UriBuilder(Uri.UriSchemeHttps, host) { Path = Path }.Uri.AbsoluteUri;
         var version = new ProtoWriter();
         version.Uint(1, 1);
         version.String(4, prereleaseTag);

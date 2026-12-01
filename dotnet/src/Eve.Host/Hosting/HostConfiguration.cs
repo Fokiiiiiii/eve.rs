@@ -122,6 +122,7 @@ internal static class HostConfiguration
     //   EVE_PUBLIC_GATEWAY     host:port where the public protobuf gateway listens; unset: none (default off)
     //   EVE_PUBLIC_GATEWAY_CERT_PATH     optional PKCS#12 certificate for the gateway's TLS listener (default h2c)
     //   EVE_PUBLIC_GATEWAY_CERT_PASSWORD password for that PKCS#12 file (default empty)
+    //   EVE_PUBLIC_GATEWAY_CDN_PORT      HTTPS port for gateway assets when the certificate is configured (default 443)
     //   EVE_PUBLIC_GATEWAY_TOKEN_KEY     optional base64 HMAC key (at least 32 bytes) for gateway user tokens; unset: process-random
     //   EVE_DEV_PUBLIC_GATEWAY_CLIENT_TOKENS  1 takes the token a client started without a launcher makes for itself, from a
     //                          loopback address only. It proves nothing about the account: local development only (default 0)
@@ -155,6 +156,16 @@ internal static class HostConfiguration
         ? (System.Net.IPAddress.Parse(value[..value.LastIndexOf(':')]), int.Parse(value[(value.LastIndexOf(':') + 1)..], System.Globalization.CultureInfo.InvariantCulture))
         : null;
 
+    internal static int PublicGatewayCdnPort()
+    {
+        var value = Env("EVE_PUBLIC_GATEWAY_CDN_PORT", "");
+        if (value.Length == 0)
+            return PublicGateway.GatewayCdnAsset.ClientPort;
+        if (!int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port)
+            || port is < 1 or > 65535)
+            throw new InvalidOperationException("EVE_PUBLIC_GATEWAY_CDN_PORT must be a TCP port between 1 and 65535.");
+        return port;
+    }
 
     /// <summary>Loads the optional PKCS#12 certificate used by the public gateway. When absent, the listener serves local h2c.</summary>
     internal static System.Security.Cryptography.X509Certificates.X509Certificate2? PublicGatewayCertificate()

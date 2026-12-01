@@ -3,11 +3,18 @@ using Npgsql;
 
 namespace Eve.Characters;
 
+public interface ILoginMilestoneStore
+{
+    Task<LoginMilestoneStore.Progress> ReadAsync(long accountId, CancellationToken cancellationToken);
+    Task WriteAsync(long accountId, LoginMilestoneStore.Progress progress, long nowMs, CancellationToken cancellationToken);
+    Task<bool> ClaimAsync(long accountId, long characterId, int milestoneId, decimal reward, long nowMs, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// The login milestone of each account (table <c>login_milestones</c>, in the characters schema): the online time counted so far, whether the
 /// milestone was reached and whether its reward was claimed. The flags only go up, so a late write cannot undo a claim.
 /// </summary>
-public sealed class LoginMilestoneStore(NpgsqlDataSource source, string schema, WalletTransactions wallets)
+public sealed class LoginMilestoneStore(NpgsqlDataSource source, string schema, WalletTransactions wallets) : ILoginMilestoneStore
 {
 
     public const long DurationMs = 2 * 60 * 60 * 1000;

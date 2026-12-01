@@ -193,6 +193,38 @@ public class TrainingServiceTests
     }
 
     [PgFact]
+    public async Task A_failed_completion_retries_and_notifies_without_another_client_call()
+    {
+        var waits = System.Threading.Channels.Channel.CreateUnbounded<TaskCompletionSource>();
+        using var timers = new Eve.Scheduler.LocalTimers(delay: (_, token) =>
+        {
+            var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            waits.Writer.TryWrite(wake);
+            return wake.Task.WaitAsync(token);
+        });
+        var fail = false;
+        var settings = new TrainingSettings
+        {
+            RefreshLearningBonus = (_, _) => fail ? Task.FromException(new IOException("Temporary failure")) : Task.CompletedTask,
+        };
+        var (rig, session, sink) = await ReadyAsync(settings, timers, scheduleAnnouncer: true);
+        await using var owned = rig;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Call(rig, session, "SaveNewQueue", [Queue((0, 3301, 2), (1, 3301, 3))]);
+        Notes.Of(sink);
+        rig.Wait(TimeSpan.FromMinutes(50));
+        fail = true;
+        (await waits.Reader.ReadAsync(timeout.Token)).SetResult();
+        var retry = await waits.Reader.ReadAsync(timeout.Token);
+        Assert.Empty(Notes.Of(sink));
+        fail = false;
+        retry.SetResult();
+        _ = await waits.Reader.ReadAsync(timeout.Token); // the next line is armed after notification
+        Assert.Equal(["OnServerSkillsChanged", "OnNewSkillQueueSaved"], Notes.Of(sink).Select(n => n.Name));
+        Assert.Equal(2, (await rig.Store.ForCharacterAsync(Character)).Single(s => s.TypeId == 3301).Level);
+    }
+
+    [PgFact]
     public async Task A_level_that_finishes_is_told_as_the_reference_tells_it_and_the_queue_pauses_when_it_is_empty()
     {
         var (rig, session, sink) = await ReadyAsync();

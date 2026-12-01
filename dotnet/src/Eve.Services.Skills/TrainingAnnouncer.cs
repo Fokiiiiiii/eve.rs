@@ -1,5 +1,4 @@
 using Eve.Scheduler;
-using System.Collections.Concurrent;
 using Eve.Marshal;
 using Eve.Skills;
 
@@ -276,7 +275,13 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         }
         catch (Exception)
         {
-            // the queue is settled by the next call that asks; a timer must not bring the host down
+            // A delayed retry must not replace a new deadline set by a concurrent queue edit.
+            var key = TimerKey(characterId);
+            if (sessions.Of(characterId) is not null && !_timers.IsSet(key))
+                _timers.Set(key + ":retry", TimeSpan.FromSeconds(5), () =>
+                    sessions.Of(characterId) is not null && !_timers.IsSet(key)
+                        ? FireAsync(characterId, accountId) : Task.CompletedTask);
+            throw; // LocalTimers logs the failure; the retry reads the authoritative queue again.
         }
     }
 }

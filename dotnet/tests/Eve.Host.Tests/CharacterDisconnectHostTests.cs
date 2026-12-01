@@ -12,6 +12,41 @@ namespace Eve.Host.Tests;
 public sealed class CharacterDisconnectHostTests
 {
     [PgFact]
+    public async Task Dropping_the_front_connection_checkpoints_only_the_online_milestone_time()
+    {
+        const long now = 1_800_000_000_000;
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync(nowUnixMs: now);
+        var account = await rig.CreateAccountAsync();
+        var character = await rig.CreateCharacterAsync(accountId: account);
+        var store = new LoginMilestoneStore(rig.Source, rig.CharactersSchema, new Eve.Wallet.WalletTransactions(rig.Source, rig.WalletSchema));
+        using var stop = new CancellationTokenSource();
+        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen(1);
+        var serving = rig.Server.ServeAsync(listener, stop.Token);
+        try
+        {
+            using (var front = await OpenFrontAsync(listener))
+            {
+                var open = new SessionOpen(81_001, 81_002, (uint)account, 0, "127.0.0.1", "EN", "GB");
+                await OpenSessionAsync(front, open);
+                await CallAsync(front, open, 1, "charUnboundMgr", "SelectCharacterID", new PyLong(character));
+                Assert.Equal(character, rig.Sessions.Of(character)?.CharacterId);
+                await CallAsync(front, open, 2, "milestoneMgr", "ProcessCharacterLogon");
+                rig.AdvanceTo(now + 12_345);
+            }
+            await WaitUntilAsync(() => rig.Sessions.Of(character) is null);
+            Assert.Equal(new LoginMilestoneStore.Progress(12_345, false, false), await store.ReadAsync(account));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            listener.Dispose();
+            await serving;
+        }
+    }
+
+    [PgFact]
     public async Task Abrupt_disconnect_updates_corporation_last_online_and_clean_logoff_is_not_recorded_twice()
     {
         const long now = 1_800_000_000_000;
@@ -34,8 +69,8 @@ public sealed class CharacterDisconnectHostTests
         TestFront? observerFront = null;
         try
         {
-            targetFront = await OpenFrontAsync();
-            observerFront = await OpenFrontAsync();
+            targetFront = await OpenFrontAsync(listener);
+            observerFront = await OpenFrontAsync(listener);
             var targetOpen = new SessionOpen(81_001, 81_002, 1, 0, "127.0.0.1", "EN", "GB");
             var observerOpen = new SessionOpen(82_001, 82_002, (uint)observerAccount, 0, "127.0.0.1", "EN", "GB");
             await OpenSessionAsync(targetFront, targetOpen);
@@ -80,15 +115,15 @@ public sealed class CharacterDisconnectHostTests
             listener.Dispose();
             await serving;
         }
+    }
 
-        async Task<TestFront> OpenFrontAsync()
-        {
-            var front = await TestFront.ConnectAsync((IPEndPoint)listener.LocalEndPoint!);
-            await front.SendAsync(new Hello(HostCodec.ProtocolVersion, 0xFFAA));
-            Assert.IsType<HelloAck>(await front.ReceiveAsync());
-            Assert.IsType<ClusterConfig>(await front.ReceiveAsync());
-            return front;
-        }
+    private static async Task<TestFront> OpenFrontAsync(Socket listener)
+    {
+        var front = await TestFront.ConnectAsync((IPEndPoint)listener.LocalEndPoint!);
+        await front.SendAsync(new Hello(HostCodec.ProtocolVersion, 0xFFAA));
+        Assert.IsType<HelloAck>(await front.ReceiveAsync());
+        Assert.IsType<ClusterConfig>(await front.ReceiveAsync());
+        return front;
     }
 
     private static async Task OpenSessionAsync(TestFront front, SessionOpen open)

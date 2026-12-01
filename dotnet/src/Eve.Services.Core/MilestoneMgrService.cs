@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Eve.Characters;
 using Eve.Marshal;
 using Eve.Scheduler;
@@ -11,13 +12,19 @@ namespace Eve.Services.Core;
 /// written when the character leaves (a restart without a leave loses the time since the last write, as the reference does).
 /// </summary>
 [Service("milestoneMgr")]
-public sealed partial class MilestoneMgrService(LoginMilestoneStore store, LocalTimers timers, Func<long> nowMs) : ICharacterEntryHook
+public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, LocalTimers timers, Func<long> nowMs) : ICharacterEntryHook
 {
     public const int MilestoneId = 1;
     public const int RewardIsk = 500_000;
 
-    private readonly Dictionary<long, Running> _running = [];
-    private sealed record Running(ClientSession Session, long StartedMs);
+    private readonly SemaphoreSlim[] _gates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    private readonly ConcurrentDictionary<long, Interval> _intervals = new();
+    // A detached interval holds an absolute checkpoint. Repeating its write is safe even if only the acknowledgement was lost.
+    private sealed record Interval(ClientSession? Session, long OnlineMs, long StartedMs)
+    {
+        public long TotalAt(long now) => Session is null ? OnlineMs :
+            Math.Min(LoginMilestoneStore.DurationMs, OnlineMs + Math.Max(0, now - StartedMs));
+    }
 
     private static string TimerKey(long accountId) => $"milestone:{accountId}";
 
@@ -25,7 +32,7 @@ public sealed partial class MilestoneMgrService(LoginMilestoneStore store, Local
     public async ValueTask<PyValue> ProcessCharacterLogon(ServiceCall call)
     {
         if (call.Session.UserId is { } account and > 0)
-            await StartTimerAsync(account, call.Session, call.Cancellation);
+            await WithAccountAsync(account, () => StartTimerAsync(account, call.Session, call.Cancellation));
         return PyNone.Instance;
     }
 
@@ -35,89 +42,122 @@ public sealed partial class MilestoneMgrService(LoginMilestoneStore store, Local
         if (call.Arg(0) is not PyInt { Value: MilestoneId } || call.Session.UserId is not { } account || account <= 0
             || call.Session.CharacterId is not { } character)
             return PyNone.Instance;
-        await AchieveAsync(account, call.Session, call.Cancellation);
-        await store.ClaimAsync(account, character, MilestoneId, RewardIsk, nowMs(), call.Cancellation);
+        await WithAccountAsync(account, async () =>
+        {
+            if (!_intervals.TryGetValue(account, out var interval))
+            {
+                var stored = await store.ReadAsync(account, call.Cancellation);
+                if (!stored.Claimed && !stored.Achieved && stored.OnlineMs >= LoginMilestoneStore.DurationMs)
+                    _intervals[account] = interval = new Interval(call.Session, stored.OnlineMs, nowMs());
+            }
+            if (interval is not null && interval.TotalAt(nowMs()) >= LoginMilestoneStore.DurationMs)
+                await SaveAsync(account, interval, call.Cancellation);
+            await store.ClaimAsync(account, character, MilestoneId, RewardIsk, nowMs(), call.Cancellation);
+        });
         return PyNone.Instance;
     }
 
     public ValueTask OnCharacterEnteredAsync(ClientSession session, long characterId, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
     /// <summary>The character leaves: its time is written, and a milestone it reached meanwhile is kept as reached.</summary>
-    public async ValueTask OnCharacterLeavingAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
+    public ValueTask OnCharacterLeavingAsync(ClientSession session, long characterId, CancellationToken cancellationToken) =>
+        new(StopAsync(session, cancellationToken));
+
+    public Task OnSessionDisconnectedAsync(ClientSession session) => StopAsync(session, CancellationToken.None);
+
+    private Task StopAsync(ClientSession session, CancellationToken cancellationToken)
     {
-        if (session.UserId is not { } account || !IsRunningFor(account, session))
-            return;
-        var progress = await CurrentAsync(account, cancellationToken);
-        ClearRunning(account);
-        await store.WriteAsync(account, progress, nowMs(), cancellationToken);
+        if (session.UserId is not { } account)
+            return Task.CompletedTask;
+        var ended = nowMs();
+        return WithAccountAsync(account, async () =>
+        {
+            if (!_intervals.TryGetValue(account, out var interval) || !ReferenceEquals(interval.Session, session))
+                return;
+            var stopped = new Interval(null, interval.TotalAt(ended), ended);
+            _intervals[account] = stopped;
+            try { await SaveAsync(account, stopped, cancellationToken); }
+            catch (Exception error)
+            {
+                // The retry owns the frozen checkpoint. Other logoff hooks can finish.
+                Console.Error.WriteLine($"milestone: logoff checkpoint pending ({error.GetType().Name})");
+            }
+        });
     }
 
     private async Task StartTimerAsync(long accountId, ClientSession session, CancellationToken cancellationToken)
     {
         // the time of a timer that was running is counted first (the same account logged on again, or on another character)
-        var progress = await CurrentAsync(accountId, cancellationToken);
-        ClearRunning(accountId);
-        if (progress.Claimed)
-            return;
-        if (progress.Achieved)
+        var progress = await store.ReadAsync(accountId, cancellationToken);
+        if (progress.Claimed || progress.Achieved)
         {
-            NotifyAchieved(session);
+            Clear(accountId);
+            if (!progress.Claimed) NotifyAchieved(session);
             return;
         }
-        if (progress.OnlineMs >= LoginMilestoneStore.DurationMs)
-        {
-            await AchieveAsync(accountId, session, cancellationToken);
-            return;
-        }
-        await store.WriteAsync(accountId, progress, nowMs(), cancellationToken);
-        var remaining = LoginMilestoneStore.DurationMs - progress.OnlineMs;
         var started = nowMs();
-        lock (_running) _running[accountId] = new Running(session, started);
-        timers.Set(TimerKey(accountId), TimeSpan.FromMilliseconds(remaining), () => AchieveAsync(accountId, session, CancellationToken.None));
+        var total = _intervals.TryGetValue(accountId, out var previous)
+            ? Math.Max(progress.OnlineMs, previous.TotalAt(started)) : progress.OnlineMs;
+        var remaining = LoginMilestoneStore.DurationMs - total;
+        if (remaining <= 0)
+        {
+            var current = new Interval(session, total, started);
+            _intervals[accountId] = current;
+            await SaveAsync(accountId, current, cancellationToken);
+            return;
+        }
+        await store.WriteAsync(accountId, progress with { OnlineMs = total }, started, cancellationToken);
+        started = nowMs();
+        var running = new Interval(session, total, started);
+        _intervals[accountId] = running;
+        Schedule(accountId, running, TimeSpan.FromMilliseconds(remaining));
         session.SendNotification("OnMilestoneTimerStarted", "clientID", new PyLong(Py.FileTimeFromUnixMs(started + remaining)));
     }
 
-    /// <summary>Marks the milestone reached when its time is complete (a timer that fires early changes nothing).</summary>
-    private async Task AchieveAsync(long accountId, ClientSession? session, CancellationToken cancellationToken)
-    {
-        var progress = await CurrentAsync(accountId, cancellationToken);
-        if (progress.Claimed || progress.Achieved)
+    private void Schedule(long accountId, Interval interval, TimeSpan delay) =>
+        timers.Set(TimerKey(accountId), delay, () => WithAccountAsync(accountId, async () =>
         {
-            ClearRunning(accountId);
+            if (_intervals.TryGetValue(accountId, out var current) && ReferenceEquals(current, interval))
+                await SaveAsync(accountId, interval, CancellationToken.None);
+        }));
+
+    private async Task SaveAsync(long accountId, Interval interval, CancellationToken cancellationToken)
+    {
+        var now = nowMs();
+        var total = interval.TotalAt(now);
+        var achieved = total >= LoginMilestoneStore.DurationMs;
+        if (interval.Session is not null && !achieved)
+        {
+            Schedule(accountId, interval, TimeSpan.FromMilliseconds(LoginMilestoneStore.DurationMs - total));
             return;
         }
-        if (progress.OnlineMs < LoginMilestoneStore.DurationMs)
-            return;
-        var running = ClearRunning(accountId);
-        await store.WriteAsync(accountId, progress with { OnlineMs = LoginMilestoneStore.DurationMs, Achieved = true }, nowMs(), cancellationToken);
-        if ((session ?? running?.Session) is { } told)
-            NotifyAchieved(told);
+        if (interval.Session is not null && interval.OnlineMs != total)
+            _intervals[accountId] = interval = new Interval(interval.Session, total, now);
+        try
+        {
+            await store.WriteAsync(accountId, new(total, achieved, false), interval.StartedMs, cancellationToken);
+        }
+        catch
+        {
+            Schedule(accountId, interval, TimeSpan.FromSeconds(5));
+            throw;
+        }
+        Clear(accountId);
+        if (interval.Session is { } session) NotifyAchieved(session);
     }
 
-    /// <summary>The stored progress, plus the time the account's running timer has counted so far.</summary>
-    private async Task<LoginMilestoneStore.Progress> CurrentAsync(long accountId, CancellationToken cancellationToken)
-    {
-        var stored = await store.ReadAsync(accountId, cancellationToken);
-        Running? running;
-        lock (_running) _running.TryGetValue(accountId, out running);
-        if (running is null || stored.Claimed || stored.Achieved)
-            return stored;
-        return stored with { OnlineMs = Math.Min(LoginMilestoneStore.DurationMs, stored.OnlineMs + Math.Max(0, nowMs() - running.StartedMs)) };
-    }
-
-    private Running? ClearRunning(long accountId)
+    private void Clear(long accountId)
     {
         timers.Cancel(TimerKey(accountId));
-        lock (_running)
-        {
-            if (_running.Remove(accountId, out var running)) return running;
-            return null;
-        }
+        _intervals.TryRemove(accountId, out _);
     }
 
-    private bool IsRunningFor(long accountId, ClientSession session)
+    private async Task WithAccountAsync(long accountId, Func<Task> action)
     {
-        lock (_running) return _running.TryGetValue(accountId, out var running) && ReferenceEquals(running.Session, session);
+        var gate = _gates[(int)((ulong)accountId % (uint)_gates.Length)];
+        await gate.WaitAsync();
+        try { await action(); }
+        finally { gate.Release(); }
     }
 
     private static void NotifyAchieved(ClientSession session) =>

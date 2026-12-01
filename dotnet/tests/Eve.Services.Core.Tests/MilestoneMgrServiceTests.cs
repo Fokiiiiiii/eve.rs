@@ -1,10 +1,12 @@
 using Eve.Characters;
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Scheduler;
 using Eve.Services;
 using Eve.Services.Core;
 using Eve.Wallet;
 using Npgsql;
+using System.Threading.Channels;
 
 namespace Eve.Services.Core.Tests;
 
@@ -13,6 +15,136 @@ public sealed class MilestoneMgrServiceTests
     private const long Account = 77_020;
     private const long Pilot = 900_020;
     private const int MilestoneId = 1;
+
+    private sealed class Store : ILoginMilestoneStore
+    {
+        public LoginMilestoneStore.Progress Saved;
+        public readonly Channel<LoginMilestoneStore.Progress> Writes = Channel.CreateUnbounded<LoginMilestoneStore.Progress>();
+        public bool FailBeforeWrite;
+        public bool FailAfterWrite;
+        public Task<LoginMilestoneStore.Progress> ReadAsync(long accountId, CancellationToken cancellationToken) =>
+            Task.FromResult(Saved);
+
+        public Task WriteAsync(long accountId, LoginMilestoneStore.Progress progress, long nowMs, CancellationToken cancellationToken)
+        {
+            if (FailBeforeWrite)
+            {
+                FailBeforeWrite = false;
+                throw new IOException("Write failed");
+            }
+            Saved = progress;
+            Writes.Writer.TryWrite(progress);
+            if (FailAfterWrite)
+            {
+                FailAfterWrite = false;
+                throw new IOException("Write acknowledgement lost");
+            }
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> ClaimAsync(long accountId, long characterId, int milestoneId, decimal reward, long nowMs,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    private sealed class Sink : IPacketSink
+    {
+        public readonly Channel<string> Names = Channel.CreateUnbounded<string>();
+        public void Send(PyValue packet)
+        {
+            var state = ((PyTuple)((PyObject)packet).Args).Items;
+            var address = ((PyTuple)((PyObject)state[2]).Args).Items;
+            Names.Writer.TryWrite(JsSemantics.StringValue(address[1])!);
+        }
+    }
+
+    private static Task LogOn(MilestoneMgrService service, ClientSession session) =>
+        service.ProcessCharacterLogon(new ServiceCall { Method = "ProcessCharacterLogon", Session = session, Args = [] }).AsTask();
+
+    private static LocalTimers ControlledTimers(Channel<TaskCompletionSource> waits) => new(delay: (_, token) =>
+    {
+        var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        waits.Writer.TryWrite(wake);
+        return wake.Task.WaitAsync(token);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disconnect_freezes_online_time_even_if_the_save_acknowledgement_is_lost(bool fail)
+    {
+        var store = new Store();
+        long now = 0;
+        var waits = new List<TimeSpan>();
+        using var timers = new LocalTimers(delay: (delay, token) =>
+        {
+            waits.Add(delay);
+            return Task.Delay(Timeout.InfiniteTimeSpan, token);
+        });
+        var service = new MilestoneMgrService(store, timers, () => now);
+        var first = new ClientSession { UserId = Account, CharacterId = Pilot };
+        await LogOn(service, first);
+        now = 12345;
+        store.FailAfterWrite = fail;
+        await service.OnSessionDisconnectedAsync(first);
+        now += LoginMilestoneStore.DurationMs;
+        var next = new ClientSession { UserId = Account, CharacterId = Pilot };
+        await LogOn(service, next);
+        await service.OnCharacterLeavingAsync(first, Pilot, default);
+        Assert.Equal(TimeSpan.FromMilliseconds(LoginMilestoneStore.DurationMs - 12345), waits[^1]);
+        now += 1000;
+        await service.OnCharacterLeavingAsync(next, Pilot, default);
+        Assert.Equal(new LoginMilestoneStore.Progress(13345, false, false), store.Saved);
+    }
+
+    [Fact]
+    public async Task Failed_logoff_write_retries_offline_using_the_original_cutoff()
+    {
+        var store = new Store();
+        long now = 0;
+        var waits = Channel.CreateUnbounded<TaskCompletionSource>();
+        using var timers = ControlledTimers(waits);
+        var service = new MilestoneMgrService(store, timers, () => now);
+        var session = new ClientSession { UserId = Account, CharacterId = Pilot };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await LogOn(service, session);
+        _ = await waits.Reader.ReadAsync(timeout.Token);
+        _ = await store.Writes.Reader.ReadAsync(timeout.Token);
+        now = 1500;
+        store.FailBeforeWrite = true;
+        await service.OnCharacterLeavingAsync(session, Pilot, default);
+        now += LoginMilestoneStore.DurationMs;
+        await service.OnSessionDisconnectedAsync(session);
+        (await waits.Reader.ReadAsync(timeout.Token)).SetResult();
+        Assert.Equal(new LoginMilestoneStore.Progress(1500, false, false), await store.Writes.Reader.ReadAsync(timeout.Token));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_achievement_write_retries_and_notifies_only_after_success(bool lostAcknowledgement)
+    {
+        var store = new Store();
+        long now = 0;
+        var waits = Channel.CreateUnbounded<TaskCompletionSource>();
+        using var timers = ControlledTimers(waits);
+        var sink = new Sink();
+        var session = new ClientSession(sink) { UserId = Account, CharacterId = Pilot };
+        var service = new MilestoneMgrService(store, timers, () => now);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await LogOn(service, session);
+        Assert.Equal("OnMilestoneTimerStarted", await sink.Names.Reader.ReadAsync(timeout.Token));
+        now = LoginMilestoneStore.DurationMs;
+        store.FailAfterWrite = lostAcknowledgement;
+        store.FailBeforeWrite = !lostAcknowledgement;
+        (await waits.Reader.ReadAsync(timeout.Token)).SetResult();
+        var retry = await waits.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(lostAcknowledgement, store.Saved.Achieved);
+        Assert.False(sink.Names.Reader.TryRead(out _));
+        retry.SetResult();
+        Assert.Equal("OnLoginMilestoneAchieved", await sink.Names.Reader.ReadAsync(timeout.Token));
+        Assert.Equal(new LoginMilestoneStore.Progress(now, true, false), store.Saved);
+        Assert.Equal(0, timers.Count);
+    }
 
     /// <summary>A claim pays the reward once: the milestone reached is paid when claimed, a second claim pays nothing, and the claim survives a restart.</summary>
     [PgFact]

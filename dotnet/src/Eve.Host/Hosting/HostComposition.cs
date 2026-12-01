@@ -626,6 +626,7 @@ internal static class HostComposition
             if (error is not null)
                 SentrySdk.CaptureException(error);
         };
+        var milestone = characterEntryHooks?.OfType<MilestoneMgrService>().FirstOrDefault();
         server = new HostServer(
             new HostOptions
             {
@@ -656,6 +657,8 @@ internal static class HostComposition
                 },
                 SessionClosingAsync = async session =>
                 {
+                    if (milestone is not null)
+                        await milestone.OnSessionDisconnectedAsync(session);
                     if (session.CharacterId is not { } characterId || characterId <= 0 ||
                         characterStore is not { } characters || characterSessions is not { } sessions)
                         return;

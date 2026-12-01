@@ -753,6 +753,29 @@ fn an_armor_bot_mends_a_friendly_ship_only_when_its_cycle_ends() {
     assert!((after - before - 12.0).abs() < 1e-3, "{before} -> {after}");
 }
 #[test]
+fn recalling_a_repair_drone_does_not_complete_an_unfinished_cycle() {
+    for (elapsed, repaired) in [(SECOND, 0.0), (5 * SECOND, 12.0)] {
+        let mut scene = scene_with_a_player();
+        scene.pilots.get_mut(&PLAYER).unwrap().ship.spec.corporation_id = 1_000_006;
+        let friend = spawn_rat_at(&mut scene, FRIEND_SHIP, 2_000.0);
+        scene.pilots.get_mut(&friend).unwrap().ship.spec.corporation_id = 1_000_006;
+        scene.damage(FRIEND_SHIP, [0.0, 600.0, 0.0, 0.0], LATER);
+        let before = scene.pilots[&friend].ship.health.layers_at(LATER).armor;
+        launched_with(&mut scene, armor_bot());
+        let order =
+            scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Engage { target: FRIEND_SHIP }, LATER);
+        assert_eq!(result_of(&order), [(DRONE_SHIP, None)]);
+        let start = LATER + SECOND / 4;
+        scene.poll(start);
+        let order = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnBay, start + elapsed);
+        assert_eq!(result_of(&order), [(DRONE_SHIP, None)]);
+        scene.poll(start + elapsed + 6 * SECOND);
+        let after = scene.pilots[&friend].ship.health.layers_at(start + elapsed + 6 * SECOND).armor;
+        assert!((after - before - repaired).abs() < 1e-3, "{before} -> {after}");
+    }
+}
+
+#[test]
 fn a_drone_that_only_mends_is_refused_a_hostile_target_and_finds_nothing_to_mend_by_itself() {
     let mut scene = scene_with_a_player();
     scene.pilots.get_mut(&PLAYER).unwrap().ship.spec.corporation_id = 1_000_006;

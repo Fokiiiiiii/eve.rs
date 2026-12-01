@@ -128,6 +128,12 @@ public class SpaceEventsTests
         ]);
         rig.Sim.Say(new SimNotify((ulong)session.SessionId, "OnDamageMessage", "clientID",
             MarshalCodec.Encode(Py.Tuple(damage))));
+        var outgoing = Assert.Single(Events.Of(session), note => note.Name == "OnDamageMessage");
+        var clientDamage = Assert.IsType<PyDict>(Assert.Single(outgoing.Args));
+        Assert.DoesNotContain(clientDamage.Entries,
+            entry => entry.Key is PyStr { Value: "owner" or "source" });
+        Assert.Contains(clientDamage.Entries,
+            entry => entry.Key is PyStr { Value: "target" } && entry.Value is PyLong target && target.Value == spawn.Ship.ShipId);
         rig.Sim.Say(NpcDestroyed(spawn, c.ShipId));
 
         var announced = await AnnouncedAsync(rig, 3);
@@ -331,6 +337,11 @@ public class SpaceEventsTests
         ]);
         rig.Sim.Say(new SimNotify((ulong)victimSession.SessionId, "OnDamageMessage", "clientID",
             MarshalCodec.Encode(Py.Tuple(damage))));
+        var incoming = Assert.Single(Events.Of(victimSession, clear: false), note => note.Name == "OnDamageMessage");
+        var clientDamage = Assert.IsType<PyDict>(Assert.Single(incoming.Args));
+        Assert.Contains(clientDamage.Entries,
+            entry => entry.Key is PyStr { Value: "source" } && entry.Value is PyLong source && source.Value == killer.ShipId);
+        Assert.Contains(clientDamage.Entries, entry => entry.Key is PyStr { Value: "owner" });
         rig.Sim.Say(ShipDestroyed(victimSession, victim.ShipId, killer.ShipId));
         await Rig.UntilAsync(() => lost.Count == 1);
 

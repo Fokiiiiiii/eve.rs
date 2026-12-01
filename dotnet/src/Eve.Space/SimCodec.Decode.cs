@@ -923,7 +923,7 @@ public static partial class SimCodec
                         11 => ReadMutadaptiveRepair(ref r),
                         1 => new SimRemote.Transfer(r.F64()),
                         2 => new SimRemote.Neutralize(r.F64(), r.F64()),
-                        3 => new SimRemote.Drain(r.F64(), r.F64()),
+                        3 => new SimRemote.Drain(r.F64(), r.F64(), ReadFlag(ref r, "nosferatu override")),
                         4 => new SimRemote.Web(r.F64()),
                         5 => new SimRemote.Paint(r.F64()),
                         6 => new SimRemote.Damp(r.F64(), r.F64(), r.F64(), r.F64(), r.F64(), r.F64()),

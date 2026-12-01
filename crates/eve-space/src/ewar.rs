@@ -377,11 +377,13 @@ impl Scene {
         out
     }
 
-    /// The pilot of a ship an ECM jam has let go of is told it ended on its HUD (an NPC is told nothing).
+    /// A ship's pilot or a fighter's controller is told when an ECM jam ends.
     fn jams_lifted(&self, target: SessionId, lifted: &[Record]) -> Vec<Out> {
-        if crate::npc::is_npc_session(target) {
+        let ship_hud = !crate::npc::is_npc_session(target);
+        let recipient = if ship_hud { Some(target) } else { self.fighter_ewar_controller(target) };
+        let Some(recipient) = recipient else {
             return Vec::new();
-        }
+        };
         let Some(target_ship) = self.pilots.get(&target).map(|pilot| pilot.ship.spec.ship_id) else {
             return Vec::new();
         };
@@ -389,9 +391,13 @@ impl Scene {
         for record in lifted.iter().filter(|r| r.what == Lasting::Jam) {
             let who =
                 || vec![id(record.source), id(record.module), id(target_ship), crate::wire::text(JAMMING)];
-            out.push(Self::dogma_notify(target, "OnJamEnd", who()));
-            out.push(Self::dogma_notify(target, "OnEwarEnd", who()));
-            out.push(Self::dogma_notify(target, "OnRefreshBuffBar", Vec::new()));
+            if ship_hud {
+                out.push(Self::dogma_notify(recipient, "OnJamEnd", who()));
+            }
+            out.push(Self::dogma_notify(recipient, "OnEwarEnd", who()));
+            if ship_hud {
+                out.push(Self::dogma_notify(recipient, "OnRefreshBuffBar", Vec::new()));
+            }
         }
         out
     }
@@ -431,10 +437,9 @@ impl Scene {
         pilot.incoming.upsert(source_ship, effect.module_id, Lasting::Jam, until);
         let allowed = pilot.incoming.jammers();
         let mut out = self.break_locks_except(target, &allowed, at);
+        let who =
+            || vec![id(source_ship), id(effect.module_id), id(effect.target_id), crate::wire::text(JAMMING)];
         if !crate::npc::is_npc_session(target) {
-            let who = || {
-                vec![id(source_ship), id(effect.module_id), id(effect.target_id), crate::wire::text(JAMMING)]
-            };
             let mut args = who();
             args.push(crate::wire::filetime(at));
             args.push(crate::wire::int(effect.duration_ms as i64 + 100));
@@ -443,6 +448,10 @@ impl Scene {
                 out.push(Self::dogma_notify(target, "OnEwarStart", who()));
                 out.push(Self::dogma_notify(target, "OnRefreshBuffBar", Vec::new()));
             }
+        } else if previous.is_empty()
+            && let Some(controller) = self.fighter_ewar_controller(target)
+        {
+            out.push(Self::dogma_notify(controller, "OnEwarStart", who()));
         }
         out
     }

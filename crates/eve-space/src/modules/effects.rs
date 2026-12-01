@@ -45,17 +45,22 @@ pub(super) fn crystal_wear_hits(session: SessionId, module_id: i64, at: i64, cha
 impl Scene {
     /// What the client of the ship an effect is projected at is told, for its HUD (`hudIconStates.js` of the reference): as the effect goes on `OnJamStart` (who, which module,
     /// the target, what the HUD calls it, when and for how long: a cycle and a tick over), `OnEwarStart` and the buff bar refreshed; as each cycle begins the timer again; as it ends
-    /// `OnJamEnd`, `OnEwarEnd` and the buff bar. An NPC is told nothing.
+    /// `OnJamEnd`, `OnEwarEnd` and the buff bar. A fighter's controller receives just the EWAR events for the squadron.
     pub(crate) fn jam_told(&self, source: SessionId, effect: &Effect, at: i64, phase: Jam) -> Vec<Out> {
         let Some(jam) = effect.jam() else { return Vec::new() };
-        let Some(target) = self.session_of(effect.target_id).filter(|t| !crate::npc::is_npc_session(*t))
-        else {
-            return Vec::new();
-        };
+        let Some(target) = self.session_of(effect.target_id) else { return Vec::new() };
         let Some(source_ship) = self.pilots.get(&source).map(|pilot| pilot.ship.spec.ship_id) else {
             return Vec::new();
         };
         let who = || vec![id(source_ship), id(effect.module_id), id(effect.target_id), text(jam)];
+        if crate::npc::is_npc_session(target) {
+            let Some(controller) = self.fighter_ewar_controller(target) else { return Vec::new() };
+            return match phase {
+                Jam::Start => vec![Self::dogma_notify(controller, "OnEwarStart", who())],
+                Jam::End => vec![Self::dogma_notify(controller, "OnEwarEnd", who())],
+                Jam::Refresh => Vec::new(),
+            };
+        }
         let mut out = Vec::new();
         if phase != Jam::End {
             let mut args = who();
@@ -381,12 +386,12 @@ impl Scene {
                     * self.capacitor_warfare_multiplier(target);
                 self.take_capacitor(target, strength, at).0
             }
-            Remote::Drain { amount, signature_resolution } => {
+            Remote::Drain { amount, signature_resolution, ignore_capacitor_comparison } => {
                 let strength = amount
                     * share
                     * resolved(*signature_resolution)
                     * self.capacitor_warfare_multiplier(target);
-                self.drain_capacitor(session, target, strength, at)
+                self.drain_capacitor(session, target, strength, *ignore_capacitor_comparison, at)
             }
         };
         if what.hostile() {
@@ -902,13 +907,14 @@ impl Scene {
         (vec![Self::charge_told(target, owner, ship, at, after, before)], taken)
     }
 
-    /// A nosferatu: what it can take from the capacitor of `target` goes into that of the ship that runs it. It takes nothing from a ship that holds no more than
-    /// it does (by amount, not by share: the reference's `resolveNosTransferAllowed`), and no more than the ship has room for.
+    /// Transfer capacitor to the source, limited by the target's charge and the source's free capacity.
+    /// By default the target must hold more GJ than the source; the module's effective nosOverride bypasses that comparison.
     pub(super) fn drain_capacitor(
         &mut self,
         session: SessionId,
         target: SessionId,
         amount: f64,
+        ignore_capacitor_comparison: bool,
         at: i64,
     ) -> Vec<Out> {
         let level = |scene: &Self, who: SessionId| {
@@ -921,7 +927,7 @@ impl Scene {
         let (Some((own, room)), Some((theirs, _))) = (level(self, session), level(self, target)) else {
             return Vec::new();
         };
-        if own + 1e-6 >= theirs {
+        if !ignore_capacitor_comparison && own + 1e-6 >= theirs {
             return Vec::new();
         }
         let wanted = amount.min(theirs).min((room - own).max(0.0));

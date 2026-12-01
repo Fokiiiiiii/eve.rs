@@ -168,16 +168,15 @@ fn the_shield_recharges_along_the_curve_the_reference_shows() {
 }
 
 #[test]
-fn an_empty_shield_recharges_from_one_point() {
+fn an_empty_shield_recharges_from_the_zero_fraction_sent_to_the_client() {
     let mut health = health();
     health.apply(0, [0.0, 0.0, 0.0, 440.0]);
-    assert_eq!(health.shield_ratio_at(0), 0.0);
-    // a second on, from the point it is seeded with (a two hundred and twentieth of it): 1.166805 points, as a mended-at-once shield was told
-    assert!(
-        (220.0 * health.shield_ratio_at(SECOND) - 1.166_805).abs() < 1e-5,
-        "{}",
-        220.0 * health.shield_ratio_at(SECOND)
-    );
+    let sent = health.state_at(0);
+    assert_eq!(sent.shield, 0.0);
+    let predicted = (1.0 + (sent.shield.sqrt() - 1.0) * (-1_000.0 / sent.shield_tau_ms).exp()).powi(2);
+    assert!((health.state_at(SECOND).shield - predicted).abs() < 1e-9);
+    let hit = health.apply(SECOND, [0.0, 0.0, 0.0, 1.0]).unwrap();
+    assert!((hit.taken.shield - 220.0 * predicted).abs() < 1e-9);
 }
 
 #[test]

@@ -394,7 +394,15 @@ fn read_remote_what(reader: &mut Reader) -> Result<Remote, DecodeError> {
         }
         1 => Remote::Transfer { amount: reader.f64()? },
         2 => Remote::Neutralize { amount: reader.f64()?, signature_resolution: reader.f64()? },
-        3 => Remote::Drain { amount: reader.f64()?, signature_resolution: reader.f64()? },
+        3 => Remote::Drain {
+            amount: reader.f64()?,
+            signature_resolution: reader.f64()?,
+            ignore_capacitor_comparison: match reader.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(DecodeError::BadValue("nosferatu override")),
+            },
+        },
         4 => Remote::Web { percent: reader.f64()? },
         5 => Remote::Paint { percent: reader.f64()? },
         6 => Remote::Damp {

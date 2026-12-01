@@ -38,7 +38,7 @@ pub enum DecloakCause {
 }
 
 impl Scene {
-    /// The nearest object within `metres` of the surface of this session's ship that breaks a cloak: another ship that is not in warp, or a body but a belt.
+    /// The nearest ship out of warp, body other than a belt, or wreck on this grid within `metres` of the ship's surface.
     pub(crate) fn cloak_trigger(&self, session: SessionId, metres: f64) -> Option<CloakTrigger> {
         let ship = &self.pilots.get(&session)?.ship;
         let (at, radius) = ([ship.position.x, ship.position.y, ship.position.z], ship.spec.radius);
@@ -68,8 +68,23 @@ impl Scene {
                 )?;
                 Some(CloakTrigger { item_id: body.id, type_id: body.type_id, distance: gap })
             });
+        let grid = crate::visibility::grid_of(ship.position);
+        let wrecks = self.wrecks.values().filter_map(|wreck| {
+            if wreck.group_id != crate::wreck::WRECK_GROUP {
+                return None;
+            }
+            let position = wreck.position;
+            let gap =
+                crate::geo::surface_gap(at, radius, [position.x, position.y, position.z], wreck.radius)?;
+            (gap <= metres && crate::visibility::grid_of(position) == grid).then_some(CloakTrigger {
+                item_id: wreck.id,
+                type_id: wreck.kind.type_id,
+                distance: gap,
+            })
+        });
         ships
             .chain(bodies)
+            .chain(wrecks)
             .filter(|trigger| trigger.distance <= metres)
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }

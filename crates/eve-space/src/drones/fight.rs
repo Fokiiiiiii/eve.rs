@@ -185,10 +185,7 @@ impl Scene {
         lasting_ms: f64,
         now: i64,
     ) -> Vec<Out> {
-        let mut out = Vec::new();
-        if let Some(ended) = self.drones.get_mut(&session).and_then(|ai| ai.ending.take()) {
-            out.extend(self.land_remote(session, &ended, now));
-        }
+        let mut out = self.finish_remote_cycle(session, now);
         if effect.offensive()
             && let Some(controller) = self.controller_of_drone(session).filter(|id| *id != 0)
         {
@@ -216,7 +213,9 @@ impl Scene {
             Applies::CycleEnd => {
                 if let Some(ai) = self.drones.get_mut(&session) {
                     ai.landing = Some(landing.clone());
-                    ai.ending = Some(landing);
+                    let due =
+                        now + (effect.duration_ms * crate::scene::TICKS_PER_SECOND as f64 / 1000.0) as i64;
+                    ai.ending = Some((landing, due));
                 }
             }
         }
@@ -229,13 +228,16 @@ impl Scene {
         self.project(session, landing, what, reach, now)
     }
 
-    /// The drone stops its remote effect: a repair due at the end of its cycle lands first, then what it holds on its target is lifted and the target's HUD is told
-    /// it ended.
-    pub(crate) fn stop_remote(&mut self, session: SessionId, now: i64) -> Vec<Out> {
-        let mut out = Vec::new();
-        if let Some(ended) = self.drones.get_mut(&session).and_then(|ai| ai.ending.take()) {
-            out.extend(self.land_remote(session, &ended, now));
+    fn finish_remote_cycle(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        match self.drones.get_mut(&session).and_then(|ai| ai.ending.take()) {
+            Some((effect, due)) if now >= due => self.land_remote(session, &effect, now),
+            _ => Vec::new(),
         }
+    }
+
+    /// Stop the remote effect, dropping an unfinished repair and landing a completed one before lifting the effect.
+    pub(crate) fn stop_remote(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        let mut out = self.finish_remote_cycle(session, now);
         let Some(landing) = self.drones.get_mut(&session).and_then(|ai| ai.landing.take()) else {
             return out;
         };

@@ -1752,6 +1752,25 @@ fn a_launcher_fires_at_a_target_further_than_its_missile_flies_and_the_missile_d
 }
 
 #[test]
+fn an_expired_missile_does_not_hit_a_target_that_moved_out_of_reach() {
+    let (mut scene, npc, now) = duel();
+    scene.activate(npc, missile_effect(spec().ship_id, launcher(2_250.0, 1_000.0, 56.0)), now);
+    let launcher = scene.pilots[&npc].ship.position;
+    let target = &mut scene.pilots.get_mut(&PLAYER).unwrap().ship;
+    let start = target.position;
+    target.position = eve_destiny::Vec3::new(
+        start.x + (start.x - launcher.x) * 10.0,
+        start.y + (start.y - launcher.y) * 10.0,
+        start.z + (start.z - launcher.z) * 10.0,
+    );
+    let before = target.health.layers_at(now).shield;
+    let out = scene.poll(now + 2 * SECOND);
+    assert!(scene.missiles.is_empty());
+    assert!(messages(&out, PLAYER, "OnDamageMessage").is_empty());
+    assert_eq!(scene.pilots[&PLAYER].ship.health.layers_at(now + 2 * SECOND).shield, before);
+}
+
+#[test]
 fn a_cloaked_ship_starts_no_targeted_module_because_the_cloak_check_comes_first() {
     // the blanket rule of a cloaked ship (MODULE_CLOAKED) is checked before the lock: a launcher on a locked ship is refused for the cloak, not for the lock
     let (mut scene, npc, now) = duel();

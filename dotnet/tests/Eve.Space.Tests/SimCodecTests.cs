@@ -249,7 +249,7 @@ public class SimCodecTests
             "repair" => new SimRemote.Repair(Layer(), amount),
             "transfer" => new SimRemote.Transfer(amount),
             "neutralize" => new SimRemote.Neutralize(amount, (double)a["signatureResolution"]!),
-            "drain" => new SimRemote.Drain(amount, (double)a["signatureResolution"]!),
+            "drain" => new SimRemote.Drain(amount, (double)a["signatureResolution"]!, (bool)a["ignoreCapacitorComparison"]!),
             "web" => new SimRemote.Web((double)a["percent"]!),
             "paint" => new SimRemote.Paint((double)a["percent"]!),
             "damp" => new SimRemote.Damp((double)a["rangePercent"]!, (double)a["resolutionPercent"]!, Optional("gravimetricStrengthPercent"), Optional("ladarStrengthPercent"), Optional("magnetometricStrengthPercent"), Optional("radarStrengthPercent")),

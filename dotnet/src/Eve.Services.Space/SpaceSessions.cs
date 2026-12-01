@@ -1529,6 +1529,17 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 return;
             }
         }
+        if (notify.Name == "OnDamageMessage" && args is [PyDict damage] &&
+            damage.Entries.Any(entry => entry.Key is PyStr { Value: "attackType" } &&
+                entry.Value is PyStr { Value: "me" }))
+        {
+            // Godma uses the presence of these keys to select the enemy damage setting.
+            // The killmail and combat timer handlers still receive the original notification.
+            var outgoing = new PyDict(damage.Entries.Where(
+                entry => entry.Key is not PyStr { Value: "source" or "owner" }).ToArray());
+            session.SendNotification(notify.Name, notify.IdType, [outgoing]);
+            return;
+        }
         session.SendNotification(notify.Name, notify.IdType, [.. args]);
         if (!IsStructureObserver(session) && (notify.Name == "SetState" || notify.Name == "DoDestinyUpdate" && args.Any(HasBallparkState))) ReplayTetherFx(session);
     }

@@ -669,7 +669,7 @@ private static void WriteStructureDamageCorrelation(
             case SimRemote.Neutralize neutralize:
                 w.U8(2); w.F64(neutralize.Amount); w.F64(neutralize.SignatureResolution); break;
             case SimRemote.Drain drain:
-                w.U8(3); w.F64(drain.Amount); w.F64(drain.SignatureResolution); break;
+                w.U8(3); w.F64(drain.Amount); w.F64(drain.SignatureResolution); w.U8(drain.IgnoreCapacitorComparison ? (byte)1 : (byte)0); break;
             case SimRemote.Web web:
                 w.U8(4); w.F64(web.Percent); break;
             case SimRemote.Paint paint:

@@ -75,7 +75,6 @@ fn the_ball_of_a_missile_is_the_one_the_reference_launched() {
         launched_at: 0,
         stepped_at: 0,
         expires_at: 0,
-        impact_due: 0,
         spreads: true,
         phase: Phase::Flying,
         hit_points: 90.0,
@@ -224,12 +223,12 @@ fn a_step_is_never_longer_than_the_flight_time_the_missile_has_left() {
 }
 
 #[test]
-fn the_client_s_warhead_is_due_at_the_average_of_the_surface_and_the_centre_time() {
-    let missile = fired(&at_rest(0.0), &at_rest(4_500.0), scourge());
-    let muzzle = 22.5; // a ship of 50 m: 0.45 of its radius
-    let (surface, centre) = ((4_500.0 - muzzle - 50.0) / 2_250.0, (4_500.0 - muzzle) / 2_250.0);
-    let due = (surface + centre) / 2.0;
-    assert!((seconds(missile.impact_due) - due).abs() < 1e-6, "{} {due}", seconds(missile.impact_due));
+fn a_late_poll_does_not_sweep_the_target_past_missile_expiry() {
+    for (last_position, expected) in [(3_000.0, Motion::RanOut), (-15_000.0, Motion::Reached)] {
+        let mut missile = fired(&at_rest(0.0), &at_rest(20_000.0), scourge());
+        // Over a four-second sample, only the faster target reaches the missile before its two-second expiry.
+        assert_eq!(missile.advance(Some(&at_rest(last_position)), 4 * SECOND), expected);
+    }
 }
 
 #[test]

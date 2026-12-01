@@ -101,8 +101,6 @@ pub struct MissileEntity {
     pub stepped_at: i64,
     /// When its flight time is up (the reference adds the time it takes to clear the radius of the ship that fired it).
     pub expires_at: i64,
-    /// When the client's warhead is due to land (the average of the surface and the centre time): a flight that ends after it still does its damage.
-    pub impact_due: i64,
     /// Whether the client spreads the missile (it takes this long to get there that it does not fly out straight).
     pub spreads: bool,
     pub phase: Phase,
@@ -163,13 +161,12 @@ pub fn muzzle(attacker: &Kinematics, toward: Vec3) -> Vec3 {
     add(vec(attacker.position), scale(direction, (attacker.radius.max(1.0) * 0.45).clamp(12.0, 90.0)))
 }
 
-/// How long a missile at `speed` takes to cover what is left of the way to a ship of this radius, in seconds: to its surface, or to its centre.
-fn time_to_cover(from: Vec3, to: Vec3, target_radius: f64, speed: f64, to_centre: bool) -> f64 {
+/// How long a missile at `speed` takes to reach the surface of a stationary target, in seconds.
+fn time_to_cover(from: Vec3, to: Vec3, target_radius: f64, speed: f64) -> f64 {
     if speed <= 0.000_001 {
         return 0.0;
     }
-    let reach = if to_centre { 0.0 } else { target_radius.max(0.0) };
-    (length(sub(to, from)) - reach).max(0.0) / speed
+    (length(sub(to, from)) - target_radius.max(0.0)).max(0.0) / speed
 }
 
 /// target's centre (the reference's `resolveMissileSweptImpact`). `None` when it does not.
@@ -219,7 +216,7 @@ pub enum Motion {
 }
 
 impl MissileEntity {
-    /// A missile fired from `attacker` at `target` at `now`: it starts at the muzzle, aimed at the target, with the time it has to live and the time the client's warhead will take.
+    /// A missile starts at the muzzle, aimed at the target, with the time it has to live.
     #[allow(clippy::too_many_arguments)]
     pub fn launch(
         id: i64,
@@ -235,10 +232,8 @@ impl MissileEntity {
         let launch_position = muzzle(attacker, target_position);
         let direction = unit(sub(target_position, launch_position), Vec3::new(1.0, 0.0, 0.0));
         let speed = spec.max_velocity.max(0.0);
-        // the client spreads a missile that takes long enough to get there; its time of arrival is the average of the surface and the centre
-        let surface = time_to_cover(launch_position, target_position, target.radius, speed, false);
-        let centre = time_to_cover(launch_position, target_position, target.radius, speed, true).max(0.5);
-        let visual = if surface > 0.0 { (surface + centre) * 0.5 } else { centre * 0.5 };
+        // The launch estimate is only used to match the client's choice of warhead animation.
+        let surface = time_to_cover(launch_position, target_position, target.radius, speed);
         // the flight is as long as the charge flies, and the time to clear the radius of the ship that fires it
         let budget = spec.flight_time_ms / 1000.0
             + if speed > 0.000_001 { attacker.radius.max(0.0) / speed } else { 0.0 };
@@ -256,7 +251,6 @@ impl MissileEntity {
             launched_at: now,
             stepped_at: now,
             expires_at: now + ticks(budget),
-            impact_due: now + ticks(visual),
             spreads: surface >= NO_SPREAD_BELOW_SECONDS,
             phase: Phase::Flying,
             hit_points,
@@ -315,15 +309,22 @@ impl MissileEntity {
 
     pub fn advance(&mut self, target: Option<&Kinematics>, now: i64) -> Motion {
         let start = self.stepped_at.max(self.launched_at);
-        let step = seconds((now - start).max(0)).min(seconds((self.expires_at - start).max(0)));
+        let elapsed = seconds((now - start).max(0));
+        let step = elapsed.min(seconds((self.expires_at - start).max(0)));
         self.stepped_at = now;
         let Some(target) = target else { return self.motion_at(now) };
-        let target_position = vec(target.position);
+        let target_start = self.target_seen;
+        let sampled_position = vec(target.position);
+        // When a poll crosses expiry, sweep only the portion of the target's motion while the missile was alive.
+        let target_position = if step < elapsed {
+            add(target_start, scale(sub(sampled_position, target_start), step / elapsed))
+        } else {
+            sampled_position
+        };
         let previous = self.position;
         let speed = self.spec.max_velocity.max(0.0);
         self.direction = unit(sub(target_position, previous), self.direction);
         self.velocity = if speed > 0.0 { scale(self.direction, speed) } else { REST };
-        let target_start = self.target_seen;
         self.position = add(previous, scale(self.velocity, step));
         self.target_seen = target_position;
         let radius = target.radius.max(1.0);
@@ -518,9 +519,8 @@ impl Scene {
         out
     }
 
-    /// The missiles that are on their way are moved on to `now`, in the order they were fired: one that reached its target does its damage, one that ran out of flight time stalls and
-    /// falls away (unless the client's warhead has landed by then, which does its damage after all, as in the reference), one whose target is gone is gone, and one that spread and has
-    /// landed is let go when its time is up.
+    /// Move missiles in launch order. A hit deals damage; an expired missile or one that lost its target is removed.
+    /// A spread missile that has already hit remains until its release time.
     pub(crate) fn advance_missiles(&mut self, now: i64) -> Vec<Out> {
         if self.missiles.is_empty() {
             return Vec::new();
@@ -550,15 +550,13 @@ impl Scene {
             out.extend(self.missile_gone(missile, false, now));
             return false;
         };
-        let landed = match missile.advance(Some(&target.kinematics), now) {
+        match missile.advance(Some(&target.kinematics), now) {
             Motion::Flew => return true,
-            Motion::Reached => true,
-            // the flight is over: the client's warhead lands at its time all the same, so a missile that is past it does its damage; before it, the missile is lost
-            Motion::RanOut => now >= missile.impact_due,
-        };
-        if !landed {
-            out.extend(self.missile_gone(missile, false, now));
-            return false;
+            Motion::Reached => {}
+            Motion::RanOut => {
+                out.extend(self.missile_gone(missile, false, now));
+                return false;
+            }
         }
         out.extend(self.missile_lands(missile, &target, now));
         if missile.spreads {

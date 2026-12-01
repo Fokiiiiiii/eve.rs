@@ -260,6 +260,19 @@ public class ProjectedHostTests
     }
 
     [PgFact]
+    public async Task A_cruor_passes_its_effective_nosferatu_override_to_the_simulation()
+    {
+        const int Cruor = 17926, NosOverride = 1945;
+        var (rig, session, character, module) = await ReadyAsync(EnergyNosferatu, shipTypeId: Cruor);
+        await using var _ = rig;
+        Assert.Equal(1d, await ValueAsync(rig, character, module, NosOverride));
+        Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(
+            session, module, "energyNosferatuFalloff", Target, 1000, CancellationToken.None));
+        var remote = Assert.IsType<SimAction.Remote>(Assert.IsType<SimActivate>(rig.Sim.Heard.Last()).Effect.Action);
+        Assert.True(Assert.IsType<SimRemote.Drain>(remote.What).IgnoreCapacitorComparison);
+    }
+
+    [PgFact]
     public async Task A_projected_module_asked_for_without_a_target_is_refused_and_one_the_simulation_finds_too_far_is_told_with_the_range()
     {
         var (rig, session, _, module) = await ReadyAsync(RemoteArmorRepairer);

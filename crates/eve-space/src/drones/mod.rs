@@ -198,8 +198,8 @@ pub(crate) struct DroneAi {
     next_remote: i64,
     /// The cycle whose effect is landing on a target now: its HUD is told as it begins and ends, and the target is let go of when the drone stops.
     landing: Option<Effect>,
-    /// A cycle of a remote repair that lands when that cycle ends (at the next cycle's moment).
-    ending: Option<Effect>,
+    /// A remote repair and the earliest time it can land, independent of the next cycle's schedule.
+    ending: Option<(Effect, i64)>,
     /// How far it can shoot (metres off its target's surface), how near it circles its target, and how far it follows one that runs.
     engagement_range: f64,
     movement_range: f64,

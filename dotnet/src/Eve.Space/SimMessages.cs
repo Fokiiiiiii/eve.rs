@@ -953,7 +953,7 @@ public abstract record SimRemote
     public sealed record Neutralize(double Amount, double SignatureResolution) : SimRemote;
 
     /// <summary>What can be taken from the target's capacitor, up to <paramref name="Amount"/> GJ, goes into that of the ship that runs the effect (an energy nosferatu).</summary>
-    public sealed record Drain(double Amount, double SignatureResolution) : SimRemote;
+    public sealed record Drain(double Amount, double SignatureResolution, bool IgnoreCapacitorComparison = false) : SimRemote;
 
     /// <summary>The target's top speed is changed by <paramref name="Percent"/> of itself for as long as the effect lands (a stasis webifier: negative).</summary>
     public sealed record Web(double Percent) : SimRemote;

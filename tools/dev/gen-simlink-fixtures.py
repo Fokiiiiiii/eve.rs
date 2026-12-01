@@ -324,6 +324,8 @@ def remote_what(a):
         body += struct.pack("<d", a["amount"])
     if what in ("neutralize", "drain"):
         body += struct.pack("<d", a["signatureResolution"])
+    if what == "drain":
+        body += bytes([a["ignoreCapacitorComparison"]])
     if what in ("web", "paint"):
         body += struct.pack("<d", a["percent"])
     if what == "damp":
@@ -1261,7 +1263,7 @@ valid = [
     {"name": "activate an energy nosferatu", "kind": "Activate", "sessionId": "1790646377000015",
      "effect": {"moduleId": "9988400002805", "moduleType": 12263, "effectId": 6188, "fx": "effects.EnergyVampire",
                 "durationMs": 5000.0, "capacitorNeed": 0.0, "repeat": 1000, "targetId": "9988400003001",
-                "action": {"kind": "remote", "what": "drain", "amount": 12.0, "signatureResolution": 0.0,
+                "action": {"kind": "remote", "what": "drain", "amount": 12.0, "signatureResolution": 0.0, "ignoreCapacitorComparison": True,
                            "optimal": 6000.0, "falloff": 2000.0, "when": "end", "jam": "ewEnergyVampire"},
                 "onChanges": [], "offChanges": []}},
     {"name": "activate a remote capacitor transmitter", "kind": "Activate", "sessionId": "1790646377000015",

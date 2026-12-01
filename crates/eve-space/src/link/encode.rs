@@ -773,10 +773,11 @@ fn put_remote_what(out: &mut Vec<u8>, what: &Remote) {
             out.extend_from_slice(&amount.to_le_bytes());
             out.extend_from_slice(&signature_resolution.to_le_bytes());
         }
-        Remote::Drain { amount, signature_resolution } => {
+        Remote::Drain { amount, signature_resolution, ignore_capacitor_comparison } => {
             out.push(3);
             out.extend_from_slice(&amount.to_le_bytes());
             out.extend_from_slice(&signature_resolution.to_le_bytes());
+            out.push(u8::from(*ignore_capacitor_comparison));
         }
         Remote::Web { percent } => {
             out.push(4);

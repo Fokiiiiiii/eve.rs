@@ -19,6 +19,8 @@ internal sealed class ProjectedEffect : ShipEffect
 
     private static double Signed(Func<int, double> value, int attribute) => NpcArmament.Round6(value(attribute));
 
+    private const int NosOverride = 1945;
+
     internal static MutadaptiveRepairSpool MutadaptiveSpool { get; } = new();
 
     // What each projected effect does, one delegate for each (a drone that carries the same effect as a module uses the same delegate, under its own effect name).
@@ -49,7 +51,7 @@ internal sealed class ProjectedEffect : ShipEffect
         ["energyNeutralizerFalloff"] = Neutralize,
         ["structureEnergyNeutralizerFalloff"] = Neutralize,
         ["entityEnergyNeutralizerFalloff"] = Neutralize,
-        ["energyNosferatuFalloff"] = v => (new SimRemote.Drain(Amount(v, PowerTransferAmount), Amount(v, NeutralizerSignatureResolution)), true, "ewEnergyVampire"),
+        ["energyNosferatuFalloff"] = v => (new SimRemote.Drain(Amount(v, PowerTransferAmount), Amount(v, NeutralizerSignatureResolution), v(NosOverride) > 0), true, "ewEnergyVampire"),
         ["remoteWebifierFalloff"] = Web,
         ["structureModuleEffectStasisWebifier"] = Web,
         ["remoteWebifierEntity"] = Web,

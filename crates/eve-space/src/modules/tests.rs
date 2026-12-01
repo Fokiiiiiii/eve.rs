@@ -1508,7 +1508,11 @@ fn a_nosferatu_takes_from_a_ship_that_holds_more_than_it_does_and_nothing_from_o
     let (own, theirs) = (charge(&scene, A, t), charge(&scene, B, t));
     scene.activate(
         A,
-        projected(Remote::Drain { amount: 25.0, signature_resolution: 0.0 }, Applies::CycleEnd, partner()),
+        projected(
+            Remote::Drain { amount: 25.0, signature_resolution: 0.0, ignore_capacitor_comparison: false },
+            Applies::CycleEnd,
+            partner(),
+        ),
         t,
     );
     // the cost of the cycle is paid as it starts; what is drained comes at its end
@@ -1530,12 +1534,41 @@ fn a_nosferatu_takes_from_a_ship_that_holds_more_than_it_does_and_nothing_from_o
     let theirs = charge(&scene, B, t);
     scene.activate(
         A,
-        projected(Remote::Drain { amount: 25.0, signature_resolution: 0.0 }, Applies::CycleEnd, partner()),
+        projected(
+            Remote::Drain { amount: 25.0, signature_resolution: 0.0, ignore_capacitor_comparison: false },
+            Applies::CycleEnd,
+            partner(),
+        ),
         t,
     );
     let (_, after) = poll_until(&mut scene, t, 5.1);
     // B only recharges
     assert!(charge(&scene, B, after) >= theirs, "{} from {theirs}", charge(&scene, B, after));
+}
+
+#[test]
+fn a_nosferatu_with_the_override_drains_a_lower_capacitor_but_only_into_free_capacity() {
+    let (mut scene, t) = reaching(5_000.0);
+    let end = t + 5 * SECOND;
+    // Disable recharge so the transfer can be measured independently of the cycle clock.
+    for (session, draw) in [(A, 10.0), (B, 100.0)] {
+        let cap = scene.pilots.get_mut(&session).unwrap().modules.capacitor.as_mut().unwrap();
+        cap.recharge_s = 0.0;
+        cap.draw(t, draw);
+    }
+    let (own, theirs) = (charge(&scene, A, t), charge(&scene, B, t));
+    assert!(own > theirs);
+    let mut effect = projected(
+        Remote::Drain { amount: 25.0, signature_resolution: 0.0, ignore_capacitor_comparison: true },
+        Applies::CycleEnd,
+        partner(),
+    );
+    effect.capacitor_need = 0.0;
+    assert!(accepted(&scene.activate(A, effect, t)));
+    assert_eq!(charge(&scene, B, t), theirs);
+    scene.poll(end);
+    assert!((charge(&scene, A, end) - (own + 10.0)).abs() < 1e-6);
+    assert!((charge(&scene, B, end) - (theirs - 10.0)).abs() < 1e-6);
 }
 
 #[test]
@@ -4256,6 +4289,54 @@ fn a_station_within_two_kilometres_refuses_a_cloak_and_breaks_one_that_runs() {
                 )]),
             ],
         )]
+    );
+    assert_eq!(scene.pilots[&A].cloak, crate::visibility::CloakState::Uncloaked);
+}
+
+#[test]
+fn a_wreck_refuses_and_breaks_a_cloak_within_two_kilometres_of_its_surface() {
+    use crate::brains::rat_tests::{place_near, rat_identity, rat_spec};
+
+    let (mut scene, t) = crowd();
+    let identity = crate::ship::NpcIdentity {
+        wreck: Some(crate::wreck::WreckKind {
+            type_id: 26_506,
+            name: "Frigate Wreck".to_string(),
+            graphic_id: None,
+        }),
+        ..rat_identity(0.0)
+    };
+    let ship = &scene.pilots[&A].ship;
+    let away = ship.position;
+    let radius = ship.spec.radius;
+    let place = place_near(&mut scene, 8_000.0);
+    let (rat, _) = scene.spawn_npc(rat_spec(), identity, place, t);
+    scene.destroy(rat, None, t);
+    let wreck = scene.wrecks.values().next().unwrap().clone();
+    let beside =
+        eve_destiny::Vec3 { x: wreck.position.x + wreck.radius + radius + 1_999.0, ..wreck.position };
+
+    scene.pilots.get_mut(&A).unwrap().ship.position = beside;
+    assert_eq!(
+        scene.activate(A, cloaking_device(), t),
+        [Out::Refused { session: A, command: 17, reason: "CLOAK_PROXIMITY_BLOCKED" }]
+    );
+    scene.pilots.get_mut(&A).unwrap().ship.position = away;
+    assert!(accepted(&scene.activate(A, cloaking_device(), t)));
+    scene.pilots.get_mut(&A).unwrap().ship.position = beside;
+    let told = scene.poll(t + SECOND);
+    assert_eq!(
+        told.iter().find_map(cloak_notice),
+        Some((
+            "shipid",
+            vec![
+                Value::Str("CloakDeactivatedByProximityToType".into()),
+                Value::Dict(vec![(
+                    Value::Str("proximityTypeID".into()),
+                    Value::Int(i64::from(wreck.kind.type_id))
+                )]),
+            ],
+        ))
     );
     assert_eq!(scene.pilots[&A].cloak, crate::visibility::CloakState::Uncloaked);
 }

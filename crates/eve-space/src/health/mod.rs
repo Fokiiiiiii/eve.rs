@@ -211,7 +211,7 @@ impl Health {
         &self.vitals
     }
 
-    /// The shield's fraction at `at`: it recharges along `C1/Cmax = (1 + (sqrt(C0/Cmax) - 1) * e^(-5 dt / T))²`, from one point when it is empty, and is
+    /// The shield's fraction at `now`: it recharges along `C1/Cmax = (1 + (sqrt(C0/Cmax) - 1) * e^(-5 dt / T))²`, and is
     /// full within a point of it.
     pub fn shield_ratio_at(&self, now: i64) -> f64 {
         let capacity = self.vitals.shield_capacity;
@@ -223,8 +223,7 @@ impl Health {
         if seconds <= 0.0 || self.recharge_s <= 0.0 {
             return start;
         }
-        let seed = if start > 0.0 { start } else { (1.0 / capacity.max(1.0)).min(1.0) };
-        let root = 1.0 + (seed.sqrt() - 1.0) * (-5.0 * seconds / self.recharge_s).exp();
+        let root = 1.0 + (start.sqrt() - 1.0) * (-5.0 * seconds / self.recharge_s).exp();
         let ratio = (root * root).clamp(0.0, 1.0);
         if ratio >= 1.0 || capacity * (1.0 - ratio) <= FULL_SNAP_POINTS { 1.0 } else { ratio }
     }

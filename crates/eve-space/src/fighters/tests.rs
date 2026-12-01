@@ -136,6 +136,26 @@ fn an_orbit_order_circles_the_ship_it_names_and_a_follow_order_follows_it() {
 }
 
 #[test]
+fn a_squadron_can_orbit_and_follow_a_stargate() {
+    use crate::scene::tests::{NEAR_GATE, gated_systems, set_test_system};
+
+    let (mut scene, squadron, _) = launched();
+    set_test_system(&mut scene, gated_systems().0);
+    for (order, name) in [
+        (FighterOrder::Orbit { target: NEAR_GATE, distance: 800.0 }, "Orbit"),
+        (FighterOrder::Follow { target: NEAR_GATE, range: 300.0 }, "FollowBall"),
+    ] {
+        let told = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], order, LATER + SECOND);
+        assert_eq!(results_of(&told), [(SQUADRON_SHIP, None)]);
+        assert!(!actions_named(&told, name).is_empty());
+    }
+    assert!(matches!(
+        scene.pilots[&squadron].ship.course,
+        Course::Follow { target: NEAR_GATE, range: 300.0 }
+    ));
+}
+
+#[test]
 fn a_recalled_squadron_lands_when_it_is_within_reach_of_its_ship_and_the_host_is_told() {
     let (mut scene, _squadron, _) = launched();
     let order = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Recall, LATER + SECOND);
@@ -410,6 +430,55 @@ fn rat_at(scene: &mut Scene, metres: f64) {
     rat.ship_id = RAT_SHIP;
     let place = place_near(scene, metres);
     scene.spawn_npc(rat, rat_identity(0.0), place, LATER);
+}
+
+#[test]
+fn electronic_warfare_on_a_squadron_tells_its_controller_when_it_starts_and_ends() {
+    use crate::modules::{Applies, Reach, Remote};
+
+    for (what, jam, label) in [
+        (Remote::Web { percent: -50.0 }, "webify", "webify"),
+        (Remote::Jam { strength: [10.0; 4] }, "", "electronic"),
+    ] {
+        let (mut scene, squadron, _) = launched();
+        let spec = &mut scene.pilots.get_mut(&squadron).unwrap().ship.spec;
+        spec.sensor_strength = [1.0; 4];
+        spec.ecm_resistance = 1.0;
+        rat_at(&mut scene, 1_000.0);
+        let rat = scene.session_of(RAT_SHIP).unwrap();
+        scene.target_order(rat, crate::targeting::Order::Lock(SQUADRON_SHIP), LATER);
+        let at = LATER + 15 * SECOND;
+        scene.poll(at);
+        assert!(scene.locked_by(rat).contains(&SQUADRON_SHIP));
+        let mut effect = kamikaze(SQUADRON_SHIP, 0.0, 0.0);
+        effect.module_id = RAT_SHIP + 1;
+        effect.action = Some(Action::Remote {
+            what,
+            reach: Reach { optimal: 10_000.0, falloff: 0.0 },
+            when: Applies::CycleStart,
+            jam: jam.to_string(),
+        });
+        let module = effect.module_id;
+        let started = scene.activate(rat, effect, at);
+        assert!(!scene.pilots[&squadron].incoming.is_empty());
+        let ended = scene.offline_module(rat, module, at + SECOND);
+        assert!(scene.pilots[&squadron].incoming.is_empty());
+        for (told, name) in [(started, "OnEwarStart"), (ended, "OnEwarEnd")] {
+            let told: Vec<_> = told.into_iter().filter(|out| out.session() == PLAYER).collect();
+            assert_eq!(
+                notified(&told, name),
+                [&vec![
+                    crate::wire::id(RAT_SHIP),
+                    crate::wire::id(module),
+                    crate::wire::id(SQUADRON_SHIP),
+                    crate::wire::text(label),
+                ]]
+            );
+            assert!(notified(&told, "OnJamStart").is_empty());
+            assert!(notified(&told, "OnJamEnd").is_empty());
+            assert!(notified(&told, "OnRefreshBuffBar").is_empty());
+        }
+    }
 }
 
 /// A squadron's kamikaze ability, locked on `target` (the effect the host builds from the type's dogma).

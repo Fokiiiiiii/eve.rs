@@ -784,7 +784,11 @@ fn effect_of(case: &Value) -> Effect {
                 "repair" => Remote::Repair { layer: layer(), amount },
                 "transfer" => Remote::Transfer { amount },
                 "neutralize" => Remote::Neutralize { amount, signature_resolution: resolution() },
-                "drain" => Remote::Drain { amount, signature_resolution: resolution() },
+                "drain" => Remote::Drain {
+                    amount,
+                    signature_resolution: resolution(),
+                    ignore_capacitor_comparison: a["ignoreCapacitorComparison"].as_bool().unwrap(),
+                },
                 "web" => Remote::Web { percent: percent() },
                 "paint" => Remote::Paint { percent: percent() },
                 "damp" => Remote::Damp {

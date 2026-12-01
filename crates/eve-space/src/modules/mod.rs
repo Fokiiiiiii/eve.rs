@@ -127,8 +127,8 @@ pub enum Remote {
     /// `amount` GJ are taken from the target's capacitor (an energy neutralizer); one that is built for bigger ships is weaker against a target whose signature
     /// is smaller than its `signature_resolution` (in proportion, 0 for none).
     Neutralize { amount: f64, signature_resolution: f64 },
-    /// `amount` GJ are taken from the target's capacitor and given to the ship that runs the effect, which must hold less than the target (an energy nosferatu).
-    Drain { amount: f64, signature_resolution: f64 },
+    /// `amount` GJ are taken from the target's capacitor and given to the source (an energy nosferatu).
+    Drain { amount: f64, signature_resolution: f64, ignore_capacitor_comparison: bool },
     /// The target's top speed is changed by `percent` of itself for as long as the effect lands (a stasis webifier: negative).
     Web { percent: f64 },
     /// The target's signature radius is changed by `percent` (a target painter: positive).

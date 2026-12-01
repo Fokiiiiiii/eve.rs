@@ -133,6 +133,15 @@ impl Scene {
         vec![Out::FighterSize { session: controller, fighter_id, size }]
     }
 
+    /// The pilot who receives electronic warfare notices for this squadron.
+    pub(crate) fn fighter_ewar_controller(&self, session: SessionId) -> Option<SessionId> {
+        if !self.is_fighter(session) {
+            return None;
+        }
+        self.controller_of_drone(session)
+            .filter(|controller| *controller != 0 && !crate::npc::is_npc_session(*controller))
+    }
+
     /// Gives the squadrons of `controller` an order and answers, for each squadron, `None` when it took the order or the reason it did not
     /// (as [`Out::FighterResults`] to the controller). A squadron that is not one of the controller's is refused with [`NOT_CONTROLLED`].
     pub fn fighter_order(
@@ -158,7 +167,7 @@ impl Scene {
             };
             match order {
                 FighterOrder::Orbit { target, distance } => {
-                    if self.session_of(target).filter(|t| *t != session).is_none() {
+                    if self.target_of(target, session).is_none() {
                         results.push((fighter_id, Some(NO_TARGET)));
                         continue;
                     }
@@ -166,7 +175,7 @@ impl Scene {
                     out.extend(self.circle(session, target, distance.max(0.0), 1.0, now));
                 }
                 FighterOrder::Follow { target, range } => {
-                    if self.session_of(target).filter(|t| *t != session).is_none() {
+                    if self.target_of(target, session).is_none() {
                         results.push((fighter_id, Some(NO_TARGET)));
                         continue;
                     }
@@ -243,7 +252,7 @@ impl Scene {
         }
     }
 
-    /// The squadron follows the ship `target` at `range`, telling whoever sees it (the action the reference sends for a follow).
+    /// The squadron follows `target` at `range`, telling whoever sees it (the action the reference sends for a follow).
     pub(crate) fn follow(&mut self, session: SessionId, target: i64, range: f64, now: i64) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         pilot.ship.course = Course::Follow { target, range };

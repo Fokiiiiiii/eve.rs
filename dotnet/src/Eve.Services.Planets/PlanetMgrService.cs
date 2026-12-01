@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
@@ -30,7 +32,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
 {
     private const long UnboundPlanetKey = -1;
     private readonly Dictionary<string, long> _boundPlanets = [];
-    private readonly Dictionary<long, PlanetBody> _bodies = [];
+    private readonly ConcurrentDictionary<long, PlanetBody> _bodies = new();
     private DurableScheduler? _scheduler;
 
     private const string LaunchPlacementJobKind = "planet.launch.place";
@@ -203,12 +205,31 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         return Py.Tuple(new PyInt(result.MaxValue), new PyLong(result.CycleTime), new PyInt(result.NumCycles));
     }
 
-    /// <summary>
-    /// GetResourceData: the planet's resource harmonic is CCP's native data, which the server does not have (PI_DESIGN.md D1), so
-    /// the client gets no new band and keeps what it has.
-    /// </summary>
+    /// <summary>GetResourceData(info): a fresh scan, including when an equal-resolution scan has expired.</summary>
     [Method("GetResourceData")]
-    public PyValue GetResourceData(ServiceCall call) => Py.KeyVal(("data", PyNone.Instance), ("numBands", new PyInt(0)), ("proximity", PyNone.Instance));
+    public async ValueTask<PyValue> GetResourceData(ServiceCall call)
+    {
+        var info = call.Arg(0);
+        var entries = JsSemantics.DictEntries(info is PyObject obj ? obj.Args : info);
+        PyValue? Read(string name) => entries.FirstOrDefault(pair => JsSemantics.StringValue(pair.Key) == name).Value;
+        var bands = (int)Math.Clamp(Integral(Read("newBand")) ?? 0, 0, ResourceHarmonics.MaxBands);
+        var planetId = PlanetOf(call);
+        var type = Integral(Read("resourceTypeID"));
+        var proximity = Read("proximity") ?? PyNone.Instance;
+        if (bands > 0 && planetId > 0 && type is > 0 and <= int.MaxValue)
+        {
+            var body = await BodyAsync(planetId, call.Cancellation);
+            if (PlanetSurvey.ResourcesOf(body.TypeId).Contains((int)type.Value))
+            {
+                var coefficients = ResourceHarmonics.Project(field, planetId, (int)type.Value, bands);
+                var bytes = new byte[coefficients.Length * sizeof(float)];
+                for (var i = 0; i < coefficients.Length; i++)
+                    BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(i * sizeof(float)), coefficients[i]);
+                return Py.KeyVal(("data", new PyBytes(bytes)), ("numBands", new PyInt(bands)), ("proximity", proximity));
+            }
+        }
+        return Py.KeyVal(("data", PyNone.Instance), ("numBands", new PyInt(Integral(Read("oldBand")) ?? 0)), ("proximity", proximity));
+    }
 
     /// <summary>
     /// GetPlanetResourceInfo: the planet's client-defined resources and their quality on the client's display scale (resourceController lists them).

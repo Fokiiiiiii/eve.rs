@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Eve.Data;
 using Eve.Macho;
 using Eve.Marshal;
@@ -55,6 +56,33 @@ public partial class HostServerTests
                 new long[] { 2_073, 2_267, 2_268, 2_270, 2_288 },
                 resources.Entries.Select(entry => Assert.IsType<PyInt>(entry.Key).Value).Order().ToArray());
             Assert.All(resources.Entries, entry => Assert.IsType<PyReal>(entry.Value));
+
+            async Task<PyValue> Scan(uint callId, int type, int oldBands, int newBands)
+            {
+                var info = Py.KeyVal(("resourceTypeID", new PyInt(type)), ("oldBand", new PyInt(oldBands)),
+                    ("newBand", new PyInt(newBands)), ("proximity", new PyInt(4)), ("updateTime", new PyLong(0)));
+                await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.BoundCall(
+                    open, callId, objectId, "GetResourceData", Py.Tuple(info), kwargs))));
+                var scanReply = Assert.IsType<Send>(await front.ReceiveAsync());
+                var state = Assert.IsType<PyDict>(Assert.IsType<PyObject>(Result(MarshalCodec.Decode(scanReply.Payload))).Args);
+                PyValue Field(string name) => state.Entries.Single(pair => JsSemantics.StringValue(pair.Key) == name).Value;
+                Assert.Equal(new PyInt(4), Field("proximity"));
+                Assert.Equal(new PyInt(Field("data") is PyNone ? oldBands : newBands), Field("numBands"));
+                return Field("data");
+            }
+
+            var first = Assert.IsType<PyBytes>(await Scan(3, 2268, 0, 15)).Value.ToArray();
+            var upgrade = Assert.IsType<PyBytes>(await Scan(4, 2268, 15, 30)).Value.ToArray();
+            Assert.Equal(15 * 15 * sizeof(float), first.Length);
+            Assert.Equal(30 * 30 * sizeof(float), upgrade.Length);
+            Assert.Equal(first, upgrade[..first.Length]);
+            var expected = ResourceHarmonics.Project(new DeterministicResourceField(), planetId, 2268, 15);
+            for (var i = 0; i < expected.Length; i++)
+                Assert.Equal(expected[i], BinaryPrimitives.ReadSingleLittleEndian(first.AsSpan(i * sizeof(float))));
+            Assert.Contains(expected.Skip(1), value => Math.Abs(value) > 0.01);
+            Assert.Equal(first, Assert.IsType<PyBytes>(await Scan(5, 2268, 15, 15)).Value.ToArray());
+            Assert.NotEqual(first, Assert.IsType<PyBytes>(await Scan(6, 2073, 0, 15)).Value.ToArray());
+            Assert.IsType<PyNone>(await Scan(7, 1, 0, 15));
             Assert.Equal(0, notifications);
         }
         finally

@@ -78,7 +78,7 @@ All numbers are per the file named. Time is in milliseconds (the client's `const
 
 ## 6. Deviations (recorded in DEVIATIONS.md)
 
-- D1 Resource distribution. The value of a point on the planet comes from the native `_eveplanetresources` (`eve/common/lib/PlanetResources`, `baseColony.py:916`), not in the snapshot. The server uses its own deterministic per-planet field (a fixed function of planet id and resource). Programs therefore yield different totals than CCP's. `GetProgramResultInfo` and colony simulation read that field; the client resource-buffer path is the separate D9 cut.
+- D1 Resource distribution. Scans, program quotes and colony simulation use the same deterministic field of planet ID and resource type. The V24.02 client rebuilds the scan with `CreateSHFromBuffer(data, numBands)` (`clientPlanet.py:734-739`). The server projects its field at the requested resolution; the working reference confirms degree/order indexing and little-endian float32 encoding (`planetRuntimeStore.js:880-888,976-980`). Neither the scan nor the yield represents CCP's native deposit data.
 - D2 Only the resources of category 42 are installable; the planet-type resource list is not in the SDE. The client picker uses `GetPlanetResourceInfo`, but `baseColony.ValidateInstallProgram` has no per-planet resource gate, so the server accepts any category-42 program type, matching the client-side validator.
 - D3 Command center removal destroys the item (see above).
 - D4 ISK for non-command pins is charged on submit. The client's wallet check is advisory.
@@ -90,7 +90,7 @@ Built in this track: colony read (planet info, colony snapshot, command pins, ex
 Built in slice 2 and 3: customs offices (type 2233, an orbital of the planet in space: the simulation's ball with the planet in its slim item, so the client's launchpad window reaches it; `GetTaxRate` and `ImportExportWithPlanet`), launches as real cans in space (a wreck-kind ball of group 12 at the launch's place, a space row for the owner's rights and the five days), `GetPlanetResourceInfo` (resource IDs from the V24.01 client distribution; quality values remain approximated as in D1).
 
 Cut (documented, not built):
-- The depletion simulation and native resource harmonic/band survey (D1, D9). The resource type list is available from the V24.01 client distribution and is now served by planet type; the numeric qualities remain an approximation. The current `GetResourceData` handler returns `data=None` and `numBands=0`. The V24.01 source also unpacks scalar `planetResourceProximityLimits` entries as a `(minBand, maxBand)` pair in `clientPlanet.py:781`, before its remote call; this is a source-level client defect, not a reason to synthesize resource data.
+- CCP's native deposits and depletion simulation (D1). The resource scan displays the server's field. The V24.02 client defines the proximity limits as pairs (`appConst.py:1587-1592`).
 - Corporation-owned colonies. Obsolete extractors (group 1026) are refused as `InvalidPinType`; the client does not call them in V24.01 (D9 list in DEVIATIONS).
 
 ## 8. Gaps

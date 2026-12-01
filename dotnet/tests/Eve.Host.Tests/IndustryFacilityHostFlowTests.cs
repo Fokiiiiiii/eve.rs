@@ -119,6 +119,8 @@ public sealed class IndustryFacilityHostFlowTests
 
         var byId = Assert.IsType<PyList>(await CallAsync(fixture, "GetFacilitiesByID", new PyList([new PyLong(arrayId)])));
         Assert.Equal(new PyLong(arrayId), Field(Assert.Single(byId.Items), "facilityID"));
+        var bySet = Assert.IsType<PyList>(await CallAsync(fixture, "GetFacilitiesByID", PyValue.PythonSet([new PyLong(arrayId)])));
+        Assert.Equal(byId, bySet);
         var direct = await CallAsync(fixture, "GetFacility", new PyLong(arrayId));
         Assert.DoesNotContain(Assert.IsType<PyDict>(Assert.IsType<PyObject>(direct).Args).Entries,
             entry => JsSemantics.StringValue(entry.Key) == "starbaseTowerID");
@@ -307,6 +309,7 @@ public sealed class IndustryFacilityHostFlowTests
             await transaction.CommitAsync();
         }
 
+        await AssertBlueprintAtFacilityAsync(fixture, blueprintId, CorporationId, arrayId, arrayId);
         var request = Py.KeyVal(
             ("activityID", new PyInt(IndustryRules.Manufacturing)),
             ("blueprintID", new PyLong(blueprintId)),
@@ -514,6 +517,14 @@ public sealed class IndustryFacilityHostFlowTests
         Assert.Equal(new PyLong(CorporationId), Field(hangar, "ownerID"));
         Assert.Equal(PyBool.True, Field(hangar, "canView"));
         Assert.Equal(PyBool.True, Field(hangar, "canTake"));
+
+        var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
+        await using var blueprintConnection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await blueprintConnection.BeginTransactionAsync();
+        var blueprintId = await inventory.CreateAsync(blueprintConnection, transaction, new NewItem(BlueprintTypeId,
+            CorporationId, office.OfficeFolderId, ItemFlags.CorpSAG1, Singleton: true));
+        await transaction.CommitAsync();
+        await AssertBlueprintAtFacilityAsync(fixture, blueprintId, CorporationId, rig.Station, office.OfficeFolderId);
     }
 
     [PgFact]
@@ -546,7 +557,7 @@ public sealed class IndustryFacilityHostFlowTests
             update.Parameters.Add(new NpgsqlParameter { Value = roles });
             Assert.Equal(1, await update.ExecuteNonQueryAsync());
         }
-        await rig.FundAsync(CorporationId, 1_000_000m);
+        await rig.FundAsync(characterId, 1_000_000m);
 
         var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
         long blueprintId;
@@ -602,7 +613,7 @@ public sealed class IndustryFacilityHostFlowTests
                 Eve.Services.Core.IndustryRules.CorporationDeliveriesFlag, scienceStation.SolarSystemId)),
             ("licensedRuns", new PyInt(10)),
             ("productTypeID", PyNone.Instance),
-            ("account", Py.Tuple(new PyLong(CorporationId), new PyInt(1000))));
+            ("account", Py.Tuple(new PyLong(characterId), new PyInt(1000))));
 
         var installResponse = await SendAsync(fixture, "industryManager", "InstallJob", [request]);
         var installPacket = MachoPacket.Decode(installResponse);
@@ -621,6 +632,8 @@ public sealed class IndustryFacilityHostFlowTests
         };
         await rig.Events.PumpAsync();
         AssertIndustryJobNotification(capture, installedId, CorporationId, characterId, blueprintId, 1);
+        Assert.Equal(characterId, await ScalarLongAsync(rig.Source,
+            $"SELECT payment_owner_id FROM {rig.IndustrySchema}.jobs WHERE job_id = {installedId}"));
         var installedJob = await CallAsync(fixture, "industryManager", "GetJob", new PyLong(installedId));
         Assert.Equal(new PyInt(checked((int)office.OfficeId)), Field(installedJob, "blueprintLocationID"));
         Assert.True((await inventory.GetAsync(blueprintId))!.BlueprintLocked);
@@ -700,6 +713,7 @@ public sealed class IndustryFacilityHostFlowTests
             "facilityManager", "GetFacilityLocations", new PyLong(StructureId), new PyLong(characterId)));
         var containerLocation = Assert.Single(locations.Items,
             location => Field(location, "itemID") == new PyLong(containerId));
+        await AssertBlueprintAtFacilityAsync(fixture, blueprintId, characterId, StructureId, containerId);
         Assert.DoesNotContain(LocationState(containerLocation).Entries,
             entry => JsSemantics.StringValue(entry.Key) == "inventoryLocationID");
         Assert.Equal(new PyInt(4), Field(containerLocation, "flagID"));
@@ -1222,6 +1236,16 @@ public sealed class IndustryFacilityHostFlowTests
         session.Set("corpid", new PyLong(CorporationId));
         session.Set("corprole", new PyLong(role));
         return session;
+    }
+
+    private static async Task AssertBlueprintAtFacilityAsync(Fixture fixture, long blueprintId, long ownerId, long facilityId, long locationId)
+    {
+        var result = Assert.IsType<PyTuple>(await CallAsync(fixture, "blueprintManager", "GetBlueprintDataByOwner",
+            new PyLong(ownerId), new PyLong(facilityId)));
+        var blueprint = Assert.Single(Assert.IsType<PyList>(result.Items[0]).Items,
+            row => Field(row, "itemID") == InventoryWire.Id(blueprintId));
+        Assert.Equal(InventoryWire.Id(locationId), Field(blueprint, "locationID"));
+        Assert.Equal(InventoryWire.Id(facilityId), Field(blueprint, "facilityID"));
     }
 
     private static Task<PyValue> CallAsync(Fixture fixture, string method, params PyValue[] args) =>

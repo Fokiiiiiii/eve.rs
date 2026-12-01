@@ -130,6 +130,34 @@ public sealed class IndustryCorporationPersistenceTests
         Assert.Equal(0, await rig.JobCount());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Paying_for_a_personal_blueprint_requires_take_access_to_the_corporate_wallet(bool canPay)
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var corporation = await rig.Corporation(await rig.Owner());
+        var member = await rig.Member(corporation, canPay ? WalletDivisionOne : 0);
+        var blueprint = await rig.Give(member, Blueprint, 1, blueprint: true);
+        await rig.Give(member, Material, 86);
+        await rig.Fund(corporation, 1_000_000m);
+        var balance = await rig.Balance(corporation);
+        var install = rig.InstallForCorporation(member, corporation, blueprint, IndustryRules.Manufacturing,
+            outputFlag: PersonalHangar, resolveOwnerFromBlueprint: true);
+        if (canPay)
+        {
+            var job = await install;
+            Assert.Equal(member, await rig.JobOwner(job));
+            Assert.Equal(balance - (await rig.JobRow(job)).Cost, await rig.Balance(corporation));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => install);
+            Assert.Equal(balance, await rig.Balance(corporation));
+            Assert.Equal(0, await rig.JobCount());
+        }
+    }
+
     [Fact]
     public async Task A_structure_runs_only_the_activities_its_services_allow()
     {

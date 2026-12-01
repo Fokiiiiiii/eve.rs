@@ -280,8 +280,9 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
                 throw Notify("You cannot use that corporation hangar.");
             var office = await offices.GetAsync(connection, transaction, requestedOwner, station, forUpdate: true,
                 cancellationToken: call.Cancellation).ConfigureAwait(false);
-            if (office is null || office.OfficeFolderId != outputLocation)
+            if (office is null || (office.OfficeId != outputLocation && office.OfficeFolderId != outputLocation))
                 throw Notify("You cannot use that corporation hangar.");
+            outputLocation = office.OfficeFolderId;
             outputOwner = requestedOwner;
         }
         else if (outputLocation != station)

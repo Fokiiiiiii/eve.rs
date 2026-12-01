@@ -72,7 +72,7 @@ public sealed class IndustryActivityPersistenceTests
         var copy = await rig.Give(owner, InventionBlueprint, 1, blueprint: true, copy: true, runs: 10);
         await rig.Give(owner, 20416, 8);
         await rig.Give(owner, 25887, 8);
-        await rig.Give(owner, Accelerant, 1);
+        await rig.Give(owner, Accelerant, 4);
         await rig.Grant(owner, (11442, 1), (11454, 1), (21790, 1));
 
         var jobId = await rig.Install(owner, copy, IndustryRules.Invention, blueprintType: InventionBlueprint, copy: true,

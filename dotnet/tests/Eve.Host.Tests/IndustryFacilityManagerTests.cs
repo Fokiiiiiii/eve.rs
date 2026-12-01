@@ -7,6 +7,15 @@ namespace Eve.Host.Tests;
 public sealed class IndustryFacilityManagerTests
 {
     [Fact]
+    public void Facility_lookup_reads_both_station_and_structure_ids_from_a_marshaled_python_set()
+    {
+        var ids = PyValue.PythonSet([new PyInt(60_000_001), new PyLong(1_000_000_000_007)]);
+        Assert.Equal([60_000_001L, 1_000_000_000_007L],
+            CharacterServicesComposition.RequestedFacilityIds(MarshalCodec.Decode(MarshalCodec.Encode(ids))));
+        Assert.Empty(CharacterServicesComposition.RequestedFacilityIds(PyValue.PythonSet([])));
+    }
+
+    [Fact]
     public void Max_activity_modifiers_include_each_client_activity_with_its_cost_index()
     {
         var indexes = new Dictionary<int, decimal>

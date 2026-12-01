@@ -79,7 +79,7 @@ public sealed partial class BlueprintManagerService(
         HoldsCorporation(blueprint.OwnerId, session) &&
         roles is { } currentRoles &&
         (currentRoles.CorpRole & Eve.Corporations.CorporationRoles.FactoryManager) != 0 &&
-        Eve.Corporations.CorporationRoles.HasHangarAccess(currentRoles, blueprint.LocationId, blueprint.Flag, take: false);
+        Eve.Corporations.CorporationRoles.HasHangarAccess(currentRoles, blueprint.FacilityId ?? blueprint.LocationId, blueprint.Flag, take: false);
 
     private static bool CanListOwner(long owner, ClientSession session, Eve.Corporations.SessionRoles? roles) =>
         owner > 0 && (owner == session.CharacterId ||

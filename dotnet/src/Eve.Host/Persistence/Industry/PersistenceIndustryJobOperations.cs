@@ -415,7 +415,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             required[material.TypeId] = checked(required.GetValueOrDefault(material.TypeId) + amount);
         }
         if (job.OptionalTypeId is { } optionalTypeId)
-            required[optionalTypeId] = checked(required.GetValueOrDefault(optionalTypeId) + 1);
+            required[optionalTypeId] = checked(required.GetValueOrDefault(optionalTypeId) + (job.ActivityId == InventionActivity ? job.Runs : 1));
         if (job.OptionalTypeId2 is { } optionalTypeId2)
             required[optionalTypeId2] = checked(required.GetValueOrDefault(optionalTypeId2) + 1);
         return required;
@@ -538,27 +538,27 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         CancellationToken cancellationToken)
     {
         if (actor.CharacterId <= 0 || ownerId != actor.CharacterId && ownerId != actor.CorporationId ||
-            wallet.OwnerId != ownerId && wallet.OwnerId != actor.CharacterId ||
+            wallet.OwnerId != actor.CorporationId && wallet.OwnerId != actor.CharacterId ||
             wallet.AccountKey is < 1000 or > 1006)
             throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
         if (wallet.OwnerId == actor.CharacterId && wallet.AccountKey != 1000)
             throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
-        if (ownerId == actor.CharacterId)
+        if (ownerId == actor.CharacterId && wallet.OwnerId == actor.CharacterId)
             return;
 
-        var corporation = await _corporations.GetAsync(ownerId, cancellationToken);
+        var corporation = await _corporations.GetAsync(actor.CorporationId, cancellationToken);
         var member = await _corporations.MemberAsync(actor.CharacterId, cancellationToken);
         if (corporation is null || corporation.IsNpc || member is null ||
-            member.CorporationId != ownerId || corporation.Id != actor.CorporationId)
+            member.CorporationId != actor.CorporationId || corporation.Id != actor.CorporationId)
             throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
         var roles = Eve.Corporations.CorporationRoles.Session(
             corporation, member, stationId > 0 ? stationId : null,
-            await _corporations.TitlesAsync(ownerId, cancellationToken)).CorpRole;
+            await _corporations.TitlesAsync(corporation.Id, cancellationToken)).CorpRole;
         // a director holds every role of the corporation (CorporationRoles.Session), so it passes these checks too
         var activityRole = activityId == Eve.Services.Core.IndustryRules.Manufacturing ? FactoryManufacturingRole : FactoryScienceRole;
-        if ((roles & FactoryManagerRole) == 0 || (roles & activityRole) == 0)
+        if (ownerId == corporation.Id && ((roles & FactoryManagerRole) == 0 || (roles & activityRole) == 0))
             throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
-        if (wallet.OwnerId == ownerId &&
+        if (wallet.OwnerId == corporation.Id &&
             (roles & Eve.Corporations.CorporationRoles.WalletTakeRole(wallet.AccountKey)) == 0)
             throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
     }
@@ -705,19 +705,19 @@ private void Announce(Eve.Wallet.WalletSettlement? settlement)
             : null;
     }
 
-    private async Task<(long JobId, string Fingerprint)?> ReadInstallReplayAsync(
+    private async Task<(long JobId, string Fingerprint, long OwnerId)?> ReadInstallReplayAsync(
         Npgsql.NpgsqlConnection connection,
         Npgsql.NpgsqlTransaction transaction,
         string operationId,
         CancellationToken cancellationToken)
     {
         await using var command = new Npgsql.NpgsqlCommand(
-            $"SELECT job_id, install_request_fingerprint FROM {_schema}.jobs WHERE install_operation_id = $1 FOR UPDATE",
+            $"SELECT job_id, install_request_fingerprint, owner_id FROM {_schema}.jobs WHERE install_operation_id = $1 FOR UPDATE",
             connection, transaction);
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = operationId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? (reader.GetInt64(0), reader.GetString(1))
+            ? (reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2))
             : null;
     }
 

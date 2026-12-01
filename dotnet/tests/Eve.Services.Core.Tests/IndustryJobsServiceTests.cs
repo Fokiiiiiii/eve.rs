@@ -271,7 +271,9 @@ public sealed class IndustryJobsServiceTests
             ("optionalTypeID2", new PyInt(35)),
             ("account", PyTuple.Of(new PyInt(1001), new PyInt(1000))),
             ("cost", new PyInt(1)),
-            ("timeInSeconds", new PyInt(1)));
+            ("tax", new PyInt(2)),
+            ("time", new PyReal(30)),
+            ("materials", new PyDict([new(new PyLong(35), new PyInt(3)), new(PyNone.Instance, new PyInt(3))])));
 
         var result = await service.CallAsync(Call(
             "InstallJob", [job], corporationId: 2002, corporationRole: 1024, corporationAccountKey: 1004, callId: 41, accountId: 7001));
@@ -290,6 +292,19 @@ public sealed class IndustryJobsServiceTests
         Assert.Equal(3, request.Job.LicensedRuns);
         Assert.Equal(new IndustryJobWallet(1001, 1000), request.Job.Wallet);
         Assert.True(request.Job.IsAlphaClone);
+        var quote = Assert.IsType<IndustryJobQuote>(request.Job.Quote);
+        var parts = new InstallCostParts(1, 2, 4, 5);
+        var materials = new Dictionary<int, long> { [35] = 3 };
+        quote.Validate(parts, 30, materials);
+        Assert.Equal(IndustryJobValidationCode.MismatchCost, Assert.Throws<IndustryJobUserErrorException>(
+            () => quote.Validate(parts with { Cost = 2 }, 30, materials)).ValidationCode);
+        Assert.Equal(IndustryJobValidationCode.MismatchTax, Assert.Throws<IndustryJobUserErrorException>(
+            () => quote.Validate(parts with { Tax = 1 }, 30, materials)).ValidationCode);
+        Assert.Equal(IndustryJobValidationCode.MismatchTime, Assert.Throws<IndustryJobUserErrorException>(
+            () => quote.Validate(parts, 31, materials)).ValidationCode);
+        materials[35]++;
+        Assert.Equal(IndustryJobValidationCode.MismatchMaterial, Assert.Throws<IndustryJobUserErrorException>(
+            () => quote.Validate(parts, 30, materials)).ValidationCode);
     }
 
     [Fact]

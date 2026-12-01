@@ -27,6 +27,26 @@ public sealed class IndustryJobPersistenceTests
     private const int ManufacturingTimeSeconds = 600;
 
     [Fact]
+    public async Task A_stale_tax_quote_leaves_the_wallet_materials_and_blueprint_untouched()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var balance = await rig.Balance(owner);
+
+        var quote = new IndustryJobQuote(0, 85, ManufacturingTimeSeconds, new Dictionary<int, long> { [Material] = 86 });
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
+            rig.Install(owner, blueprint, IndustryRules.Manufacturing, quote: quote));
+        Assert.Equal(IndustryJobValidationCode.MismatchTax, error.ValidationCode);
+        Assert.Equal(balance, await rig.Balance(owner));
+        Assert.Equal(86, await rig.Quantity(owner, Material));
+        Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);
+        Assert.Equal(0, await rig.JobCount());
+        Assert.True(await rig.Install(owner, blueprint, IndustryRules.Manufacturing, quote: quote with { Tax = 86 }) > 0);
+    }
+
+    [Fact]
     public async Task Personal_station_jobs_reject_locations_outside_the_facility_without_side_effects()
     {
         await using var rig = await IndustryRig.CreateAsync();
@@ -462,13 +482,13 @@ internal sealed class IndustryRig : IAsyncDisposable
     }
 
     public async Task<long> Install(long owner, long blueprintId, int activityId, int blueprintType = BlueprintType, bool copy = false,
-        int runs = 1, int licensedRuns = 1, int? productTypeId = null, int? optionalTypeId = null, bool alphaClone = false, bool remoteInput = false, bool remoteOutput = false, bool remoteBlueprint = false)
+        int runs = 1, int licensedRuns = 1, int? productTypeId = null, int? optionalTypeId = null, bool alphaClone = false, bool remoteInput = false, bool remoteOutput = false, bool remoteBlueprint = false, IndustryJobQuote? quote = null)
     {
         var job = new IndustryJobInstallSubmission(
             activityId, blueprintId, blueprintType, copy, remoteBlueprint ? _station.Id + 1 : _station.Id, ItemFlags.Hangar,
             _station.Id, owner, _station.SolarSystemId, _station.Id,
             new IndustryJobLocation(remoteInput ? _station.Id + 1 : _station.Id, ItemFlags.Hangar), new IndustryJobLocation(remoteOutput ? _station.Id + 1 : _station.Id, ItemFlags.Hangar),
-            runs, licensedRuns, productTypeId, optionalTypeId, null, new IndustryJobWallet(owner, 1000), IsAlphaClone: alphaClone);
+            runs, licensedRuns, productTypeId, optionalTypeId, null, new IndustryJobWallet(owner, 1000), Quote: quote, IsAlphaClone: alphaClone);
         var request = new IndustryJobInstallRequest(
             new IndustryJobOperationContext(new IndustryJobActor(owner, 0, 0, 1000), "op-" + Guid.NewGuid().ToString("N")), job);
         return await _operations.InstallJobAsync(request, default);
@@ -509,11 +529,11 @@ internal sealed class IndustryRig : IAsyncDisposable
 
     /// <summary>A corporation job installed by a member: the member is the installer, the corporation owns the blueprint and pays.</summary>
     public async Task<long> InstallForCorporation(long member, long corporation, long blueprintId, int activityId, int runs = 1,
-        int outputFlag = 115)
+        int outputFlag = 115, bool resolveOwnerFromBlueprint = false)
     {
         var job = new IndustryJobInstallSubmission(
             activityId, blueprintId, BlueprintType, false, _station.Id, ItemFlags.Hangar,
-            _station.Id, corporation, _station.SolarSystemId, _station.Id,
+            _station.Id, resolveOwnerFromBlueprint ? 0 : corporation, _station.SolarSystemId, _station.Id,
             new IndustryJobLocation(_station.Id, ItemFlags.Hangar), new IndustryJobLocation(_station.Id, outputFlag),
             runs, 1, null, null, null, new IndustryJobWallet(corporation, 1000));
         var request = new IndustryJobInstallRequest(

@@ -18,18 +18,23 @@ internal sealed partial class CharacterServicesComposition
         if (item is null) return null;
         var type = await itemTypes.GetAsync(item.TypeId, cancellationToken);
         if (type?.CategoryId != BlueprintCategoryId) return null;
-        return await BlueprintRecordAsync(item, cancellationToken);
+        return ToBlueprintRecord(item, await BlueprintLocationAsync(item.LocationId, cancellationToken));
     }
 
 
     private async ValueTask<IReadOnlyList<BlueprintRecord>> ReadOwnedBlueprintsAsync(long ownerId, CancellationToken cancellationToken)
     {
         var records = new List<BlueprintRecord>();
+        var locations = new Dictionary<long, BlueprintLocation>();
         foreach (var item in await items.OwnedByAsync(ownerId, cancellationToken))
         {
             var type = await itemTypes.GetAsync(item.TypeId, cancellationToken);
             if (type?.CategoryId == BlueprintCategoryId)
-                records.Add(await BlueprintRecordAsync(item, cancellationToken));
+            {
+                if (!locations.TryGetValue(item.LocationId, out var location))
+                    locations[item.LocationId] = location = await BlueprintLocationAsync(item.LocationId, cancellationToken);
+                records.Add(ToBlueprintRecord(item, location));
+            }
         }
         return records;
     }
@@ -51,26 +56,32 @@ internal sealed partial class CharacterServicesComposition
         return result;
     }
 
-    private async ValueTask<BlueprintRecord> BlueprintRecordAsync(Eve.Inventory.Item item, CancellationToken cancellationToken)
-    {
-        var locationType = stations.Get(item.LocationId) is { } station ? station.TypeId
-            : (await items.GetAsync(item.LocationId, cancellationToken))?.TypeId ?? 0;
-        return new BlueprintRecord(item.Id, item.TypeId, item.OwnerId, item.LocationId, locationType, item.Flag, item.BlueprintCopy,
-            item.BlueprintRuns, item.MaterialEfficiency, item.TimeEfficiency, await SolarSystemOfAsync(item.LocationId, cancellationToken),
-            item.Flag == CorporationOfficeStore.ImpoundedFlag, stations.Get(item.LocationId) is null ? null : item.LocationId);
-    }
+    private readonly record struct BlueprintLocation(int TypeId, long SystemId, long? FacilityId);
 
-    /// <summary>The solar system a location is in: a station's, or that of the item the location is in (up to a few levels).</summary>
-    private async ValueTask<long> SolarSystemOfAsync(long locationId, CancellationToken cancellationToken)
+    private static BlueprintRecord ToBlueprintRecord(Eve.Inventory.Item item, BlueprintLocation location) =>
+        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, location.TypeId, item.Flag, item.BlueprintCopy,
+            item.BlueprintRuns, item.MaterialEfficiency, item.TimeEfficiency, location.SystemId,
+            item.Flag == CorporationOfficeStore.ImpoundedFlag, location.FacilityId);
+
+    private async ValueTask<BlueprintLocation> BlueprintLocationAsync(long locationId, CancellationToken cancellationToken)
     {
         var current = locationId;
+        var locationType = 0;
         for (var depth = 0; depth < MaxLocationDepth; depth++)
         {
-            if (stations.Get(current) is { } station) return station.SolarSystemId;
+            if (stations.Get(current) is { } station)
+                return new(depth == 0 ? station.TypeId : locationType, station.SolarSystemId, current);
+            if (await structureStore.GetAsync(current, cancellationToken) is { Snapshot.DestroyedMs: 0 } structure)
+                return new(depth == 0 ? structure.TypeId : locationType, structure.SolarSystemId, current);
             var container = await items.GetAsync(current, cancellationToken);
-            if (container is null) return 0;
+            if ((container is null || StarbaseAssemblyProfiles.TryGet(container.TypeId, out _)) &&
+                await deployedStore.GetAsync(current, cancellationToken) is { Kind: "starbase_module", ControlTowerId: > 0 } module &&
+                StarbaseAssemblyProfiles.TryGet(module.TypeId, out _))
+                return new(depth == 0 ? module.TypeId : locationType, module.SolarSystemId, current);
+            if (container is null) break;
+            if (depth == 0) locationType = container.TypeId;
             current = container.LocationId;
         }
-        return 0;
+        return new(locationType, 0, null);
     }
 }

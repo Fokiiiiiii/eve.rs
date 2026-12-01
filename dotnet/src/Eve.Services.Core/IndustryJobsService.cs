@@ -56,7 +56,7 @@ public sealed record IndustryJobInstallSubmission(
     int? OptionalTypeId,
     int? OptionalTypeId2,
     IndustryJobWallet Wallet,
-    IReadOnlyList<int>? MaterialTypeIds = null,
+    IndustryJobQuote? Quote = null,
     bool IsAlphaClone = false);
 
 /// <summary>A retry key scoped to the authenticated character, RPC and Macho call id.</summary>
@@ -95,6 +95,10 @@ public enum IndustryJobValidationCode
     AccountFunds = 19,
     IncompatibleActivity = 21,
     BlueprintInstalled = 23,
+    MismatchCost = 25,
+    MismatchTax = 26,
+    MismatchTime = 27,
+    MismatchMaterial = 28,
     InvalidBlueprintLocation = 29,
     MissingSkill = 30,
     SlotsFull = 31,
@@ -327,24 +331,18 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
         var blueprintId = RequiredLong(payload, "blueprintID");
         var blueprintTypeId = RequiredInt(payload, "blueprintTypeID");
 
-        // corporation when the account is the corporation's, and the character otherwise. The blueprint's own location is read by the host.
-        var accountOwner = AccountOwnerId(payload);
-        var ownerId = OptionalPositiveField(payload, "ownerID")
-            ?? (accountOwner is { } corporation && corporation == actor.CorporationId ? corporation : actor.CharacterId);
-        if (ownerId != actor.CharacterId && (actor.CorporationId <= 0 || ownerId != actor.CorporationId))
+        // Job.dump omits ownerID. The installer resolves it from the locked blueprint.
+        var ownerId = OptionalPositiveField(payload, "ownerID") ?? 0;
+        if (ownerId != 0 && ownerId != actor.CharacterId && ownerId != actor.CorporationId)
             throw MachoErrors.ThrowUserError("IndustryInvalidOwner");
 
         var blueprintLocationId = OptionalPositiveField(payload, "blueprintLocationID") ?? 0;
         var blueprintLocationFlagId = NonNegativeInt(payload, "blueprintLocationFlagID", 0);
         var input = Location(payload, "inputLocation", "inputLocationID", "inputLocationFlagID",
             blueprintLocationId, blueprintLocationFlagId);
-        // A corporation job without a chosen output goes to the facility's deliveries (industry/job.py MatchLocation's default).
-        var corporate = ownerId != actor.CharacterId;
-        var output = Location(payload, "outputLocation", "outputLocationID", "outputFlagID",
-            corporate ? RequiredLong(payload, "facilityID") : input.LocationId,
-            corporate ? IndustryRules.CorporationDeliveriesFlag : input.FlagId,
-            corporate ? RequiredLong(payload, "facilityID") : input.InventoryLocationId);
-        var wallet = Wallet(payload, ownerId, actor);
+        var output = Location(payload, "outputLocation", "outputLocationID", "outputFlagID", 0, -1,
+            ownerId != 0 && ownerId != actor.CharacterId ? RequiredLong(payload, "facilityID") : input.InventoryLocationId);
+        var wallet = Wallet(payload, ownerId == 0 ? actor.CharacterId : ownerId, actor);
 
         return new IndustryJobInstallSubmission(
             activityId,
@@ -365,25 +363,27 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
             OptionalInt(payload, "optionalTypeID"),
             OptionalInt(payload, "optionalTypeID2"),
             wallet,
-            MaterialTypeIds(payload));
+            ReadQuote(payload));
     }
 
-    /// <summary>The item types of the job's materials dictionary: the client lists the chosen decryptor among them.</summary>
-    private static IReadOnlyList<int> MaterialTypeIds(PyValue payload) =>
-        WireField(payload, "materials") is PyDict materials
-            ? materials.Entries.Select(entry => (int)Integer(entry.Key)).Where(id => id > 0).ToArray()
-            : [];
-
-
-    private static long? AccountOwnerId(PyValue payload)
+    private static IndustryJobQuote ReadQuote(PyValue payload)
     {
-        var owner = WireField(payload, "accountOwnerID");
-        if (owner is null && WireField(payload, "account") is PyTuple tuple && tuple.Items.Count == 2)
-            owner = tuple.Items[0];
-        else if (owner is null && WireField(payload, "account") is PyList list && list.Items.Count == 2)
-            owner = list.Items[0];
-        var id = Positive(owner);
-        return id > 0 ? id : null;
+        var materials = WireField(payload, "materials") as PyDict;
+        Dictionary<int, long>? quantities = null;
+        if (materials is { Entries.Count: > 0 })
+        {
+            quantities = [];
+            foreach (var (key, value) in materials.Entries)
+            {
+                // An unselected invention decryptor has typeID None and consumes nothing.
+                if (key is PyNone) continue;
+                var type = RequiredPositive(key);
+                if (type > int.MaxValue) throw InvalidIndustryJob();
+                quantities[(int)type] = RequiredPositive(value);
+            }
+        }
+        return new(NonNegativeLong(payload, "cost", 0), NonNegativeLong(payload, "tax", 0),
+            NonNegativeLong(payload, "time", 0), quantities);
     }
 
     private static IndustryJobLocation Location(

@@ -1144,28 +1144,33 @@ internal sealed partial class CharacterServicesComposition
         if (call.Method != "GetFacilitiesByID")
             return null;
 
-        var requested = call.Arg(0) switch
-        {
-            PyList list => list.Items,
-            PyTuple tuple => tuple.Items,
-            _ => Array.Empty<PyValue>(),
-        };
+        var requested = RequestedFacilityIds(call.Arg(0));
         var structureInfos = await structureDirectoryReadModel.GetStructureInfosAsync(
-            requested.Select(FacilityNumber).Where(id => id > 0 && stations.Get(id) is null).ToArray(), token);
+            requested.Where(id => stations.Get(id) is null).ToArray(), token);
         var facilities = new List<PyValue>();
-        foreach (var raw in requested)
+        foreach (var facilityId in requested)
         {
-            var facilityId = FacilityNumber(raw);
             var station = stations.Get(facilityId);
-            var isStarbaseModule = facilityId > 0 && station is null &&
+            var isStarbaseModule = station is null &&
                 await deployedStore.GetAsync(facilityId, token) is { Kind: "starbase_module" };
-            if (facilityId > 0 && station is null && !isStarbaseModule && !structureInfos.TryGetValue(facilityId, out _))
+            if (station is null && !isStarbaseModule && !structureInfos.TryGetValue(facilityId, out _))
                 continue;
             structureInfos.TryGetValue(facilityId, out var persistedStructure);
             if (await ReadFacilityAsync(facilityId, persistedStructure) is { } facility)
                 facilities.Add(facility);
         }
         return new PyList(facilities);
+    }
+
+    internal static long[] RequestedFacilityIds(PyValue value)
+    {
+        var ids = value switch
+        {
+            PyList list => list.Items,
+            PyTuple tuple => tuple.Items,
+            _ => PyValue.PythonSetItems(value)?.Items ?? [],
+        };
+        return ids.Select(FacilityNumber).Where(id => id > 0).ToArray();
     }
 
     async ValueTask<IReadOnlyList<Eve.Services.Core.IndustryJobLocation>> ResolveIndustryJobLocationsAsync(

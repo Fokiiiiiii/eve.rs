@@ -192,9 +192,10 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             var capture = new Capture();
             var founderSession = Session(founder, capture);
             var dispatcher = new PacketDispatcher(host.Registry, () => now);
+            Assert.NotEqual(office.OfficeFolderId, office.OfficeId);
             Assert.True(await dispatcher.DispatchAsync(ClientCallPacket(1,
                 new PyList([new PyLong(founderInput)]), new PyLong(StationId), new PyLong(corporation.Id),
-                new PyLong(office.OfficeFolderId), new PyInt(115)), founderSession));
+                new PyLong(office.OfficeId), new PyInt(115)), founderSession));
             var founderResponsePacket = capture.Packets.Single(packet => packet is PyObject { Name: PyStr name } && name.Value.EndsWith(".CallRsp", StringComparison.Ordinal));
             var founderResponse = Assert.IsType<PyTuple>(Result(founderResponsePacket));
             var founderResult = Assert.IsType<PyList>(founderResponse.Items[1]);

@@ -13,7 +13,7 @@ public sealed class BlueprintManagerServiceTests
 
     private static readonly BlueprintRecord Original = new(1_000_000_000_001, 681, Owner, Station, 1529, 4, false, null, 10, 20, 30000142, false, Station);
     private static readonly BlueprintRecord Copy = new(1_000_000_000_002, 681, Owner, Station, 1529, 4, true, 5, 3, 4, 30000142, false, Station);
-    private static readonly BlueprintRecord CorpOwned = new(1_000_000_000_003, 681, Corporation, Station, 1529, 116, false, null, 0, 0, 30000142, false);
+    private static readonly BlueprintRecord CorpOwned = new(1_000_000_000_003, 681, Corporation, 1_000_000_000_004, 26, 116, false, null, 0, 0, 30000142, false, Station);
 
     [Fact]
     public async Task The_limit_is_the_reference_number()
@@ -107,6 +107,25 @@ public sealed class BlueprintManagerServiceTests
         var accessible = Assert.IsType<PyTuple>(await accessibleService.CallAsync(Call("GetBlueprintDataByOwner", session, new PyLong(Corporation), PyNone.Instance)));
         Assert.Single(Assert.IsType<PyList>(accessible.Items[0]).Items);
         Assert.IsType<PyObject>(await accessibleService.CallAsync(Call("GetBlueprintData", session, new PyLong(CorpOwned.ItemId))));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Office_blueprint_visibility_uses_the_roles_at_the_containing_station(bool canQueryHq)
+    {
+        const long query = 1L << 21;
+        var service = Service(corporationRoles: CorporationRoles(canQueryHq ? 0 : query) with
+            { HqId = Station, AtHq = canQueryHq ? query : 0 });
+        var session = Session(Owner);
+        session.Set("corpid", new PyLong(Corporation));
+        var result = Assert.IsType<PyTuple>(await service.CallAsync(Call("GetBlueprintDataByOwner", session,
+            new PyLong(Corporation), new PyLong(Station))));
+        var rows = Assert.IsType<PyList>(result.Items[0]).Items;
+        if (canQueryHq)
+            Assert.Equal(InventoryWire.Id(CorpOwned.LocationId), Fields(Assert.Single(rows))["locationID"]);
+        else
+            Assert.Empty(rows);
     }
 
     private static IService Service((long Blueprint, long Job)? job = null, Eve.Corporations.SessionRoles? corporationRoles = null)

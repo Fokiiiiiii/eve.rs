@@ -130,10 +130,10 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         Eve.Services.Core.IndustryJobInstallSubmission job,
         CancellationToken cancellationToken)
     {
-        if (job.ActivityId != InventionActivity || job.OptionalTypeId is not null || job.MaterialTypeIds is not { Count: > 0 } listed)
+        if (job.ActivityId != InventionActivity || job.OptionalTypeId is not null || job.Quote?.Materials is not { Count: > 0 } listed)
             return job;
         var recipe = await ReadRecipeAsync(job.BlueprintTypeId, job.ActivityId, cancellationToken);
-        foreach (var typeId in listed)
+        foreach (var typeId in listed.Keys)
         {
             if (recipe.Materials.Any(material => material.TypeId == typeId))
                 continue;
@@ -166,7 +166,6 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     {
         var job = request.Job;
         var actor = request.Context.Actor;
-        await ValidateActorAsync(actor, job.OwnerId, job.Wallet, job.StationId, job.ActivityId, cancellationToken);
         var facility = await _resolveFacility(
             job.FacilityId, job.StationId, job.SolarSystemId, actor.CharacterId, cancellationToken);
         if (facility is null || facility.FacilityId != job.FacilityId ||
@@ -210,6 +209,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         {
             if (!StringComparer.Ordinal.Equals(replay.Value.Fingerprint, fingerprint))
                 throw InvalidJob();
+            await ValidateActorAsync(actor, replay.Value.OwnerId, job.Wallet, job.StationId, job.ActivityId, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return replay.Value.JobId;
         }
@@ -218,11 +218,24 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         // The blueprint's own location and copy flag are authoritative; a client value of zero means the client did not send it.
         if (blueprint is null)
             throw new IndustryJobUserErrorException(Validation.MissingBlueprint);
-        if (blueprint.OwnerId != job.OwnerId || blueprint.TypeId != job.BlueprintTypeId ||
+        if ((job.OwnerId != 0 && blueprint.OwnerId != job.OwnerId) || blueprint.TypeId != job.BlueprintTypeId ||
             _resolveIndustryLocations is null && job.BlueprintLocationId > 0 && blueprint.LocationId != job.BlueprintLocationId ||
             _resolveIndustryLocations is null && job.BlueprintLocationFlagId > 0 && blueprint.Flag != job.BlueprintLocationFlagId ||
             !blueprint.Singleton)
             throw InvalidJob();
+        var corporate = blueprint.OwnerId != actor.CharacterId;
+        job = job with
+        {
+            OwnerId = blueprint.OwnerId,
+            OutputLocation = job.OutputLocation with
+            {
+                LocationId = job.OutputLocation.LocationId > 0 ? job.OutputLocation.LocationId :
+                    corporate ? job.FacilityId : job.InputLocation.LocationId,
+                FlagId = job.OutputLocation.FlagId >= 0 ? job.OutputLocation.FlagId :
+                    corporate ? IR.CorporationDeliveriesFlag : job.InputLocation.FlagId,
+            },
+        };
+        await ValidateActorAsync(actor, job.OwnerId, job.Wallet, job.StationId, job.ActivityId, cancellationToken);
         if (blueprint.BlueprintLocked)
             throw new IndustryJobUserErrorException(Validation.BlueprintInstalled);
         if (blueprint.BlueprintCopy &&
@@ -316,9 +329,11 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var baseCost = await ReadBaseCostAsync(job, blueprint, products, recipe, cancellationToken);
         // The blueprint's own job cost multiplier (dogma 1954) applies to every activity (the client's BLUEPRINT_MODIFIERS).
         var blueprintCostMultiplier = await ReadTypeAttributeAsync(job.BlueprintTypeId, JobCostMultiplierAttribute, cancellationToken) ?? 1d;
-        var cost = IR.Total(IR.CostParts(
+        var parts = IR.CostParts(
             baseCost, (double)costIndex * costBonus * blueprintCostMultiplier, (double)taxRate, highSecurity, job.ActivityId,
-            alphaClone: job.IsAlphaClone));
+            alphaClone: job.IsAlphaClone);
+        job.Quote?.Validate(parts, duration, requiredMaterials);
+        var cost = IR.Total(parts);
 
         var probability = 1d;
         JsonObject? invention = null;

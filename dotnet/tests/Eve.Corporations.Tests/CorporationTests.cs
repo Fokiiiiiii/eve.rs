@@ -830,8 +830,8 @@ public sealed class CorporationOfficeTests
             ("paid", new Eve.Marshal.PyInt(0)),
             ("paidDateTime", Eve.Marshal.PyNone.Instance),
             ("paidByOwnerID", new Eve.Marshal.PyInt(0)),
-            ("externalID", new Eve.Marshal.PyInt(-1)),
-            ("externalID2", new Eve.Marshal.PyInt(-1)));
+            ("externalID", new Eve.Marshal.PyInt(26)),
+            ("externalID2", Eve.Services.Py.Number(currentBill.StationId)));
         var listedBills = Assert.IsType<Eve.Marshal.PyList>(
             await billMgr.CallAsync(Call("GetCorporationBills", actor, corporation.Id)));
         Assert.Equal(new Eve.Marshal.PyList([expectedBill]), listedBills);

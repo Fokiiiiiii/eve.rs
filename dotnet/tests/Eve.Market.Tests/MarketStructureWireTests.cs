@@ -12,21 +12,12 @@ public sealed class MarketStructureWireTests
         const long structureId=9_000_000_001_001;
         var location=new MarketLocation(structureId,30_000_001,20_000_001,10_000_001);
         var order=new MarketOrder(7,34,false,10m,2,2,1,MarketRules.RangeStation,location,123,90);
-        var response=Assert.IsType<PyObject>(MarketWire.Orders([order],new MarketTopology([]),location));
-        var fields=Assert.IsType<PyDict>(response.Args);
-        PyValue Field(string name)=>fields.Entries.Single(entry=>entry.Key is PyStr key && key.Value==name).Value;
-
-        var descriptor=Assert.IsType<PyObjectEx>(Field("header"));
-        var descriptorHeader=Assert.IsType<PyTuple>(descriptor.Header);
-        var nestedHeader=Assert.IsType<PyTuple>(descriptorHeader.Items[1]);
-        var columns=Assert.IsType<PyTuple>(nestedHeader.Items[0]);
-        var stationColumn=columns.Items.Select(value=>Assert.IsType<PyTuple>(value))
-            .Single(column=>Assert.IsType<PyStr>(column.Items[0]).Value=="stationID");
-        Assert.Equal(new PyInt(20),stationColumn.Items[1]);
-
-        var lines=Assert.IsType<PyList>(Field("lines"));
-        var row=Assert.IsType<PyTuple>(Assert.Single(lines.Items));
-        Assert.Equal(new PyLong(structureId),row.Items[10]);
+        var book = MarketWire.Orders(new MarketBook([order],[]),new MarketTopology([]),location);
+        var asks = Assert.IsType<PyObjectEx>(Assert.IsType<PyTuple>(
+            MarshalCodec.Decode(MarshalCodec.Encode(book))).Items[0]);
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(asks.List));
+        Assert.Equal(20L,row.Columns.Single(column => column.Name == "stationID").DbType);
+        Assert.Equal(structureId,Number(row.Values[10]));
     }
 
     [Fact]

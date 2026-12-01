@@ -34,8 +34,8 @@ public interface IFwComplexSites
     /// <summary>Whether a pilot is in the system now: a complex's site starts with its first pilot (its waves spawn into that pilot's scene).</summary>
     bool PilotsIn(long solarSystemId);
 
-    /// <summary>The pilots in the complex now, with their war factions (0 for a pilot with none).</summary>
-    Task<IReadOnlyList<FwComplexPilot>> PilotsInsideAsync(long solarSystemId, long instanceId, CancellationToken cancellationToken);
+    /// <summary>The pilots at each capture point, using one position per pilot for this system and tick.</summary>
+    Task<ILookup<long,FwComplexPilot>> PilotsInsideAsync(long solarSystemId, IReadOnlyList<long> instances, CancellationToken cancellationToken);
 
     /// <summary>Ends the complex's site (its pilots are taken out and its NPCs removed).</summary>
     Task EndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, CancellationToken cancellationToken);
@@ -143,6 +143,9 @@ public static class FwComplexTicker
         }
         var results = new List<FwComplexResolution>();
         int day = FwRules.DayOf(nowMs);
+        var presence = new Dictionary<long,ILookup<long,FwComplexPilot>>();
+        foreach (var group in open.Where(complex => complex.InstanceId > 0).GroupBy(complex => complex.SolarSystemId))
+            presence[group.Key] = await sites.PilotsInsideAsync(group.Key, group.Select(complex => complex.InstanceId).ToArray(), cancellationToken);
         foreach (var complex in open.OrderBy(complex => complex.SolarSystemId).ThenBy(complex => complex.Size))
         {
             if (complex.InstanceId <= 0)
@@ -152,7 +155,7 @@ public static class FwComplexTicker
             long elapsed = nowMs - complex.ProgressUpdatedMs;
             long progress = complex.ProgressMs;
             long attackerFaction = FwFactions.OccupationEnemyOf(system.OccupierId);
-            var inside = (await sites.PilotsInsideAsync(complex.SolarSystemId, complex.InstanceId, cancellationToken))
+            var inside = presence[complex.SolarSystemId][complex.InstanceId]
                 .Where(pilot => pilot.WarFactionId == attackerFaction || pilot.WarFactionId == system.OccupierId)
                 .DistinctBy(pilot => pilot.CharacterId).ToArray();
             bool attackers = inside.Any(pilot => pilot.WarFactionId == attackerFaction);

@@ -296,7 +296,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             if (request.Buying && request.Range > context.Limits.Visibility) throw new MarketError("MARKET_VISIBILITY_REQUIRED");
             if (request.ExpectedBrokerFee is { } quoted && double.IsFinite(quoted) && Math.Abs(quoted-context.BrokerCommissionRate)>0.0001)
                 throw new MarketError("MktBrokersFeeUnexpected2",("actualBrokerFeePerc",100*context.BrokerCommissionRate),("expectedBrokerFeePercentage",quoted));
-            await using var count = Command(c,tx,$"SELECT count(*) FROM {Schema}.orders WHERE actor_id=$1 AND state=0",actor.Id);
+            await using var count = Command(c,tx,$"SELECT count(*) FROM {Schema}.orders WHERE NOT is_npc AND actor_id=$1 AND state=0",actor.Id);
             if ((long)(await count.ExecuteScalarAsync(token))! >= context.Limits.Count) throw new MarketError("MARKET_ORDER_LIMIT");
         }
 
@@ -799,7 +799,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                 if (await r.ReadAsync(token))
                 {
                     if (JsonSerializer.Deserialize<ControlTerms>(r.GetString(0)) != terms) throw new MarketError("MARKET_OPERATION_CONFLICT");
-                    // Only the call that expires an order announces it; duplicate workers and replays do not.
+                    // Expiry notices are delivered from the pending receipt; a replay is not another closure.
                     return expired ? null : JsonSerializer.Deserialize<MarketReceipt>(r.GetString(1))!;
                 }
             }
@@ -851,12 +851,34 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                 ChangedOrderReason=reason,
                 TouchedBooks=[new TouchedBook(station.RegionId,order.Row.TypeId)],
             };
-            await using (var save=Command(c,tx,$"INSERT INTO {Schema}.commands(operation_key,fingerprint,time_ms,result) VALUES($1,$2,$3,$4::jsonb)",
-                operationKey,JsonSerializer.Serialize(terms),nowMs,JsonSerializer.Serialize(result)))
+            await using (var save=Command(c,tx,$"INSERT INTO {Schema}.commands(operation_key,fingerprint,time_ms,result,expiry_notice_pending) VALUES($1,$2,$3,$4::jsonb,$5)",
+                operationKey,JsonSerializer.Serialize(terms),nowMs,JsonSerializer.Serialize(result),expired))
                 await save.ExecuteNonQueryAsync(token);
             return result;
         },token);
 
+    public async Task<IReadOnlyList<string>> PendingExpiryNoticesAsync(CancellationToken token)
+    {
+        await using var query = source.CreateCommand($"SELECT operation_key FROM {Schema}.commands WHERE expiry_notice_pending ORDER BY time_ms,operation_key");
+        var pending = new List<string>();
+        await using var reader = await query.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) pending.Add(reader.GetString(0));
+        return pending;
+    }
+
+    public async Task PublishExpiryNoticeAsync(string key, Func<MarketReceipt,CancellationToken,Task> announce,CancellationToken token)
+    {
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await using var claim = Command(connection,transaction,
+            $"SELECT result::text FROM {Schema}.commands WHERE operation_key=$1 AND expiry_notice_pending FOR UPDATE SKIP LOCKED",key);
+        if (await claim.ExecuteScalarAsync(token) is not string json) return;
+        var receipt = JsonSerializer.Deserialize<MarketReceipt>(json) ?? throw new InvalidDataException("Missing market expiry receipt.");
+        await announce(receipt,token);
+        await using var ack = Command(connection,transaction,$"UPDATE {Schema}.commands SET expiry_notice_pending=false WHERE operation_key=$1",key);
+        await ack.ExecuteNonQueryAsync(token);
+        await transaction.CommitAsync(token);
+    }
 
     /// <summary>Schedules expiry in the placing transaction; immediate orders do not rest.</summary>
     private async Task ScheduleExpiryAsync(NpgsqlConnection c,NpgsqlTransaction tx,long orderId,long issuedMs,int durationDays,CancellationToken token)

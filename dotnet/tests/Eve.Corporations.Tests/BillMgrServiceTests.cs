@@ -7,6 +7,18 @@ namespace Eve.Corporations.Tests;
 
 public sealed class BillMgrServiceTests
 {
+    [Theory]
+    [InlineData(60_000_001L)]
+    [InlineData(9_000_000_000_001L)]
+    public void Office_rent_identifies_the_rented_location(long stationId)
+    {
+        var service = new BillMgrService(null!, null!, null!, _ => 4, () => 0);
+        var row = Assert.IsType<PyObject>(service.WireBill(new CorporationOfficeRentBill(1,2,3,stationId,10,0,0,0)));
+        var fields = Assert.IsType<PyDict>(row.Args).Entries.ToDictionary(pair => Assert.IsType<PyStr>(pair.Key).Value, pair => pair.Value);
+        Assert.Equal(new PyInt(26),fields["externalID"]);
+        Assert.Equal(Py.Number(stationId),fields["externalID2"]);
+    }
+
     [PgFact]
     public async Task Bill_manager_exposes_all_client_methods_and_receivable_bill_callback_shape()
     {

@@ -287,6 +287,10 @@ def test_docked_corporation_members_trade_at_an_eligible_upwell_structure():
 def _plain_rows(value):
     """The rows of a rowset or a list, as dicts keyed by the column names (a cached answer is unwrapped first)."""
     plain = _payload(m.plain(value))
+    if isinstance(plain, m.ObjectEx):
+        assert plain.kind == 2 and m.plain(plain.header[0]) == ("carbon.common.script.sys.crowset.CRowset",)
+        assert all(isinstance(row, m.PackedRow) for row in plain.items)
+        return [m.plain(row) for row in plain.items]
     if isinstance(plain, list):
         return [_named(row) for row in plain]
     if isinstance(plain, tuple) and len(plain) == 2 and isinstance(plain[1], dict):

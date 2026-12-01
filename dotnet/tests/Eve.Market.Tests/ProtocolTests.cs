@@ -82,14 +82,12 @@ public class ProtocolTests
         var stream=Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(cached.Args).Items[1]);
         var result=stream.Decoded ?? MarshalCodec.Decode(stream.Raw);
         var halves=Assert.IsType<PyTuple>(result);
-        var asks=Fields(halves.Items[0]);
-        var descriptor=Assert.IsType<PyObjectEx>(Field(asks,"header"));
-        Assert.Equal(15,Descriptor.FromHeader(descriptor).Columns.Count);
-        var line=Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(Field(asks,"lines")).Items));
-        Assert.Equal(new PyInt(10),line.Items[0]);
-        Assert.IsType<PyLong>(line.Items[4]);
-        Assert.IsType<PyLong>(line.Items[8]);
-        Assert.Equal(new PyInt(-1),line.Items[14]);
+        var line=Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyObjectEx>(halves.Items[0]).List));
+        Assert.Equal(15,line.Columns.Count);
+        Assert.Equal(new PyReal(10),line.Values[0]);
+        Assert.Equal(20L,line.Columns[4].DbType);
+        Assert.IsType<PyLong>(line.Values[8]);
+        Assert.Equal(new PyInt(-1),line.Values[14]);
         Assert.Equal(PyNone.Instance,await proxy.PlaceBuyOrder(Call(session,"PlaceBuyOrder",2,new PyInt(r.Station.Id),new PyInt(34),
             new PyReal(10),new PyInt(5),new PyInt(-1),new PyInt(1),new PyInt(0),PyBool.False)));
         Assert.Empty(Assert.IsType<PyList>(NotificationArguments(Assert.Single(OwnOrderNotifications(sink))).Items[0]).Items);
@@ -122,13 +120,21 @@ public class ProtocolTests
         var location = new Eve.Market.MarketLocation(10, 1, 100, 1000);
         var order = new Eve.Market.MarketOrder(1, 34, false, 10m, 1, 1, 1,
             Eve.Market.MarketRules.RangeStation, location, 0, 90);
-        var rowset = Eve.Services.Market.MarketWire.Orders([order],
-            new Eve.Market.MarketTopology([]), location);
-        var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(rowset).Args);
-        var lines = Assert.IsType<PyList>(Field(fields, "lines"));
-        var line = Assert.IsType<PyTuple>(Assert.Single(lines.Items));
-
-        Assert.Equal(new PyInt(-1), line.Items[14]);
+        var remote = order with { Location = location with { StationId = 20, SolarSystemId = 3 } };
+        var book = MarketWire.Orders(new MarketBook([order,remote],[remote with { Bid = true }]),
+            new MarketTopology([(1,2),(2,3)]),location);
+        var halves = Assert.IsType<PyTuple>(MarshalCodec.Decode(MarshalCodec.Encode(book))).Items;
+        foreach (var half in halves)
+        {
+            var rows = Assert.IsType<PyObjectEx>(half);
+            var header = Assert.IsType<PyTuple>(rows.Header);
+            Assert.Equal(new PyToken("carbon.common.script.sys.crowset.CRowset"),
+                Assert.Single(Assert.IsType<PyTuple>(header.Items[0]).Items));
+            Assert.All(rows.List, value => Assert.Equal("jumps",Assert.IsType<PyPackedRow>(value).Columns[14].Name));
+        }
+        Assert.Equal(new PyInt(-1),Assert.IsType<PyPackedRow>(Assert.IsType<PyObjectEx>(halves[0]).List[0]).Values[14]);
+        Assert.All(halves, half => Assert.Equal(new PyInt(2),
+            Assert.IsType<PyPackedRow>(Assert.IsType<PyObjectEx>(half).List[^1]).Values[14]));
     }
 
     [PgFact]
@@ -161,10 +167,9 @@ public class ProtocolTests
         Assert.Equal(ObjectCaching.ResultClass,Eve.Macho.JsSemantics.PlainText(cachedPlex.Name));
         var plexStream=Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(cachedPlex.Args).Items[1]);
         var plexBook=Assert.IsType<PyTuple>(plexStream.Decoded ?? MarshalCodec.Decode(plexStream.Raw));
-        var plexAsks=Fields(plexBook.Items[0]);
-        var askLine=Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(Field(plexAsks,"lines")).Items));
-        Assert.Equal(new PyInt(plex),askLine.Items[2]);
-        Assert.Equal(new PyInt(1000),askLine.Items[0]);
+        var askLine=Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyObjectEx>(plexBook.Items[0]).List));
+        Assert.Equal(new PyInt(plex),askLine.Values[2]);
+        Assert.Equal(new PyReal(1000),askLine.Values[0]);
 
         var bestCached=Assert.IsType<PyObject>(MarshalCodec.Decode(MarshalCodec.Encode(
             await proxy.GetPlexBest(Call(session,"GetPlexBest",22)))));

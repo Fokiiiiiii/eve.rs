@@ -131,7 +131,7 @@ public class LoyaltyPointsServiceTests
     }
 
     [LpPgFact]
-    public async Task The_concord_exchange_still_refuses_with_the_reason()
+    public async Task The_concord_exchange_refuses_an_unsupported_issuer()
     {
         await using var db = new Db();
         var service = new LoyaltyPointsService(await db.StoreAsync());
@@ -141,6 +141,28 @@ public class LoyaltyPointsServiceTests
         {
             Method = "ExchangeConcordLP", Args = [new PyInt(IssuerId), new PyInt(10)], Session = session, CallId = new PyInt(1), Kwargs = PyNone.Instance,
         }).AsTask());
+    }
+
+    [LpPgFact]
+    public async Task Concord_exchange_charges_rounded_up_cost_once_and_rolls_back_an_unfunded_credit()
+    {
+        await using var db = new Db();
+        var store = await db.StoreAsync();
+        var service = new LoyaltyPointsService(store, concordExchangeRate: (_, _) => Task.FromResult<decimal?>(0.8m));
+        var holder = new LoyaltyHolder(LoyaltyHolderKind.Character, PilotId);
+        await store.ApplyAndCommitAsync(holder, IssuerId, 4, "reward", "seed");
+        var session = Pilot(new Sink());
+        session.Set("stationid", new PyInt(60_000_001));
+        var changes = new List<LoyaltyPointChange>();
+        store.BalanceCommitted += changes.Add;
+        ServiceCall Exchange(int id) => new() { Method = "ExchangeConcordLP", Session = session,
+            Args = [new PyInt(101), new PyInt(3)], CallId = new PyInt(id) };
+        await service.CallAsync(Exchange(2));
+        await service.CallAsync(Exchange(2));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Exchange(3)).AsTask());
+        Assert.Equal(new[] {new LoyaltyPointBalance(101, 3), new LoyaltyPointBalance(IssuerId, 0)}, await store.ReadAsync(holder));
+        Assert.Collection(changes, debit => Assert.Equal((IssuerId, 0L), (debit.IssuerCorpId, debit.After)),
+            credit => Assert.Equal((101L, 3L), (credit.IssuerCorpId, credit.After)));
     }
 
     [LpPgFact]

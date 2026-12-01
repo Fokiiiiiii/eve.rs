@@ -43,29 +43,47 @@ public sealed class MarketTopology
             systems.Select(r => ((int)r.Key,r.Doc.GetProperty("constellationID").GetInt32(),r.Doc.GetProperty("regionID").GetInt32())));
     }
 
+    public IReadOnlyDictionary<int,int> DistancesFrom(int from,IEnumerable<int> destinations)
+    {
+        var distances = new Dictionary<int,int>();
+        var missing = new HashSet<int>();
+        foreach (var to in destinations.Distinct())
+        {
+            if (from <= 0 || to <= 0) distances[to] = MarketRules.RangeRegion;
+            else if (from == to) distances[to] = 0;
+            else if (_distances.TryGetValue(from < to ? (from,to) : (to,from),out var known)) distances[to] = known;
+            else missing.Add(to);
+        }
+        if (missing.Count == 0) return distances;
+        var visited = new HashSet<int>{from};
+        var queue = new Queue<(int System,int Distance)>();
+        queue.Enqueue((from,0));
+        while (missing.Count > 0 && queue.TryDequeue(out var current))
+        {
+            foreach (var neighbor in _neighbors.GetValueOrDefault(current.System) ?? [])
+            {
+                if (!visited.Add(neighbor)) continue;
+                if (missing.Remove(neighbor))
+                {
+                    distances[neighbor] = current.Distance + 1;
+                    if (missing.Count == 0) break;
+                }
+                queue.Enqueue((neighbor,current.Distance + 1));
+            }
+        }
+        foreach (var to in missing) distances[to] = MarketRules.RangeRegion;
+        if (_distances.Count >= 4096) _distances.Clear();
+        foreach (var (to,distance) in distances)
+            if (to > 0 && to != from) _distances[from < to ? (from,to) : (to,from)] = distance;
+        return distances;
+    }
+
     public int Jumps(int from,int to)
     {
         if (from <= 0 || to <= 0) return MarketRules.RangeRegion;
         if (from == to) return 0;
         var key = from < to ? (from,to) : (to,from);
-        if (_distances.TryGetValue(key,out var known)) return known;
-        var visited = new HashSet<int>{from};
-        var queue = new Queue<(int System,int Distance)>();
-        queue.Enqueue((from,0));
-        var result = MarketRules.RangeRegion;
-        while (queue.TryDequeue(out var current))
-        {
-            foreach (var neighbor in _neighbors.GetValueOrDefault(current.System) ?? [])
-            {
-                if (!visited.Add(neighbor)) continue;
-                if (neighbor == to) { result=current.Distance+1; queue.Clear(); break; }
-                queue.Enqueue((neighbor,current.Distance+1));
-            }
-        }
-        // ponytail: clear after 4096 pairs; use an LRU only if measured cache misses justify it.
-        if (_distances.Count >= 4096) _distances.Clear();
-        _distances[key] = result;
-        return result;
+        return _distances.TryGetValue(key,out var known) ? known : DistancesFrom(from,[to])[to];
     }
 
     public int OrderDistance(MarketLocation viewer,MarketLocation order) =>

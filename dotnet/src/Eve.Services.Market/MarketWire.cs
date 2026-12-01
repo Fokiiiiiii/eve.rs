@@ -10,15 +10,22 @@ public static class MarketWire
         ("bid",3),("issueDate",64),("duration",3),("stationID",20),("regionID",3),("solarSystemID",3),("constellationID",3),("jumps",3)];
     private static readonly PyValue Header = new PyObjectEx(ObjectExKind.Ex1,
         Py.Tuple(new PyToken("blue.DBRowDescriptor"),Py.Tuple(Py.Tuple([.. Columns.Select(c => (PyValue)Py.Tuple(new PyStr(c.Name),new PyInt(c.Type)))]))),[],[]);
-    public static PyValue Orders(IEnumerable<MarketOrder> orders,MarketTopology topology,MarketLocation viewer) => new PyObject(
-        new PyStr("eve.common.script.sys.rowset.Rowset"),Py.Dict(
-            ("header",Header),("columns",new PyList([.. Columns.Select(c => (PyValue)new PyStr(c.Name))])),
-            ("RowClass",new PyToken("blue.DBRow")),
-            ("lines",new PyList([.. orders.Select(o => (PyValue)Py.Tuple(
+    private static readonly Descriptor OrderDescriptor = Descriptor.FromHeader(Header);
+
+    public static PyTuple Orders(MarketBook book,MarketTopology topology,MarketLocation viewer)
+    {
+        var distances = topology.DistancesFrom(viewer.SolarSystemId,
+            book.Asks.Concat(book.Bids).Select(o => o.Location.SolarSystemId));
+        return Py.Tuple(Rows(book.Asks),Rows(book.Bids));
+
+        PyValue Rows(IReadOnlyList<MarketOrder> orders) => Py.CRowset(OrderDescriptor,
+            orders.Select(o => new PyPackedRow(OrderDescriptor,[
                 Py.Number((double)o.Price),new PyInt(o.VolumeRemaining),new PyInt(o.TypeId),new PyInt(MarketRules.RangeForClient(o.Range)),new PyLong(o.Id),
                 new PyInt(o.VolumeEntered),new PyInt(o.MinimumVolume),new PyInt(o.Bid ? 1 : 0),new PyLong(Py.FileTimeFromUnixMs(o.IssuedMs)),
                 new PyInt(o.Duration),new PyLong(o.Location.StationId),new PyInt(o.Location.RegionId),new PyInt(o.Location.SolarSystemId),
-                new PyInt(o.Location.ConstellationId),new PyInt(topology.OrderDistance(viewer,o.Location))))]))));
+                new PyInt(o.Location.ConstellationId),new PyInt(viewer.StationId > 0 && viewer.StationId == o.Location.StationId
+                    ? -1 : distances[o.Location.SolarSystemId])])));
+    }
 
     public static PyValue TransactionRow(MarketFill fill, bool bought)
     {

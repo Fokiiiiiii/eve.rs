@@ -7,6 +7,22 @@ namespace Eve.Market.Tests;
 public class TradingTests
 {
     [PgFact]
+    public async Task Only_open_player_orders_consume_the_pilots_order_slots()
+    {
+        await using var r=await TradeRig.Create();
+        var actor=await r.Actor(Guid.NewGuid().ToString("N")[..12],100000m);
+        var npc=Assert.Single(await r.Book.SeedNpcAsync([new("slots",35,false,10,10,0,MarketLocation.From(r.Station),r.Now)]));
+        await using var tag=r.Source.CreateCommand($"UPDATE {r.MarketSchema}.orders SET actor_id=$1 WHERE id=$2");
+        tag.Parameters.AddWithValue(actor);
+        tag.Parameters.AddWithValue(npc.Id);
+        await tag.ExecuteNonQueryAsync();
+        for (var i=0; i<5; i++)
+            await r.Trading.PlaceAsync(r.Buy(actor,10,1,1),$"slot:{i}");
+        var error=await Assert.ThrowsAsync<MarketError>(() => r.Trading.PlaceAsync(r.Buy(actor,10,1,1),"full"));
+        Assert.Equal("MARKET_ORDER_LIMIT",error.Code);
+    }
+
+    [PgFact]
     public async Task Assembled_item_in_hangar_cannot_be_sold()
     {
         await using var r=await TradeRig.Create();

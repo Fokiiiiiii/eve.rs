@@ -422,20 +422,6 @@ public partial class HostServerTests
             return (errorClass, code, Assert.IsType<PyDict>(args[1]));
         }
 
-        static void AssertInfo((string ErrorClass, string Code, PyDict Arguments) error)
-        {
-            Assert.Equal(MachoErrors.UserErrorClass, error.ErrorClass);
-            Assert.Equal("CustomInfo", error.Code);
-            var info = Assert.Single(error.Arguments.Entries,
-                entry => JsSemantics.StringValue(entry.Key) == "info").Value;
-            Assert.Equal("This loyalty point operation is not available on this server yet.", info switch
-            {
-                PyStr text => text.Value,
-                PyBytes bytes => System.Text.Encoding.UTF8.GetString(bytes.Value.Span),
-                _ => throw new InvalidOperationException($"Expected a user-error string, got {info.GetType().Name}."),
-            });
-        }
-
         static void AssertNotify((string ErrorClass, string Code, PyDict Arguments) error, string expected)
         {
             Assert.Equal(MachoErrors.UserErrorClass, error.ErrorClass);
@@ -450,7 +436,8 @@ public partial class HostServerTests
             });
         }
 
-        AssertInfo(UserError(await Call("ExchangeConcordLP", Py.Tuple(new PyLong(issuerCorporationId), new PyInt(500)))));
+        AssertNotify(UserError(await Call("ExchangeConcordLP", Py.Tuple(new PyLong(issuerCorporationId), new PyInt(500)))),
+            "This CONCORD loyalty point exchange could not be completed.");
         Assert.Equal(PyNone.Instance, await CallOverHost(front, open, 2, "LPSvc", "TransferLPFromMyWalletToOtherCorp",
             Py.Tuple(new PyLong(receiverCorporationId), new PyLong(issuerCorporationId), new PyLong(100))));
         Assert.Equal(PyNone.Instance, await CallOverHost(front, open, 3, "LPSvc", "TransferLPFromMyCorpWalletToOtherCorp",

@@ -509,9 +509,9 @@ public sealed class MarketHostTests : IAsyncLifetime
             return (reader.GetInt64(0),reader.GetInt64(1),reader.GetInt32(2),reader.GetInt64(3));
         }
         var book=Assert.IsType<PyTuple>(Received(await market.CallAsync(Call(buyerSession,"GetOrders",5,new PyInt(Tritanium)))));
-        var initialLine=Assert.IsType<PyTuple>(Assert.Single(Lines(book.Items[0]),
-            row=>Assert.IsType<PyTuple>(row).Items[10]==new PyLong(structureId)));
-        Assert.Equal(new PyInt(4),initialLine.Items[1]);
+        var initialLine=Assert.Single(Assert.IsType<PyObjectEx>(book.Items[0]).List.Cast<PyPackedRow>(),
+            row=>row.Values[10]==new PyInt(structureId));
+        Assert.Equal(new PyInt(4),initialLine.Values[1]);
 
         var itemBeforeFailure=await ItemState(source,Schema("EVE_INVENTORY_SCHEMA"),itemId);
         var wallet=new PgWalletStore(source,Schema("EVE_WALLET_SCHEMA"));
@@ -559,9 +559,9 @@ public sealed class MarketHostTests : IAsyncLifetime
             Assert.False(await reader.ReadAsync());
         }
         book=Assert.IsType<PyTuple>(Received(await market.CallAsync(Call(buyerSession,"GetOrders",8,new PyInt(Tritanium)))));
-        var partialLine=Assert.IsType<PyTuple>(Assert.Single(Lines(book.Items[0]),
-            row=>Assert.IsType<PyTuple>(row).Items[10]==new PyLong(structureId)));
-        Assert.Equal(new PyInt(2),partialLine.Items[1]);
+        var partialLine=Assert.Single(Assert.IsType<PyObjectEx>(book.Items[0]).List.Cast<PyPackedRow>(),
+            row=>row.Values[10]==new PyInt(structureId));
+        Assert.Equal(new PyInt(2),partialLine.Values[1]);
         var ownOrders=Assert.IsType<PyObject>(Received(await market.CallAsync(Call(sellerSession,"GetCharOrders",18))));
         var ownAsk=Assert.IsType<PyTuple>(Assert.Single(Lines(ownOrders)));
         Assert.Equal(new PyLong(structureId),ownAsk.Items[4]);
@@ -593,8 +593,8 @@ public sealed class MarketHostTests : IAsyncLifetime
             Assert.Equal(4L,(long)(await command.ExecuteScalarAsync())!);
         }
         book=Assert.IsType<PyTuple>(Received(await market.CallAsync(Call(buyerSession,"GetOrders",15,new PyInt(Tritanium)))));
-        Assert.DoesNotContain(Lines(book.Items[0]),row=>
-            Assert.IsType<PyTuple>(row).Items[10]==new PyLong(structureId));
+        Assert.DoesNotContain(Assert.IsType<PyObjectEx>(book.Items[0]).List.Cast<PyPackedRow>(),row=>
+            row.Values[10]==new PyInt(structureId));
 
         await market.CallAsync(Call(buyerSession,"PlaceBuyOrder",19,new PyLong(structureId),new PyInt(Tritanium),
             new PyReal(5),new PyInt(1),new PyInt(-1),new PyInt(1),new PyInt(90),PyBool.False,PyNone.Instance));
@@ -652,8 +652,8 @@ public sealed class MarketHostTests : IAsyncLifetime
         Assert.Equal(openBidId,Assert.IsType<PyLong>(recoveredOrder.Items[0]).Value);
         Assert.Equal(new PyInt(1),recoveredOrder.Items[9]);
         book=Assert.IsType<PyTuple>(Received(await recovered.CallAsync(Call(buyerSession,"GetOrders",16,new PyInt(Tritanium)))));
-        Assert.DoesNotContain(Lines(book.Items[0]),row=>
-            Assert.IsType<PyTuple>(row).Items[10]==new PyLong(structureId));
+        Assert.DoesNotContain(Assert.IsType<PyObjectEx>(book.Items[0]).List.Cast<PyPackedRow>(),row=>
+            row.Values[10]==new PyInt(structureId));
         // The open six-ISK bid keeps six ISK in escrow; order placements and modification also pay broker and SCC minimums.
         Assert.Equal(9_599m,(await new PgWalletStore(source,Schema("EVE_WALLET_SCHEMA")).GetAsync(buyer))!.Isk);
         Assert.Single(Assert.IsType<PyList>(await recovered.CallAsync(Call(buyerSession,"CharGetTransactions",10,PyNone.Instance))).Items);

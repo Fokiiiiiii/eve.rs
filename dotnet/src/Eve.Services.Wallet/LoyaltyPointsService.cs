@@ -14,12 +14,11 @@ public sealed class LoyaltyPointsService(
     Func<LoyaltyHolder, CancellationToken, Task<IReadOnlyList<LoyaltyPointBalance>>>? readBalances = null,
     Func<long, long, CancellationToken, ValueTask<bool>>? isDirector = null,
     Func<long, CancellationToken, ValueTask<bool>>? isEligibleDestination = null,
-    Func<LoyaltyPointTransferRequest, CancellationToken, Task>? transfer = null) : IService
+    Func<LoyaltyPointTransferRequest, CancellationToken, Task>? transfer = null,
+    Func<long, CancellationToken, Task<decimal?>>? concordExchangeRate = null) : IService
 {
     private static readonly string[] BalanceColumns = ["issuerCorpID", "loyaltyPoints"];
     private const long EvermarkIssuerCorporationId = 1_000_419; // V24.01 appConst.corpHeraldry
-
-    private const string ExchangeNotAvailable = "This loyalty point operation is not available on this server yet.";
 
     public string Name => "LPSvc";
 
@@ -34,11 +33,39 @@ public sealed class LoyaltyPointsService(
     {
         "GetAllMyCharacterWalletLPBalances" => CharacterBalancesAsync(call),
         "GetAllMyCorporationWalletLPBalances" => CorporationBalancesAsync(call),
-        "ExchangeConcordLP" => throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(ExchangeNotAvailable))),
+        "ExchangeConcordLP" => ExchangeAsync(call),
         "TransferLPFromMyWalletToOtherCorp" => TransferAsync(call, corporationWallet: false),
         "TransferLPFromMyCorpWalletToOtherCorp" => TransferAsync(call, corporationWallet: true),
         _ => throw new InvalidOperationException($"LPSvc has no method {call.Method}"),
     };
+
+    private async ValueTask<PyValue> ExchangeAsync(ServiceCall call)
+    {
+        var characterId = call.Session.CharacterId ?? Positive(call.Session.Get("charid"));
+        var issuer = Positive(call.Arg(0));
+        var amount = Positive(call.Arg(1));
+        var docked = call.Session.GetInt("stationid") > 0 || call.Session.GetInt("structureid") > 0;
+        if (!docked || characterId <= 0 || amount <= 0 || issuer <= 0 || issuer == LoyaltyPointStore.ConcordIssuerId ||
+            concordExchangeRate is null || await concordExchangeRate(issuer, call.Cancellation) is not { } rate || rate <= 0)
+            throw ExchangeRefusal("This CONCORD loyalty point exchange could not be completed.");
+
+        var cost = decimal.Ceiling(amount / rate);
+        if (cost > long.MaxValue) throw ExchangeRefusal("You do not have enough CONCORD Loyalty Points.");
+        var reference = call.Session.SessionId > 0 && Positive(call.CallId) > 0
+            ? $"lpsvc-exchange:{call.Session.SessionId}:{Positive(call.CallId)}"
+            : $"lpsvc-exchange:{Guid.NewGuid():N}";
+        try
+        {
+            await store.ExchangeConcordAsync(characterId, issuer, amount, (long)cost, reference, call.Cancellation);
+        }
+        catch (InsufficientLoyaltyPointsException)
+        {
+            throw ExchangeRefusal("You do not have enough CONCORD Loyalty Points.");
+        }
+        return PyNone.Instance;
+    }
+
+    private static Exception ExchangeRefusal(string message) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(message)));
 
     private async ValueTask<PyValue> TransferAsync(ServiceCall call, bool corporationWallet)
     {

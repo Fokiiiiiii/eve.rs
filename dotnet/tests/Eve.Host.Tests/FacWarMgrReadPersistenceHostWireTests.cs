@@ -244,10 +244,9 @@ public partial class HostServerTests
 
         public bool PilotsIn(long solarSystemId) => false;
 
-        public Task<IReadOnlyList<FwComplexPilot>> PilotsInsideAsync(long solarSystemId, long instanceId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<FwComplexPilot>>(instanceId == ComplexInstanceId
-                ? [new FwComplexPilot(characterId, factionId, corporationId)]
-                : []);
+        public Task<ILookup<long,FwComplexPilot>> PilotsInsideAsync(long solarSystemId, IReadOnlyList<long> instances, CancellationToken cancellationToken) =>
+            Task.FromResult(instances.Where(id => id == ComplexInstanceId).ToLookup(id => id,
+                _ => new FwComplexPilot(characterId, factionId, corporationId)));
 
         public Task EndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, CancellationToken cancellationToken) => Task.CompletedTask;
 

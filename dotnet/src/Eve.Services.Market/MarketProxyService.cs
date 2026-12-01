@@ -327,7 +327,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         var book=c is null || type<=0 ? new MarketBook([],[]) : await store.BookAsync(c.RegionId,type,now(),call.Cancellation);
         if (actor is { } actorId)
             book=new MarketBook(await VisibleOrders(actorId,book.Asks,call.Cancellation),await VisibleOrders(actorId,book.Bids,call.Cancellation));
-        return ObjectCaching.MethodResult(Py.Tuple(MarketWire.Orders(book.Asks,topology,viewer),MarketWire.Orders(book.Bids,topology,viewer)),
+        return ObjectCaching.MethodResult(MarketWire.Orders(book,topology,viewer),
             now(),sessionInfo:"solarsystemid2");
     }
 
@@ -435,7 +435,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         var book=character is null || character.RegionId<=0 ? new MarketBook([],[]) : await store.BookAsync(character.RegionId,PlexTypeId,now(),call.Cancellation);
         if (actor is { } actorId)
             book=new MarketBook(await VisibleOrders(actorId,book.Asks,call.Cancellation),await VisibleOrders(actorId,book.Bids,call.Cancellation));
-        return ObjectCaching.MethodResult(Py.Tuple(MarketWire.Orders(book.Asks,topology,viewer),MarketWire.Orders(book.Bids,topology,viewer)),
+        return ObjectCaching.MethodResult(MarketWire.Orders(book,topology,viewer),
             now(),sessionInfo:"regionid");
     }
 

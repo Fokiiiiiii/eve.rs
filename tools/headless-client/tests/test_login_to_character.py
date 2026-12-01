@@ -506,9 +506,8 @@ def test_login_configuration_and_loyalty_rpc_routes_keep_their_wire_contracts():
                 client.call("LPSvc", method, *args, machoVersion=496)
 
 
-def test_the_loyalty_point_wallet_answers_and_the_concord_exchange_is_refused():
-    """LPSvc (the loyalty point wallet): a new character's balance rowset is answered (no source credits points yet), and
-    ExchangeConcordLP is refused with the reason rather than answered as done (AG-1, DEVIATIONS.md)."""
+def test_the_loyalty_point_wallet_answers_and_refuses_exchange_to_the_same_issuer():
+    """A new character can read its balances; CONCORD cannot be its own exchange destination."""
     run = run_token()
     with connect(f"walk-lp-{run}") as client:
         creation = next(

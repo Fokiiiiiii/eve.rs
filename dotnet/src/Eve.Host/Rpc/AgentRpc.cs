@@ -179,6 +179,15 @@ internal sealed partial class CharacterServicesComposition
             agentMissionService,
             new LoyaltyPointsService(loyaltyPoints, async (characterId, token) =>
                 (await characters.GetAsync(characterId, token))?.CorporationId,
+                concordExchangeRate: async (issuer, token) =>
+                {
+                    var rows = await sde.ReadAsync("npcCorporations", [LoyaltyPointStore.ConcordIssuerId], token);
+                    if (rows.Count != 0 && rows[0].Doc.TryGetProperty("exchangeRates", out var rates))
+                        foreach (var entry in rates.EnumerateArray())
+                            if (entry.GetProperty("_key").GetInt64() == issuer)
+                                return entry.GetProperty("_value").GetDecimal();
+                    return null;
+                },
                 isDirector: IsCorporationDirectorAsync,
                 isEligibleDestination: async (corporationId, token) =>
                 {

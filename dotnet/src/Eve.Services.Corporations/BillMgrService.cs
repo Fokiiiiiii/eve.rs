@@ -21,6 +21,7 @@ public sealed class BillMgrService(
     BillMgrRpcCallbacks? callbacks = null) : IService
 {
     private const int RentalBillTypeId = 2;
+    private const int OfficeRentalTypeId = 26;
     private const long AccountantOrJuniorRoles = CorporationRoles.Accountant | CorporationRoles.JuniorAccountant;
 
     private readonly BillMgrRpcCallbacks _callbacks = callbacks ?? new();
@@ -202,7 +203,7 @@ public sealed class BillMgrService(
         return new CorporationAuthority(corporation, roles);
     }
 
-    private PyValue WireBill(CorporationOfficeRentBill bill) => Py.KeyVal(
+    internal PyValue WireBill(CorporationOfficeRentBill bill) => Py.KeyVal(
         ("billID", Py.Number(bill.BillId)),
         ("billTypeID", new PyInt(RentalBillTypeId)),
         ("amount", Py.Number((double)bill.AmountIsk)),
@@ -213,8 +214,8 @@ public sealed class BillMgrService(
         ("paid", bill.Status == 1 ? new PyInt(1) : new PyInt(0)),
         ("paidDateTime", bill.PaidAtMs is { } paidAt ? new PyLong(Py.FileTimeFromUnixMs(paidAt)) : PyNone.Instance),
         ("paidByOwnerID", Py.Number(bill.PaidByOwnerId ?? 0)),
-        ("externalID", new PyInt(-1)),
-        ("externalID2", new PyInt(-1)));
+        ("externalID", new PyInt(OfficeRentalTypeId)),
+        ("externalID2", Py.Number(bill.StationId)));
 
       private static PyValue WireBill(CorporationBill bill) => Py.KeyVal(
           ("billID",Py.Number(bill.BillId)),

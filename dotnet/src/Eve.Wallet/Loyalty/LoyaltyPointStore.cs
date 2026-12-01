@@ -191,6 +191,25 @@ public sealed class LoyaltyPointStore
         return change;
     }
 
+    public const long ConcordIssuerId = 1_000_125;
+
+    public async Task ExchangeConcordAsync(long characterId, long issuerId, long amount, long cost, string reference,
+        CancellationToken cancellationToken)
+    {
+        if (issuerId == ConcordIssuerId || issuerId <= 0 || amount <= 0 || cost <= 0)
+            throw new ArgumentException("Invalid loyalty point exchange.");
+        var holder = new LoyaltyHolder(LoyaltyHolderKind.Character, characterId);
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var credit = await ApplyAsync(connection, transaction, holder, issuerId, amount, "exchange_in", reference, cancellationToken);
+        if (credit is null) return;
+        var debit = await ApplyAsync(connection, transaction, holder, ConcordIssuerId, -cost, "exchange_out", reference, cancellationToken)
+            ?? throw new InvalidOperationException("The exchange reference was already used.");
+        await transaction.CommitAsync(cancellationToken);
+        AnnounceCommitted(debit);
+        AnnounceCommitted(credit);
+    }
+
     /// <summary>Moves points between wallets atomically and announces the committed source then destination changes.</summary>
     public async Task<bool> TransferAndCommitAsync(LoyaltyPointTransferRequest request, CancellationToken cancellationToken = default)
     {

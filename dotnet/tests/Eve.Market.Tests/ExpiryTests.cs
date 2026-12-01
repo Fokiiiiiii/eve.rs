@@ -36,6 +36,25 @@ public class ExpiryTests
     }
 
     [PgFact]
+    public async Task Restart_retries_a_failed_expiry_notice_without_refunding_twice()
+    {
+        await using var r = await TradeRig.Create();
+        var actor = await r.Actor(Guid.NewGuid().ToString("N")[..12]);
+        var placed = await r.Trading.PlaceAsync(r.Buy(actor, 10, 5, days: 1), "notice-retry");
+        var escrowed = (await r.WalletStore.GetAsync(actor))!.Isk;
+        var worker = new MarketExpiryWorker(r.Scheduler,r.Trading,() => r.Now,
+            (_, _) => throw new IOException("Notification unavailable."));
+        r.Now += Day + Grace;
+        await Assert.ThrowsAsync<IOException>(() => worker.SweepAsync());
+        await r.Restart();
+        Assert.Empty(await r.Expiry.SweepAsync());
+        Assert.Equal(placed.OrderId,Assert.Single(r.Announcements).OrderId);
+        Assert.Empty(await r.Expiry.SweepAsync());
+        Assert.Single(r.Announcements);
+        Assert.Equal(escrowed + 50m,(await r.WalletStore.GetAsync(actor))!.Isk);
+    }
+
+    [PgFact]
     public async Task An_expired_sell_returns_its_stack_once()
     {
         await using var r = await TradeRig.Create();

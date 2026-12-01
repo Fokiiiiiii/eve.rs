@@ -219,9 +219,9 @@ public sealed class FwComplexTickerTests
             return Task.FromResult(complexId + 1_000_000);
         }
         public Task<bool> DefendersClearedAsync(long instanceId, CancellationToken cancellationToken) => Task.FromResult(Cleared);
-        public Task<IReadOnlyList<FwComplexPilot>> PilotsInsideAsync(long solarSystemId, long instanceId, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<FwComplexPilot>>(Factions.Select((faction, index) => new FwComplexPilot(1000 + index, faction))
-                .Where(pilot => pilot.CharacterId != FilteredPilotId).ToList());
+        public Task<ILookup<long,FwComplexPilot>> PilotsInsideAsync(long solarSystemId, IReadOnlyList<long> instances, CancellationToken cancellationToken) =>
+            Task.FromResult(instances.SelectMany(instance => Factions.Select((faction, index) => (instance,pilot: new FwComplexPilot(1000 + index, faction))))
+                .Where(entry => entry.pilot.CharacterId != FilteredPilotId).ToLookup(entry => entry.instance,entry => entry.pilot));
         public Task EndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, CancellationToken cancellationToken)
         {
             Ended.Add(instanceId);

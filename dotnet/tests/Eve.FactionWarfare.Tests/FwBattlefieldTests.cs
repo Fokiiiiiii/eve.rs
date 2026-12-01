@@ -205,7 +205,7 @@ public sealed class FwBattlefieldTickerTests
 
         public bool PilotsIn(long solarSystemId) => solarSystemId == ActiveSystem && Pilots.Count > 0;
 
-        public Task<IReadOnlyList<FwComplexPilot>> PilotsInsideAsync(long solarSystemId, long instanceId, CancellationToken cancellationToken) =>
+        public Task<ILookup<long,FwComplexPilot>> PilotsInsideAsync(long solarSystemId, IReadOnlyList<long> instances, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
         public List<long> Ended { get; } = [];

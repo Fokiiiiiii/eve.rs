@@ -3,6 +3,15 @@ namespace Eve.Market.Tests;
 public class TopologyTests
 {
     [Fact]
+    public void A_book_uses_shortest_distances_for_shared_cached_and_unreachable_destinations()
+    {
+        var topology = new MarketTopology([(1,2),(2,3),(3,4),(1,4),(7,8)]);
+        Assert.Equal(1,topology.Jumps(2,1));
+        var distances = topology.DistancesFrom(1,[3,2,3,4,7,1,0]);
+        Assert.Equal(new[] {2,1,1,32767,0,32767},new[] {3,2,4,7,1,0}.Select(id => distances[id]));
+    }
+
+    [Fact]
     public void Distances_and_range_special_cases_follow_the_reference()
     {
         var topology = new MarketTopology([(1,2),(2,3),(3,4),(1,2),(7,8)]);

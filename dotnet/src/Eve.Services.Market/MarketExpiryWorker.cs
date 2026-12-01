@@ -60,7 +60,7 @@ public sealed class MarketExpiryWorker
     }
 
     /// <summary>
-    /// Closes every resting order whose duration has run out and announces each closure once. A read-triggered sweep does nothing when the
+    /// Closes every resting order whose duration has run out and publishes pending closure notices. A read-triggered sweep does nothing when the
     /// previous sweep ran less than a second before; sweeps never overlap in this process.
     /// </summary>
     public async Task<IReadOnlyList<MarketReceipt>> SweepAsync(CancellationToken token = default, bool readTriggered = false)
@@ -72,8 +72,18 @@ public sealed class MarketExpiryWorker
             if (readTriggered && _lastSweepMs is { } last && now - last < ReadSweepThrottleMs) return [];
             _lastSweepMs = now;
             var receipts = await _trading.ExpireDueAsync(token);
-            foreach (var receipt in receipts) await _announce(receipt, token);
+            var pending = readTriggered ? receipts.Select(receipt => receipt.OperationKey) : await _trading.PendingExpiryNoticesAsync(token);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo? firstFailure = null;
+            foreach (var key in pending)
+            {
+                try { await _trading.PublishExpiryNoticeAsync(key, _announce, token); }
+                catch (Exception error) when (!token.IsCancellationRequested)
+                {
+                    firstFailure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+                }
+            }
             if (!readTriggered) await ReconcileAsync(now, token);
+            firstFailure?.Throw();
             return receipts;
         }
         finally
@@ -95,13 +105,19 @@ public sealed class MarketExpiryWorker
     {
         var orderId = job.Payload<OrderJob>()?.OrderId ?? throw new InvalidDataException("a market expiry job names no order");
         var state = await _trading.ExpiryStateAsync(orderId, token);
-        if (state is null || state.Value.State != 0) return; // cancelled, filled out or expired already: nothing is left to expire
+        if (state is null) return;
+        if (state.Value.State == 2)
+        {
+            await _trading.PublishExpiryNoticeAsync($"expiry:{orderId}:{state.Value.IssuedMs}", _announce, token);
+            return;
+        }
+        if (state.Value.State != 0) return;
         if (state.Value.ExpiresMs + MarketExpiry.GraceMs > _now())
         {
             job.RunAgainAt(state.Value.ExpiresMs + MarketExpiry.GraceMs); // a modification restarted the duration after this job was made
             return;
         }
         var receipt = await _trading.ExpireOrderAsync(orderId, token);
-        if (receipt is not null) await _announce(receipt, token);
+        if (receipt is not null) await _trading.PublishExpiryNoticeAsync(receipt.OperationKey, _announce, token);
     }
 }

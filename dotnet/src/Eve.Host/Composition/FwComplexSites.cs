@@ -97,12 +97,36 @@ internal sealed class FwComplexSites(
 
     public const double CaptureRadiusMeters = 30_000;
 
-    public async Task<IReadOnlyList<FwComplexPilot>> PilotsInsideAsync(long solarSystemId, long instanceId, CancellationToken cancellationToken)
+    public async Task<ILookup<long,FwComplexPilot>> PilotsInsideAsync(long solarSystemId, IReadOnlyList<long> instances, CancellationToken cancellationToken)
     {
-        if (!PilotsIn(solarSystemId))
-            return [];
-        var point = await CapturePointPositionAsync(instanceId, cancellationToken);
-        return point is null ? [] : await ReadPilotsNearAsync(solarSystemId, point, CaptureRadiusMeters, canCapture, cancellationToken);
+        var sessions = sessionsInSystem((int)solarSystemId);
+        var points = new Dictionary<long,double[]>();
+        if (sessions.Count > 0)
+            foreach (var instance in instances)
+                if (await CapturePointPositionAsync(instance, cancellationToken) is { } point)
+                    points.Add(instance, point);
+        return await CapturePresenceAsync(solarSystemId, points, sessions, canCapture, positionOf, pilotOfCharacter, cancellationToken);
+    }
+
+    internal static async Task<ILookup<long,FwComplexPilot>> CapturePresenceAsync(long system, IReadOnlyDictionary<long,double[]> points,
+        IReadOnlyList<ClientSession> sessions, Func<ClientSession,bool> eligible, Func<ClientSession,CancellationToken,Task<WarpCoordinates?>> position,
+        Func<long,CancellationToken,Task<FwComplexPilot>> pilotOf, CancellationToken token)
+    {
+        var inside = new List<(long Instance,FwComplexPilot Pilot)>();
+        if (points.Count > 0)
+            foreach (var session in sessions)
+            {
+                if (!eligible(session) || session.CharacterId is not { } id || await position(session,token) is not { } where || where.SolarSystemId != system)
+                    continue;
+                FwComplexPilot? pilot = null;
+                foreach (var (instance,point) in points)
+                    if (WithinRange(where,point,CaptureRadiusMeters))
+                    {
+                        pilot ??= await pilotOf(id,token);
+                        inside.Add((instance,pilot));
+                    }
+            }
+        return inside.ToLookup(entry => entry.Instance,entry => entry.Pilot);
     }
 
     /// <summary>
@@ -116,16 +140,12 @@ internal sealed class FwComplexSites(
     }
 
     /// <summary>The pilots of a system within a radius of a point, with their war factions (the pilots with a ship in space and a position).</summary>
-    public Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken) =>
-        ReadPilotsNearAsync(solarSystemId, at, radius, _ => true, cancellationToken);
-
-    private async Task<IReadOnlyList<FwComplexPilot>> ReadPilotsNearAsync(long solarSystemId, double[] at, double radius, Func<ClientSession, bool> eligible,
-        CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken)
     {
         var pilots = new List<FwComplexPilot>();
         foreach (var session in sessionsInSystem((int)solarSystemId))
         {
-            if (!eligible(session) || session.CharacterId is not { } characterId || await positionOf(session, cancellationToken) is not { } where || where.SolarSystemId != solarSystemId)
+            if (session.CharacterId is not { } characterId || await positionOf(session, cancellationToken) is not { } where || where.SolarSystemId != solarSystemId)
                 continue;
             if (!WithinRange(where, at, radius))
                 continue;

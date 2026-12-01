@@ -18,6 +18,25 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public async Task Complex_capture_samples_each_eligible_pilot_once_for_all_points()
+    {
+        var sessions = new[] { new ClientSession { CharacterId = 1 }, new ClientSession { CharacterId = 2 } };
+        var points = new Dictionary<long,double[]> { [10] = [0,0,0], [11] = [30_000,0,0], [12] = [60_000,0,0] };
+        var reads = 0;
+        var pilotReads = 0;
+        var x = 0;
+        Task<ILookup<long,FwComplexPilot>> Sample() => FwComplexSites.CapturePresenceAsync(7,points,sessions,s => s.CharacterId == 1,
+            (_,_) => { reads++; return Task.FromResult<WarpCoordinates?>(new WarpCoordinates(7,x,0,0)); },
+            (id,_) => { pilotReads++; return Task.FromResult(new FwComplexPilot(id,4)); },default);
+        var first = await Sample();
+        Assert.Equal(new long[] {10,11},first.Select(group => group.Key).Order());
+        x = 60_000;
+        var next = await Sample();
+        Assert.Equal(new long[] {11,12},next.Select(group => group.Key).Order());
+        Assert.Equal((2,2),(reads,pilotReads));
+    }
+
+    [Fact]
     public async Task Beyonce_unresolved_warp_subjects_are_refused_through_the_registered_host_wire()
     {
         const long characterId = 90_000_010;

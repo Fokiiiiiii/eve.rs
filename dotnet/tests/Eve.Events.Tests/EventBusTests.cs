@@ -32,6 +32,42 @@ public class EventBusTests
     private static DomainEventHandler Collect(List<string> into) => (ctx, _) => { into.Add(ctx.Event.Topic + ":" + ctx.Event.Key); return Task.CompletedTask; };
 
     [PgFact]
+    public async Task Idle_pump_issues_no_subscriber_writes_and_resumes_in_subscription_order()
+    {
+        await using var rig = await Rig.Create();
+        var seen = new List<string>();
+        foreach (var name in new[] { "second", "first" })
+            rig.Bus.Subscribe(name, ["match"], (ctx, _) =>
+            {
+                seen.Add($"{name}:{ctx.Event.Key}");
+                return Task.CompletedTask;
+            });
+        await rig.Bus.PumpAsync();
+        var skipped = await rig.Bus.PublishAsync("unmatched", null);
+        Assert.Equal(0, (await rig.Bus.PumpAsync()).Delivered);
+        Assert.All(await rig.Bus.StatusAsync(), row => Assert.Equal(skipped, row.CursorId));
+
+        // Statement triggers also see INSERTs that conflict and UPDATEs that match no rows.
+        await using var audit = rig.Source.CreateCommand($"""
+            CREATE FUNCTION {rig.EventsSchema}.audit_write() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                INSERT INTO {rig.EventsSchema}.effects VALUES (TG_OP);
+                RETURN NULL;
+            END; $$;
+            CREATE TRIGGER audit_write AFTER INSERT OR UPDATE ON {rig.EventsSchema}.subscribers
+            FOR EACH STATEMENT EXECUTE FUNCTION {rig.EventsSchema}.audit_write()
+            """);
+        await audit.ExecuteNonQueryAsync();
+        Assert.Equal(new EventBus.PumpResult(0, null), await rig.Bus.PumpAsync());
+        Assert.Empty(await rig.Effects());
+
+        await rig.Publish("match", key: "a");
+        await rig.Publish("match", key: "b");
+        Assert.Equal(4, (await rig.Bus.PumpAsync()).Delivered);
+        Assert.Equal(["second:a", "second:b", "first:a", "first:b"], seen);
+    }
+
+    [PgFact]
     public async Task Start_initializes_now_cursor_before_returning_and_delivers_first_live_event()
     {
         await using var rig = await Rig.Create();
@@ -582,7 +618,6 @@ public class EventBusTests
     public async Task Stopping_finishes_an_in_flight_subscriber_ensure_before_releasing_its_connection()
     {
         await using var rig = await Rig.Create(new EventBusOptions { PollMs = 20 });
-        rig.Bus.Subscribe("unmatched", ["watched.test"], (_, _) => Task.CompletedTask, StartAt.Beginning);
 
         await using (var function = rig.Source.CreateCommand($"""
             CREATE FUNCTION {rig.EventsSchema}.pause_subscriber_ensure() RETURNS trigger
@@ -609,6 +644,7 @@ public class EventBusTests
         try
         {
             await rig.Bus.StartAsync();
+            rig.Bus.Subscribe("unmatched", ["watched.test"], (_, _) => Task.CompletedTask, StartAt.Beginning);
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
             var ensureIsRunning = false;
             while (DateTime.UtcNow < deadline)

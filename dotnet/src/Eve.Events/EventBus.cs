@@ -321,8 +321,10 @@ public sealed class EventBus
         }
         var delivered = 0;
         long? retryAt = null;
-        foreach (var subscription in subscriptions)
+        foreach (var (subscription, missing) in await PendingSubscribersAsync(subscriptions, horizon, cancellationToken))
         {
+            if (missing)
+                await EnsureSubscriberAsync(subscription, horizon, cancellationToken);
             var (count, retry) = await PumpSubscriberAsync(subscription, horizon, cancellationToken);
             delivered += count;
             if (retry is { } at)
@@ -334,6 +336,25 @@ public sealed class EventBus
     }
 
     private const long RetryHorizonMs = 50;
+
+    private async Task<List<(Subscription, bool Missing)>> PendingSubscribersAsync(Subscription[] subscriptions, long horizon, CancellationToken cancellationToken)
+    {
+        // This is only a prefilter. Delivery still checks the current cursor and back-off under the row lock.
+        // Hard retention can lower the horizon while a subscriber is waiting to retry a purged event.
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Sql.Command(connection, null, Q("""
+            SELECT registered.ordinal, s.name IS NULL
+            FROM unnest($1::text[]) WITH ORDINALITY AS registered(name, ordinal)
+            LEFT JOIN {schema}.subscribers s ON s.name = registered.name
+            WHERE s.name IS NULL OR s.cursor_id < $2 OR s.retry_at_ms > $3
+            ORDER BY registered.ordinal
+            """), Array.ConvertAll(subscriptions, s => s.Name), horizon, Now);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var pending = new List<(Subscription, bool)>();
+        while (await reader.ReadAsync(cancellationToken))
+            pending.Add((subscriptions[reader.GetInt64(0) - 1], reader.GetBoolean(1)));
+        return pending;
+    }
 
     /// <summary>The highest event id such that every event up to it is final, or <c>null</c> when a publisher is still open and the lock could not be had in 100 ms.</summary>
     private async Task<long?> HorizonAsync(CancellationToken cancellationToken)
@@ -367,7 +388,6 @@ public sealed class EventBus
 
     private async Task<(int Delivered, long? RetryAtMs)> PumpSubscriberAsync(Subscription subscription, long horizon, CancellationToken cancellationToken)
     {
-        await EnsureSubscriberAsync(subscription, horizon, cancellationToken);
         var delivered = 0;
         while (delivered < _options.BatchPerPump && !cancellationToken.IsCancellationRequested)
         {

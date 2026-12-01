@@ -1,5 +1,9 @@
 # Deviations from the reference server
 
+## Failed surrender and dividend payments
+
+EveJS returns a normal reply when a surrender payment fails (`warRegistryService.js: Handle_AcceptSurrender`) or a dividend exceeds the corporation's balance (`corpRegistryRuntime.js: Handle_PayoutDividend`). The client ignores both return values (`warWindows.py:247`, `corp_ui_home.py:250`). eve.rs returns a `UserError` for these wallet failures so the caller can distinguish them from successful settlement. A failed surrender stays pending; the accepting party does not receive the offering party's balance.
+
 ## Moon ore composition
 
 The pinned CCP SDE build 3396210 defines moon locations (`mapMoons`), ore types (`types`) and extraction attributes (`typeDogma`), but no per-moon ore assay. EveJS binds a refinery to the nearest mining point in range and seeds its resources from an installed composition source (`moonMiningBindingRuntime.js:101-152,181-239`). Its composition runtime looks up the moon in the selected dataset (`moonCompositionRuntime.js:414-433`); the reference also provides a deterministic pack generator (`moonCompositionPackGenerator.js:449-506`).

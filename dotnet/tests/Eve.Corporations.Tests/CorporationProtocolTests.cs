@@ -863,6 +863,30 @@ public class CorporationProtocolTests
     }
 
     [PgFact]
+    public async Task Unfunded_dividend_reports_the_locked_balance_and_does_not_pay_members()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var founder = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var corp = await rig.Store.CreateAsync(founder, new("Dividend Test", "DIV", "", "", 0m), "dividend-test");
+        var account = new Eve.Wallet.WalletAccount(corp.Id);
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(founder), account,
+            25m, 10, "Deposit", rig.Now, "dividend-deposit", "test");
+        var before = (await rig.Wallets.GetAsync(founder))!.Isk;
+        var service = (IService)new CorpRegistryService(rig.Store, rig.Characters, () => rig.Now);
+        var session = new ClientSession { CharacterId = founder };
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(
+            Call(session, "PayoutDividend", PyBool.False, new PyInt(100))));
+
+        Assert.Equal("NotEnoughMoney", error.Error.UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(error.Error.Payload).Header);
+        var values = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(header.Items[1]).Items[1]);
+        Assert.Contains(values.Entries, e => e.Key.Equals(new PyStr("amount")) && e.Value.Equals(new PyReal(100)));
+        Assert.Contains(values.Entries, e => e.Key.Equals(new PyStr("balance")) && e.Value.Equals(new PyReal(25)));
+        Assert.Equal(25m, await rig.Transactions.AccountBalanceAsync(account));
+        Assert.Equal(before, (await rig.Wallets.GetAsync(founder))!.Isk);
+    }
+
+    [PgFact]
     public async Task Dividend_payout_requires_master_wallet_take_role()
     {
         await using var rig = await Rig.CreateAsync();

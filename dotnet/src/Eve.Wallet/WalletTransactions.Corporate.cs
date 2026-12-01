@@ -182,7 +182,7 @@ public sealed partial class WalletTransactions
         foreach (var leg in legs)
         {
             var balance = after[leg.Account] + leg.Amount;
-            if (balance < 0) throw new InsufficientFundsException(leg.Account.OwnerId);
+            if (balance < 0) throw new InsufficientFundsException(leg.Account.OwnerId, after[leg.Account]);
             if (balance > WalletLimits.MaximumIsk) throw new MoneyLimitException();
             after[leg.Account] = balance;
         }

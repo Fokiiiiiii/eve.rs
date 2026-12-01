@@ -246,7 +246,7 @@ public sealed partial class WarRegistryService
             if (typeId == AllyOfferType && (payerWalletOwner is null || receiverWalletOwner is null))
                 return PyNone.Instance;
             if (typeId == SurrenderOfferType && amount > 0 && (payerWalletOwner is null || receiverWalletOwner is null))
-                return PyNone.Instance;
+                throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("The surrender payment wallet could not be found.")));
 
             var accountKey = typeId == AllyOfferType
                 ? SessionAccountKey(call.Session)
@@ -289,6 +289,10 @@ public sealed partial class WarRegistryService
             }
             catch (Exception error) when (error is InsufficientFundsException or WalletNotFoundException or MoneyLimitException)
             {
+                if (typeId == SurrenderOfferType)
+                    throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(error is InsufficientFundsException
+                        ? "The offering party has insufficient funds to pay for this surrender."
+                        : "The surrender payment could not be completed.")));
                 return PyNone.Instance;
             }
 

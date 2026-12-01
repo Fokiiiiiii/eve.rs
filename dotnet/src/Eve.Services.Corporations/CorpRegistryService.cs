@@ -1884,10 +1884,15 @@ private static int MemberFieldInteger(PyValue value)
           {
               await store.DistributeDividendAsync(corporation.Id,allocations,operationKey,call.Cancellation);
           }
-          catch (Exception error) when (error is Eve.Wallet.InsufficientFundsException or Eve.Wallet.MoneyLimitException or
+          catch (Eve.Wallet.InsufficientFundsException error) when (error.AvailableBalance is decimal balance)
+          {
+              throw MachoErrors.ThrowUserError("NotEnoughMoney",
+                  ("amount", new PyReal((double)payoutAmount)), ("balance", new PyReal((double)balance)));
+          }
+          catch (Exception error) when (error is Eve.Wallet.MoneyLimitException or
               Eve.Wallet.WalletNotFoundException or Eve.Wallet.WalletOperationConflictException)
           {
-              return PyNone.Instance;
+              throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("The dividend payment could not be completed.")));
           }
           return PyNone.Instance;
       }

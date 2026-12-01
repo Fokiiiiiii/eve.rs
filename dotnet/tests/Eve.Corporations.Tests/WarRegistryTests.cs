@@ -172,6 +172,36 @@ public sealed class WarRegistryTests
     }
 
     [PgFact]
+    public async Task Unfunded_surrender_returns_a_user_error_without_acceptance_or_peace()
+    {
+        await using var rig = await WarRig.CreateAsync();
+        var war = await rig.DeclareAsync(Declarer, Defender, mutual: false);
+        var payer = new WalletAccount(Declarer);
+        var receiver = new WalletAccount(Defender);
+        await rig.SetBalanceAsync(payer, 50m);
+        await rig.SetBalanceAsync(receiver, 0m);
+        var service = rig.Service();
+        await service.CallAsync(new ServiceCall
+        {
+            Method = "CreateSurrenderNegotiation", Session = Session(Declarer),
+            Args = [new PyLong(war), new PyReal(100), new PyStr("")],
+        });
+        var list = new ServiceCall { Method = "GetNegotiations", Session = Session(Defender), Args = [] };
+        var offer = Assert.Single(Assert.IsType<PyList>(await service.CallAsync(list)).Items);
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(new ServiceCall
+        {
+            Method = "AcceptSurrender", Session = Session(Defender), Args = [Field(offer, "warNegotiationID")],
+        }));
+
+        Assert.Equal("CustomInfo", error.Error.UserErrorMessage);
+        Assert.Equal(offer, Assert.Single(Assert.IsType<PyList>(await rig.Service().CallAsync(list)).Items));
+        Assert.Equal(PyNone.Instance, Field(await Payload(service, Defender, war), "timeFinished"));
+        Assert.Empty(await rig.PeaceTreatiesAsync(Declarer, Py.FileTimeFromUnixMs(rig.NowMs)));
+        Assert.Equal(50m, await rig.BalanceAsync(payer));
+        Assert.Equal(0m, await rig.BalanceAsync(receiver));
+    }
+
+    [PgFact]
     public async Task An_unpayable_ally_offer_stays_pending_and_does_not_change_wallets_or_war_state()
     {
         await using var rig = await WarRig.CreateAsync();

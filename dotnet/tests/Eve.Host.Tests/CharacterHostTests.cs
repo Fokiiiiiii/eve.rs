@@ -1862,6 +1862,51 @@ public sealed partial class CharacterHostTests
         Assert.Equal(PyBool.False, await CallAsync(service, "GetOnlineStatus", unselected, new PyLong(targetId)));
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Failed_watchlist_read_retries_with_current_presence(bool failTarget, bool reconnect)
+    {
+        const long target = 1, observer = 2, other = 3;
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sink = new RecordingPacketSink(() => delivered.TrySetResult());
+        var otherSink = new RecordingPacketSink();
+        var sessions = new CharacterSessions();
+        var observerSession = new ClientSession { CharacterId = observer, Sink = sink };
+        var otherSession = new ClientSession { CharacterId = other, Sink = otherSink };
+        sessions.Enter(observer, observerSession);
+        sessions.Enter(other, otherSession);
+        var failed = false;
+        ValueTask<IReadOnlyCollection<long>> Read(long id, CancellationToken token)
+        {
+            if (!failed && id == (failTarget ? target : observer))
+            {
+                failed = true;
+                throw new IOException("Temporary watchlist read failure");
+            }
+            if (id != target)
+                return ValueTask.FromResult<IReadOnlyCollection<long>>([target]);
+            if (failed && reconnect)
+                sessions.Enter(target, new ClientSession { CharacterId = target });
+            // After a target read failure the other observer is no longer on its watchlist.
+            // After an observer read failure the other observer already received the notice.
+            return ValueTask.FromResult<IReadOnlyCollection<long>>(failed && failTarget ? [observer] : [observer, other]);
+        }
+
+        await using var notices = new OnlineStatusNotifications(Read, sessions.Of);
+        notices.Enqueue(target, false, [(other, otherSession), (observer, observerSession)]);
+        await delivered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await notices.FlushAsync();
+
+        var notice = Assert.Single(Notifications(sink));
+        Assert.Equal(reconnect ? "OnContactLoggedOn" : "OnContactLoggedOff", notice.Name);
+        Assert.Equal(new PyLong(target), Assert.Single(notice.Args));
+        Assert.Equal(failTarget ? Array.Empty<string>() : new[] { "OnContactLoggedOff" },
+            Notifications(otherSink).Select(n => n.Name));
+    }
+
     [PgFact]
     public async Task Online_status_notifications_follow_reciprocal_watchlists_and_session_lifecycle()
     {

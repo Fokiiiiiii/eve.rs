@@ -86,7 +86,7 @@ public class ProtocolTests
         Assert.Equal(15,line.Columns.Count);
         Assert.Equal(new PyReal(10),line.Values[0]);
         Assert.Equal(20L,line.Columns[4].DbType);
-        Assert.IsType<PyLong>(line.Values[8]);
+        Assert.IsType<PyBigUnsigned>(line.Values[8]);
         Assert.Equal(new PyInt(-1),line.Values[14]);
         Assert.Equal(PyNone.Instance,await proxy.PlaceBuyOrder(Call(session,"PlaceBuyOrder",2,new PyInt(r.Station.Id),new PyInt(34),
             new PyReal(10),new PyInt(5),new PyInt(-1),new PyInt(1),new PyInt(0),PyBool.False)));

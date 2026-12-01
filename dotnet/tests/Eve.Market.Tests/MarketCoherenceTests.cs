@@ -62,7 +62,8 @@ public class MarketCoherenceTests
     private static IReadOnlyList<PyValue> Lines(PyValue rowset) => Assert.IsType<PyList>(Field(rowset, "lines")).Items;
 
     /// <summary>The ask side of a book read: the rows of the first side of the (asks, bids) pair.</summary>
-    private static IReadOnlyList<PyValue> Asks(PyValue book) => Lines(Assert.IsType<PyTuple>(Received(book)).Items[0]);
+    private static IReadOnlyList<PyValue> Asks(PyValue book) =>
+        [.. Assert.IsType<PyObjectEx>(Assert.IsType<PyTuple>(Received(book)).Items[0]).List.Select(row => (PyValue)new PyTuple([.. Assert.IsType<PyPackedRow>(row).Values]))];
 
     private static double Num(PyValue value) => value switch
     {

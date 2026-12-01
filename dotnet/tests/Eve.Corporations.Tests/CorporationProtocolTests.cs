@@ -662,7 +662,7 @@ public class CorporationProtocolTests
             """);
         await EditAsync($"""
             UPDATE {rig.CorporationSchema}.corporations SET ticker='seed-test',description='preserved',
-                is_npc=(id<>$2),member_limit=1 WHERE id IN ($1,$2)
+                is_npc=(id<>$2),member_limit=CASE WHEN id=$2 THEN 1 ELSE -1 END WHERE id IN ($1,$2)
             """);
         var playerVersions = await Versions(ids[1]);
         rig.Now++;
@@ -671,7 +671,7 @@ public class CorporationProtocolTests
         Assert.Equal(npc.Ticker, refreshed.Ticker);
         Assert.Equal(npc.CreatedMs, refreshed.CreatedMs);
         Assert.Equal("preserved", refreshed.Description);
-        Assert.Equal(1, refreshed.MemberLimit);
+        Assert.Equal(-1, refreshed.MemberLimit);
         await using var owner = rig.Source.CreateCommand($"SELECT ticker_key FROM {rig.CorporationSchema}.owner_names WHERE owner_id=$1");
         owner.Parameters.AddWithValue(npc.Id);
         Assert.Equal(npc.Ticker.Normalize().Trim().ToLowerInvariant(), await owner.ExecuteScalarAsync());

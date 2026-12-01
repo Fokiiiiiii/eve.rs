@@ -44,7 +44,7 @@ public partial class HostServerTests : IAsyncLifetime
     private static byte[] PasswordHash(byte value) =>
         Enumerable.Repeat(value, LoginAttempt.PasswordHashLength).ToArray();
 
-    private void Start(AccountOptions? identity = null, int maxPending = 10_000, Action<ServiceRegistry>? configure = null, IAccountDirectory? accounts = null, bool strictRpc = false, Action<string, Exception?>? onProblem = null, Action<ClientSession>? sessionOpened = null, long maxOutboundBytes = 8 * 1024 * 1024, long maxPendingBytes = 16 * 1024 * 1024, int maxConnections = 1_024, ISsoTokenVerifier? ssoTokenVerifier = null, GameRpcCallbacks? gameRpcCallbacks = null, SubmitInGameReportCallback? submitInGameReport = null, Func<ClientSession, Task>? sessionClosed = null, ReadControlTowerRowsCallback? readControlTowerRows = null, AnchorControlTowerCallback? anchorControlTower = null, PosMgrOperationCallback? posMgrOperation = null)
+    private void Start(AccountOptions? identity = null, int maxPending = 10_000, Action<ServiceRegistry>? configure = null, IAccountDirectory? accounts = null, bool strictRpc = false, Action<string, Exception?>? onProblem = null, Action<ClientSession>? sessionOpened = null, long maxOutboundBytes = 8 * 1024 * 1024, long maxPendingBytes = 16 * 1024 * 1024, int maxConnections = 1_024, ISsoTokenVerifier? ssoTokenVerifier = null, GameRpcCallbacks? gameRpcCallbacks = null, SubmitInGameReportCallback? submitInGameReport = null, Func<ClientSession, Task>? sessionClosed = null, ReadControlTowerRowsCallback? readControlTowerRows = null, AnchorControlTowerCallback? anchorControlTower = null, PosMgrOperationCallback? posMgrOperation = null, int maxExpensiveRpcUnits = 6_000)
     {
         var registry = new ServiceRegistry();
         _testRegistry = registry;
@@ -67,6 +67,7 @@ public partial class HostServerTests : IAsyncLifetime
             StrictRpc = strictRpc,
             OnProblem = onProblem,
             MapDomainException = HostRpcErrors.Map,
+            MaxExpensiveRpcUnitsPerMinute = maxExpensiveRpcUnits,
         };
         var encoded = MarshalCodec.Encode(config);
         _server = new HostServer(
@@ -876,7 +877,8 @@ public partial class HostServerTests : IAsyncLifetime
         {
             registry.Register(billMgr);
             registry.Register(registryService);
-        }, sessionOpened: session => _testRegistry.RegisterBoundObjectForSession(boundObjectId, registryService, session));
+        }, sessionOpened: session => _testRegistry.RegisterBoundObjectForSession(boundObjectId, registryService, session),
+            maxExpensiveRpcUnits: 160);
         var front = await Handshaken(await ConnectAsync());
         var open = Open();
         await front.SendAsync(open);

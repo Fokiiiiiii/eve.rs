@@ -374,7 +374,7 @@ public class DispatchGoldenTests
             services.Add(name, service);
             registry.Register(service);
         }
-        var dispatcher = new PacketDispatcher(registry, () => FixedNowMs);
+        var dispatcher = new PacketDispatcher(registry, () => FixedNowMs) { MaxExpensiveRpcUnitsPerMinute = 160 };
 
         // Other expensive calls in the same login session can fill the shared general-purpose allowance.
         for (var index = 0; index < 16; index++)
@@ -411,7 +411,7 @@ public class DispatchGoldenTests
         var abusiveRegistry = new ServiceRegistry();
         var contractService = new BudgetProbeService("contractProxy");
         abusiveRegistry.Register(contractService);
-        var abusiveDispatcher = new PacketDispatcher(abusiveRegistry, () => FixedNowMs);
+        var abusiveDispatcher = new PacketDispatcher(abusiveRegistry, () => FixedNowMs) { MaxExpensiveRpcUnitsPerMinute = 160 };
         var abusiveSession = new ClientSession(abusiveCapture) { SessionId = 916 };
         for (var index = 0; index < 16; index++)
         {
@@ -433,7 +433,7 @@ public class DispatchGoldenTests
         var registry = new ServiceRegistry();
         var service = new MarketBrowseBudgetService();
         registry.Register(service);
-        var dispatcher = new PacketDispatcher(registry, () => FixedNowMs);
+        var dispatcher = new PacketDispatcher(registry, () => FixedNowMs) { MaxMarketRpcUnitsPerMinute = 460 };
 
         for (var index = 0; index < 46; index++)
         {
@@ -889,7 +889,7 @@ public class DispatchGoldenTests
         var registry = new ServiceRegistry();
         var service = new ConfigLookupBudgetService();
         registry.Register(service);
-        var dispatcher = new PacketDispatcher(registry, () => FixedNowMs);
+        var dispatcher = new PacketDispatcher(registry, () => FixedNowMs) { MaxExpensiveRpcUnitsPerMinute = 160 };
         var oversized = new PyList(Enumerable.Range(0, 10_100).Select(i => (PyValue)new PyInt(i)).ToArray());
         var sixThousand = new PyTuple(Enumerable.Range(0, 6_000).Select(i => (PyValue)new PyInt(i)).ToArray());
 

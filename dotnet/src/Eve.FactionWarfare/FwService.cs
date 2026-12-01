@@ -64,12 +64,16 @@ public sealed class FwService
 
     public FwStore Store => _store;
 
-    /// <summary>The LP pool of a system (0 when it is not occupied): the client's <c>GetSolarSystemLPs</c>.</summary>
-    public async Task<long> SolarSystemLpsAsync(long solarSystemId, CancellationToken cancellationToken = default)
+    /// <summary>The current occupation record, or null outside the warzones.</summary>
+    public async Task<FwSystem?> ReadSystemAsync(long solarSystemId, CancellationToken cancellationToken = default)
     {
         await using var connection = await _store.Source.OpenConnectionAsync(cancellationToken);
-        return (await _store.SystemAsync(connection, null, solarSystemId, false, cancellationToken))?.LpPool ?? 0;
+        return await _store.SystemAsync(connection, null, solarSystemId, false, cancellationToken);
     }
+
+    /// <summary>The LP pool of a system (0 when it is not occupied): the client's <c>GetSolarSystemLPs</c>.</summary>
+    public async Task<long> SolarSystemLpsAsync(long solarSystemId, CancellationToken cancellationToken = default) =>
+        (await ReadSystemAsync(solarSystemId, cancellationToken))?.LpPool ?? 0;
 
     /// <summary>
     /// Donates LP to an occupied system. <paramref name="donatedLp"/> is debited from the donor's LP with the faction's militia corporation and

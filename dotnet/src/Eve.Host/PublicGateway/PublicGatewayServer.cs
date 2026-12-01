@@ -55,7 +55,8 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         builder.WebHost.UseKestrelCore();
         builder.WebHost.ConfigureKestrel(options => options.Listen(address, port, listen =>
         {
-            listen.Protocols = HttpProtocols.Http2;
+            // The client's CDN downloader uses HTTPS/1.1, while gateway requests use gRPC over HTTP/2.
+            listen.Protocols = certificate is null ? HttpProtocols.Http2 : HttpProtocols.Http1AndHttp2;
             if (certificate is not null)
                 listen.UseHttps(certificate);
         }));
@@ -74,8 +75,13 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
 
     private static Task Route(HttpContext context, PublicGatewayRoutes routes)
     {
-        if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path.Value == MapTagsGateway.AssetPath)
-            return ServeMapTagsAsset(context);
+        if (HttpMethods.IsGet(context.Request.Method))
+        {
+            var path = context.Request.Path.Value;
+            var asset = path == MapTagsGateway.Asset.Path ? MapTagsGateway.Asset : DefinitionGateway.AssetAt(path);
+            if (asset is not null)
+                return ServeAsset(context, asset.Content);
+        }
 
         return context.Request.Path.Value switch
         {
@@ -87,9 +93,8 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         };
     }
 
-    private static async Task ServeMapTagsAsset(HttpContext context)
+    private static async Task ServeAsset(HttpContext context, ReadOnlyMemory<byte> asset)
     {
-        var asset = MapTagsGateway.Asset;
         context.Response.StatusCode = StatusCodes.Status200OK;
         context.Response.ContentType = "application/octet-stream";
         context.Response.ContentLength = asset.Length;

@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using Eve.Characters;
+using Eve.FactionWarfare;
 using Eve.Host.PublicGateway;
 using Eve.Skills;
 
@@ -24,6 +25,73 @@ public sealed class PublicGatewayTests
     // Short-lived login tokens for the two accounts used by the gateway ownership checks.
     private static string UserToken => GatewayTokens.Issue(1, null, DateTimeOffset.UtcNow);
     private static string OtherUserToken => GatewayTokens.Issue(2, null, DateTimeOffset.UtcNow);
+
+    [Theory]
+    [InlineData("eve_public.achievement.definition.api.cdn", "/elysian-eve/achievements/empty-v1.achv", "ACHV", 5)]
+    [InlineData("eve_public.cosmetic.character.title.definition.api", "/elysian-eve/character-titles/empty-v1.chti", "TITL", 1)]
+    public async Task Definition_reads_return_a_downloadable_empty_catalog(string typePrefix, string path, string identifier, int fieldCount)
+    {
+        var handler = ClientReadGateway.Handlers(3724492)[typePrefix + ".GetLatestRequest"];
+        var request = new GatewayRequest([], typePrefix + ".GetLatestRequest", Varint(2, 1), null, "gateway.example");
+        var answer = await handler(request, CancellationToken.None);
+
+        Assert.Equal(200u, answer.StatusCode);
+        Assert.Equal(typePrefix + ".GetLatestResponse", answer.ResponseTypeName);
+        var checkpoint = SkillPlanWire.Message(answer.Payload, 1)!.Value;
+        Assert.Equal("https://gateway.example" + path, SkillPlanWire.StringOf(checkpoint, 1));
+        var version = SkillPlanWire.Message(checkpoint, 2)!.Value;
+        Assert.Equal(1L, SkillPlanWire.VarintOf(version, 1));
+        Assert.Equal("eve-rs-empty", System.Text.Encoding.UTF8.GetString(
+            Assert.Single(ProtoReader.Fields(version), field => field.Number == 4).Bytes.Span));
+        var checksum = SkillPlanWire.Message(checkpoint, 3)!.Value;
+        var asset = Assert.IsType<GatewayCdnAsset>(DefinitionGateway.AssetAt(path)).Content.Span;
+        Assert.Equal((long)Crc32(asset), SkillPlanWire.VarintOf(checksum, 1));
+        Assert.Equal(identifier, System.Text.Encoding.ASCII.GetString(asset[4..8]));
+        var root = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(asset));
+        var vtable = root - BinaryPrimitives.ReadInt32LittleEndian(asset[root..]);
+        Assert.Equal(4 + fieldCount * 2, BinaryPrimitives.ReadUInt16LittleEndian(asset[vtable..]));
+        Assert.Equal(4, BinaryPrimitives.ReadUInt16LittleEndian(asset[(vtable + 2)..]));
+        for (var field = 0; field < fieldCount; field++)
+            Assert.Equal(0, BinaryPrimitives.ReadUInt16LittleEndian(asset[(vtable + 4 + field * 2)..]));
+    }
+
+    [Fact]
+    public async Task Faction_activity_uses_the_requested_system_and_neutral_scores_for_its_occupation_pair()
+    {
+        const long warzoneSystem = 30_000_142;
+        const long otherSystem = 30_000_143;
+        var handler = FactionActivityGateway.ReadScores((id, _) => Task.FromResult<FwSystem?>(id == warzoneSystem
+            ? new FwSystem(id, FwWarzones.CaldariGallente, FwFactions.GallenteFederation, 123, 456, 0)
+            : null));
+        const string requestType = "eve_public.faction.activity.GetSolarSystemScoresRequest";
+        var request = new GatewayRequest([], requestType, Message(1, Varint(1, warzoneSystem)), 90000001);
+        var answer = await handler(request, CancellationToken.None);
+        Assert.Equal(200u, answer.StatusCode);
+        Assert.Equal("eve_public.faction.activity.GetSolarSystemScoresResponse", answer.ResponseTypeName);
+        AssertActivityScores(answer.Payload, warzoneSystem, FwFactions.GallenteFederation, FwFactions.CaldariState);
+
+        var other = await handler(request with { Payload = Message(1, Varint(1, otherSystem)) }, CancellationToken.None);
+        Assert.Equal(200u, other.StatusCode);
+        AssertActivityScores(other.Payload, otherSystem);
+
+        Assert.Equal(400u, (await handler(request with { CharacterId = null }, CancellationToken.None)).StatusCode);
+        Assert.Equal(400u, (await handler(request with { Payload = [] }, CancellationToken.None)).StatusCode);
+    }
+
+    private static void AssertActivityScores(byte[] payload, long systemId, params long[] factions)
+    {
+        var system = SkillPlanWire.Message(payload, 1)!.Value;
+        Assert.Equal(systemId, SkillPlanWire.VarintOf(system, 1));
+        var scores = ProtoReader.Fields(payload).Where(field => field.Number == 2).ToArray();
+        Assert.Equal(factions.Length, scores.Length);
+        for (var index = 0; index < factions.Length; index++)
+        {
+            var score = scores[index].Bytes;
+            Assert.Equal(factions[index], SkillPlanWire.VarintOf(SkillPlanWire.Message(score, 1)!.Value, 1));
+            Assert.Equal(0L, SkillPlanWire.VarintOf(score, 2));
+            Assert.Equal(0L, SkillPlanWire.VarintOf(score, 3));
+        }
+    }
 
     [Theory]
     [InlineData("eve_public.achievement.category.api.GetRequest", "eve_public.achievement.category.api.GetResponse")]
@@ -461,6 +529,55 @@ public sealed class PublicGatewayTests
         Assert.Equal(200u, response.Status);
         Assert.Equal("eve_public.entitlement.character.GetAllResponse", response.TypeName);
         Assert.Empty(response.Payload);
+    }
+
+    [PgFact]
+    public async Task Host_gateway_serves_definition_downloads_and_reads_faction_activity_from_occupation_state()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var systemId = FwWarzones.SystemsOf(FwWarzones.AmarrMinmatar)[0];
+        var store = new FwStore(rig.Source, rig.FactionWarfareSchema);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await store.SeedSystemsAsync(connection, transaction,
+                [new FwSystem(systemId, FwWarzones.AmarrMinmatar, FwFactions.AmarrEmpire, 0, 0, 0)]);
+            await store.SetOccupierAsync(connection, transaction, systemId, FwFactions.MinmatarRepublic, rig.NowUnixMs);
+            await transaction.CommitAsync();
+        }
+
+        await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway);
+        var scores = await SendOneAsync(server.Port, "eve_public.faction.activity.GetSolarSystemScoresRequest",
+            character, Message(1, Varint(1, systemId)));
+        Assert.Equal(200u, scores.Status);
+        Assert.Equal("eve_public.faction.activity.GetSolarSystemScoresResponse", scores.TypeName);
+        AssertActivityScores(scores.Payload, systemId, FwFactions.MinmatarRepublic, FwFactions.AmarrEmpire);
+
+        using var key = System.Security.Cryptography.RSA.Create(2048);
+        var certificateRequest = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=localhost", key, System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var created = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        using var certificate = LoadedAsTheHostLoadsIt(created);
+        await using var cdn = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway, certificate: certificate);
+        using var httpHandler = new SocketsHttpHandler();
+        httpHandler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+        using var http = new HttpClient(httpHandler) { DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact };
+        foreach (var prefix in new[] { "eve_public.achievement.definition.api.cdn", "eve_public.cosmetic.character.title.definition.api" })
+        {
+            var answer = await SendOneAsync(server.Port, prefix + ".GetLatestRequest", null, Varint(2, 1));
+            Assert.Equal(200u, answer.Status);
+            Assert.Equal(prefix + ".GetLatestResponse", answer.TypeName);
+            var checkpoint = SkillPlanWire.Message(answer.Payload, 1)!.Value;
+            var url = new UriBuilder(SkillPlanWire.StringOf(checkpoint, 1)) { Port = cdn.Port }.Uri;
+            using var download = await http.GetAsync(url);
+            Assert.Equal(HttpVersion.Version11, download.Version);
+            Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+            var asset = await download.Content.ReadAsByteArrayAsync();
+            Assert.NotEmpty(asset);
+            Assert.Equal((long)Crc32(asset), SkillPlanWire.VarintOf(SkillPlanWire.Message(checkpoint, 3)!.Value, 1));
+        }
     }
 
     [PgFact]

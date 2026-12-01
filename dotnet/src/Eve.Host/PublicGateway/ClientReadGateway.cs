@@ -44,6 +44,7 @@ internal static class ClientReadGateway
 
         foreach (var (name, handler) in MapTagsGateway.Handlers(clientBuild))
             handlers[name] = handler;
+        DefinitionGateway.Register(handlers);
         return handlers;
     }
 
@@ -105,53 +106,18 @@ internal static class ClientReadGateway
 /// </summary>
 internal static class MapTagsGateway
 {
-    public const string AssetPath = "/elysian-eve/map-tags/latest.maptags";
-
-    private static readonly byte[] EmptyAsset = EmptyUniverseBuilder.Build();
-    private static readonly uint EmptyAssetCrc = Crc32(EmptyAsset);
-
-    public static byte[] Asset => EmptyAsset;
+    public static GatewayCdnAsset Asset { get; } = new("/elysian-eve/map-tags/latest.maptags", EmptyUniverseBuilder.Build());
 
     public static IReadOnlyDictionary<string, GatewayHandler> Handlers(long clientBuild)
     {
-        GatewayHandler handler = (request, _) =>
-        {
-            var responseType = "eve_public.space.api.cdn.GetUpdateResponse";
-            if (string.IsNullOrWhiteSpace(request.PublicHost) || Uri.CheckHostName(request.PublicHost) == UriHostNameType.Unknown)
-                return Task.FromResult(new GatewayAnswer(400, "request host is unavailable", responseType, []));
-
-            var url = new UriBuilder(Uri.UriSchemeHttps, request.PublicHost) { Path = AssetPath }.Uri.AbsoluteUri;
-            var version = new ProtoWriter();
-            version.Uint(1, 1);
-            version.String(5, clientBuild.ToString(CultureInfo.InvariantCulture));
-            var checksum = new ProtoWriter();
-            checksum.Uint(1, EmptyAssetCrc);
-            var checkpoint = new ProtoWriter();
-            checkpoint.String(1, url);
-            checkpoint.Message(2, version.ToArray());
-            checkpoint.Message(3, checksum.ToArray());
-            var payload = new ProtoWriter();
-            payload.Message(1, checkpoint.ToArray());
-            return Task.FromResult(new GatewayAnswer(200, "", responseType, payload.ToArray()));
-        };
+        var handler = Asset.Checkpoint("eve_public.space.api.cdn.GetUpdateResponse",
+            buildTag: clientBuild.ToString(CultureInfo.InvariantCulture));
 
         return new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)
         {
             ["eve_public.space.api.cdn.GetUpdateRequest"] = handler,
             ["eve_public.space.api.cdn.requests_pb2.GetUpdateRequest"] = handler,
         };
-    }
-
-    private static uint Crc32(ReadOnlySpan<byte> data)
-    {
-        var crc = uint.MaxValue;
-        foreach (var value in data)
-        {
-            crc ^= value;
-            for (var bit = 0; bit < 8; bit++)
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
-        }
-        return ~crc;
     }
 
     /// <summary>Builds the empty eve_public.map.Universe root with its regions, constellations and systems vectors.</summary>

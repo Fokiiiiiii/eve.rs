@@ -18,6 +18,41 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceSessions
 {
+    public ILookup<long, ActiveModuleEffect>? ActiveEffects(ClientSession session, long shipId) =>
+        _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && ReferenceEquals(pilot.Session, session)
+        && pilot.ShipId == shipId && !pilot.EffectCycles.IsEmpty
+            ? pilot.EffectCycles.ToLookup(entry => entry.Key.ModuleId, entry => entry.Value)
+            : null;
+
+    private static void TrackModuleEffect(Pilot pilot, IReadOnlyList<PyValue> args)
+    {
+        if (args.Count < 9 || args[5] is not PyTuple { Items.Count: >= 7 } environment
+            || ReadEffectInteger(environment.Items[2]) != pilot.ShipId)
+            return;
+        var moduleId = ReadEffectInteger(args[0]);
+        var effect = ReadEffectInteger(args[1]);
+        if (moduleId <= 0 || effect is <= 0 or > int.MaxValue)
+            return;
+        var effectId = (int)effect;
+        if (ReadEffectInteger(args[4]) == 0)
+        {
+            pilot.EffectCycles.TryRemove((moduleId, effectId), out _);
+            return;
+        }
+
+        // RefreshItemEffects expects the first seven environment fields, with timing at offsets 7 through 9.
+        var state = Py.Tuple([.. environment.Items.Take(7), args[6], args[7], args[8]]);
+        pilot.EffectCycles[(moduleId, effectId)] = new ActiveModuleEffect(effectId, state);
+    }
+
+    private static long ReadEffectInteger(PyValue value) => value switch
+    {
+        PyInt integer => integer.Value,
+        PyLong integer => integer.Value,
+        PyBool flag => flag.Value ? 1 : 0,
+        _ => 0,
+    };
+
     /// <summary>The Warp Disruption Field Generator's group (SDE 899; the effect <c>warpDisruptSphere</c>).</summary>
     private const int WarpDisruptFieldGeneratorGroup = 899;
 

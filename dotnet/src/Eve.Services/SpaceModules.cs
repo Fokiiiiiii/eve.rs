@@ -1,3 +1,5 @@
+using Eve.Marshal;
+
 namespace Eve.Services;
 
 /// <summary>
@@ -28,6 +30,8 @@ public sealed record ModuleResult(bool Ok, string? Reason = null, int ModuleType
 /// <summary>What the dogma service asks of space for the modules of the ship a session flies.</summary>
 public interface ISpaceModules
 {
+    ILookup<long, ActiveModuleEffect>? ActiveEffects(ClientSession session, long shipId) => null;
+
     /// <summary>Starts an effect of a fitted module (<c>Activate(itemID, effectName, target, repeat)</c>); null when the session has no ship in space.</summary>
     /// <summary>Starts an effect of a module; <paramref name="aim"/> is the point a point-targeted effect is aimed at (an offset from the ship), or null.</summary>
     Task<ModuleResult?> ActivateAsync(ClientSession session, long moduleId, string effectName, long targetId, int repeat, CancellationToken cancellationToken, IReadOnlyList<double>? aim = null, IReadOnlyList<double>? aimEnd = null);
@@ -57,6 +61,9 @@ public interface ISpaceModules
     /// <summary>Takes a module's repair out of the ones under way (<c>StopModuleRepair</c>); null when the module is not being repaired.</summary>
     Task<ModuleRepairRecord?> EndRepairAsync(ClientSession session, long moduleId, CancellationToken cancellationToken);
 }
+
+/// <summary>The seven environment fields followed by the simulation's cycle start, duration, and repeat.</summary>
+public sealed record ActiveModuleEffect(int EffectId, PyTuple State);
 
 /// <summary>The answer to a repair start: the modules whose repair started, those short of nanite repair paste, and those refused.</summary>
 public sealed record ModuleRepairStart(IReadOnlyList<long> Started, IReadOnlyList<long> MissingPaste, IReadOnlyList<long> Failed);

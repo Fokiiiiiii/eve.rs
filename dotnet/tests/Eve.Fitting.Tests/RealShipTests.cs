@@ -51,6 +51,27 @@ public class RealShipTests
     private static void Fit(DogmaWorld world, int type, int flag, long id) => world.Add(new DogmaItem(id, type, CharId, Ship, flag, ItemState.Online));
 
     [PgFact]
+    public async Task The_capital_armor_repairer_fits_a_dreadnought_but_not_a_frigate()
+    {
+        const int rifter = 587, revelation = 19720, capitalArmorRepairer = 20701;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(PgFactAttribute.Url!));
+        var statics = await DogmaStatic.LoadAsync(new SdeReader(source));
+        await statics.EnsureTypesAsync([rifter, revelation, capitalArmorRepairer]);
+
+        FitError? FitOn(int shipType)
+        {
+            var world = new DogmaWorld(statics, CharId, Ship);
+            world.Add(new DogmaItem(Ship, shipType, CharId, Station, 4));
+            var module = new DogmaItem(Ship + 1, capitalArmorRepairer, CharId, Station, 4);
+            world.Add(module);
+            return FittingRules.Check(world, statics, Ship, module, Slots.LowFirst)?.Error;
+        }
+
+        Assert.Equal(FitError.ModuleTooBig, FitOn(rifter));
+        Assert.Null(FitOn(revelation));
+    }
+
+    [PgFact]
     public async Task The_starter_modules_of_an_Ibis_fit_where_the_game_puts_them()
     {
         var (world, statics) = await ShipAsync();

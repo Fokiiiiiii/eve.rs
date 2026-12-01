@@ -108,6 +108,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
 
         /// <summary>The effects the pilot's modules run, as asked and as the simulation holds them (<see cref="RunningModule"/>): a refresh rebuilds them.</summary>
         public ConcurrentDictionary<long, RunningModule> RunningModules { get; } = new();
+        public ConcurrentDictionary<(long ModuleId, int EffectId), ActiveModuleEffect> EffectCycles { get; } = new();
         public object ModuleLifecycleSync { get; } = new();
 
         /// <summary>The module repairs under way (nanite paste): what each began with. Ended by a stop, or by the pilot leaving the ship (<see cref="CancelRepairsAsync"/>).</summary>
@@ -1512,6 +1513,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     {
         var tuple = MarshalCodec.Decode(notify.Args) as PyTuple;
         var args = tuple?.Items ?? [];
+        if (notify.Name == "OnGodmaShipEffect" && _pilots.TryGetValue(notify.SessionId, out var pilot))
+            TrackModuleEffect(pilot, args);
         if (notify.Name == "OnTarget" && tuple is { Items.Count: > 0 })
         {
             var action = JsSemantics.StringValue(args[0]);
@@ -1598,6 +1601,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 _npcShips.TryRemove(shipId, out _);
         _spawned.Clear();
         _warping.Clear();
+        foreach (var pilot in _pilots.Values)
+            pilot.EffectCycles.Clear();
         ForgetMutadaptiveSpools();
 
         var abyssal = new List<(AbyssalSimulationParticipantLost Participant, Pilot? Pilot, AbyssalOfflineResident? Offline)>();

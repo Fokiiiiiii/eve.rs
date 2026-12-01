@@ -180,8 +180,10 @@ public sealed partial class DogmaIMService(
         }
         var syncCharacter = wantCharacter || (wantShip && !wantCharacter);
         var brain = syncCharacter ? _info.BuildBrain(snapshot) : null;
+        var docked = call.Session.DockedLocationId is not null;
         var answer = _info.GetAllInfo(snapshot, wantCharacter, wantShip, wantStructure, fileTime,
-            docked: call.Session.DockedLocationId is not null, brain: brain, dockedStructureHull: structureHull);
+            docked: docked, brain: brain, dockedStructureHull: structureHull,
+            activeEffects: wantShip && !docked ? modules?.ActiveEffects(call.Session, snapshot.Ship.Id) : null);
         if (syncCharacter)
         {
             // sent after the answer: the client has the character before it is told how the character's attributes came to be
@@ -358,6 +360,8 @@ public sealed partial class DogmaIMService(
         if (health is not null && await health.ConditionAsync(call.Session, call.Cancellation) is { } live)
             snapshot = snapshot.WithCondition(new ShipCondition(live.Damage, live.Charge, live.ShieldCharge, live.ArmorDamage, snapshot.Condition.Incapacitated));
         var itemKey = call.Arg(0) is PyNone ? InventoryWire.Id(snapshot.Ship.Id) : call.Arg(0);
-        return _info.ItemInfo(snapshot, itemKey, Py.FileTimeFromUnixMs(nowUnixMs()), call.Session.DockedLocationId is not null);
+        var docked = call.Session.DockedLocationId is not null;
+        return _info.ItemInfo(snapshot, itemKey, Py.FileTimeFromUnixMs(nowUnixMs()), docked,
+            docked ? null : modules?.ActiveEffects(call.Session, snapshot.Ship.Id));
     }
 }

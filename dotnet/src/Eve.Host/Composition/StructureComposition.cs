@@ -236,7 +236,8 @@ internal sealed partial class CharacterServicesComposition
     {
 
         structureControlReadModel = new StructureControlReadModel(source, structureStore, structurePilots, items, modules, dogma,
-            (characterId, structureId, setting, token) => structureDirectoryReadModel.CharacterHasSettingAsync(characterId, structureId, setting, token));
+            (characterId, structureId, setting, token) => structureDirectoryReadModel.CharacterHasSettingAsync(characterId, structureId, setting, token),
+            solarSystems);
         SetupStructureModules();
         var rules = await StructureRulesSource.LoadAsync(sde);
         var refineryTypeIds = await PersistenceMarketStructureDirectory.ReadRefineryTypeIdsAsync(sde);

@@ -113,6 +113,9 @@ public static class ShipErrors
                     : "This ship has no launcher hardpoints.");
             case FitError.SlotOccupied:
                 return Notify("That fitting slot is already occupied.");
+            case FitError.ModuleTooBig:
+                return MachoErrors.ThrowUserError("ModuleFitFailed", ("moduleName", new PyInt(refused.ModuleTypeId)),
+                    ("reason", new PyStr("This module is too large for this ship.")));
             case FitError.MaxGroupFitted:
                 return MachoErrors.ThrowUserError(
                     "CantFitTooManyByGroup",

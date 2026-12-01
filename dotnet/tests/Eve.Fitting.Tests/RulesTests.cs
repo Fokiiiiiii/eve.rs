@@ -69,6 +69,27 @@ public class RulesTests
         world.Add(new DogmaItem(id, type, Char, ShipId, flag, ItemState.Offline));
     }
 
+    [Theory]
+    [InlineData(25, 6, 3500, true)]    // Frigate: the boundary is inclusive.
+    [InlineData(25, 6, 4000, false)]
+    [InlineData(513, 6, 4000, false)]  // Freighter
+    [InlineData(485, 6, 4000, true)]   // Dreadnought
+    [InlineData(5120, 6, 4000, true)]  // Command Carrier
+    [InlineData(1657, 65, 4000, true)] // Citadel
+    public void Oversize_modules_only_fit_on_capitals_and_structures(int group, int category, double volume, bool fits)
+    {
+        var statics = new DogmaStatic(Attributes, BuiltInEffects.Merge([]),
+        [
+            new TypeDef(ShipType, group, category, new Dictionary<int, double> { [12] = 1 }, []),
+            Module(LowModule, 62, 7, new Dictionary<int, double> { [161] = volume }, 11),
+        ], capitalShipGroups: new HashSet<int> { 485, 5120 });
+        var (world, _) = Ship(statics: statics);
+        var candidate = Candidate(world, LowModule);
+
+        Assert.Equal(fits ? (FitError?)null : FitError.ModuleTooBig, Why(world, statics, candidate, Slots.LowFirst));
+        Assert.Equal(fits ? (int?)Slots.LowFirst : null, FittingRules.FirstFreeSlot(world, statics, ShipId, candidate));
+    }
+
     [Fact]
     public void Charge_capacity_matches_the_clients_rounding_at_binary_float_boundaries()
     {

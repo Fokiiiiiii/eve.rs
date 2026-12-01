@@ -22,6 +22,7 @@ public enum FitError
     NoLauncherHardpoints,
     NotEnoughCpu,
     NotEnoughPower,
+    ModuleTooBig,
 }
 
 /// <summary>A refusal, with the numbers the message about it names (the skill and its levels, how many are fitted of how many allowed...).</summary>
@@ -38,6 +39,9 @@ public sealed record FitFailure(FitError Error, IReadOnlyDictionary<string, doub
 public static class FittingRules
 {
     private const int ChargeCategory = 8;
+    private const int StructureCategory = 65;
+    private const int Volume = 161;
+    private const double MaxNonCapitalModuleVolume = 3500;
 
     private const int TurretFittedEffect = BuiltInEffects.TurretFitted;
     private const int LauncherFittedEffect = BuiltInEffects.LauncherFitted;
@@ -219,6 +223,12 @@ public static class FittingRules
         if (type.Attributes.TryGetValue(StrategicCruisers.FitsToShipTypeAttribute, out var fitsToShip) && (int)fitsToShip > 0 && (int)fitsToShip != ship.TypeId)
         {
             return FitFailure.Of(FitError.InvalidShipType);
+        }
+        // Capital combat and industrial groups are exempt; freighters and jump freighters are not.
+        if (type.Attributes.GetValueOrDefault(Volume) > MaxNonCapitalModuleVolume && shipType.CategoryId != StructureCategory
+            && !statics.IsCapitalShipGroup(shipType.GroupId))
+        {
+            return FitFailure.Of(FitError.ModuleTooBig);
         }
 
         var maxType = (int)world.Get(candidate.Id, MaxTypeFitted);

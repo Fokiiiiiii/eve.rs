@@ -10,6 +10,7 @@ using Eve.Sde;
 using Eve.Ships;
 using Eve.Skills;
 using Eve.Structures;
+using Eve.Universe;
 using Npgsql;
 
 namespace Eve.Host.Tests;
@@ -61,7 +62,8 @@ public sealed class StructureControlReadModelTests
             var ships = new CharacterShips(source, statics, characters, items, skills, modules);
             const long structureId = 8_300_001, corporation = 1_000_001, station = 60_015_249;
             const int system = 30_000_142, astrahus = 35_832, standupNeutralizer = 35_925;
-            long character, personalId, onlineId, offlineId, foreignId;
+            const int missileLauncher = 35_921, missile = 37_843, missilePrecisionRig = 37_216, explosionVelocity = 653;
+            long character, personalId, onlineId, offlineId, foreignId, launcherId, chargeId, rigId;
             StructurePilotRecord pilot;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
@@ -79,7 +81,12 @@ public sealed class StructureControlReadModelTests
                 onlineId = await items.CreateAsync(connection, transaction, new NewItem(standupNeutralizer, corporation, structureId, 27, 1, true));
                 offlineId = await items.CreateAsync(connection, transaction, new NewItem(standupNeutralizer, corporation, structureId, 28, 1, true));
                 foreignId = await items.CreateAsync(connection, transaction, new NewItem(standupNeutralizer, character, structureId, 29, 1, true));
+                launcherId = await items.CreateAsync(connection, transaction, new NewItem(missileLauncher, corporation, structureId, Slots.HighFirst + 3, 1, true));
+                chargeId = await items.CreateAsync(connection, transaction, new NewItem(missile, corporation, structureId, Slots.HighFirst + 3, 1, false));
+                rigId = await items.CreateAsync(connection, transaction, new NewItem(missilePrecisionRig, corporation, structureId, Slots.RigFirst, 1, true));
                 await modules.SetAsync(connection, transaction, onlineId, ItemState.Online);
+                await modules.SetAsync(connection, transaction, launcherId, ItemState.Online);
+                await modules.SetAsync(connection, transaction, rigId, ItemState.Online);
                 var acquired = await pilots.AcquireAsync(connection, transaction,
                     new StructurePilotRequest(structureId, character, 33, personalId, station, false), false);
                 Assert.Equal(StructurePilotAcquireStatus.Acquired, acquired.Status);
@@ -88,17 +95,26 @@ public sealed class StructureControlReadModelTests
             }
             var personal = Assert.IsType<ShipSnapshot>(await ships.LoadAsync(character));
             var allowed = true;
-            var reader = new StructureControlReadModel(source, structures, pilots, items, modules, statics,
-                (_, _, _, _) => ValueTask.FromResult(allowed));
+            StructureControlReadModel Reader(double security) => new(source, structures, pilots, items, modules, statics,
+                (_, _, _, _) => ValueTask.FromResult(allowed),
+                new SolarSystemCatalog([new SolarSystemInfo(system, "", 20_000_020, 10_000_002, security)]));
+            var reader = Reader(0.4);
             var session = Session(character, 33, structureId);
             var inventory = Assert.IsType<Eve.Services.Inventory.ControlledStructureInventory>(await reader.InventoryAsync(session, structureId, default));
             Assert.Equal((structureId, astrahus, corporation, (long)system),
                 (inventory.Structure.Id, inventory.Structure.TypeId, inventory.Structure.OwnerId, inventory.Structure.LocationId));
-            Assert.Equal(new[] { onlineId, offlineId }, inventory.Contents.Select(item => item.Id));
+            Assert.Equal(new[] { onlineId, offlineId, launcherId, chargeId, rigId }, inventory.Contents.Select(item => item.Id));
             Assert.DoesNotContain(inventory.Contents, item => item.Id == foreignId);
             var dogma = Assert.IsType<ShipSnapshot>(await reader.DogmaAsync(session, personal, default));
             Assert.Equal(structureId, dogma.Ship.Id);
             Assert.Equal(structureId, dogma.World.StructureId);
+            // The rig scales the loaded charge's explosion velocity with the security of the structure's system.
+            var unmodifiedVelocity = statics.Type(missile)!.Attributes[explosionVelocity];
+            Assert.Equal(unmodifiedVelocity * 1.36, dogma.World.Get(chargeId, explosionVelocity), 9);
+            var highSec = Assert.IsType<ShipSnapshot>(await Reader(0.45).DogmaAsync(session, personal, default));
+            Assert.Equal(unmodifiedVelocity * 1.30, highSec.World.Get(chargeId, explosionVelocity), 9);
+            var nullSec = Assert.IsType<ShipSnapshot>(await Reader(0).DogmaAsync(session, personal, default));
+            Assert.Equal(unmodifiedVelocity * 1.36, nullSec.World.Get(chargeId, explosionVelocity), 9);
             Assert.Equal(personal.Skills, dogma.Skills);
             Assert.Equal(personal.TotalSkillPoints, dogma.TotalSkillPoints);
             foreach (var skill in structureSkills)

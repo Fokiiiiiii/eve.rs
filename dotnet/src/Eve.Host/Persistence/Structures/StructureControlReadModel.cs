@@ -6,6 +6,7 @@ using Eve.Services;
 using Eve.Services.Inventory;
 using Eve.Ships;
 using Eve.Structures;
+using Eve.Universe;
 using Npgsql;
 
 namespace Eve.Host;
@@ -14,8 +15,11 @@ namespace Eve.Host;
 public sealed class StructureControlReadModel(
     NpgsqlDataSource source, StructureStore structures, StructurePilotStore pilots,
     PgItemStore items, PgModuleStateStore modules, DogmaStatic statics,
-    Func<long, long, long, CancellationToken, ValueTask<bool>> hasSetting)
+    Func<long, long, long, CancellationToken, ValueTask<bool>> hasSetting,
+    SolarSystemCatalog? systems = null)
 {
+    private const int HiSecModifier = 2355, LowSecModifier = 2356, NullSecModifier = 2357, SecurityModifier = 2358;
+
     public async ValueTask<ControlledStructureInventory?> InventoryAsync(
         ClientSession session, long structureId, CancellationToken cancellationToken)
     {
@@ -65,8 +69,22 @@ public sealed class StructureControlReadModel(
         foreach (var attribute in ShipSnapshot.LearningAttributes)
             world.SetValue(character, attribute, personal.World.Get(character, attribute));
         world.Add(ItemDogma.Of(ship, character, ship.LocationId, ship.Flag));
+        var securityAttribute = systems?.Get(read.Record.SolarSystemId) is { } system
+            ? Security.ClassFromLevel(system.Security) switch
+            {
+                SecurityClass.ZeroSec => NullSecModifier,
+                SecurityClass.LowSec => LowSecModifier,
+                _ => HiSecModifier,
+            }
+            : (int?)null;
         foreach (var module in fitted)
+        {
             world.Add(ItemDogma.Of(module, character, structureId, module.Flag, states[module.Id], mutations.GetValueOrDefault(module.Id)));
+            if (securityAttribute is { } attribute && Slots.FamilyOfFlag(module.Flag) == SlotFamily.Rig
+                && statics.Type(module.TypeId)!.Attributes is { } attributes && attributes.ContainsKey(SecurityModifier)
+                && attributes.TryGetValue(attribute, out var multiplier))
+                world.SetValue(module.Id, SecurityModifier, multiplier);
+        }
         foreach (var charge in charges)
         {
             world.Add(ItemDogma.Of(charge, character, structureId, charge.Flag, mutation: mutations.GetValueOrDefault(charge.Id)));

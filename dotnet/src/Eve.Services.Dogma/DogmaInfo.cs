@@ -1,5 +1,6 @@
 using Eve.Dogma;
 using Eve.Marshal;
+using Eve.Services;
 using Eve.Ships;
 using Eve.Services.Ships;
 
@@ -150,12 +151,17 @@ public sealed class DogmaInfo(DogmaStatic statics)
 
     private static double Round6(double value) => Math.Round(value, 6, MidpointRounding.AwayFromZero);
 
-    private PyValue ModuleInfo(ShipSnapshot s, Eve.Inventory.Item module, long now)
+    private PyValue ModuleInfo(ShipSnapshot s, Eve.Inventory.Item module, long now, ILookup<long, ActiveModuleEffect>? activeEffects)
     {
-        var running = s.World.Item(module.Id) is { State: >= ItemState.Online }
-            ? new PyDict([new(new PyInt(BuiltInEffects.Online), DogmaWire.RunningEffect(module.Id, s.Character.Id, s.Ship.Id, BuiltInEffects.Online, now))])
-            : new PyDict([]);
-        return DogmaWire.ItemInfo(module.Id, Row(RowOf(module, statics.Type(module.TypeId)), false), running, DogmaWire.Attributes(ModuleAttributes(s, module.Id)), now);
+        var online = s.World.Item(module.Id) is { State: >= ItemState.Online };
+        KeyValuePair<PyValue, PyValue> Online() => new(new PyInt(BuiltInEffects.Online),
+            DogmaWire.RunningEffect(module.Id, s.Character.Id, s.Ship.Id, BuiltInEffects.Online, now));
+        IReadOnlyList<KeyValuePair<PyValue, PyValue>> running = activeEffects?.Contains(module.Id) == true
+            ? [.. (online ? new[] { Online() } : []),
+                .. activeEffects[module.Id].Where(effect => effect.EffectId != BuiltInEffects.Online)
+                    .Select(effect => new KeyValuePair<PyValue, PyValue>(new PyInt(effect.EffectId), effect.State))]
+            : online ? [Online()] : [];
+        return DogmaWire.ItemInfo(module.Id, Row(RowOf(module, statics.Type(module.TypeId)), false), new PyDict(running), DogmaWire.Attributes(ModuleAttributes(s, module.Id)), now);
     }
 
     /// <summary>The key the client knows a charge in a slot by: the ship, the slot's flag and the type of the charge.</summary>
@@ -173,14 +179,14 @@ public sealed class DogmaInfo(DogmaStatic statics)
         return DogmaWire.ItemInfo(0, invItem, new PyDict([]), DogmaWire.Attributes(attributes), now, key);
     }
 
-    private PyValue ShipInfo(ShipSnapshot s, long now, bool docked, IReadOnlyDictionary<int, double> shipAttributes)
+    private PyValue ShipInfo(ShipSnapshot s, long now, bool docked, IReadOnlyDictionary<int, double> shipAttributes, ILookup<long, ActiveModuleEffect>? activeEffects)
     {
         var entries = new List<KeyValuePair<PyValue, PyValue>>
         {
             new(InventoryWire.Id(s.Ship.Id), DogmaWire.ItemInfo(
                 s.Ship.Id, Row(RowOf(s.Ship, statics.Type(s.Ship.TypeId)), false), new PyDict([]), DogmaWire.Attributes(shipAttributes), now)),
         };
-        entries.AddRange(s.Fitted.Select(m => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(m.Id), ModuleInfo(s, m, now))));
+        entries.AddRange(s.Fitted.Select(m => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(m.Id), ModuleInfo(s, m, now, activeEffects))));
         // a charge in a slot is known to the client by a key of its own, and, in a station, by its item too (in space the item is not told)
         if (docked)
         {
@@ -195,7 +201,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
         DogmaWire.ItemInfo(s.Character.Id, Row(CharacterRow(s), true), new PyDict([]), DogmaWire.Attributes(attributes), now);
 
     /// <summary>The item data the client asks for after an inventory change: a ship, character, fitted module or loaded charge.</summary>
-    public PyValue ItemInfo(ShipSnapshot s, PyValue itemKey, long fileTime, bool docked)
+    public PyValue ItemInfo(ShipSnapshot s, PyValue itemKey, long fileTime, bool docked, ILookup<long, ActiveModuleEffect>? activeEffects = null)
     {
         static long? Id(PyValue value) => value switch { PyInt i => i.Value, PyLong l => l.Value, _ => null };
         var itemId = Id(itemKey);
@@ -209,7 +215,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
         }
         if (s.Fitted.FirstOrDefault(m => m.Id == itemId) is { } module)
         {
-            return ModuleInfo(s, module, fileTime);
+            return ModuleInfo(s, module, fileTime, activeEffects);
         }
         if (itemId is { } chargeId && docked && s.Charges.FirstOrDefault(c => c.Id == chargeId) is { } chargeItem)
         {
@@ -272,7 +278,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
     /// ship info asked for; a docked ship asked for on its own brings the character with it.
     /// </summary>
     public PyValue GetAllInfo(ShipSnapshot s, bool getCharInfo, bool getShipInfo, bool getStructureInfo, long fileTime,
-        bool docked = true, Brain? brain = null, Eve.Inventory.Item? dockedStructureHull = null)
+        bool docked = true, Brain? brain = null, Eve.Inventory.Item? dockedStructureHull = null, ILookup<long, ActiveModuleEffect>? activeEffects = null)
     {
         var shipAttributes = getShipInfo ? ShipAttributes(s) : null;
         var controlled = s.World.StructureId == s.Ship.Id;
@@ -294,7 +300,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
             ("shipModifiedCharAttribs", getShipInfo ? CharacterInfo(s, ShipModifiedCharacterAttributes(s), fileTime) : PyNone.Instance),
             ("structureInfo", structureInfo),
             ("locationInfo", new PyDict([])),
-            ("shipInfo", getShipInfo ? ShipInfo(s, fileTime, docked, shipAttributes!) : new PyDict([])),
+            ("shipInfo", getShipInfo ? ShipInfo(s, fileTime, docked, shipAttributes!, activeEffects) : new PyDict([])),
             ("activeShipID", InventoryWire.Id(s.Ship.Id)),
             ("shipState", getShipInfo ? ShipState(s, shipAttributes!, fileTime) : PyNone.Instance),
             ("charInfo", includeCharacter

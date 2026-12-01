@@ -15,6 +15,7 @@ public sealed class DogmaStatic
 
     /// <summary>The attributes every type has from its own record, not from its dogma: mass, capacity, volume, radius.</summary>
     public static readonly (int Attribute, string Field)[] IntrinsicAttributes = [(4, "mass"), (38, "capacity"), (161, "volume"), (162, "radius")];
+    private const int CapitalShipsTypeList = 77;
 
     private readonly SdeReader? _sde;
     /// <summary>The compressed gas types by name, read once: a cloud's yield is looked up by name when its material is not in the SDE.</summary>
@@ -29,11 +30,13 @@ public sealed class DogmaStatic
         Dictionary<int, string> CategoryNames,
         Dictionary<int, string> FactionNames,
         Dictionary<string, int> AttributeIdsByName,
-        FrozenSet<int> AcademyTypeIds);
+        FrozenSet<int> AcademyTypeIds,
+        IReadOnlySet<int> CapitalShipGroups);
 
     private volatile DogmaTables _tables;
 
-    public DogmaStatic(IEnumerable<AttributeDef> attributes, IEnumerable<EffectDef> effects, IEnumerable<TypeDef> types, SdeReader? sde = null, IReadOnlyDictionary<int, int>? categoryOfGroup = null, IReadOnlyDictionary<int, string>? groupNames = null, IReadOnlyDictionary<int, string>? categoryNames = null, IReadOnlyDictionary<int, string>? factionNames = null, IReadOnlySet<int>? missileLauncherGroups = null, IReadOnlySet<int>? academyTypeIds = null)
+    public DogmaStatic(IEnumerable<AttributeDef> attributes, IEnumerable<EffectDef> effects, IEnumerable<TypeDef> types, SdeReader? sde = null, IReadOnlyDictionary<int, int>? categoryOfGroup = null, IReadOnlyDictionary<int, string>? groupNames = null, IReadOnlyDictionary<int, string>? categoryNames = null, IReadOnlyDictionary<int, string>? factionNames = null, IReadOnlySet<int>? missileLauncherGroups = null, IReadOnlySet<int>? academyTypeIds = null,
+        IReadOnlySet<int>? capitalShipGroups = null)
     {
         var typeTable = new ConcurrentDictionary<int, TypeDef>();
         foreach (var type in types)
@@ -53,7 +56,8 @@ public sealed class DogmaStatic
                 .Where(a => a.Name.Length > 0)
                 .GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase),
-            academyTypeIds?.ToFrozenSet() ?? FrozenSet<int>.Empty);
+            academyTypeIds?.ToFrozenSet() ?? FrozenSet<int>.Empty,
+            capitalShipGroups ?? new HashSet<int>());
         _sde = sde;
         MissileLauncherGroups = missileLauncherGroups ?? new HashSet<int>();
     }
@@ -96,7 +100,8 @@ public sealed class DogmaStatic
             _tables.CategoryNames,
             _tables.FactionNames,
             MissileLauncherGroups,
-            _tables.AcademyTypeIds);
+            _tables.AcademyTypeIds,
+            _tables.CapitalShipGroups);
     }
 
     /// <summary>
@@ -115,6 +120,9 @@ public sealed class DogmaStatic
     public TypeDef? Type(int typeId) => _tables.Types.GetValueOrDefault(typeId);
 
     public bool IsAcademyType(int typeId) => _tables.AcademyTypeIds.Contains(typeId);
+
+    /// <summary>Whether the SDE's Capital Ships type list includes this hull group.</summary>
+    public bool IsCapitalShipGroup(int groupId) => _tables.CapitalShipGroups.Contains(groupId);
 
     /// <summary>The English name of a group (an empty string when the data has none).</summary>
     public string GroupName(int groupId) => _tables.GroupNames.GetValueOrDefault(groupId, "");
@@ -413,7 +421,11 @@ public sealed class DogmaStatic
             .Where(row => row.Doc.TryGetProperty("includedTypeIDs", out var ids) && ids.ValueKind == JsonValueKind.Array)
             .SelectMany(row => row.Doc.GetProperty("includedTypeIDs").EnumerateArray().Select(id => id.GetInt32()))
             .ToFrozenSet();
-        return new DogmaStatic(attributes, BuiltInEffects.Merge(effects), [], sde, groups, groupNames, categoryNames, factionNames, missileLaunchers, academyTypes)
+        var capitalShipGroups = (await sde.ReadAsync("typeLists", [CapitalShipsTypeList], cancellationToken))
+            .SelectMany(row => row.Doc.TryGetProperty("includedGroupIDs", out var ids) ? ids.EnumerateArray().Select(id => id.GetInt32()) : [])
+            .ToHashSet();
+        return new DogmaStatic(attributes, BuiltInEffects.Merge(effects), [], sde, groups, groupNames, categoryNames, factionNames,
+            missileLaunchers, academyTypes, capitalShipGroups)
         {
             BuffCollections = buffs,
         };

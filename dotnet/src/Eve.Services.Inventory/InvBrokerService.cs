@@ -1184,6 +1184,16 @@ public sealed partial class InvBrokerService(
     public async ValueTask<PyValue> ListIncludingContainers(ServiceCall call)
     {
         if (ContextOf(call) is not { } context || call.Session.CharacterId is not { } character) return None;
+        if (context.Kind == Kind.GlobalAssets)
+        {
+            if (context.ItemId != character) return new PyList([]);
+            // OwnedByAsync includes nested items in ID order. Only IDs from that set can have a personal asset root.
+            var owned = await items.OwnedByAsync(character, call.Cancellation);
+            var roots = await GlobalAssetRootsAsync(owned, call.Cancellation);
+            var assets = await RowsAsync(owned.Where(item => roots.ItemIds.Contains(item.Id)), call.Cancellation);
+            return new PyList([.. assets.Select(row => InventoryWire.PackedRow(row))]);
+        }
+
         var pending = new Queue<ItemRow>(await ContentsAsync(context, call.Session, call.Cancellation));
         var seen = new HashSet<long>();
         var rows = new List<ItemRow>();
@@ -1203,12 +1213,6 @@ public sealed partial class InvBrokerService(
                 pending.Enqueue(child);
         }
 
-        if (context.Kind == Kind.GlobalAssets)
-        {
-            var owned = await items.OwnedByAsync(character, call.Cancellation);
-            var roots = await GlobalAssetRootsAsync(owned, call.Cancellation);
-            rows = rows.Where(row => roots.ItemIds.Contains(row.ItemId)).ToList();
-        }
         return new PyList([.. rows.Select(row => InventoryWire.PackedRow(row))]);
     }
 

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Characters;
 using Eve.Data;
 using Eve.Dogma;
@@ -650,6 +651,9 @@ public class InvBrokerTests
         await using var rig = await Rig.CreateAsync();
         var ship = await rig.AddAsync(Rig.Cockroach, Rig.Character, Rig.Station, singleton: true);
         var cargo = await rig.AddAsync(Rig.Tritanium, Rig.Character, ship, flag: 5, quantity: 10);
+        var secondShip = await rig.AddAsync(Rig.Cockroach, Rig.Character, Rig.OtherStation, singleton: true);
+        await rig.AddAsync(Rig.Tritanium, Rig.Corporation, ship);
+        await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Character);
         var session = Rig.Session();
 
         var binding = Assert.IsType<PyTuple>(await rig.CallAsync(
@@ -665,9 +669,25 @@ public class InvBrokerTests
         Assert.Contains(Rows(await rig.CallAsync(session, "List", oid)), row => PackedItemId(row) == ship);
         Assert.Contains(Rows(await rig.CallAsync(session, "ListStationItems", oid, new PyLong(Rig.Station))),
             row => PackedItemId(row) == ship);
-        var all = Rows(await rig.CallAsync(session, "ListIncludingContainers", oid));
-        Assert.Contains(all, row => PackedItemId(row) == ship);
-        Assert.Contains(all, row => PackedItemId(row) == cargo);
+        // List has warmed the type catalog. A global search needs just the ordered owner query.
+        using (var search = new Activity("global asset search").Start())
+        {
+            int commands = 0;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (activity.ParentId == search.Id && activity.GetTagItem("db.query.text") is string)
+                        Interlocked.Increment(ref commands);
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+            var all = Rows(await rig.CallAsync(session, "ListIncludingContainers", oid));
+            Assert.Equal(new[] { ship, cargo, secondShip }, all.Select(PackedItemId));
+            Assert.Equal(1, commands);
+        }
         Assert.Equal(2, Assert.IsType<PyTuple>(await rig.CallAsync(session, "GetAssetWorth", oid)).Items.Count);
         Assert.Equal(PyNone.Instance, await rig.CallAsync(Rig.Session(id: 2), "List", oid));
     }

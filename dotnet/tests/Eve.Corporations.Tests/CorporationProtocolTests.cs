@@ -593,6 +593,57 @@ public class CorporationProtocolTests
     }
 
     [PgFact]
+    public async Task Npc_reseed_repairs_static_fields_without_rewriting_unchanged_or_player_rows()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var sde = new SdeReader(rig.Source);
+        var ids = (await sde.ReadAsync("npcCorporations")).Take(2).Select(row => row.Key).ToArray();
+        await rig.Store.SeedNpcAsync(sde);
+        var npc = (await rig.Store.GetAsync(ids[0]))!;
+
+        async Task<string> Versions(long id)
+        {
+            await using var command = rig.Source.CreateCommand($"""
+                SELECT o.xmin::text || ':' || c.xmin::text FROM {rig.CorporationSchema}.owner_names o
+                JOIN {rig.CorporationSchema}.corporations c ON c.id=o.owner_id WHERE c.id=$1
+                """);
+            command.Parameters.AddWithValue(id);
+            return Assert.IsType<string>(await command.ExecuteScalarAsync());
+        }
+
+        async Task EditAsync(string sql)
+        {
+            await using var edit = rig.Source.CreateCommand(sql);
+            edit.Parameters.AddWithValue(ids[0]);
+            edit.Parameters.AddWithValue(ids[1]);
+            await edit.ExecuteNonQueryAsync();
+        }
+        await EditAsync($"""
+            UPDATE {rig.CorporationSchema}.owner_names SET ticker_key='seed-test', is_npc=(owner_id<>$2)
+            WHERE owner_id IN ($1,$2)
+            """);
+        await EditAsync($"""
+            UPDATE {rig.CorporationSchema}.corporations SET ticker='seed-test',description='preserved',
+                is_npc=(id<>$2),member_limit=1 WHERE id IN ($1,$2)
+            """);
+        var playerVersions = await Versions(ids[1]);
+        rig.Now++;
+        await rig.ReopenStore().SeedNpcAsync(sde);
+        var refreshed = (await rig.Store.GetAsync(npc.Id))!;
+        Assert.Equal(npc.Ticker, refreshed.Ticker);
+        Assert.Equal(npc.CreatedMs, refreshed.CreatedMs);
+        Assert.Equal("preserved", refreshed.Description);
+        Assert.Equal(1, refreshed.MemberLimit);
+        await using var owner = rig.Source.CreateCommand($"SELECT ticker_key FROM {rig.CorporationSchema}.owner_names WHERE owner_id=$1");
+        owner.Parameters.AddWithValue(npc.Id);
+        Assert.Equal(npc.Ticker.Normalize().Trim().ToLowerInvariant(), await owner.ExecuteScalarAsync());
+        Assert.Equal(playerVersions, await Versions(ids[1]));
+        var npcVersions = await Versions(npc.Id);
+        await rig.Store.SeedNpcAsync(sde);
+        Assert.Equal(npcVersions, await Versions(npc.Id));
+    }
+
+    [PgFact]
     public async Task Npc_catalog_membership_and_departure_keep_the_character_faction()
     {
         await using var rig = await Rig.CreateAsync();

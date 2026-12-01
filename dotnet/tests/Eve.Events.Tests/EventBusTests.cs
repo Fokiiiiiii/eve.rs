@@ -484,7 +484,8 @@ public class EventBusTests
     public async Task Events_every_subscriber_has_read_are_purged_after_the_retention_and_unread_ones_are_kept()
     {
         await using var rig = await Rig.Create(new EventBusOptions { RetentionMs = 1000, HardRetentionMs = 100_000 });
-        rig.Bus.Subscribe("s", ["read"], Collect([]));
+        var delivered = new List<string>();
+        rig.Bus.Subscribe("s", ["read", "loss.*"], Collect(delivered));
         await rig.Bus.PumpAsync();
         await rig.Publish("read", null, "1");
         await rig.Bus.PumpAsync();
@@ -494,7 +495,15 @@ public class EventBusTests
         Assert.Equal(1, await rig.Bus.PurgeAsync());   // only the one that was read
         Assert.Equal(1, await rig.Bus.CountAsync());
         rig.Now += 200_000;
-        Assert.Equal(1, await rig.Bus.PurgeAsync());   // the hard limit takes the rest
+        await rig.Publish("loss.ship", null, "3");
+        await rig.Publish("unmatched", null, "4");
+        rig.Now += 200_000;
+        // Housekeeping can run on a different bus while the delivery process is down.
+        var (_, housekeeping) = rig.Make();
+        Assert.Equal(1, await housekeeping.PurgeAsync());
+        Assert.Equal(2, (await rig.Bus.PumpAsync()).Delivered);
+        Assert.Equal(["read:1", "read:2", "loss.ship:3"], delivered);
+        Assert.Equal(2, await housekeeping.PurgeAsync());
     }
 
     [PgFact]

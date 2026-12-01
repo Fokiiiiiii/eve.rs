@@ -95,7 +95,8 @@ internal sealed class PersistenceShipKillmailRecorder(
         if (bountyClaimed is null && occurred.CharacterId is > 0 && finalCharacter is { } hunter)
         {
             var contents = KillmailContents(occurred.Items).ToArray();
-            var sharers = await readFleetSharers(hunter.Id, cancellationToken);
+            // Only events written before the roster snapshot need the legacy lookup.
+            var sharers = occurred.BountySharers ?? await readFleetSharers(hunter.Id, cancellationToken);
             bountyClaimed = await playerBountyKills.ClaimShipLossInTransactionAsync(
                 context.Connection, context.Transaction, occurred.CharacterId.Value, occurred.ShipId, occurred.ShipTypeId,
                 contents, hunter.Id, occurred.OccurredAtMs, prices,

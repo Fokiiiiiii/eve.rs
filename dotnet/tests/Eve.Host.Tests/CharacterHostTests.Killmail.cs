@@ -249,7 +249,8 @@ public sealed partial class CharacterHostTests
         var kill = new ShipKillmailEvent(
             victimId, victim.CorporationId, victim.AllianceId ?? 0, victim.FactionId ?? 0,
             victimShipId, 587, victim.SolarSystemId, occurredAt, 44.5, attackerShipId,
-            [new ShipKillmailAttacker(attackerId, 0, 0, 0, attackerShipId, 587, 216, 44.5, null, 1)], []);
+            [new ShipKillmailAttacker(attackerId, 0, 0, 0, attackerShipId, 587, 216, 44.5, null, 1)], [],
+            BountySharers: [attackerId, killRightOwnerId]);
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
@@ -289,6 +290,9 @@ public sealed partial class CharacterHostTests
         Assert.Equal(1, await ScalarAsync(rig,
             $"SELECT count(*) FROM {rig.SchedulerSchema}.jobs WHERE kind = 'player-bounty.payout' AND key = 'player-bounty:kill:{victimShipId}'"));
         Assert.Empty(await crimewatch.KillRightsForCharacterAsync(killRightOwnerId, occurredAt + 1));
+        // No live fleet exists at delivery; the event's second recipient still has a payout.
+        Assert.Equal(1, await ScalarAsync(rig,
+            $"SELECT count(*) FROM {rig.CrimewatchSchema}.player_bounty_payouts WHERE hunter_id = {killRightOwnerId} AND amount = 6172.50"));
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("warStatisticMgr"));
         var report = await CallAsync(service,
             "GetKillMail",

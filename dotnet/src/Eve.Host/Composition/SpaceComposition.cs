@@ -343,6 +343,7 @@ internal sealed partial class CharacterServicesComposition
                     return corporation is null ? null : new BountyTaxTerms(corporation.Id, corporation.IsNpc, corporation.TaxRate);
                 });
             spaceSessions.UseBounties(bountyStore);
+            spaceSessions.ReadBountySharersAsync = FleetSharersAsync;
             spaceSessions.Ess = Ess;   // the Main Bank share of a bounty earned in an ESS system
             spaceSessions.PrepareSolarSystemForEntryAsync = (systemId, token) => PlaceEssBallAsync(sim, systemId, token);
             spaceSessions.DynamicBounties = _dynamicBounty;
@@ -718,13 +719,9 @@ internal sealed partial class CharacterServicesComposition
     }
 
     /// <summary>The characters that share a kill's bounty: the killer's fleet (all its members), or the killer alone when it has no fleet.</summary>
-    private async Task<IReadOnlyList<long>> FleetSharersAsync(long killerCharacterId, CancellationToken cancellationToken = default)
-    {
-        if (fleetStore is null || await fleetStore.FleetIdForCharacterAsync(killerCharacterId, cancellationToken) is not { } fleet
-            || await fleetStore.SnapshotAsync(fleet, cancellationToken) is not { } snapshot)
-            return [killerCharacterId];
-        return [.. snapshot.Members.Select(member => member.CharacterId).Where(id => id > 0)];
-    }
+    private Task<IReadOnlyList<long>> FleetSharersAsync(long killerCharacterId, CancellationToken cancellationToken) =>
+        fleetStore?.BountySharersAsync(killerCharacterId, cancellationToken)
+            ?? Task.FromResult<IReadOnlyList<long>>([killerCharacterId]);
 
     private Task SchedulePlayerBountyPayoutAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string payoutId, CancellationToken cancellationToken) =>

@@ -419,7 +419,12 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     public EventBus? Events
     {
         get => _transitions.Events;
-        set => _transitions.Events = value;
+        set
+        {
+            if (value is not null && value != _transitions.Events)
+                value.Subscribe(NpcDeathSubscriber, [NpcDeathTopic], CompleteNpcDeathAsync, StartAt.Beginning);
+            _transitions.Events = value;
+        }
     }
 
     public TransitionRuntime Transitions => _transitions;
@@ -548,6 +553,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     catch (TimeoutException error)
     {
         _log?.Invoke(error.Message);
+    }
+    if (Interlocked.Exchange(ref _npcDeathRetries, null) is { } retries)
+    {
+        retries.Cancel();
+        retries.Dispose();
     }
     _charges.CloseAllAsync().GetAwaiter().GetResult();
 }

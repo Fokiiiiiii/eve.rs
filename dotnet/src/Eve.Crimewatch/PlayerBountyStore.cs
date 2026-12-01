@@ -201,13 +201,8 @@ public sealed class PlayerBountyStore(NpgsqlDataSource source, string schema)
         if (claim.HunterAllianceId > 0)
             await AddHunterStatAsync(connection, transaction, BountyOwnerKind.Alliance, claim.HunterAllianceId, claim.HunterCorporationId, claim.HunterAllianceId, amount, claim.NowMs, cancellationToken);
 
-        // first, and the hunter keeps the rounding. Each sharer has its own payout, credited by its own job.
-        var sharers = claim.Sharers is { Count: > 0 } listed ? listed.Prepend(claim.HunterId).Distinct().ToArray() : [claim.HunterId];
-        var each = Math.Round(amount / sharers.Length, 2, MidpointRounding.ToZero);
-        for (var index = 0; index < sharers.Length; index++)
+        foreach (var (sharer, share) in SplitPayout(amount, claim.HunterId, claim.Sharers))
         {
-            var sharer = sharers[index];
-            var share = index == 0 ? amount - each * (sharers.Length - 1) : each;
             var payoutId = sharer == claim.HunterId ? claim.PayoutId : $"{claim.PayoutId}:{sharer}";
             var commandId = sharer == claim.HunterId ? claim.CommandId : $"{claim.CommandId}:{sharer}";
             await Sql.ExecuteAsync(connection, transaction, Q(
@@ -217,6 +212,17 @@ public sealed class PlayerBountyStore(NpgsqlDataSource source, string schema)
             await schedule(connection, transaction, payoutId);
         }
         return new PlayerBountyPayoutClaim(claim.PayoutId, amount);
+    }
+
+    internal static IEnumerable<(long HunterId, decimal Amount)> SplitPayout(decimal amount, long hunterId, IReadOnlyList<long>? roster)
+    {
+        var members = roster is { Count: > 0 } ? roster.Prepend(hunterId).Distinct().ToArray() : [hunterId];
+        var cents = amount * 100m;
+        var each = decimal.Truncate(cents / members.Length);
+        yield return (hunterId, (cents - each * (members.Length - 1)) / 100m);
+        if (each > 0)
+            for (var i = 1; i < members.Length; i++)
+                yield return (members[i], each / 100m);
     }
 
     /// <summary>The payout's hunter, amount and credit command, when it is still pending (null when it is missing or paid).</summary>

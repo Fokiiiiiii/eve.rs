@@ -232,6 +232,7 @@ public sealed partial class SpaceSessions
             var killmailAttackers = abandoned.CombatLogoff
                 ? TakeKillmailAttackers(destroyed.ShipId, destroyed.KillerShipId, out damageTaken, out _)
                 : [];
+            var bountySharers = await CaptureBountySharersAsync(destroyed.KillerShipId, killmailAttackers);
             if (abandoned.CombatLogoff)
                 await _statics.EnsureTypesAsync([CharacterShips.CapsuleTypeId]);
             Func<NpgsqlConnection, NpgsqlTransaction, AbandonedShipDeath, CancellationToken, Task>? persistOfflineDeath = null;
@@ -267,7 +268,7 @@ public sealed partial class SpaceSessions
                                 character.Id, character.CorporationId, character.AllianceId ?? 0, character.FactionId ?? 0,
                                 lost.Ship.Id, lost.Ship.TypeId, abandoned.SolarSystemId, _nowUnixMs(), damageTaken,
                                 destroyed.KillerShipId, killmailAttackers, lost.KillmailItems,
-                                VictimWarFactionId: abandoned.OwnerWarFactionId),
+                                VictimWarFactionId: abandoned.OwnerWarFactionId, BountySharers: bountySharers),
                             $"ship:{lost.Ship.Id}", cancellationToken).ConfigureAwait(false);
                     }
                 };
@@ -515,6 +516,7 @@ public sealed partial class SpaceSessions
             var killmailAttackers = TakeKillmailAttackers(
                 pilot.ShipId, destroyed.KillerShipId, out var killmailDamageTaken, out _);
             ShipLoss? committedLoss = null;
+            var bountySharers = await CaptureBountySharersAsync(destroyed.KillerShipId, killmailAttackers);
             death = await _transitions.ExecuteAsync(
                 token => _ships.DestroyShipAsync(
                       pilot.CharacterId, pilot.ShipId, destroyed.WreckKind?.TypeId, seed, token,
@@ -535,7 +537,7 @@ public sealed partial class SpaceSessions
                                       lost.Character.FactionId ?? 0, lost.Ship.Id, lost.Ship.TypeId,
                                       pilot.SolarSystemId, _nowUnixMs(), killmailDamageTaken,
                                       destroyed.KillerShipId, killmailAttackers, lost.KillmailItems,
-                                      VictimWarFactionId: WarFactionOf(pilot.Session)),
+                                      VictimWarFactionId: WarFactionOf(pilot.Session), BountySharers: bountySharers),
                                   $"ship:{lost.Ship.Id}", innerToken);
                       }),
                 result => result is not null,
@@ -744,6 +746,7 @@ public sealed partial class SpaceSessions
         var id = (ulong)pilot.Session.SessionId;
         var session = pilot.Session;
         var killmailAttackers = TakeKillmailAttackers(pilot.ShipId, destroyed.KillerShipId, out var damageTaken, out _);
+        var bountySharers = await CaptureBountySharersAsync(destroyed.KillerShipId, killmailAttackers);
         if (await _ships.CharacterAsync(pilot.CharacterId) is not { } character
             || RookieShipOfRace?.Invoke(character.RaceId) is not { } rookie)
         {
@@ -785,7 +788,8 @@ public sealed partial class SpaceSessions
                         pilot.SolarSystemId, _nowUnixMs(), damageTaken, destroyed.KillerShipId,
                         killmailAttackers,
                         death.Implants.Select(implant => new ShipDeathItem(
-                            implant.TypeId, PilotAugmentations.ImplantFlag, true, 0, 1, [])).ToArray()),
+                            implant.TypeId, PilotAugmentations.ImplantFlag, true, 0, 1, [])).ToArray(),
+                        BountySharers: bountySharers),
                     $"ship:{death.Capsule.Id}");
                 if (death.Corpse is { } corpse)
                 {

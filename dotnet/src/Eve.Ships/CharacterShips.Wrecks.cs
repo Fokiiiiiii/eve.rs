@@ -1,4 +1,5 @@
 using Eve.Inventory;
+using Npgsql;
 
 namespace Eve.Ships;
 
@@ -20,6 +21,14 @@ public sealed partial class CharacterShips
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var wreck = await LeaveWreckInTransactionAsync(connection, transaction, wreckTypeId, ownerId, solarSystemId, contents, cancellationToken, warFactionId);
+        await transaction.CommitAsync(cancellationToken);
+        return wreck;
+    }
+
+    public async Task<MadeWreck> LeaveWreckInTransactionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        int wreckTypeId, long ownerId, int solarSystemId, IReadOnlyList<WreckContent> contents, CancellationToken cancellationToken, int warFactionId)
+    {
         var id = await items.CreateAsync(connection, transaction, new NewItem(wreckTypeId, ownerId, solarSystemId, InSpaceFlag, 1, true), cancellationToken);
         var salvageRewards = await RollWreckSalvageAsync(wreckTypeId, warFactionId, cancellationToken);
         await _wreckSalvage.SaveAsync(connection, transaction, id, salvageRewards, cancellationToken);
@@ -30,7 +39,6 @@ public sealed partial class CharacterShips
             var inside = await items.CreateAsync(connection, transaction, new NewItem(content.TypeId, ownerId, id, ItemFlags.Hangar, quantity, content.Singleton), cancellationToken);
             held.Add(new Item(inside, content.TypeId, ownerId, id, ItemFlags.Hangar, quantity, content.Singleton, null));
         }
-        await transaction.CommitAsync(cancellationToken);
         return new MadeWreck(new Item(id, wreckTypeId, ownerId, solarSystemId, InSpaceFlag, 1, true, null), held);
     }
 }

@@ -437,6 +437,7 @@ public sealed class DungeonWaveDirector
             }
         }
         if (missing.Count == 0
+            || await _bus.HasUnprocessedAsync(connection, transaction, SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, long.MaxValue, cancellationToken)
             || await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, NpcKilledTopic, long.MaxValue, cancellationToken)
             || await _content.GetForUpdateAsync(connection, transaction, instanceId, cancellationToken) is not { State: "active" })
             return;

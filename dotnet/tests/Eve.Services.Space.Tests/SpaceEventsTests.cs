@@ -130,7 +130,7 @@ public class SpaceEventsTests
             MarshalCodec.Encode(Py.Tuple(damage))));
         rig.Sim.Say(NpcDestroyed(spawn, c.ShipId));
 
-        var announced = await AnnouncedAsync(rig, 2);
+        var announced = await AnnouncedAsync(rig, 3);
         var (_, json) = Assert.Single(announced, entry => entry.Topic == ShipKillmailEvent.Topic);
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
@@ -143,6 +143,59 @@ public class SpaceEventsTests
         Assert.Equal(c.CharacterId, attacker.GetProperty("characterId").GetInt64());
         Assert.Equal(123.5, attacker.GetProperty("damageDone").GetDouble());
         Assert.Equal(216, attacker.GetProperty("weaponTypeId").GetInt32());
+    }
+
+    [PgFact]
+    public async Task Failed_npc_report_publication_rolls_back_settlement_and_replays_the_captured_kill()
+    {
+        await using var rig = await Rig.CreateAsync(npcLoot: true);
+        var (_, character, session) = await InSpaceAsync(rig);
+        rig.Space.Events = rig.Events;
+        var spawn = await SpawnAsync(rig, session);
+        var killed = 0;
+        rig.Space.NpcDestroyed += _ => killed++;
+        await using var block = rig.Source.CreateCommand($"""
+            ALTER TABLE {rig.EventsSchema}.outbox ADD CONSTRAINT fail_report CHECK (topic <> 'ship.killmail.created') NOT VALID;
+            CREATE SEQUENCE {rig.EventsSchema}.capture_attempt;
+            CREATE FUNCTION {rig.EventsSchema}.fail_first_capture() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('{rig.EventsSchema}.capture_attempt') = 1 THEN
+                    RAISE EXCEPTION 'retry capture' USING ERRCODE = '40001';
+                END IF;
+                RETURN NEW;
+            END; $$;
+            CREATE TRIGGER fail_first_capture BEFORE INSERT ON {rig.EventsSchema}.outbox
+            FOR EACH ROW WHEN (NEW.topic = 'space.npc.destroyed') EXECUTE FUNCTION {rig.EventsSchema}.fail_first_capture();
+            """);
+        await block.ExecuteNonQueryAsync();
+        rig.Sim.Say(NpcDestroyed(spawn, character.ShipId) with { WreckId = 0, WreckKind = FrigateWreck });
+        await rig.Space.QuiesceAsync();
+        await rig.Events.PumpAsync();
+        Assert.Equal(1, (await rig.Events.StatusAsync()).Single(row => row.Name == SpaceSessions.NpcDeathSubscriber).Failures);
+        Assert.Empty(await rig.Bounties.PendingAsync());
+        Assert.Equal(0, killed);
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.LauncherId == spawn.Ship.ShipId);
+
+        await using var unblock = rig.Source.CreateCommand($"ALTER TABLE {rig.EventsSchema}.outbox DROP CONSTRAINT fail_report");
+        await unblock.ExecuteNonQueryAsync();
+        var restarted = new Eve.Events.EventBus(rig.Source,
+            new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, null, rig.SchedulerSchema), null, rig.EventsSchema);
+        rig.Space.Events = restarted;
+        rig.Now += 2000;
+        await restarted.PumpAsync();
+        await restarted.PumpAsync();
+        Assert.Equal(1, killed);
+        Assert.Equal(1, Assert.Single(await rig.Bounties.PendingAsync()).Kills);
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.LauncherId == spawn.Ship.ShipId);
+        await using var events = rig.Source.CreateCommand($"""
+            SELECT topic FROM {rig.EventsSchema}.outbox WHERE topic IN ('npc.killed', 'ship.killmail.created')
+            AND (payload->>'shipId')::bigint = $1 ORDER BY id
+            """);
+        events.Parameters.Add(new Npgsql.NpgsqlParameter { Value = spawn.Ship.ShipId });
+        await using var reader = await events.ExecuteReaderAsync();
+        var topics = new List<string>();
+        while (await reader.ReadAsync()) topics.Add(reader.GetString(0));
+        Assert.Equal([ShipKillmailEvent.Topic, "npc.killed"], topics);
     }
 
     [PgFact]
@@ -263,6 +316,7 @@ public class SpaceEventsTests
         killerSession.Set("corpid", new PyInt(killerCorporation));
         killerSession.Set("warfactionid", new PyInt(killerFaction));
         victimSession.Set("warfactionid", new PyInt(victimFaction));
+        rig.Space.ReadBountySharersAsync = (hunter, _) => Task.FromResult<IReadOnlyList<long>>([hunter, hunter + 1]);
         var lost = new List<ShipLoss>();
         rig.Space.ShipLost += _ => throw new InvalidOperationException("an insurance that failed");
         rig.Space.ShipLost += lost.Add;
@@ -284,6 +338,8 @@ public class SpaceEventsTests
         var (_, json) = Assert.Single(announced, entry => entry.Topic == ShipKillmailEvent.Topic);
         using var document = JsonDocument.Parse(json);
         Assert.Equal(victimFaction, document.RootElement.GetProperty("victimWarFactionId").GetInt64());
+        Assert.Equal([killer.CharacterId, killer.CharacterId + 1],
+            document.RootElement.GetProperty("bountySharers").EnumerateArray().Select(member => member.GetInt64()).ToArray());
         var attacker = Assert.Single(document.RootElement.GetProperty("attackers").EnumerateArray());
         Assert.Equal(killerCorporation, attacker.GetProperty("corporationId").GetInt64());
         Assert.Equal(killerFaction, attacker.GetProperty("warFactionId").GetInt64());
@@ -358,7 +414,7 @@ public class SpaceEventsTests
         var system = (long)session.GetInt("solarsystemid")!.Value;
 
         rig.Sim.Say(NpcDestroyed(spawn, c.ShipId));
-        var (topic, json) = Assert.Single(await AnnouncedAsync(rig, 2), entry => entry.Topic == "npc.killed");
+        var (topic, json) = Assert.Single(await AnnouncedAsync(rig, 3), entry => entry.Topic == "npc.killed");
 
         Assert.Equal("npc.killed", topic);
         using var document = System.Text.Json.JsonDocument.Parse(json);

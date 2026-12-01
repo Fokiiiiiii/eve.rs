@@ -382,8 +382,13 @@ public sealed class EventBus
         // This idempotent statement must finish before the connection is returned to the pool. Canceling an Npgsql command while PostgreSQL is still
         // executing it can race the command's cancellation and make the next pump observe an in-progress command on the same connection.
         await Sql.ExecuteAsync(connection, null,
-            Q("INSERT INTO {schema}.subscribers (name, cursor_id, updated_ms) VALUES ($1, $2, $3) ON CONFLICT (name) DO NOTHING"), CancellationToken.None,
-            subscription.Name, subscription.StartAt == StartAt.Beginning ? 0L : horizon, Now);
+            Q("""
+                INSERT INTO {schema}.subscribers AS s (name, cursor_id, updated_ms, exact_topics, topic_prefixes)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (name) DO UPDATE SET exact_topics = EXCLUDED.exact_topics, topic_prefixes = EXCLUDED.topic_prefixes
+                WHERE (s.exact_topics, s.topic_prefixes) IS DISTINCT FROM (EXCLUDED.exact_topics, EXCLUDED.topic_prefixes)
+                """), CancellationToken.None,
+            subscription.Name, subscription.StartAt == StartAt.Beginning ? 0L : horizon, Now, subscription.Exact, subscription.Prefixes);
     }
 
     private async Task<(int Delivered, long? RetryAtMs)> PumpSubscriberAsync(Subscription subscription, long horizon, CancellationToken cancellationToken)
@@ -519,15 +524,19 @@ public sealed class EventBus
     }
 
     /// <summary>
-    /// Deletes the events every subscriber has read and that are older than the retention, and the events older than the hard retention whoever has read them. Returns how many.
+    /// Deletes old events behind all cursors. After hard retention only subscribers matching the event hold it back.
     /// </summary>
     public async Task<int> PurgeAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         return await Sql.ExecuteAsync(connection, null, Q("""
             DELETE FROM {schema}.outbox o
-            WHERE o.occurred_ms < $2
-               OR (o.occurred_ms < $1 AND NOT EXISTS (SELECT 1 FROM {schema}.subscribers s WHERE s.cursor_id < o.id))
+            WHERE o.occurred_ms < $1 AND NOT EXISTS (
+                SELECT 1 FROM {schema}.subscribers s
+                WHERE s.cursor_id < o.id AND (
+                    o.occurred_ms >= $2 OR s.exact_topics IS NULL
+                    OR o.topic = ANY(s.exact_topics)
+                    OR EXISTS (SELECT 1 FROM unnest(s.topic_prefixes) p WHERE starts_with(o.topic, p))))
             """), cancellationToken, Now - _options.RetentionMs, Now - _options.HardRetentionMs);
     }
 

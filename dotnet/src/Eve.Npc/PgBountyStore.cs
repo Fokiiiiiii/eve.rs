@@ -74,6 +74,15 @@ public sealed class PgBountyStore
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var added = await RecordInTransactionAsync(connection, transaction, kill, nowMs, cancellationToken, inTransaction);
+        await transaction.CommitAsync(cancellationToken);
+        return added;
+    }
+
+    public async Task<BountyAdded> RecordInTransactionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, BountyKill kill, long nowMs, CancellationToken cancellationToken,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? inTransaction)
+    {
         // one character's kills are recorded one at a time, so that two of them do not make two buckets of one window
         await using (var gate = Command("SELECT pg_advisory_xact_lock($1)", connection, transaction, kill.CharacterId))
         {
@@ -125,7 +134,6 @@ public sealed class PgBountyStore
         {
             await inTransaction(connection, transaction, cancellationToken);
         }
-        await transaction.CommitAsync(cancellationToken);
         return new BountyAdded(kill.EnemyTypeId, kill.Amount, bucket.PayoutTime, kill.IsModified, AlreadyRecorded: false);
     }
 
@@ -135,10 +143,18 @@ public sealed class PgBountyStore
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var recorded = await RecordWithoutPilotShareInTransactionAsync(connection, transaction, victimShipId, inTransaction, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return recorded;
+    }
+
+    public async Task<bool> RecordWithoutPilotShareInTransactionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long victimShipId,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task> inTransaction, CancellationToken cancellationToken)
+    {
         if (victimShipId > 0 && await AlreadyRecordedAsync(connection, transaction, victimShipId, cancellationToken) is not null)
             return false;
         await inTransaction(connection, transaction, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
         return true;
     }
 

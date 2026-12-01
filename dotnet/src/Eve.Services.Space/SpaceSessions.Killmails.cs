@@ -146,6 +146,18 @@ public sealed partial class SpaceSessions
     private static long WarFactionOf(ClientSession session) =>
         session.GetInt("warfactionid") ?? session.GetInt("warFactionID") ?? 0;
 
+    public Func<long, CancellationToken, Task<IReadOnlyList<long>>>? ReadBountySharersAsync { get; set; }
+
+    private async Task<IReadOnlyList<long>> CaptureBountySharersAsync(long killerShipId, IReadOnlyList<ShipKillmailAttacker> attackers)
+    {
+        var final = attackers.Where(attacker => attacker.SourceShipId == killerShipId)
+            .MaxBy(attacker => attacker.LastHitOrder);
+        if (final?.CharacterId is not > 0 || Events is null)
+            return [];
+        var hunter = final.CharacterId.Value;
+        return ReadBountySharersAsync is { } read ? await read(hunter, CancellationToken.None) : [hunter];
+    }
+
     private IReadOnlyList<ShipKillmailAttacker> TakeKillmailAttackers(
         long victimShipId, long killerShipId, out double damageTaken, out int solarSystemId)
     {

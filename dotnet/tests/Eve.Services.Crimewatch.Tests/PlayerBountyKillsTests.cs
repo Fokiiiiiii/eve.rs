@@ -120,6 +120,20 @@ public sealed class PlayerBountyKillsTests
             Assert.Equal(666_666.66m, await IskAsync(source, walletSchema, memberOne));
             Assert.Equal(666_666.66m, await IskAsync(source, walletSchema, memberTwo));
             Assert.Equal(new[] { "paid", "paid", "paid" }, (await ScalarAsync<string>(source, $"SELECT string_agg(status, ',') FROM {crimewatch}.player_bounty_payouts")).Split(','));
+
+            // The last cent belongs to the final blow; neither a zero payout nor a job should exist for the other pilots.
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await new PlayerBountyStore(source, crimewatch).RecordPlacementAsync(connection, transaction,
+                    new BountyPool(Victim, BountyOwnerKind.Character, VictimCorporation, 0, 0), Placer, 0.01m, "last-cent", 400);
+                await transaction.CommitAsync();
+            }
+            scheduled.Clear();
+            var lastCent = await kills.ClaimShipLossAsync(Victim, ShipId + 1, ShipType, [], Hunter, 500, Schedule, [memberOne, memberTwo]);
+            Assert.Equal(lastCent, Assert.Single(scheduled));
+            Assert.Equal(0.01m, await ScalarAsync<decimal>(source, $"SELECT amount FROM {crimewatch}.player_bounty_payouts WHERE payout_id = 'kill:{ShipId + 1}' AND hunter_id = {Hunter}"));
+            Assert.Equal(0m, await PoolAsync(source, crimewatch, Victim));
         }
         finally
         {

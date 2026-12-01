@@ -49,11 +49,13 @@ public sealed class NpcWrecks
 
     public async Task<MadeWreck> LeaveAsync(
         int wreckTypeId, string lootTableId, long ownerId, int solarSystemId,
-        CancellationToken cancellationToken = default, int warFactionId = 0)
+        CancellationToken cancellationToken = default, int warFactionId = 0, Eve.Events.EventContext? context = null)
     {
         var drops = (await LootAsync()).Roll(_tableOf(lootTableId), _random);
-        return await _ships.LeaveWreckAsync(
-            wreckTypeId, ownerId, solarSystemId, [.. drops.Select(d => new WreckContent(d.TypeId, d.Quantity, d.Singleton))],
-            cancellationToken, warFactionId);
+        var contents = drops.Select(d => new WreckContent(d.TypeId, d.Quantity, d.Singleton)).ToArray();
+        return context is null
+            ? await _ships.LeaveWreckAsync(wreckTypeId, ownerId, solarSystemId, contents, cancellationToken, warFactionId)
+            : await _ships.LeaveWreckInTransactionAsync(context.Connection, context.Transaction, wreckTypeId, ownerId, solarSystemId,
+                contents, cancellationToken, warFactionId);
     }
 }

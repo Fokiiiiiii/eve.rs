@@ -45,6 +45,9 @@ public sealed class EventContext
     public Task<long> PublishAsync(string topic, object? payload, string? key = null, CancellationToken cancellationToken = default) =>
         _bus.PublishAsync(Connection, Transaction, topic, payload, key, cancellationToken);
 
+    public Task<long> PublishOnceAsync(string topic, object? payload, string publicationKey, CancellationToken cancellationToken = default) =>
+        _bus.PublishOnceInTransactionAsync(Connection, Transaction, topic, payload, publicationKey, cancellationToken);
+
     /// <summary>Runs after the subscriber transaction commits. Failures are logged; durable effects must be persisted in the handler transaction.</summary>
     public void AfterCommit(Func<CancellationToken, Task> callback)
     {
@@ -137,6 +140,6 @@ public sealed record EventBusOptions
     /// <summary>Events that every subscriber has read are deleted after this long.</summary>
     public long RetentionMs { get; init; } = 24L * 3600 * 1000;
 
-    /// <summary>Events are deleted after this long even if a subscriber (one that no longer exists, say) has not read them.</summary>
+    /// <summary>After this long a lagging cursor retains only events matching its subscription.</summary>
     public long HardRetentionMs { get; init; } = 7L * 24 * 3600 * 1000;
 }

@@ -109,6 +109,50 @@ public class MissionCompletionTransactionTests
     }
 
     [PgFact]
+    public async Task Concurrent_couriers_with_the_same_template_keep_separate_cargo_through_quit_and_delivery()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const long station = 60015249;
+        await fixture.Store.OfferAsync(Pilot, Agent + 1, Kill, Start, "second-offer");
+        await fixture.Store.AcceptAsync(Pilot, Agent + 1, Start, "second-accept");
+        var first = MissionCourierRules.CargoTag((await fixture.Store.ReadAsync(Pilot, Agent))!);
+        var second = MissionCourierRules.CargoTag((await fixture.Store.ReadAsync(Pilot, Agent + 1))!);
+        Task Grant(string tag) => CharacterServicesComposition.GrantCargoAsync(fixture.Source, fixture.Items, Pilot,
+            tag, Datacore, 2, false, station, CancellationToken.None);
+
+        await Task.WhenAll(Grant(first), Grant(second), Grant(first));
+        Assert.Equal(2, (await fixture.Items.OwnedByAsync(Pilot)).Count);
+        await fixture.Store.QuitAsync(Pilot, Agent, Start, "quit-first");
+        await CharacterServicesComposition.TakeCargoAsync(fixture.Source, fixture.Items, Pilot, first, Datacore, CancellationToken.None);
+        Assert.Equal(second, Assert.Single(await fixture.Items.OwnedByAsync(Pilot)).CustomInfo);
+        Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
+            fixture.Items, Pilot, Agent + 1, Start, "deliver", [], [(Datacore, 2, second)], CancellationToken.None,
+            deliveryStationId: station));
+        Assert.Empty(await fixture.Items.OwnedByAsync(Pilot));
+    }
+
+    [PgFact]
+    public async Task Fetch_turn_in_requires_local_items_and_grants_the_item_reward_once_after_commit()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const long station = 60015249;
+        await fixture.GrantAsync(Datacore, 2);
+        var notices = new List<long>();
+        Task<bool> TurnIn(long destination) => CharacterServicesComposition.CompleteInTransactionAsync(
+            fixture.Source, fixture.Store, fixture.Relations, fixture.Items, Pilot, Agent, Start, "claim", [],
+            [(Datacore, 2, null)], CancellationToken.None, deliveryStationId: destination,
+            itemReward: new MissionItemReward(34, 3, station), afterItemCommit: (id, _) => notices.Add(id));
+
+        Assert.False(await TurnIn(station + 1));
+        Assert.Empty(notices);
+        Assert.True(await TurnIn(station));
+        Assert.False(await TurnIn(station));
+        var reward = Assert.Single(await fixture.Items.OwnedByAsync(Pilot));
+        Assert.Equal((34, 3L, station, ItemFlags.Hangar), (reward.TypeId, reward.Quantity, reward.LocationId, reward.Flag));
+        Assert.Equal(reward.Id, Assert.Single(notices));
+    }
+
+    [PgFact]
     public async Task Concurrent_mission_completions_apply_diminishing_gain_to_the_latest_standing()
     {
         await using var fixture = await Fixture.CreateAsync();

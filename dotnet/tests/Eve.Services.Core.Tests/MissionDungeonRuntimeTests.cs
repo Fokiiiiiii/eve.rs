@@ -37,7 +37,7 @@ public class MissionDungeonRuntimeTests
 
         public bool IsPilotInSystem(long characterId, int solarSystemId) => InSystem;
 
-        public Task<string?> StartDungeonAsync(long characterId, int solarSystemId, long dungeonId, CancellationToken cancellationToken)
+        public Task<string?> StartDungeonAsync(long characterId, int solarSystemId, long dungeonId, AgentMissionRecord mission, CancellationToken cancellationToken)
         {
             Starts.Add((characterId, solarSystemId, dungeonId));
             return Task.FromResult(StartRefusal);
@@ -69,25 +69,25 @@ public class MissionDungeonRuntimeTests
         public Task<long> HeldQuantityAsync(long characterId, int typeId, CancellationToken cancellationToken) =>
             Task.FromResult(Held.GetValueOrDefault(typeId));
 
-        public Task<long> CourierDeliveryQuantityAsync(long characterId, long missionId, int typeId, long stationId,
+        public Task<long> CourierDeliveryQuantityAsync(long characterId, string cargoTag, int typeId, long stationId,
             CancellationToken cancellationToken) => Task.FromResult(Held.GetValueOrDefault(typeId));
 
         public long ActiveShipIdOf(long characterId) => 0;
 
         public List<(long Character, int TypeId, long Quantity, bool Singleton, long Station)> Cargo { get; } = [];
 
-        public Task GrantCargoAsync(long characterId, long missionId, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken)
+        public Task GrantCargoAsync(long characterId, string cargoTag, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken)
         {
             Cargo.Add((characterId, typeId, quantity, singleton, stationId));
             Held[typeId] = Held.GetValueOrDefault(typeId) + quantity;
             return Task.CompletedTask;
         }
 
-        public List<(long Mission, long Character)> TakenBack { get; } = [];
+        public List<(string Tag, long Character)> TakenBack { get; } = [];
 
-        public Task TakeCargoAsync(long characterId, long missionId, int typeId, CancellationToken cancellationToken)
+        public Task TakeCargoAsync(long characterId, string cargoTag, int typeId, CancellationToken cancellationToken)
         {
-            TakenBack.Add((missionId, characterId));
+            TakenBack.Add((cargoTag, characterId));
             Held[typeId] = 0;
             return Task.CompletedTask;
         }
@@ -95,7 +95,7 @@ public class MissionDungeonRuntimeTests
         public async Task<bool> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
             IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume, long loyaltyPoints,
             long issuerCorporationId, CancellationToken cancellationToken, long deliveryStationId = 0, long activeShipId = 0,
-            IReadOnlyList<MissionWalletReward>? walletRewards = null)
+            IReadOnlyList<MissionWalletReward>? walletRewards = null, MissionItemReward? itemReward = null)
         {
             if (Store is null) return false;
             if (consume.Any(need => Held.GetValueOrDefault(need.TypeId) < need.Quantity)) return false;
@@ -144,10 +144,24 @@ public class MissionDungeonRuntimeTests
         Assert.Equal(1, await runtime.SweepAsync());
         Assert.Equal((Pilot, System, 3509L), Assert.Single(host.Starts));
 
-        await runtime.OnDungeonOutcomeAsync("completed", Pilot, "dungeon.3509", 77, default);
+        var accepted = (await store.ReadAsync(Pilot, Agent))!;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await store.BindDungeonAsync(connection, transaction, accepted, 77, default));
+            Assert.False(await store.BindDungeonAsync(connection, transaction, accepted, 78, default));
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(0, await runtime.SweepAsync());
+        await runtime.OnDungeonOutcomeAsync("abandoned", Pilot, "dungeon.3509", 78, missionKey: accepted.MissionKey);
+        await runtime.OnDungeonOutcomeAsync("failed", Pilot, "dungeon.3509", 77, missionKey: "earlier-acceptance");
+        await runtime.OnDungeonOutcomeAsync("completed", Pilot, "dungeon.3509", 77, missionKey: accepted.MissionKey);
         var objective = await store.ReadAsync(Pilot, Agent);
         Assert.Equal(AgentMissionState.Accepted, objective!.State);
         Assert.True(objective.ObjectiveCompleted);
+        Assert.Equal(0, await runtime.SweepAsync());
+        await runtime.OnDungeonOutcomeAsync("abandoned", Pilot, "dungeon.3509", 78);
+        Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Empty(host.Credits);
 
         await runtime.OnMissionTurnInAsync(Pilot, Agent, default);
@@ -422,6 +436,9 @@ public class MissionDungeonRuntimeTests
         await runtime.OnDungeonOutcomeAsync("completed", Pilot, "dungeon.3509", 82, default);
 
         await runtime.OnConversationAsync(Pilot, Agent, together: true);
+        Assert.Empty(host.Consumed);
+        Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
+        Assert.True(await runtime.OnMissionTurnInAsync(Pilot, Agent));
 
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal((Pilot, Datacore, 1L), Assert.Single(host.Consumed));
@@ -594,7 +611,7 @@ public class MissionDungeonRuntimeTests
         await store.QuitAsync(Pilot, Agent, Start + TimeSpan.FromHours(1), "quit:c4");
         await runtime.OnQuitAsync(Pilot, Agent);
 
-        Assert.Equal((9401L, Pilot), Assert.Single(host.TakenBack));
+        Assert.Equal((MissionCourierRules.CargoTag((await store.ReadAsync(Pilot, Agent))!), Pilot), Assert.Single(host.TakenBack));
         Assert.Empty(host.Credits);
         Assert.Equal(AgentMissionState.Quit, (await store.ReadAsync(Pilot, Agent))!.State);
     }
@@ -636,11 +653,11 @@ public class MissionDungeonRuntimeTests
         Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
 
         host.Held[Datacore] = 2;
-        await runtime.OnConversationAsync(Pilot, Agent, together: true);
+        Assert.False(await runtime.OnMissionTurnInAsync(Pilot, Agent));
         Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Empty(host.Consumed);
         host.Held[Datacore] = 3;
-        await runtime.OnConversationAsync(Pilot, Agent, together: true);
+        Assert.True(await runtime.OnMissionTurnInAsync(Pilot, Agent));
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal((Pilot, Datacore, 3L), Assert.Single(host.Consumed));
         Assert.Equal(100000m, Assert.Single(host.Credits).Amount);
@@ -667,11 +684,11 @@ public class MissionDungeonRuntimeTests
         Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
 
         host.Held[Datacore] = 17999;
-        await runtime.OnConversationAsync(Pilot, Agent, together: true);
+        Assert.False(await runtime.OnMissionTurnInAsync(Pilot, Agent));
         Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Empty(host.Consumed);
         host.Held[Datacore] = 18000;
-        await runtime.OnConversationAsync(Pilot, Agent, together: true);
+        Assert.True(await runtime.OnMissionTurnInAsync(Pilot, Agent));
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal((Pilot, Datacore, 18000L), Assert.Single(host.Consumed));
     }

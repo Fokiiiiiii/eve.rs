@@ -10,7 +10,19 @@ public sealed record MissionStaticReward(
     long RewardQuantity,
     long? BonusRewardTypeId,
     long BonusRewardQuantity,
-    long? BonusIntervalMinutes);
+    long? BonusIntervalMinutes)
+{
+    public int? ItemTypeId => RewardTypeId is > 0 and <= int.MaxValue and not MissionDungeonRuntime.IskTypeId && RewardQuantity > 0
+        ? (int)RewardTypeId.Value : null;
+
+    public TimeSpan? BonusRemaining(DateTimeOffset? acceptedAt, DateTimeOffset now)
+    {
+        if (BonusRewardTypeId != MissionDungeonRuntime.IskTypeId || BonusRewardQuantity <= 0 || BonusIntervalMinutes is not > 0)
+            return null;
+        var duration = TimeSpan.FromMinutes(BonusIntervalMinutes.Value);
+        return acceptedAt.HasValue ? (acceptedAt.Value + duration - now) : duration;
+    }
+}
 
 /// <summary>A kill mission's objective (CCP <c>missions</c>.<c>killMission</c>). The dungeon is a client dungeon ID, not a row of <c>dungeons</c>.
 /// <c>DropItemTypeId</c> is the type of an item the mission container drops (<c>dropItemInMissionContainer</c>), when there is one.</summary>

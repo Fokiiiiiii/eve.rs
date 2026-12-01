@@ -434,6 +434,13 @@ public partial class HostServerTests
             cargoTag));
 
         Assert.True(Eve.Host.CharacterServicesComposition.HasCourierCargo(
+            [Stack(8, activeShipId, ItemFlags.Cargo, required)],
+            typeId, required, activeShipId, dropoffStationId, cargoTag));
+        Assert.False(Eve.Host.CharacterServicesComposition.HasCourierCargo(
+            [Stack(8, activeShipId, ItemFlags.Cargo, required) with { CustomInfo = "other mission" }],
+            typeId, required, activeShipId, dropoffStationId, cargoTag));
+
+        Assert.True(Eve.Host.CharacterServicesComposition.HasCourierCargo(
             [
                 Stack(activeShipId, dropoffStationId, ItemFlags.Hangar, 1, 587),
                 Stack(4, activeShipId, ItemFlags.Cargo, 1),

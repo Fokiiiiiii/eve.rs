@@ -94,7 +94,8 @@ public sealed record AgentDialogueSources(
     Func<long, AgentMissionAgentData, DateTimeOffset, string, CancellationToken, ValueTask>? OnMissionDecline = null,
     Func<long, string, long?>? ReadMissionMessageId = null,
     Func<AgentMissionRecord, long?>? CourierTurnInStation = null,
-    Func<AgentMissionRecord, long, CancellationToken, ValueTask<bool>>? OnCourierTurnIn = null);
+    Func<AgentMissionRecord, long, CancellationToken, ValueTask<bool>>? OnCourierTurnIn = null,
+    Func<long, bool>? IsFetchMission = null);
 
 
 public sealed record AgentDialogueReply(PyValue AgentSays, IReadOnlyList<(long ActionId, int ButtonType)> Actions, PyDict LastActionInfo)
@@ -211,7 +212,10 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                         if (stationId == destination && sources.OnCourierTurnIn is { } deliver)
                             completed = await deliver(mission, stationId, cancellationToken);
                     }
-                    else if (atAgentLocation && mission.ObjectiveCompleted && sources.OnMissionTurnIn is { } turnIn)
+                    else if (atAgentLocation && sources.OnMissionTurnIn is { } turnIn &&
+                        (sources.IsFetchMission?.Invoke(mission.Content.MissionId) == true
+                            ? stationId > 0 && stationId == agent.BaseLocationId
+                            : mission.ObjectiveCompleted))
                     {
                         completed = await turnIn(characterId, agent.AgentId, cancellationToken);
                     }

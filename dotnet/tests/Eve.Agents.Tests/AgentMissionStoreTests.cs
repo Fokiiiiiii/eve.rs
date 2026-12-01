@@ -46,6 +46,21 @@ public class AgentMissionStoreTests
     }
 
     [PgFact]
+    public async Task Docking_reads_only_the_pilots_accepted_missions()
+    {
+        await using var rig = await Rig.Create();
+        await rig.Store.OfferAsync(Character, Agent, Courier, Rig.Start, "offer:1");
+        await rig.Store.AcceptAsync(Character, Agent, Rig.Start, "accept:1");
+        await rig.Store.OfferAsync(Character, Agent + 1, Courier, Rig.Start, "offer:2");
+        await rig.Store.OfferAsync(Character + 1, Agent, Courier, Rig.Start, "offer:3");
+        await rig.Store.AcceptAsync(Character + 1, Agent, Rig.Start, "accept:3");
+
+        var record = Assert.Single(await rig.Store.ReadAcceptedAsync(characterId: Character));
+        Assert.Equal((Character, Agent), (record.CharacterId, record.AgentId));
+        Assert.Empty(await rig.Store.ReadAcceptedAsync(characterId: Character + 2));
+    }
+
+    [PgFact]
     public async Task The_completed_missions_of_a_character_come_from_the_journal_with_their_time()
     {
         await using var rig = await Rig.Create();

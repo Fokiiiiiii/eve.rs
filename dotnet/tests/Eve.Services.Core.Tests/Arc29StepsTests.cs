@@ -61,7 +61,7 @@ public class Arc29StepsTests
         public List<(long Character, int System, long Dungeon)> Starts { get; } = [];
         public List<(long Character, decimal Amount, string Key)> Credits { get; } = [];
         public bool IsPilotInSystem(long characterId, int solarSystemId) => solarSystemId == ArnonSystem || (solarSystemId == TarSystem && InTar);
-        public Task<string?> StartDungeonAsync(long characterId, int solarSystemId, long dungeonId, CancellationToken cancellationToken)
+        public Task<string?> StartDungeonAsync(long characterId, int solarSystemId, long dungeonId, AgentMissionRecord mission, CancellationToken cancellationToken)
         {
             Starts.Add((characterId, solarSystemId, dungeonId));
             return Task.FromResult<string?>(null);
@@ -76,7 +76,7 @@ public class Arc29StepsTests
         public async Task<bool> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
             IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume, long loyaltyPoints,
             long issuerCorporationId, CancellationToken cancellationToken, long deliveryStationId = 0, long activeShipId = 0,
-            IReadOnlyList<MissionWalletReward>? walletRewards = null)
+            IReadOnlyList<MissionWalletReward>? walletRewards = null, MissionItemReward? itemReward = null)
         {
             if (consume.Count != 0 || Store is null ||
                 await Store.CompleteAsync(characterId, agentId, now, reference, cancellationToken) is null) return false;
@@ -89,15 +89,15 @@ public class Arc29StepsTests
 
         public Task<long> HeldQuantityAsync(long characterId, int typeId, CancellationToken cancellationToken) => Task.FromResult(0L);
 
-        public Task<long> CourierDeliveryQuantityAsync(long characterId, long missionId, int typeId, long stationId,
+        public Task<long> CourierDeliveryQuantityAsync(long characterId, string cargoTag, int typeId, long stationId,
             CancellationToken cancellationToken) => Task.FromResult(0L);
 
         public long ActiveShipIdOf(long characterId) => 0;
 
-        public Task GrantCargoAsync(long characterId, long missionId, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken) =>
+        public Task GrantCargoAsync(long characterId, string cargoTag, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken) =>
             Task.CompletedTask;
 
-        public Task TakeCargoAsync(long characterId, long missionId, int typeId, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task TakeCargoAsync(long characterId, string cargoTag, int typeId, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private static AgentMissionAgentData Agent(long id, bool inSpace, long? system, long? dungeon) => new(

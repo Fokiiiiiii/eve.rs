@@ -33,7 +33,7 @@ public interface IDungeonNpcSpawner
 public sealed record DungeonSpawnResult(IReadOnlyList<long> ShipIds, string? Error, bool SceneUnavailable = false);
 
 /// <summary>What a dungeon instance keeps of its start: the dungeon, where its NPCs come, and the waves (what each asks for).</summary>
-public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, double[] Origin, IReadOnlyList<DungeonWaveData> Waves);
+public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, double[] Origin, IReadOnlyList<DungeonWaveData> Waves, string? MissionKey = null);
 
 public sealed record DungeonWaveData(int WaveIndex, string SpawnQuery, int Amount);
 
@@ -160,7 +160,8 @@ public sealed class DungeonWaveDirector
     /// Starts a dungeon for a pilot who is in space in the system: its waves are checked first (a wave the planner refuses, or a spawn query that names no pool or profile of the
     /// authority, refuses the whole dungeon, and nothing is started), then the instance is made in one transaction.
     /// </summary>
-    public async Task<DungeonStart> StartAsync(long characterId, int solarSystemId, double[] origin, long dungeonID, CancellationToken cancellationToken = default)
+    public async Task<DungeonStart> StartAsync(long characterId, int solarSystemId, double[] origin, long dungeonID, CancellationToken cancellationToken = default,
+        string? missionKey = null, Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindMission = null)
     {
         if (ValidatedPlan(dungeonID, out var plan) is { } refusal)
         {
@@ -173,10 +174,12 @@ public sealed class DungeonWaveDirector
         {
             return Refused("the pilot is not in space in this system");
         }
-        var data = InstanceOf(dungeonID, solarSystemId, origin, plan!);
+        var data = InstanceOf(dungeonID, solarSystemId, origin, plan!) with { MissionKey = missionKey };
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), characterId, data, $"dungeon:{characterId}:{dungeonID}", cancellationToken: cancellationToken);
+        if (started.Created && bindMission is not null && !await bindMission(connection, transaction, started.Id, cancellationToken))
+            return Refused("the mission no longer needs a dungeon");
         await transaction.CommitAsync(cancellationToken);
         _scheduler.Wake();
         return new DungeonStart(started.Created, started.Id, started.Created ? null : "the pilot already has this dungeon running");

@@ -89,12 +89,13 @@ public sealed class MissionCourierDeliveryHostTests
         session.Set("charid", new PyLong(characterId));
         rig.Sessions.Enter(characterId, session);
         var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        var hangarDeliveryTag = MissionCourierRules.CargoTag((await store.ReadAsync(characterId, hangarDelivery.Agent.AgentId))!);
         var courier = hangarDelivery.Mission.Courier!;
         var wrongStation = Assert.IsAssignableFrom<Station>(stations.All.First(station =>
             station.Id != hangarDelivery.Pickup.Id && station.Id != hangarDelivery.Dropoff.Id));
         var wrongLocationCargo = await CreateCargoAsync(items, rig, characterId, wrongStation.Id,
             (int)courier.ObjectiveTypeId!.Value, courier.ObjectiveQuantity, courier.Singleton,
-            MissionCourierRules.CargoTag(hangarDelivery.Mission.MissionId));
+            hangarDeliveryTag);
 
         var docked = rig.Space.PilotDocked
             ?? throw new Xunit.Sdk.XunitException("The Host did not wire the pilot-docked mission transition.");
@@ -110,7 +111,7 @@ public sealed class MissionCourierDeliveryHostTests
         await DeleteCargoAsync(items, rig, wrongLocationCargo);
         await CreateCargoAsync(items, rig, characterId, hangarDelivery.Dropoff.Id,
             (int)courier.ObjectiveTypeId.Value, courier.ObjectiveQuantity, courier.Singleton,
-            MissionCourierRules.CargoTag(hangarDelivery.Mission.MissionId));
+            hangarDeliveryTag);
         session.Set("stationid", new PyLong(hangarDelivery.Dropoff.Id));
         await Task.WhenAll(
             docked(characterId, hangarDelivery.Dropoff.Id, CancellationToken.None),
@@ -118,7 +119,7 @@ public sealed class MissionCourierDeliveryHostTests
         Assert.Equal(AgentMissionState.Completed,
             (await store.ReadAsync(characterId, hangarDelivery.Agent.AgentId))!.State);
         Assert.DoesNotContain(await items.OwnedByAsync(characterId), item =>
-            item.CustomInfo == MissionCourierRules.CargoTag(hangarDelivery.Mission.MissionId));
+            item.CustomInfo == hangarDeliveryTag);
         var completedNotificationCount = sink.Packets.Count(
             packet => MachoPacket.Decode(packet) is { Type: MachoMessage.Notification, Dest.BroadcastId: "OnAgentMissionChange" });
         Assert.Equal(1, completedNotificationCount);
@@ -134,17 +135,18 @@ public sealed class MissionCourierDeliveryHostTests
             $"audit-offer:{characterId}:{shipDelivery.Agent.AgentId}");
         await store.AcceptAsync(characterId, shipDelivery.Agent.AgentId, now,
             $"audit-accept:{characterId}:{shipDelivery.Agent.AgentId}");
+        var shipDeliveryTag = MissionCourierRules.CargoTag((await store.ReadAsync(characterId, shipDelivery.Agent.AgentId))!);
         var shipCargo = shipDelivery.Mission.Courier!;
         var shipId = await CreateShipCargoAsync(items, rig, characterId, shipDelivery.Dropoff.Id,
             (int)shipCargo.ObjectiveTypeId!.Value, shipCargo.ObjectiveQuantity, shipCargo.Singleton,
-            MissionCourierRules.CargoTag(shipDelivery.Mission.MissionId));
+            shipDeliveryTag);
         session.Set("shipid", new PyLong(shipId));
         session.Set("stationid", new PyLong(shipDelivery.Dropoff.Id));
         await docked(characterId, shipDelivery.Dropoff.Id, CancellationToken.None);
         Assert.Equal(AgentMissionState.Completed,
             (await store.ReadAsync(characterId, shipDelivery.Agent.AgentId))!.State);
         Assert.DoesNotContain(await items.OwnedByAsync(characterId), item =>
-            item.CustomInfo == MissionCourierRules.CargoTag(shipDelivery.Mission.MissionId));
+            item.CustomInfo == shipDeliveryTag);
 
         await rig.RestartAsync();
         var reopened = new AgentMissionStore(rig.Source, rig.AgentsSchema);

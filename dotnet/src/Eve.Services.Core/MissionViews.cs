@@ -5,7 +5,8 @@ namespace Eve.Services.Core;
 
 
 public sealed record HeldMissionView(MissionStatic Mission, AgentMissionRecord Record, long? BriefingMessageId, FetchObjectiveView? Fetch = null,
-    CourierObjectiveView? Courier = null, long LoyaltyPoints = 0, MissionDungeonLocation? DungeonLocation = null);
+    CourierObjectiveView? Courier = null, long LoyaltyPoints = 0, MissionDungeonLocation? DungeonLocation = null,
+    int NegotiationLevel = 0, DateTimeOffset? RewardAsOf = null);
 
 public sealed record MissionDungeonLocation(long SolarSystemId, double? X = null, double? Y = null, double? Z = null);
 
@@ -163,8 +164,17 @@ public static class MissionViews
             ])]));
         }
         var rewards = new List<PyValue>();
-        if (mission.Reward?.RewardTypeId == 29 && mission.Reward.RewardQuantity > 0)
-            rewards.Add(new PyTuple([new PyInt(29), new PyInt(mission.Reward.RewardQuantity), PyNone.Instance]));
+        if (mission.Reward is { RewardTypeId: { } rewardType, RewardQuantity: > 0 } reward &&
+            (rewardType == MissionDungeonRuntime.IskTypeId || reward.ItemTypeId.HasValue))
+            rewards.Add(new PyTuple([new PyInt(rewardType), new PyInt(reward.RewardQuantity), PyNone.Instance]));
+        var bonuses = new List<PyValue>();
+        if (mission.Reward is { } bonus && bonus.BonusRemaining(view.Record.AcceptedAt,
+                view.Record.CompletedAt ?? view.RewardAsOf ?? DateTimeOffset.UtcNow) is { } remaining)
+        {
+            var amount = ApproximateMissionRewardRules.NegotiatedIskReward(bonus.BonusRewardQuantity, view.NegotiationLevel);
+            bonuses.Add(new PyTuple([new PyLong(Math.Max(0, remaining.Ticks)), new PyInt(MissionDungeonRuntime.IskTypeId),
+                Py.Number((double)amount), PyNone.Instance, new PyInt(bonus.BonusIntervalMinutes!.Value)]));
+        }
         return new PyDict(
         [
             Field("completionStatus", new PyInt(completed ? 1 : 0)),
@@ -177,7 +187,7 @@ public static class MissionViews
             Field("contentID", IdOrNone(view.Record.Content.MissionId)),
             Field("agentGift", new PyList([])),
             Field("normalRewards", new PyList(rewards)),
-            Field("bonusRewards", new PyList([])),
+            Field("bonusRewards", new PyList(bonuses)),
             Field("researchPoints", new PyInt(0)),
             Field("missionState", new PyInt((int)view.Record.State)),
             Field("loyaltyPoints", new PyInt(view.LoyaltyPoints)),

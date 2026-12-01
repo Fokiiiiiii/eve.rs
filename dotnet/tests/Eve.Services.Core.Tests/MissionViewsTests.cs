@@ -55,6 +55,24 @@ public class MissionViewsTests
     private static MissionStatic Kill() => MissionStaticCatalog.FromRows(3405148,
         [new SdeRow(9301, JsonDocument.Parse(KillStep).RootElement.Clone())], []).Mission(9301)!;
 
+    [Theory]
+    [InlineData(false, 15, 30)]
+    [InlineData(true, 15, 15)]
+    [InlineData(true, 30, 0)]
+    public void Objective_lists_the_item_reward_and_negotiated_bonus_with_its_remaining_ticks(bool accepted, int elapsed, int remaining)
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        var record = new AgentMissionRecord(1, 2, accepted ? AgentMissionState.Accepted : AgentMissionState.Offered,
+            new AgentMissionContent(9301, 0, "", "", false), start, null, accepted ? start : null, null, null, null);
+        var mission = Kill() with { Reward = new MissionStaticReward(34, 2, 29, 100, 30) };
+        var fields = MissionViews.Objective(new HeldMissionView(mission, record, null, NegotiationLevel: 2,
+            RewardAsOf: start.AddMinutes(elapsed))).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+        Assert.Equal(new PyTuple([new PyInt(34), new PyInt(2), PyNone.Instance]),
+            Assert.Single(Assert.IsType<PyList>(fields["normalRewards"]).Items));
+        Assert.Equal(new PyTuple([new PyLong(TimeSpan.FromMinutes(remaining).Ticks), new PyInt(29), new PyInt(110),
+            PyNone.Instance, new PyInt(30)]), Assert.Single(Assert.IsType<PyList>(fields["bonusRewards"]).Items));
+    }
+
     [Fact]
     public void Standing_preview_uses_completion_deltas_for_the_owners_the_client_accepts()
     {

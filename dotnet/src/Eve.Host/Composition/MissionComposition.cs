@@ -424,7 +424,8 @@ internal sealed partial class CharacterServicesComposition
                         : null,
                 CourierTurnInStation: record => missionDungeons?.CourierTurnInStation(record),
                 OnCourierTurnIn: async (record, stationId, token) => missionDungeons is { } dungeons &&
-                    await dungeons.TryDeliverCourierAsync(record, stationId, token)),
+                    await dungeons.TryDeliverCourierAsync(record, stationId, token),
+                IsFetchMission: id => missionDungeons?.IsFetchMission(id) == true),
             nowUnixMs: () => foundations.Scheduler.Now);
         await AttachMissionDungeonsAsync();
     }
@@ -597,8 +598,9 @@ internal sealed partial class CharacterServicesComposition
             HeldQuantityAsync,
             CourierDeliveryQuantityAsync,
             ActiveShipIdOf,
-            GrantCargoAsync,
-            TakeCargoAsync);
+            (owner, tag, type, quantity, singleton, station, ct) =>
+                GrantCargoAsync(source, items, owner, tag, type, quantity, singleton, station, ct),
+            (owner, tag, type, ct) => TakeCargoAsync(source, items, owner, tag, type, ct));
         missionDungeons = new MissionDungeonRuntime(
             agentMissionStore,
             agentMissionStatic,
@@ -621,16 +623,9 @@ internal sealed partial class CharacterServicesComposition
                 await transaction.CommitAsync(token);
                 return level;
             }, systemId => solarSystems.Get(systemId) is { } system ? (decimal)system.Security : null,
-            negotiationLevelOf: async (characterId, token) =>
-            {
-                await using var connection = await source.OpenConnectionAsync(token);
-                await using var transaction = await connection.BeginTransactionAsync(token);
-                var level = await skills.LevelAsync(connection, transaction, characterId,
-                    ApproximateMissionRewardRules.NegotiationSkillTypeId, token);
-                await transaction.CommitAsync(token);
-                return level;
-            });
+            negotiationLevelOf: NegotiationLevelAsync);
         var runtime = missionDungeons;
+        await agentMissionStore.ReplayLegacyCargoGrantsAsync(runtime.OnAcceptedAsync);
         if (spaceSessions is not null) spaceSessions.PilotDocked = (characterId, stationId, token) => runtime.OnDockedAsync(characterId, stationId, token);
         foundations.Scheduler.Register(MissionDungeonSweepJob, (context, token) => runtime.SweepAsync(token));
         await foundations.Scheduler.EnsureRecurringAsync(MissionDungeonSweepJob, "sweep", TimeSpan.FromSeconds(10));
@@ -743,7 +738,17 @@ internal sealed partial class CharacterServicesComposition
             ? new Eve.Services.Core.MissionDungeonLocation(systemId.Value, x, y, z)
             : null;
         return new Eve.Services.Core.HeldMissionView(mission, record, briefing, await FetchObjectiveAsync(characterId, record, cancellationToken),
-            await CourierObjectiveAsync(characterId, record, cancellationToken), loyaltyAmount, location);
+            await CourierObjectiveAsync(characterId, record, cancellationToken), loyaltyAmount, location,
+            mission.Reward?.BonusRewardTypeId == MissionDungeonRuntime.IskTypeId ? await NegotiationLevelAsync(characterId, cancellationToken) : 0);
+    }
+
+    private async Task<int> NegotiationLevelAsync(long characterId, CancellationToken token)
+    {
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        var level = await skills.LevelAsync(connection, transaction, characterId, ApproximateMissionRewardRules.NegotiationSkillTypeId, token);
+        await transaction.CommitAsync(token);
+        return level;
     }
 
     private async Task<long> MissionLoyaltyPointsAsync(long characterId, long agentId, Eve.Agents.AgentMissionContent mission, CancellationToken cancellationToken)
@@ -782,7 +787,7 @@ internal sealed partial class CharacterServicesComposition
         var activeShipId = FleetSessionForCharacter(characterId)?.GetInt("shipid");
         var ownedItems = await items.OwnedByAsync(characterId, cancellationToken);
         var hasCargo = HasCourierCargo(ownedItems, (int)typeId, courier.ObjectiveQuantity, activeShipId, destination.Id,
-            Eve.Services.Core.MissionCourierRules.CargoTag(record.Content.MissionId));
+            Eve.Services.Core.MissionCourierRules.CargoTag(record));
         return new Eve.Services.Core.CourierObjectiveView((int)typeId, courier.ObjectiveQuantity, volume, hasCargo,
             new(pickupStation.Id, pickupStation.TypeId, pickupStation.SolarSystemId),
             new(destination.Id, destination.TypeId, destination.SolarSystemId), agent.CorporationId);
@@ -797,14 +802,12 @@ internal sealed partial class CharacterServicesComposition
         string cargoTag)
     {
         if (requiredQuantity <= 0) return false;
-        var activeShipIsDockedAtDropoff = activeShipId is { } shipId && shipId > 0 &&
-            ownedItems.Any(item => item.Id == shipId && item.LocationId == dropoffStationId && item.Flag == ItemFlags.Hangar);
         long shipCargoQuantity = 0;
         long dropoffHangarQuantity = 0;
         foreach (var item in ownedItems)
         {
             if (item.TypeId != typeId || item.CustomInfo != cargoTag) continue;
-            if (activeShipIsDockedAtDropoff && item.LocationId == activeShipId && item.Flag == ItemFlags.Cargo)
+            if (activeShipId is > 0 && item.LocationId == activeShipId && item.Flag == ItemFlags.Cargo)
             {
                 shipCargoQuantity += item.Quantity;
                 if (shipCargoQuantity >= requiredQuantity) return true;
@@ -833,7 +836,10 @@ internal sealed partial class CharacterServicesComposition
         if (stations.Get(station) is not { SolarSystemId: > 0, TypeId: > 0 } stationData) return null;
         var type = dogma.Type((int)typeId);
         var volume = type is not null && dogma.AttributeId("volume") is { } attribute ? type.Attributes.GetValueOrDefault(attribute, 0) : 0;
-        var held = await HeldQuantityAsync(characterId, (int)typeId, cancellationToken);
+        var shipId = ActiveShipIdOf(characterId);
+        var held = (await items.OwnedByAsync(characterId, cancellationToken)).Where(stack => stack.TypeId == typeId &&
+            (stack.LocationId == station && stack.Flag == ItemFlags.Hangar ||
+             shipId > 0 && stack.LocationId == shipId && stack.Flag == ItemFlags.Cargo)).Sum(stack => stack.Quantity);
         return new Eve.Services.Core.FetchObjectiveView((int)typeId, quantity, volume, held,
             new(stationData.Id, stationData.TypeId, stationData.SolarSystemId), agent.CorporationId);
     }
@@ -853,7 +859,7 @@ internal sealed partial class CharacterServicesComposition
         }
     }
 
-    private static async Task MissionDungeonOutcomeAsync(MissionDungeonRuntime runtime, string outcome, EventContext context, CancellationToken token)
+    private async Task MissionDungeonOutcomeAsync(MissionDungeonRuntime runtime, string outcome, EventContext context, CancellationToken token)
     {
         using var document = JsonDocument.Parse(context.Event.PayloadJson);
         var root = document.RootElement;
@@ -861,14 +867,29 @@ internal sealed partial class CharacterServicesComposition
             !root.TryGetProperty("instanceId", out var instanceElement) || !instanceElement.TryGetInt64(out var instanceId) ||
             !root.TryGetProperty("definition", out var definitionElement) || definitionElement.ValueKind != JsonValueKind.String)
             return;
-        await runtime.OnDungeonOutcomeAsync(outcome, owner, definitionElement.GetString()!, instanceId, token);
+        if (owner <= 0) return;
+        string? missionKey = null;
+        long? legacyStartedAt = null;
+        if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty("missionKey", out var key))
+        {
+            if (key.ValueKind != JsonValueKind.String) return;
+            missionKey = key.GetString();
+        }
+        else
+        {
+            // Older pocket data lacks a key. A later acceptance cannot own that pocket.
+            legacyStartedAt = (await foundations.Content.GetAsync(instanceId, token))?.CreatedMs;
+            if (!legacyStartedAt.HasValue) return;
+        }
+        await runtime.OnDungeonOutcomeAsync(outcome, owner, definitionElement.GetString()!, instanceId, token, missionKey, legacyStartedAt);
     }
 
     /// <summary>
     /// Starts the mission dungeon in front of the pilot: the origin is the pilot's position offset by <see cref="MissionDungeonOffsetMetres"/> along x.
     /// A pilot without a known position is refused by name.
     /// </summary>
-    private async Task<string?> StartMissionDungeonAsync(long characterId, int solarSystemId, long dungeonId, CancellationToken cancellationToken)
+    private async Task<string?> StartMissionDungeonAsync(long characterId, int solarSystemId, long dungeonId, Eve.Agents.AgentMissionRecord mission, CancellationToken cancellationToken)
     {
         if (dungeonWavesDirector is null || spaceSessions is null) return "the space is not running";
         var session = FleetSessionForCharacter(characterId);
@@ -878,7 +899,10 @@ internal sealed partial class CharacterServicesComposition
         var position = await spaceSessions.PositionOfAsync(session, shipId.Value, cancellationToken);
         if (position is not { } at) return "the pilot's position is not known";
         var origin = new[] { at.X + MissionDungeonOffsetMetres, at.Y, at.Z };
-        var start = await dungeonWavesDirector.StartAsync(characterId, solarSystemId, origin, dungeonId, cancellationToken);
+        var start = await dungeonWavesDirector.StartAsync(characterId, solarSystemId, origin, dungeonId, cancellationToken, mission.MissionKey,
+            missionDungeons?.IsFetchMission(mission.Content.MissionId) == false
+                ? (connection, transaction, id, token) => agentMissionStore.BindDungeonAsync(connection, transaction, mission, id, token)
+                : null);
         return start.Started ? null : start.Refusal ?? "the dungeon did not start";
     }
 
@@ -890,7 +914,7 @@ internal sealed partial class CharacterServicesComposition
     private async Task<bool> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
         IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume,
         long loyaltyAmount, long issuerCorporationId, CancellationToken cancellationToken,
-        long deliveryStationId = 0, long activeShipId = 0, IReadOnlyList<MissionWalletReward>? walletRewards = null)
+        long deliveryStationId = 0, long activeShipId = 0, IReadOnlyList<MissionWalletReward>? walletRewards = null, MissionItemReward? itemReward = null)
     {
         var member = loyaltyAmount > 0 ? await corporations.MemberAsync(characterId, cancellationToken) : null;
         var taxCorporation = member is null ? null : await corporations.GetAsync(member.CorporationId, cancellationToken);
@@ -905,7 +929,14 @@ internal sealed partial class CharacterServicesComposition
             }, deliveryStationId: deliveryStationId, activeShipId: activeShipId, walletRewards: walletRewards,
             settleWalletRewards: (connection, transaction, rewards, token) => SettleMissionWalletRewardsAsync(
                 connection, transaction, characterId, rewards, this.now(), balances, token),
-            afterWalletCommit: () => AnnounceMissionBalances(balances));
+            afterWalletCommit: () => AnnounceMissionBalances(balances), itemReward: itemReward,
+            afterItemCommit: (id, reward) =>
+            {
+                var type = dogma.Type(reward.TypeId);
+                characterSessions.Of(characterId)?.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(
+                    new ItemRow(id, reward.TypeId, characterId, reward.StationId, ItemFlags.Hangar, reward.Quantity,
+                        type?.GroupId ?? 0, type?.CategoryId ?? 0)), new PyDict([]), PyNone.Instance);
+            });
     }
 
     /// <summary>Commits a decline and, for a second decline inside four hours, its direct agent and corporation losses together.</summary>
@@ -1013,7 +1044,7 @@ internal sealed partial class CharacterServicesComposition
         Func<PyValue, Task>? afterStandingCommit = null, long deliveryStationId = 0, long activeShipId = 0,
         IReadOnlyList<MissionWalletReward>? walletRewards = null,
         Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlyList<MissionWalletReward>, CancellationToken, Task>? settleWalletRewards = null,
-        Action? afterWalletCommit = null)
+        Action? afterWalletCommit = null, MissionItemReward? itemReward = null, Action<long, MissionItemReward>? afterItemCommit = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1051,6 +1082,11 @@ internal sealed partial class CharacterServicesComposition
             return false;
         }
         if (change is null) return false;
+
+        long? rewardItemId = null;
+        if (itemReward is not null)
+            rewardItemId = await items.CreateAsync(connection, transaction, new NewItem(itemReward.TypeId, characterId, itemReward.StationId,
+                ItemFlags.Hangar, itemReward.Quantity), cancellationToken);
 
         if (walletRewards is { Count: > 0 } rewards && settleWalletRewards is not null)
             await settleWalletRewards(connection, transaction, rewards, cancellationToken);
@@ -1115,6 +1151,7 @@ internal sealed partial class CharacterServicesComposition
             ]));
         }
         await transaction.CommitAsync(cancellationToken);
+        if (rewardItemId is { } id && itemReward is not null) afterItemCommit?.Invoke(id, itemReward);
         afterWalletCommit?.Invoke();
         foreach (var loyaltyChange in loyaltyChanges) loyalty!.AnnounceCommitted(loyaltyChange);
         if (standingModifications.Count > 0 && afterStandingCommit is not null)
@@ -1135,39 +1172,38 @@ internal sealed partial class CharacterServicesComposition
         await transaction.CommitAsync(cancellationToken);
     }
 
-    /// <summary>The custom info that tags a courier's cargo with its mission, so the take-back removes only that cargo.</summary>
-    private static string CourierCargoTag(long missionId) => MissionCourierRules.CargoTag(missionId);
-
     /// <summary>A courier's cargo: the quantity (singletons when the data says so) created into the hangar of the station, tagged with the mission.</summary>
-    private async Task GrantCargoAsync(long characterId, long missionId, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken)
+    internal static async Task GrantCargoAsync(NpgsqlDataSource source, PgItemStore items,
+        long characterId, string cargoTag, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtext($1))", connection, transaction))
         {
-            gate.Parameters.AddWithValue($"agent-courier:{characterId}:{missionId}");
+            gate.Parameters.AddWithValue($"agent-courier:{characterId}:{cargoTag}");
             await gate.ExecuteNonQueryAsync(cancellationToken);
         }
         var owned = await items.LockOwnedOfTypeAsync(connection, transaction, characterId, typeId, cancellationToken);
-        if (owned.Any(item => item.CustomInfo == CourierCargoTag(missionId)))
+        if (owned.Any(item => item.CustomInfo == cargoTag))
         {
             await transaction.CommitAsync(cancellationToken);
             return;
         }
         await items.CreateAsync(connection, transaction,
             new Eve.Inventory.NewItem(typeId, characterId, stationId, Eve.Inventory.ItemFlags.Hangar, quantity, Singleton: singleton,
-                CustomInfo: CourierCargoTag(missionId)), cancellationToken);
+                CustomInfo: cargoTag), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
 
-    private async Task TakeCargoAsync(long characterId, long missionId, int typeId, CancellationToken cancellationToken)
+    internal static async Task TakeCargoAsync(NpgsqlDataSource source, PgItemStore items,
+        long characterId, string cargoTag, int typeId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         foreach (var stack in await items.LockOwnedOfTypeAsync(connection, transaction, characterId, typeId, cancellationToken))
         {
-            if (stack.CustomInfo == CourierCargoTag(missionId)) await items.DeleteAsync(connection, transaction, stack.Id, cancellationToken);
+            if (stack.CustomInfo == cargoTag) await items.DeleteAsync(connection, transaction, stack.Id, cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
     }
@@ -1178,15 +1214,14 @@ internal sealed partial class CharacterServicesComposition
 
     private long ActiveShipIdOf(long characterId) => FleetSessionForCharacter(characterId)?.GetInt("shipid") ?? 0;
 
-    private async Task<long> CourierDeliveryQuantityAsync(long characterId, long missionId, int typeId, long stationId,
+    private async Task<long> CourierDeliveryQuantityAsync(long characterId, string cargoTag, int typeId, long stationId,
         CancellationToken cancellationToken)
     {
         var activeShipId = ActiveShipIdOf(characterId);
         var owned = await items.OwnedByAsync(characterId, cancellationToken);
         var shipIsDockedAtDestination = activeShipId > 0 && owned.Any(item => item.Id == activeShipId &&
             item.OwnerId == characterId && item.LocationId == stationId && item.Flag == Eve.Inventory.ItemFlags.Hangar);
-        var tag = MissionCourierRules.CargoTag(missionId);
-        return owned.Where(item => item.TypeId == typeId && item.CustomInfo == tag &&
+        return owned.Where(item => item.TypeId == typeId && item.CustomInfo == cargoTag &&
                 (item.LocationId == stationId && item.Flag == Eve.Inventory.ItemFlags.Hangar ||
                  shipIsDockedAtDestination && item.LocationId == activeShipId && item.Flag == Eve.Inventory.ItemFlags.Cargo))
             .Sum(item => item.Quantity);
@@ -1275,21 +1310,21 @@ internal sealed partial class CharacterServicesComposition
 /// <summary>The host's side of <see cref="IMissionDungeonHost"/>: the space's pilot presence, the wave director's start and the wallet.</summary>
 internal sealed class SpaceMissionDungeonHost(
     Func<long, int, bool> isPilotInSystem,
-    Func<long, int, long, CancellationToken, Task<string?>> startDungeon,
+    Func<long, int, long, Eve.Agents.AgentMissionRecord, CancellationToken, Task<string?>> startDungeon,
     Func<long, decimal, long, int, string, string, CancellationToken, Task> creditIsk,
     Func<long, long, DateTimeOffset, string, IReadOnlyList<MissionStandingGain>, IReadOnlyList<(int TypeId, long Quantity, string? Tag)>, long, long,
-        CancellationToken, long, long, IReadOnlyList<MissionWalletReward>?, Task<bool>> completeMission,
+        CancellationToken, long, long, IReadOnlyList<MissionWalletReward>?, MissionItemReward?, Task<bool>> completeMission,
     Func<long, int, long, long, CancellationToken, Task> grantItem,
     Func<long, int, CancellationToken, Task<long>> heldQuantity,
-    Func<long, long, int, long, CancellationToken, Task<long>> courierDeliveryQuantity,
+    Func<long, string, int, long, CancellationToken, Task<long>> courierDeliveryQuantity,
     Func<long, long> activeShipIdOf,
-    Func<long, long, int, long, bool, long, CancellationToken, Task> grantCargo,
-    Func<long, long, int, CancellationToken, Task> takeCargo) : IMissionDungeonHost
+    Func<long, string, int, long, bool, long, CancellationToken, Task> grantCargo,
+    Func<long, string, int, CancellationToken, Task> takeCargo) : IMissionDungeonHost
 {
     public bool IsPilotInSystem(long characterId, int solarSystemId) => isPilotInSystem(characterId, solarSystemId);
 
-    public Task<string?> StartDungeonAsync(long characterId, int solarSystemId, long dungeonId, CancellationToken cancellationToken) =>
-        startDungeon(characterId, solarSystemId, dungeonId, cancellationToken);
+    public Task<string?> StartDungeonAsync(long characterId, int solarSystemId, long dungeonId, Eve.Agents.AgentMissionRecord mission, CancellationToken cancellationToken) =>
+        startDungeon(characterId, solarSystemId, dungeonId, mission, cancellationToken);
 
     public Task CreditIskAsync(long characterId, decimal amount, long counterpartyId, int refTypeId, string reason, string operationKey, CancellationToken cancellationToken) =>
         creditIsk(characterId, amount, counterpartyId, refTypeId, reason, operationKey, cancellationToken);
@@ -1297,9 +1332,9 @@ internal sealed class SpaceMissionDungeonHost(
     public Task<bool> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
         IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume,
         long loyaltyPoints, long issuerCorporationId, CancellationToken cancellationToken,
-        long deliveryStationId = 0, long activeShipId = 0, IReadOnlyList<MissionWalletReward>? walletRewards = null) =>
+        long deliveryStationId = 0, long activeShipId = 0, IReadOnlyList<MissionWalletReward>? walletRewards = null, MissionItemReward? itemReward = null) =>
         completeMission(characterId, agentId, now, reference, standings, consume, loyaltyPoints, issuerCorporationId,
-            cancellationToken, deliveryStationId, activeShipId, walletRewards);
+            cancellationToken, deliveryStationId, activeShipId, walletRewards, itemReward);
 
     public Task GrantObjectiveItemAsync(long characterId, int typeId, long quantity, long stationId, CancellationToken cancellationToken) =>
         grantItem(characterId, typeId, quantity, stationId, cancellationToken);
@@ -1307,14 +1342,14 @@ internal sealed class SpaceMissionDungeonHost(
     public Task<long> HeldQuantityAsync(long characterId, int typeId, CancellationToken cancellationToken) =>
         heldQuantity(characterId, typeId, cancellationToken);
 
-    public Task<long> CourierDeliveryQuantityAsync(long characterId, long missionId, int typeId, long stationId,
-        CancellationToken cancellationToken) => courierDeliveryQuantity(characterId, missionId, typeId, stationId, cancellationToken);
+    public Task<long> CourierDeliveryQuantityAsync(long characterId, string cargoTag, int typeId, long stationId,
+        CancellationToken cancellationToken) => courierDeliveryQuantity(characterId, cargoTag, typeId, stationId, cancellationToken);
 
     public long ActiveShipIdOf(long characterId) => activeShipIdOf(characterId);
 
-    public Task GrantCargoAsync(long characterId, long missionId, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken) =>
-        grantCargo(characterId, missionId, typeId, quantity, singleton, stationId, cancellationToken);
+    public Task GrantCargoAsync(long characterId, string cargoTag, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken) =>
+        grantCargo(characterId, cargoTag, typeId, quantity, singleton, stationId, cancellationToken);
 
-    public Task TakeCargoAsync(long characterId, long missionId, int typeId, CancellationToken cancellationToken) =>
-        takeCargo(characterId, missionId, typeId, cancellationToken);
+    public Task TakeCargoAsync(long characterId, string cargoTag, int typeId, CancellationToken cancellationToken) =>
+        takeCargo(characterId, cargoTag, typeId, cancellationToken);
 }

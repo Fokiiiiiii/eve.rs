@@ -239,7 +239,7 @@ public sealed class XmppOrganizationRoomTests
         }
 
         var stderr = log.ToString();
-        Assert.Contains("stanza=presence room=CORPID_101 condition=not-authorized reason=room join: corporation membership mismatch", stderr);
+        Assert.Contains("stanza=presence room=CORPID_101 condition=registration-required reason=room join: corporation membership mismatch", stderr);
         Assert.Contains("stanza=message room=corp_101 condition=forbidden reason=corporation membership mismatch", stderr);
         Assert.Contains("stanza=message room=local_30000001 condition=forbidden reason=character is not an occupant", stderr);
         Assert.Contains("stanza=message room=corp condition=feature-not-implemented reason=room JID does not use the configured conference domain", stderr);
@@ -428,6 +428,66 @@ public sealed class XmppOrganizationRoomTests
         {
             await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
             await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
+    public async Task An_ordinary_member_can_invite_to_a_player_room_when_the_room_allows_it()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
+            ?? throw new InvalidOperationException("EVE_PG_URL is required for the player channel invite regression");
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(url));
+        var schema = "xmpp_invite_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            var store = await XmppPlayerChannelStore.OpenAsync(source, schema);
+            var channel = Assert.IsType<XmppPlayerChannel>(await store.CreateAsync(42, "Research & Logistics"));
+            Assert.True(await store.InviteAsync(channel.RoomName, 77));
+            var sessions = new ConnectedSessions();
+            sessions.Add(Character(42, "owner-token", 100, 200, 300));
+            sessions.Add(Character(77, "member-token", 100, 200, 300));
+            sessions.Add(Character(88, "guest-token", 100, 200, 300));
+            sessions.Add(Character(99, "other-token", 100, 200, 300));
+            var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"),
+                motdStore: null, playerChannelStore: store);
+            var memberOutput = new List<string>();
+            var guestOutput = new List<string>();
+            var owner = Connect(hub, 42, "owner-token", []);
+            var member = Connect(hub, 77, "member-token", memberOutput);
+            var guest = Connect(hub, 88, "guest-token", guestOutput);
+            _ = Connect(hub, 99, "other-token", []);
+            var room = $"{channel.RoomName}@conference.chat.example";
+
+            guest.OnStanza(Parse("<iq id='find' type='get' to='conference.chat.example'><query xmlns='http://jabber.org/protocol/disco#items' node='byname/Research &amp;amp; Logistics'/></iq>"));
+            Assert.Equal(room, Assert.Single(Parse(guestOutput[^1]).Child("query")!.Children).Attribute("jid"));
+            guest.OnStanza(Parse($"<iq id='name' type='get' to='conference.chat.example'><query xmlns='http://jabber.org/protocol/disco#info' node='{channel.RoomName}'/></iq>"));
+            Assert.Equal(channel.DisplayName, Parse(guestOutput[^1]).Child("query")?.Child("identity")?.Attribute("name"));
+
+            Assert.True(await store.ConfigureAsync(channel.RoomName, channel.DisplayName, "", "", false,
+                membersOnly: true, membersByDefault: true, allowInvites: true));
+            owner.OnStanza(Parse($"<presence to='{room}/42'/>"));
+            member.OnStanza(Parse($"<presence to='{room}/77'/>"));
+            guest.OnStanza(Parse($"<presence id='no-invite' to='{room}/88'/>"));
+            Assert.Equal("407", Parse(guestOutput[^1]).Child("error")?.Attribute("code"));
+            await member.OnStanzaAsync(Parse($"<message to='{room}'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='88@chat.example'/></x></message>"), default);
+            Assert.Contains(guestOutput, item => item.Contains("<invite from='77@chat.example'", StringComparison.Ordinal));
+            guest.OnStanza(Parse($"<presence id='accept' to='{room}/88'/>"));
+            Assert.Contains(guestOutput, item => item.Contains("id='accept'", StringComparison.Ordinal)
+                && item.Contains("code='110'", StringComparison.Ordinal));
+
+            await owner.OnStanzaAsync(Parse($"<iq type='set' id='configure' to='{room}'><query xmlns='http://jabber.org/protocol/muc#owner'><x xmlns='jabber:x:data' type='submit'><field var='FORM_TYPE'><value>http://jabber.org/protocol/muc#roomconfig</value></field><field var='muc#roomconfig_allowinvites'><value>0</value></field></x></query></iq>"), default);
+            await member.OnStanzaAsync(Parse($"<message id='denied' to='{room}'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='99@chat.example'/></x></message>"), default);
+            Assert.Contains(memberOutput, item => item.Contains("id='denied'", StringComparison.Ordinal)
+                && item.Contains("not-allowed", StringComparison.Ordinal));
+            var reopened = await XmppPlayerChannelStore.OpenAsync(source, schema);
+            Assert.False(reopened.Get(channel.RoomName)?.AllowInvites);
+            Assert.True(reopened.Get(channel.RoomName)?.Allows(88));
+            Assert.False(reopened.Get(channel.RoomName)?.Allows(99));
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
         }
     }
 
@@ -695,7 +755,7 @@ public sealed class XmppOrganizationRoomTests
             var reconnect = Connect(reopenedHub, 77, "acl-member-token", reconnectOutput);
             reconnect.OnStanza(Parse($"<presence to='{channel.RoomName}@conference.chat.example/Member'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
             Assert.Contains(reconnectOutput, item => item.Contains("type='error'", StringComparison.Ordinal)
-                && item.Contains("not-authorized", StringComparison.Ordinal));
+                && item.Contains("code='407'", StringComparison.Ordinal));
 
             await owner.OnStanzaAsync(Parse($"<iq type='set' id='unban' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='77@chat.example' affiliation='none'/></query></iq>"), default);
             Assert.True(store.CanJoin(channel.RoomName, 77));
@@ -747,7 +807,7 @@ public sealed class XmppOrganizationRoomTests
             await owner.OnStanzaAsync(Parse($"<iq type='set' id='allow-corp' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='100@chat.example' affiliation='member'><reason>corporation</reason></item></query></iq>"), default);
             Assert.Contains(ownerOutput, item => item.Contains("type='result' id='allow-corp'", StringComparison.Ordinal));
             member.OnStanza(Parse($"<presence to='{channel.RoomName}@conference.chat.example/CorpMember'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-            Assert.DoesNotContain(memberOutput, item => item.Contains("not-authorized", StringComparison.Ordinal));
+            Assert.DoesNotContain(memberOutput, item => item.Contains("type='error'", StringComparison.Ordinal));
             Assert.Contains(ownerOutput, item => item.Contains($"from='{channel.RoomName}@conference.chat.example/77'", StringComparison.Ordinal)
                 && item.Contains("affiliation='member'", StringComparison.Ordinal));
 
@@ -767,7 +827,7 @@ public sealed class XmppOrganizationRoomTests
             var reconnect = Connect(reopenedHub, 77, "org-acl-member", reconnectOutput);
             reconnect.OnStanza(Parse($"<presence to='{channel.RoomName}@conference.chat.example/CorpMember'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
             Assert.Contains(reconnectOutput, item => item.Contains("type='error'", StringComparison.Ordinal)
-                && item.Contains("not-authorized", StringComparison.Ordinal));
+                && item.Contains("code='407'", StringComparison.Ordinal));
         }
         finally
         {
@@ -866,7 +926,7 @@ public sealed class XmppOrganizationRoomTests
             await owner.OnStanzaAsync(Parse($"<iq type='set' id='clear-outcast' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item nick='77' affiliation='none'/></query></iq>"), default);
             Assert.Contains(ownerOutput, item => item.Contains("type='result' id='clear-outcast'", StringComparison.Ordinal));
             await member.OnStanzaAsync(Parse($"<presence to='{channel.RoomName}@conference.chat.example/Member'><x xmlns='http://jabber.org/protocol/muc'/></presence>"), default);
-            Assert.Contains(memberOutput, item => item.Contains("not-authorized", StringComparison.Ordinal));
+            Assert.Contains(memberOutput, item => item.Contains("code='407'", StringComparison.Ordinal));
             await owner.OnStanzaAsync(Parse($"<iq type='get' id='banned-list' to='chat.example'><query xmlns='urn:xmpp:expiring_record#search' room='{channel.RoomName}@conference.chat.example' category='ban'/></iq>"), default);
             Assert.Contains(ownerOutput, item => item.Contains("id='banned-list'", StringComparison.Ordinal)
                 && item.Contains("jid='77@chat.example'", StringComparison.Ordinal)
@@ -882,7 +942,7 @@ public sealed class XmppOrganizationRoomTests
             var reopenedMemberOutput = new List<string>();
             var reopenedMember = Connect(reopenedHub, 77, "temp-ban-member", reopenedMemberOutput);
             reopenedMember.OnStanza(Parse($"<presence to='{channel.RoomName}@conference.chat.example/Member'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-            Assert.DoesNotContain(reopenedMemberOutput, item => item.Contains("not-authorized", StringComparison.Ordinal));
+            Assert.DoesNotContain(reopenedMemberOutput, item => item.Contains("type='error'", StringComparison.Ordinal));
             Assert.Contains(reopenedMemberOutput, item => item.Contains("affiliation='member' role='participant'", StringComparison.Ordinal));
         }
         finally
@@ -967,13 +1027,13 @@ public sealed class XmppOrganizationRoomTests
         first.OnStanza(Parse("<presence to='corp_100@conference.chat.example/Alpha'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         second.OnStanza(Parse("<presence to='corp_100@conference.chat.example/Beta'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         third.OnStanza(Parse("<presence to='corp_100@conference.chat.example/Gamma'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        Assert.Contains(thirdOutput, item => item.Contains("not-authorized", StringComparison.Ordinal));
+        Assert.Single(thirdOutput, item => item.Contains("code='407'", StringComparison.Ordinal));
 
         first.OnStanza(Parse("<presence to='alliance_200@conference.chat.example/Alpha'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         third.OnStanza(Parse("<presence to='alliance_200@conference.chat.example/Gamma'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         first.OnStanza(Parse("<presence to='fleet_300@conference.chat.example/Alpha'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         third.OnStanza(Parse("<presence to='fleet_300@conference.chat.example/Gamma'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        Assert.Contains(thirdOutput, item => item.Contains("not-authorized", StringComparison.Ordinal));
+        Assert.Equal(2, thirdOutput.Count(item => item.Contains("code='407'", StringComparison.Ordinal)));
 
         first.OnStanza(Parse("<message type='groupchat' to='corp_100@conference.chat.example'><body>corp</body></message>"));
         Assert.Contains(secondOutput, item => item.Contains("<body>corp</body>", StringComparison.Ordinal));

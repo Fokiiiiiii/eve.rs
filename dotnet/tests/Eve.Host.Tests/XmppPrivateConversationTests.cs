@@ -29,7 +29,7 @@ public sealed class XmppPrivateConversationTests
     }
 
     [Fact]
-    public void Private_room_invitation_and_messages_are_limited_to_the_character_pair()
+    public void Uninvited_characters_cannot_join_a_private_room_and_repeated_invites_are_rate_limited()
     {
         var sessions = new ConnectedSessions();
         sessions.Add(Character(42, "first-token"));
@@ -57,7 +57,62 @@ public sealed class XmppPrivateConversationTests
         Assert.Contains(secondOutput, item => item.Contains("<body>meet at the station</body>", StringComparison.Ordinal));
 
         third.OnStanza(Parse($"<presence to='{room}@conference.chat.example/Gamma'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        Assert.Contains(thirdOutput, item => item.Contains("not-authorized", StringComparison.Ordinal));
+        Assert.Contains(thirdOutput, item => item.Contains("code='407'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_private_invitation_can_be_declined_once_by_its_recipient()
+    {
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "first-token"));
+        sessions.Add(Character(77, "second-token"));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var firstOutput = new List<string>();
+        var first = Connect(hub, 42, "first-token", firstOutput);
+        var second = Connect(hub, 77, "second-token", []);
+        const string room = "private_42_77@conference.chat.example";
+        var decline = Parse($"<message to='{room}'><x xmlns='http://jabber.org/protocol/muc#user'><decline to='42@chat.example'><reason>rejected_and_blocked</reason></decline></x></message>");
+
+        first.OnStanza(Parse($"<presence to='{room}/42'/>"));
+        second.OnStanza(decline);
+        Assert.DoesNotContain(firstOutput, item => item.Contains("<decline", StringComparison.Ordinal));
+        first.OnStanza(Parse($"<message to='{room}'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='77@chat.example'/></x></message>"));
+        second.OnStanza(decline);
+        second.OnStanza(decline);
+
+        var message = Parse(Assert.Single(firstOutput, item => item.Contains("<decline", StringComparison.Ordinal)));
+        Assert.Equal(room, message.Attribute("from"));
+        var forwarded = Assert.IsType<XmppElement>(message.Child("x")?.Child("decline"));
+        Assert.Equal("77@chat.example", forwarded.Attribute("from"));
+        Assert.Equal("rejected_and_blocked", forwarded.Child("reason")?.Text);
+    }
+
+    [Fact]
+    public void Private_room_allows_an_invited_third_character_without_revealing_prior_history()
+    {
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "first-token"));
+        sessions.Add(Character(77, "second-token"));
+        sessions.Add(Character(88, "third-token"));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var first = Connect(hub, 42, "first-token", []);
+        var second = Connect(hub, 77, "second-token", []);
+        var output = new List<string>();
+        var third = Connect(hub, 88, "third-token", output);
+        const string room = "private_42_77@conference.chat.example";
+
+        first.OnStanza(Parse($"<presence to='{room}/42'/>"));
+        second.OnStanza(Parse($"<presence to='{room}/77'/>"));
+        third.OnStanza(Parse($"<presence id='early' to='{room}/88'/>"));
+        Assert.Contains(output, item => item.Contains("id='early'", StringComparison.Ordinal)
+            && item.Contains("type='error'", StringComparison.Ordinal));
+        second.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>before invitation</body></message>"));
+        first.OnStanza(Parse($"<message to='{room}'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='88@chat.example'/></x></message>"));
+        Assert.Contains(output, item => item.Contains("<invite from='42@chat.example'", StringComparison.Ordinal));
+        third.OnStanza(Parse($"<presence to='{room}/88'><x xmlns='http://jabber.org/protocol/muc'><history seconds='60'/></x></presence>"));
+        first.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>after invitation</body></message>"));
+        Assert.DoesNotContain(output, item => item.Contains("<body>before invitation</body>", StringComparison.Ordinal));
+        Assert.Contains(output, item => item.Contains("<body>after invitation</body>", StringComparison.Ordinal));
     }
 
     private static ClientSession Character(long characterId, string token)

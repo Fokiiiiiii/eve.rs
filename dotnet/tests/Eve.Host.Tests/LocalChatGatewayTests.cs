@@ -16,6 +16,7 @@ public sealed class LocalChatGatewayTests
     private const string BroadcastRequest = Prefix + "BroadcastMessageRequest";
     private const string BroadcastResponse = Prefix + "BroadcastMessageResponse";
     private const string MessageNotice = Prefix + "MessageBroadcastNotice";
+    private const string MembershipNotice = Prefix + "MembershipListNotice";
 
     [Fact]
     public void Notices_follow_stream_identity_changes_and_do_not_frame_payloads_for_absent_characters()
@@ -271,9 +272,17 @@ public sealed class LocalChatGatewayTests
         body.Uint(2, 1);
         var sent = await gateway[BroadcastRequest](Request(BroadcastRequest, 1001, body.ToArray()), CancellationToken.None);
         Assert.Equal(200U, sent.StatusCode);
-        var frameText = "";
-        while (!frameText.Contains("corporation hello", StringComparison.Ordinal))
-            frameText = Encoding.UTF8.GetString(await recipient.Frames.Reader.ReadAsync());
+        var frames = new List<byte[]>();
+        while (recipient.Frames.Reader.TryRead(out var frame))
+            frames.Add(frame);
+        var roster = Assert.Single(frames, frame => Encoding.UTF8.GetString(frame)
+            .Contains(GatewayEnvelope.TypeUrlPrefix + MembershipNotice, StringComparison.Ordinal));
+        using var rosterStream = new MemoryStream(roster);
+        var notice = await ReadNoticeAsync(rosterStream);
+        Assert.Equal(30_000_001, IdentifierValue(ProtoReader.Fields(notice.Payload).Single(field => field.Number == 2).Bytes));
+        Assert.DoesNotContain(ProtoReader.Fields(notice.Payload), field => field.Number > 2);
+        var frameText = Assert.Single(frames.Select(Encoding.UTF8.GetString),
+            frame => frame.Contains("corporation hello", StringComparison.Ordinal));
         Assert.Contains(GatewayEnvelope.TypeUrlPrefix + MessageNotice, frameText);
 
         var channelMembers = Enumerable.Range(0, 11)

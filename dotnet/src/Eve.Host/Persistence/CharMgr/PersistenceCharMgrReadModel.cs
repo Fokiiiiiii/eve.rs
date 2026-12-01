@@ -400,6 +400,19 @@ public sealed class PersistenceCharMgrReadModel(
     private Task<JsonObject> ReadOptionalTableAsync(string table, CancellationToken cancellationToken) =>
         PersistenceReadHelpers.ReadOptionalTableAsync(readTableAsync, table, cancellationToken);
 
+    internal static ValueTask<IReadOnlyDictionary<long, IReadOnlyList<long>>> ReadChatBlocksAsync(
+        GameStoreCache cache, IReadOnlyList<long> characterIds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var paths = characterIds.Select(id => FormattableString.Invariant($"/{id}/blockedOwners")).ToArray();
+        var rows = cache.ReadMany("characters", paths);
+        var blocks = new Dictionary<long, IReadOnlyList<long>>();
+        for (var i = 0; i < rows.Count; i++)
+            if (rows[i] is { } row && ReadBlockedSenders(row) is { Count: > 0 } owners)
+                blocks[characterIds[i]] = owners;
+        return ValueTask.FromResult<IReadOnlyDictionary<long, IReadOnlyList<long>>>(blocks);
+    }
+
     private static IReadOnlyList<CharMgrContact> ReadContacts(JsonNode? source) =>
         Rows(source)
             .Select(entry => new CharMgrContact(

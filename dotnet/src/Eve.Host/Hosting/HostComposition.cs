@@ -585,8 +585,6 @@ internal static class HostComposition
         registry.Register(new MachoNetService(info, now, GlobalConfigWrites.Create(config, connected, () => server?.PublishClusterConfig()), options.ClusterName));
         registry.Register(new EventLogRpcService());
         var charMgr = characterServices.OfType<Eve.Services.CharacterInfo.CharMgrService>().FirstOrDefault();
-        Func<long, CancellationToken, ValueTask<IReadOnlyList<long>>>? readBlockedOwners =
-            charMgr is null ? null : charMgr.ReadBlockedOwnersAsync;
         Func<long, CancellationToken, ValueTask<Eve.Services.CharacterInfo.CharMgrChatUserData?>>? readChatUserData =
             charMgr is null ? null : charMgr.ReadChatUserDataAsync;
         if (xmppSettings.Enabled && dataSource is { } xmppDataSource)
@@ -598,9 +596,11 @@ internal static class HostComposition
         var xmppHub = new Eve.Host.Xmpp.XmppChatHub(connected,
             new Eve.Host.Xmpp.XmppChatSettings(xmppSettings.Domain, xmppSettings.ConnectHost),
             xmppMotdStore,
-            readBlockedOwners,
-            xmppPlayerChannelStore,
-            readChatUserData);
+            playerChannelStore: xmppPlayerChannelStore,
+            readChatUserData: readChatUserData,
+            readRoomBlocks: mailCache is { } chatCache
+                ? (ids, cancellationToken) => PersistenceCharMgrReadModel.ReadChatBlocksAsync(chatCache, ids, cancellationToken)
+                : null);
         registry.Register(new Eve.Host.Xmpp.XmppChatMgrService(xmppHub));
         if (xmppSettings.Enabled)
         {

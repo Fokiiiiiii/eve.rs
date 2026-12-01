@@ -150,6 +150,21 @@ public sealed partial class GameStoreCache : IAsyncDisposable
         }
     }
 
+    /// <summary>Copies values for the requested paths from one snapshot, in request order.</summary>
+    public IReadOnlyList<JsonNode?> ReadMany(string table, IReadOnlyList<string> paths)
+    {
+        var values = new JsonNode?[paths.Count];
+        if (StateOf(table) is not { } state)
+            return values;
+        lock (state.Gate)
+        {
+            for (var i = 0; i < paths.Count; i++)
+                if (Walk(state.Root, Segments(paths[i]), out var value))
+                    values[i] = value?.DeepClone();
+        }
+        return values;
+    }
+
     public bool Exists(string table, string? path) => Read(table, path).Success;
 
     private static bool Walk(JsonNode? root, string[] segments, out JsonNode? value)

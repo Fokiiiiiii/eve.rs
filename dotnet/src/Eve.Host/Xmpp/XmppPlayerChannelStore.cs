@@ -32,7 +32,8 @@ internal sealed record XmppPlayerChannel(
     string Password,
     bool PasswordRequired,
     bool MembersOnly,
-    bool MembersByDefault)
+    bool MembersByDefault,
+    bool AllowInvites)
 {
     public string RoomName => $"player_{Id.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
 
@@ -56,6 +57,7 @@ internal sealed record XmppPlayerChannel(
 internal sealed class XmppPlayerChannelStore
 {
     public const int MaxDisplayNameBytes = 128;
+    private const string ChannelColumns = "channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default,allow_invites";
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
     private readonly object _gate = new();
@@ -79,11 +81,18 @@ internal sealed class XmppPlayerChannelStore
             await createTable.ExecuteNonQueryAsync(cancellationToken);
         await using (var configureTable = source.CreateCommand($"ALTER TABLE {schema}.player_channels ADD COLUMN IF NOT EXISTS owner_character_ids bigint[] NOT NULL DEFAULT '{{}}', ADD COLUMN IF NOT EXISTS admin_character_ids bigint[] NOT NULL DEFAULT '{{}}', ADD COLUMN IF NOT EXISTS denied_character_ids bigint[] NOT NULL DEFAULT '{{}}', ADD COLUMN IF NOT EXISTS muted_character_ids bigint[] NOT NULL DEFAULT '{{}}', ADD COLUMN IF NOT EXISTS allowed_corporation_ids bigint[] NOT NULL DEFAULT '{{}}', ADD COLUMN IF NOT EXISTS denied_corporation_ids bigint[] NOT NULL DEFAULT '{{}}', ADD COLUMN IF NOT EXISTS allowed_alliance_ids bigint[] NOT NULL DEFAULT '{{}}', ADD COLUMN IF NOT EXISTS denied_alliance_ids bigint[] NOT NULL DEFAULT '{{}}', ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS password text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS password_required boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS members_only boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS members_by_default boolean NOT NULL DEFAULT true"))
             await configureTable.ExecuteNonQueryAsync(cancellationToken);
+        // Older clients set members-only and disable member invites together.
+        await using (var invitePolicy = source.CreateCommand($"""
+            ALTER TABLE {schema}.player_channels ADD COLUMN IF NOT EXISTS allow_invites boolean;
+            UPDATE {schema}.player_channels SET allow_invites = NOT members_only WHERE allow_invites IS NULL;
+            ALTER TABLE {schema}.player_channels ALTER COLUMN allow_invites SET DEFAULT true, ALTER COLUMN allow_invites SET NOT NULL;
+            """))
+            await invitePolicy.ExecuteNonQueryAsync(cancellationToken);
         await using (var createRestrictions = source.CreateCommand($"CREATE TABLE IF NOT EXISTS {schema}.player_channel_restrictions (channel_id bigint NOT NULL REFERENCES {schema}.player_channels(channel_id) ON DELETE CASCADE, character_id bigint NOT NULL CHECK (character_id > 0), category text NOT NULL CHECK (category IN ('ban','mute')), expires_at_ms bigint, reason text NOT NULL DEFAULT '', by_character_id bigint NOT NULL DEFAULT 0, created_at_ms bigint NOT NULL, PRIMARY KEY (channel_id, character_id, category))"))
             await createRestrictions.ExecuteNonQueryAsync(cancellationToken);
 
         var channels = new Dictionary<string, XmppPlayerChannel>(StringComparer.Ordinal);
-        await using (var command = source.CreateCommand($"SELECT channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default FROM {schema}.player_channels ORDER BY channel_id"))
+        await using (var command = source.CreateCommand($"SELECT {ChannelColumns} FROM {schema}.player_channels ORDER BY channel_id"))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -124,7 +133,7 @@ internal sealed class XmppPlayerChannelStore
             new HashSet<long>(), new HashSet<long>(), new HashSet<long>(), new HashSet<long>(), new HashSet<long>(),
             new HashSet<long>(), new HashSet<long>(), new HashSet<long>(), new HashSet<long>(),
             new HashSet<long>(), new HashSet<long>(),
-            "", "", false, false, true);
+            "", "", false, false, true, true);
         lock (_gate)
             _channels.Add(channel.RoomName, channel);
         return channel;
@@ -195,7 +204,7 @@ internal sealed class XmppPlayerChannelStore
                     WHEN $3 IN ('owner','admin','member','none') THEN array_remove(denied_character_ids,$2)
                     ELSE denied_character_ids END
             WHERE channel_id=$1
-            RETURNING channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default
+            RETURNING {ChannelColumns}
             """;
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -254,7 +263,7 @@ internal sealed class XmppPlayerChannelStore
                     WHEN $3 IN ('member','none') THEN array_remove({deniedColumn},$2)
                     ELSE {deniedColumn} END
             WHERE channel_id=$1
-            RETURNING channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default
+            RETURNING {ChannelColumns}
             """;
         await using var command = _source.CreateCommand(sql);
         command.Parameters.AddWithValue(id);
@@ -279,7 +288,7 @@ internal sealed class XmppPlayerChannelStore
             return null;
         var operation = role == "visitor" ? "array_append(muted_character_ids,$2)" : "array_remove(muted_character_ids,$2)";
         var condition = role == "visitor" ? "NOT ($2=ANY(muted_character_ids))" : "TRUE";
-        var sql = $"UPDATE {_schema}.player_channels SET muted_character_ids=CASE WHEN {condition} THEN {operation} ELSE muted_character_ids END WHERE channel_id=$1 RETURNING channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default";
+        var sql = $"UPDATE {_schema}.player_channels SET muted_character_ids=CASE WHEN {condition} THEN {operation} ELSE muted_character_ids END WHERE channel_id=$1 RETURNING {ChannelColumns}";
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         XmppPlayerChannel channel;
@@ -516,17 +525,20 @@ internal sealed class XmppPlayerChannelStore
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<bool> InviteAsync(string roomName, long characterId, CancellationToken cancellationToken = default)
+    public async Task<bool> InviteAsync(string roomName, long characterId, CancellationToken cancellationToken = default,
+        bool requireInvitesEnabled = false)
     {
         if (characterId <= 0 || !TryId(roomName, out var id)) return false;
-        await using var command = _source.CreateCommand($"UPDATE {_schema}.player_channels SET invited_character_ids=array_append(invited_character_ids,$2) WHERE channel_id=$1 AND owner_character_id<>$2 AND NOT ($2=ANY(invited_character_ids))");
+        await using var command = _source.CreateCommand($"UPDATE {_schema}.player_channels SET invited_character_ids=array_append(invited_character_ids,$2) WHERE channel_id=$1 AND owner_character_id<>$2 AND NOT ($2=ANY(invited_character_ids)) AND (NOT $3 OR allow_invites)");
         command.Parameters.AddWithValue(id);
         command.Parameters.AddWithValue(characterId);
+        command.Parameters.AddWithValue(requireInvitesEnabled);
         var changed = await command.ExecuteNonQueryAsync(cancellationToken);
         if (changed == 0)
         {
             lock (_gate)
-                return _channels.TryGetValue(roomName, out var current) && current.Allows(characterId);
+                return _channels.TryGetValue(roomName, out var current) && current.Allows(characterId)
+                    && (!requireInvitesEnabled || current.AllowInvites);
         }
         lock (_gate)
         {
@@ -548,7 +560,8 @@ internal sealed class XmppPlayerChannelStore
         bool passwordRequired,
         bool membersOnly,
         bool membersByDefault,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool? allowInvites = null)
     {
         displayName = displayName.Trim();
         if (displayName.Length == 0 || Encoding.UTF8.GetByteCount(displayName) > MaxDisplayNameBytes || displayName.Any(char.IsControl)
@@ -557,7 +570,7 @@ internal sealed class XmppPlayerChannelStore
             || !TryId(roomName, out var id))
             return false;
 
-        await using var command = _source.CreateCommand($"UPDATE {_schema}.player_channels SET display_name=$2,description=$3,password=$4,password_required=$5,members_only=$6,members_by_default=$7 WHERE channel_id=$1");
+        await using var command = _source.CreateCommand($"UPDATE {_schema}.player_channels SET display_name=$2,description=$3,password=$4,password_required=$5,members_only=$6,members_by_default=$7,allow_invites=COALESCE($8,allow_invites) WHERE channel_id=$1");
         command.Parameters.AddWithValue(id);
         command.Parameters.AddWithValue(displayName);
         command.Parameters.AddWithValue(description);
@@ -565,6 +578,7 @@ internal sealed class XmppPlayerChannelStore
         command.Parameters.AddWithValue(passwordRequired);
         command.Parameters.AddWithValue(membersOnly);
         command.Parameters.AddWithValue(membersByDefault);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Boolean, (object?)allowInvites ?? DBNull.Value);
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
             return false;
 
@@ -579,6 +593,7 @@ internal sealed class XmppPlayerChannelStore
                 PasswordRequired = passwordRequired,
                 MembersOnly = membersOnly,
                 MembersByDefault = membersByDefault,
+                AllowInvites = allowInvites ?? channel.AllowInvites,
             };
         }
         return true;
@@ -640,7 +655,8 @@ internal sealed class XmppPlayerChannelStore
         reader.GetFieldValue<long[]>(7).ToHashSet(), reader.GetFieldValue<long[]>(8).ToHashSet(),
         reader.GetFieldValue<long[]>(9).ToHashSet(), reader.GetFieldValue<long[]>(10).ToHashSet(),
         reader.GetFieldValue<long[]>(11).ToHashSet(), new HashSet<long>(), new HashSet<long>(),
-        reader.GetString(12), reader.GetString(13), reader.GetBoolean(14), reader.GetBoolean(15), reader.GetBoolean(16));
+        reader.GetString(12), reader.GetString(13), reader.GetBoolean(14), reader.GetBoolean(15), reader.GetBoolean(16),
+        reader.GetBoolean(17));
 
     private static bool TryId(string roomName, out long id)
     {

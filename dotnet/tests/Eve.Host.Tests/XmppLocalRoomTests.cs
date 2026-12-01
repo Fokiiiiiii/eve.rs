@@ -56,6 +56,130 @@ public sealed class XmppLocalRoomTests
     }
 
     [Fact]
+    public void Discovery_by_name_returns_only_matching_rooms_and_keeps_the_personal_list()
+    {
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "token", 30_000_142));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var output = new List<string>();
+        var client = Connect(hub, 42, "token", output);
+
+        XmppElement Discover(string node)
+        {
+            client.OnStanza(Parse($"<iq id='discover' type='get' to='conference.chat.example'><query xmlns='http://jabber.org/protocol/disco#items' node='{node}'/></iq>"));
+            return Assert.IsType<XmppElement>(Parse(output[^1]).Child("query"));
+        }
+
+        Assert.Empty(Discover("byname/Unlisted room").Children);
+        Assert.Equal("English Help", Assert.Single(Discover("byname/english help").Children).Attribute("name"));
+        Assert.Contains(Discover("forme").Children, item => item.Attribute("jid") == "local_30000142@conference.chat.example");
+    }
+
+    [Fact]
+    public void Room_info_counts_only_discoverable_occupants()
+    {
+        const long systemId = 31_000_142;
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "first-token", systemId));
+        sessions.Add(Character(43, "second-token", systemId));
+        var hiddenSession = Character(44, "hidden-token", systemId);
+        hiddenSession.Set("accountRole", new PyLong(GameMasterRoles.ChtInvisible));
+        sessions.Add(hiddenSession);
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var output = new List<string>();
+        var first = Connect(hub, 42, "first-token", output);
+        var second = Connect(hub, 43, "second-token", []);
+        var hidden = Connect(hub, 44, "hidden-token", []);
+        const string room = "wormhole_31000142@conference.chat.example";
+
+        first.OnStanza(Parse($"<presence to='{room}/42'/>"));
+        second.OnStanza(Parse($"<presence to='{room}/43'/>"));
+        hidden.OnStanza(Parse($"<presence to='{room}/44'/>"));
+        second.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>visible speaker</body></message>"));
+        hidden.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>invisible speaker</body></message>"));
+        first.OnStanza(Parse($"<iq id='info' type='get' to='{room}'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>"));
+
+        var query = Assert.IsType<XmppElement>(Parse(output[^1]).Child("query"));
+        var field = Assert.Single(Assert.IsType<XmppElement>(query.Child("x")).Children,
+            item => item.Attribute("var") == "muc#roominfo_occupants");
+        Assert.Equal("1", field.Child("value")?.Text);
+    }
+
+    [Fact]
+    public void Requested_history_replays_missed_messages_in_order_without_repeating_delivered_or_blocked_messages()
+    {
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "first-token", 30_000_142));
+        sessions.Add(Character(43, "second-token", 30_000_142));
+        sessions.Add(Character(44, "third-token", 30_000_142));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"),
+            (id, _) => ValueTask.FromResult<IReadOnlyList<long>>(id == 42 ? [44] : []));
+        var output = new List<string>();
+        var first = Connect(hub, 42, "first-token", output);
+        var second = Connect(hub, 43, "second-token", []);
+        var third = Connect(hub, 44, "third-token", []);
+        const string room = "system_263238_263262@conference.chat.example";
+
+        first.OnStanza(Parse($"<presence to='{room}/42'/>"));
+        second.OnStanza(Parse($"<presence to='{room}/43'/>"));
+        third.OnStanza(Parse($"<presence to='{room}/44'/>"));
+        first.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>already received</body></message>"));
+        first.OnClosed();
+        output.Clear();
+        second.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>missed &amp; recovered</body></message>"));
+        third.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>blocked</body></message>"));
+        second.OnClosed();
+        second = Connect(hub, 43, "second-token", []);
+        second.OnStanza(Parse($"<presence to='{room}/43'/>"));
+        second.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>also missed</body></message>"));
+        first = Connect(hub, 42, "first-token", output);
+        var rejoin = Parse($"<presence id='rejoin' to='{room}/42'><x xmlns='http://jabber.org/protocol/muc'><history seconds='60'/></x></presence>");
+        first.OnStanza(rejoin);
+        first.OnStanza(rejoin);
+
+        Assert.Equal(new[] { "missed & recovered", "also missed" }, output.Select(Parse)
+            .Where(stanza => stanza.Child("body") is not null).Select(stanza => stanza.Child("body")!.Text));
+    }
+
+    [Fact]
+    public void Room_fanout_reads_blocks_once_and_preserves_character_and_organization_blocks()
+    {
+        var sessions = new ConnectedSessions();
+        var sender = Character(42, "sender-token", 30_000_142);
+        sender.Set("corpid", new PyLong(9001));
+        sender.Set("allianceid", new PyLong(9002));
+        sessions.Add(sender);
+        for (var id = 43; id <= 46; id++)
+            sessions.Add(Character(id, "recipient-token", 30_000_142));
+        var reads = new List<long[]>();
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"), motdStore: null,
+            readRoomBlocks: (ids, _) =>
+            {
+                reads.Add(ids.ToArray());
+                return ValueTask.FromResult<IReadOnlyDictionary<long, IReadOnlyList<long>>>(
+                    new Dictionary<long, IReadOnlyList<long>> { [43] = [42], [44] = [9001], [45] = [9002] });
+            });
+        const string room = "system_263238_263262@conference.chat.example";
+        var senderOutput = new List<string>();
+        var client = Connect(hub, 42, "sender-token", senderOutput);
+        client.OnStanza(Parse($"<presence to='{room}/42'/>"));
+        var outputs = new Dictionary<int, List<string>>();
+        for (var id = 43; id <= 46; id++)
+        {
+            outputs[id] = [];
+            Connect(hub, id, "recipient-token", outputs[id]).OnStanza(Parse($"<presence to='{room}/{id}'/>"));
+        }
+
+        client.OnStanza(Parse($"<message id='send' type='groupchat' to='{room}'><body>room fanout</body></message>"));
+
+        Assert.Equal(new long[] { 43, 44, 45, 46 }, Assert.Single(reads).Order());
+        Assert.Contains(senderOutput, item => item.Contains("id='send'", StringComparison.Ordinal) && item.Contains("<body>room fanout", StringComparison.Ordinal));
+        for (var id = 43; id <= 45; id++)
+            Assert.DoesNotContain(outputs[id], item => item.Contains("<body>room fanout", StringComparison.Ordinal));
+        Assert.Contains(outputs[46], item => item.Contains("<body>room fanout", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Active_characters_in_one_system_discover_join_and_exchange_local_messages()
     {
         const long systemId = 30_000_142;
@@ -238,7 +362,7 @@ public sealed class XmppLocalRoomTests
         var rejection = Parse(Assert.Single(output, item => item.Contains(
             $"from='local_{excessSystem}@conference.chat.example/Pilot'", StringComparison.Ordinal)));
         Assert.Equal("error", rejection.Attribute("type"));
-        Assert.NotNull(rejection.Child("error")?.Child("not-authorized"));
+        Assert.NotNull(rejection.Child("error")?.Child("resource-constraint"));
     }
 
     private static ClientSession Character(long characterId, string token, long systemId)

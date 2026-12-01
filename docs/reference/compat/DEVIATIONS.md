@@ -294,7 +294,11 @@ EveJS 261018.1 normalizes the requested LP store quantity but has no generated-i
 
 ## Private chat invitation cadence (2026-10-20)
 
-The Host rejects repeated private-room invitations from one character within one second. The client still receives the existing chat refusal stanza for a rapid repeat; normal invitation and room-message flow is unchanged. The invite timestamp is scoped to the active character link and is cleared when that link closes. `XmppPrivateConversationTests.Private_room_invitation_and_messages_are_limited_to_the_character_pair` verifies that a repeated invite does not reach the recipient. Graphical-client acceptance remains open.
+The Host rejects repeated private-room invitations from one character within one second. The invite timestamp is scoped to the active character link and is cleared when that link closes. `XmppPrivateConversationTests.Uninvited_characters_cannot_join_a_private_room_and_repeated_invites_are_rate_limited` verifies that a repeated invite does not reach the recipient. Graphical-client acceptance remains open.
+
+## XMPP rejoin history
+
+The client requests missed messages with `history seconds` during an idle connection check (`xmppchatwindow.py:1355-1360`, `xmpphandler.py:297-309`). EveJS uses its stored backlog and a delivery cursor (`xmppStubServer.js:960-999`, `chatRuntime.js:1066-1070`). The Host keeps up to 100 recent messages per XMPP room for up to 15 minutes in memory. After checking current room access, it replays only messages missed since the character participated, applying the recipient's blocks and excluding invisible senders. The backlog and extra private room participants are not restored after a Host restart.
 
 ## Mail string byte compatibility (2026-10-21)
 
@@ -5452,7 +5456,7 @@ Coverage status: the Local protobuf calls and notices, K-space roster, delayed w
 
 ## Chat group channels (2026-10-19)
 
-Corporation, alliance, fleet, wing, and squad channels derive membership from connected session affiliation and fleet hierarchy attributes; clients cannot choose another character's channel identity. Online membership changes publish join/leave and refreshed membership notices. This gateway selector is separate from the native LSC service contract, which remains open for client callsite tracing. EveJS v261018.1 `server/src/services/chat/lscService.js` routes its current LSC joins and messages through Local. These group-channel gateway selectors are an internal Host extension. Native LSC channel discovery and join/leave wire integration remain open. Regression: `LocalChatGatewayTests.Organization_and_fleet_channels_derive_membership_from_session_authority`.
+Corporation, alliance, fleet, wing, and squad channels derive membership from connected session affiliation and fleet hierarchy attributes. The gateway's group selectors remain an internal Host extension for reads and messages. The client's Local notice consumer expects a solar system ID (`chat/client/local_chat/messenger.py:60-63`), so these selectors do not publish Local membership notices. Corporation, alliance, and fleet presence follows XMPP session affiliation, as consumed by `xmppchatclient/xmppchatsvc.py:35-45,149-164`. Regression: `LocalChatGatewayTests.Organization_and_fleet_channels_derive_membership_from_session_authority`.
 
 Owner decisions Q-22 through Q-25 record Pochven bounty exclusions, delayed wormhole Local, POCO tax defaults, and ESS hull eligibility in `docs/project/OWNER_QUESTIONS_LOG.md`.
 

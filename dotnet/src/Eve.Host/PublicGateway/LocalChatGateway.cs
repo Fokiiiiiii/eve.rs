@@ -45,7 +45,6 @@ internal sealed class LocalChatGateway
     private readonly Dictionary<(long SystemId, long CharacterId), DateTimeOffset> _lastSpoke = [];
     private readonly Dictionary<long, long> _systemByCharacter = [];
     private readonly Dictionary<ClientSession, long> _characterBySession = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<ClientSession, Dictionary<ChannelKind, ChannelAddress>> _groupChannelsBySession = new(ReferenceEqualityComparer.Instance);
 
     public LocalChatGateway(ConnectedSessions sessions, NoticeHub notices)
     {
@@ -115,7 +114,7 @@ internal sealed class LocalChatGateway
             }
 
             if (joined && IsDelayed(channel.Value.Id))
-                PublishMembershipList(channel.Value, characterId);
+                PublishMembershipList(channel.Value.Id, characterId);
         }
 
         var notice = new ProtoWriter();
@@ -130,9 +129,9 @@ internal sealed class LocalChatGateway
     {
         session.AttributesChanged += OnAttributesChanged;
         session.Closed += () => Untrack(session);
-        if (session.CharacterId is { } characterId)
-            EnterSystem(session, characterId, CurrentSystem(session));
-        RefreshGroupChannels(session);
+        var systemId = CurrentSystem(session);
+        if (session.CharacterId is { } characterId && systemId > 0)
+            EnterSystem(session, characterId, systemId);
     }
 
     private void Untrack(ClientSession session)
@@ -140,7 +139,6 @@ internal sealed class LocalChatGateway
         session.AttributesChanged -= OnAttributesChanged;
         if (session.CharacterId is { } characterId)
             LeaveSystem(session, characterId);
-        LeaveGroupChannels(session);
         _messageTimes.TryRemove(session, out _);
     }
 
@@ -149,7 +147,7 @@ internal sealed class LocalChatGateway
         var characterChanged = changed.Contains("charid", StringComparer.Ordinal);
         var systemChanged = changed.Contains("solarsystemid2", StringComparer.Ordinal)
             || changed.Contains("solarsystemid", StringComparer.Ordinal);
-        var affiliationChanged = changed.Any(name => name is "corpid" or "allianceid" or "warfactionid" or "accountRole" or "role" or "fleetid" or "wingid" or "squadid");
+        var affiliationChanged = changed.Any(name => name is "corpid" or "allianceid" or "warfactionid" or "accountRole" or "role");
         if (!characterChanged && !systemChanged && !affiliationChanged)
             return;
 
@@ -162,7 +160,6 @@ internal sealed class LocalChatGateway
         {
             if (oldCharacter is > 0) LeaveSystem(session, oldCharacter.Value);
             if (newCharacter is > 0 && nextSystem > 0) EnterSystem(session, newCharacter.Value, nextSystem);
-            RefreshGroupChannels(session);
             return;
         }
         if (newCharacter is not { } characterId) return;
@@ -182,8 +179,6 @@ internal sealed class LocalChatGateway
             notice.Message(2, EncodeIdentifier(nextSystem));
             PublishToSystem(nextSystem, MemberRefreshNotice, notice.ToArray());
         }
-        if (affiliationChanged)
-            RefreshGroupChannels(session);
     }
 
     private void EnterSystem(ClientSession session, long characterId, long systemId)
@@ -199,7 +194,7 @@ internal sealed class LocalChatGateway
             notice.Message(1, EncodeCharacter(session));
             notice.Message(2, EncodeIdentifier(systemId));
             PublishToSystem(systemId, JoinNotice, notice.ToArray(), characterId);
-            PublishMembershipList(new ChannelAddress(ChannelKind.Local, systemId), characterId);
+            PublishMembershipList(systemId, characterId);
         }
     }
 
@@ -228,18 +223,16 @@ internal sealed class LocalChatGateway
         PublishMembershipList(systemId);
     }
 
-    private void PublishMembershipList(long systemId) => PublishMembershipList(new ChannelAddress(ChannelKind.Local, systemId));
-
-    private void PublishMembershipList(ChannelAddress channel, long? recipientCharacterId = null)
+    private void PublishMembershipList(long systemId, long? recipientCharacterId = null)
     {
         var notice = new ProtoWriter();
-        foreach (var member in VisibleMembers(channel))
+        foreach (var member in VisibleMembers(systemId))
             notice.Message(1, EncodeCharacter(member));
-        WriteChannel(notice, channel, 3);
+        notice.Message(2, EncodeIdentifier(systemId));
         if (recipientCharacterId is { } characterId)
             _notices.Publish(MembershipNotice, notice.ToArray(), character: characterId);
         else
-            PublishToChannel(channel, MembershipNotice, notice.ToArray());
+            PublishToSystem(systemId, MembershipNotice, notice.ToArray());
     }
 
     private void PublishToSystem(long systemId, string type, byte[] payload, long? exceptCharacter = null)
@@ -326,54 +319,6 @@ internal sealed class LocalChatGateway
     private ClientSession? ActiveCharacter(long? characterId) => characterId is { } id
         ? _sessions.Snapshot().FirstOrDefault(s => s.CharacterId == id)
         : null;
-
-    private void RefreshGroupChannels(ClientSession session)
-    {
-        var next = new Dictionary<ChannelKind, ChannelAddress>();
-        foreach (var kind in new[] { ChannelKind.Corporation, ChannelKind.Alliance, ChannelKind.Fleet, ChannelKind.Wing, ChannelKind.Squad })
-            if (ChannelForSession(session, kind) is { } channel)
-                next[kind] = channel;
-
-        Dictionary<ChannelKind, ChannelAddress> previous;
-        lock (_gate)
-        {
-            previous = _groupChannelsBySession.GetValueOrDefault(session) ?? [];
-            _groupChannelsBySession[session] = next;
-        }
-
-        foreach (var (kind, channel) in previous)
-            if (!next.TryGetValue(kind, out var current) || current != channel)
-                PublishGroupMembershipChange(session, channel, LeaveNotice, joined: false);
-        foreach (var (kind, channel) in next)
-            if (!previous.TryGetValue(kind, out var prior) || prior != channel)
-                PublishGroupMembershipChange(session, channel, JoinNotice, joined: true);
-        foreach (var channel in previous.Values.Concat(next.Values).Distinct())
-            PublishMembershipList(channel);
-    }
-
-    private void LeaveGroupChannels(ClientSession session)
-    {
-        Dictionary<ChannelKind, ChannelAddress> previous;
-        lock (_gate)
-        {
-            if (!_groupChannelsBySession.TryGetValue(session, out previous!)) return;
-            _groupChannelsBySession.Remove(session);
-        }
-        foreach (var channel in previous.Values)
-        {
-            PublishGroupMembershipChange(session, channel, LeaveNotice, joined: false);
-            PublishMembershipList(channel);
-        }
-    }
-
-    private void PublishGroupMembershipChange(ClientSession session, ChannelAddress channel, string type, bool joined)
-    {
-        if (session.CharacterId is not { } characterId) return;
-        var notice = new ProtoWriter();
-        if (joined) notice.Message(1, EncodeCharacter(session)); else notice.Message(1, EncodeIdentifier(characterId));
-        WriteChannel(notice, channel, 3);
-        PublishToChannel(channel, type, notice.ToArray(), joined ? characterId : null);
-    }
 
     private static ChannelAddress? ChannelForSession(ClientSession session, ChannelKind kind)
     {

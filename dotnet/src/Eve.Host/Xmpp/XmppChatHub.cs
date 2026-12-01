@@ -54,6 +54,9 @@ public sealed partial class XmppChatHub
 {
     private readonly ConnectedSessions _sessions;
     private readonly Func<long, CancellationToken, ValueTask<IReadOnlyList<long>>>? _readBlockedOwners;
+    private readonly Func<IReadOnlyList<long>, CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyList<long>>>>? _readRoomBlocks;
+    private static readonly IReadOnlyDictionary<long, IReadOnlyList<long>> EmptyRoomBlocks =
+        new Dictionary<long, IReadOnlyList<long>>();
     private readonly Func<long, CancellationToken, ValueTask<CharMgrChatUserData?>>? _readChatUserData;
     private readonly XmppMotdStore? _motdStore;
     private readonly object _gate = new();
@@ -75,11 +78,13 @@ public sealed partial class XmppChatHub
         XmppMotdStore? motdStore,
         Func<long, CancellationToken, ValueTask<IReadOnlyList<long>>>? readBlockedOwners = null,
         XmppPlayerChannelStore? playerChannelStore = null,
-        Func<long, CancellationToken, ValueTask<CharMgrChatUserData?>>? readChatUserData = null)
+        Func<long, CancellationToken, ValueTask<CharMgrChatUserData?>>? readChatUserData = null,
+        Func<IReadOnlyList<long>, CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyList<long>>>>? readRoomBlocks = null)
     {
         _sessions = sessions;
         Settings = settings;
         _readBlockedOwners = readBlockedOwners;
+        _readRoomBlocks = readRoomBlocks;
         _readChatUserData = readChatUserData;
         _motdStore = motdStore;
         PlayerChannels = playerChannelStore;
@@ -164,6 +169,7 @@ public sealed partial class XmppChatHub
             {
                 // Release the old occupant before acknowledging the new bind. Socket cleanup can arrive after the new join.
                 LeaveAllRooms(previous);
+                ForgetRoomInvites(previous);
                 XmppXml.LogFailure("stream", null, "conflict", "another XMPP stream bound for this character");
                 previous.Send($"<stream:error><conflict xmlns='{XmppXml.StreamsNamespace}'/></stream:error>");
                 previous.Close();
@@ -291,7 +297,7 @@ public sealed partial class XmppChatHub
             staleRooms = _occupants.Keys.Where(key => key.CharacterId == characterId && IsSessionScopedRoom(key.Room)
                 && !CanAccessRoom(session, characterId, key.Room)).Select(key => key.Room).ToArray();
         foreach (var room in staleRooms)
-            LeaveRoom(link, room);
+            LeaveRoom(link, room, rememberHistory: false);
 
         if (changed.Contains("corpid", StringComparer.Ordinal))
             JoinCurrentCorporationRoom(link);
@@ -362,6 +368,7 @@ public sealed partial class XmppChatHub
                 _linkByCharacter.Remove(link.CharacterId);
                 _lastPrivateInvite.Remove(link.CharacterId);
                 _lastRoomMessage.Remove(link.CharacterId);
+                ForgetRoomInvites(link);
             }
         }
     }
@@ -369,15 +376,26 @@ public sealed partial class XmppChatHub
     private ClientSession? SessionOf(long characterId) =>
         _sessions.Snapshot().FirstOrDefault(session => session.CharacterId == characterId);
 
-    internal async ValueTask<bool> IsBlockedByAsync(long recipientCharacterId, long senderCharacterId, CancellationToken cancellationToken)
+    private readonly record struct ChatSender(long CharacterId, long CorporationId, long AllianceId)
     {
-        var blocked = await ReadBlockedOwnersAsync(recipientCharacterId, cancellationToken);
-        if (blocked.Count == 0)
-            return false;
-        var sender = SessionOf(senderCharacterId);
-        return blocked.Contains(senderCharacterId)
-            || sender?.GetInt("corpid") is { } corporationId && corporationId > 0 && blocked.Contains(corporationId)
-            || sender?.GetInt("allianceid") is { } allianceId && allianceId > 0 && blocked.Contains(allianceId);
+        public bool IsBlockedBy(IReadOnlyList<long> blocked) => blocked.Contains(CharacterId)
+            || CorporationId > 0 && blocked.Contains(CorporationId)
+            || AllianceId > 0 && blocked.Contains(AllianceId);
+    }
+
+    private async ValueTask<IReadOnlyDictionary<long, IReadOnlyList<long>>> ReadRoomBlocksAsync(
+        IReadOnlyList<long> recipients, CancellationToken cancellationToken)
+    {
+        if (recipients.Count == 0)
+            return EmptyRoomBlocks;
+        if (_readRoomBlocks is not null)
+            return await _readRoomBlocks(recipients, cancellationToken).ConfigureAwait(false);
+        if (_readBlockedOwners is null)
+            return EmptyRoomBlocks;
+
+        var reads = await Task.WhenAll(recipients.Select(async id =>
+            (Id: id, Owners: await _readBlockedOwners(id, cancellationToken).ConfigureAwait(false)))).ConfigureAwait(false);
+        return reads.Where(read => read.Owners.Count > 0).ToDictionary(read => read.Id, read => read.Owners);
     }
 
     internal async ValueTask<bool> IsCharacterBlockedByAsync(long recipientCharacterId, long senderCharacterId, CancellationToken cancellationToken)
@@ -388,9 +406,14 @@ public sealed partial class XmppChatHub
 
     private async ValueTask<IReadOnlyList<long>> ReadBlockedOwnersAsync(long recipientCharacterId, CancellationToken cancellationToken)
     {
-        if (_readBlockedOwners is null || recipientCharacterId <= 0)
+        if (recipientCharacterId <= 0)
             return [];
-        return await _readBlockedOwners(recipientCharacterId, cancellationToken);
+        if (_readRoomBlocks is not null)
+        {
+            var blocks = await _readRoomBlocks([recipientCharacterId], cancellationToken).ConfigureAwait(false);
+            return blocks.GetValueOrDefault(recipientCharacterId) ?? [];
+        }
+        return _readBlockedOwners is null ? [] : await _readBlockedOwners(recipientCharacterId, cancellationToken).ConfigureAwait(false);
     }
 
     internal IReadOnlyList<string> StaticAccessChannels(ClientSession session)

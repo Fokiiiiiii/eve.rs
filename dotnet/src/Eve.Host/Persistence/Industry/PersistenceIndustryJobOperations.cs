@@ -543,8 +543,13 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
         if (wallet.OwnerId == actor.CharacterId && wallet.AccountKey != 1000)
             throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
-        if (ownerId == actor.CharacterId && wallet.OwnerId == actor.CharacterId)
+        if (ownerId == actor.CharacterId)
+        {
+            // A pilot's own job is paid from the pilot's wallet; corporation funds only pay corporation work.
+            if (wallet.OwnerId != actor.CharacterId)
+                throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
             return;
+        }
 
         var corporation = await _corporations.GetAsync(actor.CorporationId, cancellationToken);
         var member = await _corporations.MemberAsync(actor.CharacterId, cancellationToken);

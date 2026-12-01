@@ -67,7 +67,7 @@ public sealed partial class SpaceSessions
             throw Notify("Space is not available right now. Try again in a moment.");
         }
         if (await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot
-            || (requestedShipId.HasValue && snapshot.Ship.Id != requestedShipId.Value))
+            || (requestedShipId is { } asked && asked != snapshot.Ship.Id && asked != session.GetInt("shipid")))
         {
             throw MachoErrors.ThrowUserError("ShipNotInHangar");
         }

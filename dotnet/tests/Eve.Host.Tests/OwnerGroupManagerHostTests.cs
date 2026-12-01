@@ -228,15 +228,13 @@ public partial class HostServerTests
                 (await OwnerGroupCall(memberFront, memberOpen, 3, "GetMembers", new PyLong(groupId))).Payload))).Items);
             AssertOwnerGroupDenied(await OwnerGroupCall(memberFront, memberOpen, 4, "GetGroupLogs", new PyLong(groupId)));
 
-            Assert.Same(PyNone.Instance, Result(MarshalCodec.Decode(
-                (await OwnerGroupCall(unrelatedFront, unrelatedOpen, 1, "GetGroup", new PyLong(groupId))).Payload)));
+            AssertGroupNotFound(await OwnerGroupCall(unrelatedFront, unrelatedOpen, 1, "GetGroup", new PyLong(groupId)));
             var publicLinkGroup = Result(MarshalCodec.Decode(
                 (await OwnerGroupCall(unrelatedFront, unrelatedOpen, 2, "GetGroup", new PyLong(publicGroup))).Payload));
             AssertOwnerGroupSummary(publicLinkGroup, publicGroup, adminId, "Public profile", "Everyone can read this summary.",
                 (int)MembershipType.Member, adminId);
 
-            Assert.Same(PyNone.Instance, Result(MarshalCodec.Decode(
-                (await OwnerGroupCall(unrelatedFront, unrelatedOpen, 3, "GetGroup", new PyLong(groupId + 999))).Payload)));
+            AssertGroupNotFound(await OwnerGroupCall(unrelatedFront, unrelatedOpen, 3, "GetGroup", new PyLong(groupId + 999)));
             var unrelatedProfileGroups = Assert.IsType<PyList>(Result(MarshalCodec.Decode(
                 (await OwnerGroupCall(unrelatedFront, unrelatedOpen, 4, "GetGroupsMany",
                     new PyList([new PyLong(groupId), new PyLong(publicGroup), new PyLong(groupId + 999)]))).Payload)));
@@ -284,6 +282,12 @@ public partial class HostServerTests
             await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    private static void AssertGroupNotFound(Send reply)
+    {
+        Assert.Equal(MachoMessage.ErrorResponse, Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(reply.Payload))).Type);
+        Assert.Contains("GroupNotFound", System.Text.Encoding.Latin1.GetString(reply.Payload.Span));
     }
 
     [PgFact]
@@ -413,9 +417,7 @@ public partial class HostServerTests
             await AssertSuccessAndNotifications(blockGroup, AccessGroupChanges.MemberTypeChanged, (int)MembershipType.Excluded);
             await AssertSuccessAndNotifications(removeGroup, AccessGroupChanges.MemberRemoved, null);
 
-            var removedSummary = Result(MarshalCodec.Decode(
-                (await OwnerGroupCall(managerFront, managerOpen, callId, "GetGroup", new PyLong(removeGroup))).Payload));
-            Assert.Same(PyNone.Instance, removedSummary);
+            AssertGroupNotFound(await OwnerGroupCall(managerFront, managerOpen, callId, "GetGroup", new PyLong(removeGroup)));
         }
         finally
         {

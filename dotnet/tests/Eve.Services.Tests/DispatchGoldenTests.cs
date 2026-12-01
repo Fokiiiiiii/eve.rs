@@ -781,7 +781,7 @@ public class DispatchGoldenTests
         foreach (var name in new[] { "config", "eventLog", "structureDirectory" })
             registry.Register(new RpcBudgetScenarioService(name));
         var now = FixedNowMs;
-        var dispatcher = new PacketDispatcher(registry, () => now);
+        var dispatcher = new PacketDispatcher(registry, () => now) { MaxExpensiveRpcUnitsPerMinute = 160 };
         var smallBatch = new PyList([new PyInt(1), new PyInt(2)]);
 
         async Task Call(string service, string method, params PyValue[] args)
@@ -822,13 +822,59 @@ public class DispatchGoldenTests
         registry.Register(service);
         var dispatcher = new PacketDispatcher(registry, () => FixedNowMs);
 
-        for (var i = 0; i < 161; i++)
+        for (var i = 0; i < 6001; i++)
             await dispatcher.DispatchAsync(CallRequestPacket("eventLog", "LogClientStats"), session);
 
-        Assert.Equal(160, service.Calls);
-        Assert.All(capture.Sent.Take(160), packet => Assert.Equal(7, CommandOf(packet)));
+        Assert.Equal(6000, service.Calls);
+        Assert.All(capture.Sent.Take(6000), packet => Assert.Equal(7, CommandOf(packet)));
         Assert.Equal(ErrorResponseCommand, CommandOf(capture.Sent[^1]));
         Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+    }
+
+    [Theory]
+    [InlineData("charFittingMgr", "GetFittings")]
+    [InlineData("industryManager", "GetJobCounts")]
+    [InlineData("marketProxy", "GetOrders")]
+    public async Task Default_rpc_budget_allows_ordinary_bursts_and_refuses_floods(string serviceName, string method)
+    {
+        var capture = new Capture();
+        var session = new ClientSession(capture) { SessionId = 918 };
+        var registry = new ServiceRegistry();
+        var service = new ExpensiveService(serviceName);
+        registry.Register(service);
+        var dispatcher = new PacketDispatcher(registry, () => FixedNowMs);
+
+        for (var i = 0; i < 601; i++)
+            await dispatcher.DispatchAsync(CallRequestPacket(serviceName, method), session);
+
+        Assert.Equal(600, service.Calls);
+        Assert.All(capture.Sent.Take(600), packet => Assert.Equal(7, CommandOf(packet)));
+        Assert.Contains("SessionRpcBudgetExceeded", System.Text.Encoding.Latin1.GetString(Convert.FromHexString(capture.Sent[^1])));
+    }
+
+    [Theory]
+    [InlineData("charFittingMgr", "GetFittings")]
+    [InlineData("industryManager", "GetJobCounts")]
+    [InlineData("marketProxy", "GetOrders")]
+    public async Task Zero_rpc_budget_disables_the_limit(string serviceName, string method)
+    {
+        var capture = new Capture();
+        var session = new ClientSession(capture) { SessionId = 918 };
+        var registry = new ServiceRegistry();
+        var service = new ExpensiveService(serviceName);
+        registry.Register(service);
+        var dispatcher = new PacketDispatcher(registry, () => FixedNowMs)
+        {
+            MaxExpensiveRpcUnitsPerMinute = 0,
+            MaxIndustryRpcUnitsPerMinute = 0,
+            MaxMarketRpcUnitsPerMinute = 0,
+        };
+
+        for (var i = 0; i < 601; i++)
+            await dispatcher.DispatchAsync(CallRequestPacket(serviceName, method), session);
+
+        Assert.Equal(601, service.Calls);
+        Assert.All(capture.Sent, packet => Assert.Equal(7, CommandOf(packet)));
     }
 
     [Theory]

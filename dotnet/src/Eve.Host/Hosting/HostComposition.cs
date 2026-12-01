@@ -612,7 +612,9 @@ internal static class HostComposition
         {
             StrictRpc = settings.StrictRpc,
             MapDomainException = HostRpcErrors.Map,
-            MaxExpensiveRpcUnitsPerMinute = int.Parse(HostConfiguration.Env("EVE_MAX_EXPENSIVE_RPC_UNITS_PER_MINUTE", "160"), System.Globalization.CultureInfo.InvariantCulture),
+            MaxExpensiveRpcUnitsPerMinute = int.Parse(HostConfiguration.Env("EVE_MAX_EXPENSIVE_RPC_UNITS_PER_MINUTE", "6000"), System.Globalization.CultureInfo.InvariantCulture),
+            MaxIndustryRpcUnitsPerMinute = int.Parse(HostConfiguration.Env("EVE_MAX_INDUSTRY_RPC_UNITS_PER_MINUTE", "6000"), System.Globalization.CultureInfo.InvariantCulture),
+            MaxMarketRpcUnitsPerMinute = int.Parse(HostConfiguration.Env("EVE_MAX_MARKET_RPC_UNITS_PER_MINUTE", "6000"), System.Globalization.CultureInfo.InvariantCulture),
         };
         dispatcher.OnProblem = (message, error) =>
         {

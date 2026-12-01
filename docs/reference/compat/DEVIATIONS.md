@@ -282,7 +282,7 @@ The player service table does not advertise `loadService` or `externalQueueMgr`.
 
 ## Inventory RPC work budget (2026-10-20)
 
-Inventory opens, ordinary inventory reads, and asset-enumeration through a bound inventory object consume 2 units each in the shared 160-unit per-session rolling-minute budget. The allowance covers the recorded fitting walk, which spends 132 units on character setup and six inventory/Dogma re-reads; at 120 units, the fifth post-mutation read was refused with `SessionRpcBudgetExceeded`. Recursive `invbroker.ListIncludingContainers` and other recursive or validation inventory RPCs consume 10 units whether called directly or through a bound inventory object. This preserves ordinary inventory navigation while retaining a refusal for recursive and validation enumeration. `repackagingSvc.RepackageItems` also consumes 10 units under its registered service name; the dispatcher regression verifies the second request is refused at the 10-unit allowance. `DispatchGoldenTests.Inventory_recursive_and_validation_calls_use_the_expensive_rpc_budget` and `DispatchGoldenTests.Expensive_market_calls_have_a_named_per_session_budget` verify the high recursive cost and refusal at the test allowance.
+Inventory opens, ordinary inventory reads, and asset enumeration through a bound inventory object consume 2 units each in the inventory per-session minute budget. Recursive `invbroker.ListIncludingContainers` and other recursive or validation inventory RPCs consume 10 units whether called directly or through a bound inventory object. `repackagingSvc.RepackageItems` also consumes 10 units under its registered service name. The dispatcher regressions verify the costs and refusal at explicitly configured test allowances.
 
 ## LP store singleton grant bound (2026-10-20)
 
@@ -307,6 +307,8 @@ The V24.01 `mailSvc.SendMail` call forwards its title and body unchanged to `mai
 ## Market read RPC budget (2026-10-21)
 
 Market order-book, price-history, owner-order, escrow, transaction, and PLEX reads consume 10 units from the configured per-session rolling-minute budget. EveJS 261018.1 does not throttle these routes. The normal result and state behavior remains unchanged within the configured allowance; excessive calls receive `SessionRpcBudgetExceeded`. `DispatchGoldenTests.Market_owner_history_reads_have_a_named_per_session_budget` covers the owner-history and transaction routes, and the existing market budget test covers order-book and multi-type history routes.
+
+The default allowance for each group is 6,000 units per minute. `EVE_MAX_EXPENSIVE_RPC_UNITS_PER_MINUTE`, `EVE_MAX_INDUSTRY_RPC_UNITS_PER_MINUTE`, and `EVE_MAX_MARKET_RPC_UNITS_PER_MINUTE` configure the general, industry, and market allowances respectively; zero disables that allowance. The limits are flood backstops and remain a deliberate difference from EveJS.
 
 ## Bill manager RPC budget (2026-10-21)
 

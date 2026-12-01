@@ -55,13 +55,13 @@ public sealed class PacketDispatcher
         _registry.ReleaseSessionBoundObjectsAsync(session, cancellationToken);
 
     /// <summary>Weighted work units available to one session during a rolling minute.</summary>
-    public int MaxExpensiveRpcUnitsPerMinute { get; init; } = 160;
+    public int MaxExpensiveRpcUnitsPerMinute { get; init; } = 6_000;
 
     /// <summary>Weighted industry job work units available to one session during a rolling minute.</summary>
-    public int MaxIndustryRpcUnitsPerMinute { get; init; } = 160;
+    public int MaxIndustryRpcUnitsPerMinute { get; init; } = 6_000;
 
     /// <summary>Weighted market work units available to one session during a rolling minute.</summary>
-    public int MaxMarketRpcUnitsPerMinute { get; init; } = 460;
+    public int MaxMarketRpcUnitsPerMinute { get; init; } = 6_000;
 
     /// <summary>
     /// Handles one decoded packet from <paramref name="session"/>. Returns whether it was handled;
@@ -209,7 +209,7 @@ public sealed class PacketDispatcher
             "marketProxy" => MaxMarketRpcUnitsPerMinute,
             _ => MaxExpensiveRpcUnitsPerMinute,
         };
-        if (cost > 0 && !budget.GetValue(session, _ => new ExpensiveRpcBudget())
+        if (budgetLimit != 0 && cost > 0 && !budget.GetValue(session, _ => new ExpensiveRpcBudget())
                 .TryConsume(_nowUnixMs(), cost, budgetLimit, out var used))
         {
             Console.Error.WriteLine($"[rpc-budget] refused service={service.Name} method={call.Method} cost={cost} group={budgetGroup} used={used} limit={budgetLimit}");

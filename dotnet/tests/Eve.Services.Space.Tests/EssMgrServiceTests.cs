@@ -9,6 +9,26 @@ public sealed class EssMgrServiceTests
     private const long SolarSystemId = 30000142;
     private const long CharacterId = 90000001;
 
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(500, 1000)]
+    public async Task Bank_balances_and_reserve_payout_curve_are_displayable(double mainBalance, double reserveBalance)
+    {
+        var state = State() with { MainValue = mainBalance, ReserveValue = reserveBalance, ReserveBankPulsesTotal = 15 };
+        var session = Session();
+        IService ess = new EssMgrService(new EssMgrCallbacks((_, _) => ValueTask.FromResult<EssMgrSystemData?>(state)));
+        IService cache = new DynamicResourceCacheMgrService();
+
+        var data = Assert.IsType<PyDict>(await Call(ess, session, "GetDataForClientSolarSystem"));
+        var settings = Assert.IsType<PyDict>(await Call(cache, session, "GetDynamicResourceSettings"));
+        Assert.Equal(Py.Number(mainBalance), Value(data, "mainValue"));
+        Assert.Equal(Py.Number(reserveBalance), Value(data, "reserveValue"));
+        Assert.Equal(Py.Number(EssRules.ReserveBankMaxPayout), Value(settings, "reserveBankMaxPayout"));
+        var payouts = Enumerable.Range(1, 15).Select(pulse => EssRules.ReservePulsePayout(pulse, 15)).ToArray();
+        Assert.All(payouts, payout => Assert.True(payout > 0));
+        Assert.Equal(reserveBalance == 0 ? 0 : reserveBalance, Math.Min(payouts[0], reserveBalance));
+    }
+
     [Fact]
     public async Task Unwired_service_advertises_all_reference_methods_and_returns_empty_shapes()
     {

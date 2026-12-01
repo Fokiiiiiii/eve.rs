@@ -165,8 +165,8 @@ public sealed partial class CorpMgrService
         var corporationId = CorpMgrLong(call.Arg(0));
         await RequireAssetAuthorityAsync(call, corporationId, call.Cancellation);
         var bucket = AssetBucket(call.Arg(1));
-        var snapshot = await BuildAssetSnapshotAsync(corporationId, call.Cancellation);
-        return CachedAssets(AssetLocationsRowset(bucket, snapshot.Locations[bucket]));
+        var snapshot = await BuildAssetSnapshotAsync(corporationId, bucket, null, call.Cancellation);
+        return CachedAssets(AssetLocationsRowset(bucket, snapshot.Locations));
     }
 
     [Method("GetAssetInventoryForLocation")]
@@ -176,9 +176,8 @@ public sealed partial class CorpMgrService
         var locationId = CorpMgrLong(call.Arg(1));
         await RequireAssetAuthorityAsync(call, corporationId, call.Cancellation);
         var bucket = AssetBucket(call.Arg(2));
-        var snapshot = await BuildAssetSnapshotAsync(corporationId, call.Cancellation);
-        var entries = snapshot.Items[bucket].Where(entry => entry.RootLocationId == locationId);
-        return CachedAssets(AssetItemsRowset(entries));
+        var snapshot = await BuildAssetSnapshotAsync(corporationId, bucket, locationId, call.Cancellation);
+        return CachedAssets(AssetItemsRowset(snapshot.Items));
     }
 
     [Method("SearchAssets")]
@@ -191,12 +190,12 @@ public sealed partial class CorpMgrService
         var groupId = CorpMgrLong(call.Arg(2));
         var typeId = CorpMgrLong(call.Arg(3));
         var minimumQuantity = CorpMgrLong(call.Arg(4));
-        var snapshot = await BuildAssetSnapshotAsync(corporationId, call.Cancellation);
+        var snapshot = await BuildAssetSnapshotAsync(corporationId, bucket, null, call.Cancellation);
         var hasFilter = categoryId > 0 || groupId > 0 || typeId > 0 || minimumQuantity > 0;
-        var locations = snapshot.Locations[bucket];
+        var locations = snapshot.Locations;
         if (hasFilter)
         {
-            var matchingLocationIds = snapshot.Items[bucket]
+            var matchingLocationIds = snapshot.Items
                 .Where(item =>
                     (categoryId <= 0 || item.CategoryId == categoryId) &&
                     (groupId <= 0 || item.GroupId == groupId) &&
@@ -277,21 +276,43 @@ public sealed partial class CorpMgrService
     }
 
     private async ValueTask<AssetSnapshot> BuildAssetSnapshotAsync(
-        long corporationId, CancellationToken cancellationToken)
+        long corporationId, string bucket, long? locationId, CancellationToken cancellationToken)
     {
-        IReadOnlyList<Item> ownedItems = items is null
-            ? Array.Empty<Item>()
-            : await items.OwnedByAsync(corporationId, cancellationToken);
-        IReadOnlyList<Item> wraps = readAssetWraps is null
-            ? Array.Empty<Item>()
-            : await readAssetWraps(corporationId, cancellationToken);
-        IReadOnlyList<CorporationOffice> rentedOffices = offices is null
-            ? Array.Empty<CorporationOffice>()
-            : await offices.ForCorporationAsync(corporationId, cancellationToken);
-        var itemTypesById = itemTypes is null
-            ? new Dictionary<int, ItemType>()
-            : await itemTypes.GetAsync(ownedItems.Concat(wraps).Select(item => item.TypeId), cancellationToken);
-
+        IReadOnlyList<CorporationOffice> rentedOffices = [];
+        IReadOnlyList<Item> ownedItems = [];
+        IReadOnlyList<Item> wraps = [];
+        if (bucket == "assetwraps")
+        {
+            if (readAssetWraps is not null)
+                wraps = await readAssetWraps(corporationId, locationId, cancellationToken);
+        }
+        else
+        {
+            if (offices is not null)
+            {
+                if (locationId is null)
+                    rentedOffices = await offices.ForCorporationAsync(corporationId, cancellationToken);
+                else if (await offices.ActiveAtStationAsync(corporationId, locationId.Value, cancellationToken) is { } office)
+                    rentedOffices = [office];
+            }
+            if (items is not null)
+            {
+                if (locationId is { } target)
+                {
+                    var roots = new List<long>(3);
+                    if (resolveAssetLocation?.Invoke(target) is not null)
+                        roots.Add(target);
+                    long[] officeRoots = rentedOffices.Count == 0 ? [] :
+                        [rentedOffices[0].OfficeId, rentedOffices[0].OfficeFolderId];
+                    if (bucket == "offices")
+                        roots.AddRange(officeRoots);
+                    ownedItems = await items.OwnedUnderLocationsAsync(corporationId, [.. roots],
+                        bucket == "offices" ? [] : officeRoots, cancellationToken);
+                }
+                else
+                    ownedItems = await items.OwnedByAsync(corporationId, cancellationToken);
+            }
+        }
         var officeByKnownLocation = new Dictionary<long, CorporationOffice>();
         var officeStations = new HashSet<long>();
         foreach (var office in rentedOffices)
@@ -301,21 +322,15 @@ public sealed partial class CorpMgrService
             officeStations.Add(office.StationId);
         }
 
-        var locations = AssetBucketNames.ToDictionary(
-            bucket => bucket,
-            _ => new Dictionary<long, MutableAssetLocation>(),
-            StringComparer.Ordinal);
-        var assetItems = AssetBucketNames.ToDictionary(
-            bucket => bucket,
-            _ => new List<AssetItemRow>(),
-            StringComparer.Ordinal);
+        var locations = new Dictionary<long, MutableAssetLocation>();
+        var matchingItems = new List<(Item Item, long RootLocationId)>();
 
-        void AddLocation(string bucket, long locationId, long? systemId, int? typeId, bool hasItem)
+        void AddLocation(long id, long? systemId, int? typeId, bool hasItem)
         {
-            if (!locations[bucket].TryGetValue(locationId, out var location))
+            if (!locations.TryGetValue(id, out var location))
             {
-                location = new MutableAssetLocation(locationId, systemId, typeId);
-                locations[bucket].Add(locationId, location);
+                location = new MutableAssetLocation(id, systemId, typeId);
+                locations.Add(id, location);
             }
             else
             {
@@ -326,12 +341,15 @@ public sealed partial class CorpMgrService
                 location.ItemCount++;
         }
 
-        foreach (var office in rentedOffices)
+        if (bucket == "offices")
         {
-            var station = resolveAssetLocation?.Invoke(office.StationId);
-            AddLocation("offices", office.StationId,
-                office.SolarSystemId > 0 ? office.SolarSystemId : station?.SolarSystemId,
-                station?.TypeId, false);
+            foreach (var office in rentedOffices)
+            {
+                var station = resolveAssetLocation?.Invoke(office.StationId);
+                AddLocation(office.StationId,
+                    office.SolarSystemId > 0 ? office.SolarSystemId : station?.SolarSystemId,
+                    station?.TypeId, false);
+            }
         }
 
         var itemById = ownedItems.ToDictionary(item => item.Id);
@@ -340,44 +358,41 @@ public sealed partial class CorpMgrService
             if (item.Flag == AssetSafetyFlag)
                 continue;
             var root = ResolveAssetRoot(item, itemById, officeByKnownLocation);
-            if (root is null)
+            if (root is null || (locationId is { } target && root.LocationId != target) ||
+                AssetBucketFor(item, root, officeStations) != bucket)
                 continue;
 
-            var bucket = AssetBucketFor(item, root, officeStations);
-            var metadata = itemTypesById.GetValueOrDefault(item.TypeId);
-            AddLocation(bucket, root.LocationId, root.SolarSystemId, root.TypeId, true);
-            assetItems[bucket].Add(new AssetItemRow(item, root.LocationId, metadata?.GroupId ?? 0, metadata?.CategoryId ?? 0));
+            AddLocation(root.LocationId, root.SolarSystemId, root.TypeId, true);
+            matchingItems.Add((item, root.LocationId));
         }
 
         foreach (var wrap in wraps)
         {
             var location = resolveAssetLocation?.Invoke(wrap.LocationId);
-            if (wrap.LocationId <= 0 || location is null)
+            if (wrap.LocationId <= 0 || location is null || (locationId is { } target && wrap.LocationId != target))
                 continue;
-            var item = wrap with { OwnerId = corporationId, Flag = AssetSafetyFlag, Quantity = -1, Singleton = true };
-            var metadata = itemTypesById.GetValueOrDefault(item.TypeId);
-            AddLocation("assetwraps", item.LocationId, location.Value.SolarSystemId, location.Value.TypeId, true);
-            assetItems["assetwraps"].Add(new AssetItemRow(item, item.LocationId, metadata?.GroupId ?? 0, metadata?.CategoryId ?? 0));
+            var item = wrap with { OwnerId = corporationId, Flag = AssetSafetyFlag, Quantity = 1, Singleton = true };
+            AddLocation(item.LocationId, location.Value.SolarSystemId, location.Value.TypeId, true);
+            matchingItems.Add((item, item.LocationId));
         }
 
+        var itemTypesById = itemTypes is null || matchingItems.Count == 0
+            ? new Dictionary<int, ItemType>()
+            : await itemTypes.GetAsync(matchingItems.Select(entry => entry.Item.TypeId), cancellationToken);
         return new AssetSnapshot(
-            locations.ToDictionary(
-                pair => pair.Key,
-                pair => (IReadOnlyList<AssetLocation>)pair.Value.Values
-                    .OrderBy(location => location.SolarSystemId ?? 0)
-                    .ThenBy(location => location.LocationId)
-                    .Select(location => new AssetLocation(
-                        location.LocationId, location.SolarSystemId, location.TypeId, location.ItemCount))
-                    .ToArray(),
-                StringComparer.Ordinal),
-            assetItems.ToDictionary(
-                pair => pair.Key,
-                pair => (IReadOnlyList<AssetItemRow>)pair.Value
-                    .OrderBy(item => item.Item.Flag)
-                    .ThenBy(item => item.Item.TypeId)
-                    .ThenBy(item => item.Item.Id)
-                    .ToArray(),
-                StringComparer.Ordinal));
+            locations.Values.OrderBy(location => location.SolarSystemId ?? 0)
+                .ThenBy(location => location.LocationId)
+                .Select(location => new AssetLocation(
+                    location.LocationId, location.SolarSystemId, location.TypeId, location.ItemCount))
+                .ToArray(),
+            matchingItems.OrderBy(entry => entry.Item.Flag)
+                .ThenBy(entry => entry.Item.TypeId)
+                .ThenBy(entry => entry.Item.Id)
+                .Select(entry =>
+                {
+                    var metadata = itemTypesById.GetValueOrDefault(entry.Item.TypeId);
+                    return new AssetItemRow(entry.Item, entry.RootLocationId, metadata?.GroupId ?? 0, metadata?.CategoryId ?? 0);
+                }).ToArray());
     }
 
     private AssetRoot? ResolveAssetRoot(
@@ -597,8 +612,8 @@ public sealed partial class CorpMgrService
     private sealed record AssetItemRow(Item Item, long RootLocationId, int GroupId, int CategoryId);
 
     private sealed record AssetSnapshot(
-        IReadOnlyDictionary<string, IReadOnlyList<AssetLocation>> Locations,
-        IReadOnlyDictionary<string, IReadOnlyList<AssetItemRow>> Items);
+        IReadOnlyList<AssetLocation> Locations,
+        IReadOnlyList<AssetItemRow> Items);
 
     private sealed record RoleHistoryRow(long ChangedMs, bool Grantable, long OldRoles, long NewRoles, long ActorId);
 

@@ -1012,6 +1012,31 @@ public sealed class PgItemStore
         return list;
     }
 
+    /// <summary>Reads an owner's item trees at the requested locations, without descending into excluded containers.</summary>
+    public async Task<IReadOnlyList<Item>> OwnedUnderLocationsAsync(long ownerId, long[] locationIds,
+        long[] excludedContainers, CancellationToken cancellationToken = default)
+    {
+        if (locationIds.Length == 0) return [];
+
+        await using var command = _source.CreateCommand($"""
+            WITH RECURSIVE tree(id) AS (
+                SELECT id FROM {_schema}.items WHERE location_id = ANY($2) AND owner_id = $1
+                UNION
+                SELECT child.id FROM tree AS parent
+                JOIN {_schema}.items AS child ON child.location_id = parent.id
+                WHERE child.owner_id = $1 AND NOT (parent.id = ANY($3))
+            )
+            SELECT {Columns} FROM {_schema}.items JOIN tree USING (id)
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = ownerId });
+        command.Parameters.Add(new NpgsqlParameter { Value = locationIds });
+        command.Parameters.Add(new NpgsqlParameter { Value = excludedContainers });
+        var items = new List<Item>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken)) items.Add(Read(reader));
+        return items;
+    }
+
     /// <summary>Locks an owner's complete item set in stable id order for an atomic ownership transition.</summary>
     public async Task<IReadOnlyList<Item>> LockOwnedAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long ownerId, CancellationToken cancellationToken = default)

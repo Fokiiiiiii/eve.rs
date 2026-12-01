@@ -26,6 +26,7 @@ public sealed class CorporationAssetInventoryHostWireTests
         var walletSchema = $"cai_w_{suffix}";
         var skillSchema = $"cai_s_{suffix}";
         var itemSchema = $"cai_i_{suffix}";
+        var safetySchema = $"cai_a_{suffix}";
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         try
         {
@@ -35,6 +36,7 @@ public sealed class CorporationAssetInventoryHostWireTests
             await CorporationStore.MigrateAsync(source, corpSchema);
             await CorporationOfficeStore.MigrateAsync(source, corpSchema);
             await PgItemStore.MigrateAsync(source, itemSchema);
+            await PersistenceStructureAssetSafetyReadModel.MigrateAsync(source, safetySchema);
 
             var characters = new PgCharacterStore(source, characterSchema);
             var wallets = new PgWalletStore(source, walletSchema);
@@ -60,6 +62,10 @@ public sealed class CorporationAssetInventoryHostWireTests
                 new NewCorporation("Asset Wire Corp", $"AW{suffix[..3]}", "", "", 0.05m),
                 $"asset-wire:{founder}");
             const long stationId = 60000001;
+            const int solarSystemId = 30000142;
+            const int otherSolarSystemId = 30000143;
+            const int wrapTypeId = 60;
+            var otherCorporationId = corporation.Id + 1;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
@@ -71,6 +77,8 @@ public sealed class CorporationAssetInventoryHostWireTests
             long officeItemId;
             long impoundedItemId;
             long deliveryItemId;
+            long nestedOfficeItemId;
+            long wrapId;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
@@ -78,20 +86,56 @@ public sealed class CorporationAssetInventoryHostWireTests
                     new NewItem(34, corporation.Id, stationId + 1, ItemFlags.CorpSAG3, 5,
                         CustomName: "corporate stack"));
                 officeItemId = await items.CreateAsync(connection, transaction,
-                    new NewItem(34, corporation.Id, stationId + 1000, ItemFlags.CorpSAG3, 3,
+                    new NewItem(3293, corporation.Id, stationId + 1000, ItemFlags.CorpSAG3, Singleton: true,
                         CustomName: "office hangar"));
                 impoundedItemId = await items.CreateAsync(connection, transaction,
                     new NewItem(34, corporation.Id, stationId, CorporationOfficeStore.ImpoundedFlag, 4,
                         CustomName: "impounded stack"));
                 deliveryItemId = await items.CreateAsync(connection, transaction,
                     new NewItem(34, corporation.Id, stationId, 62, 2, CustomName: "corporate delivery"));
+                nestedOfficeItemId = await items.CreateAsync(connection, transaction,
+                    new NewItem(35, corporation.Id, officeItemId, ItemFlags.Cargo, 2));
+                await items.CreateAsync(connection, transaction,
+                    new NewItem(35, founder, officeItemId, ItemFlags.Cargo));
+                wrapId = await items.CreateAsync(connection, transaction,
+                    new NewItem(wrapTypeId, corporation.Id, 0, 0, Singleton: true, CustomName: "Stored wrap"));
+                var foreignWrapId = await items.CreateAsync(connection, transaction,
+                    new NewItem(wrapTypeId, otherCorporationId, 0, 0, Singleton: true));
+                var ejectedWrapId = await items.CreateAsync(connection, transaction,
+                    new NewItem(wrapTypeId, 0, solarSystemId, 0, Singleton: true));
+                await using var seedWraps = new NpgsqlCommand($"""
+                    INSERT INTO {safetySchema}.asset_safety_wraps
+                        (wrap_id, scope, owner_id, corporation_id, source_structure_id, source_system_id,
+                         source_type_id, source_name, system_name, wrap_name, created_at_ms, state)
+                    VALUES ($1, 2, $2, $2, 1, $3, 1, '', '', 'Stored wrap', $4, 0),
+                           ($5, 2, $6, $6, 1, $7, 1, '', '', 'Foreign wrap', $4, 0),
+                           ($8, 2, $2, $2, 1, $3, 1, '', '', 'Ejected wrap', $4, 2)
+                    """, connection, transaction)
+                {
+                    Parameters = { new() { Value = wrapId }, new() { Value = corporation.Id },
+                        new() { Value = solarSystemId }, new() { Value = now }, new() { Value = foreignWrapId },
+                        new() { Value = otherCorporationId }, new() { Value = otherSolarSystemId }, new() { Value = ejectedWrapId } },
+                };
+                await seedWraps.ExecuteNonQueryAsync();
                 await transaction.CommitAsync();
             }
 
+            var resolvedLocations = new HashSet<long>();
+            static Task<System.Text.Json.Nodes.JsonObject> ReadTable(string _, CancellationToken __) =>
+                Task.FromResult(new System.Text.Json.Nodes.JsonObject());
+            static Task<Eve.Relations.Affiliation> Affiliation(long _, CancellationToken __) =>
+                Task.FromResult(new Eve.Relations.Affiliation(null, null, null));
+            var assetSafety = new PersistenceStructureAssetSafetyReadModel(
+                source, items, new Eve.Ships.PgSpaceItemStore(source), new WalletTransactions(source, walletSchema),
+                new Eve.Sde.SdeReader(source), ReadTable, Affiliation, () => now, itemSchema, corpSchema, safetySchema,
+                new PersistenceStructureDirectoryReadModel(ReadTable, Affiliation), (_, _) => throw new InvalidOperationException());
             var service = (IService)new CorpMgrService(corporations, characters, items, offices: offices,
-                resolveAssetLocation: id => id == stationId || id == stationId + 1
-                    ? (30000142L, (int?)1531)
-                    : null);
+                resolveAssetLocation: id =>
+                {
+                    resolvedLocations.Add(id);
+                    return id == stationId || id == stationId + 1 ? (solarSystemId, 1531) :
+                        id == solarSystemId || id == otherSolarSystemId ? (id, null) : null;
+                }, readAssetWraps: assetSafety.ReadStoredCorporationAssetWrapsAsync);
             var registry = new ServiceRegistry();
             registry.Register(service);
             Assert.Same(service, registry.Lookup("corpmgr"));
@@ -184,15 +228,21 @@ public sealed class CorporationAssetInventoryHostWireTests
             Assert.Equal(new PyInt(5), propertyItem[9]);
             Assert.Equal(new PyInt(0), propertyItem[10]);
 
+            resolvedLocations.Clear();
             Assert.True(await dispatcher.DispatchAsync(
                 ClientCallPacket("GetAssetInventoryForLocation", new PyInt(corporation.Id),
                     new PyLong(stationId), new PyStr("offices")), session));
             Assert.Equal(6, capture.Packets.Count);
-            var officeItems = Rowset(Result(capture.Packets[5]));
-            var officeItem = RowValues(Assert.Single(Lines(officeItems)));
+            Assert.DoesNotContain(stationId + 1, resolvedLocations);
+            var officeItems = Lines(Rowset(Result(capture.Packets[5]))).Select(RowValues)
+                .OrderBy(row => Assert.IsType<PyLong>(row[0]).Value).ToArray();
+            Assert.Equal(2, officeItems.Length);
+            var officeItem = officeItems[0];
             Assert.Equal(new PyLong(officeItemId), officeItem[0]);
             Assert.Equal(new PyLong(stationId + 1000), officeItem[3]);
             Assert.Equal(new PyWString("office hangar"), officeItem[8]);
+            Assert.Equal(new PyLong(nestedOfficeItemId), officeItems[1][0]);
+            Assert.Equal(new PyLong(officeItemId), officeItems[1][3]);
 
             Assert.True(await dispatcher.DispatchAsync(
                 ClientCallPacket("GetAssetInventoryForLocation", new PyInt(corporation.Id),
@@ -239,10 +289,32 @@ public sealed class CorporationAssetInventoryHostWireTests
             var noMatches = Rowset(Result(capture.Packets[10]));
             Assert.Empty(Lines(noMatches));
             Assert.Equal(11, capture.Packets.Count);
+
+            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("SearchAssets",
+                new PyStr("assetwraps"), PyNone.Instance, PyNone.Instance, PyNone.Instance, PyNone.Instance), session));
+            var safetyLocations = Rowset(Result(capture.Packets[^1]));
+            Assert.Equal(new PyLong(solarSystemId), RowValues(Assert.Single(Lines(safetyLocations)))[0]);
+
+            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("SearchAssets",
+                new PyStr("assetwraps"), PyNone.Instance, PyNone.Instance, new PyInt(wrapTypeId), new PyInt(1)), session));
+            var filteredSafety = Rowset(Result(capture.Packets[^1]));
+            Assert.Equal(new PyLong(solarSystemId), RowValues(Assert.Single(Lines(filteredSafety)))[0]);
+
+            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("GetAssetInventoryForLocation",
+                new PyInt(corporation.Id), new PyLong(solarSystemId), new PyStr("assetwraps")), session));
+            var safetyItem = RowValues(Assert.Single(Lines(Rowset(Result(capture.Packets[^1])))));
+            Assert.Equal(new PyValue[]
+            {
+                new PyLong(wrapId), new PyInt(wrapTypeId), new PyInt(corporation.Id),
+                new PyLong(solarSystemId), new PyInt(36), new PyInt(-1),
+            }, safetyItem.Take(6));
+            Assert.Equal(new PyWString("Stored wrap"), safetyItem[8]);
+            Assert.Equal(new PyInt(1), safetyItem[9]);
+            Assert.Equal(new PyInt(1), safetyItem[10]);
         }
         finally
         {
-            foreach (var schema in new[] { corpSchema, characterSchema, walletSchema, skillSchema, itemSchema })
+            foreach (var schema in new[] { corpSchema, characterSchema, walletSchema, skillSchema, itemSchema, safetySchema })
             {
                 await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
                 await command.ExecuteNonQueryAsync();

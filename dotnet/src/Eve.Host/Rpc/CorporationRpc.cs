@@ -52,6 +52,7 @@ internal sealed partial class CharacterServicesComposition
                     : id is >= 0 and <= int.MaxValue && solarSystems.Get((int)id) is { } system
                         ? ((long)system.Id, (int?)null)
                         : null,
+                readAssetWraps: structureAssetSafetyReadModel.ReadStoredCorporationAssetWrapsAsync,
                 npcCharacterCorporations: npcCharacterCorporations, readWarEligibility: ReadWarEligibilityAsync),
             new Eve.Services.Corporations.MutualWarInviteMgrService(
                 mutualWarInvites.ReadPendingInvitesAsync,

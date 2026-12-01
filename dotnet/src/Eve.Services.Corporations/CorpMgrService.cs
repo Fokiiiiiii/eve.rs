@@ -15,7 +15,7 @@ public sealed partial class CorpMgrService(
     Func<long, (long SolarSystemId, int? TypeId)?>? resolveAssetLocation = null,
     Func<long, CancellationToken, ValueTask<CorpMgrAggressionSettings?>>? readAggressionSettings = null,
     Func<long, long, long, long, int, CancellationToken, ValueTask<IReadOnlyList<CorpMgrAuditEvent>>>? readAuditEvents = null,
-    Func<long, CancellationToken, ValueTask<IReadOnlyList<Eve.Inventory.Item>>>? readAssetWraps = null,
+    Func<long, long?, CancellationToken, ValueTask<IReadOnlyList<Eve.Inventory.Item>>>? readAssetWraps = null,
     IReadOnlyDictionary<long, long>? npcCharacterCorporations = null,
     Func<long,CancellationToken,ValueTask<bool>>? readWarEligibility = null)
 {

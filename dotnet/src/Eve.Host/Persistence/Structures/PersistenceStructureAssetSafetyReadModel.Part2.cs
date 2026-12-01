@@ -69,6 +69,10 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
                 created_at_ms bigint NOT NULL
             );
             """),
+        new Eve.Data.Migration("0002_corporation_asset_safety_search", """
+            CREATE INDEX asset_safety_wraps_corporation_system
+                ON asset_safety_wraps (owner_id, source_system_id) WHERE scope = 2 AND state = 0;
+            """),
     ];
 
     public static Task MigrateAsync(Npgsql.NpgsqlDataSource source, string schema = DefaultSchema) =>
@@ -149,6 +153,32 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             DefaultStation(row.SourceSystemId, row.TypeId, data))).ToArray();
         await transaction.CommitAsync(cancellationToken);
         return new Eve.Marshal.PyList(result);
+    }
+
+    internal async ValueTask<IReadOnlyList<Eve.Inventory.Item>> ReadStoredCorporationAssetWrapsAsync(
+        long corporationId, long? locationId, CancellationToken cancellationToken)
+    {
+        if (locationId is not null and (< 1 or > int.MaxValue)) return [];
+
+        var locationsByWrap = new Dictionary<long, int>();
+        await using (var command = _source.CreateCommand($"""
+            SELECT wrap_id, source_system_id FROM {_schema}.asset_safety_wraps
+            WHERE scope = {Corporation} AND state = {Stored} AND owner_id = $1
+            {(locationId.HasValue ? "AND source_system_id = $2" : "")}
+            """))
+        {
+            command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = corporationId });
+            if (locationId is { } systemId)
+                command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = (int)systemId });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                locationsByWrap.Add(reader.GetInt64(0), reader.GetInt32(1));
+        }
+
+        // Stored inventory markers have no location until projected at the source system for search.
+        var markers = await _items.GetManyAsync(locationsByWrap.Keys, cancellationToken);
+        return markers.Where(item => item.OwnerId == corporationId)
+            .Select(item => item with { LocationId = locationsByWrap[item.Id] }).ToArray();
     }
 
     public async System.Threading.Tasks.ValueTask<Eve.Marshal.PyDict> GetWrapNamesAsync(

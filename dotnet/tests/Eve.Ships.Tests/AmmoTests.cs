@@ -28,6 +28,81 @@ public class AmmoTests
         (await rig.Items.InLocationAsync(Rig.Station, c.CharacterId)).Where(i => i.TypeId == type && i.Flag == ItemFlags.Hangar).Sum(i => i.Quantity);
 
     [PgFact]
+    public async Task A_used_crystal_can_be_unloaded_and_reloaded_by_id_without_touching_the_fresh_stack()
+    {
+        const int laserType = 451, navyCrystal = 23071;
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        await rig.Ships.MoveAsync(c.CharacterId, c.ShipId + 3, c.ShipId, Rig.Station, ItemFlags.Hangar, null);
+        await rig.SetSkillAsync(c.CharacterId, 3303, 1); // Small Energy Turret
+        var gun = await rig.GiveAsync(c.CharacterId, laserType);
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(c.CharacterId, gun, Rig.Station, c.ShipId, Slot, 1));
+        var fresh = await rig.GiveAsync(c.CharacterId, navyCrystal, singleton: false, quantity: 3);
+        var cargoFresh = await rig.GiveAsync(c.CharacterId, navyCrystal, singleton: false, quantity: 2, location: c.ShipId, flag: CharacterShips.CargoFlag);
+        var used = await rig.GiveAsync(c.CharacterId, navyCrystal, location: c.ShipId, flag: Slot);
+        await rig.Ships.ApplyCrystalVolatilityAsync(used, roll: 0, chance: 1, damage: 0.25);
+
+        Assert.IsType<AmmoChanged>(await rig.Ships.UnloadAmmoAsync(c.CharacterId, c.ShipId, [gun], Rig.Station, null, null));
+        var unloaded = Assert.IsType<Item>(await rig.Items.GetAsync(used));
+        Assert.Equal((Rig.Station, ItemFlags.Hangar, true, 0.25), (unloaded.LocationId, unloaded.Flag, unloaded.Singleton, CrystalDamageState.DamageOf(unloaded)));
+        Assert.Empty(Assert.IsType<AmmoChanged>(await rig.Ships.LoadAmmoAsync(c.CharacterId, c.ShipId, [gun], [used], c.ShipId)).Events);
+
+        var loaded = Assert.IsType<AmmoChanged>(await rig.Ships.LoadAmmoAsync(c.CharacterId, c.ShipId, [gun], [used], Rig.Station));
+        var fitted = Assert.IsType<Item>(await rig.Items.GetAsync(used));
+        Assert.Equal((c.ShipId, Slot, 1L, true, 0.25), (fitted.LocationId, fitted.Flag, fitted.Quantity, fitted.Singleton, CrystalDamageState.DamageOf(fitted)));
+        var primed = Assert.Single(loaded.Events.OfType<ChargePrimed>());
+        Assert.Equal(0.25, primed.Attributes[3]);
+        Assert.Equal(3, (await rig.Items.GetAsync(fresh))!.Quantity);
+
+        Assert.IsType<AmmoChanged>(await rig.Ships.UnloadAmmoAsync(c.CharacterId, c.ShipId, [gun], c.ShipId, null, null));
+        Assert.NotNull((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
+        var plan = Assert.Single(await rig.Ships.PlanReloadsAsync(c.CharacterId, c.ShipId, [gun], [used], c.ShipId));
+        Assert.Equal([used], plan.SourceItemIds);
+        Assert.Equal((1L, 1L), (await rig.Ships.ReloadRoomAsync(c.CharacterId, plan))!.Value);
+        Assert.Equal(0.25, (await rig.Ships.CrystalWearForReloadAsync(c.CharacterId, plan))!.Damage);
+        var reloaded = Assert.IsType<Reloaded>(await rig.Ships.CompleteReloadAsync(c.CharacterId, plan, GunRounds.Idle));
+        Assert.Equal(used, reloaded.ChargeItemId);
+        Assert.Equal(0.25, CrystalDamageState.DamageOf(await rig.Items.GetAsync(used)));
+        Assert.Equal(2, (await rig.Items.GetAsync(cargoFresh))!.Quantity);
+    }
+
+    [PgFact]
+    public async Task A_missile_with_unmet_charge_skills_cannot_replace_loaded_ammunition()
+    {
+        const int launcherType = 499, scourge = 210, autoTargetingScourge = 1810, autoTargetingMissiles = 3322;
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        await rig.Ships.MoveAsync(c.CharacterId, c.ShipId + 3, c.ShipId, Rig.Station, ItemFlags.Hangar, null);
+        await rig.SetSkillAsync(c.CharacterId, 3319, 2); // Missile Launcher Operation
+        await rig.SetSkillAsync(c.CharacterId, 3321, 1); // Light Missiles
+        var launcher = await rig.GiveAsync(c.CharacterId, launcherType);
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(c.CharacterId, launcher, Rig.Station, c.ShipId, Slot, 1));
+        var ordinary = await rig.GiveAsync(c.CharacterId, scourge, singleton: false, quantity: 2);
+        var special = await rig.GiveAsync(c.CharacterId, autoTargetingScourge, singleton: false, quantity: 2);
+        await rig.SetSkillAsync(c.CharacterId, autoTargetingMissiles, 0);
+        Assert.NotEmpty(Assert.IsType<AmmoChanged>(await rig.Ships.LoadAmmoAsync(c.CharacterId, c.ShipId, [launcher], [ordinary], Rig.Station)).Events);
+
+        Assert.Empty(Assert.IsType<AmmoChanged>(await rig.Ships.LoadAmmoAsync(c.CharacterId, c.ShipId, [launcher], [special], Rig.Station)).Events);
+        Assert.Equal(Slot, (await rig.Items.GetAsync(ordinary))!.Flag);
+        Assert.Equal(ItemFlags.Hangar, (await rig.Items.GetAsync(special))!.Flag);
+
+        await rig.SetSkillAsync(c.CharacterId, autoTargetingMissiles, 1);
+        Assert.NotEmpty(Assert.IsType<AmmoChanged>(await rig.Ships.LoadAmmoAsync(c.CharacterId, c.ShipId, [launcher], [special], Rig.Station)).Events);
+        Assert.Equal(Slot, (await rig.Items.GetAsync(special))!.Flag);
+
+        Assert.IsType<AmmoChanged>(await rig.Ships.UnloadAmmoAsync(c.CharacterId, c.ShipId, [launcher], c.ShipId, null, null));
+        var cargoStack = Assert.Single(await rig.Items.InLocationAsync(c.ShipId, c.CharacterId),
+            item => item.TypeId == autoTargetingScourge && item.Flag == CharacterShips.CargoFlag);
+        Assert.NotNull((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
+        var plan = Assert.Single(await rig.Ships.PlanReloadsAsync(c.CharacterId, c.ShipId, [launcher], [cargoStack.Id], c.ShipId));
+        await rig.SetSkillAsync(c.CharacterId, autoTargetingMissiles, 0);
+        Assert.Empty(await rig.Ships.PlanReloadsAsync(c.CharacterId, c.ShipId, [launcher], [cargoStack.Id], c.ShipId));
+        Assert.Null(await rig.Ships.ReloadRoomAsync(c.CharacterId, plan));
+        Assert.Empty(Assert.IsType<Reloaded>(await rig.Ships.CompleteReloadAsync(c.CharacterId, plan, GunRounds.Idle)).Changed.Events);
+        Assert.Equal(cargoStack, await rig.Items.GetAsync(cargoStack.Id));
+    }
+
+    [PgFact]
     public async Task A_gun_takes_what_its_capacity_holds_of_a_stack_and_the_client_is_told_in_the_reference_order()
     {
         await using var rig = await Rig.CreateAsync();

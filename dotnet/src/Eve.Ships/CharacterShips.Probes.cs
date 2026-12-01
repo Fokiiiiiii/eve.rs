@@ -243,7 +243,7 @@ public sealed partial class CharacterShips
             && module.OwnerId == characterId && module.LocationId == shipId)
         {
             await statics.EnsureTypesAsync([module.TypeId], cancellationToken);
-            var capacity = statics.Type(module.TypeId) is { } moduleType ? AmmoRules.Capacity(moduleType, probe) : 0;
+            var capacity = statics.Type(module.TypeId) is { } moduleType ? AmmoRules.Capacity(statics, moduleType, probe) : 0;
             var (_, charges) = await ShipSnapshot.SlotsOfAsync(statics, ownedContents, cancellationToken);
             var loaded = charges.FirstOrDefault(c => c.Flag == module.Flag);
             // a launcher that holds another charge takes no probes; one that holds probes takes up to its capacity

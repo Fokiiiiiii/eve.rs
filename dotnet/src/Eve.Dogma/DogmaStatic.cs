@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Text.Json;
 using Eve.Sde;
 
@@ -10,6 +11,8 @@ namespace Eve.Dogma;
 /// </summary>
 public sealed class DogmaStatic
 {
+    private const int AcademyTypeListId = 992;
+
     /// <summary>The attributes every type has from its own record, not from its dogma: mass, capacity, volume, radius.</summary>
     public static readonly (int Attribute, string Field)[] IntrinsicAttributes = [(4, "mass"), (38, "capacity"), (161, "volume"), (162, "radius")];
 
@@ -25,11 +28,12 @@ public sealed class DogmaStatic
         Dictionary<int, string> GroupNames,
         Dictionary<int, string> CategoryNames,
         Dictionary<int, string> FactionNames,
-        Dictionary<string, int> AttributeIdsByName);
+        Dictionary<string, int> AttributeIdsByName,
+        FrozenSet<int> AcademyTypeIds);
 
     private volatile DogmaTables _tables;
 
-    public DogmaStatic(IEnumerable<AttributeDef> attributes, IEnumerable<EffectDef> effects, IEnumerable<TypeDef> types, SdeReader? sde = null, IReadOnlyDictionary<int, int>? categoryOfGroup = null, IReadOnlyDictionary<int, string>? groupNames = null, IReadOnlyDictionary<int, string>? categoryNames = null, IReadOnlyDictionary<int, string>? factionNames = null, IReadOnlySet<int>? missileLauncherGroups = null)
+    public DogmaStatic(IEnumerable<AttributeDef> attributes, IEnumerable<EffectDef> effects, IEnumerable<TypeDef> types, SdeReader? sde = null, IReadOnlyDictionary<int, int>? categoryOfGroup = null, IReadOnlyDictionary<int, string>? groupNames = null, IReadOnlyDictionary<int, string>? categoryNames = null, IReadOnlyDictionary<int, string>? factionNames = null, IReadOnlySet<int>? missileLauncherGroups = null, IReadOnlySet<int>? academyTypeIds = null)
     {
         var typeTable = new ConcurrentDictionary<int, TypeDef>();
         foreach (var type in types)
@@ -48,7 +52,8 @@ public sealed class DogmaStatic
             attributeTable.Values
                 .Where(a => a.Name.Length > 0)
                 .GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase));
+                .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase),
+            academyTypeIds?.ToFrozenSet() ?? FrozenSet<int>.Empty);
         _sde = sde;
         MissileLauncherGroups = missileLauncherGroups ?? new HashSet<int>();
     }
@@ -90,7 +95,8 @@ public sealed class DogmaStatic
             names,
             _tables.CategoryNames,
             _tables.FactionNames,
-            MissileLauncherGroups);
+            MissileLauncherGroups,
+            _tables.AcademyTypeIds);
     }
 
     /// <summary>
@@ -107,6 +113,8 @@ public sealed class DogmaStatic
     public EffectDef? Effect(int id) => _tables.Effects.GetValueOrDefault(id);
 
     public TypeDef? Type(int typeId) => _tables.Types.GetValueOrDefault(typeId);
+
+    public bool IsAcademyType(int typeId) => _tables.AcademyTypeIds.Contains(typeId);
 
     /// <summary>The English name of a group (an empty string when the data has none).</summary>
     public string GroupName(int groupId) => _tables.GroupNames.GetValueOrDefault(groupId, "");
@@ -401,7 +409,11 @@ public sealed class DogmaStatic
             .Select(row => BuffCollection.From((int)row.Key, row.Doc))
             .OfType<BuffCollection>()
             .ToDictionary(collection => collection.Id);
-        return new DogmaStatic(attributes, BuiltInEffects.Merge(effects), [], sde, groups, groupNames, categoryNames, factionNames, missileLaunchers)
+        var academyTypes = (await sde.ReadAsync("typeLists", [AcademyTypeListId], cancellationToken))
+            .Where(row => row.Doc.TryGetProperty("includedTypeIDs", out var ids) && ids.ValueKind == JsonValueKind.Array)
+            .SelectMany(row => row.Doc.GetProperty("includedTypeIDs").EnumerateArray().Select(id => id.GetInt32()))
+            .ToFrozenSet();
+        return new DogmaStatic(attributes, BuiltInEffects.Merge(effects), [], sde, groups, groupNames, categoryNames, factionNames, missileLaunchers, academyTypes)
         {
             BuffCollections = buffs,
         };

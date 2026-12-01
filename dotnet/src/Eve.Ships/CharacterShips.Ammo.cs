@@ -156,13 +156,23 @@ public sealed partial class CharacterShips
     }
 
     /// <summary>
-    /// A loaded charge goes to a place (<c>_moveLoadedChargeToDestination</c>): into the first stack of its kind there, or, when there is none, into a new stack.
+    /// A loaded stack goes into the first stack of its kind at the destination, or into a new stack. A singleton moves intact.
     /// <paramref name="quantity"/> rounds go (all of them when it is null).
     /// </summary>
     private static async Task UnloadAsync(AmmoWork work, Item module, Item charge, long locationId, int flag, long? quantity)
     {
+        if (charge.Singleton)
+        {
+            var ownerId = work.DestinationOwnerId ?? charge.OwnerId;
+            await work.MoveAsync(charge, ownerId, locationId, flag);
+            var moved = charge with { OwnerId = ownerId, LocationId = locationId, Flag = flag };
+            work.Events.Add(new ItemChanged(moved, charge.LocationId, charge.Flag, charge.Quantity, charge.OwnerId));
+            work.Hold(module, null);
+            work.TouchesFitting = true;
+            return;
+        }
         var wanted = quantity is { } asked ? Math.Max(1, Math.Min(charge.Quantity, asked)) : charge.Quantity;
-        var target = work.Stacks.Values.Where(s => s.Id != charge.Id && s.TypeId == charge.TypeId && s.LocationId == locationId && s.Flag == flag).OrderBy(s => s.Id).FirstOrDefault();
+        var target = work.Stacks.Values.Where(s => !s.Singleton && s.Id != charge.Id && s.TypeId == charge.TypeId && s.LocationId == locationId && s.Flag == flag).OrderBy(s => s.Id).FirstOrDefault();
         if (target is not null)
         {
             var grown = target with { Quantity = target.Quantity + wanted };
@@ -213,7 +223,7 @@ public sealed partial class CharacterShips
     private async Task<AmmoWork?> BeginAmmoAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, long locationId, AmmoWhere where,
         CancellationToken cancellationToken, int? destinationFlag = null, long? destinationOwnerId = null, bool containerDestination = false,
-        long? sourceOwnerId = null, bool containerSource = false)
+        long? sourceOwnerId = null, bool containerSource = false, IReadOnlySet<long>? namedSourceIds = null)
     {
         await LockAsync(connection, transaction, characterId, cancellationToken);
         if (await LoadAsync(characterId, cancellationToken) is not { } snapshot || snapshot.Ship.Id != shipId
@@ -250,7 +260,8 @@ public sealed partial class CharacterShips
         var location = place?.Location ?? locationId;
         var flag = containerSource ? ContainerFlag : place?.Flag ?? destinationFlag ?? ContainerFlag;
         var stacks = (sourceContainerContents ?? await items.InLocationAsync(location, inventoryOwnerId, cancellationToken))
-            .Where(i => i.OwnerId == inventoryOwnerId && i.Flag == flag && !i.Singleton).ToDictionary(i => i.Id);
+            .Where(i => i.OwnerId == inventoryOwnerId && i.Flag == flag && (!i.Singleton || namedSourceIds?.Contains(i.Id) == true))
+            .ToDictionary(i => i.Id);
         return new AmmoWork(items, statics, connection, transaction, snapshot, stacks, inventoryOwnerId,
             containerDestination || containerSource ? inventoryOwnerId : null, cancellationToken);
     }
@@ -274,6 +285,27 @@ public sealed partial class CharacterShips
         return true;
     }
 
+    private static bool MeetsChargeSkills(ShipSnapshot snapshot, TypeDef charge) =>
+        FittingRules.HasRequiredSkills(charge, skillId => snapshot.Skills.FirstOrDefault(skill => skill.TypeId == skillId)?.Level ?? 0);
+
+    private static bool IsAmmoSource(Item item, int typeId, bool damageable, IReadOnlySet<long> named) =>
+        item.TypeId == typeId && item.Quantity > 0
+        && (!item.Singleton || (damageable && item.Quantity == 1 && named.Contains(item.Id)));
+
+    private static List<Item> SelectAmmoSources(AmmoWork work, (long Location, int Flag) place, int typeId, IReadOnlyList<Item> requested,
+        IReadOnlySet<long> named, bool damageable)
+    {
+        var ofKind = work.Stacks.Values.Where(s => s.LocationId == place.Location && s.Flag == place.Flag
+            && IsAmmoSource(s, typeId, damageable, named)).OrderBy(s => s.Id).ToList();
+        if (named.Count == 0)
+            return ofKind;
+        var selected = ofKind.Where(s => named.Contains(s.Id)).ToList();
+        // A named crystal may have moved since the client listed it. Never replace it with a fresh stack.
+        if (selected.Count > 0 || damageable || requested.Any(r => r.TypeId != typeId))
+            return selected;
+        return ofKind;
+    }
+
     /// <summary>
     /// Takes up to <paramref name="needed"/> rounds of the kind from the stacks (in order) into the module's slot: into the charge that is there (<paramref name="charge"/>), or into a
     /// new one. A stack that is taken whole is told as gone; the others as smaller. Returns the charge the module holds then, and how many rounds are still missing.
@@ -283,11 +315,13 @@ public sealed partial class CharacterShips
     {
         foreach (var stack in sources)
         {
-            if (needed <= 0)
+            if (needed <= 0 || charge is { Singleton: true })
             {
                 break;
             }
             var have = work.Stacks[stack.Id];
+            if (have.Singleton && charge is not null)
+                continue;
             var take = Math.Min(needed, have.Quantity);
             if (charge is not null)
             {
@@ -350,10 +384,11 @@ public sealed partial class CharacterShips
         long characterId, long shipId, IReadOnlyList<long> moduleIds, IReadOnlyList<long> chargeItemIds, long ammoLocationId, CancellationToken cancellationToken,
         long? sourceOwnerId = null, bool containerSource = false)
     {
+        var named = chargeItemIds.ToHashSet();
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (await BeginAmmoAsync(connection, transaction, characterId, shipId, ammoLocationId, AmmoWhere.Station, cancellationToken,
-                sourceOwnerId: sourceOwnerId, containerSource: containerSource) is not { } work)
+                sourceOwnerId: sourceOwnerId, containerSource: containerSource, namedSourceIds: named) is not { } work)
         {
             return new NothingHappened();
         }
@@ -386,14 +421,15 @@ public sealed partial class CharacterShips
             try
             {
                 var typeId = requested.FirstOrDefault(i => i.OwnerId == work.SourceOwnerId) is { } first ? first.TypeId : charge?.TypeId ?? 0;
-                if (typeId <= 0 || statics.Type(typeId) is not { } chargeType || AmmoRules.Capacity(moduleType, chargeType) is not (> 0 and var capacity))
+                if (typeId <= 0 || statics.Type(typeId) is not { } chargeType || AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity)
+                    || !MeetsChargeSkills(work.Snapshot, chargeType))
                 {
                     continue;
                 }
-                // the stacks it can take: those named that are of the kind, else every stack of the kind
-                var ofKind = work.Stacks.Values.Where(s => s.TypeId == typeId && s.LocationId == place.Location && s.Flag == place.Flag && s.Quantity > 0).OrderBy(s => s.Id).ToList();
-                var named = ofKind.Where(s => requested.Any(r => r.Id == s.Id)).ToList();
-                var sources = named.Count > 0 ? named : requested.Any(r => r.TypeId != typeId) ? [] : ofKind;
+                var damageable = CrystalDamageState.IsDamageable(statics, typeId);
+                var sources = SelectAmmoSources(work, place, typeId, requested, named, damageable);
+                if (damageable && named.Count > 0 && sources.Count == 0)
+                    continue;
                 var reload = ReloadMs(work.World, module.Id);
                 if (charge is not null && charge.TypeId != typeId)
                 {
@@ -701,10 +737,11 @@ public sealed partial class CharacterShips
         {
             return [];
         }
+        var named = chargeItemIds.ToHashSet();
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (await BeginAmmoAsync(connection, transaction, characterId, shipId, ammoLocationId, AmmoWhere.Space, cancellationToken,
-                sourceOwnerId: sourceOwnerId, containerSource: containerSource) is not { } work)
+                sourceOwnerId: sourceOwnerId, containerSource: containerSource, namedSourceIds: named) is not { } work)
         {
             return [];
         }
@@ -729,22 +766,20 @@ public sealed partial class CharacterShips
             charges.TryGetValue(module.Flag, out var charge);
             // the kind asked for: the one named, else the one given, else the kind of the charge the module has (a reloading gun whose slot is empty names its kind)
             var typeId = requested.FirstOrDefault(i => i.OwnerId == work.SourceOwnerId) is { } first ? first.TypeId : chargeTypeId > 0 ? chargeTypeId : charge?.TypeId ?? 0;
-            if (typeId <= 0 || statics.Type(typeId) is not { } chargeType || AmmoRules.Capacity(moduleType, chargeType) is not (> 0 and var capacity))
+            if (typeId <= 0 || statics.Type(typeId) is not { } chargeType || AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity)
+                || !MeetsChargeSkills(work.Snapshot, chargeType))
             {
                 continue;
             }
-            var ofKind = work.Stacks.Values
-                .Where(s => s.TypeId == typeId && s.LocationId == place.Location && s.Flag == place.Flag && s.Quantity > 0)
-                .OrderBy(s => s.Id).ToList();
-            var named = ofKind.Where(s => requested.Any(r => r.Id == s.Id)).ToList();
-            var sources = named.Count > 0 ? named : requested.Any(r => r.TypeId != typeId) ? [] : ofKind;
+            var damageable = CrystalDamageState.IsDamageable(statics, typeId);
+            var sources = SelectAmmoSources(work, place, typeId, requested, named, damageable);
             var sameKind = charge is not null && charge.TypeId == typeId;
             var reload = ReloadMs(work.World, module.Id);
             if (sameKind && charge!.Quantity >= capacity)
             {
                 continue; // it is full
             }
-            if (sources.Count == 0 && !(reload > 0 && sameKind))
+            if (sources.Count == 0 && ((damageable && named.Count > 0) || !(reload > 0 && sameKind)))
             {
                 continue; // nothing to take (a module that waits for a reload with rounds in it still waits, as the reference's does)
             }
@@ -767,7 +802,8 @@ public sealed partial class CharacterShips
             return null;
         }
         await statics.EnsureTypesAsync([module.TypeId, plan.ChargeTypeId], cancellationToken);
-        if (statics.Type(module.TypeId) is not { } moduleType || statics.Type(plan.ChargeTypeId) is not { } chargeType || AmmoRules.Capacity(moduleType, chargeType) is not (> 0 and var capacity))
+        if (statics.Type(module.TypeId) is not { } moduleType || statics.Type(plan.ChargeTypeId) is not { } chargeType
+            || AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity) || !MeetsChargeSkills(snapshot, chargeType))
         {
             return null;
         }
@@ -783,9 +819,12 @@ public sealed partial class CharacterShips
         var sources = sourceLocationId == plan.ShipId
             ? await items.InLocationAsync(sourceLocationId, sourceOwnerId, cancellationToken)
             : await items.InContainerAsync(sourceLocationId, cancellationToken);
+        var damageable = CrystalDamageState.IsDamageable(statics, plan.ChargeTypeId);
         var available = sources
-            .Where(i => i.OwnerId == sourceOwnerId && i.Flag == sourceFlag && !i.Singleton && i.TypeId == plan.ChargeTypeId
+            .Where(i => i.OwnerId == sourceOwnerId && i.Flag == sourceFlag && IsAmmoSource(i, plan.ChargeTypeId, damageable, named)
                 && (named.Count == 0 || named.Contains(i.Id))).Sum(i => i.Quantity);
+        if (damageable && named.Count > 0 && available == 0)
+            return null;
         return (capacity, available);
     }
 
@@ -797,10 +836,13 @@ public sealed partial class CharacterShips
         {
             return null;
         }
-        foreach (var itemId in plan.SourceItemIds)
+        var location = plan.SourceLocationId ?? plan.ShipId;
+        var flag = plan.SourceFlag ?? (location == plan.ShipId ? CargoFlag : ContainerFlag);
+        foreach (var itemId in plan.SourceItemIds.Order())
         {
             if (await items.GetAsync(itemId, cancellationToken) is { OwnerId: var owner, TypeId: var type } item
                 && owner == (plan.SourceOwnerId ?? characterId) && type == plan.ChargeTypeId
+                && item.LocationId == location && item.Flag == flag && item.Quantity > 0
                 && CrystalDamageState.WearOf(statics, item) is { } wear)
             {
                 return wear;
@@ -825,8 +867,9 @@ public sealed partial class CharacterShips
         var sourceLocationId = plan.SourceLocationId ?? plan.ShipId;
         var sourceOwnerId = plan.SourceOwnerId ?? characterId;
         var containerSource = sourceLocationId != plan.ShipId;
+        var named = plan.SourceItemIds.ToHashSet();
         if (await BeginAmmoAsync(connection, transaction, characterId, plan.ShipId, sourceLocationId, AmmoWhere.Either, cancellationToken,
-                sourceOwnerId: containerSource ? sourceOwnerId : null, containerSource: containerSource) is not { } work)
+                sourceOwnerId: containerSource ? sourceOwnerId : null, containerSource: containerSource, namedSourceIds: named) is not { } work)
         {
             return new NothingHappened();
         }
@@ -834,13 +877,17 @@ public sealed partial class CharacterShips
         await statics.EnsureTypesAsync([plan.ChargeTypeId, plan.ModuleTypeId], cancellationToken);
         if (work.Snapshot.Fitted.FirstOrDefault(m => m.Id == plan.ModuleId && m.Flag == plan.ModuleFlag) is not { } module
             || statics.Type(module.TypeId) is not { } moduleType || statics.Type(plan.ChargeTypeId) is not { } chargeType
-            || AmmoRules.Capacity(moduleType, chargeType) is not (> 0 and var capacity))
+            || AmmoRules.Capacity(statics, moduleType, chargeType) is not (> 0 and var capacity))
         {
             return new NothingHappened();
         }
         work.Charges.TryGetValue(module.Flag, out var charge);
-        var named = plan.SourceItemIds.ToHashSet();
-        var sources = work.Stacks.Values.Where(s => s.TypeId == plan.ChargeTypeId && s.LocationId == place.Location && s.Flag == place.Flag && s.Quantity > 0 && (named.Count == 0 || named.Contains(s.Id)))
+        if (!MeetsChargeSkills(work.Snapshot, chargeType))
+            return new Reloaded(Finish(work), gun.Running ? Math.Max(0, gun.After - gun.Before) : 0, charge?.Id ?? 0);
+
+        var damageable = CrystalDamageState.IsDamageable(statics, plan.ChargeTypeId);
+        var sources = work.Stacks.Values.Where(s => s.LocationId == place.Location && s.Flag == place.Flag
+                && IsAmmoSource(s, plan.ChargeTypeId, damageable, named) && (named.Count == 0 || named.Contains(s.Id)))
             .OrderBy(s => s.Id).ToList();
         await work.LockAsync(sources.Concat(charge is null ? [] : [charge]).Concat(work.Stacks.Values.Where(s => charge is not null && s.TypeId == charge.TypeId)));
 
@@ -853,7 +900,7 @@ public sealed partial class CharacterShips
             {
                 return new NothingHappened(); // a gun that runs keeps firing what it began the cycle with: the other kind is not put in it
             }
-            if (charge is not null && charge.TypeId != plan.ChargeTypeId)
+            if (charge is not null && charge.TypeId != plan.ChargeTypeId && (!damageable || sources.Count > 0))
             {
                 await UnloadAsync(work, module, charge, place.Location, place.Flag, null);
                 charge = null;

@@ -75,7 +75,22 @@ public class RulesTests
         var module = Module(6001, 55, 7, new Dictionary<int, double> { [604] = 86, [38] = 0.6 });
         var charge = new TypeDef(6002, 86, 8, new Dictionary<int, double> { [161] = 0.05 }, []);
 
-        Assert.Equal(12, AmmoRules.Capacity(module, charge));
+        Assert.Equal(12, AmmoRules.Capacity(Statics(), module, charge));
+    }
+
+    [Fact]
+    public void Academy_ammo_requires_an_academy_module_but_ordinary_ammo_does_not()
+    {
+        var ordinaryModule = Module(6001, 55, 7, new Dictionary<int, double> { [604] = 86, [38] = 0.6 });
+        var ordinaryCharge = new TypeDef(6002, 86, 8, new Dictionary<int, double> { [161] = 0.05 }, []);
+        var academyModule = ordinaryModule with { TypeId = 6003 };
+        var academyCharge = ordinaryCharge with { TypeId = 6004 };
+        var statics = new DogmaStatic([], [], [], academyTypeIds: new HashSet<int> { academyModule.TypeId, academyCharge.TypeId });
+
+        Assert.Equal(0, AmmoRules.Capacity(statics, ordinaryModule, academyCharge));
+        Assert.Equal(12, AmmoRules.Capacity(statics, academyModule, academyCharge));
+        Assert.Equal(12, AmmoRules.Capacity(statics, ordinaryModule, ordinaryCharge));
+        Assert.Equal(12, AmmoRules.Capacity(statics, academyModule, ordinaryCharge));
     }
 
     [Fact]

@@ -30,9 +30,10 @@ public static class AmmoRules
     /// How many rounds of <paramref name="charge"/> a module of this type holds, or 0 when it does not take it (its group is not one the module names, its size is not the
     /// one the module asks for, or one round does not fit).
     /// </summary>
-    public static long Capacity(TypeDef module, TypeDef charge)
+    public static long Capacity(DogmaStatic statics, TypeDef module, TypeDef charge)
     {
-        if (!ChargeGroups(module).Contains(charge.GroupId))
+        if ((statics.IsAcademyType(charge.TypeId) && !statics.IsAcademyType(module.TypeId))
+            || !ChargeGroups(module).Contains(charge.GroupId))
         {
             return 0;
         }

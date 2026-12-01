@@ -125,10 +125,15 @@ public sealed class PersistenceSovFwReadModel(
         if (!snapshot.FuelAccessGroupIdsBySolarSystemId.TryGetValue(systemId, out var groupId) ||
             groupId is not { } actualGroupId || actualGroupId <= 0)
             return false;
-        var groups = await readTable("accessGroups", call.Cancellation);
-        var affiliation = await affiliationOf(characterId, call.Cancellation);
+        return await HasFuelGroupAccessAsync(characterId, actualGroupId, call.Cancellation);
+    }
+
+    internal async ValueTask<bool> HasFuelGroupAccessAsync(long characterId, long groupId, CancellationToken token)
+    {
+        var groups = await readTable("accessGroups", token);
+        var affiliation = await affiliationOf(characterId, token);
         return PersistenceStructureDirectoryReadModel.AccessGroupMatchRank(
-            actualGroupId, (characterId, affiliation), groups) > 0;
+            groupId, (characterId, affiliation), groups) > 0;
     }
 
     public async ValueTask<Eve.Services.Core.SovFwReadSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken)
@@ -232,7 +237,7 @@ public sealed class PersistenceSovFwReadModel(
                     upgrade["online"] is JsonValue flag && flag.TryGetValue(out bool isOnline) && isOnline))
                 .Where(install => install.TypeId > 0)
                 .ToList();
-            var supply = new SovUpgradeSupply(SovUpgradeBudget.FallbackStarPower, ActiveSkyhookWorkforce(state, solarSystemId));
+            var supply = new SovUpgradeSupply(SovUpgradeBudget.FallbackStarPower, ActiveSkyhookWorkforce(state["skyhooks"] as JsonObject, solarSystemId));
             var states = SovUpgradeBudget.PowerStates(installed, supply);
             return states.TryGetValue(CynoSuppressionUpgradeTypeId, out var power) && power == SovUpgradeBudget.PowerStateOnline;
         }
@@ -240,9 +245,9 @@ public sealed class PersistenceSovFwReadModel(
     }
 
     /// <summary>The workforce the system's active skyhooks give (EVE.js: an active skyhook gives its workforce amount; an inactive one gives nothing).</summary>
-    private static long ActiveSkyhookWorkforce(JsonObject state, long solarSystemId)
+    internal static long ActiveSkyhookWorkforce(JsonObject? rows, long solarSystemId)
     {
-        if (state["skyhooks"] is not JsonObject rows)
+        if (rows is null)
             return 0;
         long total = 0;
         foreach (var (_, node) in rows)

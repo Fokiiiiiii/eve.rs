@@ -1,0 +1,323 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Eve.GameStore;
+using Eve.Host.PublicGateway;
+using Eve.Inventory;
+using Eve.Sde;
+using Eve.Services.Core;
+using Eve.Ships;
+using Npgsql;
+
+namespace Eve.Host;
+
+internal sealed class PersistenceSovHubGateway(
+    NpgsqlDataSource source,
+    PersistenceStore store,
+    OwnerSession owner,
+    GameStoreCache cache,
+    SemaphoreSlim writeGate,
+    PgItemStore items,
+    IReadOnlyDictionary<int, SovHubUpgradeDefinition> definitions,
+    Func<long> now,
+    Func<long, CancellationToken, ValueTask<(long Corporation, long Alliance)>> affiliationOf,
+    Func<long, long, long?, CancellationToken, ValueTask<bool>> hasFuelAccess,
+    Func<long, long, long, CancellationToken, Task<long>> shipWithinRange,
+    Action<long, IReadOnlyList<ItemChanged>> announceItems,
+    Action<long, SovHubAction, SovHubView>? announceHub = null)
+{
+    private const string Table = "sovereignty";
+    private const string Systems = "systems";
+    private const string Configuration = "hubUpgradeConfiguration";
+    private const string Fuel = "hubReagents";
+    private const string FuelUpdated = "hubReagentsUpdatedMs";
+    private const string UpgradesUpdated = "hubUpgradesUpdatedMs";
+    private const string Installer = "installerID";
+    private const int Cargo = 5, ColonyResources = 185;
+    private const int MagmaticGas = 81_143, SuperionicIce = 81_144;
+
+    internal static void ClearState(JsonObject system)
+    {
+        system.Remove(Configuration);
+        system.Remove(UpgradesUpdated);
+        system.Remove(Fuel);
+        system.Remove(FuelUpdated);
+    }
+
+    public static async Task<IReadOnlyDictionary<int, SovHubUpgradeDefinition>> LoadDefinitionsAsync(SdeReader sde)
+    {
+        IReadOnlyList<SdeRow> rows;
+        try
+        {
+            rows = await sde.ReadAsync("sovereigntyUpgrades");
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            // Older SDE builds do not export this table.
+            return new Dictionary<int, SovHubUpgradeDefinition>();
+        }
+        return rows.Select(row =>
+        {
+            var data = row.Doc;
+            var fuel = data.TryGetProperty("fuel", out var value) ? value : default;
+            return new SovHubUpgradeDefinition(checked((int)row.Key),
+                Number(data, "power_allocation"), Number(data, "workforce_allocation"),
+                checked((int)Number(fuel, "type_id")), checked((uint)Number(fuel, "hourly_upkeep")),
+                checked((uint)Number(fuel, "startup_cost")),
+                data.TryGetProperty("mutually_exclusive_group", out var group) ? group.GetString() ?? "" : "",
+                Number(data, "power_production"), Number(data, "workforce_production"));
+        }).ToDictionary(definition => definition.TypeId);
+    }
+
+    private static ulong Number(JsonElement json, string property) =>
+        json.ValueKind == JsonValueKind.Object && json.TryGetProperty(property, out var value) ? value.GetUInt64() : 0;
+
+    public async Task<SovHubResult> ExecuteAsync(SovHubCommand request, CancellationToken token)
+    {
+        if (request.Action is not (SovHubAction.Configure or SovHubAction.AddFuel))
+            return await RunAsync(request, write: false, token);
+
+        await writeGate.WaitAsync(token);
+        try
+        {
+            await cache.FlushTableAndWaitAsync(Table, token);
+            return await RunAsync(request, write: true, token);
+        }
+        finally
+        {
+            writeGate.Release();
+        }
+    }
+
+    private async Task<SovHubResult> RunAsync(SovHubCommand request, bool write, CancellationToken token)
+    {
+        if (FindSystem(request.HubId) is not { } hub)
+            return new(404, "sovereignty hub not found");
+        var (systemId, system) = hub;
+        var corporation = Integer(system["corporationID"]);
+        var alliance = Integer(system["allianceID"]);
+        var who = await affiliationOf(request.CharacterId, token);
+        var canRead = corporation > 0 && who.Corporation == corporation || alliance > 0 && who.Alliance == alliance;
+        var acl = Integer(system["fuelAccessGroupID"]);
+        var fuelAccess = (request.Action == SovHubAction.AddFuel && (acl > 0 || !canRead) ||
+                          request.Action == SovHubAction.ReadFuel && !canRead) &&
+            await hasFuelAccess(request.CharacterId, corporation, acl > 0 ? acl : null, token);
+        var allowed = request.Action switch
+        {
+            SovHubAction.AddFuel => fuelAccess || (acl <= 0 && canRead),
+            SovHubAction.ReadFuel => fuelAccess || canRead,
+            _ => canRead,
+        };
+        if (!allowed)
+            return new(403, "sovereignty hub access denied");
+        if (definitions.Count == 0 && request.Action is SovHubAction.Configure or SovHubAction.ReadUpgrades)
+            return new(503, "sovereignty upgrade definitions are not loaded");
+
+        if (!write)
+            return new(200, State: ReadView(request.HubId, systemId, system));
+
+        var hasSource = request.Action == SovHubAction.AddFuel || request.NewItems.Length != 0;
+        var ship = hasSource ? await shipWithinRange(request.CharacterId, systemId, request.HubId, token) : 0;
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        var changes = new List<ItemChanged>();
+        var error = request.Action == SovHubAction.Configure
+            ? await ConfigureAsync(connection, transaction, request, system, systemId, ship, changes, token)
+            : await DepositAsync(connection, transaction, request, system, systemId, ship, changes, token);
+        if (error is not null)
+            return error;
+
+        var key = Key(systemId);
+        var view = ReadView(request.HubId, systemId, system);
+        owner.AssertHealthy();
+        await store.ApplyChangesAsync(connection, transaction, Table,
+            [new RowUpsert($"{Systems}{GameStoreTables.RowKeySeparator}{key}", system.ToJsonString())], null, owner.Fence, token);
+        await transaction.CommitAsync(CancellationToken.None);
+        cache.RememberCommittedGroupRow(Table, Systems, key, system);
+        if (changes.Count != 0)
+            announceItems(request.CharacterId, changes);
+        announceHub?.Invoke(request.CharacterId, request.Action, view);
+        return new(200, State: view);
+    }
+
+    private (long Id, JsonObject Row)? FindSystem(long hubId)
+    {
+        var indexed = Integer(cache.Read(Table, $"/hubs/{Key(hubId)}/solarSystemID").Data);
+        if (indexed > 0 && cache.Read(Table, $"/systems/{Key(indexed)}").Data is JsonObject row &&
+            Integer(row["infrastructureHubID"]) == hubId)
+            return (indexed, row);
+        if (cache.Read(Table, "/systems").Data is JsonObject systems)
+            foreach (var (key, node) in systems)
+                if (node is JsonObject system && Integer(system["infrastructureHubID"]) == hubId &&
+                    long.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+                    return (id, system);
+        return null;
+    }
+
+    private async Task<SovHubResult?> ConfigureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SovHubCommand request,
+        JsonObject system, long systemId, long ship, List<ItemChanged> changes, CancellationToken token)
+    {
+        var installed = Installed(system).ToDictionary(row => Integer(row["typeID"]));
+        var debits = new List<Item>();
+        var paid = installed.Values.Where(row => Integer(row[Installer]) == request.CharacterId)
+            .Select(row => Integer(row["itemID"])).ToHashSet();
+        var sources = request.NewItems.Distinct().Where(id => !paid.Contains(id)).Order().ToArray();
+        if (sources.Length > 0 && !await IsActiveShipAsync(connection, transaction, request.CharacterId, systemId, ship, token))
+            return new(403, "ship is out of transfer range");
+        foreach (var id in sources)
+        {
+            var item = await items.LockAndGetAsync(connection, transaction, id, token);
+            if (item is null)
+                return new(404, "upgrade item not found");
+            if (item.OwnerId != request.CharacterId || item.LocationId != ship)
+                return new(403, "upgrade item is not on the active ship");
+            if (item.Quantity <= 0 || !definitions.ContainsKey(item.TypeId))
+                return new(400, "invalid upgrade item");
+            if (!installed.TryAdd(item.TypeId, new JsonObject
+            {
+                ["itemID"] = id,
+                ["typeID"] = item.TypeId,
+                ["online"] = false,
+                [Installer] = request.CharacterId,
+            }))
+                return new(409, "upgrade is already installed");
+            debits.Add(item);
+        }
+
+        var order = new HashSet<long>();
+        var rows = new List<JsonObject>();
+        foreach (var entry in request.Configuration)
+        {
+            if (!installed.TryGetValue(entry.TypeId, out var row))
+                return new(404, "configured upgrade is not installed");
+            if (!order.Add(entry.TypeId))
+                return new(400, "duplicate upgrade configuration");
+            row["online"] = entry.Online;
+            rows.Add(row);
+        }
+        rows.AddRange(installed.Where(pair => !order.Contains(pair.Key)).Select(pair => pair.Value));
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in rows)
+            if (IsOnline(row) && definitions.TryGetValue((int)Integer(row["typeID"]), out var definition) &&
+                definition.ExclusiveGroup.Length != 0 && !groups.Add(definition.ExclusiveGroup))
+                return new(409, "conflicting online upgrades");
+
+        var saved = new JsonArray();
+        foreach (var row in rows)
+        {
+            row["priority"] = saved.Count;
+            saved.Add(row);
+        }
+        foreach (var debit in debits)
+            changes.Add(await ConsumeAsync(connection, transaction, debit, 1, token));
+        system[Configuration] = saved;
+        system[UpgradesUpdated] = now();
+        return null;
+    }
+
+    private async Task<SovHubResult?> DepositAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SovHubCommand request,
+        JsonObject system, long systemId, long ship, List<ItemChanged> changes, CancellationToken token)
+    {
+        if (!await IsActiveShipAsync(connection, transaction, request.CharacterId, systemId, ship, token))
+            return new(403, "ship is out of transfer range");
+        var item = await items.LockAndGetAsync(connection, transaction, request.FuelItemId, token);
+        if (item is null)
+            return new(404, "fuel item not found");
+        if (item.OwnerId != request.CharacterId || item.LocationId != ship || item.Flag is not (Cargo or ColonyResources))
+            return new(403, "fuel item is not in a hold of the active ship");
+        if (item.TypeId is not (MagmaticGas or SuperionicIce) || request.FuelAmount > item.Quantity)
+            return new(400, "invalid fuel item or amount");
+        if (system[Fuel] is not JsonObject ledger)
+        {
+            ledger = new JsonObject();
+            system[Fuel] = ledger;
+        }
+        var key = Key(item.TypeId);
+        var balance = Integer(ledger[key]) + request.FuelAmount;
+        if (balance > uint.MaxValue)
+            return new(400, "fuel balance does not fit the client quantity");
+        changes.Add(await ConsumeAsync(connection, transaction, item, request.FuelAmount, token));
+        ledger[key] = balance;
+        system[FuelUpdated] = now();
+        return null;
+    }
+
+    private async Task<bool> IsActiveShipAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long character, long system, long ship, CancellationToken token) =>
+        ship > 0 && await items.LockAndGetAsync(connection, transaction, ship, token) is { } item &&
+        item.OwnerId == character && item.LocationId == system;
+
+    private async Task<ItemChanged> ConsumeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item item, long amount, CancellationToken token)
+    {
+        Item after;
+        if (item.Quantity == amount)
+        {
+            await items.DeleteAsync(connection, transaction, item.Id, token);
+            after = item with { LocationId = CharacterShips.JunkLocation };
+        }
+        else
+        {
+            after = item with { Quantity = item.Quantity - amount };
+            await items.SetQuantityAsync(connection, transaction, item.Id, after.Quantity, token);
+        }
+        return new(after, item.LocationId, item.Flag, item.Quantity);
+    }
+
+    private SovHubView ReadView(long hub, long systemId, JsonObject system)
+    {
+        var fuel = new Dictionary<int, uint>();
+        if (system[Fuel] is JsonObject ledger)
+            foreach (var (key, node) in ledger)
+                if (int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var type) &&
+                    Integer(node) is > 0 and <= uint.MaxValue and var amount)
+                    fuel.Add(type, (uint)amount);
+        var localPower = (ulong)SovUpgradeBudget.FallbackStarPower;
+        var localWorkforce = (ulong)PersistenceSovFwReadModel.ActiveSkyhookWorkforce(
+            cache.Read(Table, "/skyhooks").Data as JsonObject, systemId);
+        var power = localPower;
+        var workforce = localWorkforce;
+        var allocatedPower = 0ul;
+        var allocatedWorkforce = 0ul;
+        var availableFuel = new Dictionary<int, uint>(fuel);
+        var upgrades = new List<SovHubUpgradeView>();
+        foreach (var row in Installed(system))
+        {
+            if (!definitions.TryGetValue((int)Integer(row["typeID"]), out var definition))
+                continue;
+            var state = SovUpgradeBudget.PowerStateOffline;
+            if (IsOnline(row))
+            {
+                var amount = availableFuel.GetValueOrDefault(definition.FuelTypeId);
+                var required = (ulong)definition.StartupFuel + (definition.HourlyFuel == 0 ? 0ul : 1ul);
+                if (allocatedPower + definition.Power > power || allocatedWorkforce + definition.Workforce > workforce)
+                    state = SovUpgradeBudget.PowerStateLow;
+                else if (required > amount)
+                    state = 4; // POWER_STATE_PENDING in upgrade_pb2.
+                else
+                {
+                    state = SovUpgradeBudget.PowerStateOnline;
+                    allocatedPower += definition.Power;
+                    allocatedWorkforce += definition.Workforce;
+                    power += definition.ProducedPower;
+                    workforce += definition.ProducedWorkforce;
+                    if (required != 0)
+                        availableFuel[definition.FuelTypeId] = amount - (uint)required;
+                }
+            }
+            upgrades.Add(new(definition, state));
+        }
+        return new(hub, systemId, Integer(system["corporationID"]), Integer(system["allianceID"]),
+            upgrades, Integer(system[UpgradesUpdated]), fuel, Integer(system[FuelUpdated]),
+            localPower, localWorkforce, power, workforce, allocatedPower, allocatedWorkforce);
+    }
+
+    private static IEnumerable<JsonObject> Installed(JsonObject system) =>
+        (system[Configuration] as JsonArray ?? []).OfType<JsonObject>().Select(row => (JsonObject)row.DeepClone());
+
+    private static bool IsOnline(JsonObject row) =>
+        row["online"] is JsonValue value && value.TryGetValue(out bool online) && online;
+
+    private static string Key(long id) => id.ToString(CultureInfo.InvariantCulture);
+    private static long Integer(JsonNode? value) =>
+        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer) ? integer : 0;
+}

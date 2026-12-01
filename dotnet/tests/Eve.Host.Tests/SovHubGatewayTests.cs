@@ -1,0 +1,186 @@
+using System.Text.Json.Nodes;
+using Eve.Data;
+using Eve.GameStore;
+using Eve.Host.PublicGateway;
+using Eve.Inventory;
+using Npgsql;
+
+namespace Eve.Host.Tests;
+
+public sealed class SovHubGatewayTests
+{
+    [Fact]
+    public async Task Hub_gateway_uses_the_client_configuration_and_fuel_fields()
+    {
+        const long character = 90_000_001, hub = 10_200_002, source = 1_001_000_000_007;
+        const int type = 81_619;
+        var definition = new SovHubUpgradeDefinition(type, 250, 4500, 81_143, 205, 82_600, "test", 0, 0);
+        var state = new SovHubView(hub, 30_000_142, 98_000_001, 0,
+            [new(definition, 1)], 1_800_000_000_123, new Dictionary<int, uint>(), 0,
+            500, 0, 500, 0, 0, 0);
+        var commands = new List<SovHubCommand>();
+        var handlers = new SovHubGateway(new Dictionary<int, SovHubUpgradeDefinition> { [type] = definition }, (command, _) =>
+        {
+            commands.Add(command);
+            return Task.FromResult(new SovHubResult(200, State: state));
+        }).Handlers();
+
+        var response = await Send(handlers, "upgrade.api.ProcessConfiguration", character,
+            Join(Identifier(1, source), Configuration(type, false), Identifier(3, hub)));
+        Assert.Equal("eve_public.sovereignty.hub.upgrade.api.ProcessConfigurationResponse", response.ResponseTypeName);
+        Assert.Equal(new long[] { type }, UpgradeTypes(response));
+        var config = Assert.Single(commands);
+        Assert.Equal(hub, config.HubId);
+        Assert.Equal(source, Assert.Single(config.NewItems));
+        Assert.False(Assert.Single(config.Configuration).Online);
+        var stamp = Field(Field(response.Payload, 1).Bytes, 3).Bytes;
+        Assert.Equal(123_000_000ul, Field(stamp, 2).Scalar);
+
+        var fuel = await Send(handlers, "fuel.api.Add", character, Join(Identifier(1, source), Varint(2, 17), Identifier(3, hub)));
+        Assert.Equal("eve_public.sovereignty.hub.fuel.api.AddResponse", fuel.ResponseTypeName);
+        Assert.Empty(fuel.Payload);
+        Assert.Equal((hub, source, 17u), (commands[1].HubId, commands[1].FuelItemId, commands[1].FuelAmount));
+        Assert.Equal(400u, (await Send(handlers, "fuel.api.Add", character, Join(Identifier(1, source), Identifier(3, hub)))).StatusCode);
+        Assert.Equal(2, commands.Count);
+    }
+
+    [PgFact]
+    public async Task Hub_gateway_installs_reorders_and_deposits_from_the_ship_then_reads_committed_state()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var sovSchema = $"sov_hub_{suffix}";
+        var inventorySchema = $"sov_items_{suffix}";
+        const long character = 90_000_001, corporation = 98_000_001, hub = 10_200_002, system = 30_000_142;
+        const int firstType = 81_615, secondType = 81_619, fuelType = 81_143;
+
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        try
+        {
+            await PgItemStore.MigrateAsync(source, inventorySchema);
+            var items = new PgItemStore(source, inventorySchema);
+            await using var store = new PersistenceStore(source, sovSchema);
+            await store.EnsureSchemaAsync();
+            await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, suffix);
+            await using var cache = new GameStoreCache(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+            await cache.LoadAsync("sovereignty");
+            Assert.True(cache.Write("sovereignty", null, new JsonObject
+            {
+                ["systems"] = new JsonObject
+                {
+                    [system.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
+                    {
+                        ["infrastructureHubID"] = hub,
+                        ["corporationID"] = corporation,
+                    },
+                },
+            }).Success);
+            await cache.FlushTableAndWaitAsync("sovereignty");
+
+            long ship, first, second, fuel;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var tx = await connection.BeginTransactionAsync())
+            {
+                ship = await items.CreateAsync(connection, tx, new NewItem(587, character, system, 0, Singleton: true));
+                first = await items.CreateAsync(connection, tx, new NewItem(firstType, character, ship, 5, Quantity: 2));
+                second = await items.CreateAsync(connection, tx, new NewItem(secondType, character, ship, 185));
+                fuel = await items.CreateAsync(connection, tx, new NewItem(fuelType, character, ship, 185, Quantity: 40));
+                await tx.CommitAsync();
+            }
+
+            using var gate = new SemaphoreSlim(1);
+            var definitions = new Dictionary<int, SovHubUpgradeDefinition>
+            {
+                [firstType] = new(firstType, 30, 0, fuelType, 2, 10, "A", 0, 0),
+                [secondType] = new(secondType, 30, 0, 0, 0, 0, "B", 0, 0),
+            };
+            var changes = new List<Eve.Ships.ItemChanged>();
+            SovHubGateway Gateway(GameStoreCache snapshot) => new(definitions, new PersistenceSovHubGateway(
+                source, store, owner, snapshot, gate, items, definitions, () => 1_800_000_000_000,
+                (id, _) => ValueTask.FromResult((id == character ? corporation : 0L, 0L)),
+                (_, _, _, _) => ValueTask.FromResult(false),
+                (id, _, _, _) => Task.FromResult(id == character ? ship : 0L),
+                (_, changed) => changes.AddRange(changed)).ExecuteAsync);
+            var handlers = Gateway(cache).Handlers();
+
+            var firstSave = await Send(handlers, "upgrade.api.ProcessConfiguration", character,
+                Join(Identifier(1, first), Configuration(firstType, true), Identifier(3, hub)));
+            Assert.Equal(new long[] { firstType }, UpgradeTypes(firstSave));
+            var invalidSave = await Send(handlers, "upgrade.api.ProcessConfiguration", character,
+                Join(Identifier(1, second), Configuration(secondType + 1, true), Identifier(3, hub)));
+            Assert.Equal(404u, invalidSave.StatusCode);
+            Assert.Equal(1, Assert.IsType<Item>(await items.GetAsync(second)).Quantity);
+            Assert.Single(changes);
+            var secondSave = await Send(handlers, "upgrade.api.ProcessConfiguration", character,
+                Join(Identifier(1, first), Identifier(1, second), Configuration(secondType, false), Configuration(firstType, true), Identifier(3, hub)));
+            Assert.Equal(new long[] { secondType, firstType }, UpgradeTypes(secondSave));
+            Assert.Null(await items.GetAsync(second));
+            Assert.Equal(1, Assert.IsType<Item>(await items.GetAsync(first)).Quantity);
+
+            var reorder = await Send(handlers, "upgrade.api.ProcessConfiguration", character,
+                Join(Configuration(firstType, false), Configuration(secondType, true), Identifier(3, hub)));
+            Assert.Equal(new long[] { firstType, secondType }, UpgradeTypes(reorder));
+            var deposit = Join(Identifier(1, fuel), Varint(2, 15), Identifier(3, hub));
+            Assert.Equal(403u, (await Send(handlers, "fuel.api.Add", character + 1, deposit)).StatusCode);
+            Assert.Equal(400u, (await Send(handlers, "fuel.api.Add", character,
+                Join(Identifier(1, fuel), Varint(2, 41), Identifier(3, hub)))).StatusCode);
+            Assert.Equal(200u, (await Send(handlers, "fuel.api.Add", character, deposit)).StatusCode);
+            Assert.Equal(25, Assert.IsType<Item>(await items.GetAsync(fuel)).Quantity);
+            Assert.Equal(new long[] { first, second, fuel }, changes.Select(change => change.After.Id));
+
+            await using var reopened = new GameStoreCache(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+            await reopened.LoadAsync("sovereignty");
+            var reads = Gateway(reopened).Handlers();
+            var readback = await Send(reads, "upgrade.api.GetHubUpgrades", character, Identifier(1, hub));
+            Assert.Equal(reorder.Payload, readback.Payload);
+            var fuelRead = await Send(reads, "fuel.api.Get", character, Identifier(1, hub));
+            Assert.Equal(200u, fuelRead.StatusCode);
+            var row = Field(fuelRead.Payload, 1).Bytes;
+            Assert.Equal((ulong)fuelType, Field(Field(row, 1).Bytes, 1).Scalar);
+            Assert.Equal(15ul, Field(row, 2).Scalar);
+        }
+        finally
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {sovSchema} CASCADE; DROP SCHEMA IF EXISTS {inventorySchema} CASCADE", connection);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static Task<GatewayAnswer> Send(IReadOnlyDictionary<string, GatewayHandler> handlers, string method, long character, byte[] payload)
+    {
+        var type = $"eve_public.sovereignty.hub.{method}Request";
+        return handlers[type](new GatewayRequest([], type, payload, character), CancellationToken.None);
+    }
+
+    private static long[] UpgradeTypes(GatewayAnswer answer)
+    {
+        Assert.Equal(200u, answer.StatusCode);
+        return ProtoReader.Fields(Field(answer.Payload, 1).Bytes).Where(field => field.Number == 2)
+            .Select(field => (long)Field(Field(Field(Field(field.Bytes, 2).Bytes, 1).Bytes, 1).Bytes, 1).Scalar)
+            .ToArray();
+    }
+
+    private static ProtoField Field(ReadOnlyMemory<byte> message, int number) =>
+        Assert.Single(ProtoReader.Fields(message), field => field.Number == number);
+
+    private static byte[] Configuration(long type, bool online) =>
+        Message(2, Join(Identifier(1, type), Varint(2, online ? 1ul : 0)));
+
+    private static byte[] Identifier(int field, long id) => Message(field, Varint(1, (ulong)id));
+    private static byte[] Message(int field, byte[] body)
+    {
+        var writer = new ProtoWriter();
+        writer.Message(field, body);
+        return writer.ToArray();
+    }
+
+    private static byte[] Varint(int field, ulong value)
+    {
+        var writer = new ProtoWriter();
+        writer.Uint(field, value);
+        return writer.ToArray();
+    }
+
+    private static byte[] Join(params byte[][] fields) => fields.SelectMany(field => field).ToArray();
+}

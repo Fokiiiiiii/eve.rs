@@ -2419,17 +2419,11 @@ For each candidate, establish actual caller/request fields, response field numbe
 
 The Host now records settled New Eden Store and SKINR sequencing charges in the account PLEX log and serves the three transaction reads from it. Earlier activity is not reconstructed. SKINR early completion and cosmetic listings still need pricing and fee policy data.
 
-#### Gateway candidate namespace: eve_public.sovereignty.hub.api (1)
+#### Gateway candidate namespace: eve_public.sovereignty.hub.upgrade.api (1)
 
-[GetResourcesRequest (EJS-0625)](../../docs/project/service-response-audit/evejs-only-responses.md:902).
+[UninstallRequest (EJS-0631)](../../docs/project/service-response-audit/evejs-only-responses.md:908).
 
-#### Gateway candidate namespace: eve_public.sovereignty.hub.fuel.api (2)
-
-[AddRequest (EJS-0626)](../../docs/project/service-response-audit/evejs-only-responses.md:903); [GetRequest (EJS-0627)](../../docs/project/service-response-audit/evejs-only-responses.md:904).
-
-#### Gateway candidate namespace: eve_public.sovereignty.hub.upgrade.api (4)
-
-[GetDefinitionsRequest (EJS-0628)](../../docs/project/service-response-audit/evejs-only-responses.md:905); [GetHubUpgradesRequest (EJS-0629)](../../docs/project/service-response-audit/evejs-only-responses.md:906); [ProcessConfigurationRequest (EJS-0630)](../../docs/project/service-response-audit/evejs-only-responses.md:907); [UninstallRequest (EJS-0631)](../../docs/project/service-response-audit/evejs-only-responses.md:908).
+The hub gateway now reads upgrade definitions from the SDE, reads and saves installed upgrade configuration, and transfers and reads hub reagents. The resource read uses the host's existing estimates for star power and active skyhook workforce. The regression tests cover protobuf fields and PostgreSQL readback. Live client verification, reagent consumption and full hub resource simulation remain open.
 
 #### Gateway candidate namespace: eve_public.sovereignty.hub.workforce.api (4)
 

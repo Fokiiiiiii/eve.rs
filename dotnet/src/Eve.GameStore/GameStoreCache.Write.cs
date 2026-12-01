@@ -194,6 +194,22 @@ public sealed partial class GameStoreCache
         }
     }
 
+    /// <summary>
+    /// Reflects a group row already committed through the store in a caller-owned transaction.
+    /// The caller must serialize writes to the table and flush earlier writes before that transaction.
+    /// </summary>
+    public void RememberCommittedGroupRow(string table, string group, string key, JsonObject row)
+    {
+        var state = StateOf(table) ?? throw new InvalidOperationException($"Table {table} is not loaded.");
+        lock (state.Gate)
+        {
+            if (state.Root[group] is not JsonObject rows)
+                throw new InvalidOperationException($"Table {table} does not contain {group}.");
+            rows[key] = row.DeepClone();
+            state.Baseline[$"{group}{GameStoreTables.RowKeySeparator}{key}"] = Serialize(row);
+        }
+    }
+
     // ── transient paths: kept in memory, never flushed ──────────────────────
 
     /// <summary>Marks (or clears) paths as memory-only. Clearing a path clears everything beneath it.</summary>

@@ -1030,6 +1030,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             system["infrastructureHubID"] = null;
             system["claimTime"] = JsonValue.Create(0L);
             system["fuelAccessGroupID"] = null;
+            PersistenceSovHubGateway.ClearState(system);
             system["currentData"] = new JsonArray();
             if (system["structures"] is JsonArray structures)
             {
@@ -1101,6 +1102,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
                 system["infrastructureHubID"] = null;
                 system["claimTime"] = "0";
                 system["fuelAccessGroupID"] = null;
+                PersistenceSovHubGateway.ClearState(system);
                 system["currentData"] = new JsonArray();
                 var devIndices = system["devIndices"] as JsonObject ?? new JsonObject();
                 devIndices["claimedForDays"] = 0;

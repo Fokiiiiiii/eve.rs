@@ -179,10 +179,12 @@ internal static class HostComposition
             legacy = await LegacyGameStoreComposition.OpenAsync(source, foundations.Events);
             var notices = new PublicGateway.NoticeHub();
             Eve.FactionWarfare.FwService? factionWarfare = null;
+            PublicGateway.SovHubGateway? sovHubGateway = null;
             (characterServices, space, simulation, crimewatch, calendarStore, calendarAudience, calendarCspaBilling, gameRpcCallbacks, keeperRpcCallbacks, characterSessions, onlineStatusNotifications, contractBrokerFeeAdjustment, hasContractManagerRole, canManageCalendarGroupEvent, readCurrentCalendarGroups, readDynamicBounty, canTakeCorporateWalletDivision) = await CharacterServicesComposition.CharacterServicesAsync(source, directory, online, clock, foundations, legacy.Store, legacy.Owner, legacy.Cache,
                 options.NewCharacterExperienceMode, new AccountOmegaStore(directory), connected, notices, hooks => characterEntryHooks = hooks,
                 containers => tournamentContainers = containers, ships => tournamentShips = ships, clusterOptions: options,
-                receiveFactionWarfare: service => factionWarfare = service);
+                receiveFactionWarfare: service => factionWarfare = service,
+                receiveSovHubGateway: service => sovHubGateway = service);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);
@@ -204,6 +206,8 @@ internal static class HostComposition
                 gateway[name] = handler;
             var warfare = factionWarfare ?? throw new InvalidOperationException("The public gateway needs the faction warfare service.");
             gateway[PublicGateway.FactionActivityGateway.RequestType] = PublicGateway.FactionActivityGateway.ReadScores(warfare.ReadSystemAsync);
+            foreach (var (name, handler) in (sovHubGateway ?? throw new InvalidOperationException("The public gateway needs the sovereignty hub service.")).Handlers())
+                gateway[name] = handler;
             await Eve.Host.Persistence.PersistenceTournamentStore.MigrateAsync(source);
             await Eve.Host.Persistence.PersistenceTournamentArenas.MigrateAsync(source);
             deployedRecords = new PgDeployedStore(source, Env("EVE_SPACE_SCHEMA", PgSpaceItemStore.DefaultSchema));

@@ -59,6 +59,9 @@ fn simulation(pilots: usize) -> Sim {
             ecm_resistance: 1.0,
             energy_warfare_resistance: 1.0,
             drone_damage_multiplier: 1.0,
+            warp_capacitor_need: 0.0,
+            warp_bubble_immune: false,
+            hull_warp_scramble_status: 0.0,
             vitals: Vitals {
                 shield_capacity: 220.0,
                 armor_hp: 137.5,

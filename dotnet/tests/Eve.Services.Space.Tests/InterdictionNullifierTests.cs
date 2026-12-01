@@ -32,6 +32,10 @@ public class InterdictionNullifierTests
 
         Assert.Null(result.Reason);
         Assert.IsType<SimAction.WarpImmunity>(result.Effect!.Action);
+
+        using var active = fixture.Snapshot.World.Assume(fixture.ModuleId, ItemState.Active);
+        Assert.True(fixture.Snapshot.World.Get(fixture.Snapshot.Ship.Id, ModuleAttributes.WarpBubbleImmune) > 0);
+        Assert.False(SimShips.Of(fixture.Snapshot, statics).WarpBubbleImmune);
     }
 
     [PgFact]
@@ -40,13 +44,21 @@ public class InterdictionNullifierTests
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         var sde = new SdeReader(source);
         var statics = await DogmaStatic.LoadAsync(sde);
-        await statics.EnsureTypesAsync([WarpCoreStabilizerI, WarpDisruptFieldGeneratorI]);
+        const int bustard = 12731;
+        await statics.EnsureTypesAsync([WarpCoreStabilizerI, WarpDisruptFieldGeneratorI, bustard]);
         var shipTypeId = await ModuleRuleTests.ShipTypeIdAsync(sde, statics);
 
         var stabilizer = ModuleRuleTests.FittedModule(statics, shipTypeId, WarpCoreStabilizerI);
         var stabilized = ModulePackages.Of(stabilizer.Snapshot, statics, stabilizer.ModuleId, "warpCoreStabilizerActive", 0, 1);
         Assert.Null(stabilized.Reason);
         Assert.Equal(new SimAction.ScrambleStatus(-2.0), stabilized.Effect!.Action);
+
+        var hull = ModuleRuleTests.FittedModule(statics, bustard, WarpCoreStabilizerI);
+        using (hull.Snapshot.World.Assume(hull.ModuleId, ItemState.Active))
+        {
+            Assert.Equal(-4d, hull.Snapshot.World.Get(hull.Snapshot.Ship.Id, ModuleAttributes.WarpScrambleStatus));
+            Assert.Equal(-2d, SimShips.Of(hull.Snapshot, statics).HullWarpScrambleStatus);
+        }
 
         var generator = ModuleRuleTests.FittedModule(statics, shipTypeId, WarpDisruptFieldGeneratorI);
         var field = ModulePackages.Of(generator.Snapshot, statics, generator.ModuleId, "warpDisruptSphere", 0, 1);

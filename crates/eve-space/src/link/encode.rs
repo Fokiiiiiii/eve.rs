@@ -112,6 +112,9 @@ pub(super) fn put_ship(out: &mut Vec<u8>, ship: &ShipSpec) {
             out.extend_from_slice(&stance.stance.to_le_bytes());
         }
     }
+    out.extend_from_slice(&ship.warp_capacitor_need.to_le_bytes());
+    out.push(u8::from(ship.warp_bubble_immune));
+    out.extend_from_slice(&ship.hull_warp_scramble_status.to_le_bytes());
 }
 
 pub(super) fn put_numbers(out: &mut Vec<u8>, numbers: &Numbers) {

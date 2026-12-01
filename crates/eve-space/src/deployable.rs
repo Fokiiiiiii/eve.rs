@@ -1557,38 +1557,55 @@ impl Scene {
         out
     }
 
-    /// Whether a warp-disruption source covers `position` at `now`: a probe still in space within its range, or a bubble (a ship's running field generator, see
+    fn active_warp_bubbles(&self, now: i64) -> impl Iterator<Item = (Vec3, f64)> + '_ {
+        self.pilots
+            .values()
+            .flat_map(|pilot| {
+                pilot.modules.running.iter().filter_map(|run| match run.effect.action.as_ref() {
+                    Some(crate::modules::Action::WarpBubble { range }) => Some((pilot.ship.position, *range)),
+                    _ => None,
+                })
+            })
+            .chain(self.deployables.values().filter_map(move |deployable| match deployable.role {
+                Role::WarpSource { range } if deployable.ends_at > now => Some((deployable.position, range)),
+                Role::MobileWarpSource { range, active: true } => Some((deployable.position, range)),
+                _ => None,
+            }))
+    }
+
+    /// Whether an active warp disruption field covers the given position.
     pub(crate) fn warp_disrupted_at(&self, position: Vec3, now: i64) -> bool {
-        let bubble = self.pilots.values().any(|pilot| {
-            let reach = distance(position, pilot.ship.position);
-            pilot.modules.running.iter().filter_map(|run| run.effect.action.as_ref()).any(
-                |action| matches!(action, crate::modules::Action::WarpBubble { range } if reach <= *range),
-            )
-        });
-        bubble
-            || self.deployables.values().any(|deployable| match deployable.role {
-                Role::WarpSource { range } => {
-                    deployable.ends_at > now && distance(position, deployable.position) <= range
+        self.active_warp_bubbles(now).any(|(centre, range)| distance(position, centre) <= range)
+    }
+
+    /// Entry into the first bubble met within 500 km of the planned landing, including on the extended path.
+    pub(crate) fn bubbled_warp_landing(&self, end: Vec3, toward: Vec3, total: f64, now: i64) -> Option<Vec3> {
+        const LANDING_REACH: f64 = 500_000.0;
+        self.active_warp_bubbles(now)
+            .filter_map(|(centre, radius)| {
+                // Compute the chord relative to the landing point to retain precision on long warps.
+                let offset = Vec3::new(centre.x - end.x, centre.y - end.y, centre.z - end.z);
+                let along = offset.x * toward.x + offset.y * toward.y + offset.z * toward.z;
+                if along.abs() > LANDING_REACH + radius {
+                    return None;
                 }
-                Role::MobileWarpSource { range, active } => {
-                    active && distance(position, deployable.position) <= range
+                let perpendicular = Vec3::new(
+                    offset.x - toward.x * along,
+                    offset.y - toward.y * along,
+                    offset.z - toward.z * along,
+                );
+                let gap = distance(perpendicular, Vec3::ZERO);
+                if gap > radius {
+                    return None;
                 }
-                Role::Bomb { .. }
-                | Role::Beacon
-                | Role::CynoField
-                | Role::SiteContainer
-                | Role::ScanProbe
-                | Role::JumpBridge { .. }
-                | Role::CynoBeacon { .. }
-                | Role::CynoInhibitor { .. }
-                | Role::MobileObservatory { .. }
-                | Role::ControlTower { .. }
-                | Role::ForceField { .. }
-                | Role::DeadspacePocket
-                | Role::AccelerationGate
-                | Role::CapturePoint
-                | Role::BattlefieldScoreboard
-                | Role::AnalysisBeacon { .. } => false,
+                let half_chord = ((radius - gap) * (radius + gap)).sqrt();
+                let entry = along - half_chord;
+                (entry.abs() <= LANDING_REACH && entry + total >= 0.0).then_some((entry, half_chord))
+            })
+            .min_by(|(a, chord_a), (b, chord_b)| a.total_cmp(b).then(chord_a.total_cmp(chord_b)))
+            .map(|(entry, half_chord)| {
+                let offset = entry + half_chord.min(1.0);
+                Vec3::new(end.x + toward.x * offset, end.y + toward.y * offset, end.z + toward.z * offset)
             })
     }
 }

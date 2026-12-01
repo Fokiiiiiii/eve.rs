@@ -76,7 +76,7 @@ impl Scene {
         if pilot.warp_blocked_until > now {
             return refused("WARP_BLOCKED");
         }
-        // a warp core stabilizer takes its scramble status off the ship's own (`Action::ScrambleStatus`): a point it cancels is not a scramble
+        // The hull and running stabilizers can cancel incoming scramble points.
         if pilot.incoming.scrambled_with(self.scramble_status(session)) {
             return refused("WARP_SCRAMBLED");
         }
@@ -103,13 +103,59 @@ impl Scene {
         if !gate_transit && total < warp::MINIMUM_WARP_DISTANCE {
             return refused("WARP_DISTANCE_TOO_CLOSE");
         }
-        // the reference's order: a bubble holds the ship unless it is immune to bubbles (the bubble is tested where the ship is), then a cloak that is not
-        // warp-safe (a standard cloaking device) holds it until it decloaks
-        if !self.warp_immune(session) && self.warp_disrupted_at(ship.position, now) {
+        let immune = self.warp_immune(session);
+        if !immune && self.warp_disrupted_at(ship.position, now) {
             return refused("WARP_DISRUPTED_BY_BUBBLE");
         }
         if self.cloak_blocks_warp(session) {
             return refused("WARP_BLOCKED_BY_CLOAK");
+        }
+
+        let (mut raw, mut stop, mut end, mut total, mut target_id) = (raw, stop, end, total, target_id);
+        if !gate_transit
+            && !immune
+            && let Some(landing) = self.bubbled_warp_landing(end, toward, total, now)
+        {
+            total = (landing.x - ship.position.x)
+                .hypot(landing.y - ship.position.y)
+                .hypot(landing.z - ship.position.z);
+            if total < warp::MINIMUM_WARP_DISTANCE {
+                return refused("WARP_DISTANCE_TOO_CLOSE");
+            }
+            raw = landing;
+            end = landing;
+            stop = 0.0;
+            target_id = None;
+        }
+
+        let mut cost = 0.0;
+        let mut partial = false;
+        if !gate_transit && !crate::npc::is_npc_session(session) {
+            let per_au = ship.spec.mass * ship.spec.warp_capacitor_need;
+            if per_au.is_finite() && per_au > 0.0 {
+                let charge = pilot.modules.capacitor.as_ref().map_or(0.0, |cap| cap.charge_at(now));
+                // Capacitor is charged to the point named in WarpTo, before subtracting its stop distance.
+                cost = per_au * ((total + stop) / warp::ONE_AU);
+                if cost > charge + 1e-6 {
+                    let reach = (charge / per_au) * warp::ONE_AU;
+                    total = reach - stop;
+                    if total < warp::MINIMUM_WARP_DISTANCE {
+                        return refused("WARP_CAPACITOR_TOO_LOW");
+                    }
+                    let point = |d| {
+                        Vec3::new(
+                            ship.position.x + toward.x * d,
+                            ship.position.y + toward.y * d,
+                            ship.position.z + toward.z * d,
+                        )
+                    };
+                    raw = point(reach);
+                    end = point(total);
+                    target_id = None;
+                    cost = charge;
+                    partial = true;
+                }
+            }
         }
 
         let profile = warp::Profile::new(total, ship.spec.warp_speed_au, ship.spec.max_velocity);
@@ -134,6 +180,21 @@ impl Scene {
             Flight::begin(now, raw, stop)
         });
         pilot.warp_target = target_id;
+        let capacitor_update = if cost > 0.0
+            && let Some(capacitor) = pilot.modules.capacitor.as_mut()
+        {
+            let (before, after) = capacitor.draw(now, cost);
+            Some(Self::charge_told(
+                session,
+                pilot.ship.spec.character_id,
+                pilot.ship.spec.ship_id,
+                now,
+                after,
+                before,
+            ))
+        } else {
+            None
+        };
         let movement = if gate_transit {
             payload::action(
                 stamp,
@@ -154,23 +215,36 @@ impl Scene {
         ];
         // The order starts the Destiny warp mode for the pilot and every current observer on the same stamp.
         out.extend(self.tell_all(session, own));
+        out.extend(capacitor_update);
+        if partial {
+            out.push(Self::dogma_notify(
+                session,
+                "OnEffectMessage",
+                vec![Value::Str("WarpingWithAvailablePower".into()), Value::Dict(vec![])],
+            ));
+        }
         out.push(Out::Accepted { session, command: code, at: now });
         out
     }
 
-    /// Whether the ship of `session` is immune to warp bubbles: an interdiction nullifier runs (`Action::WarpImmunity`).
+    /// Whether the hull or a running interdiction nullifier grants bubble immunity.
     pub(crate) fn warp_immune(&self, session: SessionId) -> bool {
-        self.running_actions(session).any(|action| matches!(action, crate::modules::Action::WarpImmunity))
+        self.pilots.get(&session).is_some_and(|pilot| pilot.ship.spec.warp_bubble_immune)
+            || self
+                .running_actions(session)
+                .any(|action| matches!(action, crate::modules::Action::WarpImmunity))
     }
 
-    /// The change the running modules of `session` make to its warp scramble status (a warp core stabilizer's -2): what the scrambles on the ship add to.
+    /// The hull's scramble status plus the deltas from running warp core stabilizers.
     pub(crate) fn scramble_status(&self, session: SessionId) -> f64 {
+        let base = self.pilots.get(&session).map_or(0.0, |pilot| pilot.ship.spec.hull_warp_scramble_status);
         self.running_actions(session)
             .map(|action| match action {
                 crate::modules::Action::ScrambleStatus { delta } => *delta,
                 _ => 0.0,
             })
-            .sum()
+            .sum::<f64>()
+            + base
     }
 
     /// Whether a cloaking device that is not warp-safe runs on the ship of `session`: such a cloak holds the ship out of warp until it decloaks.

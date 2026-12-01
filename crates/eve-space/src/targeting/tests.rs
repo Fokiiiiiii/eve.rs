@@ -793,6 +793,9 @@ fn a_ship_that_warps_lets_go_of_all_it_has_locked_when_the_warp_is_entered_and_c
     let (_, t) = locked(&mut scene, t, B, STATION);
     let out = scene.command(B, Command::WarpTo { target_id: PLANET, range: 0.0 }, t);
     assert!(on_target(&out).is_empty(), "the ship is only aligning: {out:?}");
+    let (aligning, t) = poll_until(&mut scene, t, 1.0);
+    assert!(on_target(&aligning).is_empty(), "{aligning:?}");
+    assert_eq!(scene.locked_by(B), [ship_id(A), STATION]);
     // the ship enters warp some seconds on
     let (later, t) = poll_until(&mut scene, t, 20.0);
     assert_eq!(
@@ -812,6 +815,9 @@ fn a_ship_that_is_locked_and_warps_is_let_go_of_without_a_reason() {
     let (mut scene, t) = crowd(2);
     let (_, t) = locked(&mut scene, t, B, ship_id(A));
     scene.command(A, Command::WarpTo { target_id: PLANET, range: 0.0 }, t);
+    let (aligning, t) = poll_until(&mut scene, t, 1.0);
+    assert!(on_target(&aligning).is_empty(), "{aligning:?}");
+    assert_eq!(scene.locked_by(B), [ship_id(A)]);
     let (later, _) = poll_until(&mut scene, t, 20.0);
     assert_eq!(
         on_target(&later),

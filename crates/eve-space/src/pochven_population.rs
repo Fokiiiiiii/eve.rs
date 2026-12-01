@@ -459,6 +459,9 @@ fn npc_spec(ship_id: i64, npc_type: &NpcType) -> ShipSpec {
         ecm_resistance: 1.0,
         energy_warfare_resistance: 1.0,
         drone_damage_multiplier: 1.0,
+        warp_capacitor_need: 0.0,
+        warp_bubble_immune: false,
+        hull_warp_scramble_status: 0.0,
         vitals: Vitals {
             shield_capacity: npc_type.shield,
             armor_hp: npc_type.armor,

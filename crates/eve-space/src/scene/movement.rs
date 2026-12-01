@@ -194,6 +194,8 @@ impl Scene {
         };
         let pilot = self.pilots.get(&session).expect("the caller checked");
         let coasting = pilot.flight.as_ref().is_some_and(|flight| flight.is_coasting());
+        let stopping_alignment =
+            matches!(command, Command::Stop) && pilot.flight.as_ref().is_some_and(Flight::is_aligning);
         if pilot.immobile_until > now {
             // a ship held by a doomsday's immobility window follows no orders
             return vec![Out::Refused { session, command: code, reason: "IMMOBILE" }];
@@ -209,8 +211,7 @@ impl Scene {
         if pilot.modules.is_mjd_spooling() {
             return vec![Out::Refused { session, command: code, reason: "MJD_SPOOLING" }];
         }
-        if pilot.flight.is_some() && !coasting {
-            // a ship in warp, or lining up for it, follows none either
+        if pilot.flight.is_some() && !coasting && !stopping_alignment {
             return vec![Out::Refused { session, command: code, reason: "IN_WARP" }];
         }
         let mut out = self.cancel_stargate_jump_cloak(session, now);
@@ -220,6 +221,10 @@ impl Scene {
             // Keep the integrated velocity; only discard the old warp course and arrival target.
             pilot.flight = None;
             pilot.ship.course = Course::Stop;
+            pilot.warp_target = None;
+        }
+        if stopping_alignment {
+            pilot.flight = None;
             pilot.warp_target = None;
         }
         let ship_id = id(pilot.ship.spec.ship_id);

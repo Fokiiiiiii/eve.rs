@@ -1520,6 +1520,33 @@ fn missile_effect(target_id: i64, turret: Turret) -> Effect {
 }
 
 #[test]
+fn warp_regression_a_missile_tracks_through_alignment_and_loses_the_ship_at_entry() {
+    let (mut scene, npc, now) = duel();
+    scene.activate(npc, missile_effect(spec().ship_id, launcher(100.0, 30_000.0, 56.0)), now);
+    assert_eq!(scene.missiles.len(), 1);
+    scene.stop_module(npc, NPC_SHIP, now);
+    let p = scene.pilots[&PLAYER].ship.position;
+    scene.command(
+        PLAYER,
+        Command::WarpToPoint { destination: eve_destiny::Vec3::new(p.x - 1.0e11, p.y, p.z), range: 0.0 },
+        now,
+    );
+    let aligning = scene.poll(now + SECOND);
+    assert_eq!(scene.missiles.len(), 1, "{aligning:?}");
+    assert!(scene.pilots[&PLAYER].flight.as_ref().is_some_and(|flight| !flight.is_warping()));
+    for second in 2..=20 {
+        let told = scene.poll(now + second * SECOND);
+        assert!(messages(&told, PLAYER, "OnDamageMessage").is_empty());
+        if scene.pilots[&PLAYER].flight.as_ref().is_some_and(|flight| flight.is_warping()) {
+            assert!(scene.missiles.is_empty(), "{told:?}");
+            return;
+        }
+        assert_eq!(scene.missiles.len(), 1, "{told:?}");
+    }
+    panic!("the ship did not enter warp");
+}
+
+#[test]
 fn a_missile_already_in_flight_cannot_damage_a_ship_that_acquires_tether() {
     let (mut scene, npc, now) = duel();
     scene.activate(npc, missile_effect(spec().ship_id, launcher(1_000.0, 10_000.0, 56.0)), now);

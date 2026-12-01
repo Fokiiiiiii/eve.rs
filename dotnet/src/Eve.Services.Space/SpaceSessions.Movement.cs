@@ -313,6 +313,10 @@ public sealed partial class SpaceSessions
         {
             throw Notify("You cannot warp while cloaked. Deactivate your cloaking device first.");
         }
+        if (reply.Reason == "WARP_CAPACITOR_TOO_LOW")
+        {
+            throw Notify("Your capacitor does not have enough charge to enter warp.");
+        }
         throw Notify("You cannot warp there right now.");
     }
 

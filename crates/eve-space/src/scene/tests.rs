@@ -62,6 +62,9 @@ pub(crate) fn spec() -> ShipSpec {
         ecm_resistance: 1.0,
         energy_warfare_resistance: 1.0,
         drone_damage_multiplier: 1.0,
+        warp_capacitor_need: 0.0,
+        warp_bubble_immune: false,
+        hull_warp_scramble_status: 0.0,
         // an Ibis's points, with resistances made up so that each kind of damage does something different to each layer
         vitals: crate::health::Vitals {
             shield_capacity: 220.0,
@@ -1421,6 +1424,52 @@ fn a_warp_to_an_arbitrary_coordinate_uses_the_supplied_point() {
 }
 
 #[test]
+fn warp_regression_capacitor_is_spent_once_and_limits_the_warp_at_range() {
+    for (charge, reached_au, remaining) in [(75.0, 2.0, 25.0), (25.0, 1.0, 0.0)] {
+        let mut scene = scene_with_a_planet();
+        let pilot = scene.pilots.get_mut(&SESSION).unwrap();
+        pilot.ship.spec.warp_capacitor_need = 25.0 / pilot.ship.spec.mass;
+        pilot.modules = crate::modules::Modules::with_charge(100.0, 0.0, charge / 100.0, NOON);
+        let p = pilot.ship.position;
+        let point = |au| Vec3::new(p.x + au * warp::ONE_AU, p.y, p.z);
+        let order = Command::WarpToPoint { destination: point(2.0), range: 25_000.0 };
+        let out = scene.command(SESSION, order, NOON);
+        assert!(matches!(out.last(), Some(Out::Accepted { .. })), "{out:?}");
+        let pilot = &scene.pilots[&SESSION];
+        let expected = point(reached_au);
+        assert!(
+            matches!(pilot.ship.course, Course::Warp { raw_destination, target_point, stop_distance, .. }
+            if distance_between(expected, raw_destination) < 0.01
+                && distance_between(Vec3::new(expected.x - 25_000.0, expected.y, expected.z), target_point) < 0.01
+                && stop_distance == 25_000.0)
+        );
+        let charge_update = out
+            .iter()
+            .position(|event| matches!(event, Out::Notify { name: "OnModuleAttributeChanges", .. }))
+            .unwrap();
+        let power_message = out.iter().position(|event| {
+            matches!(event,
+            Out::Notify { name: "OnEffectMessage", args, .. }
+                if args.as_ref() == [Value::Str("WarpingWithAvailablePower".into()), Value::Dict(vec![])])
+        });
+        if remaining == 0.0 {
+            assert!(power_message.is_some_and(|at| at > charge_update));
+        } else {
+            assert_eq!(power_message, None);
+        }
+        assert!((pilot.modules.capacitor.as_ref().unwrap().charge_at(NOON) - remaining).abs() < 1e-6);
+        assert!(matches!(
+            scene.command(SESSION, order, NOON).last(),
+            Some(Out::Refused { reason: "IN_WARP", .. })
+        ));
+        assert!(
+            (scene.pilots[&SESSION].modules.capacitor.as_ref().unwrap().charge_at(NOON) - remaining).abs()
+                < 1e-6
+        );
+    }
+}
+
+#[test]
 fn a_short_coordinate_warp_stops_at_the_requested_range() {
     let mut scene = scene_with_a_planet();
     let origin = scene.ship(SESSION, NOON).unwrap().position;
@@ -1650,13 +1699,12 @@ fn a_ship_can_follow_a_control_tower_after_dropping_out_of_warp() {
 }
 
 #[test]
-fn a_ship_lining_up_for_warp_or_in_it_takes_no_orders() {
+fn a_ship_lining_up_for_warp_refuses_other_movement_orders() {
     let mut scene = scene_with_a_planet();
     let out = scene.command(SESSION, Command::WarpTo { target_id: PLANET, range: 0.0 }, NOON);
     assert_eq!(action_names(&out[0]), ["OnSpecialFX", "SetSpeedFraction", "WarpTo"]);
     assert!(scene.pilots[&SESSION].flight.as_ref().unwrap().is_in_warp_mode());
     for command in [
-        Command::Stop,
         Command::SetSpeedFraction(0.5),
         Command::GotoDirection(Vec3::new(0.0, 1.0, 0.0)),
         Command::Orbit { target_id: STATION, distance: 5_000.0 },
@@ -1678,6 +1726,35 @@ fn a_ship_lining_up_for_warp_or_in_it_takes_no_orders() {
         set_state_buffer(&bound[2]).windows(encoded.len()).any(|ball| ball == encoded),
         "the SetState contains the warping ego ball exactly as encoded for the Destiny stream"
     );
+}
+
+#[test]
+fn warp_regression_stop_cancels_alignment_but_not_active_warp() {
+    let mut scene = scene_with_a_planet();
+    let warp = Command::WarpTo { target_id: PLANET, range: 0.0 };
+    scene.command(SESSION, warp, NOON);
+    let at = NOON + seconds(2);
+    scene.poll(at);
+    let velocity = scene.pilots[&SESSION].ship.velocity;
+    assert_ne!(velocity, Vec3::ZERO);
+    let told = scene.command(SESSION, Command::Stop, at);
+    assert!(told.iter().any(|out| action_names(out) == ["Stop"]), "{told:?}");
+    assert!(matches!(told.last(), Some(Out::Accepted { .. })));
+    let pilot = &scene.pilots[&SESSION];
+    assert!(pilot.flight.is_none());
+    assert_eq!(pilot.warp_target, None);
+    assert_eq!(pilot.ship.course, Course::Stop);
+    assert_eq!(pilot.ship.velocity, velocity);
+
+    let at = at + seconds(1);
+    assert!(matches!(scene.command(SESSION, warp, at).last(), Some(Out::Accepted { .. })));
+    let at = at + seconds(20);
+    scene.poll(at);
+    assert!(scene.pilots[&SESSION].flight.as_ref().is_some_and(Flight::is_warping));
+    assert!(matches!(
+        scene.command(SESSION, Command::Stop, at).last(),
+        Some(Out::Refused { reason: "IN_WARP", .. })
+    ));
 }
 
 #[test]

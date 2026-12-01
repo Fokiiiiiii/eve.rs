@@ -43,6 +43,11 @@ pub struct ShipSpec {
     /// The ship's `agility` attribute: with the mass it sets how quickly speed and heading change.
     pub agility: f64,
     pub warp_speed_au: f64,
+    /// Effective warp capacitor need in GJ per kg per AU.
+    pub warp_capacitor_need: f64,
+    pub warp_bubble_immune: bool,
+    /// The hull's warp scramble status before active modules; negative values cancel incoming points.
+    pub hull_warp_scramble_status: f64,
     /// How long the shield takes to recharge, in milliseconds (`shieldRechargeRate`): the damage state shows a fifth of it.
     pub shield_recharge_ms: f64,
     /// How far the ship can lock a target, in metres, measured between surfaces (`maxTargetRange`).

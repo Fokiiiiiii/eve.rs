@@ -276,6 +276,9 @@ fn ship_of(case: &Value) -> ShipSpec {
         ecm_resistance: number("ecmResistance"),
         energy_warfare_resistance: number("energyWarfareResistance"),
         drone_damage_multiplier: case["droneDamageMultiplier"].as_f64().unwrap_or(1.0),
+        warp_capacitor_need: case["warpCapacitorNeed"].as_f64().unwrap_or_default(),
+        warp_bubble_immune: case["warpBubbleImmune"].as_bool().unwrap_or_default(),
+        hull_warp_scramble_status: case["hullWarpScrambleStatus"].as_f64().unwrap_or_default(),
         vitals: vitals_of(&case["vitals"]),
         condition: condition_of(&case["condition"]),
         modules: case["modules"]

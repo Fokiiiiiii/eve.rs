@@ -375,6 +375,17 @@ pub(super) fn read_ship(reader: &mut Reader) -> Result<ShipSpec, DecodeError> {
         }
         _ => return Err(DecodeError::BadValue("ship stance flag")),
     };
+    let warp_capacitor_need = reader.f64()?;
+    let warp_bubble_immune = match reader.u8()? {
+        0 => false,
+        1 => true,
+        _ => return Err(DecodeError::BadValue("ship warp bubble immunity flag")),
+    };
+    let hull_warp_scramble_status = reader.f64()?;
+    if !warp_capacitor_need.is_finite() || warp_capacitor_need < 0.0 || !hull_warp_scramble_status.is_finite()
+    {
+        return Err(DecodeError::BadValue("ship warp attributes"));
+    }
     Ok(ShipSpec {
         stance,
         ship_id,
@@ -407,6 +418,9 @@ pub(super) fn read_ship(reader: &mut Reader) -> Result<ShipSpec, DecodeError> {
         ecm_resistance,
         energy_warfare_resistance,
         drone_damage_multiplier,
+        warp_capacitor_need,
+        warp_bubble_immune,
+        hull_warp_scramble_status,
     })
 }
 

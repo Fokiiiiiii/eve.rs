@@ -370,7 +370,7 @@ impl Scene {
             kinematics,
             hittable: pilot.protected_until <= now
                 && !self.is_tethered_session(session, now)
-                && !pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode()),
+                && !pilot.flight.as_ref().is_some_and(|flight| flight.is_warping()),
             session: Some(session),
         })
     }

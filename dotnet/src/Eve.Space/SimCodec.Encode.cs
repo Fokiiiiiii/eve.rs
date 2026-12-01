@@ -827,6 +827,9 @@ private static void WriteStructureDamageCorrelation(
         {
             w.U8(0);
         }
+        w.F64(s.WarpCapacitorNeed);
+        w.U8(s.WarpBubbleImmune ? (byte)1 : (byte)0);
+        w.F64(s.HullWarpScrambleStatus);
     }
 
     private static void WriteSceneKey(Writer w, SimSceneKey scene)

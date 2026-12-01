@@ -412,7 +412,14 @@ public static partial class SimCodec
             throw new SimLinkException(SimLinkError.BadValue, "the ship stance flag is neither 0 nor 1");
         }
         var stance = flag == 0 ? null : new SimShipStance(r.I32(), r.I64(), r.I32());
-        return new SimShip(shipId, characterId, typeId, groupId, categoryId, name, ownerId, corporationId, allianceId, warFactionId, security, radius, mass, maxVelocity, agility, warpSpeed, shieldRecharge, maxTargetRange, scanResolution, signatureRadius, maxLockedTargets, capacitorCapacity, capacitorRecharge, modules, vitals, condition, sensors, droneDamageMultiplier, stance);
+        var warpCapacitorNeed = r.F64();
+        var warpBubbleImmune = r.U8();
+        var hullWarpScrambleStatus = r.F64();
+        if (!double.IsFinite(warpCapacitorNeed) || warpCapacitorNeed < 0 || warpBubbleImmune > 1 || !double.IsFinite(hullWarpScrambleStatus))
+        {
+            throw new SimLinkException(SimLinkError.BadValue, "invalid ship warp attributes");
+        }
+        return new SimShip(shipId, characterId, typeId, groupId, categoryId, name, ownerId, corporationId, allianceId, warFactionId, security, radius, mass, maxVelocity, agility, warpSpeed, shieldRecharge, maxTargetRange, scanResolution, signatureRadius, maxLockedTargets, capacitorCapacity, capacitorRecharge, modules, vitals, condition, sensors, droneDamageMultiplier, stance, warpCapacitorNeed, warpBubbleImmune == 1, hullWarpScrambleStatus);
     }
 
     private static SimCondition ReadCondition(ref Reader r) => new(r.F64(), r.F64(), r.F64(), r.F64());

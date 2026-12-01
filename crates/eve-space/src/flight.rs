@@ -134,6 +134,10 @@ impl Flight {
         matches!(self.phase, Phase::Warping { .. })
     }
 
+    pub(crate) fn is_aligning(&self) -> bool {
+        matches!(self.phase, Phase::Aligning { .. })
+    }
+
     /// Whether the Destiny ball is still in WARP mode. The client enters that mode when WarpTo applies,
     /// including while it aligns, and leaves it at dropout while the ship coasts.
     pub fn is_in_warp_mode(&self) -> bool {

@@ -329,14 +329,13 @@ impl Scene {
         pilot.incoming.upsert(source_ship, module_id, what, until);
         let mut out = self.retune(target, at);
         // a ship that is still lining up for a warp it can no longer make is stopped (the reference stops it as the scramble lands)
-        if matches!(what, Lasting::Scramble { .. } | Lasting::Tackle { .. }) {
-            if self
+        if matches!(what, Lasting::Scramble { .. } | Lasting::Tackle { .. })
+            && self
                 .pilots
                 .get(&target)
                 .is_some_and(|pilot| pilot.incoming.scrambled_with(self.scramble_status(target)))
-            {
-                out.extend(self.break_tether(target, at));
-            }
+        {
+            out.extend(self.break_tether(target, at));
             out.extend(self.cancel_alignment(target, at));
         }
         // and a microwarpdrive that is running on it is stopped when the scrambler blocks one
@@ -605,7 +604,7 @@ impl Scene {
     /// A ship that is lining up for a warp (not yet in it) is stopped.
     pub(crate) fn cancel_alignment(&mut self, session: SessionId, at: i64) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
-        if pilot.flight.as_ref().is_none_or(|flight| flight.is_warping()) {
+        if !pilot.flight.as_ref().is_some_and(crate::flight::Flight::is_aligning) {
             return Vec::new();
         }
         pilot.flight = None;

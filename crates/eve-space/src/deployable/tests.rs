@@ -127,6 +127,64 @@ fn an_immune_ship_is_not_held_by_a_bubble() {
 }
 
 #[test]
+fn warp_regression_a_destination_bubble_stops_or_drags_only_near_the_landing() {
+    for (aim, intercepted) in [(2_000_000.0, true), (1_900_000.0, true), (3_000_000.0, false)] {
+        let (mut scene, t) = crowd();
+        place(&mut scene, A, Vec3::new(2_000_000.0, 0.0, 0.0));
+        place(&mut scene, B, Vec3::ZERO);
+        assert!(accepted(&scene.activate(
+            A,
+            module(MODULE, Action::WarpBubble { range: 20_000.0 }, 30_000.0),
+            t
+        )));
+        let out =
+            scene.command(B, Command::WarpToPoint { destination: Vec3::new(aim, 0.0, 0.0), range: 0.0 }, t);
+        assert!(accepted(&out), "{out:?}");
+        let crate::ship::Course::Warp { raw_destination, target_point, .. } = scene.pilots[&B].ship.course
+        else {
+            panic!("missing warp course");
+        };
+        assert_eq!(raw_destination, target_point);
+        if intercepted {
+            assert!((1_980_000.0..=1_980_001.0).contains(&target_point.x), "{target_point:?}");
+        } else {
+            assert_eq!(target_point.x, aim);
+        }
+        assert!(out.iter().any(|event| {
+            let Out::Notify { session: B, name: "DoDestinyUpdate", args, .. } = event else { return false };
+            let Some(Value::List(actions)) = args.first() else { return false };
+            let Some(Value::Tuple(stamped)) = actions.last() else { return false };
+            let Some(Value::Tuple(call)) = stamped.get(1) else { return false };
+            matches!(call.as_slice(), [Value::Str(name), Value::Tuple(fields)] if name.as_ref() == "WarpTo"
+                && fields.get(1..5) == Some(&[real(target_point.x), real(target_point.y), real(target_point.z), real(0.0)]))
+        }), "{out:?}");
+    }
+}
+
+#[test]
+fn warp_regression_hull_immunity_ignores_the_departure_and_destination_bubbles() {
+    let (mut scene, t) = crowd();
+    place(&mut scene, A, Vec3::new(5_000.0, 0.0, 0.0));
+    place(&mut scene, B, Vec3::ZERO);
+    scene.pilots.get_mut(&B).unwrap().ship.spec.warp_bubble_immune = true;
+    assert!(accepted(&scene.activate(
+        A,
+        module(MODULE, Action::WarpBubble { range: 20_000.0 }, 30_000.0),
+        t
+    )));
+    let destination = Vec3::new(2_000_000.0, 0.0, 0.0);
+    let out = scene.command(B, Command::WarpToPoint { destination, range: 0.0 }, t);
+    assert!(accepted(&out), "{out:?}");
+    assert!(accepted(&scene.command(B, Command::Stop, t)));
+
+    place(&mut scene, A, destination);
+    let out = scene.command(B, Command::WarpToPoint { destination, range: 0.0 }, t);
+    assert!(accepted(&out), "{out:?}");
+    assert!(matches!(scene.pilots[&B].ship.course, crate::ship::Course::Warp { target_point, .. }
+        if target_point == destination));
+}
+
+#[test]
 fn a_cloak_that_is_not_warp_safe_holds_its_ship_and_a_covert_one_does_not() {
     let (mut scene, t) = crowd();
     assert!(accepted(&scene.activate(

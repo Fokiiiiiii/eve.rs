@@ -14,6 +14,7 @@ internal static class SimShips
     internal const int Radius = 162;
     private const int ShieldRechargeRate = 479;
     private const int WarpSpeedMultiplier = 600;
+    private const int WarpCapacitorNeed = 153;
     private const int MaxTargetRange = 76;
     private const int MaxLockedTargets = 192;
     private const int SignatureRadius = 552;
@@ -107,6 +108,7 @@ internal static class SimShips
         var isStructure = type is not null && statics.CategoryId("Structure") == type.CategoryId;
         var ownerId = isStructure ? ship.OwnerId : character.Id;
         var corporationId = isStructure ? checked((int)ship.OwnerId) : (int)character.CorporationId;
+        var (bubbleImmune, scrambleStatus) = PassiveInterdictionOf(snapshot);
         double Attribute(int id) => snapshot.World.Get(ship.Id, id);
         return new SimShip(
             ship.Id, character.Id, ship.TypeId, type?.GroupId ?? 0, type?.CategoryId ?? 0, ship.CustomName ?? type?.Name ?? "", ownerId,
@@ -116,7 +118,37 @@ internal static class SimShips
             Attribute(CapacitorCapacity), Attribute(RechargeRate) / 1000.0,
             [.. snapshot.Fitted.Select(module => new SimModule(module.Id, module.TypeId, module.Flag,
                 snapshot.WeaponBanks.FirstOrDefault(bank => bank.Key == module.Id || bank.Value.Contains(module.Id)).Key))],
-            VitalsOf(snapshot), ConditionOf(snapshot.Condition), SensorsOf(Attribute, _ => true), DroneDamageMultiplierOf(snapshot), StanceOf(snapshot));
+            VitalsOf(snapshot), ConditionOf(snapshot.Condition), SensorsOf(Attribute, _ => true), DroneDamageMultiplierOf(snapshot), StanceOf(snapshot),
+            WarpCapacitorNeed: Attribute(WarpCapacitorNeed),
+            WarpBubbleImmune: bubbleImmune, HullWarpScrambleStatus: scrambleStatus);
+    }
+
+    private static (bool BubbleImmune, double ScrambleStatus) PassiveInterdictionOf(ShipSnapshot snapshot)
+    {
+        var world = snapshot.World;
+        // Keep passive modifiers, including immunity removal. The sim owns the active warp modifiers.
+        List<IDisposable>? scopes = null;
+        try
+        {
+            foreach (var fitted in snapshot.Fitted)
+            {
+                if (world.Item(fitted.Id) is { State: ItemState.Active or ItemState.Overloaded } item
+                    && world.RunningEffects(item).Any(effect => (effect.Category is EffectDef.Activation or EffectDef.Overload)
+                        && effect.Modifiers.Any(modifier => modifier.Domain == "shipID" && modifier.ModifiedAttributeId is
+                            Effects.ModuleAttributes.WarpBubbleImmune or Effects.ModuleAttributes.WarpScrambleStatus)))
+                {
+                    (scopes ??= []).Add(world.Assume(item.Id, ItemState.Online));
+                }
+            }
+            return (world.Get(snapshot.Ship.Id, Effects.ModuleAttributes.WarpBubbleImmune) > 0,
+                world.Get(snapshot.Ship.Id, Effects.ModuleAttributes.WarpScrambleStatus));
+        }
+        finally
+        {
+            if (scopes is not null)
+                for (var i = scopes.Count - 1; i >= 0; --i)
+                    scopes[i].Dispose();
+        }
     }
 
     /// <summary>
@@ -157,7 +189,9 @@ internal static class SimShips
             Attribute(Radius), Attribute(Mass), Attribute(MaxVelocity), Attribute(Agility), WarpSpeedAu(Attribute(BaseWarpSpeed), Attribute(WarpSpeedMultiplier)), Attribute(ShieldRechargeRate),
             Attribute(MaxTargetRange), Attribute(ScanResolution), Attribute(SignatureRadius), LockLimit(Attribute(MaxLockedTargets), 0),
             Attribute(CapacitorCapacity), Attribute(RechargeRate) / 1000.0, [], vitals, SimCondition.Full, SensorsOf(id => Attribute(id), type.Attributes.ContainsKey),
-            DroneDamageMultiplier: 1d);
+            DroneDamageMultiplier: 1d, WarpCapacitorNeed: Attribute(WarpCapacitorNeed),
+            WarpBubbleImmune: Attribute(Effects.ModuleAttributes.WarpBubbleImmune) > 0,
+            HullWarpScrambleStatus: Attribute(Effects.ModuleAttributes.WarpScrambleStatus));
     }
 
     /// <summary>What the ship can take and how it resists, as dogma has it (a resonance the ship has none of lets everything through).</summary>

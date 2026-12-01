@@ -2340,6 +2340,30 @@ fn a_ship_that_is_scrambled_cannot_warp_and_a_scramble_stops_one_that_is_lining_
 }
 
 #[test]
+fn warp_regression_hull_core_strength_cancels_points_until_the_total_exceeds_it() {
+    let (mut scene, t) = reaching_in(crowd_with_a_planet(), 3_000.0);
+    scene.pilots.get_mut(&B).unwrap().ship.spec.hull_warp_scramble_status = -2.0;
+    let warp = Command::WarpTo { target_id: PLANET, range: 0.0 };
+    let point = |scene: &mut Scene, module| {
+        scene.hold_for(
+            A,
+            B,
+            module,
+            crate::ewar::Lasting::Scramble { strength: 1.0, blocks_mwd: false },
+            30_000.0,
+            t,
+        );
+    };
+    point(&mut scene, MODULE);
+    assert!(matches!(scene.command(B, warp, t).last(), Some(Out::Accepted { .. })));
+    point(&mut scene, MODULE + 1);
+    assert!(scene.pilots[&B].flight.is_some(), "two points do not cancel alignment");
+    point(&mut scene, MODULE + 2);
+    assert!(scene.pilots[&B].flight.is_none(), "three points cancel alignment");
+    assert!(matches!(scene.command(B, warp, t).last(), Some(Out::Refused { reason: "WARP_SCRAMBLED", .. })));
+}
+
+#[test]
 fn what_no_module_renews_lapses_by_itself_as_when_the_ship_that_held_it_is_gone() {
     let (mut scene, t) = reaching(3_000.0);
     let base = speed_of(&scene, B);

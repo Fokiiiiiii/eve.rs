@@ -1274,6 +1274,30 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Undock_sends_the_effective_warp_cost_and_hull_interdiction_attributes_to_the_simulation()
+    {
+        const int caldariShuttle = 672;
+        const int bustard = 12731;
+        foreach (var (typeId, immune, scrambleStatus) in new[] { (caldariShuttle, true, 0d), (bustard, false, -2d) })
+        {
+            await using var rig = await Rig.CreateAsync();
+            var character = await rig.NewCharacterAsync(shipTypeId: typeId);
+            var session = await rig.SessionAsync(character);
+            var snapshot = await rig.Ships.LoadAsync(character.CharacterId, CancellationToken.None);
+            Assert.NotNull(snapshot);
+            var warpNeed = snapshot.World.Get(character.ShipId, 153);
+
+            await UndockAsync(rig, session);
+
+            var ship = Assert.Single(rig.Sim.Heard.OfType<SimEnter>()).Ship;
+            Assert.True(warpNeed > 0);
+            Assert.Equal(warpNeed, ship.WarpCapacitorNeed);
+            Assert.Equal(immune, ship.WarpBubbleImmune);
+            Assert.Equal(scrambleStatus, ship.HullWarpScrambleStatus);
+        }
+    }
+
+    [PgFact]
     public async Task Undocking_moves_the_ship_item_and_the_session_and_tells_the_simulation()
     {
         var (rig, character, session) = await DockedAsync();

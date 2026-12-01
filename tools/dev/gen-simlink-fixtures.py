@@ -138,6 +138,7 @@ def ship(m):
         body += b"\x00"
     else:
         body += b"\x01" + struct.pack("<i", stance["oldStance"]) + i64(stance["switchedAt"]) + struct.pack("<i", stance["stance"])
+    body += struct.pack("<dBd", m.get("warpCapacitorNeed", 0.0), m.get("warpBubbleImmune", False), m.get("hullWarpScrambleStatus", 0.0))
     return body
 
 def vitals(v):
@@ -939,8 +940,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
             condition={"damage": 0.0, "armorDamage": 0.0, "shieldCharge": 1.0, "charge": 1.0})
 
 valid = [
-    {"name": "hello", "kind": "Hello", "version": 110},
-    {"name": "hello ack", "kind": "HelloAck", "version": 110, "pollHz": 4},
+    {"name": "hello", "kind": "Hello", "version": 111},
+    {"name": "hello ack", "kind": "HelloAck", "version": 111, "pollHz": 4},
     {"name": "active Crimewatch flag", "kind": "CrimewatchFlagActive", "sessionId": "1001",
      "isCriminal": True, "expiresAtUnixMs": "1800000000000"},
     {"name": "Empire sentry offense", "kind": "EmpireSentryOffense", "sessionId": "1001"},
@@ -1159,6 +1160,8 @@ valid = [
     {"name": "deactivate command", "kind": "Command", "sessionId": "1790646377000015", "command": 16,
      "args": [9988400001941.0]},
     {"name": "new ship numbers", "kind": "ShipSpec", "sessionId": "1790646377000015", "ship": IBIS},
+    {"name": "new ship numbers with warp attributes", "kind": "ShipSpec", "sessionId": "1790646377000015",
+     "ship": dict(IBIS, warpCapacitorNeed=0.00002, warpBubbleImmune=True, hullWarpScrambleStatus=-2.0)},
     {"name": "new ship numbers with a tactical mode switched", "kind": "ShipSpec", "sessionId": "1790646377000015",
      "ship": dict(IBIS, stance={"oldStance": 1, "switchedAt": "134000000000000000", "stance": 3})},
 {"name": "new ship whose drones deal no damage (a P.A.N.I.C. grant)", "kind": "ShipSpec", "sessionId": "1790646377000015",

@@ -180,6 +180,9 @@ public partial class HostServerTests
         public long LastJumpFileTime { get; set; }
         public long ResetCharacterId { get; private set; }
 
+        public Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(new JumpCloneSnapshot([], LastJumpFileTime));
         public ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) =>

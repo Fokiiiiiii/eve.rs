@@ -163,6 +163,9 @@ public sealed class JumpCloneServiceTests
         public long OwnerCorporationId { get; private set; }
         public string OriginLocationKind { get; private set; } = "";
 
+        public Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
         public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(new JumpCloneSnapshot([new JumpCloneRecord(900, TargetLocation, TargetKind, "Remote", [])], 0));
         public ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) => ValueTask.FromResult(false);
@@ -184,6 +187,9 @@ public sealed class JumpCloneServiceTests
     private sealed class TestJumpCloneStore(long lastJumpFileTime) : IJumpCloneStore
     {
         public int JumpCalls { get; private set; }
+
+        public Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
 
         public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(new JumpCloneSnapshot(

@@ -34,7 +34,9 @@ public sealed class JumpCloneShipInstallTests
         // the pilot hears the completion first, then the clone caches; the offering pilot hears the completion
         Assert.Equal(new[] { "OnShipJumpCloneInstallationOffered", "OnShipJumpCloneInstallationDone", "OnJumpCloneCacheInvalidated",
             "OnStationJumpCloneCacheInvalidated", "OnShipJumpCloneCacheInvalidated" }, Notifications(rig.TargetSink).Select(n => n.Name).ToArray());
-        Assert.Equal(new[] { "OnShipJumpCloneInstallationDone" }, Notifications(rig.OfferingSink).Select(n => n.Name).ToArray());
+        var captainEvents = Notifications(rig.OfferingSink);
+        Assert.Equal(new[] { "OnShipJumpCloneInstallationDone", "OnShipJumpCloneCacheInvalidated" }, captainEvents.Select(n => n.Name).ToArray());
+        Assert.Equal(new PyValue[] { new PyLong(Ship), new PyLong(Target) }, captainEvents[1].Args);
         Assert.Equal(new long[] { Offering, Target, Ship, 0 }, Payload(Notifications(rig.OfferingSink)[0].Args));
 
         // the offer is spent: a second accept finds none
@@ -102,6 +104,20 @@ public sealed class JumpCloneShipInstallTests
         Assert.Empty(broke.Store.Installs);
     }
 
+    [Fact]
+    public async Task Captain_sees_the_passengers_installed_clone_only_in_the_offering_ship()
+    {
+        var rig = new Rig();
+        var (captain, passenger) = rig.Pilots();
+        await rig.Call(captain, "OfferShipCloneInstallation", new PyLong(Target));
+        await rig.Call(passenger, "AcceptShipCloneInstallation");
+        var clone = Assert.Single(rig.Store.Installs);
+        var columns = new[] { "jumpCloneID", "ownerID", "locationID" };
+        Assert.Equal(Py.Rowset(columns, [new PyList([new PyLong(clone.Id), new PyLong(Target), new PyLong(Ship)])]),
+            await rig.Call(captain, "GetShipCloneState"));
+        Assert.Equal(Py.Rowset(columns, []), await rig.Call(passenger, "GetShipCloneState"));
+    }
+
     private static string Notify(MachoWrappedException error)
     {
         Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
@@ -142,7 +158,7 @@ public sealed class JumpCloneShipInstallTests
         public void Send(PyValue packet) => Packets.Add(packet);
     }
 
-    private sealed record Settled(long Character, JumpCloneInstall Install);
+    private sealed record Settled(long Id, long Character, JumpCloneInstall Install);
 
     private sealed class FakeStore : IJumpCloneStore
     {
@@ -150,9 +166,13 @@ public sealed class JumpCloneShipInstallTests
         public List<Settled> Installs { get; } = [];
         private long _nextId = 140000000001;
 
+        public Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<(long, long)>>(Installs.Where(i => i.Install.LocationKind == "ship" && i.Install.LocationId == shipId)
+                .Select(i => (i.Id, i.Character)).ToArray());
+
         public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(new JumpCloneSnapshot(Installs.Where(i => i.Character == characterId)
-                .Select(i => new JumpCloneRecord(_nextId, i.Install.LocationId, i.Install.LocationKind, "", [])).ToArray(), 0));
+                .Select(i => new JumpCloneRecord(i.Id, i.Install.LocationId, i.Install.LocationKind, "", [])).ToArray(), 0));
 
         public ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask<JumpCloneRecord?> DestroyAsync(long characterId, long jumpCloneId, CancellationToken cancellationToken) => throw new NotSupportedException();
@@ -166,7 +186,7 @@ public sealed class JumpCloneShipInstallTests
         {
             if (Balance < install.Fee)
                 return ValueTask.FromResult<JumpCloneRecord?>(null);
-            Installs.Add(new Settled(characterId, install));
+            Installs.Add(new Settled(_nextId, characterId, install));
             return ValueTask.FromResult<JumpCloneRecord?>(new JumpCloneRecord(_nextId++, install.LocationId, install.LocationKind, "", []));
         }
 

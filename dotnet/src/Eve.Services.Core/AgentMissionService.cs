@@ -45,9 +45,10 @@ public sealed record AgentMissionRpcCallbacks(
     Func<long, long, CancellationToken, ValueTask>? RemoveOfferFromJournal = null,
     Func<long, long?, CancellationToken, ValueTask<PyValue?>>? ReadDungeonShipRestrictions = null,
     Func<long, long, CancellationToken, ValueTask<PyValue?>>? ReadInfoServiceDetails = null,
-    Func<ClientSession, AgentMissionTravelTarget, bool, double, CancellationToken, ValueTask>? TravelToLocation = null,
+    Func<ClientSession, AgentMissionTravelTarget, bool, double, bool, PyValue, CancellationToken, ValueTask>? TravelToLocation = null,
     Func<ClientSession, long, CancellationToken, ValueTask>? WarpToAgentInSpace = null,
-    Func<long, bool>? IsKnownMissionContent = null);
+    Func<long, bool>? IsKnownMissionContent = null,
+    Func<long, long, CancellationToken, Task<bool>>? AreFleetMates = null);
 
 // Readers return persisted character mission state, character-owned bookmark records,
 // and the character's already-resolved seven-field research rows. They never write.
@@ -129,7 +130,8 @@ public sealed class AgentMissionService(
         "GetDungeonShipRestrictions" => ReadDungeonShipRestrictionsAsync(call),
         "GetEntryPoint" => ReadEntryPointAsync(call),
         "GetInfoServiceDetails" => ReadInfoServiceDetailsAsync(call),
-        "GetReplayTimestamp" => ReadReplayTimestampAsync(call),
+        // Declining affects standing penalties, but does not delay the next offer.
+        "GetReplayTimestamp" => ValueTask.FromResult<PyValue>(PyNone.Instance),
         "GotoLocation" => TravelToLocationAsync(call, warp: false),
         "IsCheatingWithAgent" => ValueTask.FromResult<PyValue>(PyBool.False),
         "ShouldAlwaysAllowReplay" => ValueTask.FromResult<PyValue>(PyBool.False),
@@ -139,7 +141,7 @@ public sealed class AgentMissionService(
         "GetAgentLocationWrap" => ReadAgentLocationWrapAsync(call),
         "GetMissionBriefingInfo" => ReadMissionBriefingInfoAsync(call),
         "GetMissionObjectiveInfo" => ReadHeldMissionAsync(call, MissionViews.Objective),
-        "GetMissionJournalInfo" => ReadMissionJournalInfoAsync(call),
+        "GetMissionJournalInfo" => ReadHeldMissionAsync(call, MissionViews.JournalInfo),
         "GetMissionKeywords" => ReadMissionKeywordsAsync(call),
         "GetStandingGainsForMission" => ReadStandingGainsForMissionAsync(call),
         "RemoveOfferFromJournal" => RemoveOfferFromJournalAsync(call),
@@ -164,7 +166,12 @@ public sealed class AgentMissionService(
         var characterId = Positive(call.Session.Get("charid"));
         var agentId = BoundAgentId(call);
         if (characterId == 0 || agentId == 0 || rpcCallbacks?.ReadHeldMission is not { } readHeld) return PyNone.Instance;
-        return await readHeld(characterId, agentId, call.Cancellation) is { } view ? answer(view) : PyNone.Instance;
+        var requested = call.Kwarg("charID") ?? call.Arg(0);
+        var ownerId = requested is PyNone ? characterId : Positive(requested);
+        if (ownerId == 0 || (ownerId != characterId &&
+            (rpcCallbacks.AreFleetMates is not { } areFleetMates || !await areFleetMates(characterId, ownerId, call.Cancellation))))
+            return PyNone.Instance;
+        return await readHeld(ownerId, agentId, call.Cancellation) is { } view ? answer(view) : PyNone.Instance;
     }
 
     private async ValueTask<PyValue> ReadMissionBriefingInfoAsync(ServiceCall call)
@@ -180,18 +187,6 @@ public sealed class AgentMissionService(
         var agent = (await readAgents(call.Cancellation)).FirstOrDefault(item => item.AgentId == agentId);
         call.Cancellation.ThrowIfCancellationRequested();
         return agent is null ? PyNone.Instance : MissionViews.Briefing(agent, mission, DateTimeOffset.UtcNow);
-    }
-
-    private async ValueTask<PyValue> ReadMissionJournalInfoAsync(ServiceCall call)
-    {
-        call.Cancellation.ThrowIfCancellationRequested();
-        var characterId = Positive(call.Session.Get("charid"));
-        var agentId = BoundAgentId(call);
-        if (characterId == 0 || agentId == 0 || rpcCallbacks?.ReadHeldMission is not { } readHeld)
-            return PyNone.Instance;
-        var mission = await readHeld(characterId, agentId, call.Cancellation);
-        call.Cancellation.ThrowIfCancellationRequested();
-        return mission is null ? PyNone.Instance : MissionViews.JournalInfo(mission);
     }
 
     private async ValueTask<PyValue> ReadMissionKeywordsAsync(ServiceCall call)
@@ -249,18 +244,6 @@ public sealed class AgentMissionService(
         return await readDetails(characterId, agentId, call.Cancellation) ?? PyNone.Instance;
     }
 
-    private async ValueTask<PyValue> ReadReplayTimestampAsync(ServiceCall call)
-    {
-        call.Cancellation.ThrowIfCancellationRequested();
-        var characterId = Positive(call.Session.Get("charid"));
-        var agentId = BoundAgentId(call);
-        if (characterId == 0 || agentId == 0) return PyNone.Instance;
-        var state = await readMissionState(characterId, call.Cancellation);
-        call.Cancellation.ThrowIfCancellationRequested();
-        var ticks = Integer(state?["declineTimersByAgentID"]?[agentId.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
-        return ticks > DateTimeOffset.UtcNow.ToFileTime() ? new PyLong(ticks) : PyNone.Instance;
-    }
-
     private async ValueTask<PyValue> TravelToLocationAsync(ServiceCall call, bool warp)
     {
         call.Cancellation.ThrowIfCancellationRequested();
@@ -280,7 +263,8 @@ public sealed class AgentMissionService(
         if (rpcCallbacks?.TravelToLocation is not { } travel)
             throw new InvalidOperationException("agentMgr travel is not wired to the space runtime");
         var range = warp && call.Args.Count > 2 ? Number(call.Arg(2)) : 0d;
-        await travel(call.Session, target, warp, double.IsFinite(range) ? range : 0d, call.Cancellation);
+        await travel(call.Session, target, warp, double.IsFinite(range) ? range : 0d,
+            warp && JsSemantics.Truthy(call.Arg(3)), call.Arg(5), call.Cancellation);
         return PyNone.Instance;
     }
 

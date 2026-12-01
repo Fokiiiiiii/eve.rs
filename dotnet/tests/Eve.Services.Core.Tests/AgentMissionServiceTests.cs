@@ -759,6 +759,104 @@ public sealed class AgentMissionServiceTests
         ]), Assert.IsType<PySubStream>(cachedParts[1]).Decoded);
     }
 
+    [Theory]
+    [InlineData("GetMissionJournalInfo", false)]
+    [InlineData("GetMissionObjectiveInfo", true)]
+    public async Task Shared_mission_reads_use_the_named_fleet_members_record(string method, bool keyword)
+    {
+        const long viewer = 101, owner = 102, agent = 201;
+        var sameFleet = true;
+        var reads = new List<long>();
+        var service = CreateAgentRpcService(rpcCallbacks: new AgentMissionRpcCallbacks(
+            ReadAgents: _ => MissionAgents(agent),
+            AreFleetMates: (left, right, _) => Task.FromResult(sameFleet && left == viewer && right == owner),
+            ReadHeldMission: (character, agentId, _) =>
+            {
+                Assert.Equal(agent, agentId);
+                reads.Add(character);
+                var content = new AgentMissionContent(character + 1000, 0, "", "courier", false);
+                var record = new AgentMissionRecord(character, agent, AgentMissionState.Accepted, content,
+                    null, null, null, null, null, null);
+                var mission = new MissionStatic(content.MissionId, "", true, 60, null, null, null, null,
+                    null, null, null, 0, [], new Dictionary<string, string>(), 0);
+                return ValueTask.FromResult<HeldMissionView?>(new HeldMissionView(mission, record, null));
+            }));
+        var session = new ClientSession();
+        session.Set("charid", new PyLong(viewer));
+        var binding = await service.CallAsync(RpcCall("MachoBindObject", session, new PyLong(agent), PyNone.Instance));
+        var oid = Assert.Single(BoundObjects.Registrations(binding)).Oid;
+        var call = new ServiceCall
+        {
+            Method = method, Session = session, BoundObjectId = oid,
+            Args = keyword ? [] : [new PyLong(owner), PyNone.Instance],
+            Kwargs = keyword ? new PyDict([new(new PyStr("charID"), new PyLong(owner))]) : PyNone.Instance,
+        };
+
+        var result = Assert.IsType<PyDict>(await service.CallAsync(call));
+        Assert.Equal(new PyInt(owner + 1000), DictField(result, "contentID"));
+        sameFleet = false;
+        Assert.Equal(PyNone.Instance, await service.CallAsync(call));
+        Assert.Equal(new[] { owner }, reads);
+    }
+
+    private static ValueTask<IReadOnlyList<AgentMissionAgentData>> MissionAgents(long agent) =>
+        ValueTask.FromResult<IReadOnlyList<AgentMissionAgentData>>([
+            new(agent, 2, 22, 1, 6000031, 1000031, false, false, null, false,
+                "courier", "", null, null, null, 30000142, null, null, null)]);
+
+    [Fact]
+    public async Task Decline_penalty_is_not_a_replay_cooldown()
+    {
+        const long agent = 201;
+        var state = new JsonObject { ["declineTimersByAgentID"] = new JsonObject
+            { ["201"] = DateTimeOffset.UtcNow.AddHours(4).ToFileTime() } };
+        var service = CreateAgentRpcService((_, _) => ValueTask.FromResult<JsonObject?>(state),
+            new AgentMissionRpcCallbacks(ReadAgents: _ => MissionAgents(agent)));
+        var session = new ClientSession();
+        session.Set("charid", new PyLong(101));
+        var binding = await service.CallAsync(RpcCall("MachoBindObject", session, new PyLong(agent), PyNone.Instance));
+        Assert.Equal(PyNone.Instance, await service.CallAsync(new ServiceCall
+        {
+            Method = "GetReplayTimestamp", Session = session, Args = [new PyLong(101)],
+            BoundObjectId = Assert.Single(BoundObjects.Registrations(binding)).Oid,
+        }));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Mission_warp_preserves_fleet_scope_formation_and_resolved_destination(bool fleet)
+    {
+        const long agent = 201;
+        var state = JsonNode.Parse("""
+            {"missionsByAgentID":{"202":{"missionSystemID":30000142,"missionPosition":{"x":11,"y":22,"z":33}}}}
+            """)!.AsObject();
+        var formation = new PyDict([new(new PyStr("formationType"), new PyInt(5))]);
+        var called = false;
+        var service = CreateAgentRpcService((_, _) => ValueTask.FromResult<JsonObject?>(state),
+            new AgentMissionRpcCallbacks(ReadAgents: _ => MissionAgents(agent),
+                TravelToLocation: (_, target, warp, range, fleetWarp, settings, _) =>
+                {
+                    called = true;
+                    Assert.True(warp);
+                    Assert.Equal(fleet, fleetWarp);
+                    Assert.Equal(formation, settings);
+                    Assert.Equal(2500, range);
+                    Assert.Equal(new AgentMissionTravelTarget(30000142, null, 11, 22, 33), target);
+                    return ValueTask.CompletedTask;
+                }));
+        var session = new ClientSession();
+        session.Set("charid", new PyLong(101));
+        var binding = await service.CallAsync(RpcCall("MachoBindObject", session, new PyLong(agent), PyNone.Instance));
+        await service.CallAsync(new ServiceCall
+        {
+            Method = "WarpToLocation", Session = session,
+            BoundObjectId = Assert.Single(BoundObjects.Registrations(binding)).Oid,
+            Args = [new PyStr("dungeon"), new PyInt(0), new PyReal(2500), fleet ? PyBool.True : PyBool.False, new PyLong(202), formation],
+        });
+        Assert.True(called);
+    }
+
     private static AgentMissionService CreateAgentRpcService(
         Func<long, CancellationToken, ValueTask<JsonObject?>>? readMissionState = null,
         AgentMissionRpcCallbacks? rpcCallbacks = null) =>

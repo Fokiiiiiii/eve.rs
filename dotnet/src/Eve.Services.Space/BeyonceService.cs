@@ -488,22 +488,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         FleetMemberSnapshot? requester = null;
         if (fleetWarp || type == "char")
         {
-            if (fleetStore is null || characterId <= 0
-                || await fleetStore.FleetIdForCharacterAsync(characterId, call.Cancellation) is not { } fleetId
-                || await fleetStore.SnapshotAsync(fleetId, call.Cancellation) is not { } snapshot)
-            {
-                throw WarpRefusal();
-            }
-            fleet = snapshot;
-            requester = snapshot.Members.FirstOrDefault(member => member.CharacterId == characterId);
-            if (requester is null)
-            {
-                throw WarpRefusal();
-            }
-            if (fleetWarp && requester.Role is not (FleetStore.Leader or FleetStore.WingCommander or FleetStore.SquadCommander))
-            {
-                throw WarpRefusal();
-            }
+            (fleet, requester) = await ReadWarpFleetAsync(characterId, fleetWarp, call.Cancellation);
         }
 
         var callerSystem = space.SolarSystemOf(call.Session);
@@ -641,7 +626,39 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
                 ? await space.WarpToPointAsync(call.Session, destinationPoint.X, destinationPoint.Y, destinationPoint.Z, range, call.Cancellation)
                 : await space.WarpAsync(call.Session, targetId, range, call.Cancellation);
         }
-        if (fleet is null || requester is null || sessionForCharacter is null || callerSystem is not { } warpSystem)
+        if (fleet is null || requester is null) throw WarpRefusal();
+        return await WarpFleetAsync(call.Session, fleet, requester, callerSystem, targetId, coordinate, range,
+            call.Kwarg("fleetFormationSettings"), SkillLevelOfCharacter, call.Cancellation);
+    }
+
+    private async Task<(FleetSnapshot, FleetMemberSnapshot)> ReadWarpFleetAsync(long characterId, bool command, CancellationToken token)
+    {
+        if (fleetStore is null || characterId <= 0 ||
+            await fleetStore.FleetIdForCharacterAsync(characterId, token) is not { } fleetId ||
+            await fleetStore.SnapshotAsync(fleetId, token) is not { } fleet ||
+            fleet.Members.FirstOrDefault(member => member.CharacterId == characterId) is not { } requester ||
+            (command && requester.Role is not (FleetStore.Leader or FleetStore.WingCommander or FleetStore.SquadCommander)))
+            throw WarpRefusal();
+        return (fleet, requester);
+    }
+
+    public async ValueTask WarpFleetToLocationAsync(ClientSession commander, int systemId, long itemId,
+        WarpCoordinates? coordinate, double range, PyValue formation, CancellationToken token,
+        Func<long, long, CancellationToken, Task<int>>? readSkill = null)
+    {
+        if (space.IsInAbyssalRun(commander))
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(SpaceSessions.AbyssalWarpBlockedMessage)));
+        var (fleet, requester) = await ReadWarpFleetAsync(commander.CharacterId ?? commander.GetInt("charid") ?? 0, true, token);
+        if (space.SolarSystemOf(commander) != systemId) return;
+        await WarpFleetAsync(commander, fleet, requester, systemId, itemId, coordinate, range, formation, readSkill, token);
+    }
+
+    private async ValueTask<PyValue> WarpFleetAsync(ClientSession commander, FleetSnapshot fleet, FleetMemberSnapshot requester,
+        int? callerSystem, long targetId, WarpCoordinates? coordinate, double range, PyValue? formationValue,
+        Func<long, long, CancellationToken, Task<int>>? readSkill, CancellationToken token)
+    {
+        var characterId = requester.CharacterId;
+        if (sessionForCharacter is null || callerSystem is not { } warpSystem)
         {
             throw WarpRefusal();
         }
@@ -662,12 +679,11 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             .Where(member => member.CharacterId == characterId || member.AcceptsFleetWarp)
             .Select(member => (
                 Member: member,
-                Session: member.CharacterId == characterId ? call.Session : sessionForCharacter(member.CharacterId)))
+                Session: member.CharacterId == characterId ? commander : sessionForCharacter(member.CharacterId)))
             .Where(recipient => recipient.Session is { } session && space.SolarSystemOf(session) == warpSystem)
             .OrderBy(recipient => recipient.Member.CharacterId == characterId ? 0 : 1)
             .ToArray();
 
-        var formationValue = call.Kwarg("fleetFormationSettings");
         var settings = FleetWarpFormation.Parse(formationValue);
         if (formationValue is not null && formationValue != PyNone.Instance && settings is null)
         {
@@ -675,11 +691,11 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         }
         if (settings is { } requestedFormation)
         {
-            var formationSkillLevel = SkillLevelOfCharacter is { } readFormationSkill
-                ? await readFormationSkill(characterId, FleetWarpFormation.FormationSkillTypeId, call.Cancellation)
+            var formationSkillLevel = requestedFormation.Type != 0 && readSkill is not null
+                ? await readSkill(characterId, FleetWarpFormation.FormationSkillTypeId, token)
                 : 0;
-            var distanceSkillLevel = requestedFormation.Type is >= 1 and <= 4 && SkillLevelOfCharacter is { } readDistanceSkill
-                ? await readDistanceSkill(characterId, FleetWarpFormation.FormationDistanceSkillTypeId, call.Cancellation)
+            var distanceSkillLevel = requestedFormation.Type is >= 1 and <= 4 && readSkill is not null
+                ? await readSkill(characterId, FleetWarpFormation.FormationDistanceSkillTypeId, token)
                 : 0;
             if (!FleetWarpFormation.Available(requestedFormation, formationSkillLevel, distanceSkillLevel))
             {
@@ -689,15 +705,15 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         Dictionary<long, WarpCoordinates> formationDestinations = [];
         if (settings is { } formation)
         {
-            var commanderShip = space.ShipIdOf(call.Session);
+            var commanderShip = space.ShipIdOf(commander);
             if (commanderShip is not { } commanderShipId
-                || await space.PositionOfAsync(call.Session, commanderShipId, call.Cancellation) is not { } commanderStart)
+                || await space.PositionOfAsync(commander, commanderShipId, token) is not { } commanderStart)
             {
                 throw WarpRefusal();
             }
             var landingPoint = coordinate is { } requestedPoint
                 ? FleetWarpFormation.LandingPoint(requestedPoint, commanderStart, range)
-                : await space.WarpTargetPointAsync(call.Session, targetId, range, call.Cancellation);
+                : await space.WarpTargetPointAsync(commander, targetId, range, token);
             if (landingPoint is not { } landing)
             {
                 throw WarpRefusal();
@@ -710,7 +726,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
                 {
                     if (recipient.Session is not { } memberSession
                         || space.ShipIdOf(memberSession) is not { } shipId
-                        || await space.PositionOfAsync(memberSession, shipId, call.Cancellation) is not { } memberStart)
+                        || await space.PositionOfAsync(memberSession, shipId, token) is not { } memberStart)
                     {
                         continue;
                     }
@@ -752,15 +768,15 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
                     {
                         continue;
                     }
-                    await space.WarpToPointAsync(session, destination.X, destination.Y, destination.Z, 0, call.Cancellation);
+                    await space.WarpToPointAsync(session, destination.X, destination.Y, destination.Z, 0, token);
                 }
                 else if (coordinate is { } fleetPoint)
                 {
-                    await space.WarpToPointAsync(session, fleetPoint.X, fleetPoint.Y, fleetPoint.Z, range, call.Cancellation);
+                    await space.WarpToPointAsync(session, fleetPoint.X, fleetPoint.Y, fleetPoint.Z, range, token);
                 }
                 else
                 {
-                    await space.WarpAsync(session, targetId, range, call.Cancellation);
+                    await space.WarpAsync(session, targetId, range, token);
                 }
                 if (recipient.Member.CharacterId != characterId)
                 {

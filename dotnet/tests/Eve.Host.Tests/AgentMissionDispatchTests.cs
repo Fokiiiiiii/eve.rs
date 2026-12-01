@@ -217,7 +217,8 @@ public sealed class AgentMissionDispatchTests
                 .Select(packet => NotificationText(NotificationArguments(packet).Items[0])));
 
             Assert.True(await dispatcher.DispatchAsync(Request(15, null, new PyStr(oid!), "GetReplayTimestamp"), session));
-            Assert.Equal(new PyLong(declinedMission.DeclineUntil!.Value.ToFileTime()), ResponseResult(sink.Packets[^1]));
+            Assert.True(declinedMission.DeclineUntil > dialogueNow);
+            Assert.Equal(PyNone.Instance, ResponseResult(sink.Packets[^1]));
 
             Assert.True(await dispatcher.DispatchAsync(Request(16, null, new PyStr(oid!), "DoAction", PyNone.Instance), session));
             Assert.Contains(DialogueActions(sink.Packets[^1]), action => action.Items[0] is PyInt id && id.Value == AgentDialogueToken.Request);

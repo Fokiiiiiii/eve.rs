@@ -490,6 +490,15 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
             : null;
     }
 
+    public async Task<bool> AreFleetMatesAsync(long viewerId, long ownerId, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null,
+            $"SELECT EXISTS (SELECT 1 FROM {_schema}.fleet_members a JOIN {_schema}.fleet_members b USING (fleet_id) WHERE a.character_id = $1 AND b.character_id = $2)",
+            viewerId, ownerId);
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     public async Task<long?> FleetIdForCharacterAsync(long characterId, CancellationToken cancellationToken = default)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);

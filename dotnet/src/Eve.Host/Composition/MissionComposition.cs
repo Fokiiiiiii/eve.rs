@@ -205,6 +205,7 @@ internal sealed partial class CharacterServicesComposition
             ReadSolarSystemOfAgent: (agentId, _) => ValueTask.FromResult<long?>(
                 agentMissionAgentById.TryGetValue(agentId, out var agent) ? agent.SolarSystemId : null),
             ReadHeldMission: ReadHeldMissionAsync,
+            AreFleetMates: (viewer, owner, token) => fleetStore.AreFleetMatesAsync(viewer, owner, token),
             IsKnownMissionContent: id => agentMissionStatic.Mission(id) is not null || clientMissionMessages.ContainsKey(id),
             ReadStandingGainsForMission: async (characterId, agentId, missionId, ct) =>
             {
@@ -521,12 +522,29 @@ internal sealed partial class CharacterServicesComposition
         ]);
     }
 
+    private async Task<int> MissionFormationSkillAsync(long characterId, long skillId, CancellationToken token)
+    {
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        return await skills.LevelAsync(connection, transaction, characterId, checked((int)skillId), token);
+    }
+
     private async ValueTask TravelToAgentLocationAsync(
-        ClientSession session, AgentMissionTravelTarget target, bool warp, double range, CancellationToken cancellationToken)
+        ClientSession session, AgentMissionTravelTarget target, bool warp, double range, bool fleet, PyValue formation, CancellationToken cancellationToken)
     {
         if (spaceSessions is null) throw new InvalidOperationException("agentMgr travel needs the space runtime");
         var currentSystem = session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0;
         if (target.SolarSystemId <= 0 || target.SolarSystemId != currentSystem) return;
+        if (fleet)
+        {
+            if (fleetMovement is null) throw new InvalidOperationException("agentMgr fleet warp needs the fleet movement service");
+            var system = checked((int)currentSystem);
+            WarpCoordinates? point = target.ItemId is not > 0 && target is { X: { } px, Y: { } py, Z: { } pz }
+                ? new WarpCoordinates(system, px, py, pz) : null;
+            await fleetMovement.WarpFleetToLocationAsync(session, system, target.ItemId ?? 0, point, range, formation,
+                cancellationToken, MissionFormationSkillAsync);
+            return;
+        }
         if (target.ItemId is > 0 and var itemId)
         {
             if (warp) await spaceSessions.WarpAsync(session, itemId, range, cancellationToken);

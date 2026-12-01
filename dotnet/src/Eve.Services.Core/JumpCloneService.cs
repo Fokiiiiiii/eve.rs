@@ -62,6 +62,7 @@ public static class CloneJumpRules
 /// <summary>The rows and the skill levels the jump clone service reads and writes (the host supplies them from PostgreSQL).</summary>
 public interface IJumpCloneStore
 {
+    Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken);
     ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken);
     ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken);
     ValueTask<JumpCloneRecord?> DestroyAsync(long characterId, long jumpCloneId, CancellationToken cancellationToken);
@@ -196,12 +197,13 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
     [Method("GetShipCloneState")]
     public async ValueTask<PyValue> GetShipCloneState(ServiceCall call)
     {
-        var snapshot = await Snapshot(call);
-        var shipId = (long?)call.Session.GetInt("shipid");
-        var rows = snapshot.Clones
-            .Where(clone => clone.LocationKind == "ship" && (shipId is null || clone.LocationId == shipId))
-            .Select(clone => (PyValue)new PyList([new PyLong(clone.JumpCloneId), new PyLong(call.Session.CharacterId ?? 0), new PyLong(clone.LocationId)]))
-            .ToArray();
+        PyValue[] rows = [];
+        if (call.Session.CharacterId is > 0 && call.Session.GetInt("shipid") is long shipId && shipId > 0)
+        {
+            var clones = await Store().ReadShipClonesAsync(shipId, call.Cancellation);
+            rows = clones.Select(clone => (PyValue)new PyList([
+                new PyLong(clone.JumpCloneId), new PyLong(clone.OwnerId), new PyLong(shipId)])).ToArray();
+        }
         return Py.Rowset(["jumpCloneID", "ownerID", "locationID"], rows);
     }
 
@@ -380,6 +382,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         call.Session.SendNotification("OnShipJumpCloneInstallationDone", "clientID", payload);
         offeringSession.SendNotification("OnShipJumpCloneInstallationDone", "clientID", payload);
         Invalidate(call.Session, offer.ShipId, target);
+        InvalidateShip(offeringSession, offer.ShipId, target);
         return PyNone.Instance;
     }
 
@@ -661,8 +664,11 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         if (locationId == 0)
             return;
         session.SendNotification("OnStationJumpCloneCacheInvalidated", "clientID", new PyLong(locationId), new PyLong(ownerId));
-        session.SendNotification("OnShipJumpCloneCacheInvalidated", "clientID", new PyLong(locationId), new PyLong(ownerId));
+        InvalidateShip(session, locationId, ownerId);
     }
+
+    private static void InvalidateShip(ClientSession session, long locationId, long ownerId) =>
+        session.SendNotification("OnShipJumpCloneCacheInvalidated", "clientID", new PyLong(locationId), new PyLong(ownerId));
 
     private static long? Number(PyValue value) => value switch { PyInt i => i.Value, PyLong l => l.Value, PyReal r => (long)r.Value, _ => null };
 }

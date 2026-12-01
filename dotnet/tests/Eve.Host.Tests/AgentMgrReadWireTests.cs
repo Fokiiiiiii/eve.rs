@@ -169,7 +169,7 @@ public partial class HostServerTests
                             new KeyValuePair<PyValue, PyValue>(new PyStr("incompatible"), PyNone.Instance),
                         ])
                         : null),
-                TravelToLocation: (_, target, warp, range, _) =>
+                TravelToLocation: (_, target, warp, range, _, _, _) =>
                 {
                     travelTarget = target;
                     travelWasWarp = warp;
@@ -330,7 +330,7 @@ public partial class HostServerTests
         var noMissionOid = BoundObjects.ExtractName(Assert.IsType<PySubStruct>(noMissionBinding.Items[0]))!;
         Assert.Equal(PyNone.Instance,
             await BoundCallAsync(14, noMissionOid, "GetMissionJournalInfo", new PyTuple([])));
-        Assert.Equal(new PyLong(replayUntil),
+        Assert.Equal(PyNone.Instance,
             await BoundCallAsync(23, oid, "GetReplayTimestamp", new PyTuple([])));
         Assert.Equal(PyNone.Instance,
             await BoundCallAsync(30, noMissionOid, "GetReplayTimestamp", new PyTuple([])));

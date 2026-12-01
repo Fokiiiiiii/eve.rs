@@ -27,6 +27,9 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
 
     private const int FollowsJumpClonesAttributeId = 1916;
 
+    public Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken) =>
+        clones.ReadShipClonesAsync(shipId, cancellationToken);
+
     public async ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken)
     {
         var snapshot = await clones.ReadAsync(characterId, cancellationToken);

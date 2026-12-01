@@ -266,6 +266,26 @@ public sealed partial class CharacterHostTests
     }
 
     [PgFact]
+    public async Task Ship_clone_list_returns_all_owners_in_the_active_ship_only()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var captain = await rig.CreateCharacterAsync();
+        var passenger = await rig.CreateCharacterAsync();
+        const long ship = 1_000_000_000_051;
+        var first = await rig.AddCloneAsync(captain, ship, "ship", "", []);
+        var second = await rig.AddCloneAsync(passenger, ship, "ship", "", []);
+        await rig.AddCloneAsync(passenger, ship + 1, "ship", "", []);
+        var session = new ClientSession { CharacterId = captain };
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
+        Assert.Empty(Rows(await BoundAsync(service, session, "GetShipCloneState")));
+        session.Set("shipid", new PyLong(ship));
+        var rows = Rows(await BoundAsync(service, session, "GetShipCloneState"));
+        Assert.Equal(new[] { (first, captain, ship), (second, passenger, ship) }, rows.Select(row =>
+            (((PyLong)row.Items[0]).Value, ((PyLong)row.Items[1]).Value, ((PyLong)row.Items[2]).Value)).ToArray());
+        Assert.Single(Rows(Field(await BoundAsync(service, session, "GetCloneState"), "clones")));
+    }
+
+    [PgFact]
     public async Task Jump_clones_are_read_changed_and_kept_through_the_host_registry_and_a_restart()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

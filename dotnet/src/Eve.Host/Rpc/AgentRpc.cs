@@ -39,6 +39,8 @@ namespace Eve.Host;
 internal sealed partial class CharacterServicesComposition
 {
 
+    private BeyonceService? fleetMovement;
+
     private IReadOnlyList<IService> AgentRpc()
     {
         // the cynosural field generator's lighting needs a fleet: the fleet store answers it for the space sessions
@@ -242,7 +244,7 @@ internal sealed partial class CharacterServicesComposition
                         return stations.ServicesOf(locationId).Contains(17); // V24 appConst.stationServiceFitting.
                     return session.CharacterId is { } characterId && session.GetInt("structureid") == locationId
                         && await structureDirectoryReadModel.CharacterHasServiceAsync(characterId, locationId, Eve.Structures.StructureServiceIds.Fitting, token);
-                })), new BeyonceService(spaceSessions, now, fleetStore, FleetSessionForCharacter)
+                })), fleetMovement = new BeyonceService(spaceSessions, now, fleetStore, FleetSessionForCharacter)
                 {
                     CynoJammerOnlineSimTimeForSystem = CynoJammerOnlineSimTimeAsync,
                     InitiateBeaconLink = AnalysisBeaconLink,

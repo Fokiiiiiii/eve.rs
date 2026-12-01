@@ -39,6 +39,18 @@ public sealed class PgJumpCloneStore
         return new JumpCloneState(clones, lastJump);
     }
 
+    public async Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken)
+    {
+        await using var command = _source.CreateCommand(
+            $"SELECT jump_clone_id, character_id FROM {_schema}.character_jump_clones WHERE location_id = $1 AND location_kind = 'ship' ORDER BY jump_clone_id");
+        command.Parameters.AddWithValue(shipId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        List<(long, long)> clones = [];
+        while (await reader.ReadAsync(cancellationToken))
+            clones.Add((reader.GetInt64(0), reader.GetInt64(1)));
+        return clones;
+    }
+
     /// <summary>Renames a clone the character owns. False when the character has no such clone.</summary>
     public async Task<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken = default)
     {

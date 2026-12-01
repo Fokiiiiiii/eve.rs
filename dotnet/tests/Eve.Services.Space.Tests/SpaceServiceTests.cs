@@ -2967,6 +2967,16 @@ public class SpaceServiceTests
                 Task.FromResult<WarpCoordinates?>(requestedMoonId == moonId && requestedSystemId == fleetWarpSystem
                     ? new WarpCoordinates(fleetWarpSystem, 101, 202, 303)
                     : null);
+            var beforeMission = rig.Sim.Heard.Count;
+            await rig.Beyonce.WarpFleetToLocationAsync(squadSession, fleetWarpSystem, 0,
+                new WarpCoordinates(fleetWarpSystem, 301, 202, 103), pointWarpRange, PyNone.Instance, CancellationToken.None);
+            var missionCommands = rig.Sim.Heard.Skip(beforeMission).OfType<SimCommand>()
+                .Where(command => command.Code == SimCommands.WarpToPoint).ToArray();
+            Assert.Equal(new[] { squadSession, memberSession }.Select(session => (ulong)session.SessionId).Order(),
+                missionCommands.Select(command => command.SessionId).Order());
+            Assert.All(missionCommands, command => Assert.Equal(
+                Describe(new SimCommand(command.SessionId, SimCommands.WarpToPoint, [301, 202, 103, pointWarpRange])), Describe(command)));
+
             var beforeMoonPointFleet = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(
                 leaderSession, "CmdWarpToStuff", bounds[leader.CharacterId],

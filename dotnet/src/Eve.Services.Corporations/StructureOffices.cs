@@ -17,11 +17,8 @@ public interface IStructureOffices
     /// <summary>Whether the character may use the structure's Corporation Offices service (the service is online and the profile's access admits the character).</summary>
     Task<bool> MayRentAsync(long characterId, long structureId, CancellationToken cancellationToken);
 
-    /// <summary>The rent quoted to the character for an office here: the profile's Corporation Office Rent setting that applies to the character (0 when none does).</summary>
-    Task<decimal> RentForAsync(long characterId, long structureId, CancellationToken cancellationToken);
-
-    /// <summary>The rent a renewal of the office takes from the structure profile now (the Corporation Office Rent group 0). Null when the id is no structure here: the rent stays.</summary>
-    Task<decimal?> RenewalRentAsync(long structureId, CancellationToken cancellationToken);
+    /// <summary>The applicable office rent and its profile group (zero rent and no group if no setting applies).</summary>
+    Task<(decimal Amount, long? GroupId)> RentForAsync(long characterId, long structureId, CancellationToken cancellationToken);
 
     /// <summary>Moves the corporation's items at the structure into a corporate asset safety wrap, in the caller's transaction; false when the wrap is refused.</summary>
     Task<bool> MoveOfficeToSafetyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureOfficeSite site, long corporationId, CancellationToken cancellationToken);

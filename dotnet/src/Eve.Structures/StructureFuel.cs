@@ -99,6 +99,10 @@ public interface IStructureFuelBay
 
     /// <summary>Takes the requested fuel in the caller's transaction; when partial takes are allowed, returns the available amount and exact item deltas.</summary>
     Task<StructureFuelTake> TakeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, long quantity, bool allowPartial, CancellationToken cancellationToken);
+
+    /// <summary>Selects the amount to take once, from the stock locked in the caller's transaction.</summary>
+    Task<StructureFuelTake> TakeSelectedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
+        Func<long, long> selectQuantity, CancellationToken cancellationToken);
 }
 
 public enum ServiceOnlineOutcome
@@ -258,54 +262,82 @@ public sealed class StructureFuel
         await HourAsync(job.Connection, job.Transaction, payload.StructureId, cancellationToken);
     }
 
-    /// <summary>Pays due cycles. A shortfall consumes none of them and takes every service offline into Low Power.</summary>
+    /// <summary>Pays due cycles in time order. The first unaffordable cycle takes every service offline into Low Power.</summary>
     public async Task HourAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken = default)
     {
         var record = await _store.GetAsync(connection, transaction, structureId, true, cancellationToken);
         if (record is null || record.Snapshot.DestroyedMs > 0)
             return;
 
+        var now = _scheduler.Now;
         var serviceCycles = await _store.ServiceFuelCyclesAsync(connection, transaction, structureId, cancellationToken);
         var dueServices = serviceCycles
-            .Where(service => service.State == ServiceState.Online && service.NextFuelCycleMs > 0 && service.NextFuelCycleMs <= _scheduler.Now
-                && _rules.RuleOf(service.ServiceId) is not null)
-            .Select(service => (service.ServiceId, Cycles: 1 + (_scheduler.Now - service.NextFuelCycleMs) / HourMs))
+            .Where(service => service.State == ServiceState.Online && service.NextFuelCycleMs > 0 && service.NextFuelCycleMs <= now)
+            .Select(service => (service.ServiceId, service.NextFuelCycleMs, Rule: _rules.RuleOf(service.ServiceId)))
+            .Where(service => service.Rule is not null)
             .ToArray();
         var moduleCycles = await _store.ServiceModuleFuelCyclesAsync(connection, transaction, structureId, cancellationToken);
-        var dueModules = new List<(StructureServiceModuleFuelCycle Cycle, long Cycles, long Fuel, double Remainder)>();
-        foreach (var cycle in moduleCycles.Where(cycle => cycle.NextFuelCycleMs > 0 && cycle.NextFuelCycleMs <= _scheduler.Now))
-        {
-            var rule = _rules.RuleOfModule(cycle.ModuleTypeId, record.TypeId)
-                ?? throw new InvalidOperationException($"structure service module {cycle.ModuleTypeId} has no SDE fuel rule");
-            var cycles = 1 + (_scheduler.Now - cycle.NextFuelCycleMs) / HourMs;
-            var exact = rule.FuelPerHour * cycles + cycle.FuelRemainder;
-            var whole = checked((long)Math.Floor(exact + 1e-9));
-            dueModules.Add((cycle, cycles, whole, Math.Max(0, exact - whole)));
-        }
-
-        var hourly = dueServices.Sum(service => checked((long)_rules.RuleOf(service.ServiceId)!.FuelPerHour * service.Cycles));
-        foreach (var module in dueModules)
-            hourly = checked(hourly + module.Fuel);
-        if (dueServices.Length == 0 && dueModules.Count == 0)
+        var dueModules = moduleCycles.Where(cycle => cycle.NextFuelCycleMs > 0 && cycle.NextFuelCycleMs <= now)
+            .Select(cycle => (Cycle: cycle, Rule: _rules.RuleOfModule(cycle.ModuleTypeId, record.TypeId)
+                ?? throw new InvalidOperationException($"structure service module {cycle.ModuleTypeId} has no SDE fuel rule")))
+            .ToArray();
+        if (dueServices.Length == 0 && dueModules.Length == 0)
         {
             await ScheduleNextHourAsync(connection, transaction, structureId, cancellationToken);
             return;
         }
-        if (await _bay.QuantityAsync(connection, transaction, structureId, cancellationToken) < hourly)
+        static long CyclesThrough(long first, long through) => through >= first ? 1 + (through - first) / HourMs : 0;
+        static long WholeFuel(double exact) => checked((long)Math.Floor(exact + 1e-9));
+        long FuelThrough(long through)
         {
-            await FuelOutAsync(connection, transaction, structureId, moduleCycles, cancellationToken);
+            long total = 0;
+            foreach (var (_, first, rule) in dueServices)
+                total = checked(total + rule!.FuelPerHour * CyclesThrough(first, through));
+            foreach (var (cycle, rule) in dueModules)
+            {
+                var count = CyclesThrough(cycle.NextFuelCycleMs, through);
+                if (count > 0)
+                    total = checked(total + WholeFuel(rule.FuelPerHour * count + cycle.FuelRemainder));
+            }
+            return total;
+        }
+
+        var fullCharge = FuelThrough(now);
+        long? shortfallAt = null;
+        await _bay.TakeSelectedAsync(connection, transaction, structureId, available =>
+        {
+            if (available >= fullCharge)
+                return fullCharge;
+
+            // Find the first unaffordable due time without replaying a database write for every missed hour.
+            var paidThrough = 0L;
+            var unpaidThrough = now;
+            while (unpaidThrough - paidThrough > 1)
+            {
+                var middle = paidThrough + (unpaidThrough - paidThrough) / 2;
+                if (FuelThrough(middle) <= available)
+                    paidThrough = middle;
+                else
+                    unpaidThrough = middle;
+            }
+            shortfallAt = unpaidThrough;
+            return FuelThrough(paidThrough);
+        }, cancellationToken);
+
+        if (shortfallAt is { } at)
+        {
+            await FuelOutAsync(connection, transaction, structureId, moduleCycles, at, cancellationToken);
             return;
         }
-        var fuel = await _bay.TakeAsync(connection, transaction, structureId, hourly, allowPartial: false, cancellationToken);
-        if (fuel.Taken < hourly)
+        foreach (var (serviceId, first, _) in dueServices)
+            await _store.AdvanceFuelCycleAsync(connection, transaction, structureId, serviceId, CyclesThrough(first, now), cancellationToken);
+        foreach (var (cycle, rule) in dueModules)
         {
-            await FuelOutAsync(connection, transaction, structureId, moduleCycles, cancellationToken);
-            return;
+            var count = CyclesThrough(cycle.NextFuelCycleMs, now);
+            var exact = rule.FuelPerHour * count + cycle.FuelRemainder;
+            await _store.AdvanceServiceModuleFuelCycleAsync(connection, transaction, structureId, cycle.ModuleId,
+                count, Math.Max(0, exact - WholeFuel(exact)), cancellationToken);
         }
-        foreach (var (serviceId, cycles) in dueServices)
-            await _store.AdvanceFuelCycleAsync(connection, transaction, structureId, serviceId, cycles, cancellationToken);
-        foreach (var (cycle, cycles, _, remainder) in dueModules)
-            await _store.AdvanceServiceModuleFuelCycleAsync(connection, transaction, structureId, cycle.ModuleId, cycles, remainder, cancellationToken);
         await ScheduleNextHourAsync(connection, transaction, structureId, cancellationToken);
     }
 
@@ -314,13 +346,14 @@ public sealed class StructureFuel
         NpgsqlTransaction transaction,
         long structureId,
         IReadOnlyList<StructureServiceModuleFuelCycle> moduleCycles,
+        long shortfallAtMs,
         CancellationToken cancellationToken)
     {
         if (_moduleStates is not null)
             foreach (var cycle in moduleCycles)
                 await _moduleStates.SetAsync(connection, transaction, cycle.ModuleId, false, cancellationToken);
         await _store.DeleteAllServiceModuleFuelCyclesAsync(connection, transaction, structureId, cancellationToken);
-        await _timers.FuelOutAsync(connection, transaction, structureId, cancellationToken);
+        await _timers.FuelOutAsync(connection, transaction, structureId, cancellationToken, shortfallAtMs);
         if (_moduleStates is not null)
             await _timers.PublishServiceModulesOfflinedAsync(connection, transaction, structureId,
                 [.. moduleCycles.Select(cycle => cycle.ModuleId)], cancellationToken);

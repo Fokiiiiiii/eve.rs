@@ -204,7 +204,7 @@ public sealed record ServiceOnline : StructureEvent;
 public sealed record ServiceOffline : StructureEvent;
 
 /// <summary>The fuel ran out: every service is offline (the snapshot already says so).</summary>
-public sealed record FuelOut : StructureEvent;
+public sealed record FuelOut(long? AtMs = null) : StructureEvent;
 
 public sealed record UnanchorStarted : StructureEvent;
 public sealed record UnanchorCancelled : StructureEvent;

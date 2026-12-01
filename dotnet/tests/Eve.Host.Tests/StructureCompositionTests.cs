@@ -632,6 +632,8 @@ public sealed class StructureCompositionTests : IAsyncLifetime
                 await makeTargetEligible.ExecuteNonQueryAsync();
             Assert.IsType<PyObject>(await registry.CallAsync(Call(session,"DeclareWarAgainst",3,new PyInt(target),new PyInt(StructureId))));
             Assert.Equal(1L, (long)(await bill.ExecuteScalarAsync())!);
+            await using var amount = source.CreateCommand($"SELECT amount_isk FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.corporation_bills");
+            Assert.Equal(500_000_000m, (decimal)(await amount.ExecuteScalarAsync())!);
             Assert.Equal(1L, (long)(await relation.ExecuteScalarAsync())!);
         }
         finally

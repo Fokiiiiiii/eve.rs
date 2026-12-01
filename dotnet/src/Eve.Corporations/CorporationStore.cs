@@ -19,6 +19,7 @@ public sealed partial class CorporationStore
     public const string DefaultSchema = "corporations";
     public const decimal CorporationFoundingCost = 1599800m;
     public const decimal AllianceFoundingCost = 1000000000m;
+    public const decimal WarDeclarationFeeIsk = 500_000_000m;
     private readonly Func<NpgsqlConnection,NpgsqlTransaction,long,long,long,long,bool,CancellationToken,Task>? _setBlueprintLock;
     private readonly NpgsqlDataSource _source;
     private readonly PgCharacterStore _characters;

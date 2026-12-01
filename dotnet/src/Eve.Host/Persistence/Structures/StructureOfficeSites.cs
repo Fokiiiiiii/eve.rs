@@ -27,11 +27,11 @@ internal sealed class StructureOfficeSites(
     public async Task<bool> MayRentAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
         await directory.CharacterHasServiceAsync(characterId, structureId, StructureServiceIds.Offices, cancellationToken);
 
-    public async Task<decimal> RentForAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
+    public async Task<(decimal Amount, long? GroupId)> RentForAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
         await directory.CharacterOfficeRentAsync(characterId, structureId, cancellationToken);
 
-    public async Task<decimal?> RenewalRentAsync(long structureId, CancellationToken cancellationToken) =>
-        await directory.RenewalRentAsync(structureId, cancellationToken);
+    public async Task<decimal?> RenewalRentAsync(long structureId, long corporationId, long? rentGroupId, CancellationToken cancellationToken) =>
+        await directory.RenewalRentAsync(structureId, corporationId, rentGroupId, cancellationToken);
 
     public Task<bool> MoveOfficeToSafetyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureOfficeSite site, long corporationId,
         CancellationToken cancellationToken) =>

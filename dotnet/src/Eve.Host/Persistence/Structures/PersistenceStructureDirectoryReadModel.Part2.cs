@@ -395,16 +395,17 @@ public sealed partial class PersistenceStructureDirectoryReadModel
 
     /// <summary>
     /// The rent of a corporation office at the structure for the character: the value of the profile's Corporation Office Rent setting that the character's access
-    /// resolves to (EVE.js getProfileSettingValueForStructure with the session). 0 when no group of the profile applies to the character.
+    /// resolves to (EVE.js getProfileSettingValueForStructure with the session), together with the group that supplied the price.
     /// </summary>
-    public async ValueTask<decimal> CharacterOfficeRentAsync(long characterId, long structureId, CancellationToken cancellationToken)
+    public async ValueTask<(decimal Amount, long? GroupId)> CharacterOfficeRentAsync(long characterId, long structureId, CancellationToken cancellationToken)
     {
         var context = await ReadStructureSettingsContextAsync(characterId, structureId, cancellationToken);
         if (context is not { } access ||
             access.Profile["settingsBySettingID"] is not JsonObject settings ||
             settings[CorporationOfficeRentSettingId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonArray groups)
-            return 0;
+            return (0, null);
         var bestRank = 0;
+        long? resolvedGroupId = null;
         JsonNode? resolved = null;
         foreach (var node in groups)
         {
@@ -417,17 +418,15 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             if (rank > bestRank)
             {
                 bestRank = rank;
+                resolvedGroupId = groupId;
                 resolved = row["value"];
             }
         }
-        return resolved is JsonValue value && value.TryGetValue<decimal>(out var rent) ? Math.Max(0, rent) : 0;
+        return resolved is JsonValue value && value.TryGetValue<decimal>(out var rent) ? (Math.Max(0, rent), resolvedGroupId) : (0, null);
     }
 
-    /// <summary>
-
-    /// profile's Corporation Office Rent setting. Null when the id is no persistently deployed structure or the profile has no such group: the rent then stays.
-    /// </summary>
-    public async ValueTask<decimal?> RenewalRentAsync(long structureId, CancellationToken cancellationToken)
+    /// <summary>Reads the current rate for the group on the lease. A missing rate leaves the billed amount in place.</summary>
+    public async ValueTask<decimal?> RenewalRentAsync(long structureId, long corporationId, long? rentGroupId, CancellationToken cancellationToken)
     {
         if (structureId <= 0)
             return null;
@@ -435,6 +434,10 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         if (structures[structureId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject structure || !IsPersistentlyDeployedStructure(structure, structureId))
             return null;
         var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
+        // Older leases have no stored group. Only the owner can safely use the owner rate.
+        var groupId = rentGroupId ?? 0;
+        if (groupId == 0 && corporationId != ownerCorporationId)
+            return null;
         var profileId = Integer(structure["profileID"]);
         var profileState = await readTable("structureProfiles", cancellationToken);
         var profiles = profileState["profilesByID"] as JsonObject ?? profileState;
@@ -447,7 +450,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             return null;
         foreach (var node in groups)
         {
-            if (node is JsonObject row && Integer(row["groupID"], -1) == 0 && row["value"] is JsonValue value && value.TryGetValue<decimal>(out var rent))
+            if (node is JsonObject row && Integer(row["groupID"], -1) == groupId && row["value"] is JsonValue value && value.TryGetValue<decimal>(out var rent))
                 return Math.Max(0, rent);
         }
         return null;

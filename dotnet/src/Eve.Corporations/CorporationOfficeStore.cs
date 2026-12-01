@@ -94,6 +94,9 @@ public sealed class CorporationOfficeStore
             """),
         new Migration("011_static_npc_office_rent", """
             DROP TABLE IF EXISTS office_station_prices;
+            """),
+        new Migration("012_structure_office_rent_group", """
+            ALTER TABLE office_rentals ADD COLUMN rent_group_id bigint CHECK (rent_group_id >= 0);
             """)
     ];
 
@@ -258,7 +261,7 @@ public sealed class CorporationOfficeStore
         }
         await transaction.CommitAsync(cancellationToken);
     }
-    public Func<long, CancellationToken, Task<decimal?>>? RenewalRentSource { get; set; }
+    public Func<long, long, long?, CancellationToken, Task<decimal?>>? RenewalRentSource { get; set; }
 
     public async Task<bool> PayBillAsync(
         long billId,
@@ -289,19 +292,20 @@ public sealed class CorporationOfficeStore
         await billReader.CloseAsync();
 
         await using var officeCommand = Command(connection, transaction, $"""
-            SELECT expires_at_ms
+            SELECT rent_group_id
             FROM {_schema}.office_rentals
             WHERE office_id=$1 AND corporation_id=$2 AND active
             FOR UPDATE
             """, bill.OfficeId, corporationId);
-        if (await officeCommand.ExecuteScalarAsync(cancellationToken) is not long)
+        var rentGroup = await officeCommand.ExecuteScalarAsync(cancellationToken);
+        if (rentGroup is null)
         {
             await transaction.RollbackAsync(cancellationToken);
             return false;
         }
 
         var nextAmountIsk = RenewalRentSource is null ? bill.AmountIsk
-            : (await RenewalRentSource(bill.StationId, cancellationToken)) ?? bill.AmountIsk;
+            : (await RenewalRentSource(bill.StationId, corporationId, rentGroup as long?, cancellationToken)) ?? bill.AmountIsk;
         await settle(connection, transaction, bill);
         var nextDueAtMs = checked(Math.Max(nowMs, bill.DueAtMs) + RentalCycleMs);
         await using (var updateOffice = Command(connection, transaction, $"""
@@ -404,14 +408,14 @@ public sealed class CorporationOfficeStore
 
     public async Task<CorporationOffice> RentAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long corporationId, long officeFolderId, CorporationOfficeStation station, decimal price, long nowMs,
-        CancellationToken cancellationToken = default, long? creditorId = null)
+        CancellationToken cancellationToken = default, long? creditorId = null, long? rentGroupId = null)
     {
         await using var command = Command(connection, transaction, $"""
             INSERT INTO {_schema}.office_rentals
-                (corporation_id,office_folder_id,station_id,solar_system_id,rent_isk,rented_at_ms,expires_at_ms,active)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,true)
+                (corporation_id,office_folder_id,station_id,solar_system_id,rent_isk,rented_at_ms,expires_at_ms,active,rent_group_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8)
             RETURNING office_id,office_folder_id,corporation_id,station_id,solar_system_id,rent_isk,rented_at_ms,expires_at_ms
-            """, corporationId, officeFolderId, station.Id, station.SolarSystemId, price, nowMs, nowMs + RentalCycleMs);
+            """, corporationId, officeFolderId, station.Id, station.SolarSystemId, price, nowMs, nowMs + RentalCycleMs, rentGroupId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) throw new CorporationError("OFFICE_RENTAL_FAILED");
         var office = ReadOffice(reader);

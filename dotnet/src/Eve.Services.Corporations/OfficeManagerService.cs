@@ -106,7 +106,7 @@ public sealed partial class OfficeManagerService(
         if (corporationId <= 0 || corporationId != sessionCorporationId)
             throw ClientError("CrpAccessDenied");
         if (await StructureSiteAsync(call) is { } site)
-            return OfficePriceValue(await structures!.RentForAsync(call.Session.CharacterId ?? 0, site.StructureId, call.Cancellation));
+            return OfficePriceValue((await structures!.RentForAsync(call.Session.CharacterId ?? 0, site.StructureId, call.Cancellation)).Amount);
         var station = LocalStation(call);
         var price = Quote(station);
         return OfficePriceValue(price);
@@ -454,7 +454,7 @@ public sealed partial class OfficeManagerService(
             throw ClientError("CrpAccessDenied");
         if (!await structures!.MayRentAsync(actor, site.StructureId, call.Cancellation))
             throw ClientError("StructureCorpOfficesDenied");
-        var rent = await structures.RentForAsync(actor, site.StructureId, call.Cancellation);
+        decimal rent = 0;
         var notificationType = await OfficeNotificationTypeAsync(call.Cancellation);
         var atStructure = now();
         var structureStation = new CorporationOfficeStation(site.StructureId, site.TypeId, site.OwnerCorporationId, site.SolarSystemId, 0);
@@ -469,11 +469,18 @@ public sealed partial class OfficeManagerService(
                     cancellationToken: call.Cancellation) is not null)
                     return null;
 
+                var quote = await structures.RentForAsync(actor, site.StructureId, call.Cancellation);
+                rent = quote.Amount;
+                var confirmed = call.Arg(0);
+                if (confirmed is PyReal real ? real.Value != (double)rent : Integral(confirmed) != rent)
+                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(FormattableString.Invariant(
+                        $"The office rent is now {rent} ISK. Reopen the rent confirmation to review the current price."))));
+
                 var officeFolderId = await items.CreateAsync(connection, transaction,
                     new Eve.Inventory.NewItem(CorporationOfficeStore.OfficeFolderTypeId, corporationId, site.StructureId,
                         Eve.Inventory.ItemFlags.Hangar, Singleton: true), call.Cancellation);
                 var office = await store.RentAsync(connection, transaction, corporationId, officeFolderId, structureStation, rent, atStructure,
-                    call.Cancellation, creditorId: site.OwnerCorporationId);
+                    call.Cancellation, creditorId: site.OwnerCorporationId, rentGroupId: quote.GroupId);
                 if (rent > 0)
                 {
                     debit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(corporationId), -rent,

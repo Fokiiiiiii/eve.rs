@@ -129,7 +129,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
     /// The structure, and the owner's default profile: Corporation Office Rent (20) is <see cref="OwnerRent"/> for the owner and <see cref="OutsiderRent"/> for the
     /// members of the access group that names the Outsider corporation.
     /// </summary>
-    private async Task SeedAsync(NpgsqlDataSource source)
+    private async Task SeedAsync(NpgsqlDataSource source, long outsiderRent = OutsiderRent, bool profileOnly = false)
     {
         await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
         await store.EnsureSchemaAsync();
@@ -137,17 +137,20 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         await using var cache = new GameStoreCache(store, owner,
             new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World, FlushDelay = TimeSpan.FromHours(1) });
         await cache.RecoverAsync();
-        await cache.LoadAsync("structures");
-        Assert.True(cache.Write("structures", "/" + StructureId, SeededStructure()).Success);
-        await cache.FlushTableAsync("structures");
-        await cache.LoadAsync("accessGroups");
-        Assert.True(cache.Write("accessGroups", "/" + AccessGroup, new JsonObject
+        if (!profileOnly)
         {
-            ["groupID"] = AccessGroup,
-            ["creatorID"] = Corporation,
-            ["members"] = new JsonArray(new JsonObject { ["memberID"] = Outsider, ["membershipType"] = 1 }),
-        }).Success);
-        await cache.FlushTableAsync("accessGroups");
+            await cache.LoadAsync("structures");
+            Assert.True(cache.Write("structures", "/" + StructureId, SeededStructure()).Success);
+            await cache.FlushTableAsync("structures");
+            await cache.LoadAsync("accessGroups");
+            Assert.True(cache.Write("accessGroups", "/" + AccessGroup, new JsonObject
+            {
+                ["groupID"] = AccessGroup,
+                ["creatorID"] = Corporation,
+                ["members"] = new JsonArray(new JsonObject { ["memberID"] = Outsider, ["membershipType"] = 1 }),
+            }).Success);
+            await cache.FlushTableAsync("accessGroups");
+        }
         await cache.LoadAsync("structureProfiles");
         Assert.True(cache.Write("structureProfiles", "/", new JsonObject
         {
@@ -162,7 +165,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
                     {
                         ["20"] = new JsonArray(
                             new JsonObject { ["groupID"] = 0, ["value"] = OwnerRent },
-                            new JsonObject { ["groupID"] = AccessGroup, ["value"] = OutsiderRent }),
+                            new JsonObject { ["groupID"] = AccessGroup, ["value"] = outsiderRent }),
                     },
                 },
             },
@@ -306,7 +309,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
     }
 
     [PgFact]
-    public async Task Renting_an_office_charges_the_renter_once_and_credits_the_owner()
+    public async Task A_changed_structure_rent_requires_a_fresh_quote_before_charging()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
         await SeedWorldAsync(source, await SeedPilotAsync("Renter", Outsider), CorporationRoles.RentOffice, Balance);
@@ -314,9 +317,23 @@ public sealed class StructureOfficeTests : IAsyncLifetime
 
         var host = await HostComposition.BuildAsync(Settings());
         var offices = host.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered");
-        await offices.CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1));
+        var session = PilotAtStructure(renter, Outsider);
+        var staleQuote = new PyLong(OwnerRent);
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(
+            () => offices.CallAsync(Call(session, "RentOffice", 1, staleQuote)).AsTask());
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(refusal.Error.Payload).Header);
+        var args = Assert.IsType<PyTuple>(header.Items[1]);
+        Assert.Equal(new PyStr("CustomNotify"), args.Items[0]);
+        Assert.False(await OfficeActiveAsync(Outsider));
+        Assert.Equal(Balance, await BalanceAsync(Outsider));
+        Assert.Equal(0m, await BalanceAsync(Corporation));
+        Assert.Equal(0L, await ScalarAsync<long>(
+            $"SELECT count(*) FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills WHERE corporation_id = $1", Outsider));
+
+        var currentQuote = await offices.CallAsync(Call(session, "GetPriceQuote", 2, new PyInt(Outsider)));
+        await offices.CallAsync(Call(session, "RentOffice", 3, currentQuote));
         // a second rent of the same office is answered without a charge
-        await offices.CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 2));
+        await offices.CallAsync(Call(session, "RentOffice", 4, currentQuote));
         await host.ShutdownAsync();
 
         Assert.True(await OfficeActiveAsync(Outsider));
@@ -339,7 +356,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
 
         var host = await HostComposition.BuildAsync(Settings());
         var offices = host.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered");
-        await Assert.ThrowsAnyAsync<Exception>(async () => await offices.CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1)));
+        await Assert.ThrowsAnyAsync<Exception>(async () => await offices.CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1, new PyLong(OutsiderRent))));
         await host.ShutdownAsync();
 
         Assert.False(await OfficeActiveAsync(Outsider));
@@ -358,12 +375,12 @@ public sealed class StructureOfficeTests : IAsyncLifetime
 
         var first = await HostComposition.BuildAsync(Settings());
         await (first.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered"))
-            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1));
+            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1, new PyLong(OutsiderRent)));
         await first.ShutdownAsync();
 
         var restarted = await HostComposition.BuildAsync(Settings());
         await (restarted.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered after the restart"))
-            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 2));
+            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 2, new PyLong(OutsiderRent)));
         await restarted.ShutdownAsync();
 
         Assert.Equal(Balance - OutsiderRent, await BalanceAsync(Outsider));
@@ -383,7 +400,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         host.CharacterSessions!.Enter(actor, session);
         var offices = host.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered");
 
-        await offices.CallAsync(Call(session, "RentOffice", 1));
+        await offices.CallAsync(Call(session, "RentOffice", 1, new PyLong(OutsiderRent)));
         Assert.DoesNotContain(sink.Packets, IsBillReceived);
         session.RunAfterResponse();
         Assert.Single(sink.Packets, IsBillReceived);
@@ -409,7 +426,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
 
         var host = await HostComposition.BuildAsync(Settings());
         await (host.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered"))
-            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1));
+            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1, new PyLong(OutsiderRent)));
         await SetRentDueAsync(Outsider);
 
         // the job pays the due bill from the division and opens the next one; the office stays
@@ -439,7 +456,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
 
         var first = await HostComposition.BuildAsync(Settings());
         await (first.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered"))
-            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1));
+            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1, new PyLong(OutsiderRent)));
         await first.ShutdownAsync();
 
         // the job waits in the scheduler across the restart; when the rent falls due the office is given up
@@ -467,7 +484,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
 
         var host = await HostComposition.BuildAsync(Settings());
         var offices = host.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered");
-        await offices.CallAsync(Call(PilotAtStructure(director, Outsider), "RentOffice", 1));
+        await offices.CallAsync(Call(PilotAtStructure(director, Outsider), "RentOffice", 1, new PyLong(OutsiderRent)));
         await Assert.ThrowsAnyAsync<Exception>(async () => await offices.CallAsync(Call(PilotAtStructure(member, Outsider), "UnrentOffice", 2)));
         Assert.True(await OfficeActiveAsync(Outsider));
         await offices.CallAsync(Call(PilotAtStructure(director, Outsider), "UnrentOffice", 3));
@@ -477,9 +494,8 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         Assert.Equal(1L, await WrapCountAsync(Outsider));
     }
 
-    /// <summary>The office hangar (CorpSAG1, flag 115) of the corporation at the structure, the reprocessing plant online, and the compression RPC of the host.</summary>
     [PgFact]
-    public async Task A_renewal_reprices_the_office_rent_from_the_structure_profile_not_the_signing_quote()
+    public async Task An_office_renewal_uses_the_current_rent_for_its_saved_access_group()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
         await SeedWorldAsync(source, await SeedPilotAsync("Repriced Renter", Outsider), CorporationRoles.RentOffice, Balance);
@@ -488,14 +504,17 @@ public sealed class StructureOfficeTests : IAsyncLifetime
 
         var host = await HostComposition.BuildAsync(Settings());
         await (host.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered"))
-            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1));
-        await SetRentDueAsync(Outsider);
-
-        // the renter signed at 40 000 ISK; the renewal bill takes the profile's group 0 value (25 000 ISK) at the moment it is opened
-        Assert.True(await WaitForAsync(async () => await ScalarAsync<decimal>(
-            $"SELECT COALESCE((SELECT amount_isk FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills WHERE corporation_id = $1 AND status = 0), -1)", Outsider) == OwnerRent,
-            TimeSpan.FromSeconds(60)));
+            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1, new PyLong(OutsiderRent)));
         await host.ShutdownAsync();
+        const long renewedRent = OutsiderRent + 5_000;
+        await SeedAsync(source, renewedRent, profileOnly: true);
+        await SetRentDueAsync(Outsider);
+        var restarted = await HostComposition.BuildAsync(Settings());
+
+        Assert.True(await WaitForAsync(async () => await ScalarAsync<decimal>(
+            $"SELECT COALESCE((SELECT amount_isk FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills WHERE corporation_id = $1 AND status = 0), -1)", Outsider) == renewedRent,
+            TimeSpan.FromSeconds(60)));
+        await restarted.ShutdownAsync();
 
         Assert.True(await OfficeActiveAsync(Outsider));
         Assert.Equal(Balance - 2 * OutsiderRent, await BalanceAsync(Outsider));
@@ -510,7 +529,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
 
         var host = await HostComposition.BuildAsync(Settings());
         await (host.Registry.Lookup("officeManager") ?? throw new InvalidOperationException("officeManager is not registered"))
-            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1));
+            .CallAsync(Call(PilotAtStructure(renter, Outsider), "RentOffice", 1, new PyLong(OutsiderRent)));
 
         // the unanchoring ended long ago: the structure's next timer removes it (unanchored), as the scheduler would deliver it
         await using (var unanchor = source.CreateCommand($"UPDATE {Schema("EVE_STRUCTURES_SCHEMA")}.structures SET unanchor_ends_ms = 1 WHERE structure_id = $1"))
@@ -571,7 +590,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         Assert.Equal(500L, await ScalarAsync<long>($"SELECT quantity FROM {Schema("EVE_INVENTORY_SCHEMA")}.items WHERE id = $1", veldspar));
 
         // the office is rented: the same call compresses the ore in the office hangar, and the members who may take are told (the result is the compressed stack)
-        await offices.CallAsync(Call(PilotAtStructure(director, Outsider), "RentOffice", 2));
+        await offices.CallAsync(Call(PilotAtStructure(director, Outsider), "RentOffice", 2, new PyLong(OutsiderRent)));
         await compression.CallAsync(Call(PilotAtStructure(director, Outsider), "CompressItemInStructure", 3, new PyLong(veldspar)));
         await host.ShutdownAsync();
 

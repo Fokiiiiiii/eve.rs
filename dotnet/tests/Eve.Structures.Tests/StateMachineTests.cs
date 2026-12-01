@@ -296,10 +296,14 @@ public class StateMachineTests
         Assert.Equal(T0 + 1000 + HullRepairMs, s.StateEndsMs);
     }
 
-    [Fact]
-    public void Fuel_out_samples_a_seven_to_eight_day_abandonment_deadline()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Fuel_out_samples_a_seven_to_eight_day_abandonment_deadline_from_the_shortfall(bool delayed)
     {
-        var s = Do(Working() with { OnlineServices = 0 }, Medium, new FuelOut(), T0, roll: 0);
+        var fuelOut = delayed ? new FuelOut(T0) : new FuelOut();
+        var appliedAt = delayed ? T0 + StructureFuel.HourMs : T0;
+        var s = Do(Working() with { OnlineServices = 0 }, Medium, fuelOut, appliedAt, roll: 0);
         Assert.Equal(UpkeepState.LowPower, s.Upkeep);
         Assert.Equal(T0, s.LowPowerSinceMs);
         Assert.Equal(T0 + AbandonAfterMinMs, s.AbandonAtMs);
@@ -320,7 +324,7 @@ public class StateMachineTests
         Assert.Equal(0, StructureStateMachine.NextDue(abandoned, Medium));
 
         var maxRoll = 1d - 1d / (AbandonAfterMaxMs - AbandonAfterMinMs + 1);
-        var latest = Do(Working() with { OnlineServices = 0 }, Medium, new FuelOut(), T0, maxRoll);
+        var latest = Do(Working() with { OnlineServices = 0 }, Medium, fuelOut, appliedAt, maxRoll);
         Assert.Equal(T0 + AbandonAfterMaxMs, latest.AbandonAtMs);
         Assert.Equal(T0 + AbandonAfterMaxMs, StructureStateMachine.NextDue(latest, Medium));
 

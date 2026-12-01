@@ -1160,6 +1160,10 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         return (result.WarId,result.BillId);
     }
 
+    // The fee is set by the server. Replays of declarations made before it changed retain their original bill.
+    private static bool MatchesWarDeclarationFingerprint(string stored, string current, decimal amount, Func<decimal, string> fingerprint) =>
+        stored == current || (amount == WarDeclarationFeeIsk && stored == fingerprint(100_000_000m));
+
     public Task<(long WarId,long BillId,long DueFiletime,bool Replayed)> CreateWarDeclarationWithOutcomeAsync(
         long corporationId,long declaredByCharacterId,long againstId,long? warHqId,long declaredAtFiletime,
         long startedAtFiletime,long dueFiletime,int billTypeId,decimal amount,long creditorId,string operationKey,
@@ -1171,10 +1175,11 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             billTypeId <= 0 || amount <= 0 || creditorId <= 0 || string.IsNullOrWhiteSpace(operationKey))
             throw new CorporationError("CORPORATION_WAR_DECLARATION_INVALID");
         ArgumentNullException.ThrowIfNull(createWar);
-        var fingerprint = System.Text.Json.JsonSerializer.Serialize(new
+        string Fingerprint(decimal amount) => System.Text.Json.JsonSerializer.Serialize(new
         {
             corporationId,declaredByCharacterId,againstId,warHqId,billTypeId,amount,creditorId
         });
+        var fingerprint = Fingerprint(amount);
         return WriteAsync(async (connection,tx) =>
         {
             await using var corporation = Command(connection,tx,$"SELECT is_npc,deleted FROM {_schema}.corporations WHERE id=$1 FOR UPDATE",corporationId);
@@ -1190,7 +1195,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 {
                     var priorBillId = reader.GetInt64(0);
                     var priorWarId = reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
-                    if (reader.GetString(2) != fingerprint || priorWarId <= 0)
+                    if (priorWarId <= 0 || !MatchesWarDeclarationFingerprint(reader.GetString(2), fingerprint, amount, Fingerprint))
                         throw new CorporationError("CORPORATION_WAR_OPERATION_CONFLICT");
                     return (priorWarId,priorBillId,reader.GetInt64(3),true);
                 }
@@ -1721,10 +1726,11 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             billTypeId <= 0 || amount <= 0 || creditorId <= 0 || string.IsNullOrWhiteSpace(operationKey))
             throw new CorporationError("ALLIANCE_WAR_DECLARATION_INVALID");
         ArgumentNullException.ThrowIfNull(createWar);
-        var fingerprint = System.Text.Json.JsonSerializer.Serialize(new
+        string Fingerprint(decimal amount) => System.Text.Json.JsonSerializer.Serialize(new
         {
             allianceId,declaredByCharacterId,againstId,warHqId,billTypeId,amount,creditorId
         });
+        var fingerprint = Fingerprint(amount);
         return WriteAsync(async (connection,tx) =>
         {
             var alliance = await AllianceAsync(connection,tx,allianceId,true,token);
@@ -1746,7 +1752,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 {
                     var priorBillId = reader.GetInt64(0);
                     var priorWarId = reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
-                    if (reader.GetString(2) != fingerprint || priorWarId <= 0)
+                    if (priorWarId <= 0 || !MatchesWarDeclarationFingerprint(reader.GetString(2), fingerprint, amount, Fingerprint))
                         throw new CorporationError("ALLIANCE_WAR_OPERATION_CONFLICT");
                     return (priorWarId,priorBillId,reader.GetInt64(3),true);
                 }

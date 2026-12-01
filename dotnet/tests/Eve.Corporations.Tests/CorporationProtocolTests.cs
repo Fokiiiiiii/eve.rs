@@ -4286,7 +4286,7 @@ public class CorporationProtocolTests
         Assert.Equal(founder,received.DeclaredByCharacterId);
         Assert.Equal(target.Id,received.AgainstId);
         Assert.Equal(4,received.BillTypeId);
-        Assert.Equal(100_000_000m,received.BillAmount);
+        Assert.Equal(500_000_000m,received.BillAmount);
         Assert.Equal(1000125,received.CreditorId);
 
         var declaredAt = 1_337_000_000_000_000_000L;
@@ -4298,6 +4298,9 @@ public class CorporationProtocolTests
             declaredAt+864_000_000_000L,declaredAt+6_048_000_000_000L,4,100_000_000m,1000125,requestKey,
             static (_,_,_,_) => throw new Xunit.Sdk.XunitException("a replay must not create another relation"));
         Assert.Equal(first,replay);
+        Assert.Equal(first, await rig.Store.CreateWarDeclarationAsync(corp.Id,founder,target.Id,60000001,declaredAt,
+            declaredAt+864_000_000_000L,declaredAt+6_048_000_000_000L,4,500_000_000m,1000125,requestKey,
+            static (_,_,_,_) => throw new Xunit.Sdk.XunitException("a fee change must not create another relation")));
         var bill = Assert.Single(await rig.Store.CorporationBillsAsync(corp.Id));
         Assert.Equal(first.BillId,bill.BillId);
         Assert.Equal(first.WarId,bill.WarId);

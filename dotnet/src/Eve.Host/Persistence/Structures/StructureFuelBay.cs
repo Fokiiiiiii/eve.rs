@@ -18,17 +18,25 @@ public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dog
     public async Task<long> QuantityAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long structureId, CancellationToken cancellationToken) =>
         (await FuelBlocksAsync(connection, transaction, structureId, cancellationToken)).Sum(stack => stack.Quantity);
 
-    public async Task<StructureFuelTake> TakeAsync(
+    public Task<StructureFuelTake> TakeAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         long structureId,
         long quantity,
         bool allowPartial,
+        CancellationToken cancellationToken) =>
+        quantity <= 0
+            ? Task.FromResult(new StructureFuelTake(0, []))
+            : TakeSelectedAsync(connection, transaction, structureId,
+                available => available >= quantity ? quantity : allowPartial ? available : 0, cancellationToken);
+
+    public async Task<StructureFuelTake> TakeSelectedAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        long structureId,
+        Func<long, long> selectQuantity,
         CancellationToken cancellationToken)
     {
-        if (quantity <= 0)
-            return new StructureFuelTake(0, []);
-
         var lockedStacks = new List<Item>();
         foreach (var stack in await FuelBlocksAsync(connection, transaction, structureId, cancellationToken))
         {
@@ -39,11 +47,14 @@ public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dog
         }
 
         var available = lockedStacks.Sum(stack => stack.Quantity);
-        if (!allowPartial && available < quantity)
+        var quantity = selectQuantity(available);
+        if (quantity < 0 || quantity > available)
+            throw new ArgumentOutOfRangeException(nameof(selectQuantity), "Selected fuel must fit the available stock.");
+        if (quantity == 0)
             return new StructureFuelTake(0, []);
 
         var taken = 0L;
-        var remaining = Math.Min(quantity, available);
+        var remaining = quantity;
         var itemChanges = new List<ItemChanged>();
         var fuelChanges = new List<StructureFuelItemChange>();
         var left = lockedStacks.ToDictionary(stack => stack.Id, stack => stack.Quantity);

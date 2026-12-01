@@ -42,12 +42,14 @@ public class StructureFuelTests
         public Task<long> QuantityAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction? transaction, long structureId, CancellationToken cancellationToken) =>
             Task.FromResult(Stock.GetValueOrDefault(structureId));
 
-        public Task<StructureFuelTake> TakeAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, long structureId, long quantity, bool allowPartial, CancellationToken cancellationToken)
+        public Task<StructureFuelTake> TakeAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, long structureId, long quantity, bool allowPartial, CancellationToken cancellationToken) =>
+            TakeSelectedAsync(connection, transaction, structureId, available => quantity <= available ? quantity : allowPartial ? available : 0, cancellationToken);
+
+        public Task<StructureFuelTake> TakeSelectedAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, long structureId,
+            Func<long, long> selectQuantity, CancellationToken cancellationToken)
         {
             var have = Stock.GetValueOrDefault(structureId);
-            if (!allowPartial && have < quantity)
-                return Task.FromResult(new StructureFuelTake(0, []));
-            var taken = Math.Min(have, quantity);
+            var taken = selectQuantity(have);
             Stock[structureId] = have - taken;
             return Task.FromResult(new StructureFuelTake(taken, []));
         }
@@ -172,6 +174,36 @@ public class StructureFuelTests
         Assert.Equal(20, bay.Stock[Structure]);
         Assert.Equal(ServiceState.Offline, (await Services(rig, Structure))[StructureServiceIds.CynoJammer]);
         Assert.Equal(UpkeepState.LowPower, (await rig.Snapshot(Structure)).Upkeep);
+        Assert.Null(await rig.Scheduler.FindAsync(JobKind, $"structure:{Structure}"));
+    }
+
+    [PgFact]
+    public async Task Fuel_catchup_pays_due_cycles_in_time_order_until_the_first_shortfall()
+    {
+        await using var rig = await Rig.Create();
+        const long module = 901;
+        var bay = new FakeBay { Stock = { [Structure] = 2880 + 3 + 50 } };
+        var moduleStates = new FakeModuleStates();
+        var fuel = Fuel(rig, bay, moduleStates);
+        await rig.Working(Structure);
+        await rig.Commit((c, t) => fuel.OnlineAsync(c, t, Structure, StructureServiceIds.CynoJammer));
+        var start = rig.Now;
+        rig.Now += HourMs / 2;
+        Assert.Equal(StructureServiceModuleOutcome.Changed,
+            await rig.Commit((c, t) => fuel.OnlineModuleAsync(c, t, Structure, module, 35892, [StructureServiceIds.Market])));
+
+        await rig.Restart();
+        Fuel(rig, bay, moduleStates);
+        rig.Now = start + 4 * HourMs;
+        await rig.Tick();
+        await rig.Tick();
+
+        // Pay 40 at hour 1 and 2 at hour 1.5. Stop at hour 2, even though later module cycles would fit.
+        Assert.Equal(8, bay.Stock[Structure]);
+        Assert.False(moduleStates.States[module]);
+        var snapshot = await rig.Snapshot(Structure);
+        Assert.Equal(UpkeepState.LowPower, snapshot.Upkeep);
+        Assert.Equal(start + 2 * HourMs, snapshot.LowPowerSinceMs);
         Assert.Null(await rig.Scheduler.FindAsync(JobKind, $"structure:{Structure}"));
     }
 

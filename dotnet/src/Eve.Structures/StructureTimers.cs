@@ -284,7 +284,8 @@ public sealed class StructureTimers
     }
 
     /// <summary>The fuel ran out: every service goes offline and the structure goes into Low Power.</summary>
-    public async Task<StructureTransition?> FuelOutAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken = default)
+    public async Task<StructureTransition?> FuelOutAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
+        CancellationToken cancellationToken = default, long? shortfallAtMs = null)
     {
         var online = (await _store.ServicesAsync(connection, transaction, structureId, cancellationToken))
             .Where(service => service.Value == ServiceState.Online).Select(service => service.Key).ToList();
@@ -293,7 +294,7 @@ public sealed class StructureTimers
         {
             await PublishServiceAsync(connection, transaction, structureId, serviceId, ServiceState.Offline, 0, cancellationToken);
         }
-        return await ApplyAsync(connection, transaction, structureId, new FuelOut(), cancellationToken);
+        return await ApplyAsync(connection, transaction, structureId, new FuelOut(shortfallAtMs), cancellationToken);
     }
 
     /// <summary>

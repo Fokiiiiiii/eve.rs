@@ -180,11 +180,8 @@ public partial class HostServerTests
         public Task<bool> MayRentAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
             Task.FromResult(true);
 
-        public Task<decimal> RentForAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
-            Task.FromResult(rent);
-
-        public Task<decimal?> RenewalRentAsync(long structureId, CancellationToken cancellationToken) =>
-            Task.FromResult<decimal?>(rent);
+        public Task<(decimal Amount, long? GroupId)> RentForAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
+            Task.FromResult<(decimal, long?)>((rent, null));
 
         public Task<bool> MoveOfficeToSafetyAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction,
             StructureOfficeSite site, long corporationId, CancellationToken cancellationToken) => Task.FromResult(true);

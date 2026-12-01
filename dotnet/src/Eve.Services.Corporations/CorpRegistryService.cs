@@ -2044,7 +2044,7 @@ private static int MemberFieldInteger(PyValue value)
               ? $"corporation-war:{corporation.Id}:{actor}:{callId}"
               : Guid.NewGuid().ToString("N");
           var result = await declareWar(new CorpWarDeclarationRequest(
-              corporation.Id,actor,againstId.Value,warHqId,declaredAt,startedAt,dueAt,4,100_000_000m,1_000_125,operationKey),
+              corporation.Id,actor,againstId.Value,warHqId,declaredAt,startedAt,dueAt,4,CorporationStore.WarDeclarationFeeIsk,1_000_125,operationKey),
               call.Cancellation);
           if (result.DueFiletime > 0)
           {

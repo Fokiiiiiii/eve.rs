@@ -712,7 +712,7 @@ private static double RelationshipValue(PyValue value)
             ? $"alliance-war:{allianceId}:{actor}:{callId}"
             : Guid.NewGuid().ToString("N");
         var result = await store.CreateAllianceWarDeclarationAsync(
-            allianceId,actor,againstId,warHqId,declaredAt,startedAt,dueAt,4,100_000_000m,1_000_125,
+            allianceId,actor,againstId,warHqId,declaredAt,startedAt,dueAt,4,CorporationStore.WarDeclarationFeeIsk,1_000_125,
             operationKey,
             async (connection,transaction,billId,token) =>
             {

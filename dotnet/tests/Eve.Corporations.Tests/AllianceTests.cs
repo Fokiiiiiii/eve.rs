@@ -2334,7 +2334,7 @@ public class AllianceTests
             {
                 await rig.Transactions.TransferAsync(connection, transaction,
                     new Eve.Wallet.WalletAccount(actor,1000), new Eve.Wallet.WalletAccount(executorCorp.Id,1000),
-                    200_000_000m, 17, "Test corporation funding", rig.Now,
+                    600_000_000m, 17, "Test corporation funding", rig.Now,
                     $"alliance-war-funding:{actor}", "test_wallet_transfer");
                 await transaction.CommitAsync();
             }
@@ -2420,7 +2420,7 @@ public class AllianceTests
             var bill = Assert.Single(await rig.Store.AllianceBillsAsync(alliance.Id));
             Assert.Equal(billId, bill.BillId);
             Assert.Equal(warId, bill.WarId);
-            Assert.Equal(100_000_000m, bill.AmountIsk);
+            Assert.Equal(500_000_000m, bill.AmountIsk);
             Assert.Equal(alliance.Id, bill.DebtorId);
             Assert.Equal(1_000_125, bill.CreditorId);
 
@@ -2441,7 +2441,7 @@ public class AllianceTests
                 Session = session, Method = "GetBillBalance", Args = []
             });
             var beforeBalance = await rig.Transactions.AccountBalanceAsync(new Eve.Wallet.WalletAccount(executorCorp.Id,1000));
-            Assert.True(beforeBalance is > 100_000_000m);
+            Assert.True(beforeBalance is > 500_000_000m);
             Assert.Equal(new Eve.Marshal.PyInt((long)beforeBalance!.Value),balance);
             await Assert.ThrowsAnyAsync<Exception>(() => service.CallAsync(new Eve.Services.ServiceCall
             {
@@ -2458,7 +2458,7 @@ public class AllianceTests
                 Session = session, Method = "GetBillBalance", Args = []
             });
             var afterBalance = await rig.Transactions.AccountBalanceAsync(new Eve.Wallet.WalletAccount(executorCorp.Id,1000));
-            Assert.Equal(100_000_000m, beforeBalance.Value - afterBalance!.Value);
+            Assert.Equal(500_000_000m, beforeBalance.Value - afterBalance!.Value);
             Assert.Equal(new Eve.Marshal.PyInt((long)afterBalance.Value),afterPayment);
         }
         finally

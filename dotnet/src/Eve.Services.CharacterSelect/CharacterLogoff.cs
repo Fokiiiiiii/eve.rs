@@ -44,8 +44,8 @@ public sealed class CharacterLogoff(
         foreach (var hook in entryHooks)
             await hook.OnCharacterLoggedOffAsync(session, characterId, cancellationToken);
         online.Leave(session.SessionId);
-        // The client combines the role masks with bitwise OR while applying the location change.
-        session.Change([.. CharacterAttributes.Select(name => (name, (PyValue)PyNone.Instance)),
+        // The client clears its own state during ProcessSessionReset after the successful RPC reply.
+        session.ChangeLocally([.. CharacterAttributes.Select(name => (name, (PyValue)PyNone.Instance)),
             .. CorporationRoleAttributes.Select(name => (name, (PyValue)new PyLong(0)))]);
         return true;
     }

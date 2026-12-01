@@ -1,5 +1,4 @@
 using Eve.Characters;
-using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 
@@ -7,7 +6,7 @@ namespace Eve.Services.CharacterSelect.Tests;
 
 /// <summary>
 /// Logging the character off to the selection screen (<c>userSvc.UserLogOffCharacter</c>): the session drops the character
-/// in one session change, the logoff time is recorded, the character is no longer online, the entry hooks give up their
+/// without sending a session change, the logoff time is recorded, the character is no longer online, the entry hooks give up their
 /// state first, and the connection stays open to select a character again.
 /// </summary>
 public class CharacterLogoffTests
@@ -40,15 +39,8 @@ public class CharacterLogoffTests
     private static CharacterLogoff LogoffFor(Harness h, IReadOnlyList<ICharacterEntryHook> hooks) =>
         new(h.Characters, h.Online, hooks, () => Harness.ClockUnixMs);
 
-    private static List<SessionChange> ChangesOf(PyValue packet)
-    {
-        var payload = (PyTuple)((PyTuple)((PyObject)packet).Args).Items[4];
-        var dict = (PyDict)((PyTuple)payload.Items[1]).Items[1];
-        return [.. dict.Entries.Select(e => new SessionChange(JsSemantics.StringValue(e.Key)!, ((PyTuple)e.Value).Items[0], ((PyTuple)e.Value).Items[1]))];
-    }
-
     [PgFact]
-    public async Task Logging_off_unbinds_the_session_in_one_change_and_records_the_logoff_time()
+    public async Task Logging_off_clears_the_server_session_without_sending_a_session_change()
     {
         await using var h = await Harness.CreateAsync();
         var (session, sink) = await h.LoginAsync("logoff-pilot");
@@ -57,22 +49,30 @@ public class CharacterLogoffTests
         string[] roleMasks = ["corprole", "rolesAtAll", "rolesAtHQ", "rolesAtBase", "rolesAtOther"];
         foreach (var roleMask in roleMasks)
             session.Set(roleMask, new PyLong(8));
+        var userId = session.UserId;
+        Assert.NotNull(session.GetInt("stationid"));
+        Assert.NotNull(session.GetInt("solarsystemid2"));
+        var observed = new List<(long? CharacterId, long? StationId, IReadOnlyList<string> Names)>();
+        session.AttributesChanged += (changed, names) =>
+            observed.Add((changed.CharacterId, changed.GetInt("stationid"), names));
         sink.Sent.Clear();
 
         Assert.True(await LogoffFor(h, []).LogOffAsync(session, CancellationToken.None));
 
         Assert.Null(session.CharacterId);
+        Assert.Null(session.GetInt("stationid"));
+        Assert.Null(session.GetInt("solarsystemid2"));
+        Assert.Equal(userId, session.UserId);
         Assert.False(h.Online.IsOnline(id));
-        var packet = Assert.Single(sink.Sent);
-        var changes = ChangesOf(packet);
-        Assert.Equal(PyNone.Instance, changes.Single(change => change.Name == "charid").New);
-        Assert.Equal(PyNone.Instance, changes.Single(change => change.Name == "solarsystemid2").New);
-        Assert.DoesNotContain(changes, change => change.Name == "userid");
+        Assert.Empty(sink.Sent);
+        var change = Assert.Single(observed);
+        Assert.Null(change.CharacterId);
+        Assert.Null(change.StationId);
+        Assert.Contains("charid", change.Names);
+        Assert.Contains("solarsystemid2", change.Names);
+        Assert.DoesNotContain("userid", change.Names);
         foreach (var roleMask in roleMasks)
-        {
-            Assert.Equal(new PyLong(0), Assert.Single(changes, change => change.Name == roleMask).New);
             Assert.Equal(new PyLong(0), session.Get(roleMask));
-        }
         var saved = await h.Characters.GetAsync(id);
         Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(Harness.ClockUnixMs), saved!.LastLogoffAt);
     }

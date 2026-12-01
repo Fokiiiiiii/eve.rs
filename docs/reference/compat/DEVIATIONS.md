@@ -1765,8 +1765,12 @@ Sources. The wiki: "Pochven" (https://wiki.eveuniversity.org/Pochven, fetched 20
   the selection screen (`eve/client/script/parklife/gameui.py:493-502`: `DoCharacterLogoff` activates the `charsel` view). The
   character now leaves the game as it does on a change of character: every entry hook gives up its state (a pilot in
   space, the guest entry, the dogma sync), `characters.last_logoff_at` is written, the character is no longer online,
-  and the session drops the attributes that selecting it set, in one session change. The connection stays open, and
-  the character can be selected again. The reference also persists the station and system from the session; eve.rs
+  and the server session drops the attributes that selecting it set without sending a session change packet. EveJS also
+  clears its server session with notifications disabled (`server/src/services/_shared/sessionDisconnect.js:451-457`).
+  The client resets its own character state after the successful reply (`gameui.py:476-502`, `eveSessions.py:286-290`).
+  A remote change that clears both character and location invokes Crimewatch without a location (`crimewatchSvc.py:94-96`)
+  and queues chat room cleanup that can outlive the XMPP connection (`xmppchatsvc.py:149-172`). The connection stays open
+  and the character can be selected again. The reference also persists the station and system from the session; eve.rs
   does not rewrite them, because the ships code already writes them on every dock, undock and warp
   (`CharacterShips.Space.cs`), so the stored state is the same. A session with no character is answered True, as the
   reference answers. Status: decided (slice D). Tests: `CharacterLogoffTests` (PostgreSQL), live

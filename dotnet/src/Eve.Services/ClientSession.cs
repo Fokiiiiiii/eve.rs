@@ -366,7 +366,14 @@ private Action<string>? _disconnectClient;
     /// actually change are announced to it in one <c>SessionChangeNotification</c>, in the order given; the others
     /// are the server's own. Returns what was announced.
     /// </summary>
-    public IReadOnlyList<SessionChange> Change(params (string Name, PyValue Value)[] values)
+    public IReadOnlyList<SessionChange> Change(params (string Name, PyValue Value)[] values) =>
+        Change(notifyClient: true, values);
+
+    /// <summary>Updates session attributes and informs server observers without sending a packet to the client.</summary>
+    public void ChangeLocally(params (string Name, PyValue Value)[] values) =>
+        Change(notifyClient: false, values);
+
+    private IReadOnlyList<SessionChange> Change(bool notifyClient, (string Name, PyValue Value)[] values)
     {
         List<SessionChange> announced = [];
         List<string> changed = [];
@@ -379,7 +386,7 @@ private Action<string>? _disconnectClient;
                 if (!Equals(old, value))
                 {
                     changed.Add(name);
-                    if (SessionAttributes.ClientVisible.Contains(name))
+                    if (notifyClient && SessionAttributes.ClientVisible.Contains(name))
                         announced.Add(new SessionChange(name, old, value));
                 }
             }

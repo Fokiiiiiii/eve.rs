@@ -109,11 +109,14 @@ public sealed partial class CharacterShips
         }
         var bay = (await items.InContainerAsync(shipId, cancellationToken)).Where(i => i.Flag == DroneBayFlag).ToList();
         var reserved = new List<Item>();
-        foreach (var id in stillOut.Where(id => id != droneId))
+        if (stillOut.Count > 0)
         {
-            if (await items.GetAsync(id, cancellationToken) is { } other && other.OwnerId == characterId && other.LocationId == solarSystemId && other.Flag == InSpaceFlag)
+            var rows = (await items.GetManyAsync(stillOut.Where(id => id != droneId), cancellationToken)).ToDictionary(item => item.Id);
+            // Sum in the caller's order, just as when each reservation was read individually.
+            foreach (var id in stillOut)
             {
-                reserved.Add(other);
+                if (rows.TryGetValue(id, out var other) && other.OwnerId == characterId && other.LocationId == solarSystemId && other.Flag == InSpaceFlag)
+                    reserved.Add(other);
             }
         }
         var required = ItemVolumes.Of(drone, type.GroupId, ItemVolumeOf(type));

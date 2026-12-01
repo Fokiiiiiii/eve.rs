@@ -70,6 +70,65 @@ public sealed class StructureControlTests
         Assert.Equal(count, sim.Heard.Count);
     }
 
+    private sealed class CountedInput(byte[] bytes) : global::System.Buffers.MemoryManager<byte>
+    {
+        public ReadOnlyMemory<byte> Payload => CreateMemory(bytes.Length);
+        public int Reads { get; private set; }
+        public override Span<byte> GetSpan() { Reads++; return bytes; }
+        public override global::System.Buffers.MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+        public override void Unpin() { }
+        protected override void Dispose(bool disposing) { }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Target_events_read_the_input_once_and_keep_the_dogma_and_plain_envelopes(bool observer)
+    {
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var session = Docked(new Sink());
+        if (observer)
+            await space.SetStructureObserverAsync(session, System, Structure, 20, true, controlLeaseGeneration: 1);
+        else
+            space.EnterPilotForTest(session, 20, 501, 1, System);
+
+        void Deliver(PyValue args)
+        {
+            using var input = new CountedInput(MarshalCodec.Encode(args));
+            sim.Deliver(new SimNotify(7, "OnTarget", "shipid", input.Payload));
+            Assert.Equal(1, input.Reads);
+        }
+        var added = Py.Tuple(new PyStr("add"), new PyLong(Structure));
+        var lost = Py.Tuple(new PyStr("otherlost"), new PyLong(Structure), new PyStr("Exploding"));
+        Deliver(added);
+        if (!observer)
+        {
+            var target = new HackableTarget(Structure, System, 1, false);
+            Assert.Equal("ANALYZER_RANGE_UNAVAILABLE", await space.AnalyzerStartRefusalAsync(session, target, 0, CancellationToken.None));
+        }
+        Deliver(lost);
+        Deliver(Py.Tuple());
+        Deliver(PyNone.Instance);
+
+        var events = Events.Of(session);
+        Assert.Equal(["OnMultiEvent", "OnTarget", "OnTarget", "OnTarget"], events.Select(e => e.Name));
+        Assert.Equal("clientID", events[0].IdType);
+        var timed = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(Assert.Single(events[0].Args)).Items));
+        var targetEvent = Assert.IsType<PyTuple>(timed.Items[0]);
+        Assert.Equal("OnTarget", JsSemantics.StringValue(targetEvent.Items[0]));
+        Assert.Equal("add", JsSemantics.StringValue(targetEvent.Items[1]));
+        Assert.Equal(Structure, Events.Number(targetEvent.Items[2]));
+        Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(0)), timed.Items[1]);
+        Assert.All(events.Skip(1), notice => Assert.Equal("shipid", notice.IdType));
+        Assert.Equal(3, events[1].Args.Length);
+        Assert.Equal("otherlost", JsSemantics.StringValue(events[1].Args[0]));
+        Assert.Equal(Structure, Events.Number(events[1].Args[1]));
+        Assert.Equal("Exploding", JsSemantics.StringValue(events[1].Args[2]));
+        Assert.Empty(events[2].Args);
+        Assert.Empty(events[3].Args);
+    }
+
     [Fact]
     public async Task Docked_controller_queries_structure_health_without_a_personal_ship_in_space()
     {

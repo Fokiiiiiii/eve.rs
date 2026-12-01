@@ -1068,22 +1068,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
     }
 
-    private void TrackTargetingNotification(SimNotify notify)
+    private void TrackTargetingNotification(SimNotify notify, PyTuple args, string? action)
     {
-        if (notify.Name != "OnTarget"
-            || MarshalCodec.Decode(notify.Args.ToArray()) is not PyTuple tuple
-            || tuple.Items.Count == 0)
-        {
-            return;
-        }
-
         // SimNotify contains positional arguments only. ClientSession adds the
         // Macho notification envelope after this simulator callback.
-        var args = tuple;
-        var action = JsSemantics.StringValue(args.Items[0]);
-        if (action is null)
-            return;
-
         switch (action)
         {
             case "add" when args.Items.Count > 1 && TryTargetId(args.Items[1], out var targetId):
@@ -1259,9 +1247,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimNotify notify when _pilots.TryGetValue(notify.SessionId, out var pilot):
                     TrackWarpArrival(notify, pilot);
-                    TrackTargetingNotification(notify);
                     RecordKillmailDamage(notify, pilot);
-                    Forward(pilot.Session, notify);
+                    Forward(pilot.Session, notify, trackTarget: true);
                     TrackHackingReach(notify, pilot);
                     RecordNpcCombatTimer(notify, pilot);
                     break;
@@ -1498,18 +1485,22 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
     }
 
-    private void Forward(ClientSession session, SimNotify notify)
+    private void Forward(ClientSession session, SimNotify notify, bool trackTarget = false)
     {
-        var args = MarshalCodec.Decode(notify.Args.ToArray()) is PyTuple tuple ? tuple.Items : [];
-        if (notify.Name == "OnTarget" && TryTargetDogmaEvent(notify, out var targetEvent, out var targetArgs))
+        var tuple = MarshalCodec.Decode(notify.Args) as PyTuple;
+        var args = tuple?.Items ?? [];
+        if (notify.Name == "OnTarget" && tuple is { Items.Count: > 0 })
         {
-            var action = targetArgs.Items.Count > 0 ? JsSemantics.StringValue(targetArgs.Items[0]) : null;
-            var reason = targetArgs.Items.Count > 2 ? JsSemantics.StringValue(targetArgs.Items[2]) : null;
+            var action = JsSemantics.StringValue(args[0]);
+            if (trackTarget)
+                TrackTargetingNotification(notify, tuple, action);
+            var reason = args.Count > 2 ? JsSemantics.StringValue(args[2]) : null;
             // TQ sends only the exploding locker's "otherlost" event as a plain
             // notification. The other target events are Dogma events batched
             // through OnMultiEvent for godma.OnMultiEvent to dispatch.
             if (action != "otherlost" || reason != "Exploding")
             {
+                var targetEvent = Py.Tuple([new PyStr("OnTarget"), .. args]);
                 session.SendNotification("OnMultiEvent", "clientID", new PyList(
                     [Py.Tuple(targetEvent, new PyLong(FileTimeNow()))]));
                 return;
@@ -1517,20 +1508,6 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
         session.SendNotification(notify.Name, notify.IdType, [.. args]);
         if (!IsStructureObserver(session) && (notify.Name == "SetState" || notify.Name == "DoDestinyUpdate" && args.Any(HasBallparkState))) ReplayTetherFx(session);
-    }
-
-    private static bool TryTargetDogmaEvent(SimNotify notify, out PyTuple targetEvent, out PyTuple targetArgs)
-    {
-        targetEvent = new PyTuple([]);
-        targetArgs = new PyTuple([]);
-        if (MarshalCodec.Decode(notify.Args.ToArray()) is not PyTuple values || values.Items.Count == 0)
-        {
-            return false;
-        }
-
-        targetArgs = values;
-        targetEvent = Py.Tuple([new PyStr("OnTarget"), .. values.Items]);
-        return true;
     }
 
     private static void Forward(ClientSession session, SimServiceNotify notify)

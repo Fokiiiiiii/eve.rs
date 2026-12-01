@@ -72,7 +72,7 @@ public class DroneBayTests
         const int system = 30000142;
         var (c, drones) = await WithDronesAsync(rig, quantity: 100_001);
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(
-            c.CharacterId, drones, Rig.Station, c.ShipId, CharacterShips.DroneBayFlag, 100_000));
+            c.CharacterId, drones, Rig.Station, c.ShipId, CharacterShips.DroneBayFlag, 99_998));
 
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
@@ -82,11 +82,16 @@ public class DroneBayTests
         }
 
         var returning = await rig.GiveAsync(c.CharacterId, Hobgoblin, location: system, flag: 0);
+        var first = await rig.GiveAsync(c.CharacterId, Hobgoblin, location: system, flag: 0);
+        var second = await rig.GiveAsync(c.CharacterId, Hobgoblin, location: system, flag: 0);
         var refusal = Assert.IsType<DroneBayFull>(await rig.Ships.ScoopDroneAsync(
-            c.CharacterId, c.ShipId, returning, system, [drones]));
+            c.CharacterId, c.ShipId, returning, system, [second, drones, returning, first]));
 
         Assert.Equal((Hobgoblin, 0d, 5d), (refusal.TypeId, refusal.Available, refusal.Volume));
         Assert.Equal((system, CharacterShips.InSpaceFlag), ((await rig.Items.GetAsync(returning))!.LocationId, (await rig.Items.GetAsync(returning))!.Flag));
+        var scooped = Assert.IsType<DroneScooped>(await rig.Ships.ScoopDroneAsync(
+            c.CharacterId, c.ShipId, returning, system, [returning, drones, first]));
+        Assert.Equal((c.ShipId, CharacterShips.DroneBayFlag), (scooped.Change.After.LocationId, scooped.Change.After.Flag));
     }
 
 

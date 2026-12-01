@@ -39,8 +39,8 @@ public sealed partial class FleetManagerService(
         var (fleetId, snapshot, _) = context.Value;
         var members = snapshot.Members.Select(member => member.CharacterId).ToHashSet();
         var added = Ids(call.Arg(0));
-        var favorites = Ids(call.Arg(1));
-        var watchlist = favorites.Concat(added).Where(members.Contains).Distinct().Take(100).ToArray();
+        var watchlist = call.Args.Count >= 2 && call.Arg(1) is PyNone ? [] :
+            Ids(call.Arg(1)).Concat(added).Where(members.Contains).Distinct().Take(100).ToArray();
         SetWatchlist(call.Session, WatchlistSessionKey, watchlist);
         return PyBool.True;
     }
@@ -53,7 +53,8 @@ public sealed partial class FleetManagerService(
         var (fleetId, snapshot, _) = context.Value;
         var members = snapshot.Members.Select(member => member.CharacterId).ToHashSet();
         var removed = WatchlistId(call.Arg(0));
-        var remaining = Ids(call.Arg(1)).Where(id => id != removed && members.Contains(id)).Distinct().Take(100).ToArray();
+        var remaining = call.Args.Count >= 2 && call.Arg(1) is PyNone ? [] :
+            Ids(call.Arg(1)).Where(id => id != removed && members.Contains(id)).Distinct().Take(100).ToArray();
         SetWatchlist(call.Session, WatchlistSessionKey, remaining);
         return PyBool.True;
     }

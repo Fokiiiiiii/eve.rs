@@ -3,6 +3,8 @@ using Eve.Content;
 using Eve.Services;
 using Eve.Data;
 using Eve.Events;
+using Eve.Macho;
+using Eve.Marshal;
 using Eve.Scheduler;
 using Eve.Services.Space.Scanning;
 using Eve.Services.Space.Sites;
@@ -109,6 +111,36 @@ public sealed class ScanResultWarpTests
 {
     private const int System = 30_000_001;
     private static readonly double[] SitePlace = [1.0e9, 2.0e9, 3.0e9];
+
+    [Fact]
+    public async Task A_ship_bookmark_uses_only_the_callers_perfect_scan_position()
+    {
+        using var space = new SpaceSessions(new FakeSim(), null!, null!, null!, null!, () => 0);
+        var saved = new List<ScanBookmarkTarget>();
+        var service = new BeyonceService(space, () => 0)
+        {
+            ScanSites = NoCosmicSites.Instance,
+            SaveBookmarkScanResult = (_, target, _, _, _, _, _) =>
+            {
+                saved.Add(target);
+                return ValueTask.FromResult<PyValue>(new PyLong(123));
+            },
+        };
+        var session = new ClientSession { CharacterId = 1 };
+        session.Set("solarsystemid", new PyInt(System));
+        var call = new ServiceCall { Method = "BookmarkScanResult", Session = session,
+            Args = [new PyInt(System), new PyWString("Ship"), new PyStr(""), new PyLong(55), new PyInt(1), new PyInt(0)] };
+        var ship = new ScanResultRow(55, 4, 6, 606, 0, 55, 1, SitePlace, 0, true);
+        space.WarpAuthority.Record(new ClientSession { CharacterId = 2 }, System, [ship]);
+        space.WarpAuthority.Record(session, System, [ship with { Perfect = false, Certainty = 0.5 }]);
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.BookmarkScanResult(call).AsTask());
+        Assert.Equal("BookmarkNotAvailable", error.Error.UserErrorMessage);
+        Assert.Empty(saved);
+
+        space.WarpAuthority.Record(session, System, [ship]);
+        Assert.Equal(new PyLong(123), await service.BookmarkScanResult(call));
+        Assert.Equal(new ScanBookmarkTarget(System, SitePlace[0], SitePlace[1], SitePlace[2]), Assert.Single(saved));
+    }
 
     [Fact]
     public void A_site_is_warped_to_by_its_code_in_any_case_and_only_in_the_system_it_was_scanned_in()

@@ -164,7 +164,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
         var owner = IdOf(call.Arg(1)) ?? 0;
         await MutateAccessAsync(call, owner, scope);
         await RequireOwnedAsync(scope, owner, fittingId);
-        var (name, description) = SavedFittingRules.Normalize(JsSemantics.PlainText(call.Arg(2)), JsSemantics.PlainText(call.Arg(3)));
+        var (name, description) = SavedFittingRules.Normalize(JsSemantics.StringValue(call.Arg(2)), JsSemantics.StringValue(call.Arg(3)));
         if (name.Length == 0)
         {
             throw Refusal("FITTING_NAME_REQUIRED");
@@ -248,8 +248,8 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
     {
         var fields = Fields(value).ToDictionary(entry => JsSemantics.StringValue(entry.Key) ?? "", entry => entry.Value);
         var (name, description) = SavedFittingRules.Normalize(
-            fields.TryGetValue("name", out var n) ? JsSemantics.PlainText(n) : "",
-            fields.TryGetValue("description", out var d) ? JsSemantics.PlainText(d) : "");
+            fields.TryGetValue("name", out var n) ? JsSemantics.StringValue(n) : "",
+            fields.TryGetValue("description", out var d) ? JsSemantics.StringValue(d) : "");
         var items = (fields.TryGetValue("fitData", out var data) ? data : PyNone.Instance) switch { PyTuple t => t.Items, PyList l => l.Items, _ => [] };
         if (items.Count > 500)
         {

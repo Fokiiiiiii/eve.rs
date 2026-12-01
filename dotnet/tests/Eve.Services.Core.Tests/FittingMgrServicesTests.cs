@@ -130,6 +130,27 @@ public sealed class FittingMgrServicesTests : IAsyncLifetime
         new() { Method = method, Args = args, Session = session };
 
     [FittingPgFact]
+    public async Task Wide_text_survives_single_save_bulk_save_and_rename()
+    {
+        var (store, _, calls) = await SetUpAsync();
+        var session = SessionOf(new Sink(), Character);
+        IService service = new CharFittingMgrService(calls);
+        var owner = new PyInt(Character);
+        static PyValue Draft(string name) => Py.KeyVal(
+            ("name", new PyWString(name)), ("description", new PyWString("Range ±5 AU")),
+            ("shipTypeID", new PyInt(Tengu)), ("fitData", new PyList([FittingRow()])));
+        var id = await service.CallAsync(Call("SaveFitting", session, owner, Draft("Survey α")));
+        await service.CallAsync(Call("SaveManyFittings", session, owner, new PyDict([new(new PyInt(-1), Draft("Survey β"))])));
+        var saved = await store.ListAsync(FittingOwnerScope.Character, Character);
+        Assert.Equal(new[] { "Survey α", "Survey β" }, saved.Select(fit => fit.Draft.Name).Order());
+        Assert.All(saved, fit => Assert.Equal("Range ±5 AU", fit.Draft.Description));
+
+        await service.CallAsync(Call("UpdateNameAndDescription", session, id, owner, new PyWString("Survey γ"), new PyWString("Range ±2 AU")));
+        var renamed = Assert.Single(await store.ListAsync(FittingOwnerScope.Character, Character), fit => fit.Draft.Name == "Survey γ");
+        Assert.Equal("Range ±2 AU", renamed.Draft.Description);
+    }
+
+    [FittingPgFact]
     public async Task A_character_saves_lists_renames_and_deletes_its_fittings_and_is_told_of_each_change()
     {
         var (_, host, calls) = await SetUpAsync();

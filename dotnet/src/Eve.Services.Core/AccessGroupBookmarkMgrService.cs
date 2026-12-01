@@ -163,7 +163,8 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
         var folderId = Integral(call.Arg(1)) ?? 0;
         var newFolderId = Integral(call.Arg(5)) ?? folderId;
         var updated = await store.UpdateBookmarkAsync(Character(call), bookmarkId, folderId, Text(call.Arg(2)), Text(call.Arg(3)),
-            OptionalPositive(call.Arg(4)), newFolderId, Truthy(call.Arg(6)), await Lists(call), call.Cancellation);
+            OptionalPositive(call.Arg(4)), newFolderId, Truthy(call.Arg(6)) ? (int)(Integral(call.Arg(7)) ?? 0) : null,
+            await Lists(call), call.Cancellation);
         if (newFolderId == folderId)
         {
             await Publish(call, folderId, Update(folderId, "bookmarksUpdated", new PyList([BookmarkPayload(updated)])));

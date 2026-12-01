@@ -12,6 +12,31 @@ public sealed class AccessGroupBookmarkMgrTests
     private static readonly BookmarkTarget Station = new(60000001, 1529, 30000142);
 
     [PgFact]
+    public async Task Editing_expiry_persists_the_selected_duration_from_the_edit_time()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var service = Service(rig, _ => Station);
+        var session = Session();
+        var folder = await DefaultFolderAsync(rig);
+        var bookmark = await rig.Store.CreateBookmarkAsync(CharacterId, folder, Station, "Location", "", BookmarkRules.ExpiryNone, null);
+        async Task<long?> Edit(bool edit, int mode)
+        {
+            rig.Now += 1_000;
+            await Call(service, session, "UpdateBookmark", new PyLong(bookmark.BookmarkId), new PyLong(folder),
+                new PyStr("Location"), new PyStr(""), PyNone.Instance, new PyLong(folder), PyValue.Of(edit), new PyInt(mode));
+            return Assert.Single((await rig.Reopen().ActiveAsync(CharacterId)).Bookmarks).ExpiryMs;
+        }
+
+        foreach (var (mode, hours) in new[] { (BookmarkRules.Expiry4Hours, 4), (BookmarkRules.Expiry24Hours, 24), (BookmarkRules.Expiry2Days, 48) })
+        {
+            var expiry = await Edit(true, mode);
+            Assert.Equal(rig.Now + hours * 3_600_000L, expiry);
+            Assert.Equal(expiry, await Edit(false, BookmarkRules.ExpiryNone));
+        }
+        Assert.Null(await Edit(true, BookmarkRules.ExpiryNone));
+    }
+
+    [PgFact]
     public async Task The_active_bookmarks_answer_is_three_lists_folders_bookmarks_and_subfolders()
     {
         await using var rig = await Rig.CreateAsync();

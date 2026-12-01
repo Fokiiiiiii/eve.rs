@@ -199,9 +199,9 @@ public sealed class SharedFolderTests
         var deleted = await rig.Store.DeleteBookmarksAsync(Carol, folder, [mine.BookmarkId, theirs.BookmarkId], user);
         Assert.Equal([mine.BookmarkId], deleted);
 
-        var denied = await Assert.ThrowsAsync<BookmarkError>(() => rig.Store.UpdateBookmarkAsync(Carol, theirs.BookmarkId, folder, "x", "", null, folder, false, user));
+        var denied = await Assert.ThrowsAsync<BookmarkError>(() => rig.Store.UpdateBookmarkAsync(Carol, theirs.BookmarkId, folder, "x", "", null, folder, null, user));
         Assert.Equal("FolderAccessDenied", denied.Code);
-        var edited = await rig.Store.UpdateBookmarkAsync(Dan, theirs.BookmarkId, folder, "edited", "", null, folder, false, manager);
+        var edited = await rig.Store.UpdateBookmarkAsync(Dan, theirs.BookmarkId, folder, "edited", "", null, folder, null, manager);
         Assert.Equal("edited", edited.Memo);
         Assert.Equal([theirs.BookmarkId], await rig.Store.DeleteBookmarksAsync(Dan, folder, [theirs.BookmarkId], manager));
     }

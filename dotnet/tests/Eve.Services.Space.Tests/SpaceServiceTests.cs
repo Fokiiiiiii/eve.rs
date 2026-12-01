@@ -5637,6 +5637,11 @@ public class SpaceServiceTests
                 Set(new PyLong(member.CharacterId), new PyLong(outsider.CharacterId))));
             Assert.Empty(((PyList)session.Get("fleetWatchlist")!).Items);
 
+            Assert.Equal(PyBool.True, await Call("AddToWatchlist", new PyList([new PyLong(member.CharacterId)]), PyNone.Instance));
+            Assert.Empty(((PyList)session.Get("fleetWatchlist")!).Items);
+            Assert.Equal(PyBool.True, await Call("RemoveFromWatchlist", new PyLong(member.CharacterId), PyNone.Instance));
+            Assert.Empty(((PyList)session.Get("fleetWatchlist")!).Items);
+
             async Task AssertRefused(string method, params PyValue[] args)
             {
                 var error = await Assert.ThrowsAsync<MachoWrappedException>(async () => await Call(method,args));

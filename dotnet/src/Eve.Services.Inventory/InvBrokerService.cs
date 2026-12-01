@@ -997,9 +997,12 @@ public sealed partial class InvBrokerService(
     public async ValueTask<PyValue> GetContainerContents(ServiceCall call)
     {
         var context = ContextOf(call);
-        if (context is null)
+        if (context is null || (call.Args.Count > 0 && context.Kind is Kind.Hangar or Kind.Space))
         {
             if (IdOf(call.Arg(0)) is not { } itemId)
+                return InventoryWire.Rowset([]);
+            if (context is not null && DockedLocationOf(call.Session) is { } docked
+                && IdOf(call.Arg(1)) is { } requested && requested != docked)
                 return InventoryWire.Rowset([]);
             context = await ContainerContentsContextAsync(call.Session, itemId, call.Cancellation);
         }
@@ -1261,12 +1264,19 @@ public sealed partial class InvBrokerService(
     [Method("IsMyItemAtDockableLocation")]
     public async ValueTask<PyValue> IsMyItemAtDockableLocation(ServiceCall call)
     {
-        if (call.Session.CharacterId is not { } character || IdOf(call.Arg(0)) is not { } itemId
-            || await items.GetAsync(itemId, call.Cancellation) is not { OwnerId: var owner, LocationId: var location }
-            || owner != character || stations.Get(location) is null)
+        if (call.Session.CharacterId is not { } character || IdOf(call.Arg(0)) is not { } dockable
+            || (DockedLocationOf(call.Session) != dockable && stations.Get(dockable) is null)
+            || InventoryItemId(call.Arg(1) is PyObject row ? row.Args : call.Arg(1)) is not { } itemId
+            || await items.GetAsync(itemId, call.Cancellation) is not { } item || item.OwnerId != character)
             return PyBool.False;
-        var askedLocation = IdOf(call.Arg(1));
-        return askedLocation is null || stations.Get(askedLocation.Value) is null || askedLocation == location ? PyBool.True : PyBool.False;
+        var seen = new HashSet<long> { itemId };
+        while (item.LocationId != dockable)
+        {
+            if (!seen.Add(item.LocationId) || await items.GetAsync(item.LocationId, call.Cancellation) is not { } parent)
+                return PyBool.False;
+            item = parent;
+        }
+        return PyBool.True;
     }
 
     private async Task<Item[]> CustomsContentsAsync(long officeId, long character, CancellationToken cancellationToken) =>

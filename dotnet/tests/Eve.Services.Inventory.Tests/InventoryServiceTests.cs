@@ -417,7 +417,8 @@ public class InvBrokerTests
 
         var stationItems = Rows(await rig.CallAsync(session, "ListStationItems", null, new PyLong(Rig.Station)));
         Assert.Contains(stationItems, row => PackedItemId(row) == ship);
-        Assert.Equal(PyBool.True, await rig.CallAsync(session, "IsMyItemAtDockableLocation", null, new PyLong(ship), new PyLong(Rig.Station)));
+        Assert.Equal(PyBool.True, await rig.CallAsync(session, "IsMyItemAtDockableLocation", null, new PyLong(Rig.Station),
+            Assert.Single(stationItems, row => PackedItemId(row) == ship)));
 
         var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
         var nested = Rows(await rig.CallAsync(session, "ListIncludingContainers", inventory));
@@ -581,7 +582,8 @@ public class InvBrokerTests
 
         var stationItems = Rows(await rig.CallAsync(session, "ListStationItems", null, new PyLong(Rig.Station)));
         Assert.Contains(stationItems, row => PackedItemId(row) == ship);
-        Assert.Equal(PyBool.True, await rig.CallAsync(session, "IsMyItemAtDockableLocation", null, new PyLong(ship), new PyLong(Rig.Station)));
+        Assert.Equal(PyBool.True, await rig.CallAsync(session, "IsMyItemAtDockableLocation", null, new PyLong(Rig.Station),
+            Assert.Single(stationItems, row => PackedItemId(row) == ship)));
 
         var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
         var includingContainers = Rows(await rig.CallAsync(session, "ListIncludingContainers", inventory));
@@ -796,6 +798,45 @@ public class InvBrokerTests
         var packed = (PyPackedRow)await rig.CallAsync(session, "GetSelfInvItem", hangar);
         var fields = packed.Fields().ToDictionary(f => f.Key, f => f.Value);
         Assert.Equal((new PyInt(1), new PyInt(0)), (fields["stacksize"], fields["singleton"])); // a quantity of one is not a singleton here
+    }
+
+    [PgFact]
+    public async Task Delivery_checks_the_stored_item_and_parent_locations_instead_of_the_client_row()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var ship = await rig.AddAsync(Rig.Cockroach, Rig.Character, Rig.Station, singleton: true);
+        var container = await rig.AddAsync(3293, Rig.Character, ship, flag: 5, singleton: true);
+        var cargo = await rig.AddAsync(Rig.Tritanium, Rig.Character, container, flag: 5);
+        var foreign = await rig.AddAsync(Rig.Tritanium, Rig.Character + 1, container, flag: 5);
+        var session = Rig.Session();
+        Task<PyValue> Check(long id, long station) => rig.CallAsync(session, "IsMyItemAtDockableLocation", null,
+            new PyLong(station), InventoryWire.PackedRow(new ItemRow(id, Rig.Tritanium, Rig.Character, station, 5, 1, 18, 4)));
+
+        Assert.Equal(PyBool.True, await Check(cargo, Rig.Station));
+        Assert.Equal(PyBool.False, await Check(cargo, Rig.OtherStation));
+        Assert.Equal(PyBool.False, await Check(foreign, Rig.Station));
+    }
+
+    [PgFact]
+    public async Task The_bound_station_manager_returns_only_the_requested_hangar_ships_contents()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var ship = await rig.AddAsync(Rig.Cockroach, Rig.Character, Rig.Station, singleton: true);
+        var module = await rig.AddAsync(2046, Rig.Character, ship, flag: 11, singleton: true);
+        var foreign = await rig.AddAsync(Rig.Cockroach, Rig.Character + 1, Rig.Station, singleton: true);
+        await rig.AddAsync(2046, Rig.Character + 1, foreign, flag: 11, singleton: true);
+        var session = Rig.Session();
+        var manager = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(Rig.Station)));
+        async Task<PyList> Contents(long id, long station)
+        {
+            var result = (PyObject)await rig.CallAsync(session, "GetContainerContents", manager, new PyLong(id), new PyLong(station), PyNone.Instance);
+            return (PyList)((PyDict)result.Args).Entries.Single(entry => entry.Key == new PyStr("lines")).Value;
+        }
+
+        var row = Assert.IsType<PyTuple>(Assert.Single((await Contents(ship, Rig.Station)).Items));
+        Assert.Equal(InventoryWire.Id(module), row.Items[0]);
+        Assert.Empty((await Contents(ship, Rig.OtherStation)).Items);
+        Assert.Empty((await Contents(foreign, Rig.Station)).Items);
     }
 
     [PgFact]

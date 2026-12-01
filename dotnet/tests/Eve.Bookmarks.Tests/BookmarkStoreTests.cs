@@ -110,10 +110,10 @@ public sealed class BookmarkStoreTests
         var home = (await rig.Store.ActiveAsync(CharacterId)).Folders.Single().Folder.FolderId;
         var bookmark = await rig.Store.CreateBookmarkAsync(CharacterId, home, Station, "Old", "", 2, null);
         var wrong = await Assert.ThrowsAsync<BookmarkError>(async () =>
-            await rig.Store.UpdateBookmarkAsync(CharacterId, bookmark.BookmarkId, home + 999, "New", "", null, home, false));
+            await rig.Store.UpdateBookmarkAsync(CharacterId, bookmark.BookmarkId, home + 999, "New", "", null, home, null));
         Assert.Equal("BookmarkNotAvailable", wrong.Code);
 
-        var updated = await rig.Store.UpdateBookmarkAsync(CharacterId, bookmark.BookmarkId, home, "New", "text", null, home, true);
+        var updated = await rig.Store.UpdateBookmarkAsync(CharacterId, bookmark.BookmarkId, home, "New", "text", null, home, BookmarkRules.ExpiryNone);
 
         Assert.Equal("New", updated.Memo);
         Assert.Null(updated.ExpiryMs);

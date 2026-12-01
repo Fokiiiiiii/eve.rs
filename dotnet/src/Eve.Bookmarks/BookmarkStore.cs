@@ -379,7 +379,7 @@ public sealed partial class BookmarkStore
     /// The destination must be usable.
     /// </summary>
     public Task<Bookmark> UpdateBookmarkAsync(long characterId, long bookmarkId, long oldFolderId, string? memo, string? note,
-        long? subfolderId, long newFolderId, bool expiryCancel, AccessLists? lists = null, CancellationToken token = default) =>
+        long? subfolderId, long newFolderId, int? expiryMode, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
             var access = lists ?? AccessLists.Empty;
@@ -403,7 +403,7 @@ public sealed partial class BookmarkStore
                 Memo = BookmarkRules.Name(memo, BookmarkRules.MaxBookmarkNameLength, current.Memo),
                 Note = BookmarkRules.Description(note),
                 SubfolderId = subfolderId,
-                ExpiryMs = expiryCancel ? null : current.ExpiryMs,
+                ExpiryMs = expiryMode is { } mode ? BookmarkRules.ExpiryMs(mode, _nowMs()) : current.ExpiryMs,
             };
             await Execute(connection, tx,
                 $"UPDATE {_schema}.bookmarks SET folder_id=$2, memo=$3, note=$4, subfolder_id=$5, expiry_ms=$6 WHERE bookmark_id=$1",

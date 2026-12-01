@@ -192,20 +192,26 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         {
             throw Eve.Services.MachoErrors.ThrowUserError("BookmarkNotAvailable");
         }
-        var sites = ScanSites ?? throw new InvalidOperationException("Cosmic signature source is not configured.");
         var save = SaveBookmarkScanResult ?? throw new InvalidOperationException("Scan bookmark storage is not configured.");
-        var candidates = await sites.SitesInAsync((int)locationId.Value, call.Cancellation);
-        var site = siteId is { } numericId
-            ? candidates.FirstOrDefault(candidate => candidate.IsSignature && candidate.TargetId == numericId)
-            : candidates.FirstOrDefault(candidate => candidate.IsSignature && string.Equals(candidate.Code, siteCode, StringComparison.OrdinalIgnoreCase));
-        if (site is null || site.Position.Length < 3
-            || !double.IsFinite(site.Position[0]) || !double.IsFinite(site.Position[1]) || !double.IsFinite(site.Position[2]))
+        var systemId = (int)locationId.Value;
+        var position = siteId is { } targetId ? space?.WarpAuthority.Resolve(call.Session, systemId, targetId) : null;
+        if (position is null)
+        {
+            var sites = ScanSites ?? throw new InvalidOperationException("Cosmic signature source is not configured.");
+            var candidates = await sites.SitesInAsync(systemId, call.Cancellation);
+            var site = siteId is { } numericId
+                ? candidates.FirstOrDefault(candidate => candidate.IsSignature && candidate.TargetId == numericId)
+                : candidates.FirstOrDefault(candidate => candidate.IsSignature && string.Equals(candidate.Code, siteCode, StringComparison.OrdinalIgnoreCase));
+            position = site?.Position;
+        }
+        if (position is not { Length: >= 3 }
+            || !double.IsFinite(position[0]) || !double.IsFinite(position[1]) || !double.IsFinite(position[2]))
         {
             throw Eve.Services.MachoErrors.ThrowUserError("BookmarkNotAvailable");
         }
 
         var subfolderId = BookmarkSubfolderId(call);
-        return await save(call, new ScanBookmarkTarget(locationId.Value, site.Position[0], site.Position[1], site.Position[2]),
+        return await save(call, new ScanBookmarkTarget(systemId, position[0], position[1], position[2]),
             folderId.Value, name, note, (int)expiryValue.Value, subfolderId);
     }
 

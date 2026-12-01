@@ -1257,6 +1257,24 @@ public class InvBrokerTests
     }
 
     [PgFact]
+    public async Task Remote_contract_inventory_uses_the_selected_station_owner_and_division()
+    {
+        await using var rig = await Rig.CreateAsync(corporationHangarAccess: (_, _, station, flag, _, _) =>
+            ValueTask.FromResult(station == Rig.OtherStation && flag == ItemFlags.CorpSAG1));
+        var session = Rig.Session(corporation: Rig.Corporation);
+        var personal = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.OtherStation);
+        var allowed = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, Rig.OtherStation, ItemFlags.CorpSAG1);
+        await rig.AddAsync(Rig.Tritanium, Rig.Corporation, Rig.OtherStation, ItemFlags.CorpSAG2);
+        await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station);
+
+        Assert.Equal(personal, Assert.Single(await rig.Service.GetContractDockableItemsAsync(session, Rig.OtherStation, false, default)).ItemId);
+        Assert.Equal(allowed, Assert.Single(await rig.Service.GetContractDockableItemsAsync(session, Rig.OtherStation, true, default)).ItemId);
+        Assert.True(await rig.Service.CanCreateRemoteContractAsync(
+            Rig.OtherStation, Rig.Character, Rig.Corporation, ItemFlags.CorpSAG1, default));
+        Assert.False(await rig.Service.CanCreateRemoteContractAsync(Rig.OtherStation, Rig.Character, Rig.Corporation, ItemFlags.CorpSAG2, default));
+    }
+
+    [PgFact]
     public async Task A_customs_office_inventory_is_bound_only_after_the_space_open_check()
     {
         await using var rig = await Rig.CreateAsync();

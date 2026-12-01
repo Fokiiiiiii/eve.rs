@@ -47,9 +47,9 @@ public sealed class ContractReadModelTests
         Assert.Empty((await reopened.GetMyExpiredContractListAsync(100, 200, false, nowFileTime, CancellationToken.None)).Contracts);
         Assert.Empty((await reopened.GetMyExpiredContractListAsync(100, 200, true, nowFileTime, CancellationToken.None)).Contracts);
         Assert.Empty((await reopened.GetContractListForOwnerAsync(
-            100, 200, 100, -1, 0, 0, 100, null, nowFileTime, CancellationToken.None)).Contracts);
+            100, 200, 100, -1, 0, null, 100, null, nowFileTime, CancellationToken.None)).Contracts);
         Assert.Empty((await reopened.GetContractListForOwnerAsync(
-            100, 200, 200, -1, 0, 0, 100, null, nowFileTime, CancellationToken.None)).Contracts);
+            100, 200, 200, -1, 0, null, 100, null, nowFileTime, CancellationToken.None)).Contracts);
     }
 
     [Fact]
@@ -341,9 +341,14 @@ public sealed class ContractReadModelTests
             Assert.Equal(50m, reader.GetDecimal(3));
             Assert.Equal(0m, reader.GetDecimal(4));
             await reader.DisposeAsync();
-            var escrowSummary = await new PersistenceContractReadModel(source, contractsSchema)
+            await using var catalog = source.CreateCommand($"""
+                CREATE TABLE {contractsSchema}.types (key text PRIMARY KEY, doc jsonb NOT NULL);
+                CREATE TABLE {contractsSchema}.groups (key text PRIMARY KEY, doc jsonb NOT NULL);
+                """);
+            await catalog.ExecuteNonQueryAsync();
+            var escrowSummary = await new PersistenceContractReadModel(source, contractsSchema, sdeSchema: contractsSchema)
                 .GetMyContractEscrowAsync(100, 200, CancellationToken.None);
-            Assert.Equal((0m, 0L), (escrowSummary.IskEscrow, escrowSummary.ItemsEscrow));
+            Assert.Equal((0m, 0m), (escrowSummary.IskEscrow, escrowSummary.ItemsEscrow));
             await using var crate = source.CreateCommand($"SELECT count(*) FROM {contractsSchema}.contract_items WHERE contract_id=$1 AND in_crate");
             crate.Parameters.AddWithValue(created.ContractId);
             Assert.Equal(0L, (long)(await crate.ExecuteScalarAsync())!);
@@ -842,7 +847,7 @@ public sealed class ContractReadModelTests
                      date_expired_filetime, num_days, reward_escrow, created_at_filetime, price_isk, reward_isk,
                      collateral_isk, title, description)
                 VALUES
-                    (10, 100, 200, false, 0, 0, 1, 0, 0, 6001, 0, 0, $1, 0, 0, $2, 100, 0, 0, 'Rifter', 'blueprint package'),
+                    (10, 100, 200, false, 0, 0, 2, 0, 0, 6001, 0, 0, $1, 0, 0, $2, 100, 0, 0, 'Rifter', 'blueprint package'),
                     (11, 101, 200, false, 0, 0, 1, 0, 0, 6002, 0, 0, $1, 0, 0, $2, 100, 0, 0, 'Other', 'different system'),
                     (12, 102, 200, false, 0, 999, 1, 0, 1, 6001, 0, 0, $1, 0, 0, $2, 100, 0, 0, 'Private', 'not assigned to caller')
                 """))
@@ -853,7 +858,9 @@ public sealed class ContractReadModelTests
             }
             await using (var items = source.CreateCommand($"""
                 INSERT INTO "{schema}".contract_items (contract_id, item_id, type_id, quantity, in_crate, is_package)
-                VALUES (10, 7001, 34, 2, true, false), (11, 7002, 35, 1, true, false)
+                VALUES (10, 7001, 34, 2, true, false), (11, 7002, 35, 1, true, false);
+                INSERT INTO "{schema}".contract_bids (contract_id, bidder_id, amount, created_at_filetime, is_refunded)
+                VALUES (10, 99, 150, 1, true), (10, 98, 250, 2, false)
                 """))
             {
                 await items.ExecuteNonQueryAsync();
@@ -912,6 +919,8 @@ public sealed class ContractReadModelTests
             var entry = Assert.Single(result.Contracts);
             Assert.Equal(1, result.NumFound);
             Assert.Equal(10, entry.Contract.ContractId);
+            Assert.Equal(2, entry.BidCount);
+            Assert.Equal(250m, entry.CurrentBid);
             Assert.Equal((30000001L, 20000001L, 10000001L), (entry.StartSolarSystemId, entry.StartConstellationId, entry.StartRegionId));
             Assert.Equal("Solar System", entry.StartSolarSystemName);
             Assert.Equal(10, entry.Volume);
@@ -942,6 +951,8 @@ public sealed class ContractReadModelTests
                 CREATE TABLE "{schema}"."npcStations" (key text PRIMARY KEY, doc jsonb NOT NULL);
                 CREATE TABLE "{schema}"."mapSolarSystems" (key text PRIMARY KEY, doc jsonb NOT NULL);
                 CREATE TABLE "{schema}".types (key text PRIMARY KEY, doc jsonb NOT NULL);
+                CREATE TABLE "{schema}".groups (key text PRIMARY KEY, doc jsonb NOT NULL);
+                INSERT INTO "{schema}".types VALUES ('34', jsonb_build_object('basePrice', 42.25)), ('35', jsonb_build_object('basePrice', 500)), ('36', jsonb_build_object('basePrice', 700));
                 """))
                 await sde.ExecuteNonQueryAsync();
             await using (var seedAuction = source.CreateCommand($"""
@@ -980,9 +991,9 @@ public sealed class ContractReadModelTests
                 new Eve.Services.Core.ContractAssignedToMeRow(7, 107, 200, 300, 2),
             }, login.AssignedToMe);
 
-            Assert.Equal(new Eve.Services.Core.ContractEscrowSummary(22m, 3),
+            Assert.Equal(new Eve.Services.Core.ContractEscrowSummary(22m, 126.75m),
                 await store.GetMyContractEscrowAsync(100, 200, CancellationToken.None));
-            Assert.Equal(new Eve.Services.Core.ContractEscrowSummary(27m, 1),
+            Assert.Equal(new Eve.Services.Core.ContractEscrowSummary(27m, 0m),
                 await store.GetMyContractEscrowAsync(101, 200, CancellationToken.None));
 
             var personalBids = await store.GetMyBidsAsync(100, 200, false, now, CancellationToken.None);
@@ -996,12 +1007,18 @@ public sealed class ContractReadModelTests
             var corporationBids = await store.GetMyBidsAsync(100, 200, true, now, CancellationToken.None);
             Assert.Equal(7, Assert.Single(corporationBids.Contracts).ContractId);
 
-            var ownerPage = await store.GetContractListForOwnerAsync(100, 200, 100, 0, 1, 0, 1, null, now, CancellationToken.None);
+            var ownerPage = await store.GetContractListForOwnerAsync(100, 200, 100, 0, 1, null, 1, null, now, CancellationToken.None);
             Assert.Equal(1, Assert.Single(ownerPage.Contracts).ContractId);
-            var nextOwnerPage = await store.GetContractListForOwnerAsync(100, 200, 100, 0, 1, 0, 1, 1, now, CancellationToken.None);
+            var nextOwnerPage = await store.GetContractListForOwnerAsync(100, 200, 100, 0, 1, null, 1, 1, now, CancellationToken.None);
             Assert.Empty(nextOwnerPage.Contracts);
-            var attentionPage = await store.GetContractListForOwnerAsync(100, 200, 100, -1, 0, 0, 10, null, now, CancellationToken.None);
+            var attentionPage = await store.GetContractListForOwnerAsync(100, 200, 100, -1, 0, null, 10, null, now, CancellationToken.None);
             Assert.Equal(new long[] { 5, 4 }, attentionPage.Contracts.Select(contract => contract.ContractId));
+
+            foreach (var (issuedTo, expectedId) in new[] { (false, 5L), (true, 4L) })
+            {
+                var filtered = await store.GetContractListForOwnerAsync(100, 200, 100, -1, 0, issuedTo, 10, null, now, CancellationToken.None);
+                Assert.Equal(expectedId, Assert.Single(filtered.Contracts).ContractId);
+            }
 
             var myIssued = await store.GetMyCurrentContractListAsync(100, 200, false, false, now, CancellationToken.None);
             Assert.Equal(1, Assert.Single(myIssued.Contracts).ContractId);
@@ -1423,7 +1440,7 @@ public sealed class ContractReadModelTests
 
         await using var items = new NpgsqlCommand($"""
             INSERT INTO "{schema}".contract_items (contract_id, item_id, type_id, quantity, in_crate, is_package)
-            VALUES (1, 9001, 34, 1, true, false), (1, 9002, 35, 5, false, true), (3, 9003, 36, 1, true, false)
+            VALUES (1, 9001, 34, 3, true, false), (1, 9002, 35, 5, false, true), (3, 9003, 36, 1, true, false)
             """, connection);
         await items.ExecuteNonQueryAsync();
     }

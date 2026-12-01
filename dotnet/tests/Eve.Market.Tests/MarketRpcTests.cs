@@ -699,7 +699,7 @@ public class MarketRpcTests
         Assert.Equal((double)(3), Num(Field(newest, "quantity")));
         Assert.Equal((double)(2), Num(Field(oldest, "quantity")));
         Assert.Equal((double)(actor), Num(Field(newest, "buyerID")));
-        Assert.Equal((double)(1000), Num(Field(newest, "accountID")));
+        Assert.Equal(Field(newest, "buyerAccountID"), Field(newest, "accountID"));
         Assert.Equal((double)(Tritanium), Num(Field(newest, "typeID")));
         Assert.Equal(10, Num(Field(newest, "price")));
         var cutoff = Py.FileTimeFromUnixMs(r.Now - 30_000);
@@ -722,7 +722,7 @@ public class MarketRpcTests
         var row = Fields(Assert.Single(Assert.IsType<PyList>(Received(await seat.Proxy.CharGetTransactions(Call(seat.Session, "CharGetTransactions", 17, PyNone.Instance)))).Items));
         Assert.Equal((double)(actor), Num(Field(row, "sellerID")));
         Assert.Equal((double)(4), Num(Field(row, "quantity")));
-        Assert.Equal((double)(1000), Num(Field(row, "accountID")));
+        Assert.Equal(Field(row, "sellerAccountID"), Field(row, "accountID"));
         Assert.NotEqual(new PyInt(actor), Field(row, "buyerID"));
     }
 
@@ -745,7 +745,7 @@ public class MarketRpcTests
         await seat.Proxy.BuyMultipleItems(Call(seat.Session, "BuyMultipleItems", 18, new PyInt(r.Station.Id), new PyList([Line(Tritanium, 5, 10)]), PyBool.True));
         var rows = Assert.IsType<PyList>(Received(await seat.Proxy.CorpGetTransactions(Call(seat.Session, "CorpGetTransactions", 19, PyNone.Instance, new PyInt(1006))))).Items;
         var row = Fields(Assert.Single(rows));
-        Assert.Equal((double)(1006), Num(Field(row, "accountID")));
+        Assert.Equal(Field(row, "buyerAccountID"), Field(row, "accountID"));
         Assert.Equal((double)(1006), Num(Field(row, "keyID")));
         Assert.Equal(actor, (long)Num(Field(row, "buyerID")));
 

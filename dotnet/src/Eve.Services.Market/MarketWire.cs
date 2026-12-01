@@ -20,6 +20,30 @@ public static class MarketWire
                 new PyInt(o.Duration),new PyLong(o.Location.StationId),new PyInt(o.Location.RegionId),new PyInt(o.Location.SolarSystemId),
                 new PyInt(o.Location.ConstellationId),new PyInt(topology.OrderDistance(viewer,o.Location))))]))));
 
+    public static PyValue TransactionRow(MarketFill fill, bool bought)
+    {
+        // The client compares account IDs for direction, but names the division from keyID.
+        var buyerAccountId = checked(fill.BuyerWallet * 16 + (fill.BuyerAccount - 1000));
+        var sellerAccountId = checked(fill.SellerWallet * 16 + (fill.SellerAccount - 1000));
+        if (buyerAccountId == sellerAccountId)
+            sellerAccountId += 8; // Two legs of a fill through the same division.
+        return Py.KeyVal(
+            ("transactionID", new PyLong(fill.Id)),
+            ("transactionDate", new PyLong(Py.FileTimeFromUnixMs(fill.TimeMs))),
+            ("typeID", new PyInt(fill.TypeId)),
+            ("quantity", new PyInt(fill.Quantity)),
+            ("price", Py.Number((double)fill.Price)),
+            ("stationID", new PyLong(fill.StationId)),
+            ("locationID", new PyLong(fill.StationId)),
+            ("buyerID", new PyLong(fill.BuyerId)),
+            ("sellerID", new PyLong(fill.SellerId)),
+            ("accountID", new PyLong(bought ? buyerAccountId : sellerAccountId)),
+            ("buyerAccountID", new PyLong(buyerAccountId)),
+            ("sellerAccountID", new PyLong(sellerAccountId)),
+            ("journalRefID", new PyInt(-1)),
+            ("keyID", new PyInt(bought ? fill.BuyerAccount : fill.SellerAccount)));
+    }
+
     public static PyValue BestByOrder(MarketOrder order,long quantity) => Py.KeyVal(
         ("price",Py.Number(MarketRules.RoundIsk((double)order.Price))),
         ("volRemaining",Py.Number(quantity)),

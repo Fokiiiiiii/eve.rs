@@ -78,6 +78,10 @@ public sealed class ContractProxyServiceTests
         Assert.Equal(new PyLong(5000000), Value(response, "searchTime"));
         var result = Assert.Single(Assert.IsType<PyList>(Value(response, "contracts")).Items);
         var contract = Assert.IsType<PyObject>(Value(Assert.IsType<PyObject>(result), "contract"));
+        var entry = Assert.IsType<PyObject>(result);
+        Assert.Equal(new PyInt(2), Value(entry, "numBids"));
+        var bid = Assert.IsType<PyObject>(Assert.Single(Assert.IsType<PyList>(Value(entry, "bids")).Items));
+        Assert.Equal(new PyInt(6250), Value(bid, "amount"));
         Assert.Equal(new PyInt(1234), Value(contract, "contractID"));
         Assert.Equal(new PyInt(30000001), Value(contract, "startSolarSystemID"));
         Assert.Equal(new PyInt(4), Value(contract, "startStationDivision"));
@@ -100,7 +104,7 @@ public sealed class ContractProxyServiceTests
         }));
 
         Assert.Equal(new PyInt(1250), Value(response, "iskEscrow"));
-        Assert.Equal(new PyInt(3), Value(response, "itemsEscrow"));
+        Assert.Equal(new PyReal(126.75), Value(response, "itemsEscrow"));
         Assert.Equal((42L, 500L), (model.CharacterId, model.CorporationId));
     }
 
@@ -126,10 +130,13 @@ public sealed class ContractProxyServiceTests
         {
             Method = "GetMyCurrentContractList", Args = [PyBool.False, PyBool.True], Session = personal,
         }));
-        await Assert.ThrowsAsync<MachoWrappedException>(() => service.GetMyExpiredContractList(new ServiceCall
+        var empty = Assert.IsType<PyObject>(await service.GetMyExpiredContractList(new ServiceCall
         {
             Method = "GetMyExpiredContractList", Args = [PyBool.True], Session = personal,
         }));
+
+        Assert.Empty(Assert.IsType<PyList>(Value(empty, "contracts")).Items);
+        Assert.Empty(Assert.IsType<PyDict>(Value(empty, "items")).Entries);
 
         personal.Set("corprole", new PyLong(72057594037927936L));
         var corpExpired = Assert.IsType<PyObject>(await service.GetMyExpiredContractList(new ServiceCall
@@ -175,8 +182,11 @@ public sealed class ContractProxyServiceTests
     }
 
 
-    [Fact]
-    public async Task Owner_contract_list_checks_scope_role_and_forwards_page_cursor()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Owner_contract_list_checks_scope_role_and_forwards_page_cursor(bool? direction)
     {
         var readModel = new RecordingReadModel();
         var service = new ContractProxyService(readModel);
@@ -185,13 +195,14 @@ public sealed class ContractProxyServiceTests
         var response = Assert.IsType<PyObject>(await service.GetContractListForOwner(new ServiceCall
         {
             Method = "GetContractListForOwner",
-            Args = [new PyLong(42), new PyInt(0), new PyInt(1), new PyInt(0)],
+            Args = [new PyLong(42), new PyInt(0), new PyInt(1), direction switch { true => PyBool.True, false => PyBool.False, null => PyNone.Instance }],
             Kwargs = Eve.Services.Py.Dict(("num", new PyInt(25)), ("startContractID", new PyLong(900))),
             Session = session,
         }));
         Assert.Equal(42, readModel.CharacterId);
         Assert.Equal(42, readModel.OwnerId);
         Assert.Equal(0, readModel.OwnerStatus);
+        Assert.Equal(direction, readModel.IssuedTo);
         Assert.Equal(25, readModel.OwnerPageSize);
         Assert.Equal(900, readModel.OwnerStartContractId);
         Assert.Single(Assert.IsType<PyList>(Value(response, "contracts")).Items);
@@ -614,6 +625,7 @@ public sealed class ContractProxyServiceTests
         public bool IsAccepted { get; private set; }
         public long OwnerId { get; private set; }
         public int OwnerStatus { get; private set; }
+        public bool? IssuedTo { get; private set; }
         public int OwnerPageSize { get; private set; }
         public long? OwnerStartContractId { get; private set; }
         public ContractSearchQuery? SearchQuery { get; private set; }
@@ -646,7 +658,7 @@ public sealed class ContractProxyServiceTests
         {
             CharacterId = characterId;
             CorporationId = corporationId;
-            return ValueTask.FromResult(new ContractEscrowSummary(1250m, 3));
+            return ValueTask.FromResult(new ContractEscrowSummary(1250m, 126.75m));
         }
 
         public ValueTask<ContractReadBundle> GetMyBidsAsync(
@@ -659,13 +671,14 @@ public sealed class ContractProxyServiceTests
         }
 
         public ValueTask<ContractReadBundle> GetContractListForOwnerAsync(
-            long characterId, long corporationId, long ownerId, int status, int contractType, long issuedBy,
+            long characterId, long corporationId, long ownerId, int status, int contractType, bool? issuedTo,
             int pageSize, long? startContractId, long nowFileTime, CancellationToken cancellationToken)
         {
             CharacterId = characterId;
             CorporationId = corporationId;
             OwnerId = ownerId;
             OwnerStatus = status;
+            IssuedTo = issuedTo;
             OwnerPageSize = pageSize;
             OwnerStartContractId = startContractId;
             return ValueTask.FromResult(new ContractReadBundle([Contract()]));
@@ -679,7 +692,7 @@ public sealed class ContractProxyServiceTests
             var contract = Contract();
             var entry = new ContractSearchEntry(
                 contract, 30000001, 20000001, 10000001, 30000002, 20000002, 10000002,
-                "Solar System", "Destination", 4, 1000, 1001, 25d, [34], [5], [6]);
+                "Solar System", "Destination", 4, 1000, 1001, 25d, [34], [5], [6], 2, 6250m);
             return ValueTask.FromResult(new ContractSearchResult([entry], 1, 5_000_000));
         }
 

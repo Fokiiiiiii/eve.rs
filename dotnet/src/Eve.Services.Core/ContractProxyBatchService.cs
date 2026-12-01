@@ -81,7 +81,7 @@ public sealed partial class ContractProxyService
         while (true)
         {
             var bundle = await store.GetContractListForOwnerAsync(characterId, corporationId, ownerId,
-                0, 0, 0, 100, startContractId, nowFileTime, call.Cancellation);
+                0, 0, null, 100, startContractId, nowFileTime, call.Cancellation);
             foreach (var contract in bundle.Contracts)
             {
                 if (corporationIssuer
@@ -158,7 +158,7 @@ public sealed partial class ContractProxyService
         while (true)
         {
             var bundle = await store.GetContractListForOwnerAsync(characterId, corporationId, ownerId,
-                status, 0, 0, 100, startContractId, nowFileTime, call.Cancellation);
+                status, 0, null, 100, startContractId, nowFileTime, call.Cancellation);
             contracts.AddRange(bundle.Contracts);
             if (bundle.Contracts.Count < 100)
                 return contracts;

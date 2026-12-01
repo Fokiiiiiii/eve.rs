@@ -74,6 +74,19 @@ public class MarketTransactionReadTests
 
     private static long Field(PyDict row, string name) => (long)Num(DictField(row, name));
 
+    [Theory]
+    [InlineData(81, 1000)]
+    [InlineData(80, 1006)]
+    [InlineData(80, 1000)]
+    public void Selling_from_a_corporate_division_is_distinct_from_the_buyers_account(long sellerWallet, int sellerDivision)
+    {
+        var fill = new MarketFill(1, Tritanium, 101, 102, 80, 1000, sellerWallet, sellerDivision, 100, 2, 10m, 1);
+        var sale = Assert.Single(Rows(Py.List(MarketWire.TransactionRow(fill, false))));
+        Assert.Equal(Field(sale, "sellerAccountID"), Field(sale, "accountID"));
+        Assert.NotEqual(Field(sale, "buyerAccountID"), Field(sale, "accountID"));
+        Assert.Equal(sellerDivision, Field(sale, "keyID"));
+    }
+
     /// <summary>A corporation with the founder as its chief, funded in both the 1000 and the 1006 divisions.</summary>
     private static async Task<long> FundedCorporationAsync(TradeRig r, long founder)
     {

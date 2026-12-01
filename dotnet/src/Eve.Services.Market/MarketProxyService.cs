@@ -630,7 +630,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
     {
         if (call.Session.CharacterId is not { } actor) return Py.List();
         var fills = await store.WalletFillsAsync(actor, 1000, FromDateMs(call.Arg(0)), call.Cancellation);
-        return Py.List([.. fills.Select(fill => TransactionRow(fill, actor))]);
+        return Py.List([.. fills.Select(fill => MarketWire.TransactionRow(fill, fill.BuyerWallet == actor))]);
     }
 
     /// <summary>
@@ -650,7 +650,15 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             var character = await characters.GetAsync(actor, call.Cancellation);
             if (character is null || character.CorporationId <= 0) return Py.List();
             var fills = await store.WalletFillsAsync(character.CorporationId, accountKey, FromDateMs(call.Arg(0)), call.Cancellation);
-            return Py.List([.. fills.Select(fill => TransactionRow(fill, character.CorporationId))]);
+            var rows = new List<PyValue>();
+            foreach (var fill in fills)
+            {
+                if (fill.BuyerWallet == character.CorporationId && (accountKey is null || accountKey == fill.BuyerAccount))
+                    rows.Add(MarketWire.TransactionRow(fill, true));
+                if (fill.SellerWallet == character.CorporationId && (accountKey is null || accountKey == fill.SellerAccount))
+                    rows.Add(MarketWire.TransactionRow(fill, false));
+            }
+            return new PyList(rows);
         }
         catch (Exception e) when (e is Eve.Corporations.CorporationError) { throw Error(e); }
     }
@@ -660,29 +668,5 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
     {
         var fileTime = Integer(value);
         return fileTime > 0 ? Math.Max(0, (fileTime - 116444736000000000L) / 10_000) : 0;
-    }
-
-    /// <summary>
-    /// One fill as the client's transaction tabs read it (marketSvc.py 41-64): accountID and keyID are the division on the viewer's side, so the
-    /// client tells a company trade from a personal one; buyerID and sellerID are the characters that acted.
-    /// </summary>
-    private static PyValue TransactionRow(MarketFill fill, long viewerWallet)
-    {
-        var viewerAccount = fill.BuyerWallet == viewerWallet ? fill.BuyerAccount : fill.SellerAccount;
-        return Py.KeyVal(
-            ("transactionID", new PyLong(fill.Id)),
-            ("transactionDate", new PyLong(Py.FileTimeFromUnixMs(fill.TimeMs))),
-            ("typeID", new PyInt(fill.TypeId)),
-            ("quantity", new PyInt(fill.Quantity)),
-            ("price", Py.Number((double)fill.Price)),
-            ("stationID", new PyLong(fill.StationId)),
-            ("locationID", new PyLong(fill.StationId)),
-            ("buyerID", new PyLong(fill.BuyerId)),
-            ("sellerID", new PyLong(fill.SellerId)),
-            ("accountID", new PyInt(viewerAccount)),
-            ("buyerAccountID", new PyInt(fill.BuyerAccount)),
-            ("sellerAccountID", new PyInt(fill.SellerAccount)),
-            ("journalRefID", new PyInt(-1)),
-            ("keyID", new PyInt(viewerAccount)));
     }
 }

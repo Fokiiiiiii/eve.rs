@@ -138,8 +138,8 @@ public sealed partial class ContractProxyService(
     {
         var reader = Inventory ?? throw new InvalidOperationException("contract inventory is not wired");
         var stationId = ContractSearchLong(call.Arg(0));
-        var containerIds = ContractSearchIntSet(call.Arg(1));
-        if (containerIds.Count > 500)
+        var containerIds = ContractIds(call.Arg(1)).Where(id => id > 0).Distinct().Order().ToArray();
+        if (containerIds.Length > 500)
             throw MachoErrors.ThrowUserError("ConContractNotAvailable");
         var forCorporation = ContractSearchBool(call.Arg(2));
         var flagId = ContractSearchInt(call.Args.Count > 3 ? call.Arg(3) : null, 0);
@@ -201,7 +201,9 @@ public sealed partial class ContractProxyService(
                 throw MachoErrors.ThrowUserError("ConNotContractManager");
             walletAccountKey = (int)selectedWalletAccountKey;
         }
-        if (call.Session.GetInt("stationid") != info.StartStationId)
+        if (call.Session.GetInt("stationid") != info.StartStationId &&
+            (Inventory is null || !await Inventory.CanCreateRemoteContractAsync(info.StartStationId, issuerId,
+                corporationId, info.ForCorp && info.ItemList.Count > 0 ? info.StartStationDivision : null, call.Cancellation)))
             throw MachoErrors.ThrowUserError("ConNotInStation");
 
         var availability = AvailabilityOf(info, corporationId, allianceId);
@@ -667,7 +669,7 @@ public sealed partial class ContractProxyService(
         var escrow = await store.GetMyContractEscrowAsync(characterId, corporationId, call.Cancellation);
         return Eve.Services.Py.KeyVal(
             ("iskEscrow", Eve.Services.Py.Number((double)escrow.IskEscrow)),
-            ("itemsEscrow", new PyInt(escrow.ItemsEscrow)));
+            ("itemsEscrow", Eve.Services.Py.Number((double)escrow.ItemsEscrow)));
     }
 
 
@@ -709,18 +711,23 @@ public sealed partial class ContractProxyService(
 
         var status = ContractInt(call.Arg(1));
         var contractType = call.Args.Count > 2 ? ContractInt(call.Arg(2)) : 0;
-        var issuedBy = call.Args.Count > 3 ? ContractLong(call.Arg(3)) : 0;
+        bool? issuedTo = call.Args.Count <= 3 ? null : call.Arg(3) switch
+        {
+            PyBool flag => flag.Value,
+            PyNone or PyInt { Value: 0 } or PyLong { Value: 0 } => null,
+            _ => throw MachoErrors.ThrowUserError("ConContractNotAvailable"),
+        };
         var pageSize = call.Kwarg("num") is { } numValue ? ContractInt(numValue) : 100;
         var startContractId = call.Kwarg("startContractID") is { } startValue && startValue is not PyNone
             ? ContractLong(startValue)
             : (long?)null;
-        if (status is not (-1 or 0 or 1 or 4) || contractType is < 0 or > 3 || issuedBy < 0 ||
+        if (status is not (-1 or 0 or 1 or 4) || contractType is < 0 or > 3 ||
             pageSize is < 1 or > 100 || startContractId is <= 0)
             throw MachoErrors.ThrowUserError("ConContractNotAvailable");
 
         var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var bundle = await store.GetContractListForOwnerAsync(characterId, corporationId, ownerId,
-            status, contractType, issuedBy, pageSize, startContractId, nowFileTime, call.Cancellation);
+            status, contractType, issuedTo, pageSize, startContractId, nowFileTime, call.Cancellation);
         return BuildContractBundle(bundle);
     }
 
@@ -770,7 +777,7 @@ public sealed partial class ContractProxyService(
             _ => false,
         };
         if (forCorporation && !await HasContractManagerRoleAsync(call, characterId, corporationId))
-            throw MachoErrors.ThrowUserError("ConNotContractManager");
+            return BuildContractBundle(new ContractReadBundle([]));
 
         var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var bundle = await store.GetMyExpiredContractListAsync(
@@ -840,6 +847,10 @@ public sealed partial class ContractProxyService(
     };
 
     private static IReadOnlyList<int> ContractSearchIntSet(PyValue? value, bool allowZero = false)
+        => ContractIds(value).Where(id => id <= int.MaxValue && (id > 0 || allowZero && id == 0))
+            .Select(id => (int)id).Distinct().Order().ToArray();
+
+    private static IEnumerable<long> ContractIds(PyValue? value)
     {
         var values = value switch
         {
@@ -854,12 +865,7 @@ public sealed partial class ContractProxyService(
                 PyInt integer => integer.Value,
                 PyLong integer => integer.Value,
                 _ => 0,
-            })
-            .Where(id => id <= int.MaxValue && (id > 0 || allowZero && id == 0))
-            .Select(id => (int)id)
-            .Distinct()
-            .Order()
-            .ToArray();
+            });
     }
 
     private static long ContractLong(PyValue value) => value switch
@@ -891,7 +897,9 @@ public sealed partial class ContractProxyService(
         return Eve.Services.Py.KeyVal(
             ("startSolarSystemName", new PyStr(entry.StartSolarSystemName)),
             ("items", Eve.Services.Py.List(contract.Items.Select(BuildContractItemSearchRow).ToArray())),
-            ("bids", Eve.Services.Py.List([])),
+            ("bids", entry.CurrentBid is { } bid
+                ? Eve.Services.Py.List(Eve.Services.Py.KeyVal(("amount", Eve.Services.Py.Number((double)bid))))
+                : Eve.Services.Py.List()),
             ("contract", Eve.Services.Py.KeyVal(
                 ("contractID", new PyInt(contract.ContractId)),
                 ("type", new PyInt(contract.Type)),
@@ -931,7 +939,7 @@ public sealed partial class ContractProxyService(
             ("itemCategories", PyValue.PythonSet(entry.ItemCategoryIds.Select(id => (PyValue)new PyInt(id)))),
             ("itemTypes", PyValue.PythonSet(entry.ItemTypeIds.Select(id => (PyValue)new PyInt(id)))),
             ("endSolarSystemID", new PyInt(entry.EndSolarSystemId)),
-            ("numBids", new PyInt(0)));
+            ("numBids", new PyInt(entry.BidCount)));
     }
 
     private static PyValue BuildContractItemSearchRow(ContractReadItemSnapshot item) =>

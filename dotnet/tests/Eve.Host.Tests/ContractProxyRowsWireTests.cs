@@ -137,7 +137,7 @@ public sealed partial class HostServerTests
             ValueTask.FromException<ContractReadBundle>(new NotSupportedException());
 
         public ValueTask<ContractReadBundle> GetContractListForOwnerAsync(long characterId, long corporationId, long ownerId,
-            int status, int contractType, long issuedBy, int pageSize, long? startContractId, long nowFileTime,
+            int status, int contractType, bool? issuedTo, int pageSize, long? startContractId, long nowFileTime,
             CancellationToken cancellationToken) =>
             ValueTask.FromException<ContractReadBundle>(new NotSupportedException());
 

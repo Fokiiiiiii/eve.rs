@@ -374,10 +374,18 @@ public sealed partial class InvBrokerService(
         return await RowsAsync(contents, cancellationToken);
     }
 
+    public async ValueTask<bool> CanCreateRemoteContractAsync(long stationId, long characterId, long corporationId,
+        int? takeDivision, CancellationToken cancellationToken) =>
+        stations.Get(stationId) is not null && (takeDivision is not { } flag ||
+            await CorporationAccessAsync(characterId, corporationId, stationId, flag, CorporationHangarOperation.Take, cancellationToken));
+
+    private bool IsContractLocation(ClientSession session, long stationId) =>
+        stationId > 0 && (StationOf(session) == stationId || stations.Get(stationId) is not null);
+
     public async ValueTask<IReadOnlyList<ItemRow>> GetContractDockableItemsAsync(
         ClientSession session, long stationId, bool forCorporation, CancellationToken cancellationToken)
     {
-        if (stationId <= 0 || StationOf(session) != stationId || session.CharacterId is not { } character)
+        if (!IsContractLocation(session, stationId) || session.CharacterId is not { } character)
             return [];
         var ownerId = forCorporation ? CorporationIdOf(session) : character;
         if (ownerId <= 0)
@@ -394,7 +402,7 @@ public sealed partial class InvBrokerService(
         ClientSession session, long stationId, long containerId, bool forCorporation, int flagId,
         CancellationToken cancellationToken)
     {
-        if (stationId <= 0 || containerId <= 0 || StationOf(session) != stationId
+        if (containerId <= 0 || !IsContractLocation(session, stationId)
             || session.CharacterId is not { } character)
             return [];
         var ownerId = forCorporation ? CorporationIdOf(session) : character;

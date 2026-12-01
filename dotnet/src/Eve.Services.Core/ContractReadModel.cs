@@ -11,7 +11,7 @@ public sealed record ContractLoginInfo(
     IReadOnlyList<ContractInProgressRow> InProgress,
     IReadOnlyList<ContractAssignedToMeRow> AssignedToMe);
 
-public sealed record ContractEscrowSummary(decimal IskEscrow, long ItemsEscrow);
+public sealed record ContractEscrowSummary(decimal IskEscrow, decimal ItemsEscrow);
 
 public sealed record ContractReadSnapshot(
     long ContractId,
@@ -122,7 +122,9 @@ public sealed record ContractSearchEntry(
     double Volume,
     IReadOnlyList<int> ItemTypeIds,
     IReadOnlyList<int> ItemGroupIds,
-    IReadOnlyList<int> ItemCategoryIds);
+    IReadOnlyList<int> ItemCategoryIds,
+    int BidCount = 0,
+    decimal? CurrentBid = null);
 
 public sealed record ContractSearchResult(IReadOnlyList<ContractSearchEntry> Contracts, int NumFound, long SearchTimeFileTime);
 
@@ -157,7 +159,7 @@ public interface IContractReadModel
         long ownerId,
         int status,
         int contractType,
-        long issuedBy,
+        bool? issuedTo,
         int pageSize,
         long? startContractId,
         long nowFileTime,

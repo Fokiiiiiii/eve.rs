@@ -385,12 +385,16 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand($"""
             SELECT COALESCE(SUM(c.reward_escrow), 0),
-                   COALESCE(SUM(items.item_count), 0)::bigint
+                   COALESCE(SUM(items.value_isk), 0)
             FROM {_schema}.contract_records AS c
             LEFT JOIN LATERAL (
-                SELECT COUNT(*) FILTER (WHERE in_crate OR is_package) AS item_count
-                FROM {_schema}.contract_items
-                WHERE contract_id = c.contract_id
+                SELECT SUM(i.quantity * (t.doc->>'basePrice')::numeric) AS value_isk
+                FROM {_schema}.contract_items i
+                JOIN {_sdeSchema}.types t ON t.key = i.type_id::text
+                LEFT JOIN {_sdeSchema}.groups g ON g.key = t.doc->>'groupID'
+                WHERE i.contract_id = c.contract_id AND i.in_crate AND NOT c.is_corporation_issued
+                  AND (g.doc->>'categoryID')::integer IS DISTINCT FROM 9
+                  AND (t.doc->>'basePrice')::numeric > 0
             ) AS items ON true
             WHERE c.issuer_id = $1 OR (c.is_corporation_issued AND c.issuer_corporation_id = $2)
             """, connection);
@@ -399,7 +403,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
             throw new InvalidOperationException("contract escrow aggregate did not return a row");
-        return new ContractEscrowSummary(reader.GetDecimal(0), reader.GetInt64(1));
+        return new ContractEscrowSummary(reader.GetDecimal(0), reader.GetDecimal(1));
     }
 
 
@@ -458,14 +462,14 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         long ownerId,
         int status,
         int contractType,
-        long issuedBy,
+        bool? issuedTo,
         int pageSize,
         long? startContractId,
         long nowFileTime,
         CancellationToken cancellationToken)
     {
         if (characterId <= 0 || corporationId < 0 || ownerId != characterId && ownerId != corporationId ||
-            issuedBy < 0 || pageSize is < 1 or > 100 || startContractId is <= 0 || nowFileTime <= 0 ||
+            pageSize is < 1 or > 100 || startContractId is <= 0 || nowFileTime <= 0 ||
             status is not (-1 or 0 or 1 or 4) || contractType is < 0 or > 3)
             throw new ArgumentOutOfRangeException(nameof(ownerId));
 
@@ -479,11 +483,11 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                    c.price_isk, c.reward_isk, c.collateral_isk, c.title, c.description
             FROM {_schema}.contract_records AS c
             WHERE (
-                    ($2 AND ((c.is_corporation_issued AND c.issuer_corporation_id = $1) OR c.acceptor_id = $1 OR c.assignee_id = $1))
-                 OR (NOT $2 AND ((NOT c.is_corporation_issued AND c.issuer_id = $1) OR c.acceptor_id = $1 OR c.assignee_id = $1))
+                    ($4 IS NOT TRUE AND c.is_corporation_issued = $2
+                     AND CASE WHEN $2 THEN c.issuer_corporation_id ELSE c.issuer_id END = $1)
+                 OR ($4 IS NOT FALSE AND (c.acceptor_id = $1 OR c.assignee_id = $1))
               )
               AND ($3 = 0 OR c.contract_type = $3)
-              AND ($4 = 0 OR c.issuer_id = $4 OR c.is_corporation_issued AND c.issuer_corporation_id = $4)
               AND ($5 = 0 OR c.contract_id < $5)
               AND (
                     ($6 = 0 AND c.status = 0 AND c.date_expired_filetime >= $8)
@@ -503,7 +507,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             command.Parameters.AddWithValue(ownerId);
             command.Parameters.AddWithValue(ownerId == corporationId && corporationId > 0);
             command.Parameters.AddWithValue(contractType);
-            command.Parameters.AddWithValue(issuedBy);
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Boolean, Value = (object?)issuedTo ?? DBNull.Value });
             command.Parameters.AddWithValue(startContractId ?? 0);
             command.Parameters.AddWithValue(status);
             command.Parameters.AddWithValue(pageSize);
@@ -577,7 +581,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         var rows = new List<(ContractReadSnapshot Contract, long StartSystem, long StartConstellation, long StartRegion,
             long EndSystem, long EndConstellation, long EndRegion, string StartName, string EndName,
-            int StartDivision, long? IssuerWalletKey, long? AcceptorWalletKey, double Volume)>();
+            int StartDivision, long? IssuerWalletKey, long? AcceptorWalletKey, double Volume, int BidCount, decimal? CurrentBid)>();
         var numFound = 0;
         await using (var command = new NpgsqlCommand($"""
             WITH matches AS MATERIALIZED (
@@ -690,13 +694,18 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                    page.start_system_id, page.start_constellation_id, page.start_region_id,
                    page.end_system_id, page.end_constellation_id, page.end_region_id,
                    page.start_system_name, page.end_system_name, page.volume,
-                   page.issuer_item_flag, page.issuer_wallet_account_key, page.acceptor_wallet_key
+                   page.issuer_item_flag, page.issuer_wallet_account_key, page.acceptor_wallet_key,
+                   bids.bid_count, bids.current_bid
             FROM (SELECT count(*)::integer AS contract_count FROM matches) AS count
             LEFT JOIN LATERAL (
                 SELECT * FROM matches
                 ORDER BY {sortColumn} {(descending ? "DESC" : "ASC")}, contract_id DESC
                 LIMIT 100 OFFSET @startNum
             ) AS page ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT count(*)::integer AS bid_count, max(amount) FILTER (WHERE NOT is_refunded) AS current_bid
+                FROM {_schema}.contract_bids WHERE contract_id = page.contract_id
+            ) AS bids ON TRUE
             """, connection))
         {
             command.Parameters.AddWithValue("now", nowFileTime);
@@ -746,12 +755,13 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                     reader.GetInt64(22), reader.GetInt64(23), reader.GetInt64(24),
                     reader.GetInt64(25), reader.GetInt64(26), reader.GetInt64(27),
                     reader.GetString(28), reader.GetString(29), reader.GetInt32(31), reader.GetInt32(32),
-                    reader.IsDBNull(33) ? null : reader.GetInt32(33), (double)reader.GetDecimal(30)));
+                    reader.IsDBNull(33) ? null : reader.GetInt32(33), (double)reader.GetDecimal(30),
+                    reader.GetInt32(34), reader.IsDBNull(35) ? null : reader.GetDecimal(35)));
             }
         }
 
         var attached = await AttachChildrenAsync(connection, rows.Select(row => row.Contract).ToArray(),
-            cancellationToken, includeBlueprintDetails: true);
+            cancellationToken, includeBlueprintDetails: true, includeBids: false);
         var metadata = await ReadSearchItemMetadataAsync(connection, attached.Contracts, cancellationToken);
         var entries = rows.Select(row => new ContractSearchEntry(
             attached.Contracts.Single(contract => contract.ContractId == row.Contract.ContractId),
@@ -760,7 +770,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             row.StartName, row.EndName, row.StartDivision, row.IssuerWalletKey, row.AcceptorWalletKey, row.Volume,
             metadata.GetValueOrDefault(row.Contract.ContractId).Types ?? [],
             metadata.GetValueOrDefault(row.Contract.ContractId).Groups ?? [],
-            metadata.GetValueOrDefault(row.Contract.ContractId).Categories ?? [])).ToArray();
+            metadata.GetValueOrDefault(row.Contract.ContractId).Categories ?? [], row.BidCount, row.CurrentBid)).ToArray();
         timer.Stop();
         return new ContractSearchResult(entries, numFound,
             (long)(timer.Elapsed.TotalSeconds * 10_000_000d));
@@ -914,7 +924,8 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         IReadOnlyList<ContractReadSnapshot> contracts,
         CancellationToken cancellationToken,
         bool includeBlueprintDetails = false,
-        bool includeReplyMetadata = false)
+        bool includeReplyMetadata = false,
+        bool includeBids = true)
     {
         if (contracts.Count == 0)
             return new ContractReadBundle(contracts);
@@ -954,12 +965,13 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         }
 
         var bidsByContract = new Dictionary<long, List<ContractReadBidSnapshot>>();
-        await using (var command = new NpgsqlCommand($"""
-            SELECT contract_id, bid_id, bidder_id, amount, created_at_filetime, bidder_is_corporation
-            FROM {_schema}.contract_bids WHERE contract_id = ANY($1) AND NOT is_refunded
-            ORDER BY contract_id, amount DESC, created_at_filetime DESC, bid_id DESC
-            """, connection))
+        if (includeBids)
         {
+            await using var command = new NpgsqlCommand($"""
+                SELECT contract_id, bid_id, bidder_id, amount, created_at_filetime, bidder_is_corporation
+                FROM {_schema}.contract_bids WHERE contract_id = ANY($1) AND NOT is_refunded
+                ORDER BY contract_id, amount DESC, created_at_filetime DESC, bid_id DESC
+                """, connection);
             command.Parameters.AddWithValue(contractIds);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))

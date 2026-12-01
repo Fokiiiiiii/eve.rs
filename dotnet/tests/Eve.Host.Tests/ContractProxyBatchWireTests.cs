@@ -101,11 +101,11 @@ public partial class HostServerTests
         Assert.Equal(2, containerItems.Items.Count);
         Assert.All(containerItems.Items, row => Assert.IsType<PyPackedRow>(row));
         var containerCounts = Assert.IsType<PyDict>(await Rpc(17, "GetNumItemsInContainers",
-            new PyInt(3001), new PyList([new PyInt(7001), new PyInt(7002), new PyInt(7003)]),
+            new PyInt(3001), new PyList([new PyInt(7001), new PyInt(7002), new PyLong(4_000_000_003L)]),
             PyBool.False, new PyInt(4)));
         Assert.Equal(2, containerCounts.Entries.Count);
         Assert.Contains(containerCounts.Entries, entry => entry.Key == new PyInt(7001) && entry.Value == new PyInt(2));
-        Assert.Contains(containerCounts.Entries, entry => entry.Key == new PyInt(7003) && entry.Value == new PyInt(1));
+        Assert.Contains(containerCounts.Entries, entry => entry.Key == new PyLong(4_000_000_003L) && entry.Value == new PyInt(1));
         Assert.DoesNotContain(containerCounts.Entries, entry => entry.Key == new PyInt(7002));
         Assert.Equal([
             ("dockable", 3001L, 0L, false, 0),
@@ -113,7 +113,7 @@ public partial class HostServerTests
             ("container", 3001L, 7001L, false, 4),
             ("container", 3001L, 7001L, false, 4),
             ("container", 3001L, 7002L, false, 4),
-            ("container", 3001L, 7003L, false, 4)
+            ("container", 3001L, 4_000_000_003L, false, 4)
         ], inventory.Requests);
 
         var page = Fields(Assert.IsType<PyObject>(await Rpc(12, "CollectMyPageInfo")));
@@ -183,7 +183,7 @@ public partial class HostServerTests
         var ownerContracts = Fields(Assert.IsType<PyObject>(await Rpc(6, "GetContractListForOwner",
             new PyInt(42), new PyInt(0), new PyInt(1), new PyInt(0))));
         Assert.Equal(2, Assert.IsType<PyList>(ownerContracts["contracts"]).Items.Count);
-        Assert.Contains((42L, 0, 1, 0L, 100, (long?)null), reads.OwnerRequests);
+        Assert.Contains((42L, 0, 1, (bool?)null, 100, (long?)null), reads.OwnerRequests);
 
         var current = Fields(Assert.IsType<PyObject>(await Rpc(7, "GetMyCurrentContractList", PyBool.False, PyBool.False)));
         Assert.Single(Assert.IsType<PyList>(current["contracts"]).Items);
@@ -331,10 +331,10 @@ public partial class HostServerTests
     }
 
     [Fact]
-    public async Task Client_can_create_a_private_item_exchange_without_an_optional_title()
+    public async Task Client_can_create_a_private_item_exchange_without_an_optional_title_at_a_remote_station()
     {
         var writer = new RecordingContractWriter { ValidateCreationTerms = true };
-        StartContractHost(writer, new RecordingContractReadModel());
+        StartContractHost(writer, new RecordingContractReadModel(), new RecordingContractInventoryReader());
         var front = await Handshaken(await ConnectAsync());
         var open = Open();
         await front.SendAsync(open);
@@ -344,7 +344,7 @@ public partial class HostServerTests
         {
             var state = Eve.Services.Py.Dict(
                 ("assignedToID", new PyInt(77)),
-                ("startStationID", new PyInt(3001)),
+                ("startStationID", new PyInt(3002)),
                 ("description", new PyStr("")),
                 ("minutesExpire", new PyInt(1440)),
                 ("price", new PyInt(1000)),
@@ -377,7 +377,7 @@ public partial class HostServerTests
         var contracts = Assert.IsType<PyList>(Result(MarshalCodec.Decode(reply.Payload)));
         Assert.Equal(new PyInt(6001), Assert.Single(contracts.Items));
         var request = Assert.IsType<CreateItemExchangeRequest>(writer.CreatedRequest);
-        Assert.Equal((3001L, 4, 1, 77L), (request.StartStationId, request.StartStationDivision, request.Availability, request.AssigneeId));
+        Assert.Equal((3002L, 4, 1, 77L), (request.StartStationId, request.StartStationDivision, request.Availability, request.AssigneeId));
         Assert.Equal((1000m, 0m, 0m), (request.Price, request.Reward, request.Collateral));
         Assert.Equal((1440, 0, 0L), (request.ExpiryMinutes, request.NumDays, request.EndStationId));
         Assert.False(request.IsCorporationIssued);
@@ -540,6 +540,10 @@ public partial class HostServerTests
     {
         public List<(string Kind, long StationId, long ContainerId, bool ForCorporation, int Flag)> Requests { get; } = [];
 
+        public ValueTask<bool> CanCreateRemoteContractAsync(long stationId, long characterId, long corporationId,
+            int? takeDivision, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(stationId == 3002 && takeDivision is null);
+
         public ValueTask<IReadOnlyList<ItemRow>> GetContractDockableItemsAsync(
             ClientSession session, long stationId, bool forCorporation, CancellationToken cancellationToken)
         {
@@ -559,7 +563,7 @@ public partial class HostServerTests
                 7001 => [
                     new ItemRow(9001, 35, 42, containerId, 4, 1, 26, 8),
                     new ItemRow(9002, 36, 42, containerId, 4, 3, 27, 8)],
-                7003 => [new ItemRow(9003, 37, 42, containerId, 4, 1, 28, 8)],
+                4_000_000_003L => [new ItemRow(9003, 37, 42, containerId, 4, 1, 28, 8)],
                 _ => []
             };
             return ValueTask.FromResult(rows);
@@ -569,7 +573,7 @@ public partial class HostServerTests
     private sealed class RecordingContractReadModel : IContractReadModel
     {
         public List<long> OwnerIds { get; } = [];
-        public List<(long OwnerId, int Status, int ContractType, long IssuedBy, int PageSize, long? StartContractId)> OwnerRequests { get; } = [];
+        public List<(long OwnerId, int Status, int ContractType, bool? IssuedTo, int PageSize, long? StartContractId)> OwnerRequests { get; } = [];
         public ContractSearchQuery? LastSearchQuery { get; private set; }
 
         public ValueTask<ContractDetailRead?> GetContractAsync(long contractId, CancellationToken cancellationToken)
@@ -616,11 +620,11 @@ public partial class HostServerTests
         }
 
         public ValueTask<ContractReadBundle> GetContractListForOwnerAsync(
-            long characterId, long corporationId, long ownerId, int status, int contractType, long issuedBy,
+            long characterId, long corporationId, long ownerId, int status, int contractType, bool? issuedTo,
             int pageSize, long? startContractId, long nowFileTime, CancellationToken cancellationToken)
         {
             OwnerIds.Add(ownerId);
-            OwnerRequests.Add((ownerId, status, contractType, issuedBy, pageSize, startContractId));
+            OwnerRequests.Add((ownerId, status, contractType, issuedTo, pageSize, startContractId));
             if (status == 0 && contractType == 0 && ownerId == characterId)
             {
                 var rows = startContractId is null

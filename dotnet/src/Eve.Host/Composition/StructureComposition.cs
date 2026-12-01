@@ -535,7 +535,7 @@ internal sealed partial class CharacterServicesComposition
         structureAssetSafetyReadModel = new PersistenceStructureAssetSafetyReadModel(
             source, items, new PgSpaceItemStore(source, spaceSchema), economyWallets, sde,
             ReadGameStoreTableAsync, AffiliationOfAsync, now, inventorySchema, corporationSchema,
-            assetSafetySchema, structureDirectoryReadModel,
+            assetSafetySchema, structureDirectoryReadModel, (ids, ct) => market.LatestAverageSalesAsync(ids, ct),
             message => Console.Error.WriteLine($"eve-host: asset safety: {message}"));
         foundations.Scheduler.Register(
             PersistenceStructureAssetSafetyReadModel.DueJobKind,

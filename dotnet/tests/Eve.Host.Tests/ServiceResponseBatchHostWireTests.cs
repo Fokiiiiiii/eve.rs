@@ -127,13 +127,13 @@ public partial class HostServerTests
         Assert.Equal(7000000001, WireInteger(WireField(personal.Items[0], "assetWrapID")));
         Assert.Equal("Personal assets", WireText(WireField(personal.Items[0], "wrapName")));
         Assert.Equal(133801234567890123, WireInteger(WireField(personal.Items[0], "ejectTime")));
-        var personalStation = WireField(personal.Items[0], "nearestNPCStationInfo");
+        var personalStation = WireField(personal.Items[0], "defaultDestinationInfo");
         Assert.Equal(6000000001, WireInteger(WireField(personalStation, "itemID")));
         Assert.Equal(1529, WireInteger(WireField(personalStation, "typeID")));
         Assert.Single(corporate.Items);
         Assert.Equal(7000000002, WireInteger(WireField(corporate.Items[0], "assetWrapID")));
         Assert.Equal("Corporation assets", WireText(WireField(corporate.Items[0], "wrapName")));
-        var corporateStation = WireField(corporate.Items[0], "nearestNPCStationInfo");
+        var corporateStation = WireField(corporate.Items[0], "defaultDestinationInfo");
         Assert.Equal(6000000001, WireInteger(WireField(corporateStation, "itemID")));
         Assert.Equal(1529, WireInteger(WireField(corporateStation, "typeID")));
         Assert.Equal((200L, 50L), callbacks.CorporateCaller);
@@ -154,13 +154,13 @@ public partial class HostServerTests
         public PyList Personal { get; } = new([
             Py.KeyVal(("assetWrapID", new PyLong(7000000001)), ("solarSystemID", new PyInt(30000142)),
                 ("wrapName", new PyStr("Personal assets")), ("ejectTime", new PyLong(133801234567890123)),
-                ("daysUntilCanDeliverConst", new PyInt(5)), ("daysUntilAutoMoveConst", new PyInt(20)),
-                ("nearestNPCStationInfo", Py.KeyVal(("itemID", new PyLong(6000000001)), ("typeID", new PyInt(1529)))))]);
+                ("structureTypeID", new PyInt(35832)), ("daysUntilCanDeliver", new PyInt(5)), ("daysUntilAutoMove", new PyInt(20)),
+                ("defaultDestinationInfo", Py.KeyVal(("itemID", new PyLong(6000000001)), ("typeID", new PyInt(1529)))))]);
         public PyList Corporate { get; } = new([
             Py.KeyVal(("assetWrapID", new PyLong(7000000002)), ("solarSystemID", new PyInt(30000142)),
                 ("wrapName", new PyStr("Corporation assets")), ("ejectTime", new PyLong(133801234567890123)),
-                ("daysUntilCanDeliverConst", new PyInt(5)), ("daysUntilAutoMoveConst", new PyInt(20)),
-                ("nearestNPCStationInfo", Py.KeyVal(("itemID", new PyLong(6000000001)), ("typeID", new PyInt(1529)))))]);
+                ("structureTypeID", new PyInt(35832)), ("daysUntilCanDeliver", new PyInt(5)), ("daysUntilAutoMove", new PyInt(20)),
+                ("defaultDestinationInfo", Py.KeyVal(("itemID", new PyLong(6000000001)), ("typeID", new PyInt(1529)))))]);
         public (long Character, long Corporation) CorporateCaller { get; private set; }
         public int ProcessedReads { get; private set; }
         public ValueTask ProcessDueAutomaticDeliveriesAsync(CancellationToken token) { ProcessedReads++; return ValueTask.CompletedTask; }
@@ -168,7 +168,8 @@ public partial class HostServerTests
         public ValueTask<PyList> GetItemsInSafetyForCorpAsync(long character, long corporation, CancellationToken token)
         { CorporateCaller = (character, corporation); return ValueTask.FromResult(Corporate); }
         public ValueTask<PyDict> GetWrapNamesAsync(long character, long corporation, IReadOnlyList<long> wraps, CancellationToken token) => ValueTask.FromResult(new PyDict([]));
-        public ValueTask<PyTuple> GetStructuresICanDeliverToAsync(long character, long corporation, long system, CancellationToken token) => ValueTask.FromResult(new PyTuple([]));
+        public ValueTask<PyValue> GetDefaultAssetSafetyDestinationAsync(long systemId, long typeId, CancellationToken token) => throw new NotSupportedException();
+        public ValueTask<PyList> GetStructuresICanDeliverToAsync(long character, long corporation, long system, long typeId, CancellationToken token) => ValueTask.FromResult(new PyList([]));
         public ValueTask<AssetSafetyActionState> MovePersonalAssetsToSafetyAsync(ServiceCall call, long system, long structure, CancellationToken token) => ValueTask.FromResult(AssetSafetyActionState.NotCompleted);
         public ValueTask<AssetSafetyActionState> MoveCorpAssetsToSafetyAsync(ServiceCall call, long system, long structure, CancellationToken token) => ValueTask.FromResult(AssetSafetyActionState.NotCompleted);
         public ValueTask<AssetSafetyActionState> MoveSafetyWrapToStructureAsync(ServiceCall call, long wrap, long system, long destination, CancellationToken token) => ValueTask.FromResult(AssetSafetyActionState.NotCompleted);

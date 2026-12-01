@@ -56,6 +56,12 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         "Observatory Array",
     };
 
+    private const int ZarzakhSystemId = 30100000;
+    private static bool IsPirateForwardBase(long typeId) => typeId is 78260 or 79172;
+    private static bool IsDeliverySystem(long origin, long typeId, long system) =>
+        system == origin || (IsPirateForwardBase(typeId) && system == ZarzakhSystemId);
+
+    private readonly Func<int[], CancellationToken, Task<IReadOnlyDictionary<long, decimal>>> _averageSales;
     private readonly Npgsql.NpgsqlDataSource _source;
     private readonly Eve.Inventory.PgItemStore _items;
     private readonly Eve.Ships.PgSpaceItemStore _spaceItems;
@@ -85,6 +91,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         string corporationSchema,
         string schema,
         Eve.Services.Core.IStructureDirectoryReadCallbacks structures,
+        Func<int[], CancellationToken, Task<IReadOnlyDictionary<long, decimal>>> averageSales,
         System.Action<string>? log = null)
     {
         _source = source ?? throw new System.ArgumentNullException(nameof(source));
@@ -99,6 +106,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         _corporationSchema = SchemaName(corporationSchema);
         _schema = SchemaName(schema);
         _structures = structures ?? throw new System.ArgumentNullException(nameof(structures));
+        _averageSales = averageSales ?? throw new ArgumentNullException(nameof(averageSales));
         _log = log;
     }
 
@@ -123,7 +131,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             await transaction.RollbackAsync(cancellationToken);
             return;
         }
-        var station = NearestAutomaticStation(wrap.SourceSystemId, data);
+        var station = DefaultStation(wrap.SourceSystemId, wrap.SourceTypeId, data);
         if (station is null)
         {
             await transaction.RollbackAsync(cancellationToken);
@@ -208,6 +216,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
 
     private async System.Threading.Tasks.Task<System.Collections.Generic.List<StructureRow>> ReadPersistedStructuresAsync(
         long systemId,
+        long sourceTypeId,
         StaticData data,
         System.Threading.CancellationToken cancellationToken)
     {
@@ -218,14 +227,14 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             if (!long.TryParse(key, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id)
                 || value is not System.Text.Json.Nodes.JsonObject row
                 || !IsPersistedStructureRow(row, id)
-                || Integer(row["solarSystemID"]) != systemId)
+                || !IsDeliverySystem(systemId, sourceTypeId, Integer(row["solarSystemID"])))
                 continue;
             var typeId = checked((int)Positive(Integer(row["typeID"])));
 
             if (!IsStandardUpwell(typeId, data))
                 continue;
             rows.Add(new StructureRow(
-                id, typeId, checked((int)systemId), Positive(Integer(row["ownerCorpID"] ?? row["corporationID"])),
+                id, typeId, checked((int)Integer(row["solarSystemID"])), Positive(Integer(row["ownerCorpID"] ?? row["corporationID"])),
                 Math.Max(0, Integer(row["allianceID"])),
                 Text(row["name"] ?? row["structureName"] ?? row["itemName"]) is { Length: > 0 } name ? name : $"Structure {id}",
                 ReadPosition(row)));
@@ -394,61 +403,25 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         bool sameSystem,
         System.Threading.CancellationToken cancellationToken)
     {
-        var value = await EstimateValueAsync(items, cancellationToken);
-        var rate = sameSystem ? 0.005m : 0.15m;
-        return decimal.Round(value * rate, 2, System.MidpointRounding.AwayFromZero);
-    }
-
-    private async System.Threading.Tasks.Task<decimal> EstimateValueAsync(
-        System.Collections.Generic.IReadOnlyList<Eve.Inventory.Item> items,
-        System.Threading.CancellationToken cancellationToken)
-    {
         if (items.Count == 0)
             return 0m;
 
-        var typeIds = items.Select(i => (long)i.TypeId).Distinct().ToArray();
-        var prices = new System.Collections.Generic.Dictionary<int, decimal>();
-        try
-        {
-            foreach (var row in await _sde.ReadAsync("marketPrices", typeIds, cancellationToken))
-            {
-                var typeId = checked((int)row.Key);
-                var average = DecimalProperty(row.Doc, "averagePrice");
-                var adjusted = DecimalProperty(row.Doc, "adjustedPrice");
-                var price = average > 0 ? average : adjusted;
-                if (price > 0)
-                    prices[typeId] = price;
-            }
-        }
-        catch (Npgsql.PostgresException error) when (error.SqlState == "42P01")
-        {
-            // The current SDE build may not publish marketPrices; the type basePrice below remains usable.
-        }
+        var prices = await _averageSales(items.Select(i => i.TypeId).Distinct().ToArray(), cancellationToken);
+        return RecoveryFee(items, prices, sameSystem);
+    }
 
-        var missing = typeIds.Where(id => !prices.ContainsKey(checked((int)id))).ToArray();
-        if (missing.Length > 0)
-        {
-            foreach (var row in await _sde.ReadAsync("types", missing, cancellationToken))
-            {
-                var price = DecimalProperty(row.Doc, "basePrice");
-                if (price > 0)
-                    prices[checked((int)row.Key)] = price;
-            }
-        }
-
+    internal static decimal RecoveryFee(IReadOnlyList<Item> items, IReadOnlyDictionary<long, decimal> prices, bool sameSystem)
+    {
         decimal total = 0;
         foreach (var item in items)
         {
             var quantity = item.Singleton || item.Quantity <= 0 ? 1m : item.Quantity;
-            var price = prices.GetValueOrDefault(item.TypeId);
-            if (price <= 0)
-            {
-                // ponytail: Unknown-price items are valued at 1 ISK per unit so rare items do not block delivery or create an overcharge.
-                price = 1m;
-            }
-            total += price * quantity;
+            // Match the client's asset valuation: only a published positive average contributes.
+            if (prices.TryGetValue(item.TypeId, out var price) && price > 0)
+                total += price * quantity;
         }
-        return decimal.Round(total, 2, System.MidpointRounding.AwayFromZero);
+        var value = decimal.Round(total, 2, MidpointRounding.AwayFromZero);
+        return decimal.Round(value * (sameSystem ? 0.005m : 0.15m), 2, MidpointRounding.AwayFromZero);
     }
 
     private async System.Threading.Tasks.Task<StaticData> CatalogAsync(System.Threading.CancellationToken cancellationToken)
@@ -509,10 +482,12 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         }
     }
 
-    private static Eve.Universe.Station? NearestAutomaticStation(int sourceSystemId, StaticData data)
+    private static Eve.Universe.Station? DefaultStation(long sourceSystemId, long sourceTypeId, StaticData data)
     {
-        if (!data.Systems.TryGetValue(sourceSystemId, out var source))
+        if (sourceSystemId is <= 0 or > int.MaxValue || !data.Systems.TryGetValue((int)sourceSystemId, out var source))
             return null;
+        if (IsPirateForwardBase(sourceTypeId) && data.Stations.InSystem(ZarzakhSystemId).MinBy(s => s.Id) is { } fobStation)
+            return fobStation;
         var high = source.Security >= HighSecurityMinimum;
         var bestDistance = double.PositiveInfinity;
         Eve.Universe.Station? best = null;
@@ -552,6 +527,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
     private static Eve.Marshal.PyValue WrapPayload(
         long wrapId,
         long solarSystemId,
+        int structureTypeId,
         string name,
         long createdAtMs,
         Eve.Universe.Station? nearest)
@@ -561,9 +537,10 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             ("solarSystemID", new Eve.Marshal.PyLong(solarSystemId)),
             ("wrapName", new Eve.Marshal.PyStr(name)),
             ("ejectTime", new Eve.Marshal.PyLong(ToFileTime(createdAtMs))),
-            ("daysUntilCanDeliverConst", new Eve.Marshal.PyInt(5)),
-            ("daysUntilAutoMoveConst", new Eve.Marshal.PyInt(20)),
-            ("nearestNPCStationInfo", NearestStationPayload(nearest)));
+            ("structureTypeID", new Eve.Marshal.PyInt(structureTypeId)),
+            ("daysUntilCanDeliver", new Eve.Marshal.PyInt(5)),
+            ("daysUntilAutoMove", new Eve.Marshal.PyInt(20)),
+            ("defaultDestinationInfo", NearestStationPayload(nearest)));
     }
 
     private static Eve.Marshal.PyValue NearestStationPayload(Eve.Universe.Station? station) =>
@@ -571,12 +548,14 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             ? Eve.Marshal.PyNone.Instance
             : Eve.Services.Py.KeyVal(
                 ("itemID", new Eve.Marshal.PyLong(station.Id)),
-                ("typeID", new Eve.Marshal.PyInt(station.TypeId)));
+                ("typeID", new Eve.Marshal.PyInt(station.TypeId)),
+                ("solarSystemID", new Eve.Marshal.PyInt(station.SolarSystemId)));
 
-    private static Eve.Marshal.PyValue DestinationPayload(long itemId, int typeId, string name) =>
+    private static Eve.Marshal.PyValue DestinationPayload(long itemId, int typeId, long solarSystemId, string name) =>
         Eve.Services.Py.KeyVal(
             ("itemID", new Eve.Marshal.PyLong(itemId)),
             ("typeID", new Eve.Marshal.PyInt(typeId)),
+            ("solarSystemID", new Eve.Marshal.PyLong(solarSystemId)),
             ("name", new Eve.Marshal.PyStr(name)));
 
     private static (int TypeId, int GroupId, double Radius) GetWrapMarkerType(StaticData data)

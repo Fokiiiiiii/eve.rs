@@ -417,7 +417,8 @@ public sealed class StructureUnanchorDropTests
         var directory = new PersistenceStructureDirectoryReadModel(ReadTableAsync, AffiliationOfAsync);
         var model = new PersistenceStructureAssetSafetyReadModel(
             fixture.Source, fixture.Items, fixture.SpaceItems, new Eve.Wallet.WalletTransactions(fixture.Source, wallet), fixture.Sde,
-            ReadTableAsync, AffiliationOfAsync, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), fixture.ItemSchema, corporation, assetSafety, directory);
+            ReadTableAsync, AffiliationOfAsync, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), fixture.ItemSchema, corporation, assetSafety, directory,
+            (_, _) => throw new InvalidOperationException("Unanchoring must not charge a recovery fee."));
         return (model, [wallet, corporation, assetSafety]);
     }
 

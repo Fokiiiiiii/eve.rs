@@ -7,6 +7,19 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [Fact]
+    public void Asset_safety_recovery_charges_only_the_published_value_of_the_contents()
+    {
+        Eve.Inventory.Item[] items = [
+            new(1, 34, 1, 99, 0, 1000, false, null),
+            new(2, 35, 1, 99, 0, -1, true, null),
+            new(3, 36, 1, 99, 0, 1000, false, null),
+        ];
+        var sales = new Dictionary<long, decimal> { [34] = 10m, [35] = 2m };
+        Assert.Equal(50.01m, PersistenceStructureAssetSafetyReadModel.RecoveryFee(items, sales, sameSystem: true));
+        Assert.Equal(1500.30m, PersistenceStructureAssetSafetyReadModel.RecoveryFee(items, sales, sameSystem: false));
+    }
+
     [PgFact]
     public async Task Asset_safety_client_rpcs_reach_the_real_host_and_persist_wire_visible_state()
     {
@@ -80,25 +93,41 @@ public partial class HostServerTests
             new PyList([new PyLong(personalWrapId), new PyLong(corporationWrapId)])));
         Assert.Equal(2, names.Entries.Count);
 
-        var targets = Assert.IsType<PyTuple>(await Call(4, "GetStructuresICanDeliverTo",
-            new PyLong(rig.SameSystemStation.SolarSystemId)));
-        Assert.Equal(2, targets.Items.Count);
-        Assert.IsType<PyList>(targets.Items[0]);
-        Assert.IsType<PyObject>(targets.Items[1]);
+        foreach (var (method, wrapId, callId) in new[] {
+            ("GetItemsInSafetyForCharacter", personalWrapId, 8), ("GetItemsInSafetyForCorp", corporationWrapId, 9) })
+        {
+            var row = Assert.Single(Assert.IsType<PyList>(await Call(callId, method)).Items);
+            Assert.Equal(wrapId, WireInteger(WireField(row, "assetWrapID")));
+            Assert.Equal(5, WireInteger(WireField(row, "daysUntilCanDeliver")));
+            Assert.Equal(20, WireInteger(WireField(row, "daysUntilAutoMove")));
+            Assert.Equal(rig.StructureTypeId, WireInteger(WireField(row, "structureTypeID")));
+            var defaultStation = WireField(row, "defaultDestinationInfo");
+            var station = rig.Stations.Get(WireInteger(WireField(defaultStation, "itemID")));
+            Assert.NotNull(station);
+            Assert.Equal(station.TypeId, WireInteger(WireField(defaultStation, "typeID")));
+            Assert.Equal(station.SolarSystemId, WireInteger(WireField(defaultStation, "solarSystemID")));
+        }
+
+        var targets = Assert.IsType<PyList>(await Call(4, "GetStructuresICanDeliverTo",
+            new PyInt(rig.SameSystemStation.SolarSystemId), new PyInt(rig.StructureTypeId)));
+        var target = Assert.Single(targets.Items, row => WireInteger(WireField(row, "itemID")) == rig.SameSystemStation.Id);
+        var system = WireField(target, "solarSystemID");
+        var destination = WireField(target, "itemID");
+        Assert.Equal(rig.SameSystemStation.SolarSystemId, WireInteger(system));
 
         Assert.Same(PyNone.Instance, await Call(5, "MoveEjectTimeGM",
             new PyLong(personalWrapId), new PyInt(5)));
         var earlyDelivery = await SendCall(6, "MoveSafetyWrapToStructure",
-            new PyTuple([new PyLong(personalWrapId), new PyLong(rig.SameSystemStation.SolarSystemId)]),
-            Py.Dict(("destinationID", new PyLong(rig.SameSystemStation.Id)), ("machoVersion", new PyInt(1))));
+            new PyTuple([new PyLong(personalWrapId), system]),
+            Py.Dict(("destinationID", destination), ("machoVersion", new PyInt(1))));
         var earlyError = Encoding.ASCII.GetString(earlyDelivery.Payload.Span);
         Assert.Equal(15, ((PyInt)((PyTuple)((PyObject)MarshalCodec.Decode(earlyDelivery.Payload)).Args).Items[0]).Value);
         Assert.Contains("eveexceptions.UserError", earlyError);
 
         rig.Now += 10 * AssetSafetyPgRig.DayMs + 1;
         var delivered = await SendCall(7, "MoveSafetyWrapToStructure",
-            new PyTuple([new PyLong(personalWrapId), new PyLong(rig.SameSystemStation.SolarSystemId)]),
-            Py.Dict(("destinationID", new PyLong(rig.SameSystemStation.Id)), ("machoVersion", new PyInt(1))));
+            new PyTuple([new PyLong(personalWrapId), system]),
+            Py.Dict(("destinationID", destination), ("machoVersion", new PyInt(1))));
         Assert.Same(PyNone.Instance, Result(MarshalCodec.Decode(delivered.Payload)));
         var deliveredNotice = ReadNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
         Assert.Equal("OnAssetSafetyDelivered", deliveredNotice.Name);

@@ -84,7 +84,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new Npgsql.NpgsqlCommand(
             $"""
-            SELECT wrap_id, source_system_id, wrap_name, created_at_ms
+            SELECT wrap_id, source_system_id, wrap_name, created_at_ms, source_type_id
             FROM {_schema}.asset_safety_wraps
             WHERE scope = $1 AND owner_id = $2 AND state = $3
             ORDER BY created_at_ms, wrap_id
@@ -92,18 +92,18 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = Personal });
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = characterId });
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = Stored });
-        var rows = new System.Collections.Generic.List<(long WrapId, int SourceSystemId, string Name, long CreatedAt)>();
+        var rows = new System.Collections.Generic.List<(long WrapId, int SourceSystemId, string Name, long CreatedAt, int TypeId)>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            rows.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), reader.GetInt64(3)));
+            rows.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), reader.GetInt64(3), reader.GetInt32(4)));
         await reader.DisposeAsync();
         if (rows.Count == 0)
             return new Eve.Marshal.PyList([]);
 
         var data = await CatalogAsync(cancellationToken);
         return new Eve.Marshal.PyList(rows.Select(row => WrapPayload(
-            row.WrapId, row.SourceSystemId, row.Name, row.CreatedAt,
-            NearestAutomaticStation(row.SourceSystemId, data))).ToArray());
+            row.WrapId, row.SourceSystemId, row.TypeId, row.Name, row.CreatedAt,
+            DefaultStation(row.SourceSystemId, row.TypeId, data))).ToArray());
     }
 
     public async System.Threading.Tasks.ValueTask<Eve.Marshal.PyList> GetItemsInSafetyForCorpAsync(
@@ -124,7 +124,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
 
         await using var command = new Npgsql.NpgsqlCommand(
             $"""
-            SELECT wrap_id, source_system_id, wrap_name, created_at_ms
+            SELECT wrap_id, source_system_id, wrap_name, created_at_ms, source_type_id
             FROM {_schema}.asset_safety_wraps
             WHERE scope = $1 AND owner_id = $2 AND state = $3
             ORDER BY created_at_ms, wrap_id
@@ -132,10 +132,10 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = Corporation });
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = corporationId });
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = Stored });
-        var rows = new System.Collections.Generic.List<(long WrapId, int SourceSystemId, string Name, long CreatedAt)>();
+        var rows = new System.Collections.Generic.List<(long WrapId, int SourceSystemId, string Name, long CreatedAt, int TypeId)>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            rows.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), reader.GetInt64(3)));
+            rows.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), reader.GetInt64(3), reader.GetInt32(4)));
         await reader.DisposeAsync();
         if (rows.Count == 0)
         {
@@ -145,8 +145,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
 
         var data = await CatalogAsync(cancellationToken);
         var result = rows.Select(row => WrapPayload(
-            row.WrapId, row.SourceSystemId, row.Name, row.CreatedAt,
-            NearestAutomaticStation(row.SourceSystemId, data))).ToArray();
+            row.WrapId, row.SourceSystemId, row.TypeId, row.Name, row.CreatedAt,
+            DefaultStation(row.SourceSystemId, row.TypeId, data))).ToArray();
         await transaction.CommitAsync(cancellationToken);
         return new Eve.Marshal.PyList(result);
     }
@@ -190,24 +190,28 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         return new Eve.Marshal.PyDict(entries);
     }
 
-    public async System.Threading.Tasks.ValueTask<Eve.Marshal.PyTuple> GetStructuresICanDeliverToAsync(
+    public async ValueTask<PyValue> GetDefaultAssetSafetyDestinationAsync(long systemId, long typeId, CancellationToken cancellationToken) =>
+        NearestStationPayload(DefaultStation(systemId, typeId, await CatalogAsync(cancellationToken)));
+
+    public async System.Threading.Tasks.ValueTask<Eve.Marshal.PyList> GetStructuresICanDeliverToAsync(
         long characterId,
         long corporationId,
         long solarSystemId,
+        long structureTypeId,
         System.Threading.CancellationToken cancellationToken)
     {
         if (characterId <= 0 || solarSystemId <= 0)
-            return new Eve.Marshal.PyTuple([new Eve.Marshal.PyList([]), Eve.Marshal.PyNone.Instance]);
+            return new Eve.Marshal.PyList([]);
 
         var data = await CatalogAsync(cancellationToken);
         var destinations = new System.Collections.Generic.List<Eve.Marshal.PyValue>();
-        foreach (var station in data.Stations.All.Where(s => s.SolarSystemId == solarSystemId).OrderBy(s => s.Id))
-            destinations.Add(DestinationPayload(station.Id, station.TypeId, station.Name));
+        foreach (var station in data.Stations.All.Where(s => IsDeliverySystem(solarSystemId, structureTypeId, s.SolarSystemId)).OrderBy(s => s.Id))
+            destinations.Add(DestinationPayload(station.Id, station.TypeId, station.SolarSystemId, station.Name));
 
         var affiliation = await _affiliationOf(characterId, cancellationToken);
         if (corporationId > 0 && affiliation.Corporation == corporationId)
         {
-            var rows = await ReadPersistedStructuresAsync(solarSystemId, data, cancellationToken);
+            var rows = await ReadPersistedStructuresAsync(solarSystemId, structureTypeId, data, cancellationToken);
             var snapshots = rows.Count == 0
                 ? System.Array.Empty<Eve.Services.Core.StructureDockingAccessSnapshot>()
                 : await _structures.GetDockingAccessSnapshotsAsync(
@@ -216,14 +220,11 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             {
                 var snapshot = snapshots.FirstOrDefault(s => s.StructureId == row.Id);
                 if (snapshot is not null && AllowsDocking(snapshot, characterId, corporationId, affiliation.Alliance ?? 0))
-                    destinations.Add(DestinationPayload(row.Id, row.TypeId, row.Name));
+                    destinations.Add(DestinationPayload(row.Id, row.TypeId, row.SystemId, row.Name));
             }
         }
 
-        return new Eve.Marshal.PyTuple([
-            new Eve.Marshal.PyList(destinations),
-            NearestStationPayload(NearestAutomaticStation((int)solarSystemId, data)),
-        ]);
+        return new Eve.Marshal.PyList(destinations);
     }
 
     public async System.Threading.Tasks.ValueTask<bool> MoveEjectTimeGMAsync(
@@ -320,7 +321,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
                 return await FinishReceiptAsync(connection, transaction, operationKey, Eve.Services.Core.AssetSafetyActionState.InvalidDestination, assetWrapId, cancellationToken);
             }
 
-            if (wrap.SourceSystemId != solarSystemId)
+            if (!IsDeliverySystem(wrap.SourceSystemId, wrap.SourceTypeId, solarSystemId))
                 return await FinishReceiptAsync(connection, transaction, operationKey, Eve.Services.Core.AssetSafetyActionState.SolarSystemMismatch, assetWrapId, cancellationToken);
             if (_now() - wrap.CreatedAtMs < 5 * DayMs)
                 return await FinishReceiptAsync(connection, transaction, operationKey, Eve.Services.Core.AssetSafetyActionState.DeliveryNotReady, assetWrapId, cancellationToken);
@@ -473,7 +474,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             return (Eve.Services.Core.AssetSafetyActionState.StructureUnavailable, 0);
         if (source.SystemId != solarSystemId)
             return (Eve.Services.Core.AssetSafetyActionState.SolarSystemMismatch, 0);
-        if (!IsStandardUpwell(source.TypeId, data))
+        if (!IsStandardUpwell(source.TypeId, data) && !IsPirateForwardBase(source.TypeId))
             return (Eve.Services.Core.AssetSafetyActionState.AssetSafetyUnavailable, 0);
 
         var ejected = IsWormholeOrPochven(source.SystemId, data);

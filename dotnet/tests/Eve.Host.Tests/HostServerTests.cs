@@ -2929,9 +2929,8 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             Assert.IsType<Eve.Marshal.PyStr>(Assert.Single(names.Entries).Value).Value);
 
         var targets = await rig.Store.GetStructuresICanDeliverToAsync(
-            characterId, 0, rig.SameSystemStation.SolarSystemId, CancellationToken.None);
-        Assert.Equal(2, targets.Items.Count);
-        Assert.NotEmpty(Assert.IsType<Eve.Marshal.PyList>(targets.Items[0]).Items);
+            characterId, 0, rig.SameSystemStation.SolarSystemId, rig.StructureTypeId, CancellationToken.None);
+        Assert.NotEmpty(targets.Items);
 
         rig.Now = createdAt + 5 * AssetSafetyPgRig.DayMs - 1;
         Assert.Equal(Eve.Services.Core.AssetSafetyActionState.DeliveryNotReady,
@@ -2946,7 +2945,7 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             await rig.Store.MoveSafetyWrapToStructureAsync(
                 release, wrapId, rig.SameSystemStation.SolarSystemId, rig.SameSystemStation.Id, CancellationToken.None));
 
-        var fee = await rig.ExpectedFeeAsync(rig.AssetTypeId, 1_000, sameSystem: true);
+        const decimal fee = 50m;
         Assert.Equal(before - fee, (await rig.WalletStore.GetAsync(characterId))!.Isk);
         Assert.Equal(-fee, await rig.JournalAmountAsync(characterId, $"asset-safety-wrap:{wrapId}"));
         Assert.Equal(Eve.Services.Core.AssetSafetyActionState.WrapDelivered,
@@ -2986,12 +2985,52 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         Assert.NotNull(destination);
         Assert.NotEqual(sourceSystem, destination!.SolarSystemId);
 
-        var fee = await rig.ExpectedFeeAsync(rig.AssetTypeId, 1_000, sameSystem: false);
+        const decimal fee = 1_500m;
         Assert.Equal(before - fee, (await rig.WalletStore.GetAsync(characterId))!.Isk);
         Assert.Equal(-fee, await rig.JournalAmountAsync(characterId, $"asset-safety-wrap:{wrapId}"));
         await rig.Store.ProcessDueAutomaticDeliveriesAsync(CancellationToken.None);
         Assert.Equal(-fee, await rig.JournalAmountAsync(characterId, $"asset-safety-wrap:{wrapId}"));
         Assert.Equal(1, await rig.ItemLocationCountAsync(itemId, destinationId, characterId));
+    }
+
+    [PgFact]
+    public async Task Pirate_base_confirmation_matches_automatic_delivery_without_an_invented_price()
+    {
+        await CheckPirateBaseDeliveryAsync(78260);
+        await CheckPirateBaseDeliveryAsync(79172);
+    }
+
+    private static async Task CheckPirateBaseDeliveryAsync(int typeId)
+    {
+        await using var rig = await AssetSafetyPgRig.CreateAsync();
+        const long owner = 900002;
+        const int zarzakh = 30100000;
+        var origin = rig.SameSystemStation.SolarSystemId;
+        var structure = rig.AddStructure(origin, "Forward base", typeId);
+        var item = await rig.AddAssetAsync(owner, structure, 1000);
+        await rig.OpenWalletAsync(owner, 1000m);
+        rig.AverageSale = null;
+
+        var service = new StructureAssetSafetyService(rig.Store);
+        var preview = await service.CallAsync(new ServiceCall
+        {
+            Method = "GetDefaultAssetSafetyDestination",
+            Args = [new PyInt(origin), new PyInt(typeId)],
+            Session = new ClientSession { CharacterId = owner },
+        });
+        Assert.Equal(zarzakh, WireInteger(WireField(preview, "solarSystemID")));
+        var station = WireInteger(WireField(preview, "itemID"));
+        Assert.Equal(AssetSafetyActionState.PersonalWrapCreated, await rig.Store.MovePersonalAssetsToSafetyAsync(
+            rig.Call("MovePersonalAssetsToSafety", owner, 0, 1), origin, structure, CancellationToken.None));
+        var wrap = await rig.WrapIdAsync(owner, 1, structure);
+        var targets = await rig.Store.GetStructuresICanDeliverToAsync(owner, 0, origin, typeId, CancellationToken.None);
+        Assert.Contains(targets.Items, row => WireInteger(WireField(row, "itemID")) == station &&
+            WireInteger(WireField(row, "solarSystemID")) == zarzakh);
+        rig.Now += 20 * AssetSafetyPgRig.DayMs;
+        await rig.Store.ProcessDueAutomaticDeliveriesAsync(CancellationToken.None);
+        Assert.Equal(station, await rig.WrapDestinationAsync(wrap));
+        Assert.Equal(station, await rig.ItemLocationAsync(item));
+        Assert.Equal(1000m, (await rig.WalletStore.GetAsync(owner))!.Isk);
     }
 
     [Fact]
@@ -3143,6 +3182,9 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             Store = new global::Eve.Host.PersistenceStructureAssetSafetyReadModel(
                 source, Items, SpaceItems, Wallets, Sde, ReadTableAsync, AffiliationOfAsync, () => Now,
                 inventorySchema, corporationSchema, assetSafetySchema, StructureDirectory,
+                (ids, _) => Task.FromResult<IReadOnlyDictionary<long, decimal>>(
+                    ids.Where(id => id == AssetTypeId && AverageSale.HasValue)
+                        .ToDictionary(id => (long)id, _ => AverageSale.GetValueOrDefault())),
                 message => LogMessages.Add(message));
         }
 
@@ -3159,6 +3201,7 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         public Eve.Sde.SdeReader Sde { get; }
         public int StructureTypeId { get; }
         public int AssetTypeId { get; }
+        public decimal? AverageSale { get; set; } = 10m;
         public Eve.Universe.StationCatalog Stations { get; }
         public Eve.Universe.Station SameSystemStation { get; }
         public Eve.Inventory.PgItemStore Items { get; }
@@ -3289,14 +3332,14 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             _affiliations[memberId] = corporationId;
         }
 
-        public long AddStructure(long systemId, string name)
+        public long AddStructure(long systemId, string name, int? typeId = null)
         {
             var id = System.Threading.Interlocked.Increment(ref _nextStructureId);
             _structures[id.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new System.Text.Json.Nodes.JsonObject
             {
                 ["structureID"] = id,
                 ["itemID"] = id,
-                ["typeID"] = StructureTypeId,
+                ["typeID"] = typeId ?? StructureTypeId,
                 ["solarSystemID"] = systemId,
                 ["ownerCorpID"] = 980001L,
                 ["ownerID"] = 980001L,
@@ -3447,34 +3490,6 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             return Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        public async Task<decimal> ExpectedFeeAsync(int typeId, long quantity, bool sameSystem)
-        {
-            decimal price = 0;
-            try
-            {
-                var market = await Sde.ReadAsync("marketPrices", [typeId]);
-                if (market.Count > 0)
-                {
-                    var row = market[0].Doc;
-                    price = ReadDecimal(row, "averagePrice");
-                    if (price <= 0)
-                        price = ReadDecimal(row, "adjustedPrice");
-                }
-            }
-            catch (Npgsql.PostgresException error) when (error.SqlState == "42P01")
-            {
-            }
-            if (price <= 0)
-            {
-                var types = await Sde.ReadAsync("types", [typeId]);
-                if (types.Count > 0)
-                    price = ReadDecimal(types[0].Doc, "basePrice");
-            }
-            if (price <= 0)
-                price = 1m;
-            return decimal.Round(price * quantity * (sameSystem ? 0.005m : 0.15m), 2, MidpointRounding.AwayFromZero);
-        }
-
         public async Task<long> HighSecuritySystemWithoutNpcStationAsync()
         {
             var regions = (await Sde.ReadAsync("mapRegions")).ToDictionary(
@@ -3566,10 +3581,6 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         }
 
 
-
-        private static decimal ReadDecimal(System.Text.Json.JsonElement doc, string property) =>
-            doc.TryGetProperty(property, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.Number
-                && value.TryGetDecimal(out var number) ? number : 0m;
 
         private static Npgsql.NpgsqlCommand Command(Npgsql.NpgsqlConnection connection, string sql) =>
             new(sql, connection);

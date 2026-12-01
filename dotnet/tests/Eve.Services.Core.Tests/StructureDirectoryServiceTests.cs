@@ -202,9 +202,10 @@ public sealed class StructureDirectoryServiceTests
             ("solarSystemID", new PyLong(30000142)),
             ("wrapName", new PyStr("Asset Safety Wrap")),
             ("ejectTime", new PyLong(134000000000000000)),
-            ("daysUntilCanDeliverConst", new PyInt(5)),
-            ("daysUntilAutoMoveConst", new PyInt(20)),
-            ("nearestNPCStationInfo", nearestNpcStation));
+            ("structureTypeID", new PyInt(35832)),
+            ("daysUntilCanDeliver", new PyInt(5)),
+            ("daysUntilAutoMove", new PyInt(20)),
+            ("defaultDestinationInfo", nearestNpcStation));
         var rows = new PyList([record]);
         var callbacks = new TestAssetSafetyReadCallbacks { CharacterItems = rows };
         var service = new StructureAssetSafetyService(callbacks);
@@ -218,8 +219,8 @@ public sealed class StructureDirectoryServiceTests
 
         Assert.Same(rows, result);
         Assert.Same(record, Assert.Single(result.Items));
-        Assert.Equal(new PyInt(5), Field(record, "daysUntilCanDeliverConst"));
-        Assert.Equal(new PyInt(20), Field(record, "daysUntilAutoMoveConst"));
+        Assert.Equal(new PyInt(5), Field(record, "daysUntilCanDeliver"));
+        Assert.Equal(new PyInt(20), Field(record, "daysUntilAutoMove"));
         Assert.Equal(42, callbacks.LastCharacterId);
         Assert.Equal(1, callbacks.CharacterListCalls);
         Assert.Equal(1, callbacks.DueDeliveryCalls);
@@ -431,9 +432,7 @@ public sealed class StructureDirectoryServiceTests
         const long corporationId = 98000001;
         const long solarSystemId = 30000142;
         var names = new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(90000001), new PyStr("Persisted wrap"))]);
-        var targetRows = new PyList([Py.Dict(("itemID", new PyLong(60000001)))]);
-        var nearestStation = Py.Dict(("itemID", new PyLong(60000001)));
-        var targets = new PyTuple([targetRows, nearestStation]);
+        var targets = new PyList([Py.Dict(("itemID", new PyLong(60000001)), ("solarSystemID", new PyLong(solarSystemId)))]);
         var callbacks = new TestAssetSafetyReadCallbacks
         {
             WrapNames = names,
@@ -455,11 +454,11 @@ public sealed class StructureDirectoryServiceTests
         var deliveryTargets = await service.CallAsync(new ServiceCall
         {
             Method = "GetStructuresICanDeliverTo",
-            Args = [new PyInt(solarSystemId)],
+            Args = [new PyInt(solarSystemId), new PyInt(35832)],
             Session = session,
         });
         Assert.Same(targets, deliveryTargets);
-        Assert.Equal((42L, corporationId, solarSystemId), callbacks.DeliveryTargetsRequest);
+        Assert.Equal((42L, corporationId, solarSystemId, 35832L), callbacks.DeliveryTargetsRequest);
         Assert.Equal(2, callbacks.DueDeliveryCalls);
     }
 
@@ -859,14 +858,14 @@ public sealed class StructureDirectoryServiceTests
         public PyList CharacterItems { get; init; } = new([]);
         public PyList CorporationItems { get; init; } = new([]);
         public PyDict WrapNames { get; init; } = new([]);
-        public PyTuple DeliveryTargets { get; init; } = new([new PyList([]), PyNone.Instance]);
+        public PyList DeliveryTargets { get; init; } = new([]);
         public AssetSafetyActionState PersonalMoveResult { get; set; } = AssetSafetyActionState.PersonalWrapCreated;
         public AssetSafetyActionState CorporationMoveResult { get; init; } = AssetSafetyActionState.CorporationWrapCreated;
         public AssetSafetyActionState DeliveryResult { get; set; } = AssetSafetyActionState.WrapDelivered;
         public long? LastCharacterId { get; private set; }
         public (long CharacterId, long CorporationId)? CorporationItemsIdentity { get; private set; }
         public (long CharacterId, long CorporationId, IReadOnlyList<long> WrapIds)? WrapNamesRequest { get; private set; }
-        public (long CharacterId, long CorporationId, long SolarSystemId)? DeliveryTargetsRequest { get; private set; }
+        public (long CharacterId, long CorporationId, long SolarSystemId, long StructureTypeId)? DeliveryTargetsRequest { get; private set; }
         public (long CharacterId, long SolarSystemId, long StructureId)? PersonalMoveRequest { get; private set; }
         public (long CharacterId, long CorporationId, long SolarSystemId, long StructureId)? CorporationMoveRequest { get; private set; }
         public (long CharacterId, long CorporationId, long WrapId, long SolarSystemId, long DestinationId)? WrapDeliveryRequest { get; private set; }
@@ -894,10 +893,12 @@ public sealed class StructureDirectoryServiceTests
             return ValueTask.FromResult(WrapNames);
         }
 
-        public ValueTask<PyTuple> GetStructuresICanDeliverToAsync(
-            long characterId, long corporationId, long solarSystemId, CancellationToken cancellationToken)
+        public ValueTask<PyValue> GetDefaultAssetSafetyDestinationAsync(long systemId, long typeId, CancellationToken token) => throw new NotSupportedException();
+
+        public ValueTask<PyList> GetStructuresICanDeliverToAsync(
+            long characterId, long corporationId, long solarSystemId, long typeId, CancellationToken cancellationToken)
         {
-            DeliveryTargetsRequest = (characterId, corporationId, solarSystemId);
+            DeliveryTargetsRequest = (characterId, corporationId, solarSystemId, typeId);
             return ValueTask.FromResult(DeliveryTargets);
         }
 

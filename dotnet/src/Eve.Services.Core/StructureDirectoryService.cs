@@ -537,8 +537,8 @@ public interface IStructureAssetSafetyReadCallbacks
 {
     /// <summary>
     /// Returns only persisted personal wraps owned by this character, with the exact client keys:
-    /// assetWrapID, solarSystemID, wrapName, ejectTime, daysUntilCanDeliverConst (5),
-    /// daysUntilAutoMoveConst (20), and nearestNPCStationInfo.
+    /// assetWrapID, solarSystemID, wrapName, ejectTime, structureTypeID, daysUntilCanDeliver (5),
+    /// daysUntilAutoMove (20), and defaultDestinationInfo.
     /// </summary>
     ValueTask<PyList> GetItemsInSafetyForCharacterAsync(
         long characterId,
@@ -557,14 +557,17 @@ public interface IStructureAssetSafetyReadCallbacks
         IReadOnlyList<long> wrapIds,
         CancellationToken cancellationToken);
 
+    ValueTask<PyValue> GetDefaultAssetSafetyDestinationAsync(long systemId, long typeId, CancellationToken cancellationToken);
+
     /// <summary>
-    /// Returns (eligible same-system NPC stations/outposts/Upwell structures, nearest NPC station info).
+    /// Returns the eligible NPC stations and accessible structures in the valid delivery systems.
     /// Use persisted wraps and destination records; manual delivery is available only after five days.
     /// </summary>
-    ValueTask<PyTuple> GetStructuresICanDeliverToAsync(
+    ValueTask<PyList> GetStructuresICanDeliverToAsync(
         long characterId,
         long corporationId,
         long solarSystemId,
+        long structureTypeId,
         CancellationToken cancellationToken);
 
     /// <summary>
@@ -649,6 +652,7 @@ public sealed class StructureAssetSafetyService(
         "MovePersonalAssetsToSafety" or
         "MoveCorpAssetsToSafety" or
         "GetWrapNames" or
+        "GetDefaultAssetSafetyDestination" or
         "GetStructuresICanDeliverTo" or
         "MoveSafetyWrapToStructure" or
         "MoveEjectTimeGM";
@@ -682,17 +686,18 @@ public sealed class StructureAssetSafetyService(
                 return await _read.GetWrapNamesAsync(characterId, corporationId, wrapIds, call.Cancellation);
             }
 
+            case "GetDefaultAssetSafetyDestination":
+                return await _read.GetDefaultAssetSafetyDestinationAsync(
+                    PositiveId(call.Arg(0)), PositiveId(call.Arg(1)), call.Cancellation);
+
             case "GetStructuresICanDeliverTo":
             {
                 var solarSystemId = PositiveId(call.Arg(0));
                 if (characterId <= 0 || solarSystemId <= 0)
-                    return new PyTuple([new PyList([]), PyNone.Instance]);
+                    return new PyList([]);
                 await _read.ProcessDueAutomaticDeliveriesAsync(call.Cancellation);
-                var targets = await _read.GetStructuresICanDeliverToAsync(
-                    characterId, corporationId, solarSystemId, call.Cancellation);
-                if (targets.Items.Count != 2)
-                    throw new InvalidOperationException("ASSET_SAFETY_DELIVERY_TARGETS_INVALID");
-                return targets;
+                return await _read.GetStructuresICanDeliverToAsync(
+                    characterId, corporationId, solarSystemId, PositiveId(call.Arg(1)), call.Cancellation);
             }
 
             case "MovePersonalAssetsToSafety":

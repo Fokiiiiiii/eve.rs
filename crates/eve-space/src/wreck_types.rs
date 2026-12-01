@@ -5,6 +5,8 @@
 //! built from the static data, in the order of the type ids, as the reference builds its own from its tables.
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use serde_json::Value;
+
 use crate::sde::{Sde, SdeError, english, i};
 use crate::wreck::WreckKind;
 
@@ -139,30 +141,57 @@ pub struct WreckCatalog {
     by_name: HashMap<String, Vec<i64>>,
 }
 
+#[derive(Default)]
+pub(crate) struct WreckTypes {
+    by_type: BTreeMap<i64, ItemType>,
+}
+
+impl WreckTypes {
+    pub(crate) fn record(&mut self, key: i64, row: &Value, groups: &HashMap<i64, String>) {
+        if key <= 0 {
+            return;
+        }
+        let name = row["name"]["en"].as_str().unwrap_or_default().trim();
+        if name.is_empty() {
+            // The last row for a key wins, even if it has no usable name.
+            self.by_type.remove(&key);
+            return;
+        }
+        self.by_type.insert(
+            key,
+            ItemType {
+                type_id: key,
+                name: name.to_owned(),
+                group_name: i(row, "groupID").and_then(|id| groups.get(&id)).cloned().unwrap_or_default(),
+                race_id: i(row, "raceID").unwrap_or(0),
+                graphic_id: i(row, "graphicID").unwrap_or(0),
+            },
+        );
+    }
+
+    pub(crate) fn into_catalog(self) -> WreckCatalog {
+        let mut by_name = HashMap::<String, Vec<i64>>::new();
+        // BTreeMap order preserves the tie-break for names shared by several types.
+        for item in self.by_type.values() {
+            let name = normalize_item_name(&item.name);
+            if !name.is_empty() {
+                by_name.entry(name).or_default().push(item.type_id);
+            }
+        }
+        WreckCatalog { by_type: self.by_type, by_name }
+    }
+}
+
 impl WreckCatalog {
     /// The catalog of a build of the static data: every type with a name, in the order of the ids, with its group's name, its race and its graphic.
     pub fn from_sde(sde: &Sde) -> Result<Self, SdeError> {
-        let groups: HashMap<i64, String> =
-            sde.table("groups")?.into_iter().map(|(key, group)| (key, english(&group["name"]))).collect();
-        let mut catalog = Self::default();
-        let mut types: Vec<(i64, serde_json::Value)> = sde.table("types")?.into_iter().collect();
-        types.sort_by_key(|(key, _)| *key);
-        for (key, record) in types {
-            let name = english(&record["name"]).trim().to_string();
-            if key <= 0 || name.is_empty() {
-                continue;
-            }
-            let group_name =
-                i(&record, "groupID").and_then(|group| groups.get(&group).cloned()).unwrap_or_default();
-            catalog.add(ItemType {
-                type_id: key,
-                name,
-                group_name,
-                race_id: i(&record, "raceID").unwrap_or(0),
-                graphic_id: i(&record, "graphicID").unwrap_or(0),
-            });
-        }
-        Ok(catalog)
+        let mut groups = HashMap::new();
+        sde.for_each_keyed("groups", |key, row| {
+            groups.insert(key, english(&row["name"]));
+        })?;
+        let mut types = WreckTypes::default();
+        sde.for_each_keyed("types", |key, row| types.record(key, &row, &groups))?;
+        Ok(types.into_catalog())
     }
 
     fn add(&mut self, item: ItemType) {

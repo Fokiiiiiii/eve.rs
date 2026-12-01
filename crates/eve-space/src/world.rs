@@ -193,8 +193,18 @@ mod field_tests;
 
 impl World {
     pub fn load(sde: Sde) -> Result<Self, SdeError> {
+        let mut category_of_group = HashMap::new();
+        let mut group_names = HashMap::new();
+        let groups = sde.scan("groups", None, |key, record| {
+            group_names.insert(key, english(&record["name"]));
+            if let Some(category) = i(record, "categoryID") {
+                category_of_group.insert(key, category as i32);
+            }
+        });
+        let mut wreck_types = crate::wreck_types::WreckTypes::default();
         let mut types = HashMap::new();
         sde.scan("types", None, |key, record| {
+            wreck_types.record(key, record, &group_names);
             if let Some(group_id) = i(record, "groupID") {
                 types.insert(
                     key,
@@ -206,6 +216,7 @@ impl World {
                 );
             }
         })?;
+        drop(group_names);
         let mut field_capital_size_by_type: HashMap<i32, bool> = types
             .keys()
             .filter_map(|type_id| i32::try_from(*type_id).ok().map(|type_id| (type_id, false)))
@@ -226,12 +237,8 @@ impl World {
                 *is_capital_size = true;
             }
         })?;
-        let mut category_of_group = HashMap::new();
-        sde.scan("groups", None, |key, record| {
-            if let Some(category) = i(record, "categoryID") {
-                category_of_group.insert(key, category as i32);
-            }
-        })?;
+        // Report type and dogma read errors before group errors, as before.
+        groups?;
         // a system without a faction of its own belongs to its constellation's, and that to its region's
         let mut constellation_factions = HashMap::new();
         sde.scan("mapConstellations", None, |key, record| {
@@ -278,7 +285,7 @@ impl World {
         Ok(Self {
             systems,
             field_capital_size_by_type: Arc::new(field_capital_size_by_type),
-            wrecks: Arc::new(crate::wreck_types::WreckCatalog::from_sde(&sde)?),
+            wrecks: Arc::new(wreck_types.into_catalog()),
         })
     }
 
@@ -462,14 +469,13 @@ impl WorldIndex {
 mod tests {
     use super::*;
 
-    #[test]
-    fn systems_can_be_opened_after_the_static_body_files_are_removed() {
-        let directory = std::env::temp_dir().join(format!("eve-space-world-index-{}", std::process::id()));
+    fn load_fixture(label: &str, types: &str, groups: &str) -> (World, Sde) {
+        let directory = std::env::temp_dir().join(format!("eve-space-world-{label}-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let tables = [
-            ("types", ""),
+            ("types", types),
             ("typeDogma", ""),
-            ("groups", ""),
+            ("groups", groups),
             ("mapConstellations", ""),
             ("mapRegions", ""),
             ("npcCorporations", ""),
@@ -482,26 +488,54 @@ mod tests {
             ("mapSolarSystems", "{\"_key\":30000001}\n{\"_key\":30000002}\n"),
             (
                 "mapStars",
-                "{\"_key\":11,\"solarSystemID\": 30000001,\"radius\":10.0}\n\
+                "{\"_key\":11,\"typeID\":10,\"solarSystemID\": 30000001,\"radius\":10.0}\n\
                  {\"_key\":22,\"solarSystemID\": 30000002,\"radius\":20.0}\n",
             ),
         ];
         for (table, json) in tables {
             std::fs::write(directory.join(format!("{table}.jsonl")), json).unwrap();
         }
-        let world = World::load(Sde::open(directory.as_path()));
+        let sde = Sde::open(directory.as_path());
+        let world = World::load(sde.clone());
         for (table, _) in tables {
             std::fs::remove_file(directory.join(format!("{table}.jsonl"))).unwrap();
         }
         std::fs::remove_dir(&directory).unwrap();
 
-        let world = world.unwrap();
+        (world.unwrap(), sde)
+    }
+
+    #[test]
+    fn systems_can_be_opened_after_the_static_body_files_are_removed() {
+        let (world, _) = load_fixture("index", "", "");
         for (system_id, star_id, radius) in [(30_000_001, 11, 10.0), (30_000_002, 22, 20.0)] {
             let system = world.system(system_id).unwrap();
             assert_eq!(system.bodies.len(), 1);
             let star = &system.bodies[0];
             assert_eq!((star.id, star.kind, star.radius), (star_id, BodyKind::Star, radius));
         }
+    }
+
+    #[test]
+    fn world_and_wreck_catalog_share_one_type_scan() {
+        let (world, sde) = load_fixture(
+            "types",
+            r#"{"_key":90,"groupID":2,"name":{"en":"Sample Wreck"}}
+{"_key":20,"groupID":2,"name":{"en":"Sample Wreck"},"graphicID":3}
+{"_key":10,"groupID":1,"name":{"en":"Sample"},"graphicID":4}
+{"_key":15,"groupID":2,"name":{"en":"Sample Wreck"}}
+{"_key":15,"groupID":2}
+{"_key":20,"groupID":2,"name":{"en":" Sample Wreck "},"graphicID":5}"#,
+            r#"{"_key":1,"categoryID":7}
+{"_key":2,"name":{"en":"Wreck"}}"#,
+        );
+        assert_eq!((sde.read_count("types"), sde.read_count("groups")), (1, 1));
+        let system = world.system(30_000_001).unwrap();
+        let body = system.body(11).unwrap();
+        assert_eq!((body.type_id, body.group_id, body.category_id, body.graphic_id), (10, 1, 7, Some(4)));
+        assert_eq!(world.field_capital_size_by_type.get(&15), Some(&false));
+        let wreck = world.wreck_catalog().resolve_ship_wreck_type(10).unwrap();
+        assert_eq!((wreck.type_id, wreck.name.as_str(), wreck.graphic_id), (20, "Sample Wreck", Some(5)));
     }
 
     fn world_with(systems: &[(i64, &str)]) -> World {

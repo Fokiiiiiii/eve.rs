@@ -41,11 +41,17 @@ impl From<JsonlError> for SdeError {
 #[derive(Debug, Clone)]
 pub struct Sde {
     dir: PathBuf,
+    #[cfg(test)]
+    reads: std::sync::Arc<std::sync::Mutex<HashMap<String, usize>>>,
 }
 
 impl Sde {
     pub fn open(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            #[cfg(test)]
+            reads: Default::default(),
+        }
     }
 
     /// The static data of this checkout or the machine: `EVE_SDE_DIR`, else the newest `.cache/sde/*jsonl` found at or above the
@@ -79,6 +85,19 @@ impl Sde {
         &self.dir
     }
 
+    fn table_path(&self, table: &str) -> PathBuf {
+        #[cfg(test)]
+        {
+            *self.reads.lock().unwrap().entry(table.to_owned()).or_default() += 1;
+        }
+        self.dir.join(format!("{table}.jsonl"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_count(&self, table: &str) -> usize {
+        self.reads.lock().unwrap().get(table).copied().unwrap_or_default()
+    }
+
     /// Calls `f(key, record)` for every record of `table` whose line contains `needle` (a cheap filter before parsing; `None`
     /// reads every record).
     pub fn scan(
@@ -87,7 +106,7 @@ impl Sde {
         needle: Option<&str>,
         mut f: impl FnMut(i64, &Value),
     ) -> Result<(), SdeError> {
-        let path = self.dir.join(format!("{table}.jsonl"));
+        let path = self.table_path(table);
         let file = std::fs::File::open(&path).map_err(|e| SdeError::Read(JsonlError::Io(e)))?;
         use std::io::{BufRead, BufReader};
         for (index, line) in BufReader::new(file).lines().enumerate() {
@@ -106,15 +125,27 @@ impl Sde {
         Ok(())
     }
 
-    /// Every record of a table by key.
-    pub fn table(&self, table: &str) -> Result<HashMap<i64, Value>, SdeError> {
-        let path = self.dir.join(format!("{table}.jsonl"));
-        let mut all = HashMap::new();
+    /// Visit rows with integer keys, ignoring other keys as in `table`.
+    pub(crate) fn for_each_keyed(
+        &self,
+        table: &str,
+        mut visit: impl FnMut(i64, Value),
+    ) -> Result<(), SdeError> {
+        let path = self.table_path(table);
         for_each_record::<SdeError>(&path, |_, record| {
             if let Some(key) = record.get("_key").and_then(Value::as_i64) {
-                all.insert(key, record);
+                visit(key, record);
             }
             Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Every record of a table by key.
+    pub fn table(&self, table: &str) -> Result<HashMap<i64, Value>, SdeError> {
+        let mut all = HashMap::new();
+        self.for_each_keyed(table, |key, record| {
+            all.insert(key, record);
         })?;
         Ok(all)
     }

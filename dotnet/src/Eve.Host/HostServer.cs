@@ -176,16 +176,21 @@ public sealed class HostServer(
         }
     }
 
-    /// <summary>Accepts fronts on <paramref name="listener"/> until cancelled.</summary>
-private readonly LoginAttemptLimiter _loginAttemptLimiter = new();
+    private readonly LoginAttemptLimiter _loginAttemptLimiter = new();
 
-    public async Task ServeAsync(Socket listener, CancellationToken cancellationToken)
+    /// <summary>Accepts fronts until cancelled and drains their sessions before returning.</summary>
+    public Task ServeAsync(Socket listener, CancellationToken cancellationToken) =>
+        ServeAsync(listener.AcceptAsync, cancellationToken);
+
+    internal async Task ServeAsync(Func<CancellationToken, ValueTask<Socket>> accept, CancellationToken cancellationToken)
     {
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var active = new HashSet<Task>();
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                var socket = await listener.AcceptAsync(cancellationToken);
+                var socket = await ListenerAccept.WithRetryAsync(accept, stopping.Token, options.Log);
                 if (!TryReserveConnection())
                 {
                     socket.Dispose();
@@ -195,11 +200,27 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter = new();
                 {
                     socket.NoDelay = true;
                 }
-                _ = Task.Run(() => RunReservedAsync(new NetworkStream(socket, ownsSocket: true), cancellationToken), CancellationToken.None);
+                var serving = Task.Run(() => RunReservedAsync(new NetworkStream(socket, ownsSocket: true), stopping.Token), CancellationToken.None);
+                lock (active) active.Add(serving);
+                _ = serving.ContinueWith(task =>
+                {
+                    if (task.Exception is { } error)
+                        options.Log?.Invoke($"front link failed: {error.GetBaseException().Message}");
+                    lock (active) active.Remove(task);
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception error) when (cancellationToken.IsCancellationRequested &&
+            error is OperationCanceledException or ObjectDisposedException or SocketException)
         {
+        }
+        finally
+        {
+            await stopping.CancelAsync();
+            Task drained;
+            lock (active) drained = Task.WhenAll(active);
+            // Each failed front is logged independently of the listener's shutdown.
+            await drained.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 

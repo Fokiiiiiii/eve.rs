@@ -78,7 +78,63 @@ public partial class HostServerTests : IAsyncLifetime
         _listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         _listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         _listener.Listen(16);
-        _serving = _server.ServeAsync(_listener, _cancel.Token);
+        _serving = _accept is null ? _server.ServeAsync(_listener, _cancel.Token)
+            : _server.ServeAsync(ct => _accept(_listener, ct), _cancel.Token);
+    }
+
+    private Func<Socket, CancellationToken, ValueTask<Socket>>? _accept;
+
+    [Fact]
+    public async Task Front_accept_recovers_without_disconnecting_existing_sessions()
+    {
+        var attempts = 0;
+        var abortAccept = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _accept = async (listener, ct) =>
+        {
+            if (++attempts == 2)
+            {
+                await abortAccept.Task.WaitAsync(ct);
+                throw new SocketException((int)SocketError.ConnectionAborted);
+            }
+            return await listener.AcceptAsync(ct);
+        };
+        Start();
+        var first = await Handshaken(await ConnectAsync());
+        var open = Open(10, 1);
+        await first.SendAsync(open);
+        Assert.Equal(open.SessionId, Assert.IsType<Send>(await first.ReceiveAsync()).SessionId);
+        abortAccept.SetResult();
+        await Handshaken(await ConnectAsync());
+        await first.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.Call(open, 1, "machoNet", "GetTime"))));
+        var reply = Assert.IsType<Send>(await first.ReceiveAsync());
+        Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(FixedNowMs)), Result(MarshalCodec.Decode(reply.Payload)));
+    }
+
+    [Fact]
+    public async Task Stopping_the_listener_waits_for_session_end_persistence()
+    {
+        var closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var persisted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Start(sessionClosed: _ =>
+        {
+            closing.SetResult();
+            return persisted.Task;
+        });
+        var front = await Handshaken(await ConnectAsync());
+        await front.SendAsync(Open(10, 1));
+        Assert.IsType<Send>(await front.ReceiveAsync());
+        try
+        {
+            await _cancel.CancelAsync();
+            await closing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(_serving.IsCompleted);
+        }
+        finally
+        {
+            persisted.TrySetResult();
+        }
+        await _serving.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, _server.ConnectedFronts);
     }
 
     private async Task<TestFront> ConnectAsync()

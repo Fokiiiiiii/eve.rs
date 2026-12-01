@@ -1,3 +1,6 @@
+using System.Data.Common;
+using System.Diagnostics;
+
 namespace Eve.GameStore;
 
 /// <summary>
@@ -14,6 +17,7 @@ public sealed class OwnerSession : IAsyncDisposable
     private readonly Task _renewal;
     private volatile OwnerFence _fence;
     private volatile Exception? _lost;
+    private volatile Exception? _unconfirmed;
 
     private OwnerSession(PersistenceStore store, OwnerFence fence, long leaseMs, TimeSpan renewEvery)
     {
@@ -47,10 +51,10 @@ public sealed class OwnerSession : IAsyncDisposable
 
     public void AssertHealthy()
     {
-        if (_lost is { } cause)
+        if ((_lost ?? _unconfirmed) is { } cause)
         {
             throw new PersistenceException(
-                $"persistence owner {_fence.OwnerRole} epoch {_fence.Epoch} was lost: {cause.Message}",
+                $"persistence owner {_fence.OwnerRole} epoch {_fence.Epoch} is not confirmed: {cause.Message}",
                 PersistenceCodes.OwnerStale,
                 inner: cause);
         }
@@ -58,12 +62,25 @@ public sealed class OwnerSession : IAsyncDisposable
 
     private async Task RenewLoopAsync(TimeSpan every)
     {
+        var lastRenewal = Stopwatch.GetTimestamp();
         try
         {
             while (!_stop.IsCancellationRequested)
             {
                 await Task.Delay(every, _stop.Token);
-                _fence = await _store.RenewOwnerAsync(_fence, _leaseMs, _stop.Token);
+                try
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    _fence = await _store.RenewOwnerAsync(_fence, _leaseMs, _stop.Token);
+                    lastRenewal = started;
+                    _unconfirmed = null;
+                }
+                catch (Exception ex) when ((ex is TimeoutException or DbException { IsTransient: true }) &&
+                    Stopwatch.GetElapsedTime(lastRenewal).TotalMilliseconds < _leaseMs)
+                {
+                    // Block writes until the database confirms the same live fence.
+                    _unconfirmed = ex;
+                }
             }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested)
@@ -89,6 +106,10 @@ public sealed class OwnerSession : IAsyncDisposable
             catch (PersistenceException)
             {
                 // Already superseded: nothing left to release.
+            }
+            catch (Exception ex) when (_unconfirmed is not null && (ex is TimeoutException or DbException { IsTransient: true }))
+            {
+                // The database is still unavailable. The unrenewed lease will expire.
             }
         }
         _stop.Dispose();

@@ -2,6 +2,43 @@ namespace Eve.GameStore.Tests;
 
 public class OwnerTests
 {
+    [PgFact]
+    public async Task A_transient_renewal_failure_blocks_writes_until_the_same_fence_is_confirmed()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var unavailable = 0;
+        await using var store = new PersistenceStore(pg.ConnectionString, pg.Schema, () =>
+            Volatile.Read(ref unavailable) == 0 ? pg.Now : throw new TimeoutException());
+        await using var session = await OwnerSession.StartAsync(store, "world", "a",
+            renewEvery: TimeSpan.FromMilliseconds(25));
+        await using var cache = new GameStoreCache(pg.Store, session, new GameStoreCacheOptions
+            { ProcessRole = "world", FlushDelay = TimeSpan.FromHours(1) });
+        await cache.LoadAsync("characters");
+        var first = session.Fence;
+        try
+        {
+            Volatile.Write(ref unavailable, 1);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (Record.Exception(session.AssertHealthy) is null)
+                await Task.Delay(10, timeout.Token);
+            Assert.False(session.IsLost);
+            Assert.Throws<PersistenceException>(() => cache.Write("characters", "/1", 1));
+            pg.Advance(100);
+            Volatile.Write(ref unavailable, 0);
+            while (Record.Exception(session.AssertHealthy) is not null)
+                await Task.Delay(10, timeout.Token);
+            Assert.Equal(first with { LeaseExpiresAt = first.LeaseExpiresAt + 100 }, session.Fence);
+            Assert.Equal(session.Fence, await pg.Store.AssertOwnerAsync(first));
+            Assert.True(cache.Write("characters", "/1", 1).Success);
+            await cache.FlushTableAsync("characters");
+            Assert.Equal(1, await pg.Store.RowCountAsync("characters"));
+        }
+        finally
+        {
+            Volatile.Write(ref unavailable, 0);
+        }
+    }
+
     private static async Task<PersistenceException> Fails(Task task) => await Assert.ThrowsAsync<PersistenceException>(() => task);
 
     [PgFact]

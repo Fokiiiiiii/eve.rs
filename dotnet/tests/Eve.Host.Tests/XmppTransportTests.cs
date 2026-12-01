@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Eve.Host;
 using Eve.Host.Xmpp;
@@ -8,6 +10,32 @@ namespace Eve.Host.Tests;
 
 public sealed class XmppTransportTests
 {
+    [Fact]
+    public async Task Chat_accept_recovers_and_serves_the_next_stream()
+    {
+        var hub = new XmppChatHub(new ConnectedSessions(), new XmppChatSettings("chat.example", "127.0.0.1"));
+        using var tcp = new TcpListener(IPAddress.Loopback, 0);
+        tcp.Start();
+        var attempts = 0;
+        await using var listener = new XmppListener(tcp, hub, null, ct => ++attempts == 1
+            ? ValueTask.FromException<TcpClient>(new SocketException((int)SocketError.ConnectionReset))
+            : tcp.AcceptTcpClientAsync(ct));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, listener.Port, timeout.Token);
+        var stream = client.GetStream();
+        await stream.WriteAsync("<stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'>"u8.ToArray(), timeout.Token);
+        using var reader = new StreamReader(stream);
+        var response = new StringBuilder();
+        var buffer = new char[512];
+        while (!response.ToString().Contains("<stream:features>", StringComparison.Ordinal))
+        {
+            var count = await reader.ReadAsync(buffer.AsMemory(), timeout.Token);
+            Assert.NotEqual(0, count);
+            response.Append(buffer, 0, count);
+        }
+    }
+
     [Fact]
     public void Parser_handles_partial_and_coalesced_stream_stanzas()
     {

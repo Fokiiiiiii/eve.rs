@@ -24,12 +24,13 @@ public sealed class XmppListener : IAsyncDisposable
     private readonly HashSet<Task> _connections = [];
     private readonly Task _accepting;
 
-    private XmppListener(TcpListener listener, XmppChatHub hub, X509Certificate2? certificate)
+    internal XmppListener(TcpListener listener, XmppChatHub hub, X509Certificate2? certificate,
+        Func<CancellationToken, ValueTask<TcpClient>>? accept = null)
     {
         _listener = listener;
         _hub = hub;
         _certificate = certificate;
-        _accepting = AcceptAsync();
+        _accepting = AcceptAsync(accept ?? listener.AcceptTcpClientAsync);
     }
 
     /// <summary>The port the listener is bound to (the one asked for, or the one the system chose for 0).</summary>
@@ -57,17 +58,20 @@ public sealed class XmppListener : IAsyncDisposable
         _stopping.Dispose();
     }
 
-    private async Task AcceptAsync()
+    private async Task AcceptAsync(Func<CancellationToken, ValueTask<TcpClient>> accept)
     {
         while (!_stopping.IsCancellationRequested)
         {
             TcpClient client;
             try
             {
-                client = await _listener.AcceptTcpClientAsync(_stopping.Token);
+                client = await ListenerAccept.WithRetryAsync(accept, _stopping.Token,
+                    static message => Console.Error.WriteLine($"eve-host: XMPP {message}"));
             }
             catch (Exception error) when (error is OperationCanceledException or ObjectDisposedException or SocketException)
             {
+                if (!_stopping.IsCancellationRequested)
+                    Console.Error.WriteLine($"eve-host: XMPP listener stopped: {error.Message}");
                 break;
             }
             var serving = ServeAsync(client);

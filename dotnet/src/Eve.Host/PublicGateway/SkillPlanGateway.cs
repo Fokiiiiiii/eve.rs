@@ -32,8 +32,15 @@ internal static class SkillPlanGateway
             writer.Message(1, SkillPlanWire.EncodePlan(plan));
             return writer.ToArray();
         });
-        // no plan is shared between characters yet: the reference answers an empty message
-        Add(handlers, PlanPrefix, "GetSharedRequest", "GetSharedResponse", (_, _) => Task.FromResult(Array.Empty<byte>()));
+        Add(handlers, PlanPrefix, "GetSharedRequest", "GetSharedResponse", async (request, ct) =>
+        {
+            var id = IdentifierField(request.Payload);
+            if (id == Guid.Empty || await store.GetSharedAsync(id, ct) is not { } plan)
+                return [];
+            var writer = new ProtoWriter();
+            writer.Message(1, SkillPlanWire.EncodePlan(plan));
+            return writer.ToArray();
+        });
         Add(handlers, PlanPrefix, "CreateRequest", "CreateResponse", async (request, ct) =>
         {
             var plan = SkillPlanWire.Message(request.Payload, 1) ?? ReadOnlyMemory<byte>.Empty;

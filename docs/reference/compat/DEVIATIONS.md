@@ -4771,6 +4771,12 @@ Sources: EveJS `services/skills/trading/skillTradingAuthority.js` and `skillTrad
 - **Skill plan canonical form (CH-21, S9).** `SkillPlanCanonical` is EveJS `skillPlanState.js` `canonicalizeSkillRequirements`: each skill once at its highest level (1 to 5), the published prerequisites absorbed at the level they need, and every level of each skill listed after the skills it needs. It runs on create and on the requirement update (EveJS `normalizePlanRecord` serves both). A plan therefore lists every level of each skill, one entry each.
 - **Pod death (CH-16, S9).** The survivor and the wreck enter the simulation after the session change, the cosmetics and the skin, and the wreck's item change comes before the wreck's ball, as in the reference recording (`oracle/fixtures/scenarios/death.json`). See rows 50 and 51.
 
+### Neocom gateway reads
+
+- **Daily goals:** The activity recorder tracks mining and salvage, but it does not publish the client goals or their reward track. The client completion convenience code (`jobboard/client/features/daily_goals/completion_convenience/util.py`) requires the daily bonus before rendering an incomplete goal. The public gateway returns an empty current list until it can serve those goals together.
+- **Unserved features:** Corporation goals, freelance projects, corporation skill plans, campaigns and recommendations have no public gateway data in this Host. Lists return the client's empty protobuf response. Missing details, including unset corporation palettes, use typed 404 replies. Creation, payment, redemption and palette changes are not served.
+- **Personal skill plan links:** Like EveJS `findSharedPersonalPlan`, a link resolves by plan UUID and returns the plan attributes. Personal milestones remain visible to the owner only. EveJS refuses milestone reads for another character's plan; this Host replies with an empty milestone list for an existing shared plan because the client also loads milestones when showing the link (`editableSkillPlanController.py`, `milestoneService.py`).
+
 ## Factional warfare: state, rules and decisions (2026-10-17)
 
 Sources: eve-logic `eve/common/script/util/facwarCommon.py`, `eve/common/lib/appConst.py` (1047-1059, 316), `marketutil/brokerFee.py`,`marketutil/skilllimits.py`, `eve/client/script/ui/services/facWarSvc.py`, `eve/client/script/ui/shared/factionalWarfare/infrastructureHub.py`,

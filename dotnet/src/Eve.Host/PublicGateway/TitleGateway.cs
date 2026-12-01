@@ -56,18 +56,20 @@ internal static class TitleGateway
             return [];
         });
 
-        Add(handlers, "GetEquippedForCharacterRequest", "GetEquippedForCharacterResponse", async (request, ct) =>
+        const string equippedResponse = Prefix + "GetEquippedForCharacterResponse";
+        handlers[Prefix + "GetEquippedForCharacterRequest"] = async (request, ct) =>
         {
-            // the character named in the request (its Identifier's sequential), else the active character
+            // The equipped title is public; selection sends this read without an active character.
             var named = SkillPlanWire.Message(request.Payload, 1) is { } character ? SkillPlanWire.VarintOf(character, 1) : 0;
-            var characterId = named > 0 ? named : request.CharacterId!.Value;
+            if ((named > 0 ? named : request.CharacterId) is not { } characterId)
+                return new GatewayAnswer(400, "no target character", equippedResponse, []);
             var writer = new ProtoWriter();
             if (await store.EquippedAsync(characterId, ct) is { } equipped)
                 writer.Message(1, SkillPlanWire.EncodeIdentifier(equipped));
             else
                 writer.Bool(2, true);
-            return writer.ToArray();
-        });
+            return new GatewayAnswer(200, "", equippedResponse, writer.ToArray());
+        };
 
         return handlers;
     }

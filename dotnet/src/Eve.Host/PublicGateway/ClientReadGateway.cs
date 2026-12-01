@@ -42,10 +42,53 @@ internal static class ClientReadGateway
                 new GatewayAnswer(404, "license not found", "eve_public.user.license.api.GetResponse", [])),
         };
 
+        // Daily activity progress is recorded separately; no client goals or claimable rewards are published yet.
+        AddReads("eve_public.dailygoal.api.", ["GetAllCurrent"], ["Get"]);
+        AddReads("eve_public.corporationgoal.api.",
+            ["GetActive", "GetInactive", "GetContributorSummariesForGoal"], ["GetMyContributorSummaryForGoal"]);
+        AddReads("eve_public.goal.api.", ["GetCapacity"], ["Get"]);
+
+        AddReads("eve_public.freelance.project.api.",
+            ["GetAllBroadcasted", "GetAllActiveForCorporation", "GetAllActive", "GetAllInactive", "GetAllCommitted", "GetAllUnredeemed",
+             "GetCommitLimits", "GetCreationLimits", "GetCreationPrices", "GetStats"],
+            ["Get", "GetForManager", "GetParticipationDetails"]);
+        AddReads("eve_public.freelance.contributionmethod.definition.api.", ["GetAllLatest", "GetAllLatestWithinMajor"]);
+        AddReads("eve_public.freelance.contributionmethod.itemdelivery.api.", [], ["GetStatus"]);
+
+        AddReads("eve_public.corporation.skill.plan.", ["GetAll", "GetShared"], ["Get"]);
+        AddReads("eve_public.corporation.skill.plan.milestone.", ["GetAll"]);
+
+        AddReads("eve_public.campaign.api.",
+            ["GetAllForNamespace", "GetLimits", "GetAllUnredeemedRewards", "GetAllUnredeemedParticipantRewards"],
+            ["Get", "GetStatus", "GetStats", "GetParticipantStats"]);
+        AddReads("eve_public.campaign.objective.api.", ["GetStats"], ["Get", "GetStatus", "GetParticipantStatus"]);
+        AddReads("eve_public.campaign.track.api.", [], ["GetTickingContributionsPrediction"]);
+        AddReads("eve_public.campaign.contributionmethod.definition.api.", ["GetAll"]);
+        AddReads("eve_public.campaign.trigger.eventmatch.definition.api.", ["GetAll"]);
+
+        AddReads("eve_public.operation.recommendation.", ["Get"]);
+        // The client treats 404 as no custom palette; an empty 200 would be interpreted as colors.
+        AddReads("eve_public.cosmetic.corporation.palette.api.", [], ["Get", "GetOwn"]);
+
         foreach (var (name, handler) in MapTagsGateway.Handlers(clientBuild))
             handlers[name] = handler;
         DefinitionGateway.Register(handlers);
         return handlers;
+
+        void AddReads(string prefix, string[] empty, string[]? missing = null)
+        {
+            foreach (var method in empty)
+                handlers.Add(prefix + method + "Request", CharacterEmpty(prefix + method + "Response"));
+            if (missing is null)
+                return;
+            foreach (var method in missing)
+            {
+                var response = prefix + method + "Response";
+                handlers.Add(prefix + method + "Request", (request, _) => Task.FromResult(request.CharacterId is null
+                    ? new GatewayAnswer(400, "no active character", response, [])
+                    : new GatewayAnswer(404, "not found", response, [])));
+            }
+        }
     }
 
     private static GatewayHandler CharacterEmpty(string responseType) => (request, _) => request.CharacterId is null

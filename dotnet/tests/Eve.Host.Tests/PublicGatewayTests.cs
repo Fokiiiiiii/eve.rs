@@ -267,6 +267,81 @@ public sealed class PublicGatewayTests
         Assert.Equal(400u, missingCharacter.StatusCode);
     }
 
+    [Fact]
+    public async Task Neocom_gateway_reads_distinguish_empty_collections_from_missing_entities()
+    {
+        const long character = 90_000_001;
+        const string campaign = "eve_public.campaign.api.";
+        const string freelance = "eve_public.freelance.project.api.";
+        const string corpPlan = "eve_public.corporation.skill.plan.";
+        const string palette = "eve_public.cosmetic.corporation.palette.api.";
+        var routes = new PublicGatewayRoutes(ClientReadGateway.Handlers(SdeBuildPin.Standard), new NoticeHub(),
+            new GatewayAuthority((id, _) => Task.FromResult<long?>(id == character ? 1 : null), () => DateTimeOffset.UtcNow));
+        await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes);
+
+        var id = IdentifierField(1, Guid.NewGuid());
+        var systemIds = Concat(Message(1, Varint(1, 30_000_142)), Message(1, Varint(1, 30_000_143)));
+        var page = Message(1, Varint(1, 25));
+        (string Method, byte[] Payload, uint Status)[] reads =
+        [
+            ("eve_public.dailygoal.api.GetAllCurrent", [], 200),
+            ("eve_public.dailygoal.api.Get", id, 404),
+            ("eve_public.corporationgoal.api.GetActive", page, 200),
+            ("eve_public.corporationgoal.api.GetInactive", [], 200),
+            ("eve_public.corporationgoal.api.GetContributorSummariesForGoal", id, 200),
+            ("eve_public.corporationgoal.api.GetMyContributorSummaryForGoal", id, 404),
+            ("eve_public.goal.api.GetCapacity", [], 200),
+            ("eve_public.goal.api.Get", id, 404),
+            (freelance + "GetAllBroadcasted", systemIds, 200),
+            (freelance + "GetAllActiveForCorporation", Message(1, Varint(1, 98_000_001)), 200),
+            (freelance + "GetAllActive", [], 200),
+            (freelance + "GetAllInactive", [], 200),
+            (freelance + "GetAllCommitted", [], 200),
+            (freelance + "GetAllUnredeemed", page, 200),
+            (freelance + "GetCommitLimits", [], 200),
+            (freelance + "GetCreationLimits", [], 200),
+            (freelance + "GetCreationPrices", [], 200),
+            (freelance + "GetStats", id, 200),
+            (freelance + "Get", id, 404),
+            (freelance + "GetForManager", id, 404),
+            (freelance + "GetParticipationDetails", id, 404),
+            ("eve_public.freelance.contributionmethod.definition.api.GetAllLatest", [], 200),
+            ("eve_public.freelance.contributionmethod.definition.api.GetAllLatestWithinMajor", [], 200),
+            ("eve_public.freelance.contributionmethod.itemdelivery.api.GetStatus", id, 404),
+            (corpPlan + "GetAll", [], 200),
+            (corpPlan + "GetShared", id, 200),
+            (corpPlan + "Get", id, 404),
+            (corpPlan + "milestone.GetAll", id, 200),
+            (campaign + "GetAllForNamespace", Message(1, Str(1, "eve")), 200),
+            (campaign + "GetAllUnredeemedRewards", page, 200),
+            (campaign + "GetAllUnredeemedParticipantRewards", Message(1, Str(1, "eve")), 200),
+            (campaign + "GetLimits", [], 200),
+            (campaign + "Get", id, 404),
+            (campaign + "GetStatus", id, 404),
+            (campaign + "GetStats", id, 404),
+            (campaign + "GetParticipantStats", id, 404),
+            ("eve_public.campaign.objective.api.GetStats", id, 200),
+            ("eve_public.campaign.objective.api.Get", id, 404),
+            ("eve_public.campaign.objective.api.GetStatus", id, 404),
+            ("eve_public.campaign.objective.api.GetParticipantStatus", id, 404),
+            ("eve_public.campaign.track.api.GetTickingContributionsPrediction", id, 404),
+            ("eve_public.campaign.contributionmethod.definition.api.GetAll", [], 200),
+            ("eve_public.campaign.trigger.eventmatch.definition.api.GetAll", [], 200),
+            ("eve_public.operation.recommendation.Get", Varint(1, 3), 200),
+            (palette + "GetOwn", [], 404),
+            (palette + "Get", Message(1, Message(1, Varint(1, 98_000_001))), 404),
+        ];
+        foreach (var (method, payload, status) in reads)
+        {
+            var answer = await SendOneAsync(server.Port, method + "Request", character, payload);
+            Assert.Equal(method + "Response", answer.TypeName);
+            Assert.Equal(status, answer.Status);
+            Assert.Empty(answer.Payload);
+        }
+        Assert.Equal(400u, (await SendOneAsync(server.Port, corpPlan + "GetAllRequest", null, [])).Status);
+        Assert.Equal(404u, (await SendOneAsync(server.Port, palette + "SetRequest", character, [])).Status);
+    }
+
     [Theory]
     [InlineData("suppression", 2, 3, 4)]
     [InlineData("corruption", 4, 2, 3)]
@@ -865,6 +940,67 @@ public sealed class PublicGatewayTests
         // a request with no active identity is refused; a request type the gateway does not serve is 404
         Assert.Equal(400u, (await SendOneAsync(server.Port, Plan + "GetAllRequest", null, [])).Status);
         Assert.Equal(404u, (await SendOneAsync(server.Port, "eve_public.character.skill.plan.NoSuchRequest", character, [])).Status);
+    }
+
+    [PgFact]
+    public async Task Personal_skill_plan_links_read_the_plan_without_granting_owner_access()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var owner = await rig.CreateCharacterAsync();
+        var viewer = await rig.CreateCharacterAsync(accountId: 2);
+        await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway);
+        var created = await SendOneAsync(server.Port, Plan + "CreateRequest", owner, Attributes("Gunnery", "Training plan", (Gunnery, 2)));
+        Assert.Equal(200u, created.Status);
+        var id = IdentifierField(1, IdOf(created.Payload));
+        Assert.Equal(200u, (await SendOneAsync(server.Port, Milestone + "CreateRequest", owner,
+            Message(1, Concat(id, Message(2, TypeId(Gunnery)))))).Status);
+
+        var shared = await SendOneAsync(server.Port, Plan + "GetSharedRequest", viewer, id, OtherUserToken);
+        Assert.Equal(200u, shared.Status);
+        Assert.Equal(Plan + "GetSharedResponse", shared.TypeName);
+        var attributes = Plans(shared.Payload);
+        Assert.Equal("Gunnery", attributes.Name);
+        Assert.Equal("Training plan", attributes.Description);
+        Assert.Equal(Levels(Gunnery, 2), attributes.Requirements);
+        Assert.Equal(404u, (await SendOneAsync(server.Port, Plan + "GetRequest", viewer, id, OtherUserToken)).Status);
+        Assert.Equal(404u, (await SendOneAsync(server.Port, Plan + "DeleteRequest", viewer, id, OtherUserToken)).Status);
+        Assert.Single((await SendOneAsync(server.Port, Milestone + "GetAllRequest", owner, id)).Messages(1));
+        var milestones = await SendOneAsync(server.Port, Milestone + "GetAllRequest", viewer, id, OtherUserToken);
+        Assert.Equal(200u, milestones.Status);
+        Assert.Empty(milestones.Messages(1));
+
+        Assert.Equal(200u, (await SendOneAsync(server.Port, Plan + "DeleteRequest", owner, id)).Status);
+        var deleted = await SendOneAsync(server.Port, Plan + "GetSharedRequest", viewer, id, OtherUserToken);
+        Assert.Equal(200u, deleted.Status);
+        Assert.Null(SkillPlanWire.Message(deleted.Payload, 1));
+    }
+
+    [PgFact]
+    public async Task An_authenticated_selection_screen_reads_the_named_characters_equipped_title()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var first = await rig.CreateCharacterAsync();
+        var second = await rig.CreateCharacterAsync();
+        const string titleApi = "eve_public.cosmetic.character.title.api.";
+        var identifier = Guid.NewGuid();
+        var titles = new CharacterTitleStore(rig.Source, rig.CharactersSchema);
+        await titles.GrantAsync(first, identifier, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Assert.True(await titles.EquipAsync(first, identifier));
+        await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway);
+
+        var worn = await SendOneAsync(server.Port, titleApi + "GetEquippedForCharacterRequest", null, Message(1, Varint(1, first)));
+        Assert.Equal(200u, worn.Status);
+        Assert.Equal(titleApi + "GetEquippedForCharacterResponse", worn.TypeName);
+        Assert.Equal(identifier, IdOf(worn.Payload));
+        var empty = await SendOneAsync(server.Port, titleApi + "GetEquippedForCharacterRequest", null, Message(1, Varint(1, second)));
+        Assert.Equal(200u, empty.Status);
+        Assert.Equal(1L, SkillPlanWire.VarintOf(empty.Payload, 2));
+
+        Assert.Equal(400u, (await SendOneAsync(server.Port, titleApi + "GetEquippedForCharacterRequest", null, [])).Status);
+        Assert.Equal(401u, (await SendOneAsync(server.Port, titleApi + "GetEquippedForCharacterRequest", null, Message(1, Varint(1, first)), authorization: null)).Status);
+        Assert.Equal(400u, (await SendOneAsync(server.Port, titleApi + "EquipRequest", null, IdentifierField(1, identifier))).Status);
+        Assert.Equal(400u, (await SendOneAsync(server.Port, titleApi + "UnequipRequest", null, [])).Status);
+        Assert.Equal(identifier, await titles.EquippedAsync(first));
     }
 
     [PgFact]

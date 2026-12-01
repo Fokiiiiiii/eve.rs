@@ -96,7 +96,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
         attributes[IsOnline] = s.World.Item(moduleId)?.State >= ItemState.Online ? 1 : 0;
         // what the module has taken: its hull in points, its shield and armor as the fractions the module keeps them as
         var condition = s.ConditionOf(moduleId);
-        attributes[Damage] = Round6(s.World.Get(moduleId, HullPoints) * condition.Damage);
+        attributes[Damage] = Round6(condition.DamageHp(s.World.Get(moduleId, HullPoints)));
         attributes[ShieldCharge] = condition.ShieldCharge;
         attributes[ArmorDamage] = condition.ArmorDamage;
         attributes[Quantity] = 1;
@@ -250,7 +250,8 @@ public sealed class DogmaInfo(DogmaStatic statics)
             return new KeyValuePair<PyValue, PyValue>(
                 InventoryWire.Id(m.Id),
                 DogmaWire.InstanceRow(
-                    m.Id, online: s.World.Item(m.Id)?.State >= ItemState.Online, damage: condition.Damage, armorDamage: condition.ArmorDamage, shieldCharge: condition.ShieldCharge,
+                    m.Id, online: s.World.Item(m.Id)?.State >= ItemState.Online, damage: Round6(condition.DamageHp(s.World.Get(m.Id, HullPoints))),
+                    armorDamage: condition.ArmorDamage, shieldCharge: condition.ShieldCharge,
                     incapacitated: condition.Incapacitated));
         }));
         // the charges in the slots: the ship, and for each slot a row of the ship, the slot's flag, the type of the charge and its rounds

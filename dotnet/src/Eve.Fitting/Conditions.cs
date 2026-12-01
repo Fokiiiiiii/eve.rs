@@ -38,6 +38,9 @@ public sealed record ShipCondition(double Damage, double Charge, double ShieldCh
 /// <summary>What a fitted module has taken, as fractions. A module nobody has damaged or mended has none of the shield a mended one has.</summary>
 public sealed record ModuleCondition(double Damage, double ArmorDamage, double ShieldCharge, bool Incapacitated)
 {
+    /// <summary>The stored structure damage in hit points.</summary>
+    public double DamageHp(double structureHp) => structureHp * Damage;
+
     /// <summary>A module nobody has touched.</summary>
     public static readonly ModuleCondition Untouched = new(0, 0, 0, false);
 

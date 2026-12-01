@@ -1,6 +1,6 @@
 use super::spawn::AbyssalParticipantMove;
 use super::*;
-use crate::scene::{DOCKING_DECISION_COMMAND, MAX_CONDUIT_PASSENGERS};
+use crate::scene::{DOCKING_DECISION_COMMAND, HeatError, MAX_CONDUIT_PASSENGERS};
 use crate::world::Detail;
 
 /// The command a code and its arguments say, if they say one.
@@ -1341,10 +1341,11 @@ impl Sim {
                         "a module overheat request names a session not in space".to_string(),
                     ));
                 };
-                scene
-                    .set_module_overheat(session_id, module_id, active)
-                    .map_err(|error| ProtocolError(format!("module overheat request failed: {error:?}")))?;
-                return Ok(Vec::new());
+                return match scene.set_module_overheat(session_id, module_id, active) {
+                    // Heat can burn a module out before this queued request reaches the scene.
+                    Ok(()) | Err(HeatError::ModuleBurnedOut) => Ok(Vec::new()),
+                    Err(error) => Err(ProtocolError(format!("module overheat request failed: {error:?}"))),
+                };
             }
             Message::ModuleOffline { session_id, module_id } => {
                 let Some(scene) = self.scene_of(session_id) else {

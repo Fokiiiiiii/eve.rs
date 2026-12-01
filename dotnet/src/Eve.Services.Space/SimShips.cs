@@ -62,10 +62,10 @@ internal static class SimShips
             resistance > 0 ? resistance : 1.0, double.IsFinite(energy) && energy >= 0 ? energy : 1.0);
     }
 
-public static SimHeatProfile HeatProfileOf(ShipSnapshot snapshot, DogmaStatic statics)
+    public static SimHeatProfile HeatProfileOf(ShipSnapshot snapshot, DogmaStatic statics)
     {
         const int Thermodynamics = 28164;
-        const int Damage = 3, HitPoints = 9, HeatAbsorptionRate = 1180, HeatDamage = 1211;
+        const int HitPoints = 9, HeatAbsorptionRate = 1180, HeatDamage = 1211;
         const int HeatCapacityHi = 1178, HeatCapacityMed = 1199, HeatCapacityLow = 1200;
         const int HeatDissipationHi = 1179, HeatDissipationMed = 1196, HeatDissipationLow = 1198;
         const int HeatGenerationMultiplier = 1224;
@@ -86,11 +86,12 @@ public static SimHeatProfile HeatProfileOf(ShipSnapshot snapshot, DogmaStatic st
                 var value = snapshot.World.Get(module.Id, id);
                 return double.IsFinite(value) ? Math.Max(0, value) : 0;
             }
-            return new SimHeatModule(module.Id, module.Flag, ModuleAttribute(HitPoints), ModuleAttribute(Damage), ModuleAttribute(HeatDamage),
+            var hitPoints = ModuleAttribute(HitPoints);
+            return new SimHeatModule(module.Id, module.Flag, hitPoints, snapshot.ConditionOf(module.Id).DamageHp(hitPoints), ModuleAttribute(HeatDamage),
                 ModuleAttribute(HeatAbsorptionRate), overloadable, heatImmune, state is { } online && online >= ItemState.Online);
         }).ToArray();
         return new SimHeatProfile(
-            ShipAttribute(HeatGenerationMultiplier, 1), Math.Max(0.75, 1 - thermodynamics * 0.05), thermodynamics,
+            ShipAttribute(HeatGenerationMultiplier, 1), 1.0, thermodynamics,
             [ShipAttribute(HeatCapacityHi, 100), ShipAttribute(HeatCapacityMed, 100), ShipAttribute(HeatCapacityLow, 100)],
             [snapshot.World.Get(snapshot.Ship.Id, 1176), snapshot.World.Get(snapshot.Ship.Id, 1177), snapshot.World.Get(snapshot.Ship.Id, 1175)],
             [ShipAttribute(HeatDissipationHi, 0.01), ShipAttribute(HeatDissipationMed, 0.01), ShipAttribute(HeatDissipationLow, 0.01)],

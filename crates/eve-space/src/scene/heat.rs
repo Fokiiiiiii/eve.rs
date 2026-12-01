@@ -14,13 +14,24 @@ impl Scene {
         }
 
         let mut modules = BTreeMap::new();
-        for module in std::mem::take(&mut profile.modules) {
+        for mut module in std::mem::take(&mut profile.modules) {
             let module_id = module.module_id;
             let previous = pilot.heat.modules.get(&module_id);
+            let stored_damage_hp = module.damage_hp;
+            let repaired_stored_damage_hp =
+                previous.map_or(0.0, |old| old.repaired_stored_damage_hp.min(stored_damage_hp));
+            if let Some(old) = previous {
+                // Apply only the change in stored damage; the scene may have taken more heat damage since the last snapshot.
+                let before = old.stored_damage_hp - old.repaired_stored_damage_hp;
+                let after = stored_damage_hp - repaired_stored_damage_hp;
+                module.damage_hp = (old.profile.damage_hp + (after - before)).clamp(0.0, module.structure_hp);
+            }
             let damaged = module.damage_hp >= module.structure_hp;
             let available = module.overloadable && module.online && !damaged;
             let mut runtime = HeatModuleRuntime {
                 profile: module,
+                stored_damage_hp,
+                repaired_stored_damage_hp,
                 overloaded: previous.is_some_and(|old| old.overloaded) && available,
                 pending_overload: previous.and_then(|old| old.pending_overload),
                 cycle_start: previous.and_then(|old| old.cycle_start),
@@ -58,11 +69,11 @@ impl Scene {
         if active && !runtime.profile.overloadable {
             return Err(HeatError::ModuleNotOverloadable);
         }
-        if active && !runtime.profile.online {
-            return Err(HeatError::ModuleOffline);
-        }
         if active && runtime.profile.damage_hp >= runtime.profile.structure_hp {
             return Err(HeatError::ModuleBurnedOut);
+        }
+        if active && !runtime.profile.online {
+            return Err(HeatError::ModuleOffline);
         }
 
         let cycling = pilot.modules.running_effects().any(|(effect, _)| effect.module_id == module_id);
@@ -428,8 +439,7 @@ pub(super) fn prepare_pilot_heat(pilot: &mut Pilot, session: SessionId, now: i64
             && let Some((rack, source_slot)) = heat_rack_slot(source.profile.flag)
         {
             let profile = pilot.heat.profile.as_ref().expect("heat profile checked above");
-            let skill_multiplier = (1.0 - 0.05 * f64::from(profile.thermodynamics_level)).max(0.0);
-            let damage_hp = source.profile.heat_damage_hp * skill_multiplier * profile.damage_multiplier;
+            let damage_hp = source.profile.heat_damage_hp * profile.damage_multiplier;
             let index = rack.index();
             let heat = pilot.heat.levels[index];
             let capacity = profile.capacity[index];

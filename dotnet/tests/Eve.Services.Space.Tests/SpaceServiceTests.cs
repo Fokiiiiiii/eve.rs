@@ -1153,7 +1153,7 @@ public class SpaceServiceTests
         Assert.Equal(3, profile.Attenuation.Count);
         Assert.InRange(profile.ThermodynamicsLevel, 0, 5);
         Assert.True(double.IsFinite(profile.GenerationMultiplier) && profile.GenerationMultiplier > 0);
-        Assert.Equal(Math.Max(0.75, 1 - profile.ThermodynamicsLevel * 0.05), profile.DamageMultiplier);
+        Assert.Equal(1.0, profile.DamageMultiplier);
         Assert.All(profile.Capacity, value => Assert.True(double.IsFinite(value) && value > 0));
         Assert.All(profile.InitialRackHeat, value => Assert.True(double.IsFinite(value) && value >= 0));
         Assert.All(profile.DissipationRate, value => Assert.True(double.IsFinite(value) && value > 0));

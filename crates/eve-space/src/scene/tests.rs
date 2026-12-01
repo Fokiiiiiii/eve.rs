@@ -2982,6 +2982,8 @@ fn heat_damage_clamps_to_module_structure_and_reports_burnout_at_the_boundary() 
 fn overheat_requests_apply_at_cycle_boundaries_and_idle_modules_can_be_primed() {
     let mut runtime = HeatModuleRuntime {
         profile: heat_profile_for_spec(1).modules.remove(0),
+        stored_damage_hp: 0.0,
+        repaired_stored_damage_hp: 0.0,
         overloaded: false,
         pending_overload: None,
         was_running: true,
@@ -3049,15 +3051,46 @@ fn jumping_clears_overheat_requests_without_cooling_the_rack_instantly() {
 }
 
 #[test]
+fn heat_profile_refresh_keeps_live_damage_and_applies_a_committed_repair() {
+    let mut scene = scene();
+    let mut profile = heat_profile_for_spec(1);
+    let module_id = profile.modules[0].module_id;
+    profile.modules[0].damage_hp = 4.0;
+    scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
+    scene.apply_overheating(
+        HeatSettlement {
+            attempts: vec![HeatDamageAttempt {
+                session: SESSION,
+                source_module_id: module_id,
+                at: NOON,
+                damage_hp: 3.0,
+                targets: vec![(module_id, 1.0)],
+            }],
+            ..HeatSettlement::default()
+        },
+        NOON,
+    );
+
+    scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
+    assert_eq!(scene.pilots[&SESSION].heat.modules[&module_id].profile.damage_hp, 7.0);
+
+    profile.modules[0].damage_hp = 2.0;
+    scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
+    scene.set_heat_profile(SESSION, profile, NOON).unwrap();
+    assert_eq!(scene.pilots[&SESSION].heat.modules[&module_id].profile.damage_hp, 5.0);
+}
+
+#[test]
 fn an_overheated_cycle_damages_and_burns_a_fitted_module_in_its_rack() {
     let mut scene = Scene::new(system());
     let ship = spec();
     let module_id = ship.modules[0].item_id;
     scene.undock(SESSION, ship, STATION, NOON).unwrap();
 
-    let mut profile = heat_profile_for_spec(1);
+    let mut profile = heat_profile_for_spec(5);
     profile.modules[0].structure_hp = 4.0;
-    profile.modules[0].heat_damage_hp = 5.0;
+    profile.modules[0].damage_hp = 3.25;
+    profile.modules[0].heat_damage_hp = 0.75;
     scene.set_heat_profile(SESSION, profile, NOON).unwrap();
     scene.pilots.get_mut(&SESSION).unwrap().heat.levels[HeatRack::Medium.index()] = 100.0;
     scene.set_module_overheat(SESSION, module_id, true).unwrap();
@@ -4520,7 +4553,7 @@ fn tether_repairs_ship_capacitor_and_fitted_heat_damage_only_on_engage() {
     let mut profile = heat_profile_for_spec(1);
     profile.modules[0].damage_hp = 10.0;
     profile.initial_rack_heat = [20.0; 3];
-    scene.set_heat_profile(SESSION, profile, NOON).unwrap();
+    scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
     let engaged = grant_tether(&mut scene, NOON);
     assert_eq!(tether_changes(&engaged), [(SESSION, 0, STRUCTURE, true)]);
     assert!(
@@ -4536,6 +4569,9 @@ fn tether_repairs_ship_capacitor_and_fitted_heat_damage_only_on_engage() {
     let pilot = scene.pilots.get_mut(&SESSION).unwrap();
     pilot.modules.capacitor.as_mut().unwrap().draw(NOON, 10.0);
     pilot.heat.modules.get_mut(&module_id).unwrap().profile.damage_hp = 5.0;
+    scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
+    profile.modules[0].damage_hp = 0.0;
+    scene.set_heat_profile(SESSION, profile, NOON).unwrap();
     assert!(grant_tether(&mut scene, NOON).is_empty(), "a policy renewal is not another engage");
     assert!(scene.tick_tethers(NOON).is_empty());
     assert!(Scene::condition_of(&scene.pilots[&SESSION], NOON).charge < 1.0);

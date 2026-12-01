@@ -4401,7 +4401,7 @@ fn a_heat_profile_link_message_installs_dogma_module_data_for_scene_overload() {
         _ => unreachable!(),
     };
     simulation.handle(entering, NOON).unwrap();
-    let profile = crate::scene::HeatProfile {
+    let mut profile = crate::scene::HeatProfile {
         generation_multiplier: 1.0,
         damage_multiplier: 0.95,
         thermodynamics_level: 1,
@@ -4426,6 +4426,15 @@ fn a_heat_profile_link_message_installs_dogma_module_data_for_scene_overload() {
             .collect(),
     };
     let module_id = profile.modules[0].module_id;
+    simulation.handle(Message::HeatProfile { session_id: SESSION, profile: profile.clone() }, NOON).unwrap();
+    assert!(
+        simulation
+            .handle(Message::ModuleOverheat { session_id: SESSION, module_id, active: true }, NOON)
+            .unwrap()
+            .is_empty()
+    );
+
+    profile.modules[0].damage_hp = profile.modules[0].structure_hp;
     simulation.handle(Message::HeatProfile { session_id: SESSION, profile }, NOON).unwrap();
     assert!(
         simulation

@@ -1117,7 +1117,8 @@ public sealed partial class SpaceSessions
         var overload = type?.EffectIds.Select(_statics.Effect)
             .FirstOrDefault(effect => effect is { Category: EffectDef.Overload } && effect.Id == effectId);
         if (overload is null) return ModuleResult.Refusal("MODULE_NOT_OVERLOADABLE", module.TypeId, type?.Name ?? "");
-        if (snapshot.World.Get(moduleId, 3) >= snapshot.World.Get(moduleId, 9)) return ModuleResult.Refusal("MODULE_INCAPACITATED", module.TypeId, type?.Name ?? "");
+        if ((active && snapshot.ConditionOf(moduleId).Damage >= 1) || snapshot.World.Get(moduleId, 3) >= snapshot.World.Get(moduleId, 9))
+            return ModuleResult.Refusal("MODULE_INCAPACITATED", module.TypeId, type?.Name ?? "");
         if (snapshot.World.Item(moduleId) is not { State: >= ItemState.Online })
             return ModuleResult.Refusal("MODULE_NOT_ONLINE", module.TypeId, type?.Name ?? "");
         if (active && snapshot.Skills.FirstOrDefault(skill => skill.TypeId == 28164)?.Level is not > 0)
@@ -1153,7 +1154,7 @@ public sealed partial class SpaceSessions
             _statics.Type(item.TypeId)?.EffectIds.Select(_statics.Effect).Any(effect => effect?.Category == EffectDef.Overload) == true;
         var modules = snapshot.Fitted
             .Where(item => RackOf(item.Flag) == rack && snapshot.World.Item(item.Id) is { State: >= ItemState.Online } && Overloadable(item))
-            .Where(item => snapshot.World.Get(item.Id, 3) < snapshot.World.Get(item.Id, 9))
+            .Where(item => (!active || snapshot.ConditionOf(item.Id).Damage < 1) && snapshot.World.Get(item.Id, 3) < snapshot.World.Get(item.Id, 9))
             .OrderBy(item => item.Flag)
             .Select(item => item.Id)
             .ToArray();

@@ -665,7 +665,7 @@ pub struct HeatModuleProfile {
     pub structure_hp: f64,
     /// Existing module damage in HP (damage), not a 0..1 ratio.
     pub damage_hp: f64,
-    /// The source module's heat damage per overloaded cycle (heatDamage).
+    /// Dogma's heat damage per overloaded cycle, including the pilot's skill effects.
     pub heat_damage_hp: f64,
     /// The source module's rack heat rate (heatAbsorbtionRateModifier).
     pub heat_absorption_rate: f64,
@@ -682,7 +682,7 @@ pub struct HeatModuleProfile {
 pub struct HeatProfile {
     /// Hull heatGenerationMultiplier, defaulting to 1 when the SDE has no value.
     pub generation_multiplier: f64,
-    /// Thermodynamics and hull/environment modifiers applied to heatDamage.
+    /// Additional hull/environment multiplier, if any. Skill effects are already in heatDamage.
     pub damage_multiplier: f64,
     /// Thermodynamics level; level 1 is required to overload modules.
     pub thermodynamics_level: u8,
@@ -1430,6 +1430,9 @@ struct HeatState {
 #[derive(Debug, Clone)]
 struct HeatModuleRuntime {
     profile: HeatModuleProfile,
+    stored_damage_hp: f64,
+    // Stored damage already cleared in the scene but still present in the host snapshot.
+    repaired_stored_damage_hp: f64,
     overloaded: bool,
     pending_overload: Option<bool>,
     was_running: bool,

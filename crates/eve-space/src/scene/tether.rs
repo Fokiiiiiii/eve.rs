@@ -276,6 +276,7 @@ impl Scene {
             let previous = runtime.profile.damage_hp;
             if previous > 0.0 {
                 runtime.profile.damage_hp = 0.0;
+                runtime.repaired_stored_damage_hp = runtime.stored_damage_hp;
                 pilot.modules.repair_burnt_out(*module_id);
                 heat_changes.push(crate::modules::attribute_change(
                     owner,

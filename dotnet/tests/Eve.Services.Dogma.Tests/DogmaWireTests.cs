@@ -1,5 +1,6 @@
 using Eve.Characters;
 using Eve.Dogma;
+using Eve.Fitting;
 using Eve.Inventory;
 using Eve.Marshal;
 using Eve.Services;
@@ -9,6 +10,36 @@ namespace Eve.Services.Dogma.Tests;
 
 public class DogmaWireTests
 {
+    [Theory]
+    [InlineData(40, 0.5, 20)]
+    [InlineData(25, 0.125, 3.125)]
+    public void Boarding_reports_fitted_module_damage_in_hit_points(double hitPoints, double damageFraction, double damageHp)
+    {
+        const long characterId = 101, shipId = 102, moduleId = 103;
+        const int moduleType = 104, flag = 27;
+        var statics = new DogmaStatic([], [], [new TypeDef(moduleType, 1, 7, new Dictionary<int, double> { [9] = hitPoints }, [])]);
+        var character = new Character(characterId, 1, "", 0, 1, 1, 1, 1, 1373, 1, null, null,
+            600_001, 600_001, 30_000_001, 20_000_001, 10_000_001, shipId, DateTimeOffset.UnixEpoch, null, null);
+        var ship = new Item(shipId, 601, characterId, 600_001, ItemFlags.Hangar, 1, true, null);
+        var module = new Item(moduleId, moduleType, characterId, shipId, flag, 1, true, null);
+        var world = new DogmaWorld(statics, characterId, shipId);
+        world.Add(new DogmaItem(moduleId, moduleType, characterId, shipId, flag, ItemState.Online));
+        var snapshot = new ShipSnapshot
+        {
+            Character = character, Ship = ship, Fitted = [module], Skills = [], World = world,
+            ModuleConditions = new Dictionary<long, ModuleCondition> { [moduleId] = new(damageFraction, 0.25, 0.75, false) },
+        };
+        var info = new DogmaInfo(statics);
+
+        var state = Assert.IsType<PyTuple>(MarshalCodec.Decode(MarshalCodec.Encode(info.ActivationState(snapshot, 0))));
+        var rows = Assert.IsType<PyDict>(state.Items[0]);
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(rows.Entries, entry => entry.Key == InventoryWire.Id(moduleId)).Value);
+        Assert.Equal(damageHp, Assert.IsType<PyReal>(row.Values[2]).Value);
+        Assert.Equal(damageHp, info.ModuleAttributes(snapshot, moduleId)[3]);
+        Assert.Equal(new PyReal(0.25), row.Values[5]);
+        Assert.Equal(new PyReal(0.75), row.Values[6]);
+    }
+
     [Fact]
     public void Structure_brain_update_targets_the_same_structure_as_the_get_all_info_brain()
     {

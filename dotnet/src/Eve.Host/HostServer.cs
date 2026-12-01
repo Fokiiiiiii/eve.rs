@@ -275,7 +275,8 @@ internal sealed class FrontConnection : IAsyncDisposable
     private readonly Channel<QueuedFrame> _outgoing;
     private readonly ConcurrentDictionary<ulong, QueueBudget> _sessionQueueBudgets = new();
     private readonly QueueBudget _connectionQueueBudget = new();
-    private readonly ConcurrentDictionary<ulong, SessionActor> _sessions = new();
+    private readonly ConcurrentDictionary<ulong, FrontSession> _sessions = new();
+    private readonly FrontLifecycle _lifecycle;
     private readonly object _handshakeGate = new();
     private bool _handshaken;
     private readonly CancellationTokenSource _stop = new();
@@ -291,6 +292,11 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         _accounts = accounts;
         _clusterConfig = clusterConfig;
         _loginAttemptLimiter = loginAttemptLimiter;
+        _lifecycle = new FrontLifecycle(error =>
+        {
+            _options.Log?.Invoke($"front link ended: session lifecycle failed ({error.GetType().Name})");
+            _stop.Cancel();
+        });
         if (options.MaxFrontConnections <= 0 || options.MaxPendingPacketsPerSession <= 0 || options.MaxPendingBytesPerSession <= 0 || options.MaxQueuedOutboundPacketsPerSession <= 0 || options.MaxQueuedOutboundBytesPerSession <= 0 || options.MaxQueuedOutboundPacketsPerConnection <= 0 || options.MaxQueuedOutboundBytesPerConnection <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "Front connection, session and outbound queue limits must be positive.");
         _outgoing = Channel.CreateBounded<QueuedFrame>(new BoundedChannelOptions(options.MaxQueuedOutboundPacketsPerConnection)
@@ -325,16 +331,20 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
 
             while (await ReadFrameAsync(ct) is { } frame)
             {
-                await HandleAsync(HostCodec.Decode(frame), ct);
+                Handle(HostCodec.Decode(frame), ct);
             }
         }
         finally
         {
-            var closingSessions = _sessions.Values.ToArray();
-            _sessions.Clear();
-            foreach (var session in closingSessions)
-                session.Complete();
-            await Task.WhenAll(closingSessions.Select(session => session.Completion));
+            Task drained;
+            lock (_sessions)
+            {
+                foreach (var (id, session) in _sessions)
+                    QueueClose(id, session);
+                _sessions.Clear();
+                drained = _lifecycle.DrainAsync();
+            }
+            await drained;
             _outgoing.Writer.TryComplete();
             try
             {
@@ -346,7 +356,7 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         }
     }
 
-    private async Task HandleAsync(HostMessage message, CancellationToken ct)
+    private void Handle(HostMessage message, CancellationToken ct)
     {
         switch (message)
         {
@@ -354,25 +364,39 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
                 _ = AuthenticateAsync(request, ct);
                 break;
             case SessionOpen open:
-                await OpenSessionAsync(open, ct);
+                OpenSession(open, ct);
                 break;
             case SessionClose close:
-                if (_sessions.TryRemove(close.SessionId, out var closing))
+                lock (_sessions)
                 {
-                    closing.Complete();
-                    await closing.Completion;
+                    if (_sessions.TryRemove(close.SessionId, out var closing))
+                        QueueClose(close.SessionId, closing);
                 }
                 break;
             case Packet packet:
-                if (_sessions.TryGetValue(packet.SessionId, out var session))
+                if (_sessions.TryGetValue(packet.SessionId, out var session) && session.Actor.TryReserve(packet.Payload.Length))
                 {
-                    session.Post(packet.Payload);
+                    if (_lifecycle.HasPendingChange(session.AccountId))
+                        PostAfterChange(packet, session);
+                    else
+                        session.Actor.PostReserved(packet.Payload);
                 }
                 break;
             default:
                 throw new HostLinkException(HostLinkError.UnknownKind, $"a front may not send {message.GetType().Name}");
         }
     }
+
+    private void PostAfterChange(Packet packet, FrontSession route) =>
+        _lifecycle.Enqueue(packet.SessionId, route.AccountId, () =>
+        {
+            // A preceding login for this account can disconnect the intended recipient.
+            if (route.Sink.Stopped)
+                route.Actor.Release(packet.Payload.Length);
+            else
+                route.Actor.PostReserved(packet.Payload);
+            return Task.CompletedTask;
+        });
 
     private async Task AuthenticateAsync(AuthRequest request, CancellationToken ct)
     {
@@ -436,11 +460,12 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         Post(new AuthReply(request.Corr, outcome));
     }
 
-    private async Task OpenSessionAsync(SessionOpen open, CancellationToken ct)
+    private void OpenSession(SessionOpen open, CancellationToken ct)
     {
         var session = new ClientSession { SessionId = unchecked((long)open.SessionId), ClientId = unchecked((long)open.ClientId) };
-        session.Sink = new LinkSink(this, open.SessionId);
-        session.AttachDisconnectClient(reason => Disconnect(open.SessionId, reason));
+        var sink = new LinkSink(this, open.SessionId);
+        session.Sink = sink;
+        session.AttachDisconnectClient(sink.Disconnect);
         session.UserId = open.UserId;
         session.Set("clientID", new PyLong(unchecked((long)open.ClientId)));
         // The account's role is kept apart: the client's own `role` only comes with a character (SelectCharacterID).
@@ -450,54 +475,79 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         session.Set("languageID", new PyStr(open.Language));
         session.Set("countryCode", new PyStr(open.CountryCode));
 
-        var actor = new SessionActor(session, _dispatcher, _options, Disconnect: reason => Disconnect(open.SessionId, reason), ct);
-        if (!_sessions.TryAdd(open.SessionId, actor))
+        var actor = new SessionActor(session, _dispatcher, _options, sink.Disconnect, ct);
+        var route = new FrontSession(open.UserId, actor, sink);
+        lock (_sessions)
         {
-            throw new HostLinkException(HostLinkError.BadStatus, $"session {open.SessionId} is already open");
+            if (!_sessions.TryAdd(open.SessionId, route))
+                throw new HostLinkException(HostLinkError.BadStatus, $"session {open.SessionId} is already open");
+            _lifecycle.Enqueue(open.SessionId, open.UserId, () => Task.Run(InitializeAsync));
         }
-        try
+
+        async Task InitializeAsync()
         {
-            _options.SessionOpened?.Invoke(session);
-            if (_options.SessionOpenedAsync is { } opened)
-                await opened(session, ct);
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                _options.SessionOpened?.Invoke(session);
+                if (_options.SessionOpenedAsync is { } opened)
+                    await opened(session, ct);
+                session.Send(SessionInitialState.Build(open.SessionId, open.ClientId, open.UserId, open.Role, open.Address, open.Language, open.CountryCode));
+                actor.Start();
+            }
+            catch
+            {
+                route.Complete();
+                session.Close();
+                throw;
+            }
         }
-        catch
-        {
-            _sessions.TryRemove(open.SessionId, out _);
-            actor.Complete();
-            session.Close();
-            throw;
-        }
-        // The client waits for this before anything else; it goes out ahead of every reply.
-        session.Send(SessionInitialState.Build(open.SessionId, open.ClientId, open.UserId, open.Role, open.Address, open.Language, open.CountryCode));
-        actor.Start();
     }
 
-    public void Disconnect(ulong sessionId, string reason)
+    private sealed record FrontSession(uint AccountId, SessionActor Actor, LinkSink Sink)
     {
-        if (_sessions.TryRemove(sessionId, out var session))
+        public void Complete()
         {
-            session.Complete();
+            Sink.Stop();
+            Actor.Complete();
         }
-        _sessionQueueBudgets.TryRemove(sessionId, out _);
-        Post(new Disconnect(sessionId, reason));
+    }
+
+    private void QueueClose(ulong id, FrontSession route) =>
+        _lifecycle.Enqueue(id, route.AccountId, () =>
+        {
+            route.Complete();
+            return route.Actor.Completion;
+        });
+
+    private void Disconnect(ulong id, LinkSink sink, string reason)
+    {
+        sink.Stop();
+        lock (_sessions)
+        {
+            if (_sessions.TryGetValue(id, out var route) && route.Sink == sink && _sessions.TryRemove(id, out _))
+            {
+                route.Actor.Complete();
+                QueueClose(id, route);
+            }
+        }
+        _sessionQueueBudgets.TryRemove(id, out _);
+        Post(new Disconnect(id, reason));
     }
 
     /// <summary>Queues a frame for the front.</summary>
-    public void Post(HostMessage message)
+    private void Post(HostMessage message, LinkSink? sink = null)
     {
-        var (sessionId, isSessionPacket) = message is Send send ? (send.SessionId, true) : (0UL, false);
-        if (isSessionPacket && !_sessions.ContainsKey(sessionId))
+        if (sink?.Stopped == true)
             return;
-
         var frame = HostCodec.Encode(message);
         QueueBudget? sessionBudget = null;
-        if (isSessionPacket)
+        if (message is Send send && sink is not null)
         {
-            sessionBudget = _sessionQueueBudgets.GetOrAdd(sessionId, _ => new QueueBudget());
+            sessionBudget = _sessionQueueBudgets.GetOrAdd(send.SessionId, _ => new QueueBudget());
             if (!sessionBudget.TryReserve(frame.Length, _options.MaxQueuedOutboundPacketsPerSession, _options.MaxQueuedOutboundBytesPerSession))
             {
-                Disconnect(sessionId, "OutgoingOverloaded");
+                sink.Disconnect("OutgoingOverloaded");
                 return;
             }
         }
@@ -505,8 +555,7 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         if (!_connectionQueueBudget.TryReserve(frame.Length, _options.MaxQueuedOutboundPacketsPerConnection, _options.MaxQueuedOutboundBytesPerConnection))
         {
             sessionBudget?.Release(frame.Length);
-            if (isSessionPacket)
-                Disconnect(sessionId, "OutgoingOverloaded");
+            sink?.Disconnect("OutgoingOverloaded");
             return;
         }
 
@@ -514,8 +563,7 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         {
             sessionBudget?.Release(frame.Length);
             _connectionQueueBudget.Release(frame.Length);
-            if (isSessionPacket)
-                Disconnect(sessionId, "OutgoingOverloaded");
+            sink?.Disconnect("OutgoingOverloaded");
         }
     }
 
@@ -562,9 +610,16 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
 
     private sealed class LinkSink(FrontConnection connection, ulong sessionId) : IPacketSink
     {
+        private volatile bool _stopped;
+        public bool Stopped => _stopped;
+
+        public void Stop() => _stopped = true;
+
+        public void Disconnect(string reason) => connection.Disconnect(sessionId, this, reason);
+
         public void Send(PyValue packet)
         {
-            if (!connection._sessions.ContainsKey(sessionId))
+            if (_stopped)
                 return;
 
             // Account for the frame prefix, kind and session id before allocating the payload.
@@ -575,11 +630,11 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
             var maxPayload = (int)Math.Max(0, maxFrame - envelope);
             try
             {
-                connection.Post(new Send(sessionId, MarshalCodec.Encode(packet, maxPayload)));
+                connection.Post(new Send(sessionId, MarshalCodec.Encode(packet, maxPayload)), this);
             }
             catch (MarshalException error) when (error.Kind == MarshalErrorKind.EncodedSizeLimitExceeded)
             {
-                connection.Disconnect(sessionId, "OutgoingOverloaded");
+                Disconnect("OutgoingOverloaded");
             }
         }
     }
@@ -692,23 +747,30 @@ internal sealed class SessionActor
 
     public void Start() => Completion = Task.Run(RunAsync, CancellationToken.None);
 
-    public void Post(ReadOnlyMemory<byte> packet)
+    public bool TryReserve(int length)
     {
         var pending = Interlocked.Increment(ref _pending);
-        var pendingBytes = Interlocked.Add(ref _pendingBytes, packet.Length);
+        var pendingBytes = Interlocked.Add(ref _pendingBytes, length);
         if (pending > _options.MaxPendingPacketsPerSession || pendingBytes > _options.MaxPendingBytesPerSession)
         {
-            Interlocked.Decrement(ref _pending);
-            Interlocked.Add(ref _pendingBytes, -packet.Length);
+            Release(length);
             _options.Log?.Invoke($"session {_session.SessionId}: inbound queue exceeded its packet or byte budget; cutting it off");
             _disconnect("Overloaded");
-            return;
+            return false;
         }
+        return true;
+    }
+
+    public void Release(int length)
+    {
+        Interlocked.Decrement(ref _pending);
+        Interlocked.Add(ref _pendingBytes, -length);
+    }
+
+    public void PostReserved(ReadOnlyMemory<byte> packet)
+    {
         if (!_inbox.Writer.TryWrite(packet))
-        {
-            Interlocked.Decrement(ref _pending);
-            Interlocked.Add(ref _pendingBytes, -packet.Length);
-        }
+            Release(packet.Length);
     }
 
     public void Complete() => _inbox.Writer.TryComplete();
@@ -798,8 +860,7 @@ internal sealed class SessionActor
             }
             finally
             {
-                Interlocked.Decrement(ref _pending);
-                Interlocked.Add(ref _pendingBytes, -payload.Length);
+                Release(payload.Length);
             }
         }
     }

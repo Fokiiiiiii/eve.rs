@@ -44,7 +44,7 @@ public partial class HostServerTests : IAsyncLifetime
     private static byte[] PasswordHash(byte value) =>
         Enumerable.Repeat(value, LoginAttempt.PasswordHashLength).ToArray();
 
-    private void Start(AccountOptions? identity = null, int maxPending = 10_000, Action<ServiceRegistry>? configure = null, IAccountDirectory? accounts = null, bool strictRpc = false, Action<string, Exception?>? onProblem = null, Action<ClientSession>? sessionOpened = null, long maxOutboundBytes = 8 * 1024 * 1024, long maxPendingBytes = 16 * 1024 * 1024, int maxConnections = 1_024, ISsoTokenVerifier? ssoTokenVerifier = null, GameRpcCallbacks? gameRpcCallbacks = null, SubmitInGameReportCallback? submitInGameReport = null, Func<ClientSession, Task>? sessionClosed = null, ReadControlTowerRowsCallback? readControlTowerRows = null, AnchorControlTowerCallback? anchorControlTower = null, PosMgrOperationCallback? posMgrOperation = null, int maxExpensiveRpcUnits = 6_000)
+    private void Start(AccountOptions? identity = null, int maxPending = 10_000, Action<ServiceRegistry>? configure = null, IAccountDirectory? accounts = null, bool strictRpc = false, Action<string, Exception?>? onProblem = null, Action<ClientSession>? sessionOpened = null, long maxOutboundBytes = 8 * 1024 * 1024, long maxPendingBytes = 16 * 1024 * 1024, int maxConnections = 1_024, ISsoTokenVerifier? ssoTokenVerifier = null, GameRpcCallbacks? gameRpcCallbacks = null, SubmitInGameReportCallback? submitInGameReport = null, Func<ClientSession, Task>? sessionClosed = null, ReadControlTowerRowsCallback? readControlTowerRows = null, AnchorControlTowerCallback? anchorControlTower = null, PosMgrOperationCallback? posMgrOperation = null, Func<ClientSession, CancellationToken, Task>? sessionOpenedAsync = null, int maxExpensiveRpcUnits = 6_000)
     {
         var registry = new ServiceRegistry();
         _testRegistry = registry;
@@ -71,7 +71,7 @@ public partial class HostServerTests : IAsyncLifetime
         };
         var encoded = MarshalCodec.Encode(config);
         _server = new HostServer(
-            new HostOptions { MaxFrontConnections = maxConnections, MaxPendingPacketsPerSession = maxPending, MaxPendingBytesPerSession = maxPendingBytes, MaxQueuedOutboundBytesPerSession = maxOutboundBytes, SsoTokenVerifier = ssoTokenVerifier, Log = message => { lock (_log) { _log.Add(message); } }, SessionOpened = sessionOpened, SessionClosedAsync = sessionClosed },
+            new HostOptions { MaxFrontConnections = maxConnections, MaxPendingPacketsPerSession = maxPending, MaxPendingBytesPerSession = maxPendingBytes, MaxQueuedOutboundBytesPerSession = maxOutboundBytes, SsoTokenVerifier = ssoTokenVerifier, Log = message => { lock (_log) { _log.Add(message); } }, SessionOpened = sessionOpened, SessionOpenedAsync = sessionOpenedAsync, SessionClosedAsync = sessionClosed },
             dispatcher,
             accounts ?? new InMemoryAccountDirectory(identity ?? new AccountOptions { AutoCreate = true }),
             () => encoded);
@@ -2379,6 +2379,74 @@ public partial class HostServerTests : IAsyncLifetime
         Assert.Equal(11UL, disconnect.SessionId);
         Assert.Equal("Another client logged in to this account.", disconnect.Reason);
         Assert.IsType<Send>(await second.ReceiveAsync());
+    }
+
+    [Fact]
+    public async Task Login_and_logoff_wait_only_for_their_own_account()
+    {
+        var slow = Open(100, 1);
+        var other = Open(200, 2);
+        var reconnect = Open(300, slow.UserId);
+        var opening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowOpen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowClose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Start(sessionOpenedAsync: (session, _) =>
+        {
+            if (session.SessionId == (long)reconnect.SessionId) reconnected.SetResult();
+            if (session.SessionId != (long)slow.SessionId) return Task.CompletedTask;
+            opening.SetResult();
+            return allowOpen.Task;
+        }, sessionClosed: session =>
+        {
+            if (session.SessionId != (long)slow.SessionId) return Task.CompletedTask;
+            closing.SetResult();
+            return allowClose.Task;
+        });
+        var front = await Handshaken(await ConnectAsync());
+        Task Call(SessionOpen session) => front.SendAsync(new Packet(session.SessionId,
+            MarshalCodec.Encode(Packets.Call(session, 1, "machoNet", "GetTime"))));
+        async Task Expect(SessionOpen session, bool initial = false)
+        {
+            var send = Assert.IsType<Send>(await front.ReceiveAsync());
+            Assert.Equal(session.SessionId, send.SessionId);
+            if (initial)
+                Assert.Equal(MarshalCodec.Encode(SessionInitialState.Build(session.SessionId, session.ClientId,
+                    session.UserId, session.Role, session.Address, session.Language, session.CountryCode)), send.Payload.ToArray());
+            else
+                Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(FixedNowMs)), Result(MarshalCodec.Decode(send.Payload)));
+        }
+        try
+        {
+            await front.SendAsync(other);
+            await Expect(other, initial: true);
+            await front.SendAsync(slow);
+            await opening.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Call(slow);
+            await Call(other);
+            await Expect(other);
+            allowOpen.SetResult();
+            await Expect(slow, initial: true);
+            await Expect(slow);
+
+            await front.SendAsync(new SessionClose(slow.SessionId));
+            await closing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Call(slow);
+            await front.SendAsync(reconnect);
+            await Call(reconnect);
+            await Call(other);
+            await Expect(other);
+            Assert.False(reconnected.Task.IsCompleted);
+            allowClose.SetResult();
+            await Expect(reconnect, initial: true);
+            await Expect(reconnect);
+        }
+        finally
+        {
+            allowOpen.TrySetResult();
+            allowClose.TrySetResult();
+        }
     }
 
     [Fact]

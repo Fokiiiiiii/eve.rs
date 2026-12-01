@@ -117,7 +117,7 @@ public sealed class CalendarParticipantConcurrencyTests
                 DateTime.UtcNow.AddDays(2).ToFileTimeUtc(), 60, "Fleet form-up", "Meet at the undock", 0),
             [inviteeId]);
         var ownerSink = new RecordingSink();
-        var ownerSession = new ClientSession(ownerSink) { CharacterId = CreatorId };
+        var ownerSession = new ClientSession(ownerSink) { CharacterId = CreatorId, ClientId = 1 };
         var inviteeSession = new ClientSession { CharacterId = inviteeId };
         var sessions = new CharacterSessions();
         sessions.Enter(CreatorId, ownerSession);
@@ -146,7 +146,7 @@ public sealed class CalendarParticipantConcurrencyTests
             Assert.Equal(CalendarResponseStates.Uninvited,
                 Assert.Single(await store.GetResponsesToEventAsync(eventId, CreatorId), row =>
                     row.CharacterId == inviteeId).Status);
-            Assert.Contains("OnEventResponseByExternal", NotificationNames(ownerSink));
+            AssertParticipantInvalidation(ownerSink, eventId);
 
             var proxy = new CalendarProxyService(store);
             var detailsError = await Assert.ThrowsAsync<MachoWrappedException>(() => proxy.GetEventDetails(new ServiceCall
@@ -161,7 +161,7 @@ public sealed class CalendarParticipantConcurrencyTests
             ownerSink.Packets.Clear();
             Assert.IsType<PyNone>(await service.CallAsync(ResponseCall(inviteeSession, eventId, CreatorId,
                 CalendarResponseStates.Maybe)));
-            Assert.Contains("OnEventResponseByExternal", NotificationNames(ownerSink));
+            AssertParticipantInvalidation(ownerSink, eventId);
 
             await service.CallAsync(ParticipantsCall(ownerSession, eventId, [], [inviteeId]));
             Assert.Equal(CalendarResponseStates.Uninvited,
@@ -233,13 +233,17 @@ public sealed class CalendarParticipantConcurrencyTests
         Session = session,
     };
 
-    private static string[] NotificationNames(RecordingSink sink) => sink.Packets.OfType<PyObject>().Select(packet =>
+    private static void AssertParticipantInvalidation(RecordingSink sink, long eventId)
     {
-        var fields = Assert.IsType<PyTuple>(packet.Args).Items;
-        Assert.Equal(MachoMessage.Notification, Assert.IsType<PyInt>(fields[0]).Value);
-        var address = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(fields[2]).Args).Items;
-        return Assert.IsType<PyStr>(address[1]).Value;
-    }).ToArray();
+        var packet = Assert.IsType<PyObject>(Assert.Single(sink.Packets));
+        Assert.Equal(ClientCallRequest.ClassName, JsSemantics.StringValue(packet.Name));
+        var fields = (PyTuple)packet.Args;
+        var envelope = (PyTuple)((PyTuple)fields.Items[4]).Items[0];
+        var body = (PyTuple)((PySubStream)envelope.Items[1]).Decoded!;
+        Assert.Equal("InvalidateCachedMethodCall", JsSemantics.StringValue(body.Items[1]));
+        Assert.Equal(new PyValue[] { new PyStr("calendarMgr"), new PyStr("GetResponsesToEvent"), new PyLong(eventId), new PyLong(CreatorId) },
+            ((PyTuple)body.Items[2]).Items);
+    }
 
     private static CalendarCspaBilling FreeCspaBilling() => new(
         (_, _) => ValueTask.FromResult<int?>(0),

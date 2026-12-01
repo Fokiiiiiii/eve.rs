@@ -354,8 +354,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             return Describe(reply.Reason ?? UnsupportedEffectCode);
         }
         // the ability ends at the end of its cycle in the simulation: the pilot is told it stopped (the notice of the reference, queued after the answer)
-        var pilot = squadron.Pilot;
-        session.AfterResponse(() => pilot.SendNotification("OnFighterAbilitySlotDeactivated", "clientID", InventoryWire.Id(fighterId), new PyInt(slot)));
+        session.AfterResponse(() => NotifyAbilityStopped(squadron, slot));
         state.Stop();
         return null;
     }
@@ -368,9 +367,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             return;
         }
         state.Stop();
-        var pilot = squadron.Pilot;
-        Later(() => pilot.SendNotification("OnFighterAbilitySlotDeactivated", "clientID", InventoryWire.Id(fighterId), new PyInt(slot)));
+        Later(() => NotifyAbilityStopped(squadron, slot));
     }
+
+    private static void NotifyAbilityStopped(Launched squadron, int slot) =>
+        squadron.Pilot.SendNotification("OnFighterAbilitySlotDeactivated", "clientID", InventoryWire.Id(squadron.FighterId), new PyInt(slot), PyNone.Instance);
 
     /// <summary>The reason an ability's refusal code is said to the pilot.</summary>
     private static string Describe(string reason) => reason switch
@@ -734,14 +735,14 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             shipId, system, tubeFlag, session, reply.Session);
         _launched[squadron.Id] = launched;
         _sizes[squadron.Id] = members;
-        Resume(squadron.Id, squadron.CustomInfo);
+        var slotStates = Resume(launched, StateOf(squadron.CustomInfo));
         Keep(launched);
         ShipNotifications.SendItemChange(session, move.Change!, RowOf);
         // the order of the reference: the tube is empty, the squadron is added to its controller, and the tube is in space
         session.SendNotification("OnFighterTubeContentEmpty", "clientID", new PyInt(tubeFlag));
         session.SendNotification("OnFighterAddedToController", "clientID",
             InventoryWire.Id(squadron.Id), new PyInt(squadron.TypeId), new PyInt(tubeFlag),
-            new PyInt((int)FighterTubes.InventorySize(squadron.Singleton, squadron.Quantity)), new PyDict([]));
+            new PyInt((int)FighterTubes.InventorySize(squadron.Singleton, squadron.Quantity)), slotStates);
         NotifyTubeState(session, tubeFlag, "INSPACE");
         return null;
     }
@@ -844,19 +845,28 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         Background(() => _ships.SetSquadronStateAsync(squadron.CharacterId, squadron.FighterId, StateText(squadron)), $"fighter {squadron.FighterId} state");
 
     /// <summary>The ability slots of a squadron as its item kept them (a cooldown that still runs is still running).</summary>
-    private void Resume(long fighterId, string? customInfo)
+    private PyTuple Resume(Launched squadron, StoredState? state)
     {
-        if (StateOf(customInfo) is not { } state)
-        {
-            return;
-        }
-        foreach (var (slot, stored) in state.Slots ?? [])
+        var charges = new List<KeyValuePair<PyValue, PyValue>>();
+        var cooldowns = new List<KeyValuePair<PyValue, PyValue>>();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        foreach (var (slot, stored) in state?.Slots ?? [])
         {
             if (int.TryParse(slot, out var number))
             {
-                _slots[(fighterId, number)] = AbilitySlot.Resumed(stored.Charges, stored.CooldownUntilMs);
+                _slots[(squadron.FighterId, number)] = AbilitySlot.Resumed(stored.Charges, stored.CooldownUntilMs);
+                var key = new PyInt(number);
+                if (stored.Charges is { } count)
+                    charges.Add(new(key, new PyInt(count)));
+                if (stored.CooldownUntilMs > now)
+                {
+                    var seconds = FighterAbilityCatalogue.Default.Slot(squadron.TypeId, number)?.CooldownSeconds;
+                    var start = seconds is > 0 ? stored.CooldownUntilMs - (long)Math.Round(seconds.Value * 1000) : now;
+                    cooldowns.Add(new(key, Py.Tuple(FileTimeOf(start), FileTimeOf(stored.CooldownUntilMs))));
+                }
             }
         }
+        return Py.Tuple(new PyDict(charges), new PyDict(cooldowns));
     }
 
     /// <summary>
@@ -929,11 +939,11 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             state?.Ship ?? shipId, system, tube, session, reply.Session);
         _launched[squadron.Id] = launched;
         _sizes[squadron.Id] = members;
-        Resume(squadron.Id, squadron.CustomInfo);
+        var slotStates = Resume(launched, state);
         if (controlled)
         {
             session.SendNotification("OnFighterAddedToController", "clientID", InventoryWire.Id(squadron.Id), new PyInt(squadron.TypeId), new PyInt(tube),
-                new PyInt(members), new PyDict([]));
+                new PyInt(members), slotStates);
         }
         else
         {
@@ -994,7 +1004,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         var pilot = squadron.Pilot;
         NotifyTubeState(pilot, squadron.TubeFlag, "LANDING");
         ShipNotifications.SendItemChange(pilot, move.Change!, RowOf);
-        pilot.SendNotification("OnFighterRemovedFromController", "clientID", InventoryWire.Id(squadron.FighterId));
+        NotifyRemoved(squadron);
         var landed = move.Change!.After;
         pilot.SendNotification("OnFighterTubeContentUpdate", "clientID",
             new PyInt(squadron.TubeFlag), InventoryWire.Id(landed.Id), new PyInt(landed.TypeId),
@@ -1005,9 +1015,12 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     /// <summary>A squadron that was let go is no longer the pilot's: its tube is empty and the pilot is told it is removed from its controller.</summary>
     private static void ReleasedTo(Launched squadron)
     {
-        squadron.Pilot.SendNotification("OnFighterRemovedFromController", "clientID", InventoryWire.Id(squadron.FighterId));
+        NotifyRemoved(squadron);
         NotifyTubeState(squadron.Pilot, squadron.TubeFlag, "EMPTY");
     }
+
+    private static void NotifyRemoved(Launched squadron) =>
+        squadron.Pilot.SendNotification("OnFighterRemovedFromController", "clientID", InventoryWire.Id(squadron.FighterId), new PyInt(squadron.TubeFlag));
 
     private void Background(Func<Task> work, string what) => _ = Task.Run(async () =>
     {

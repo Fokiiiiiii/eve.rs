@@ -56,7 +56,8 @@ public partial class HostServerTests
         var allianceId = Number(createResult);
         var notification = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
         Assert.Equal(("OnAllianceChanged", "ownerid"), (notification.Name, notification.IdType));
-        var payload = Assert.IsType<PyTuple>(Assert.Single(notification.Args)).Items;
+        var payload = notification.Args;
+        Assert.Equal(2, payload.Length);
         Assert.Equal(allianceId, Number(payload[0]));
         var changes = Assert.IsType<PyDict>(payload[1]);
         Assert.Equal(18, changes.Entries.Count);
@@ -146,7 +147,8 @@ public partial class HostServerTests
         }
         Assert.Equal(("OnAllianceRelationshipChanged", "ownerid"),
             (relationshipNotice.Name, relationshipNotice.IdType));
-        var relationshipPayload = Assert.IsType<PyTuple>(Assert.Single(relationshipNotice.Args)).Items;
+        var relationshipPayload = relationshipNotice.Args;
+        Assert.Equal(3, relationshipPayload.Length);
         var relationshipChanges = Assert.IsType<PyDict>(relationshipPayload[2]);
         Assert.Equal(new PyValue[] { PyNone.Instance, new PyReal(4.5) },
             Assert.IsType<PyList>(Assert.Single(relationshipChanges.Entries,

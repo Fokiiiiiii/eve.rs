@@ -425,6 +425,44 @@ public class CorporationProtocolTests
     private static PyValue CachedPayload(PyValue value) =>
         Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(value).Args).Items[1]).Decoded!;
 
+    [Fact]
+    public void Corporation_and_alliance_changes_send_positional_arguments_to_the_client()
+    {
+        const long corp = 101, alliance = 202, character = 303;
+        var sink = new PacketSink();
+        var session = new ClientSession(sink) { CharacterId = character };
+        session.Set("corpid", new PyInt(corp));
+        var sessions = new CharacterSessions();
+        sessions.Enter(character, session);
+        var call = Call(session, "Update");
+        CorporationNotificationAdapter.CorporationChanged(sessions, call, corp, "stationID", new PyInt(1), new PyInt(2));
+        CorporationNotificationAdapter.TitleChanged(sessions, call, corp, null, new CorporationTitle(4, "Director", new RoleMasks()));
+        CorporationNotificationAdapter.RecruitmentAdChanged(sessions, call);
+        CorporationNotificationAdapter.WarChanged(sessions, call, corp, alliance, Py.KeyVal(("warID", new PyInt(5))));
+        CorporationNotificationAdapter.AllianceApplicationChanged(sessions, call, alliance, corp, null,
+            new AllianceApplication(6, alliance, corp, "", 1, 1, 1, false, null), [character]);
+        session.RunAfterResponse();
+
+        PyValue[] Args(string name) => NotificationArgs(Assert.Single(sink.Packets, p => NotificationName(p) == name));
+        Assert.Collection(Args("OnCorporationChanged"), id => Assert.Equal(new PyInt(corp), id), change => Assert.IsType<PyDict>(change));
+        Assert.Collection(Args("OnTitleChanged"), id => Assert.Equal(new PyInt(corp), id), title => Assert.Equal(new PyInt(4), title),
+            change => Assert.IsType<PyDict>(change));
+        Assert.Empty(Args("OnCorporationRecruitmentAdChanged"));
+        Assert.Collection(Args("OnWarChanged"), war => Assert.IsType<PyObject>(war),
+            owners => Assert.Equal(new PyValue[] { new PyInt(corp), new PyInt(alliance) }, Assert.IsType<PyList>(owners).Items),
+            change => Assert.IsType<PyDict>(change));
+        Assert.Collection(Args("OnAllianceApplicationChanged"), id => Assert.Equal(new PyInt(alliance), id),
+            applicant => Assert.Equal(new PyInt(corp), applicant), change => Assert.IsType<PyDict>(change));
+    }
+
+    private static PyValue[] NotificationArgs(PyValue packet)
+    {
+        var state = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(packet).Args).Items;
+        var stream = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(state[4]).Items[0]).Items[1]);
+        var decoded = Assert.IsType<PyTuple>(MarshalCodec.Decode(stream.Value.ToArray()));
+        return Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(decoded.Items[1]).Items[1]).Items.ToArray();
+    }
+
     private static Eve.Macho.MachoAddress NotificationAddress(PyValue packet)
     {
         var envelope = Assert.IsType<PyObject>(packet);
@@ -1308,16 +1346,10 @@ public class CorporationProtocolTests
         var memberNotice = Assert.Single(memberSink.Packets,p => NotificationName(p) == "OnCorporationChanged");
         Assert.Equal("ownerid",NotificationAddress(founderNotice).IdType);
         Assert.Equal("ownerid",NotificationAddress(memberNotice).IdType);
-        PyValue[] NotificationArgs(PyValue packet)
-        {
-            var state = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(packet).Args).Items;
-            var stream = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(state[4]).Items[0]).Items[1]);
-            var decoded = Assert.IsType<PyTuple>(MarshalCodec.Decode(stream.Value.ToArray()));
-            return Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(decoded.Items[1]).Items[1]).Items.ToArray();
-        }
         void AssertMemberLimitChange(PyValue packet)
         {
-            var payload = Assert.IsType<PyTuple>(Assert.Single(NotificationArgs(packet))).Items;
+            var payload = NotificationArgs(packet);
+            Assert.Equal(2, payload.Length);
             Assert.Equal(new PyInt(corporation.Id),payload[0]);
             var changes = Assert.IsType<PyDict>(payload[1]);
             var change = Assert.Single(changes.Entries);

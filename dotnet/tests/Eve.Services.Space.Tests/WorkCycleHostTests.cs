@@ -342,7 +342,11 @@ public class WorkCycleHostTests
     /// <summary>The <c>OnRemoteMessage</c> the pilot was sent: its name and the dict it carries.</summary>
     private static IEnumerable<(string Name, PyDict Body)> RemoteMessagesOf(DroneHostTests.Flying flying) =>
         Events.Of(flying.Session, clear: false).Where(e => e.Name == "OnRemoteMessage")
-            .Select(e => Events.Items(e.Args[0])).Select(items => (JsSemantics.StringValue(items[0])!, (PyDict)items[1]));
+            .Select(e =>
+            {
+                Assert.Equal(2, e.Args.Length);
+                return (JsSemantics.StringValue(e.Args[0])!, Assert.IsType<PyDict>(e.Args[1]));
+            });
 
     [PgFact]
     public async Task A_granted_salvage_tells_the_pilot_what_it_recovered_and_announces_the_wreck_salvaged()

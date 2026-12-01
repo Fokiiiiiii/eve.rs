@@ -17,7 +17,7 @@ public sealed partial class SpaceContainers
     /// </summary>
     private readonly record struct WorkOutcome(
         bool Accepted, string Reason, long Remaining = 0, long Delivered = 0, bool Complete = true, (string Topic, object Payload, string Key)? Fact = null,
-        PyValue? Notice = null, (string Name, PyValue[] Args)? Scan = null, (string Name, PyValue[] Args)? ClientNotification = null)
+        PyValue[]? Notice = null, (string Name, PyValue[] Args)? Scan = null, (string Name, PyValue[] Args)? ClientNotification = null)
     {
         public static WorkOutcome Refuse(string reason) => new(false, reason);
     }
@@ -397,10 +397,10 @@ public sealed partial class SpaceContainers
                 cycle.TargetId, targetType.TypeId);
             return new WorkOutcome(
                 true, "", 1, 0, false, (SalvageFailedEvent.Topic, failed, $"char:{cycle.CharacterId}"),
-                Py.Tuple(new PyStr("SalvagingFailure"), new PyDict([
+                [new PyStr("SalvagingFailure"), new PyDict([
                     new(new PyStr("itemID"), new PyLong(cycle.TargetId)),
                     new(new PyStr("type"), Py.Tuple(new PyInt(4), new PyInt(targetType.TypeId))),
-                ])));
+                ])]);
         }
 
         var salvaged = await _ships.SalvageWreckAsync(
@@ -451,8 +451,8 @@ public sealed partial class SpaceContainers
         var notice = salvageRewards.Count > 0
             ? $"Salvaging succeeded. Recovered {string.Join(", ", salvageRewards.Select(reward => $"{reward.Quantity} x {_statics.Type(reward.TypeId)?.Name ?? "salvage"}"))} and placed it in your cargo hold."
             : "Salvaging succeeded, but no salvage materials were recovered.";
-        return new WorkOutcome(true, "", 0, 1, true, Notice: salvaged.Replayed ? null : Py.Tuple(new PyStr("CustomNotify"), new PyDict([
-            new(new PyStr("notify"), new PyStr(notice))])));
+        return new WorkOutcome(true, "", 0, 1, true, Notice: salvaged.Replayed ? null : [new PyStr("CustomNotify"), new PyDict([
+            new(new PyStr("notify"), new PyStr(notice))])]);
     }
 
     internal static string ClassifySalvageFaction(string source) => CharacterShips.ClassifySalvageFaction(source);

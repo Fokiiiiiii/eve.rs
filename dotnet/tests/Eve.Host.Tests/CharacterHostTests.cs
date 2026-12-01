@@ -760,6 +760,7 @@ public sealed partial class CharacterHostTests
         await rig.SetSkillLevelAsync(character, 3411, 1);
         Assert.IsType<PyNone>(await CallAsync(dogma, "InjectImplant", session, new PyLong(implant)));
         Assert.Equal(["OnItemChange", "OnServerImplantsChanged", "OnJumpCloneCacheInvalidated"], Notifications(sink).Select(notification => notification.Name));
+        Assert.Empty(Notifications(sink)[2].Args);
         Assert.Equal([9941], await BodyImplantTypesAsync(rig, character));
     }
 
@@ -2064,7 +2065,11 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             Assert.True(notificationWasCommittedAtSend);
             var deleted = Notifications(sink).Where(item => item.Name == "OnNotificationDeleted").ToArray();
             Assert.Equal(3, deleted.Length);
-            Assert.All(deleted, item => Assert.Single(item.Args));
+            var deletedIds = deleted.Select(item => Assert.IsType<PyList>(Assert.Single(item.Args)).Items
+                .Select(id => Assert.IsType<PyInt>(id).Value).Order().ToArray()).ToArray();
+            Assert.Equal([102L], deletedIds[0]);
+            Assert.Equal([103L], deletedIds[1]);
+            Assert.Equal([100L, 101L], deletedIds[2]);
             await cache.FlushTableAsync("notifications");
         }
 

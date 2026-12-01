@@ -414,7 +414,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (toShip)
             session.SendNotification("OnClientEvent_MoveFromCargoToHangar", "clientID", InventoryWire.Id(container.Id), InventoryWire.Id(shipId), new PyInt(destinationFlag));
         if (site && toShip && empty)
-            TellLootWindowEmpty(session, container.Id, stacks);
+            TellLootWindowEmpty(session, container, stacks);
         if (disposed)
             await RemoveEmptyCanAsync(session, container, cancellationToken);
     }
@@ -493,14 +493,14 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         }
         session.SendNotification("OnClientEvent_MoveFromCargoToHangar", "clientID", InventoryWire.Id(container.Id), InventoryWire.Id(shipId), new PyInt(destinationFlag));
         if (empty)
-            TellLootWindowEmpty(session, container.Id, stacks);
+            TellLootWindowEmpty(session, container, stacks);
         if (empty && IsCan(container))
             await RemoveEmptyCanAsync(session, container, cancellationToken);
     }
 
-    private void TellLootWindowEmpty(ClientSession session, long containerId, IReadOnlyList<ItemChanged> stacks) =>
+    private void TellLootWindowEmpty(ClientSession session, Item container, IReadOnlyList<ItemChanged> stacks) =>
         session.SendNotification(
-            "OnWreckLootAll", "clientID", Py.Tuple(new PyStr("ItemFloatingCargo"), InventoryWire.Id(containerId)),
+            "OnWreckLootAll", "clientID", Py.Tuple(new PyStr(_statics.Type(container.TypeId)?.GroupId == WreckGroup ? "ItemWreck" : "ItemFloatingCargo"), InventoryWire.Id(container.Id)),
             Py.Tuple([.. stacks.Select(stack => InventoryWire.Tuple(RowOf(stack.After with
             {
                 OwnerId = stack.PreviousOwnerId ?? stack.After.OwnerId,

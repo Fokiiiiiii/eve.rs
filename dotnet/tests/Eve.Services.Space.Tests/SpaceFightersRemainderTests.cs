@@ -100,6 +100,13 @@ public sealed class SpaceFightersRemainderTests
             Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(reply).Entries).Value);
         }
 
+        var stopped = await fighters.CmdDeactivateAbilitySlotsAsync(Call("CmdDeactivateAbilitySlots", session, new PyList([new PyInt(squadron)]), new PyInt(2)));
+        Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(stopped).Entries).Value);
+        session.RunAfterResponse();
+        var deactivated = Assert.Single(Events.Of(session), e => e.Name == "OnFighterAbilitySlotDeactivated");
+        Assert.Equal(3, deactivated.Args.Length);
+        Assert.Equal((squadron, 2L), (Events.Number(deactivated.Args[0]), Events.Number(deactivated.Args[1])));
+        Assert.IsType<PyNone>(deactivated.Args[2]);
         var missiles = sim.Heard.OfType<SimActivate>().Select(activate => activate.Effect.Action).ToList();
         Assert.Equal(2, missiles.Count);
         foreach (var action in missiles)
@@ -122,6 +129,13 @@ public sealed class SpaceFightersRemainderTests
         var sim = new FakeSim();
         var first = Host(sim, rig);
         await first.RebuildAsync(session, pilot.CharacterId);
+        var added = Assert.Single(Events.Of(session), e => e.Name == "OnFighterAddedToController");
+        Assert.Equal(5, added.Args.Length);
+        var states = Assert.IsType<PyTuple>(added.Args[4]).Items;
+        Assert.Equal(2, states.Count);
+        var charge = Assert.Single(Assert.IsType<PyDict>(states[0]).Entries);
+        Assert.Equal((2L, 1L), (Events.Number(charge.Key), Events.Number(charge.Value)));
+        Assert.Empty(Assert.IsType<PyDict>(states[1]).Entries);
         var fired = await first.CmdActivateAbilitySlotsAsync(Call("CmdActivateAbilitySlots", session, new PyList([new PyInt(squadron)]), new PyInt(2), new PyInt(Target)));
         Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(fired).Entries).Value);
         // the host keeps the spent charge on the item
@@ -137,8 +151,13 @@ public sealed class SpaceFightersRemainderTests
         var cooling = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 1);
         var hourFromNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
         await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, cooling, StateOf(pilot.ShipId, (1, null, hourFromNow)));
+        Events.Of(session);
         var third = Host(sim, rig);
         await third.RebuildAsync(session, pilot.CharacterId);
+        var resumed = Assert.Single(Events.Of(session), e => e.Name == "OnFighterAddedToController" && Events.Number(e.Args[0]) == cooling);
+        var cooldown = Assert.Single(Assert.IsType<PyDict>(Events.Items(resumed.Args[4])[1]).Entries);
+        Assert.Equal(1, Events.Number(cooldown.Key));
+        Assert.Equal(Py.FileTimeFromUnixMs(hourFromNow), Events.Number(Events.Items(cooldown.Value)[1]));
         var cooled = await third.CmdActivateAbilitySlotsAsync(Call("CmdActivateAbilitySlots", session, new PyList([new PyInt(cooling)]), new PyInt(1), new PyInt(Target)));
         Assert.Equal("That ability is still cooling down.", UserMessage(Assert.Single(Assert.IsType<PyDict>(cooled).Entries).Value));
     }
@@ -159,6 +178,8 @@ public sealed class SpaceFightersRemainderTests
         Assert.Equal(SimFighterOrders.Abandon, order.Command);
 
         sim.Say(new SimFighterReleased(order.SessionId, squadron, [0, 0, 0]));
+        var removed = Assert.Single(Events.Of(session), e => e.Name == "OnFighterRemovedFromController");
+        Assert.Equal([squadron, 159L], removed.Args.Select(Events.Number));
         sim.Say(new SimFighterSize(0, squadron, 2));
 
         await WaitAsync(async () => (await rig.Items.GetAsync(squadron))?.Quantity == 2);

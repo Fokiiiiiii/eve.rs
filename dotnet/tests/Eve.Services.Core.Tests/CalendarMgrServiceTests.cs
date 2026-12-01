@@ -88,7 +88,7 @@ public class CalendarMgrServiceTests
     }
 
     [Fact]
-    public async Task Calendar_mutations_publish_the_reference_notifications_to_the_affected_live_characters()
+    public async Task Calendar_responses_update_only_the_responders_other_session_and_invalidate_the_participant_list_for_viewers()
     {
         var creatorSink = new Sink();
         var inviteeSink = new Sink();
@@ -110,15 +110,35 @@ public class CalendarMgrServiceTests
 
         await manager.CallAsync(Request("EditPersonalEvent", creator, new PyLong(created.Value), new PyLong(start),
             new PyLong(newStart), new PyInt(75), new PyStr("Fleet updated"), new PyStr("Meet elsewhere"), new PyInt(1)));
-        await manager.CallAsync(Request("SendEventResponse", invitee, new PyLong(created.Value),
+        await manager.CallAsync(Request("SendEventResponse", Session(OtherCharacterId), new PyLong(created.Value),
             new PyLong(CharacterId), new PyInt(CalendarResponseStates.Maybe)));
+        var invalidation = Assert.IsType<PyObject>(creatorSink.Packets.Last());
+        Assert.Equal(ClientCallRequest.ClassName, JsSemantics.StringValue(invalidation.Name));
+        var callEnvelope = (PyTuple)((PyTuple)((PyTuple)invalidation.Args).Items[4]).Items[0];
+        var callBody = (PyTuple)((PySubStream)callEnvelope.Items[1]).Decoded!;
+        Assert.Equal("InvalidateCachedMethodCall", JsSemantics.StringValue(callBody.Items[1]));
+        Assert.Equal(new PyValue[] { new PyStr("calendarMgr"), new PyStr("GetResponsesToEvent"), created, new PyLong(CharacterId) },
+            ((PyTuple)callBody.Items[2]).Items);
+        creatorSink.Packets.RemoveAt(creatorSink.Packets.Count - 1);
+        var responsePacket = Assert.IsType<PyObject>(inviteeSink.Packets.Last());
+        var envelope = ((PyTuple)((PyTuple)((PyTuple)responsePacket.Args).Items[4]).Items[0]).Items;
+        var body = (PyTuple)MarshalCodec.Decode(((PyBuffer)envelope[1]).Value);
+        var args = ((PyTuple)((PyTuple)body.Items[1]).Items[1]).Items;
+        Assert.Equal(3, args.Count);
+        var row = Assert.IsType<PyDict>(Assert.IsType<PyObject>(args[1]).Args).Entries
+            .ToDictionary(pair => JsSemantics.StringValue(pair.Key)!, pair => pair.Value);
+        Assert.Equal(created.Value, Assert.IsType<PyLong>(row["eventID"]).Value);
+        Assert.Equal(CharacterId, Assert.IsType<PyLong>(row["flag"]).Value);
+        Assert.Equal(newStart, Assert.IsType<PyLong>(row["eventDateTime"]).Value);
+        Assert.Equal("Fleet updated", JsSemantics.StringValue(row["eventTitle"]));
+        Assert.Equal(PyBool.False, row["isDeleted"]);
         await manager.CallAsync(Request("UpdateEventParticipants", creator, new PyLong(created.Value),
             new PyList([new PyInt(90_000_004)]), new PyList([new PyInt(OtherCharacterId)])));
         await manager.CallAsync(Request("DeleteEvent", creator, new PyLong(created.Value), new PyLong(CharacterId)));
 
-        Assert.Equal(new[] { "OnEditCalendarEvent", "OnEventResponseByExternal", "OnRemoveCalendarEvent" },
+        Assert.Equal(new[] { "OnEditCalendarEvent", "OnRemoveCalendarEvent" },
             NotificationNames(creatorSink));
-        Assert.Equal(new[] { "OnNewCalendarEvent", "OnEditCalendarEvent", "OnRemoveCalendarEvent" },
+        Assert.Equal(new[] { "OnNewCalendarEvent", "OnEditCalendarEvent", "OnEventResponseByExternal", "OnRemoveCalendarEvent" },
             NotificationNames(inviteeSink));
         Assert.Equal(new[] { "OnNewCalendarEvent", "OnRemoveCalendarEvent" }, NotificationNames(addedSink));
     }
@@ -349,7 +369,7 @@ public class CalendarMgrServiceTests
     private static ClientSession Session(long characterId = CharacterId, long corporationId = CorporationId,
         long allianceId = AllianceId, long role = ChatManagerRole)
     {
-        var session = new ClientSession(new Sink()) { CharacterId = characterId };
+        var session = new ClientSession(new Sink()) { CharacterId = characterId, ClientId = characterId };
         session.Set("corpid", new PyInt(corporationId));
         session.Set("allianceid", new PyInt(allianceId));
         session.Set("corprole", new PyLong(role));

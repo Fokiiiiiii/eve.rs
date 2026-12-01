@@ -325,7 +325,7 @@ public sealed partial class CalendarMgrService
             throw ClientNotify(calendarEvent.Tag == CalendarTags.Personal
                 ? "You are not invited to that calendar event."
                 : "You do not have access to that calendar event.");
-        await NotifyResponseAsync(update.Event, response, call);
+        await NotifyResponseAsync(update.Event, characterId, response, call);
         return PyNone.Instance;
     }
 
@@ -366,15 +366,23 @@ public sealed partial class CalendarMgrService
             "OnRemoveCalendarEvent", payload);
     }
 
-    private async Task NotifyResponseAsync(CalendarEvent calendarEvent, int response, ServiceCall call)
+    private async Task NotifyResponseAsync(CalendarEvent calendarEvent, long responderId, int response, ServiceCall call)
     {
-        var eventRow = Py.KeyVal(
-            ("ownerID", new PyLong(calendarEvent.OwnerId)),
-            ("flag", new PyLong(calendarEvent.OwnerId)),
-            ("eventDateTime", new PyLong(calendarEvent.EventDateTime)));
-        var payload = new PyTuple([new PyLong(calendarEvent.EventId), eventRow, new PyInt(response)]);
-        SendToCharacters(await ListViewerCharacterIdsAsync(calendarEvent, call.Cancellation),
-            "OnEventResponseByExternal", payload, call.Session);
+        if (_sessions is null) return;
+        var eventId = new PyLong(calendarEvent.EventId);
+        var ownerId = new PyLong(calendarEvent.OwnerId);
+        if (_sessions.Of(responderId) is { } responder && !ReferenceEquals(responder, call.Session))
+        {
+            var row = Py.KeyVal([.. CalendarWire.EventRow(calendarEvent).Entries, new(new PyStr("flag"), ownerId)]);
+            responder.SendNotification("OnEventResponseByExternal", "clientID", eventId, row, new PyInt(response));
+        }
+        var viewers = await ListViewerCharacterIdsAsync(calendarEvent, call.Cancellation);
+        foreach (var id in viewers.Distinct())
+        {
+            if (id != responderId && _sessions.Of(id) is { ClientId: > 0 } viewer)
+                viewer.Send(ClientCallRequest.Build(viewer.ClientId, viewer.UserId ?? 0, "objectCaching", "InvalidateCachedMethodCall",
+                    [new PyStr("calendarMgr"), new PyStr("GetResponsesToEvent"), eventId, ownerId], ClientCallRequest.NextCallId()));
+        }
     }
 
     private async Task<IReadOnlyCollection<long>> ListViewerCharacterIdsAsync(

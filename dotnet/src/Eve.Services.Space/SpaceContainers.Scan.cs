@@ -100,9 +100,9 @@ public sealed partial class SpaceContainers
         var resistance = Math.Clamp(targetType.Attributes.GetValueOrDefault(cargo ? CargoScanResistanceAttribute : ShipScanResistanceAttribute, 0d), 0d, 1d);
         if (ScanRows.IsResisted(cycle.Roll, resistance))
         {
-            return new WorkOutcome(false, "TARGET_RESISTS_SCAN", Notice: Py.Tuple(new PyStr("CustomNotify"), new PyDict([
+            return new WorkOutcome(false, "TARGET_RESISTS_SCAN", Notice: [new PyStr("CustomNotify"), new PyDict([
                 new(new PyStr("notify"), new PyStr("That ship is resistant to your scan.")),
-            ])));
+            ])]);
         }
 
         var scanned = await ScannedInventoryAsync(target);

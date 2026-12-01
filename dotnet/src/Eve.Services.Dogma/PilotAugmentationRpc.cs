@@ -53,7 +53,7 @@ public sealed class PilotAugmentationRpc(
     private static void TellImplantsChanged(ClientSession session)
     {
         session.SendNotification("OnServerImplantsChanged", "clientID", new PyList([]));
-        session.SendNotification("OnJumpCloneCacheInvalidated", "clientID", new PyList([]));
+        session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
     }
 
     private ItemRow RowOf(Eve.Inventory.Item item) => DogmaInfo.RowOf(item, statics.Type(item.TypeId));

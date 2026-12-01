@@ -87,7 +87,7 @@ internal static class CorporationNotificationAdapter
     {
         if (sessions is null) return;
         var titleId = after?.Id ?? before?.Id ?? 0;
-        var payload = Py.Tuple(CorporationWire.Id(corporationId),new PyInt(titleId),TitleChange(before,after));
+        PyValue[] payload = [CorporationWire.Id(corporationId),new PyInt(titleId),TitleChange(before,after)];
         call.Session.AfterResponse(() =>
         {
             foreach (var session in sessions.OfCorporation(corporationId))
@@ -141,7 +141,7 @@ internal static class CorporationNotificationAdapter
     {
         if (sessions is null || before.Equals(after)) return;
         var change = Py.Dict((name,new PyList([before,after])));
-        var payload = Py.Tuple(CorporationWire.Id(corporationId),change);
+        PyValue[] payload = [CorporationWire.Id(corporationId),change];
         call.Session.AfterResponse(() =>
         {
             foreach (var session in sessions.OfCorporation(corporationId))
@@ -153,8 +153,8 @@ internal static class CorporationNotificationAdapter
         PyValue before,PyValue after)
     {
         if (sessions is null || before.Equals(after)) return;
-        var payload = Py.Tuple(CorporationWire.Id(corporationId),
-            Py.Dict((name,new PyList([before,after]))));
+        PyValue[] payload = [CorporationWire.Id(corporationId),
+            Py.Dict((name,new PyList([before,after])))];
         foreach (var session in sessions.OfCorporation(corporationId))
             Send(session,"OnCorporationChanged","ownerid",payload);
     }
@@ -165,7 +165,7 @@ internal static class CorporationNotificationAdapter
           var owners = new PyList([.. new[] { declaredById,againstId }.Distinct().Order().Select(id => (PyValue)new PyInt(id))]);
           var changes = new PyDict(fields.Entries.Select(entry =>
               new KeyValuePair<PyValue,PyValue>(entry.Key,new PyList([PyNone.Instance,entry.Value]))).ToArray());
-          var payload = new PyList([war,owners,changes]);
+          PyValue[] payload = [war,owners,changes];
           call.Session.AfterResponse(() =>
           {
               foreach (var session in sessions.All())
@@ -181,7 +181,7 @@ internal static class CorporationNotificationAdapter
             .Select(id => (PyValue)new PyInt(id))]);
         var changes = new PyDict(fields.Entries.Select(entry =>
             new KeyValuePair<PyValue, PyValue>(entry.Key, new PyList([PyNone.Instance, entry.Value]))).ToArray());
-        var payload = new PyList([war, owners, changes]);
+        PyValue[] payload = [war, owners, changes];
         foreach (var session in sessions.All())
             Send(session, "OnWarChanged", "ownerid", payload);
     }
@@ -192,7 +192,7 @@ internal static class CorporationNotificationAdapter
         call.Session.AfterResponse(() =>
         {
             foreach (var session in sessions.All())
-                Send(session,"OnCorporationRecruitmentAdChanged","ownerid",Py.Tuple());
+                Send(session,"OnCorporationRecruitmentAdChanged","ownerid");
         });
     }
 
@@ -349,7 +349,7 @@ internal static class CorporationNotificationAdapter
         if (sessions is null) return;
         var change = AllianceChange(before,after);
         if (change.Entries.Count == 0) return;
-        var payload = Py.Tuple(CorporationWire.Id(allianceId),change);
+        PyValue[] payload = [CorporationWire.Id(allianceId),change];
         call.Session.AfterResponse(() =>
         {
             var targets = sessions.All().ToHashSet();
@@ -365,7 +365,7 @@ internal static class CorporationNotificationAdapter
         if (sessions is null) return;
         var change = AllianceChange(before,after);
         if (change.Entries.Count == 0) return;
-        var payload = Py.Tuple(CorporationWire.Id(allianceId),change);
+        PyValue[] payload = [CorporationWire.Id(allianceId),change];
         foreach (var session in sessions.All())
             Send(session,"OnAllianceChanged","ownerid",payload);
     }
@@ -378,7 +378,7 @@ internal static class CorporationNotificationAdapter
         var change = AllianceApplicationChange(before,after);
         if (change.Entries.Count == 0) return;
         var recipients = recipientCharacterIds.Distinct().ToArray();
-        var payload = Py.Tuple(CorporationWire.Id(allianceId),CorporationWire.Id(corporationId),change);
+        PyValue[] payload = [CorporationWire.Id(allianceId),CorporationWire.Id(corporationId),change];
         call.Session.AfterResponse(() =>
         {
             var targets = new HashSet<ClientSession>();
@@ -428,7 +428,7 @@ internal static class CorporationNotificationAdapter
         Add("relationship",before is { } old ? Py.Number(old) : PyNone.Instance,
             after is { } current ? Py.Number(current) : PyNone.Instance);
         if (changes.Count == 0) return;
-        var payload = Py.Tuple(CorporationWire.Id(allianceId),CorporationWire.Id(toId),new PyDict(changes));
+        PyValue[] payload = [CorporationWire.Id(allianceId),CorporationWire.Id(toId),new PyDict(changes)];
         call.Session.AfterResponse(() =>
         {
             var targets = new HashSet<ClientSession>();

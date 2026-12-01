@@ -105,7 +105,7 @@ public partial class HostServerTests
         Assert.IsType<PyNone>(await HostRpcAsync(
             inviteeFront, inviteeOpen, 1, "calendarMgr", "SendEventResponse",
             new PyInt(eventId), new PyLong(ownerId), new PyLong(CalendarResponseStates.Maybe)));
-        await AssertCalendarNotificationAsync(removedFront, "OnEventResponseByExternal");
+        await AssertCalendarParticipantInvalidationAsync(removedFront, eventId, ownerId);
 
         var inviteeResponses = Assert.IsType<PyList>(await HostRpcAsync(
             inviteeFront, inviteeOpen, 2, "calendarMgr", "GetResponsesForCharacter"));
@@ -396,6 +396,25 @@ public partial class HostServerTests
         await front.SendAsync(open);
         _ = await front.ReceiveAsync();
         return (front, open);
+    }
+
+    private async Task AssertCalendarParticipantInvalidationAsync(TestFront front, long eventId, long ownerId)
+    {
+        var packet = MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload);
+        var call = Assert.IsType<MachoPacket>(MachoPacket.Decode(packet));
+        Assert.Equal(MachoMessage.CallReq, call.Type);
+        Assert.Equal("objectCaching", call.Dest.Service);
+        var fields = (PyTuple)((PyObject)packet).Args;
+        var envelope = (PyTuple)((PyTuple)fields.Items[4]).Items[0];
+        var stream = (PySubStream)envelope.Items[1];
+        var body = (PyTuple)(stream.Decoded ?? MarshalCodec.Decode(stream.Raw));
+        Assert.Equal("InvalidateCachedMethodCall", T(body.Items[1]));
+        var args = Assert.IsType<PyTuple>(body.Items[2]).Items;
+        Assert.Equal(4, args.Count);
+        Assert.Equal("calendarMgr", T(args[0]));
+        Assert.Equal("GetResponsesToEvent", T(args[1]));
+        Assert.Equal(eventId, WireInteger(args[2]));
+        Assert.Equal(ownerId, WireInteger(args[3]));
     }
 
     private async Task AssertCalendarNotificationAsync(TestFront front, string name)

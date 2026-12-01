@@ -53,7 +53,7 @@ public partial class HostServerTests
             Assert.IsType<PyNone>(await HostRpcAsync(
                 inviteeFront, inviteeOpen, 1, "calendarMgr", "SendEventResponse",
                 new PyLong(eventId), new PyLong(ownerId), new PyLong(CalendarResponseStates.Declined)));
-            await AssertCalendarNotificationAsync(ownerFront, "OnEventResponseByExternal");
+            await AssertCalendarParticipantInvalidationAsync(ownerFront, eventId, ownerId);
             await ownerFront.SendAsync(new Packet(ownerOpen.SessionId, MarshalCodec.Encode(
                 Packets.CallWithKwargs(ownerOpen, 2, "calendarMgr", "DeleteEvent",
                     new PyTuple([new PyLong(eventId), new PyLong(ownerId)]), TransportKwargs()))));

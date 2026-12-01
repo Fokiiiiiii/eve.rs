@@ -14,6 +14,26 @@ public class SpaceContainerTests
 {
     private const int Tritanium = 34, Pyerite = 35;
 
+    [PgFact]
+    public async Task Looting_the_last_stack_from_a_wreck_closes_that_wreck_window()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig);
+        var system = (int)flying.Session.GetInt("solarsystemid")!.Value;
+        var types = await new Eve.Sde.SdeReader(rig.Source).ReadTypeSummariesAsync();
+        var typeId = types.First(type => type.Name == "Amarr Frigate Wreck").TypeId;
+        var made = await rig.Ships.LeaveWreckAsync(typeId, flying.Character.CharacterId, system,
+            [new WreckContent(Tritanium, 1, false)]);
+        var wreckId = made.Wreck.Id;
+        await rig.SpaceItems.SaveAsync(new SpaceItem(wreckId, system, [1000, 2000, 3000], [1, 0, 0], 14,
+            186, flying.Character.ShipId, flying.Character.CharacterId, 0, 0, 0, long.MaxValue));
+        Assert.True(await rig.Containers.MoveAllAsync(flying.Session, [Assert.Single(made.Contents).Id],
+            wreckId, flying.Character.ShipId, CancellationToken.None));
+        var closed = Assert.Single(Events.Of(flying.Session), e => e.Name == "OnWreckLootAll");
+        var window = Events.Items(closed.Args[0]);
+        Assert.Equal(("ItemWreck", wreckId), (JsSemantics.StringValue(window[0]), Events.Number(window[1])));
+    }
+
     private static async Task TrainBoardingSkillsAsync(Rig rig, long characterId, int shipTypeId)
     {
         await rig.Statics.EnsureTypesAsync([shipTypeId]);
@@ -772,8 +792,9 @@ public class SpaceContainerTests
         {
             Assert.Empty(products);
             var notice = Assert.Single(Events.Of(flying.Session, clear: false), e => e.Name == "OnRemoteMessage"
-                && Eve.Macho.JsSemantics.StringValue(Events.Items(e.Args[0])[0]) == "CustomNotify");
-            var noticeArgs = Events.Items(notice.Args[0]);
+                && Eve.Macho.JsSemantics.StringValue(e.Args[0]) == "CustomNotify");
+            var noticeArgs = notice.Args;
+            Assert.Equal(2, noticeArgs.Length);
             Assert.Equal("CustomNotify", Eve.Macho.JsSemantics.StringValue(noticeArgs[0]));
             Assert.Contains(Assert.IsType<PyDict>(noticeArgs[1]).Entries, entry =>
                 Eve.Macho.JsSemantics.StringValue(entry.Key) == "notify"

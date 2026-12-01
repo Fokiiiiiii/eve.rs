@@ -126,9 +126,7 @@ internal sealed class NotificationMgrHostAdapter(
             && !ReferenceEquals(otherSession, requestingSession))
         {
             otherSession.SendNotification("OnNotificationDeleted", "clientID",
-                new Eve.Marshal.PyTuple([
-                    new Eve.Marshal.PyList([.. changed.Select(id => (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(id))])
-                ]));
+                new Eve.Marshal.PyList([.. changed.Select(id => (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(id))]));
         }
     }
 }

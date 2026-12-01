@@ -36,7 +36,8 @@ public partial class HostServerTests
 
         var created = await CallAndRead("Create");
         Assert.Equal(("OnAllianceChanged", "ownerid"), (created.Name, created.IdType));
-        var creationPayload = Assert.IsType<PyTuple>(Assert.Single(created.Args)).Items;
+        var creationPayload = created.Args;
+        Assert.Equal(2, creationPayload.Length);
         Assert.Equal(98_000_001, Number(creationPayload[0]));
         var fields = Assert.IsType<PyDict>(creationPayload[1]);
         Assert.Equal(18, fields.Entries.Count);
@@ -52,7 +53,8 @@ public partial class HostServerTests
         var relationship = await CallAndRead("Relationship");
         Assert.Equal(("OnAllianceRelationshipChanged", "ownerid"),
             (relationship.Name, relationship.IdType));
-        var relationshipPayload = Assert.IsType<PyTuple>(Assert.Single(relationship.Args)).Items;
+        var relationshipPayload = relationship.Args;
+        Assert.Equal(3, relationshipPayload.Length);
         var relationshipChanges = Assert.IsType<PyDict>(relationshipPayload[2]);
         Assert.Equal(new PyValue[] { PyNone.Instance, new PyReal(4.5) },
             Assert.IsType<PyList>(Assert.Single(relationshipChanges.Entries,

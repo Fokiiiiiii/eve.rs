@@ -52,6 +52,7 @@ public partial class HostServerTests
                 new PyStr(""), new PyInt(0), new PyList([new PyLong(inviteeId)])));
             await AssertCalendarNotificationAsync(inviteeFront, "OnNewCalendarEvent");
 
+            var (currentInviteeFront, _) = await OpenCalendarFrontAsync(639);
             store.PauseNextResponse();
             await inviteeFront.SendAsync(new Packet(inviteeOpen.SessionId, MarshalCodec.Encode(
                 Packets.CallWithKwargs(inviteeOpen, 1, "calendarMgr", "SendEventResponse",
@@ -66,7 +67,8 @@ public partial class HostServerTests
                         new PyInt(30), new PyStr("Edited response race"), new PyStr(""), new PyInt(0)]),
                     TransportKwargs()))));
             store.ReleaseResponse();
-            Assert.Equal(originalTime, await CalendarResponseNotificationDateAsync(ownerFront));
+            Assert.Equal(originalTime, await CalendarResponseNotificationDateAsync(currentInviteeFront));
+            await AssertCalendarParticipantInvalidationAsync(ownerFront, eventId, ownerId);
             Assert.Equal((originalTime, editedTime), await CalendarEditNotificationTimesAsync(ownerFront));
             var editReply = Assert.IsType<Send>(await ownerFront.ReceiveAsync());
             var editReplyPacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(editReply.Payload)));
@@ -131,6 +133,7 @@ public partial class HostServerTests
                 new PyStr(""), new PyInt(0), new PyList([new PyLong(inviteeId)])));
             await AssertCalendarNotificationAsync(inviteeFront, "OnNewCalendarEvent");
 
+            var (currentInviteeFront, _) = await OpenCalendarFrontAsync(639);
             store.PauseNextResponse();
             await inviteeFront.SendAsync(new Packet(inviteeOpen.SessionId, MarshalCodec.Encode(
                 Packets.CallWithKwargs(inviteeOpen, 1, "calendarMgr", "SendEventResponse",
@@ -148,7 +151,7 @@ public partial class HostServerTests
             var responsePacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(responseReply.Payload)));
             Assert.Equal(MachoMessage.CallRsp, responsePacket.Type);
             Assert.IsType<PyNone>(Result(MarshalCodec.Decode(responseReply.Payload)));
-            Assert.Equal(editedTime, await CalendarResponseNotificationDateAsync(ownerFront));
+            Assert.Equal(editedTime, await CalendarResponseNotificationDateAsync(currentInviteeFront));
 
             var persistedEvent = await actualStore.GetEventByIdAsync(eventId);
             Assert.Equal(editedTime, persistedEvent?.EventDateTime);

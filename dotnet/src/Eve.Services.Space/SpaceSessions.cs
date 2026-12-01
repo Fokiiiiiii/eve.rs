@@ -1547,19 +1547,24 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             }
         }
         if (notify.Name == "OnDamageMessage" && args is [PyDict damage] &&
-            damage.Entries.Any(entry => entry.Key is PyStr { Value: "attackType" } &&
-                entry.Value is PyStr { Value: "me" }))
+            damage.Entries.Any(entry => DamageTextIs(entry.Key, "attackType", "attackType"u8) &&
+                DamageTextIs(entry.Value, "me", "me"u8)))
         {
             // Godma uses the presence of these keys to select the enemy damage setting.
             // The killmail and combat timer handlers still receive the original notification.
             var outgoing = new PyDict(damage.Entries.Where(
-                entry => entry.Key is not PyStr { Value: "source" or "owner" }).ToArray());
+                entry => !DamageTextIs(entry.Key, "source", "source"u8) &&
+                    !DamageTextIs(entry.Key, "owner", "owner"u8)).ToArray());
             session.SendNotification(notify.Name, notify.IdType, [outgoing]);
             return;
         }
         session.SendNotification(notify.Name, notify.IdType, [.. args]);
         if (!IsStructureObserver(session) && (notify.Name == "SetState" || notify.Name == "DoDestinyUpdate" && args.Any(HasBallparkState))) ReplayTetherFx(session);
     }
+
+    // Marshal decodes inline strings as bytes and string table references as text.
+    private static bool DamageTextIs(PyValue value, string text, ReadOnlySpan<byte> utf8) =>
+        value is PyBytes bytes ? bytes.Value.Span.SequenceEqual(utf8) : JsSemantics.StringValue(value) == text;
 
     private static void Forward(ClientSession session, SimServiceNotify notify)
     {

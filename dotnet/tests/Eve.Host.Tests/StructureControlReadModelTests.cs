@@ -108,13 +108,19 @@ public sealed class StructureControlReadModelTests
             var dogma = Assert.IsType<ShipSnapshot>(await reader.DogmaAsync(session, personal, default));
             Assert.Equal(structureId, dogma.Ship.Id);
             Assert.Equal(structureId, dogma.World.StructureId);
-            // The rig scales the loaded charge's explosion velocity with the security of the structure's system.
+            // The security multiplier and the Astrahus hull bonus both scale the rig's percentage before it reaches the charge.
+            const int citadelRigBonus = 2333, rigExplosionVelocityBonus = 2438;
+            const int highSecModifier = 2355, lowSecModifier = 2356, nullSecModifier = 2357;
             var unmodifiedVelocity = statics.Type(missile)!.Attributes[explosionVelocity];
-            Assert.Equal(unmodifiedVelocity * 1.36, dogma.World.Get(chargeId, explosionVelocity), 9);
+            var hullBonus = statics.Type(astrahus)!.Attributes[citadelRigBonus];
+            var rigAttributes = statics.Type(missilePrecisionRig)!.Attributes;
+            double ExpectedVelocity(int securityModifier) => unmodifiedVelocity *
+                (1 + rigAttributes[rigExplosionVelocityBonus] * rigAttributes[securityModifier] * (1 + hullBonus / 100) / 100);
+            Assert.Equal(ExpectedVelocity(lowSecModifier), dogma.World.Get(chargeId, explosionVelocity), 9);
             var highSec = Assert.IsType<ShipSnapshot>(await Reader(0.45).DogmaAsync(session, personal, default));
-            Assert.Equal(unmodifiedVelocity * 1.30, highSec.World.Get(chargeId, explosionVelocity), 9);
+            Assert.Equal(ExpectedVelocity(highSecModifier), highSec.World.Get(chargeId, explosionVelocity), 9);
             var nullSec = Assert.IsType<ShipSnapshot>(await Reader(0).DogmaAsync(session, personal, default));
-            Assert.Equal(unmodifiedVelocity * 1.36, nullSec.World.Get(chargeId, explosionVelocity), 9);
+            Assert.Equal(ExpectedVelocity(nullSecModifier), nullSec.World.Get(chargeId, explosionVelocity), 9);
             Assert.Equal(personal.Skills, dogma.Skills);
             Assert.Equal(personal.TotalSkillPoints, dogma.TotalSkillPoints);
             foreach (var skill in structureSkills)

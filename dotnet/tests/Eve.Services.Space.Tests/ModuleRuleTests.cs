@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Eve.Characters;
 using Eve.Data;
 using Eve.Dogma;
 using Eve.Services.Space.Effects;
@@ -191,21 +192,24 @@ public class ModuleRuleTests
             .Key);
     }
 
-    /// <summary>A ship with one module fitted and online, as the host's snapshot has them (the character is not needed by these rules).</summary>
+    /// <summary>A piloted ship with one module fitted and online, as in a host snapshot.</summary>
     internal static (Eve.Ships.ShipSnapshot Snapshot, long ModuleId) FittedModule(DogmaStatic statics, int shipTypeId, int moduleTypeId)
     {
         const long characterId = 74001;
         const long shipId = 74002;
         const long moduleId = 74003;
+        const long stationId = 60003760;
         const int moduleFlag = 11;
-        var ship = new Eve.Inventory.Item(shipId, shipTypeId, characterId, 60003760, 0, 1, true, null);
+        var character = new Character(characterId, 1, string.Empty, 0, 1, 1, 1, 1, 1373, 1, null, null,
+            stationId, stationId, 30_000_001, 20_000_001, 10_000_001, shipId, DateTimeOffset.UnixEpoch, null, null);
+        var ship = new Eve.Inventory.Item(shipId, shipTypeId, characterId, stationId, 0, 1, true, null);
         var module = new Eve.Inventory.Item(moduleId, moduleTypeId, characterId, shipId, moduleFlag, 1, true, null);
         var world = new DogmaWorld(statics, characterId, shipId);
         world.Add(new DogmaItem(shipId, shipTypeId, characterId, ship.LocationId, ship.Flag, ItemState.Online));
         world.Add(new DogmaItem(moduleId, moduleTypeId, characterId, shipId, moduleFlag, ItemState.Online));
         var snapshot = new Eve.Ships.ShipSnapshot
         {
-            Character = null!,
+            Character = character,
             Ship = ship,
             Fitted = [module],
             Charges = [],

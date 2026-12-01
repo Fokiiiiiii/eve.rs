@@ -1287,12 +1287,15 @@ public class SimCodecTests
     [Fact]
     public void A_module_count_the_frame_cannot_hold_is_refused_without_allocating_for_it()
     {
-        var good = SimCodec.Encode(MessageOf(Case("valid", "enter by undocking")));
-        // the count is the four bytes before the two 24-byte modules and the seven 8-byte numbers at the end of the frame: the six sensor numbers (protocol 27)
-        // and the drone damage multiplier (protocol 47)
-        var at = good.Length - (7 * 8) - (2 * 24) - 4;
-        var forged = (byte[])good.Clone();
-        BitConverter.GetBytes(uint.MaxValue).CopyTo(forged, at);
+        var enter = Assert.IsType<SimEnter>(MessageOf(Case("valid", "enter by undocking")));
+        Assert.NotEmpty(enter.Ship.Modules);
+        var forged = SimCodec.Encode(enter);
+        var withoutModules = SimCodec.Encode(enter with { Ship = enter.Ship with { Modules = [] } });
+        // Skip the frame prefix: the first payload difference is the module count, independent of fields after the modules.
+        var at = 4 + forged.AsSpan(4).CommonPrefixLength(withoutModules.AsSpan(4));
+        var count = forged.AsSpan(at, sizeof(uint));
+        Assert.Equal((uint)enter.Ship.Modules.Count, BinaryPrimitives.ReadUInt32LittleEndian(count));
+        BinaryPrimitives.WriteUInt32LittleEndian(count, uint.MaxValue);
         var error = Assert.Throws<SimLinkException>(() => SimCodec.Decode(forged.AsMemory(4)));
         Assert.Equal(SimLinkError.Truncated, error.Error);
     }

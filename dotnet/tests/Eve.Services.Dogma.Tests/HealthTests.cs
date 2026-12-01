@@ -86,12 +86,15 @@ public class HealthTests
         Assert.Equal(Math.Round(shield * 0.7, 6), Attribute(light, shipId, 264));
         Assert.Equal(Math.Round(armor * 0.18, 6), Attribute(light, shipId, 266));
         Assert.Equal((Attribute(light, shipId, 3), Attribute(light, shipId, 18), Attribute(light, shipId, 266), Attribute(light, shipId, 264), false), State(light, shipId));
-        // a module: its hull in points of its own, its shield and armor as the fractions it keeps them as
-        var moduleHull = Attribute(light, modules[0], 9);
-        Assert.Equal(Math.Round(moduleHull * 0.08, 6), Attribute(light, modules[0], 3));
-        Assert.Equal(0.8, Attribute(light, modules[0], 264));
-        Assert.Equal(0.04, Attribute(light, modules[0], 266));
-        Assert.All(modules, m => Assert.Equal((0.08, 0.0, 0.04, 0.8, false), State(light, m)));
+        // Both views report each module's hull damage in hit points and its shield and armor as fractions.
+        Assert.All(modules, module =>
+        {
+            var damage = Math.Round(Attribute(light, module, 9) * 0.08, 6);
+            Assert.Equal(damage, Attribute(light, module, 3));
+            Assert.Equal(0.8, Attribute(light, module, 264));
+            Assert.Equal(0.04, Attribute(light, module, 266));
+            Assert.Equal((damage, 0.0, 0.04, 0.8, false), State(light, module));
+        });
         Assert.Equal(hull, Attribute(light, shipId, 9));
 
         // the character in the ship is not hurt

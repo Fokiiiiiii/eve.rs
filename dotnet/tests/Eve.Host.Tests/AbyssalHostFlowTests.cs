@@ -448,6 +448,9 @@ public sealed partial class AbyssalHostFlowTests
             run.Data.SpaceLocationId, run.Data.CreatorCharacterId, 1, run.Data.Rooms[0].NebulaGraphicId, run.Data.Plan.Rooms[0].EnvironmentProfileId);
         await rig.Recover(run.InstanceId);
         await rig.Drain();
+        Assert.Equal(new[] { 1, 2, 3 }, rig.Simulator.RemovedScenes
+            .Where(scene => scene.InstanceId == run.InstanceId).Select(scene => scene.RoomIndex));
+        Assert.NotNull((await rig.State(run.InstanceId)).TerminalCleanupCompletedAtMs);
         var session = new ClientSession(new RecordingSink(rig.Order));
         session.Set("charid", new PyLong(run.Data.CreatorCharacterId));
         rig.Sessions.Enter(run.Data.CreatorCharacterId, session); // No Pilot remains after full restart.
@@ -462,7 +465,7 @@ public sealed partial class AbyssalHostFlowTests
         await rig.Publish(CharacterServicesComposition.AbyssalCleanupTopic,
             new AbyssalCleanupRequestedEvent(run.InstanceId, run.Data.ContentId, 1), "late-partial-cleanup");
         await rig.Drain();
-        Assert.Equal(new[] { 1, 2, 3 }, rig.Simulator.RemovedScenes.Skip(removalsBefore).Select(scene => scene.RoomIndex));
+        Assert.Equal(removalsBefore, rig.Simulator.RemovedScenes.Count);
         Assert.Empty(rig.Problems);
         // A changed UUID is an invalid intent, even though the referenced run is terminal.
         await rig.Publish(AbyssalContentRuntime.RoomSpawnRequestedTopic, spawn! with { ContentId = Guid.NewGuid().ToString("D") }, "bad-spawn");

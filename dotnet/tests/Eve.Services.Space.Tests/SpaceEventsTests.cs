@@ -111,6 +111,47 @@ public class SpaceEventsTests
         Assert.Equal([1], seen);
     }
 
+    [Theory]
+    [InlineData("me", false)]
+    [InlineData("otherPlayerWeapons", true)]
+    public void Damage_notifications_keep_the_fields_that_select_the_players_combat_log_setting(string attackType, bool incoming)
+    {
+        const long ownShip = 101, otherShip = 102, character = 103, otherCharacter = 104;
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var session = new ClientSession(new Sink()) { SessionId = 7, ClientId = 7, CharacterId = character, UserId = 1 };
+        space.EnterPilotForTest(session, character, ownShip, Ibis, 30_000_001);
+        var source = incoming ? otherShip : ownShip;
+        var target = incoming ? ownShip : otherShip;
+        var owner = incoming ? otherCharacter : character;
+        var damage = new PyDict([
+            new(new PyStr("attackType"), new PyStr(attackType)),
+            new(new PyStr("source"), new PyInt(source)),
+            new(new PyStr("target"), new PyInt(target)),
+            new(new PyStr("owner"), Py.Tuple(new PyInt(2), new PyInt(owner))),
+            new(new PyStr("damage"), new PyReal(42.5)),
+        ]);
+        sim.Say(new SimNotify((ulong)session.SessionId, "OnDamageMessage", "clientID",
+            MarshalCodec.Encode(Py.Tuple(damage))));
+
+        var note = Assert.Single(Events.Of(session), note => note.Name == "OnDamageMessage");
+        var fields = Assert.IsType<PyDict>(Assert.Single(note.Args)).Entries
+            .ToDictionary(entry => JsSemantics.StringValue(entry.Key)!, entry => entry.Value);
+        Assert.Equal(attackType, JsSemantics.StringValue(fields["attackType"]));
+        Assert.Equal(target, Events.Number(fields["target"]));
+        Assert.Equal(new PyReal(42.5), fields["damage"]);
+        if (incoming)
+        {
+            Assert.Equal(source, Events.Number(fields["source"]));
+            Assert.Equal(owner, Events.Number(Assert.IsType<PyTuple>(fields["owner"]).Items[1]));
+        }
+        else
+        {
+            Assert.DoesNotContain("source", fields.Keys);
+            Assert.DoesNotContain("owner", fields.Keys);
+        }
+    }
+
     [PgFact]
     public async Task An_npc_killmail_event_keeps_the_pilots_damage_and_the_npc_identity()
     {
@@ -131,9 +172,9 @@ public class SpaceEventsTests
         var outgoing = Assert.Single(Events.Of(session), note => note.Name == "OnDamageMessage");
         var clientDamage = Assert.IsType<PyDict>(Assert.Single(outgoing.Args));
         Assert.DoesNotContain(clientDamage.Entries,
-            entry => entry.Key is PyStr { Value: "owner" or "source" });
+            entry => JsSemantics.StringValue(entry.Key) is "owner" or "source");
         Assert.Contains(clientDamage.Entries,
-            entry => entry.Key is PyStr { Value: "target" } && entry.Value is PyLong target && target.Value == spawn.Ship.ShipId);
+            entry => JsSemantics.StringValue(entry.Key) == "target" && Events.Number(entry.Value) == spawn.Ship.ShipId);
         rig.Sim.Say(NpcDestroyed(spawn, c.ShipId));
 
         var announced = await AnnouncedAsync(rig, 3);
@@ -340,8 +381,9 @@ public class SpaceEventsTests
         var incoming = Assert.Single(Events.Of(victimSession, clear: false), note => note.Name == "OnDamageMessage");
         var clientDamage = Assert.IsType<PyDict>(Assert.Single(incoming.Args));
         Assert.Contains(clientDamage.Entries,
-            entry => entry.Key is PyStr { Value: "source" } && entry.Value is PyLong source && source.Value == killer.ShipId);
-        Assert.Contains(clientDamage.Entries, entry => entry.Key is PyStr { Value: "owner" });
+            entry => JsSemantics.StringValue(entry.Key) == "source" && Events.Number(entry.Value) == killer.ShipId);
+        var owner = Assert.Single(clientDamage.Entries, entry => JsSemantics.StringValue(entry.Key) == "owner");
+        Assert.Equal(killer.CharacterId, Events.Number(Assert.IsType<PyTuple>(owner.Value).Items[1]));
         rig.Sim.Say(ShipDestroyed(victimSession, victim.ShipId, killer.ShipId));
         await Rig.UntilAsync(() => lost.Count == 1);
 

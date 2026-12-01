@@ -300,7 +300,7 @@ impl Scene {
                 session,
                 name: "OnModuleAttributeChanges",
                 id_type: "clientID",
-                args: vec![Value::List(heat_changes)],
+                args: vec![Value::List(heat_changes)].into(),
             });
         }
         if mended.changed

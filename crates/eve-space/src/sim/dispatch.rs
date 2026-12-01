@@ -152,7 +152,7 @@ impl Sim {
     pub(super) fn out_message(out: Out) -> Message {
         match out {
             Out::Notify { session, name, id_type, args } => {
-                let args = eve_marshal::encode(&Value::Tuple(args)).expect("the sim's own values encode");
+                let args = args.into_bytes();
                 Message::Notify {
                     session_id: session,
                     name: name.to_string(),

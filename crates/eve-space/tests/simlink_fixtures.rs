@@ -1465,7 +1465,7 @@ fn message_of(case: &Value) -> Message {
             session_id: session_id(),
             name: text(case, "notification"),
             id_type: text(case, "idType"),
-            args: hex(case["args"].as_str().unwrap()),
+            args: hex(case["args"].as_str().unwrap()).into(),
         },
         "ServiceNotify" => Message::ServiceNotify {
             session_id: session_id(),

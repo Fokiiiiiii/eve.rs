@@ -121,13 +121,14 @@ impl Scene {
                     int(i64::from(ship.spec.type_id)),
                     int(0),
                     Value::None,
-                ],
+                ]
+                .into(),
             });
             out.push(Out::Notify {
                 session: link.controller,
                 name: "OnDroneActivityChange",
                 id_type: "charid",
-                args: vec![id(ship_id), Value::None, Value::None],
+                args: vec![id(ship_id), Value::None, Value::None].into(),
             });
         }
         // an NPC that says what it leaves leaves that; else the wreck of the ship's type, as the reference's rules have it

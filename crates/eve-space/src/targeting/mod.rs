@@ -180,9 +180,7 @@ pub(crate) fn lock_duration_ms(scan_resolution: f64, signature_radius: f64) -> f
 }
 
 fn on_target(session: SessionId, what: &'static str, target: Option<i64>) -> Out {
-    let mut args = vec![word(what)];
-    args.extend(target.map(id));
-    Out::Notify { session, name: "OnTarget", id_type: "shipid", args }
+    on_target_reason(session, what, target, None)
 }
 
 fn fail_lock_notification(session: SessionId, target: i64) -> Out {
@@ -459,11 +457,10 @@ fn on_target_reason(
     target: Option<i64>,
     reason: Option<&'static str>,
 ) -> Out {
-    let mut out = on_target(session, what, target);
-    if let (Out::Notify { args, .. }, Some(reason)) = (&mut out, reason) {
-        args.push(text(reason));
-    }
-    out
+    let mut args = vec![word(what)];
+    args.extend(target.map(id));
+    args.extend(reason.map(text));
+    Out::Notify { session, name: "OnTarget", id_type: "shipid", args: args.into() }
 }
 
 fn distance(a: Vec3, b: Vec3) -> f64 {

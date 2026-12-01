@@ -1,3 +1,4 @@
+use super::collision_index::{Bounds, Candidates, CollisionIndex};
 use super::*;
 
 /// Until when the protection spares a ship from every station, and the station it is still leaving (a ship that undocked: `leaving_station`).
@@ -29,7 +30,6 @@ impl Scene {
                 pilot.leaving_station = None;
             }
         }
-        // ponytail: all-pairs costs O(ships^2 + ships*bodies); use spatial buckets if populated systems make this tick expensive.
         let mut ships: Vec<(SessionId, Spare, Ship)> = self
             .pilots
             .iter()
@@ -52,15 +52,39 @@ impl Scene {
         if !ships.iter().any(|(session, _, _)| active.contains(session)) {
             return;
         }
+        // SolarSystem is copy-on-write; even an in-place Arc::make_mut dissociates weak pointers.
+        let system_key = Arc::downgrade(&self.system);
+        if !self.collision_bodies.0.ptr_eq(&system_key) {
+            self.collision_bodies = (
+                system_key,
+                CollisionIndex::new(
+                    system.bodies.iter().map(|body| Bounds::path(body.position, body.position, body.radius)),
+                ),
+            );
+        }
+        let bodies = &self.collision_bodies.1;
         let mut bumped = BTreeSet::new();
         if let Some(starts) = starts {
-            resolve_swept_collisions(&mut ships, &self.system.bodies, starts, now, &mut active, &mut bumped);
+            resolve_swept_collisions(
+                &mut ships,
+                (&system.bodies, bodies),
+                starts,
+                now,
+                &mut active,
+                &mut bumped,
+            );
         }
 
+        let sphere = |ship: &Ship| Bounds::sphere(ship.position, ship.spec.radius);
+        let mut index = CollisionIndex::new(ships.iter().map(|(_, _, ship)| sphere(ship)));
+        let mut hits = Vec::new();
+        let ship_count = ships.len();
         for _ in 0..4 {
             let mut collided = BTreeSet::new();
             for left_index in 0..ships.len() {
-                for right_index in left_index + 1..ships.len() {
+                index.candidates(sphere(&ships[left_index].2), left_index + 1, &mut hits);
+                let mut pairs = Candidates::new(&hits);
+                while let Some(right_index) = pairs.next() {
                     let left_session = ships[left_index].0;
                     let right_session = ships[right_index].0;
                     if !active.contains(&left_session) && !active.contains(&right_session) {
@@ -68,22 +92,30 @@ impl Scene {
                     }
                     let (left, right) = ships.split_at_mut(right_index);
                     if bump_ships(&mut left[left_index].2, &mut right[0].2) {
+                        pairs.after_bump(right_index + 1, ship_count);
+                        index.update(left_index, sphere(&left[left_index].2));
+                        index.update(right_index, sphere(&right[0].2));
                         collided.insert(left_session);
                         collided.insert(right_session);
                     }
                 }
             }
-            for (session, spare, ship) in &mut ships {
+            for (i, (session, spare, ship)) in ships.iter_mut().enumerate() {
                 if !active.contains(session) {
                     continue;
                 }
-                for body in &self.system.bodies {
+                bodies.candidates(sphere(ship), 0, &mut hits);
+                let mut candidates = Candidates::new(&hits);
+                while let Some(j) = candidates.next() {
+                    let body = &system.bodies[j];
                     if matches!(body.kind, BodyKind::Belt | BodyKind::AbyssalEnvironment)
                         || spares(*spare, body, now)
                     {
                         continue;
                     }
                     if bump_ship_body(ship, body) {
+                        candidates.after_bump(j + 1, system.bodies.len());
+                        index.update(i, sphere(ship));
                         collided.insert(*session);
                     }
                 }
@@ -458,7 +490,7 @@ pub(super) fn bump_ship_body_swept(
 // ponytail: one swept impact per ship per settlement; iterate events further if multi-contact ticks appear in play.
 pub(super) fn resolve_swept_collisions(
     ships: &mut [(SessionId, Spare, Ship)],
-    bodies: &[crate::world::Body],
+    (bodies, body_index): (&[crate::world::Body], &CollisionIndex),
     starts: &BTreeMap<SessionId, (i64, Vec3, bool)>,
     now: i64,
     active: &mut BTreeSet<SessionId>,
@@ -472,9 +504,17 @@ pub(super) fn resolve_swept_collisions(
     }) {
         return;
     }
+    let path = |(session, _, ship): &(SessionId, Spare, Ship)| {
+        let start = starts.get(session).map_or(ship.position, |entry| entry.1);
+        Bounds::path(start, ship.position, ship.spec.radius)
+    };
+    let paths = CollisionIndex::new(ships.iter().map(path));
+    let mut hits = Vec::new();
     let mut swept = BTreeSet::new();
     for left_index in 0..ships.len() {
-        for right_index in left_index + 1..ships.len() {
+        let left_path = path(&ships[left_index]);
+        paths.candidates(left_path, left_index + 1, &mut hits);
+        for &right_index in &hits {
             let left_session = ships[left_index].0;
             let right_session = ships[right_index].0;
             if (!active.contains(&left_session) && !active.contains(&right_session))
@@ -520,7 +560,10 @@ pub(super) fn resolve_swept_collisions(
             continue;
         }
         let seconds = (now - start_at) as f64 / TICKS_PER_SECOND as f64;
-        for body in bodies {
+        let path = Bounds::path(start, ship.position, ship.spec.radius);
+        body_index.candidates(path, 0, &mut hits);
+        for &i in &hits {
+            let body = &bodies[i];
             if matches!(body.kind, BodyKind::Belt | BodyKind::AbyssalEnvironment) || spares(*spare, body, now)
             {
                 continue;

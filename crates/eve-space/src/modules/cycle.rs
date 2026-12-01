@@ -1329,7 +1329,7 @@ impl Scene {
                 session: watcher,
                 name: "OnOreMinedByOther",
                 id_type: "charid",
-                args: vec![crate::wire::id(target_id), crate::wire::int(taken)],
+                args: vec![crate::wire::id(target_id), crate::wire::int(taken)].into(),
             })
             .collect();
         out.extend(self.change_asteroid(target_id, units_remaining, now));
@@ -1364,6 +1364,6 @@ fn refresh_running(run: &mut Running, session: SessionId, owner: i64, at: i64) -
         session,
         name: "OnModuleAttributeChanges",
         id_type: "clientID",
-        args: vec![Value::List(lines)],
+        args: vec![Value::List(lines)].into(),
     })
 }

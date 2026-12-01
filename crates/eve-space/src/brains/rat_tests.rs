@@ -119,7 +119,7 @@ pub(crate) fn run(scene: &mut Scene, from: i64, seconds: i64) -> Vec<Out> {
 pub(crate) fn notified<'a>(told: &'a [Out], name: &str) -> Vec<&'a Vec<Value>> {
     told.iter()
         .filter_map(|out| match out {
-            Out::Notify { name: n, args, .. } if *n == name => Some(args),
+            Out::Notify { name: n, args, .. } if *n == name => Some(&**args),
             _ => None,
         })
         .collect()

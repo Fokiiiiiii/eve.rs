@@ -8,6 +8,7 @@ impl Scene {
 
     /// SetState replaces the ballpark. Record the exact rocks included in the new view.
     pub(crate) fn snapshot_asteroid_view(&mut self, session: SessionId) {
+        self.asteroid_views.observers.remove(&session);
         let visible = self
             .asteroids
             .values()
@@ -34,6 +35,7 @@ impl Scene {
         {
             return Vec::new();
         }
+        self.asteroid_views.dirty.touch(id, asteroid.position);
         self.asteroids.insert(id, asteroid);
         let stamp = self.next_stamp(now);
         let Some(asteroid) = self.asteroids.get(&id) else { return Vec::new() };
@@ -118,20 +120,30 @@ impl Scene {
     /// Keeps mineable rock visibility in sync independently of wreck contents.
     pub(crate) fn reconcile_asteroids(&mut self, now: i64) -> Vec<Out> {
         if self.asteroids.is_empty() {
+            self.asteroid_views = Default::default();
             return Vec::new();
         }
+        let dirty = std::mem::take(&mut self.asteroid_views.dirty);
+        self.asteroid_views.observers.retain(|s, _| {
+            self.pilots.get(s).is_some_and(|p| p.bound)
+                || self.controlled_structures.get(s).is_some_and(|p| p.bound)
+        });
         let mut out = Vec::new();
         for observer in self.view_sessions() {
-            let seen: std::collections::BTreeSet<i64> =
-                self.asteroids.keys().copied().filter(|id| self.sees_asteroid(observer, *id)).collect();
-            let should: std::collections::BTreeSet<i64> = self
-                .asteroids
-                .values()
-                .filter(|asteroid| self.asteroid_visible_to(observer, asteroid))
-                .map(|asteroid| asteroid.id)
-                .collect();
-            let gone: Vec<i64> = seen.difference(&should).copied().collect();
-            let coming: Vec<i64> = should.difference(&seen).copied().collect();
+            let point = self.view_point(observer);
+            let moved = self.asteroid_views.moved(observer, point);
+            let seen = |id| self.sees_asteroid(observer, id);
+            let (gone, coming) = if moved {
+                object_changes(point, self.asteroids.values().map(|o| (o.id, o.position)), seen)
+            } else if let Some(ids) = dirty.for_view(point) {
+                object_changes(
+                    point,
+                    ids.iter().filter_map(|id| self.asteroids.get(id)).map(|o| (o.id, o.position)),
+                    seen,
+                )
+            } else {
+                continue;
+            };
             if !gone.is_empty() {
                 let stamp = self.next_stamp(now);
                 out.push(Self::update(observer, vec![payload::remove_ships(stamp, gone.iter().copied())]));
@@ -146,6 +158,8 @@ impl Scene {
                 {
                     self.set_sees_asteroid(observer, id, true);
                     out.push(Self::update(observer, vec![added]));
+                } else {
+                    self.asteroid_views.dirty.touch(id, self.asteroids[&id].position);
                 }
             }
         }

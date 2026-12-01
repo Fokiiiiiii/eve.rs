@@ -93,6 +93,107 @@ fn both() -> Scene {
     scene
 }
 
+#[test]
+fn tick_perf_fanout_preserves_one_body_and_recipient_order() {
+    let scene = both();
+    let actions = vec![payload::action(42, "Stop", [id(123)])];
+    let expected =
+        eve_marshal::encode(&Value::Tuple(payload::destiny_update(actions.clone(), false))).unwrap();
+    let out = scene.tell_all(B, actions);
+    let [Out::Notify { session: B, args: own, .. }, Out::Notify { session: A, args: watcher, .. }] =
+        out.as_slice()
+    else {
+        panic!("{out:?}")
+    };
+    assert!(std::ptr::eq(own.as_slice(), watcher.as_slice()));
+    let messages = crate::sim::Sim::messages(out);
+    let [crate::link::Message::Notify { args: first, .. }, crate::link::Message::Notify { args: second, .. }] =
+        messages.as_slice()
+    else {
+        panic!("{messages:?}")
+    };
+    assert_eq!(first.as_ptr(), second.as_ptr());
+    for (message, recipient) in messages.iter().zip([B, A]) {
+        assert!(matches!(message, crate::link::Message::Notify { session_id, name, id_type, args }
+            if *session_id == recipient && name == "DoDestinyUpdate" && id_type == "clientID" && args == &expected));
+    }
+    let own = vec![payload::action(43, "SetSpeedFraction", [id(123), real(0.5)])];
+    let watched = vec![payload::action(43, "Stop", [id(123)])];
+    assert_eq!(
+        crate::sim::Sim::messages(scene.tell_split(B, own.clone(), watched.clone())),
+        crate::sim::Sim::messages([Scene::update(B, own), Scene::update(A, watched)])
+    );
+}
+
+#[test]
+fn tick_perf_visibility_matches_full_reconciliation_through_warp() {
+    use super::view_changes::{OBJECT_CHECKS, SHIP_CHECKS};
+    let at = NOON + 2 * SECOND;
+    let setup = || {
+        let mut scene = both();
+        for (i, x) in [(10, 20_000_000.0), (11, 5e12)] {
+            let mut ship = spec();
+            ship.ship_id += i;
+            ship.character_id += i;
+            let session = B + i as u64;
+            scene.enter_in_space(session, ship, [x, 0.0, 0.0], [1.0, 0.0, 0.0], at).unwrap();
+            scene.bind(session, at);
+        }
+        scene.place_container(A, can_for(A, 200, 100.0), at);
+        scene.place_asteroid(
+            crate::wreck::Asteroid {
+                id: 201,
+                type_id: 1230,
+                group_id: 450,
+                category_id: 25,
+                name: String::new(),
+                graphic_id: None,
+                position: scene.pilots[&A].ship.position,
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                radius: 100.0,
+                units_remaining: 1,
+            },
+            at,
+        );
+        scene.poll(at);
+        scene
+    };
+    let (mut scene, mut full) = (setup(), setup());
+    OBJECT_CHECKS.set(0);
+    assert!(scene.reconcile_asteroids(at).is_empty());
+    assert!(scene.reconcile_wrecks(at).is_empty());
+    assert_eq!(OBJECT_CHECKS.get(), 0);
+    let mut replacement = scene.wreck(200).unwrap().clone();
+    replacement.position = scene.pilots[&(B + 10)].ship.position;
+    assert_eq!(scene.place_wreck(replacement.clone(), at), full.place_wreck(replacement, at));
+    full.wreck_views.observers.clear();
+    let removed = scene.reconcile_wrecks(at);
+    assert_eq!(removed, full.reconcile_wrecks(at));
+    assert_eq!(removed.iter().map(recipient).collect::<Vec<_>>(), [A, B]);
+    assert!(scene.pilots[&B].sees_asteroids.contains(&201));
+    for s in [&mut scene, &mut full] {
+        s.command(B, Command::WarpTo { target_id: PLANET, range: 0.0 }, at);
+    }
+    let (mut partial_checks, mut full_checks) = (0, 0);
+    for tick in 1..=90 {
+        let now = at + tick * SECOND;
+        SHIP_CHECKS.set(0);
+        let actual = scene.poll(now);
+        partial_checks += SHIP_CHECKS.get();
+        full.ship_points.clear();
+        full.asteroid_views.observers.clear();
+        full.wreck_views.observers.clear();
+        SHIP_CHECKS.set(0);
+        assert_eq!(actual, full.poll(now), "notifications at tick {tick}");
+        full_checks += SHIP_CHECKS.get();
+    }
+    assert!(!scene.pilots[&B].sees.contains(&A));
+    assert!(!scene.pilots[&B].sees_wrecks.contains(&200));
+    assert!(!scene.pilots[&B].sees_asteroids.contains(&201));
+    eprintln!("Ship visibility comparisons: {partial_checks} incremental, {full_checks} exhaustive");
+    assert!(partial_checks < full_checks, "{partial_checks} vs {full_checks}");
+}
+
 fn names(out: &Out) -> Vec<String> {
     let Out::Notify { args, .. } = out else { return Vec::new() };
     let Some(Value::List(actions)) = args.first() else { return Vec::new() };

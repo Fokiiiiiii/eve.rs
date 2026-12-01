@@ -1317,7 +1317,7 @@ pub enum Message {
         session_id: u64,
         name: String,
         id_type: String,
-        args: Vec<u8>,
+        args: eve_marshal::Bytes,
     },
     ServiceNotify {
         session_id: u64,

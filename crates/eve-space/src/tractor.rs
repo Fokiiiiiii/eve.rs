@@ -135,6 +135,10 @@ impl Scene {
                 max_velocity: pull.speed,
             };
             motion::pull(&mut body, pull.hold_meters, target, seconds);
+            if wreck.position != body.position {
+                self.wreck_views.dirty.touch(wreck_id, wreck.position);
+                self.wreck_views.dirty.touch(wreck_id, body.position);
+            }
             wreck.position = body.position;
             wreck.velocity = body.velocity;
             wreck.direction = body.direction;

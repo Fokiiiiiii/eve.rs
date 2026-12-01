@@ -173,7 +173,7 @@ impl Scene {
             session,
             name: "OnCloakModuleForceDeactivated",
             id_type: "shipid",
-            args: vec![text(message), dict(args)],
+            args: vec![text(message), dict(args)].into(),
         }
     }
 }

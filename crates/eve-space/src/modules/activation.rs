@@ -9,7 +9,7 @@ fn crystal_damage_at_precision(damage: f64) -> f64 {
 
 impl Scene {
     pub(crate) fn dogma_notify(session: SessionId, name: &'static str, args: Vec<Value>) -> Out {
-        Out::Notify { session, name, id_type: "clientID", args }
+        Out::Notify { session, name, id_type: "clientID", args: args.into() }
     }
 
     /// The capacitor's charge, told: `(the ship's charge now, and a tenth of a second before)`.

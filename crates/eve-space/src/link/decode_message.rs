@@ -1392,7 +1392,7 @@ impl Message {
                 session_id: r.u64()?,
                 name: r.text()?,
                 id_type: r.text()?,
-                args: r.bytes()?,
+                args: r.bytes()?.into(),
             },
             kind::SERVICE_NOTIFY => Message::ServiceNotify {
                 session_id: r.u64()?,

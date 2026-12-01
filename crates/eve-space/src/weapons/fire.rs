@@ -275,7 +275,7 @@ impl Scene {
                     session: who,
                     name: "OnDamageMessage",
                     id_type: "clientID",
-                    args: vec![message(mine)],
+                    args: vec![message(mine)].into(),
                 });
             }
         }
@@ -332,7 +332,7 @@ impl Scene {
                     session: who,
                     name: "OnDamageMessage",
                     id_type: "clientID",
-                    args: vec![message(mine)],
+                    args: vec![message(mine)].into(),
                 });
             }
         }
@@ -517,7 +517,8 @@ impl Scene {
                     amount,
                     shot,
                     shooter.owner,
-                )],
+                )]
+                .into(),
             });
         }
         out
@@ -573,7 +574,7 @@ impl Scene {
                 session: shooter.reporter,
                 name: "OnDamageMessage",
                 id_type: "clientID",
-                args: vec![message(true)],
+                args: vec![message(true)].into(),
             });
         }
         if !is_npc_session(target) {
@@ -581,7 +582,7 @@ impl Scene {
                 session: target,
                 name: "OnDamageMessage",
                 id_type: "clientID",
-                args: vec![message(false)],
+                args: vec![message(false)].into(),
             });
         }
         (out, destroyed)

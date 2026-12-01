@@ -186,7 +186,7 @@ impl Scene {
                     session,
                     name: "OnModuleAttributeChanges",
                     id_type: "clientID",
-                    args: vec![Value::List(lines)],
+                    args: vec![Value::List(lines)].into(),
                 });
             }
         }

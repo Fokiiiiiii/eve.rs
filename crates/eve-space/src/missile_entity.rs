@@ -607,7 +607,8 @@ impl Scene {
                         applied,
                         if applied.iter().sum::<f64>() > 0.0 { 3 } else { 0 },
                         shooter.owner_id,
-                    )],
+                    )]
+                    .into(),
                 });
             }
             return out;
@@ -647,7 +648,8 @@ impl Scene {
                         applied,
                         tier,
                         missile.shooter.owner_id,
-                    )],
+                    )]
+                    .into(),
                 });
             }
         }

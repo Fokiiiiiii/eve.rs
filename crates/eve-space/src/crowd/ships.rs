@@ -89,6 +89,7 @@ impl Scene {
     }
 
     pub(crate) fn clear_ship_from_views(&mut self, subject: SessionId) {
+        self.ship_points.remove(&subject);
         for sees in self.ship_views_mut() {
             sees.remove(&subject);
         }
@@ -96,6 +97,7 @@ impl Scene {
 
     /// The ball keeps its item ID when it moves between a pilot and a synthetic session.
     pub(crate) fn rekey_ship_in_views(&mut self, from: SessionId, to: SessionId) {
+        self.ship_points.remove(&to);
         for sees in self.ship_views_mut() {
             if sees.remove(&from) {
                 sees.insert(to);
@@ -199,7 +201,31 @@ impl Scene {
 
     /// What happened to a ship, told to it and to everyone who has it in view: one update each, the same stamp.
     pub(crate) fn tell_all(&self, subject: SessionId, actions: Vec<Value>) -> Vec<Out> {
-        self.tell_split(subject, actions.clone(), actions)
+        if actions.is_empty() {
+            return Vec::new();
+        }
+        let mut recipients = self.observers_of(subject);
+        recipients.insert(0, subject);
+        Self::broadcast_update(recipients, actions)
+    }
+
+    fn broadcast_update(recipients: Vec<SessionId>, actions: Vec<Value>) -> Vec<Out> {
+        match recipients.as_slice() {
+            [] => Vec::new(),
+            &[session] => vec![Self::update(session, actions)],
+            _ => {
+                let args = crate::scene::NotifyArgs::shared(payload::destiny_update(actions, false));
+                recipients
+                    .into_iter()
+                    .map(|session| Out::Notify {
+                        session,
+                        name: "DoDestinyUpdate",
+                        id_type: "clientID",
+                        args: args.clone(),
+                    })
+                    .collect()
+            }
+        }
     }
 
     /// As [`Scene::tell_all`], with one set of actions for the ship's own client and another for those who watch it (an empty set says nothing).
@@ -209,7 +235,7 @@ impl Scene {
             out.push(Self::update(subject, own));
         }
         if !watchers.is_empty() {
-            out.extend(self.observers_of(subject).into_iter().map(|o| Self::update(o, watchers.clone())));
+            out.extend(Self::broadcast_update(self.observers_of(subject), watchers));
         }
         out
     }
@@ -280,6 +306,7 @@ impl Scene {
         let movement_prime = self.station_undock_movement_prime(subject, stamp);
         let wait_for_add = self.pilots.get(&subject).is_some_and(|pilot| pilot.leaving_station.is_some());
         let mut out = Vec::new();
+        self.ship_points.remove(&subject);
         for watcher in watchers {
             self.set_sees_ship(watcher, subject, true);
             // Keep the AddBalls update waiting until its same-stamp movement-prime update arrives.
@@ -310,11 +337,13 @@ impl Scene {
         if order.is_empty() {
             self.boxes.clear();
             self.warped_last = false;
+            self.ship_points.clear();
             return Vec::new();
         }
         if order.len() < 2 && !self.controlled_structures.values().any(|observer| observer.bound) {
             self.boxes.clear();
             self.warped_last = false;
+            self.ship_points.clear();
             return Vec::new();
         }
         // A ship crossing a box, arriving, leaving, or warping can change visibility.
@@ -331,6 +360,48 @@ impl Scene {
         if !warping && !self.warped_last && boxes == self.boxes && !cloak_ended {
             return Vec::new();
         }
+        let previous = std::mem::take(&mut self.ship_points);
+        let points: std::collections::HashMap<_, _> =
+            order.iter().chain(self.controlled_structures.keys()).map(|&s| (s, self.view_point(s))).collect();
+        // A stationary observer only needs changes in its grid, or a warp envelope that touched it.
+        // Bucket the subjects in entry order so filtering never reorders introductions or removals.
+        let mut changes = std::collections::HashMap::<_, Vec<SessionId>>::new();
+        for observer in &viewers {
+            let point = points[observer];
+            if previous.get(observer).is_some_and(|old| !point.changed_for_ships(*old)) {
+                changes.entry(point.grid()).or_default();
+            }
+        }
+        for &subject in &order {
+            let point = points[&subject];
+            let old = previous.get(&subject).copied();
+            if old.is_some_and(|old| !point.changed_as_subject(old)) && !self.pilots[&subject].cloak_ended {
+                continue;
+            }
+            if let Some(old) = old
+                && !point.warping()
+                && !old.warping()
+            {
+                if let Some(bucket) = changes.get_mut(&point.grid()) {
+                    bucket.push(subject);
+                }
+                if old.grid() != point.grid()
+                    && let Some(bucket) = changes.get_mut(&old.grid())
+                {
+                    bucket.push(subject);
+                }
+            } else {
+                for (&grid, bucket) in &mut changes {
+                    if old.is_none()
+                        || grid.is_some_and(|g| {
+                            point.may_reach_grid(g) || old.is_some_and(|p| p.may_reach_grid(g))
+                        })
+                    {
+                        bucket.push(subject);
+                    }
+                }
+            }
+        }
         self.boxes = boxes;
         self.warped_last = warping;
         let mut out = Vec::new();
@@ -338,12 +409,13 @@ impl Scene {
         let mut leaving: Vec<(SessionId, Vec<SessionId>)> = Vec::new();
         for observer in viewers {
             let mut gone = Vec::new();
-            for subject in &order {
+            let moved = previous.get(&observer).is_none_or(|old| points[&observer].changed_for_ships(*old));
+            for subject in if moved { &order } else { &changes[&points[&observer].grid()] } {
                 if *subject == observer {
                     continue;
                 }
                 let sees = self.sees_ship(observer, *subject);
-                let should = self.visible_to(observer, *subject);
+                let should = points[&observer].sees(points[subject]);
                 if should && !sees {
                     entering.push((observer, *subject));
                 } else if !should && sees {
@@ -362,8 +434,12 @@ impl Scene {
             }
             out.push(Self::update(observer, vec![payload::remove_ships_packaged(stamp, ids)]));
         }
+        self.ship_points = points;
         for (observer, subject) in entering {
-            let Some(actions) = self.introduction(subject, now) else { continue };
+            let Some(actions) = self.introduction(subject, now) else {
+                self.ship_points.remove(&observer);
+                continue;
+            };
             self.set_sees_ship(observer, subject, true);
             out.push(Self::update(observer, actions));
         }

@@ -130,6 +130,7 @@ impl Scene {
         {
             if let Some(pilot) = self.pilots.get_mut(&controller) {
                 pilot.sees.insert(session);
+                self.ship_points.remove(&session);
             }
             // a drone's controller is told what it is doing; a fighter squadron is not a drone and the host hears of it through its own notices
             let told =
@@ -222,13 +223,13 @@ impl Scene {
                 session: controller,
                 name: "OnDroneStateChange",
                 id_type: "charid",
-                args: self.drone_state_args(session),
+                args: self.drone_state_args(session).into(),
             },
             Out::Notify {
                 session: controller,
                 name: "OnDroneActivityChange",
                 id_type: "charid",
-                args: vec![id(pilot.ship.spec.ship_id), Value::None, Value::None],
+                args: vec![id(pilot.ship.spec.ship_id), Value::None, Value::None].into(),
             },
         ]
     }

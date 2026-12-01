@@ -2588,7 +2588,7 @@ fn player_turret_hits_on_a_structure_reach_the_combat_log_and_report_the_shield_
             Out::Notify { session: PLAYER, name: "OnDamageMessage", args, .. } => Some(args),
             _ => None,
         });
-        let Some([Value::Dict(fields)]) = messages.next().map(Vec::as_slice) else {
+        let Some([Value::Dict(fields)]) = messages.next().map(|args| args.as_slice()) else {
             panic!("expected a combat message for cycle {cycle}: {out:?}");
         };
         assert!(fields.contains(&(crate::wire::text("target"), crate::wire::id(SHIP_STRUCTURE))));

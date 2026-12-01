@@ -89,7 +89,7 @@ fn poll_until(scene: &mut Scene, from: i64, seconds: f64) -> (Vec<Out>, i64) {
 fn told(outs: &[Out], name: &str) -> Vec<(SessionId, Vec<Value>)> {
     outs.iter()
         .filter_map(|o| match o {
-            Out::Notify { session, name: n, args, .. } if *n == name => Some((*session, args.clone())),
+            Out::Notify { session, name: n, args, .. } if *n == name => Some((*session, args.to_vec())),
             _ => None,
         })
         .collect()
@@ -1437,7 +1437,7 @@ pub(super) fn beside_a(scene: &Scene, offset: f64) -> Vec3 {
 pub(super) fn obo_of(out: &[Out]) -> Vec<(SessionId, Vec<Value>)> {
     out.iter()
         .filter_map(|out| match out {
-            Out::Notify { session, name: "OnTargetOBO", args, .. } => Some((*session, args.clone())),
+            Out::Notify { session, name: "OnTargetOBO", args, .. } => Some((*session, args.to_vec())),
             _ => None,
         })
         .collect()

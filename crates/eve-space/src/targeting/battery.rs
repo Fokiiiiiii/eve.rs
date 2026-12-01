@@ -68,7 +68,8 @@ fn obo(
             id(battery_id),
             target.map_or(Value::None, id),
             reason.map_or(Value::None, text),
-        ],
+        ]
+        .into(),
     }
 }
 

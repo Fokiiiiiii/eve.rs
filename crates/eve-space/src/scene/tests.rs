@@ -829,6 +829,58 @@ fn non_finite_collision_positions_and_radii_are_ignored() {
 }
 
 #[test]
+fn tick_perf_collision_candidates_preserve_solver_order_after_a_bump() {
+    use super::collision_index::{Bounds, CollisionIndex};
+    let pos = |x| Vec3::new(x, 0.0, 0.0);
+    let sphere = |x| Bounds::sphere(pos(x), 10.0);
+    // Spatial order differs from session order. No narrow-phase calls for 100 separated hulls.
+    let places: Vec<_> = (0..100).map(|i| f64::from((i * 37) % 100) * 100.0).collect();
+    let index = CollisionIndex::new(places.iter().map(|&x| sphere(x)));
+    let mut candidates = Vec::new();
+    for (i, &x) in places.iter().enumerate() {
+        index.candidates(sphere(x), i + 1, &mut candidates);
+        assert!(candidates.is_empty());
+    }
+    index.candidates(Bounds::path(pos(0.0), pos(3000.0), 10.0), 0, &mut candidates);
+    assert!(candidates.is_sorted());
+    assert!(places.iter().enumerate().all(|(i, &x)| x > 3000.0 || candidates.contains(&i)));
+
+    let mut world = (*system()).clone();
+    world.bodies.clear();
+    let mut scene = Scene::new(Arc::new(world));
+    let mut expected = Vec::new();
+    for (i, x) in [0.0, 1.0, -25.0].into_iter().enumerate() {
+        let mut hull = spec();
+        hull.ship_id += i as i64;
+        hull.radius = 10.0;
+        let session = SESSION + i as u64;
+        scene.enter_in_space(session, hull, [x, 0.0, 0.0], [1.0, 0.0, 0.0], NOON).unwrap();
+        expected.push(scene.pilots[&session].ship.clone());
+    }
+    for _ in 0..4 {
+        for i in 0..expected.len() {
+            for j in i + 1..expected.len() {
+                let (left, right) = expected.split_at_mut(j);
+                bump_ships(&mut left[i], &mut right[0]);
+            }
+        }
+    }
+    scene.resolve_collisions(NOON, None, None);
+    for (pilot, expected) in scene.pilots.values().zip(expected) {
+        assert_eq!(pilot.ship.position, expected.position);
+        assert_eq!(pilot.ship.velocity, expected.velocity);
+    }
+
+    // Replace the system geometry after the empty body index has been used.
+    let body = celestial(123, BodyKind::Moon, 0, 0.0);
+    Arc::make_mut(&mut scene.system).bodies.push(body.clone());
+    scene.resolve_collisions(NOON, None, None);
+    for pilot in scene.pilots.values() {
+        assert!(pilot.ship.position.x.abs() >= body.radius + pilot.ship.spec.radius);
+    }
+}
+
+#[test]
 fn coincident_ships_separate_along_a_deterministic_axis() {
     let mut scene = scene();
     let other = add_other_ship(&mut scene);

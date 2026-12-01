@@ -13,6 +13,7 @@ pub const MAX_CONDUIT_PASSENGERS: usize = 64;
 /// How many sentry events a scene retains while their ships and Crimewatch flags remain active.
 pub(crate) const MAX_PENDING_CRIME_EVENTS: usize = 256;
 mod collision;
+mod collision_index;
 mod decloak;
 mod directional;
 mod docking;
@@ -290,6 +291,65 @@ pub enum Departure {
     Boarded,
 }
 
+/// The marshal tuple of a notification. A broadcast retains one action tree and one wire encoding.
+#[derive(Debug, Clone)]
+pub struct NotifyArgs(NotifyBody);
+
+#[derive(Debug, Clone)]
+enum NotifyBody {
+    Single(Vec<Value>),
+    Shared(Arc<(Value, std::sync::OnceLock<eve_marshal::Bytes>)>),
+}
+
+impl From<Vec<Value>> for NotifyArgs {
+    fn from(args: Vec<Value>) -> Self {
+        Self(NotifyBody::Single(args))
+    }
+}
+
+impl NotifyArgs {
+    pub(crate) fn shared(args: Vec<Value>) -> Self {
+        Self(NotifyBody::Shared(Arc::new((Value::Tuple(args), Default::default()))))
+    }
+
+    pub(crate) fn into_bytes(self) -> eve_marshal::Bytes {
+        match self.0 {
+            NotifyBody::Single(args) => {
+                eve_marshal::encode(&Value::Tuple(args)).expect("the sim's own values encode").into()
+            }
+            NotifyBody::Shared(shared) => shared
+                .1
+                .get_or_init(|| eve_marshal::encode(&shared.0).expect("the sim's own values encode").into())
+                .clone(),
+        }
+    }
+}
+
+impl std::ops::Deref for NotifyArgs {
+    type Target = Vec<Value>;
+    fn deref(&self) -> &Self::Target {
+        match &self.0 {
+            NotifyBody::Single(args) => args,
+            NotifyBody::Shared(shared) => match &shared.0 {
+                Value::Tuple(args) => args,
+                _ => unreachable!("shared notification arguments are a tuple"),
+            },
+        }
+    }
+}
+
+impl AsRef<[Value]> for NotifyArgs {
+    fn as_ref(&self) -> &[Value] {
+        self.as_slice()
+    }
+}
+
+impl<T: AsRef<[Value]>> PartialEq<T> for NotifyArgs {
+    fn eq(&self, other: &T) -> bool {
+        self.as_slice() == other.as_ref()
+    }
+}
+
 /// What the scene has to tell the host.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
@@ -301,7 +361,7 @@ pub enum Out {
         inside: bool,
     },
     /// A notification for the player's client; the host numbers it and sends it.
-    Notify { session: SessionId, name: &'static str, id_type: &'static str, args: Vec<Value> },
+    Notify { session: SessionId, name: &'static str, id_type: &'static str, args: NotifyArgs },
     /// Call a client-side service instead of broadcasting a named event.
     ServiceNotify { session: SessionId, service: &'static str, method: &'static str, args: Vec<Value> },
     /// A command was accepted, after the update it made (a `Dock` is answered with the time it was accepted at).
@@ -860,6 +920,7 @@ pub(crate) struct AbyssalRewardCacheReceipt {
 #[derive(Debug)]
 pub struct Scene {
     system: Arc<SolarSystem>,
+    collision_bodies: (std::sync::Weak<SolarSystem>, collision_index::CollisionIndex),
     pub(crate) pilots: BTreeMap<SessionId, Pilot>,
     pub(crate) tournament: tournament::TournamentTracker,
     pub(crate) tournament_metrics: tournament_metrics::DamageLedger,
@@ -870,6 +931,9 @@ pub struct Scene {
     /// no ship can have come into view or left it, and the look is skipped.
     pub(crate) boxes: HashMap<(i64, i64, i64), Vec<SessionId>>,
     pub(crate) warped_last: bool,
+    pub(crate) ship_points: HashMap<SessionId, crate::crowd::view_changes::ViewPoint>,
+    pub(crate) wreck_views: crate::crowd::view_changes::ObjectViews,
+    pub(crate) asteroid_views: crate::crowd::view_changes::ObjectViews,
     /// What happened to ships while their motion was worked out (a ship dropped out of warp), to be told with the next call.
     backlog: Vec<Out>,
     /// The number the last lock of a ship in this scene was given (locks are listed in the order they were asked for).
@@ -987,6 +1051,7 @@ impl Scene {
     pub fn new(system: Arc<SolarSystem>) -> Self {
         Self {
             system,
+            collision_bodies: Default::default(),
             pilots: BTreeMap::new(),
             tournament: tournament::TournamentTracker::default(),
             tournament_metrics: tournament_metrics::DamageLedger::default(),
@@ -994,6 +1059,9 @@ impl Scene {
             entries: 0,
             boxes: HashMap::new(),
             warped_last: false,
+            ship_points: Default::default(),
+            wreck_views: Default::default(),
+            asteroid_views: Default::default(),
             backlog: Vec::new(),
             target_sequence: 0,
             npc_sequence: 0,
@@ -1260,7 +1328,7 @@ impl Scene {
     }
 
     pub(crate) fn notify(session: SessionId, name: &'static str, args: Vec<Value>) -> Out {
-        Out::Notify { session, name, id_type: "clientID", args }
+        Out::Notify { session, name, id_type: "clientID", args: args.into() }
     }
 
     /// What is told of a client-visible milestone of a warp.
@@ -1314,7 +1382,7 @@ impl Scene {
     }
 
     fn notify_charid(session: SessionId, name: &'static str, args: Vec<Value>) -> Out {
-        Out::Notify { session, name, id_type: "charid", args }
+        Out::Notify { session, name, id_type: "charid", args: args.into() }
     }
 }
 

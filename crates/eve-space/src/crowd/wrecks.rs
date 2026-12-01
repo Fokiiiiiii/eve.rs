@@ -27,7 +27,10 @@ impl Scene {
     /// Present a wreck on a client timeline later than the scene state time.
     pub(crate) fn place_wreck_at(&mut self, wreck: Wreck, now: i64, stamp_now: i64) -> Vec<Out> {
         let id = wreck.id;
-        self.wrecks.insert(id, wreck);
+        self.wreck_views.dirty.touch(id, wreck.position);
+        if let Some(old) = self.wrecks.insert(id, wreck) {
+            self.wreck_views.dirty.touch(id, old.position);
+        }
         let stamp = self.next_stamp(stamp_now);
         let Some(wreck) = self.wrecks.get(&id) else { return Vec::new() };
         let Ok(added) = payload::add_wreck(stamp, wreck, now) else { return Vec::new() };
@@ -115,7 +118,10 @@ impl Scene {
             expires_at: now + crate::wreck::WRECK_LIFETIME,
         };
         let id = wreck.id;
-        self.wrecks.insert(id, wreck);
+        self.wreck_views.dirty.touch(id, wreck.position);
+        if let Some(old) = self.wrecks.insert(id, wreck) {
+            self.wreck_views.dirty.touch(id, old.position);
+        }
         let stamp = self.next_stamp(now);
         let Some(wreck) = self.wrecks.get(&id) else { return Vec::new() };
         let Ok(added) = payload::add_wreck(stamp, wreck, now) else {
@@ -258,20 +264,30 @@ impl Scene {
     /// A view that moved into a box is sent its wrecks, and one that moved out is told they are gone.
     pub(crate) fn reconcile_wrecks(&mut self, now: i64) -> Vec<Out> {
         if self.wrecks.is_empty() {
+            self.wreck_views = Default::default();
             return Vec::new();
         }
+        let dirty = std::mem::take(&mut self.wreck_views.dirty);
+        self.wreck_views.observers.retain(|s, _| {
+            self.pilots.get(s).is_some_and(|p| p.bound)
+                || self.controlled_structures.get(s).is_some_and(|p| p.bound)
+        });
         let mut out = Vec::new();
         for observer in self.view_sessions() {
-            let seen: std::collections::BTreeSet<i64> =
-                self.wrecks.keys().copied().filter(|id| self.sees_wreck(observer, *id)).collect();
-            let should: std::collections::BTreeSet<i64> = self
-                .wrecks
-                .values()
-                .filter(|wreck| self.sees_place_of(observer, wreck))
-                .map(|wreck| wreck.id)
-                .collect();
-            let gone: Vec<i64> = seen.difference(&should).copied().collect();
-            let coming: Vec<i64> = should.difference(&seen).copied().collect();
+            let point = self.view_point(observer);
+            let moved = self.wreck_views.moved(observer, point);
+            let seen = |id| self.sees_wreck(observer, id);
+            let (gone, coming) = if moved {
+                object_changes(point, self.wrecks.values().map(|o| (o.id, o.position)), seen)
+            } else if let Some(ids) = dirty.for_view(point) {
+                object_changes(
+                    point,
+                    ids.iter().filter_map(|id| self.wrecks.get(id)).map(|o| (o.id, o.position)),
+                    seen,
+                )
+            } else {
+                continue;
+            };
             if !gone.is_empty() {
                 let stamp = self.next_stamp(now);
                 out.push(Self::update(observer, vec![payload::remove_ships(stamp, gone.iter().copied())]));
@@ -285,6 +301,8 @@ impl Scene {
                 if let Ok(added) = payload::add_wreck(stamp, wreck, now) {
                     self.set_sees_wreck(observer, id, true);
                     out.push(Self::update(observer, vec![added]));
+                } else {
+                    self.wreck_views.dirty.touch(id, self.wrecks[&id].position);
                 }
             }
         }

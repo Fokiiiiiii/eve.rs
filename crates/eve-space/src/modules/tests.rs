@@ -4152,7 +4152,7 @@ fn cloaking_device() -> Effect {
 fn cloak_notice(out: &Out) -> Option<(&'static str, Vec<Value>)> {
     match out {
         Out::Notify { name: "OnCloakModuleForceDeactivated", id_type, args, .. } => {
-            Some((id_type, args.clone()))
+            Some((id_type, args.to_vec()))
         }
         _ => None,
     }

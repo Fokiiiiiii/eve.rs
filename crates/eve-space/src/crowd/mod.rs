@@ -7,7 +7,9 @@
 mod abyssal_traces;
 mod asteroids;
 mod ships;
+pub(crate) mod view_changes;
 mod wrecks;
+use view_changes::object_changes;
 
 use std::collections::BTreeSet;
 
@@ -33,6 +35,9 @@ const MIN_JETTISON_DISTANCE: f64 = 50.0;
 impl Scene {
     /// Sets what a bound view sees before its first complete state.
     pub(crate) fn take_in_view(&mut self, session: SessionId) {
+        self.ship_points.remove(&session);
+        self.wreck_views.observers.remove(&session);
+        self.asteroid_views.observers.remove(&session);
         let order = self.in_entry_order();
         let seen: BTreeSet<SessionId> =
             order.into_iter().filter(|s| *s != session && self.visible_to(session, *s)).collect();

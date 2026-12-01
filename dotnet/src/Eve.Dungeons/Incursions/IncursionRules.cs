@@ -35,7 +35,10 @@ public static class IncursionRules
     public const int StateMobilizing = 1;
     public const int StateEstablished = 2;
 
-    /// <summary>The scene type of a staging system (the client's <c>taleConst.scenesTypes.staging</c>).</summary>
+    // Sansha system scene types on the map wire (the client's talecommon.const.scenesTypes).
+    public const int HeadquartersSceneType = 1;
+    public const int AssaultSceneType = 2;
+    public const int VanguardSceneType = 3;
     public const int StagingSceneType = 4;
 
     /// <summary>The reward group of a staging incursion (the client's <c>REWARD_SCOUT</c>, the reward table of the scout sites).</summary>

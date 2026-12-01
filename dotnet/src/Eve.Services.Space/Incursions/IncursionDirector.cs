@@ -168,49 +168,82 @@ public sealed class IncursionDirector
     public async Task<IReadOnlyList<JsonObject>> ReadActiveAsync(CancellationToken cancellationToken = default)
     {
         var rows = new List<JsonObject>();
+        var finalEncounters = new List<(long Instance, JsonObject Report)>();
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand(Q("""
-            SELECT id, staging_system_id, systems, phase, influence, reward_group_id, started_ms FROM {schema}.incursions
-            WHERE ended_ms IS NULL ORDER BY id
-            """), connection);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        await using (var command = Sql.Command(connection, null, Q("""
+            SELECT i.id, i.staging_system_id, i.systems, i.phase, i.influence, i.reward_group_id, i.started_ms,
+                   i.hq_system_id, i.vanguard_systems, i.assault_systems, mothership.instance_id
+            FROM {schema}.incursions i
+            LEFT JOIN {schema}.incursion_sites mothership ON mothership.incursion_id = i.id AND mothership.site_index = $1
+            WHERE i.ended_ms IS NULL ORDER BY i.id
+            """), MothershipIndex))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            var id = reader.GetInt64(0);
-            var staging = reader.GetInt32(1);
-            var systems = reader.GetFieldValue<int[]>(2);
-            var phase = IncursionRules.PhaseNamed(reader.GetString(3)) ?? IncursionPhase.Mobilized;
-            var startedMs = reader.GetInt64(6);
-            rows.Add(new JsonObject
+            while (await reader.ReadAsync(cancellationToken))
             {
-                ["taleID"] = id,
-                ["templateClassID"] = IncursionRules.TemplateClassId,
-                ["templateNameID"] = 0L,
-                ["stagingSolarSystemID"] = (long)staging,
-                ["aggressorFactionID"] = IncursionRules.AggressorFactionId,
-                ["state"] = (long)IncursionRules.StateOf(phase),
-                ["influence"] = reader.GetDouble(4),
-                // FILETIME of the influence's last change (the client's wallclock): the influence has not changed since the incursion began
-                ["lastUpdated"] = (startedMs + 11_644_473_600_000L) * 10_000L,
-                ["decayRate"] = 0d,
-                ["graceTime"] = 0d,
-                ["hasFinalEncounter"] = false,
-                ["effects"] = new JsonArray(),
-                ["rewardGroupID"] = reader.GetInt64(5),
-                ["incursedSystems"] = new JsonArray(systems.Select(system => (JsonNode)JsonValue.Create((long)system)!).ToArray()),
-                // only the staging system is a row of the systems in incursions: the other systems have no site yet to show
-                ["systems"] = new JsonArray(new JsonObject
+                var staging = reader.GetInt32(1);
+                var systems = reader.GetFieldValue<int[]>(2);
+                var phase = IncursionRules.PhaseNamed(reader.GetString(3)) ?? IncursionPhase.Mobilized;
+                var startedMs = reader.GetInt64(6);
+                var systemRows = new JsonArray(SystemRow(staging, IncursionRules.StagingSceneType));
+                if (!reader.IsDBNull(7))
                 {
-                    ["locationID"] = (long)staging,
-                    ["sceneType"] = (long)IncursionRules.StagingSceneType,
+                    systemRows.Add(SystemRow(reader.GetInt32(7), IncursionRules.HeadquartersSceneType));
+                }
+                foreach (var system in reader.GetFieldValue<int[]>(8))
+                {
+                    systemRows.Add(SystemRow(system, IncursionRules.VanguardSceneType));
+                }
+                foreach (var system in reader.GetFieldValue<int[]>(9))
+                {
+                    systemRows.Add(SystemRow(system, IncursionRules.AssaultSceneType));
+                }
+
+                var report = new JsonObject
+                {
+                    ["taleID"] = reader.GetInt64(0),
+                    ["templateClassID"] = IncursionRules.TemplateClassId,
                     ["templateNameID"] = 0L,
-                }),
-                ["hasChat"] = false,
-                ["chatAnnouncementMessageId"] = 0L,
-            });
+                    ["stagingSolarSystemID"] = (long)staging,
+                    ["aggressorFactionID"] = IncursionRules.AggressorFactionId,
+                    ["state"] = (long)IncursionRules.StateOf(phase),
+                    ["influence"] = reader.GetDouble(4),
+                    ["lastUpdated"] = (startedMs + 11_644_473_600_000L) * 10_000L,
+                    ["decayRate"] = 0d,
+                    ["graceTime"] = 0d,
+                    ["hasFinalEncounter"] = false,
+                    ["effects"] = new JsonArray(),
+                    ["rewardGroupID"] = reader.GetInt64(5),
+                    ["incursedSystems"] = new JsonArray(systems.Select(system => (JsonNode)JsonValue.Create((long)system)!).ToArray()),
+                    ["systems"] = systemRows,
+                    ["hasChat"] = false,
+                    ["chatAnnouncementMessageId"] = 0L,
+                };
+                rows.Add(report);
+                if (!reader.IsDBNull(10))
+                {
+                    finalEncounters.Add((reader.GetInt64(10), report));
+                }
+            }
+        }
+
+        if (finalEncounters.Count > 0)
+        {
+            var active = await _content.ReadActiveIdsAsync(connection, finalEncounters.Select(site => site.Instance).ToArray(), cancellationToken);
+            foreach (var (instance, report) in finalEncounters)
+            {
+                report["hasFinalEncounter"] = active.Contains(instance);
+            }
         }
         return rows;
     }
+
+    private static JsonObject SystemRow(int system, int sceneType) => new()
+    {
+        ["locationID"] = (long)system,
+        ["sceneType"] = (long)sceneType,
+        ["templateNameID"] = 0L,
+    };
 
     /// <summary>The loyalty points pending on each of the reward groups that a live incursion uses (<c>rewardMgr.GetDelayedRewardsByGroupIDs</c>).</summary>
     public async Task<IReadOnlyDictionary<long, long>> PendingLoyaltyPointsAsync(IReadOnlyList<long> rewardGroupIds, CancellationToken cancellationToken = default)
@@ -351,8 +384,9 @@ public sealed class IncursionDirector
         string phase, band;
         long startedMs;
         double influence;
+        // Site jobs for the same incursion must not make placement decisions concurrently.
         await using (var command = Sql.Command(context.Connection, context.Transaction,
-            Q("SELECT staging_system_id, hq_system_id, vanguard_systems, assault_systems, phase, band, started_ms, influence FROM {schema}.incursions WHERE id = $1 FOR SHARE"), due.IncursionId))
+            Q("SELECT staging_system_id, hq_system_id, vanguard_systems, assault_systems, phase, band, started_ms, influence FROM {schema}.incursions WHERE id = $1 FOR NO KEY UPDATE"), due.IncursionId))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             if (!await reader.ReadAsync(cancellationToken))
@@ -367,14 +401,14 @@ public sealed class IncursionDirector
         {
             return;
         }
-        var made = new Dictionary<int, (long Dungeon, double[] Origin)>();
+        var made = new HashSet<int>();
         await using (var existing = Sql.Command(context.Connection, context.Transaction,
-            Q("SELECT site_index, dungeon_id, origin_x, origin_y, origin_z FROM {schema}.incursion_sites WHERE incursion_id = $1"), due.IncursionId))
+            Q("SELECT site_index FROM {schema}.incursion_sites WHERE incursion_id = $1"), due.IncursionId))
         await using (var reader = await existing.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                made[reader.GetInt32(0)] = (reader.GetInt64(1), new[] { reader.GetDouble(2), reader.GetDouble(3), reader.GetDouble(4) });
+                made.Add(reader.GetInt32(0));
             }
         }
         var planned = new List<(int Index, IncursionSiteRole Role, int System, IReadOnlyList<long> Dungeons)>();
@@ -393,9 +427,12 @@ public sealed class IncursionDirector
         }
         foreach (var (index, role, system, dungeons) in planned)
         {
-            var (dungeon, origin) = made.TryGetValue(index, out var site)
-                ? site
-                : (dungeons[Pick(dungeons.Count)], RandomOrigin());
+            // A recorded slot is one encounter for this incursion. Content deduplicates only active instances.
+            if (made.Contains(index))
+            {
+                continue;
+            }
+            var (dungeon, origin) = (dungeons[Pick(dungeons.Count)], RandomOrigin());
             var start = await _sites.StartForSystemAsync(system, origin, dungeon, $"incursion:{due.IncursionId}:site:{index}", IncursionRules.MaximumLifetime,
                 context.Connection, context.Transaction, cancellationToken);
             if (start.InstanceId is not { } instance)
@@ -409,7 +446,7 @@ public sealed class IncursionDirector
                 """),
                 cancellationToken, due.IncursionId, index, dungeon, origin[0], origin[1], origin[2], instance, IncursionRules.NameOf(role), system);
         }
-        if (influence > 0 || made.ContainsKey(MothershipIndex) || !await HeadquartersDoneAsync(context, due.IncursionId, cancellationToken))
+        if (influence > 0 || made.Contains(MothershipIndex) || !await HeadquartersDoneAsync(context, due.IncursionId, cancellationToken))
         {
             return;
         }

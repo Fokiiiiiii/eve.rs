@@ -193,12 +193,7 @@ public sealed class IncursionDirectorTests
     {
         await using var rig = await IncursionRig.CreateAsync();
         await rig.RunDueAsync();
-        var readModel = new PersistenceIncursionAnomalyReadModel(
-            (_, _, _) => Task.FromResult<IReadOnlyList<ContentInstance>>([]),
-            (_, _) => Task.FromResult(new JsonObject()),
-            () => Start,
-            rig.Director.ReadActiveAsync);
-        var map = new IncursionAnomalyService("map", readModel.ReadIncursionsAsync, readModel.ReadAnomaliesAsync);
+        var map = MapService(rig);
 
         var report = Assert.IsType<PyList>(await map.CallAsync(WireCall("GetIncursionGlobalReport")));
         Assert.Equal(5, report.Items.Count);
@@ -210,8 +205,24 @@ public sealed class IncursionDirectorTests
         });
         var rowset = Assert.IsType<PyObject>(await map.CallAsync(WireCall("GetSystemsInIncursions")));
         var lines = Assert.IsType<PyList>(FieldsOf(rowset)["lines"]).Items;
-        Assert.Equal(5, lines.Count);
-        Assert.All(lines, line => Assert.Equal((long)IncursionRules.StagingSceneType, Int(Assert.IsType<PyList>(line).Items[1])));
+        var expectedSystems = new List<(long System, long Scene)>();
+        foreach (var row in await rig.ReadActiveAsync())
+        {
+            foreach (var site in await rig.SitesOfAsync(row["taleID"]!.GetValue<long>()))
+            {
+                expectedSystems.Add((site.System, site.Role switch
+                {
+                    "headquarters" => 1,
+                    "assault" => 2,
+                    "vanguard" => 3,
+                    "staging" => 4,
+                    _ => throw new InvalidOperationException($"Unexpected role {site.Role}"),
+                }));
+            }
+        }
+        var reportedSystems = lines.Select(line => Assert.IsType<PyList>(line).Items)
+            .Select(fields => (System: Int(fields[0]), Scene: Int(fields[1])));
+        Assert.Equal(expectedSystems.Distinct().OrderBy(row => row.System), reportedSystems.OrderBy(row => row.System));
 
         rig.Advance(IncursionRules.MaximumLifetime + TimeSpan.FromMinutes(1));
         await rig.RunDueAsync();
@@ -243,6 +254,53 @@ public sealed class IncursionDirectorTests
         var after = (await rig.ReadActiveAsync()).Single(r => r["taleID"]!.GetValue<long>() == tale);
         Assert.Equal(1.0 - 1.0 / total, after["influence"]!.GetValue<double>(), 9);
         Assert.Equal((long)IncursionRules.StateEstablished, after["state"]!.GetValue<long>());
+    }
+
+    [PgFact]
+    public async Task Reevaluating_sites_does_not_spawn_another_dungeon_in_a_cleared_slot()
+    {
+        await using var rig = await IncursionRig.CreateAsync();
+        await rig.RunDueAsync();
+        var row = (await rig.ReadActiveAsync()).First();
+        long tale = row["taleID"]!.GetValue<long>();
+        var sites = await rig.SitesOfAsync(tale);
+        var cleared = sites.First(site => site.Role == "staging");
+        var activeBefore = await rig.Content.ActiveByKindAsync(DungeonWaveDirector.Kind);
+        Assert.Contains(activeBefore, site => site.Id == cleared.Instance);
+
+        await rig.CompleteAsync(cleared.Instance);
+
+        Assert.Equal(sites, await rig.SitesOfAsync(tale));
+        var activeAfter = await rig.Content.ActiveByKindAsync(DungeonWaveDirector.Kind);
+        Assert.Equal(activeBefore.Select(site => site.Id).Where(id => id != cleared.Instance), activeAfter.Select(site => site.Id));
+    }
+
+    [PgFact]
+    public async Task The_map_reports_a_final_encounter_only_while_the_mothership_dungeon_is_active()
+    {
+        await using var rig = await IncursionRig.CreateAsync();
+        await rig.RunDueAsync();
+        var map = MapService(rig);
+        var row = (await rig.ReadActiveAsync()).First(r => rig.BandOf(r) == IncursionBand.NullSec);
+        long tale = row["taleID"]!.GetValue<long>();
+        Assert.False(await HasFinalEncounterAsync());
+
+        foreach (var site in await rig.SitesOfAsync(tale))
+        {
+            await rig.CompleteAsync(site.Instance);
+        }
+        var mothership = (await rig.SitesOfAsync(tale)).Single(site => site.Role == "mothership");
+        Assert.True(await HasFinalEncounterAsync());
+
+        await rig.FailDungeonAsync(mothership.Instance);
+        Assert.False(await HasFinalEncounterAsync());
+
+        async Task<bool> HasFinalEncounterAsync()
+        {
+            var report = Assert.IsType<PyList>(await map.CallAsync(WireCall("GetIncursionGlobalReport")));
+            var fields = report.Items.Select(FieldsOf).Single(fields => Int(fields["taleID"]) == tale);
+            return Assert.IsType<PyBool>(fields["hasFinalEncounter"]).Value;
+        }
     }
 
     [PgFact]
@@ -299,6 +357,16 @@ public sealed class IncursionDirectorTests
     }
 
     private static ServiceCall WireCall(string method) => new() { Method = method, Args = [], Session = new ClientSession(new DiscardingSink()) };
+
+    private static IncursionAnomalyService MapService(IncursionRig rig)
+    {
+        var readModel = new PersistenceIncursionAnomalyReadModel(
+            (_, _, _) => Task.FromResult<IReadOnlyList<ContentInstance>>([]),
+            (_, _) => Task.FromResult(new JsonObject()),
+            () => Start,
+            rig.Director.ReadActiveAsync);
+        return new IncursionAnomalyService("map", readModel.ReadIncursionsAsync, readModel.ReadAnomaliesAsync);
+    }
 
     private static Dictionary<string, PyValue> FieldsOf(PyValue entry) =>
         Assert.IsType<PyDict>(Assert.IsType<PyObject>(entry).Args).Entries.ToDictionary(pair => Assert.IsType<PyStr>(pair.Key).Value, pair => pair.Value);
@@ -472,6 +540,14 @@ public sealed class IncursionDirectorTests
         public async Task<IReadOnlyList<JsonObject>> ReadActiveAsync() => await Director.ReadActiveAsync();
 
         public async Task<int> CountSitesAsync() => (await Content.ActiveByKindAsync(DungeonWaveDirector.Kind)).Count;
+
+        public async Task FailDungeonAsync(long instanceId)
+        {
+            await using var connection = await _source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            Assert.True(await Content.FailAsync(connection, transaction, instanceId));
+            await transaction.CommitAsync();
+        }
 
         /// <summary>The sites of an incursion as the director recorded them: their role, their dungeon instance and their system.</summary>
         public async Task<List<SiteRow>> SitesOfAsync(long incursionId)

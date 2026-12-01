@@ -295,6 +295,25 @@ public sealed class ContentRuntime
         return true;
     }
 
+    /// <summary>Returns the IDs still active among the requested instances, without reading their payloads.</summary>
+    public async Task<HashSet<long>> ReadActiveIdsAsync(NpgsqlConnection connection, long[] instanceIds, CancellationToken cancellationToken = default)
+    {
+        var active = new HashSet<long>();
+        if (instanceIds.Length == 0)
+        {
+            return active;
+        }
+
+        await using var command = Sql.Command(connection, null,
+            Q("SELECT id FROM {schema}.instances WHERE id = ANY($1) AND state = 'active'"), instanceIds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            active.Add(reader.GetInt64(0));
+        }
+        return active;
+    }
+
     /// <summary>Loads the active instances of a kind in the caller's transaction without locking them.</summary>
     public async Task<IReadOnlyList<ContentInstance>> ActiveByKindReadOnlyAsync(
         NpgsqlConnection connection,

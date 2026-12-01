@@ -68,14 +68,15 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         CancellationToken cancellationToken) =>
         TransitionEventWriter?.Invoke(connection, transaction, transition, cancellationToken) ?? Task.CompletedTask;
 
-    public async Task<SpaceTransition> UndockAsync(long characterId, CancellationToken cancellationToken = default)
+    public async Task<SpaceTransition> UndockAsync(long characterId, CancellationToken cancellationToken = default, long? expectedShipId = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
-        if (await characters.GetAsync(characterId, cancellationToken) is not { ShipId: { } shipId } character
-            || await items.GetAsync(shipId, cancellationToken) is not { } ship || ship.OwnerId != characterId)
+        if (await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken) is not { ShipId: { } shipId } character
+            || (expectedShipId.HasValue && shipId != expectedShipId.Value)
+            || await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship || ship.OwnerId != characterId)
         {
             return SpaceTransition.Refused("NO_SHIP");
         }

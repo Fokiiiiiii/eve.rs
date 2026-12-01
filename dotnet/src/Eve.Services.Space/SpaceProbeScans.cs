@@ -248,7 +248,7 @@ public sealed class SpaceProbeScans
 
     /// <summary>
     /// <c>RequestScans(probes)</c>: the probes the pilot has idle in the system (the client's dict of probe id to probe) are moved to where they are and scan. Answers
-    /// none, as the reference does; nothing is scanned when no probe is idle or a scan is running (the client does not ask then).
+    /// none when a scan is running or has started. A request without an idle probe must fail before the client marks itself as scanning.
     /// </summary>
     public async ValueTask<PyValue> RequestScansAsync(ClientSession session, PyValue asking, CancellationToken cancellationToken)
     {
@@ -266,7 +266,7 @@ public sealed class SpaceProbeScans
         var chosen = asked.Keys.Where(id => own.TryGetValue(id, out var record) && record.State == IdleState).OrderBy(id => id).ToList();
         if (chosen.Count == 0)
         {
-            return PyNone.Instance;
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Activate a probe before starting a scan.")));
         }
 
         var launcher = await _ships.OnlineProbeLauncherAsync(character, shipId, cancellationToken);

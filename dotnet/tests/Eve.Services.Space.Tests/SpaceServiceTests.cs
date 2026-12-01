@@ -1173,6 +1173,55 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Undock_with_a_stale_ship_id_leaves_the_active_ship_docked()
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var _ = rig;
+        var oid = await rig.BindShipAsync(session);
+        var stale = (await rig.Ships.GrantAsync(character.CharacterId, 601, 1, singleton: true))!.Single().After.Id;
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.ShipCallAsync(session, "Undock", oid, new PyLong(stale), PyBool.False));
+
+        Assert.Equal("ShipNotInHangar", error.Error.UserErrorMessage);
+        Assert.Empty(rig.Sim.Heard.OfType<SimEnter>());
+        // A ship change after the RPC's preflight must also be caught by the inventory transaction.
+        Assert.Null((await rig.Ships.UndockAsync(character.CharacterId, expectedShipId: stale)).Moved);
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(character.ShipId))!.LocationId);
+        Assert.Equal(Rig.Station, session.GetInt("stationid"));
+        Assert.Equal(PyNone.Instance, await rig.ShipCallAsync(session, "Undock", oid, new PyLong(character.ShipId), PyBool.False));
+        Assert.True(rig.Space.IsInSpace(session));
+    }
+
+    [PgFact]
+    public async Task Assembling_in_space_splits_one_owned_cargo_hull_and_leaves_the_station_hangar_alone()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.UseShipInventoryService();
+        var character = await rig.NewCharacterAsync(shipTypeId: 20185); // Charon
+        var session = await rig.SessionAsync(character);
+        var hangar = (await rig.Ships.GrantAsync(character.CharacterId, 672, 3, singleton: false))!.Single().After;
+        Item cargo;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            cargo = await rig.Items.MoveStackAsync(connection, transaction, hangar, 2, character.CharacterId, character.ShipId, CharacterShips.CargoFlag);
+            await transaction.CommitAsync();
+        }
+        await InSpaceAsync(rig, session);
+        var oid = await rig.BindShipInSpaceAsync(session);
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.ShipCallAsync(session, "AssembleShip", oid, new PyList([new PyLong(hangar.Id)])));
+        Assert.True(refusal.Error.IsUserError);
+        var result = await rig.ShipCallAsync(session, "AssembleShip", oid, new PyList([new PyLong(cargo.Id)]));
+        var assembled = (await rig.Items.GetAsync(Id(result)))!;
+        Assert.True(assembled.Singleton);
+        Assert.Equal((character.ShipId, CharacterShips.CargoFlag), (assembled.LocationId, assembled.Flag));
+        Assert.NotEqual(cargo.Id, assembled.Id);
+        Assert.Equal(1, (await rig.Items.GetAsync(cargo.Id))!.Quantity);
+        Assert.False((await rig.Items.GetAsync(hangar.Id))!.Singleton);
+    }
+
+    [PgFact]
     public async Task The_ship_service_binds_to_the_station_the_character_is_at_and_to_no_other_place()
     {
         var (rig, _, session) = await DockedAsync();
@@ -3897,7 +3946,7 @@ public class SpaceServiceTests
     }
 
     [PgFact]
-    public async Task A_dock_returns_nothing_for_an_accepted_command_and_when_it_is_refused()
+    public async Task A_dock_returns_nothing_on_acceptance_and_a_user_error_for_a_simulation_refusal()
     {
         using var timers = CooldownElapsedTimers();
         var (rig, _, session) = await DockedAsync(localTimers: timers);
@@ -3911,8 +3960,33 @@ public class SpaceServiceTests
         Assert.Equal(Describe(new SimCommand((ulong)session.SessionId, SimCommands.Dock, [Rig.Station])), Describe(rig.Sim.Heard.Last()));
 
         rig.Sim.DockAnswer = new CommandReply(false, 0, "STATION_NOT_FOUND");
-        Assert.Equal(PyNone.Instance, await rig.BeyonceCallAsync(session, "CmdDock", oid, new PyInt((int)Rig.Station), new PyLong(1)));
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.BeyonceCallAsync(session, "CmdDock", oid, new PyLong(Rig.Station), new PyLong(session.GetInt("shipid")!.Value)));
+        Assert.Equal("DockingRequestDenied", error.Error.UserErrorMessage);
         Assert.True(rig.Space.IsInSpace(session), "a refused docking leaves the ship where it is");
+    }
+
+    [Fact]
+    public async Task Station_dock_reports_simulation_refusals_and_a_lost_link_and_can_be_retried()
+    {
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        Task<PyValue> Dock() => space.RequestStationDockAsync(1, Rig.Station, CancellationToken.None);
+        foreach (var reason in new[] { "IMMOBILE", "DOCKING_BLOCKED", "DOCKING_DISRUPTED", "UNKNOWN" })
+        {
+            sim.DockAnswer = new CommandReply(false, 0, reason);
+            var error = await Assert.ThrowsAsync<MachoWrappedException>(Dock);
+            Assert.Equal("DockingRequestDenied", error.Error.UserErrorMessage);
+            var values = (PyDict)((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items[1];
+            var entry = Assert.Single(values.Entries);
+            Assert.Equal("reason", JsSemantics.StringValue(entry.Key));
+            Assert.False(string.IsNullOrWhiteSpace(JsSemantics.StringValue(entry.Value)));
+        }
+        sim.IsConnected = false;
+        Assert.Equal("CustomNotify", (await Assert.ThrowsAsync<MachoWrappedException>(Dock)).Error.UserErrorMessage);
+        sim.IsConnected = true;
+        sim.DockAnswer = new CommandReply(true, 0, null);
+        Assert.Equal(PyNone.Instance, await Dock());
     }
 
     [PgFact]

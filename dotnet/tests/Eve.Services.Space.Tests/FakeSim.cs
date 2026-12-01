@@ -619,6 +619,8 @@ internal sealed class FakeSim : ISimulation
 
     public Task<CommandReply> CommandAsync(ulong sessionId, byte code, double[] args, CancellationToken cancellationToken = default)
     {
+        if (code == SimCommands.Dock && !IsConnected)
+            throw new SimUnavailableException("the simulation is not running");
         Heard.Enqueue(new SimCommand(sessionId, code, args));
         if (code == SimCommands.DirectionalScan)
         {

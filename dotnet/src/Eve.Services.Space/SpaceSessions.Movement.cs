@@ -19,7 +19,6 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceSessions
 {
-    /// <summary>Asks the simulation to dock the ship; the answer to the client's call is the time the docking was accepted, or nothing when it was not.</summary>
     /// <summary>Told after a pilot has docked (the mission runtime's courier delivery); null when nothing listens.</summary>
     public Func<long, long, CancellationToken, Task>? PilotDocked { get; set; }
 
@@ -47,9 +46,14 @@ public sealed partial class SpaceSessions
         {
             throw MovementRefused(policy, "dock");
         }
+        return await RequestStationDockAsync(id, stationId, cancellationToken);
+    }
+
+    internal async Task<PyValue> RequestStationDockAsync(ulong sessionId, long stationId, CancellationToken cancellationToken)
+    {
         try
         {
-            var reply = await _sim.CommandAsync(id, SimCommands.Dock, [stationId], cancellationToken);
+            var reply = await _sim.CommandAsync(sessionId, SimCommands.Dock, [stationId], cancellationToken);
             if (reply.Accepted)
             {
                 return None;
@@ -64,13 +68,23 @@ public sealed partial class SpaceSessions
             {
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You cannot dock while a module that prevents docking is active.")));
             }
-            _log?.Invoke($"docking of session {session.SessionId} at {stationId} refused: {reply.Reason}");
+            _log?.Invoke($"docking of session {sessionId} at {stationId} refused: {reply.Reason}");
+            throw DockingRequestDenied(reply.Reason switch
+            {
+                "IMMOBILE" => "Your ship is immobilized.",
+                "DOCKING_BLOCKED" => "Your ship is temporarily blocked from docking.",
+                "DOCKING_DISRUPTED" => "Your ship's docking has been disrupted.",
+                "JUMPING" => "You cannot dock during a jump.",
+                "IN_WARP" => "You cannot dock while in warp.",
+                "STATION_NOT_FOUND" => "The station is unavailable.",
+                _ => "Unable to dock right now. Try again in a moment.",
+            });
         }
         catch (SimUnavailableException error)
         {
-            _log?.Invoke($"docking of session {session.SessionId}: {error.Message}");
+            _log?.Invoke($"docking of session {sessionId}: {error.Message}");
+            throw Notify("Space is not available right now. Try again in a moment.");
         }
-        return None;
     }
 
     /// <summary>Called after the simulation accepts a character's warp command.</summary>

@@ -185,18 +185,20 @@ public sealed partial class ShipService(
     };
 
     /// <summary>
-    /// <c>AssembleShip(itemIDs, name=, subSystems=)</c> on the station's ship moniker (<c>invItemFunctions.AssembleShip</c>): the packaged ships of the hangar become
-    /// assembled, and a Strategic Cruiser takes the subsystems the client chose (the reference's rules: <see cref="CharacterShips.AssembleAsync"/>). Answers the id of
-    /// the ship assembled, a list of their ids for several, or None when none was. The name is given to a single ship only.
+    /// <c>AssembleShip(itemIDs, name=, subSystems=)</c>: packaged ships in the hangar or the active ship's cargo become
+    /// assembled. Strategic Cruisers require a hangar and a valid subsystem selection. Returns the assembled id or list of ids.
+    /// If nothing could be assembled, a station call returns None and a cargo call reports the refusal.
     /// </summary>
     [Method("AssembleShip")]
     public async ValueTask<PyValue> AssembleShip(ServiceCall call)
     {
-        if (ships is null || rowOf is null || !_binding.Owns(call) || call.Session.CharacterId is not { } character
-            || call.Session.GetInt("stationid") is not { } station)
+        if (ships is null || rowOf is null || !_binding.Owns(call) || call.Session.CharacterId is not { } character)
         {
             return None;
         }
+        var station = call.Session.GetInt("stationid");
+        if ((station ?? space.ShipIdOf(call.Session)) is not { } location)
+            return None;
         var shipIds = SpaceDrones.IdsOf(call.Arg(0));
         var subsystemIds = SpaceDrones.IdsOf(call.Kwarg("subSystems") ?? call.Arg(2));
         var name = (call.Kwarg("name") ?? call.Arg(1)) switch
@@ -204,7 +206,9 @@ public sealed partial class ShipService(
             var text when Eve.Macho.JsSemantics.StringValue(text) is not null => Eve.Macho.JsSemantics.StringValue(text)!,
             _ => null,
         };
-        var changes = await ships.AssembleAsync(character, station, shipIds, subsystemIds, shipIds.Count == 1 ? name : null, call.Cancellation);
+        var changes = await ships.AssembleAsync(character, location, shipIds, subsystemIds, shipIds.Count == 1 ? name : null, call.Cancellation, inShipCargo: station is null);
+        if (station is null && changes.Count == 0)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("No selected ship can be assembled in your cargo hold. Check the hull and available space.")));
         var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
         foreach (var changed in changes)
         {
@@ -380,8 +384,14 @@ public sealed partial class ShipService(
     /// <summary>The client call <c>Board(shipID, oldShipID)</c> used by its active-ship switch.</summary>
     /// <summary>The client call <c>LeaveShip(shipID)</c> returns the capsule made active by the session.</summary>
     [Method("Undock")]
-    public async ValueTask<PyValue> Undock(ServiceCall call) =>
-        _binding.Owns(call) ? await space.UndockAsync(call.Session, call.BoundObjectId, call.Cancellation, call.Arg(1).Equals(PyBool.True)) : None;
+    public async ValueTask<PyValue> Undock(ServiceCall call)
+    {
+        if (!_binding.Owns(call))
+            return None;
+        if (IdOf(call.Arg(0)) is not { } shipId || shipId <= 0)
+            throw MachoErrors.ThrowUserError("ShipNotInHangar");
+        return await space.UndockAsync(call.Session, call.BoundObjectId, call.Cancellation, call.Arg(1).Equals(PyBool.True), shipId);
+    }
 
     /// <summary><c>Board(shipID, currentShipID)</c>: selects an owned ship in the station hangar.</summary>
     [Method("Board")]

@@ -5,8 +5,7 @@ using Eve.Inventory;
 namespace Eve.Ships;
 
 /// <summary>
-/// <c>AssembleShip</c>: a packaged ship in a station's hangar becomes an assembled one, and a Strategic Cruiser takes the subsystems that complete it
-/// <c>invItemFunctions.AssembleShip</c>). The subsystems and the assembly are one transaction per ship.
+/// <c>AssembleShip</c>: assemble a packaged hull in place. In a station hangar a Strategic Cruiser takes its subsystems in the same transaction.
 /// </summary>
 public sealed partial class CharacterShips
 {
@@ -15,16 +14,16 @@ public sealed partial class CharacterShips
     public const int ShipNameMaxLength = 32;
 
     /// <summary>
-    /// Assembles the ships of the character that are packaged in its hangar at <paramref name="stationId"/>. Ships that cannot be assembled are left out (the
+    /// Assembles the character's packaged ships in the hangar or active cargo hold at <paramref name="locationId"/>. Ships that cannot be assembled are left out (the
     /// reference leaves them out, and logs why). Answers what changed of each ship that was assembled, in the order asked.
     /// </summary>
     public async Task<IReadOnlyList<ShipChanged>> AssembleAsync(
-        long characterId, long stationId, IReadOnlyList<long> shipIds, IReadOnlyList<long> subsystemIds, string? name, CancellationToken cancellationToken = default)
+        long characterId, long locationId, IReadOnlyList<long> shipIds, IReadOnlyList<long> subsystemIds, string? name, CancellationToken cancellationToken = default, bool inShipCargo = false)
     {
         var changes = new List<ShipChanged>();
         foreach (var shipId in shipIds.Distinct())
         {
-            if (await AssembleOneAsync(characterId, stationId, shipId, subsystemIds, name, cancellationToken) is { } changed)
+            if (await AssembleOneAsync(characterId, locationId, shipId, subsystemIds, name, inShipCargo, cancellationToken) is { } changed)
             {
                 changes.Add(changed);
             }
@@ -33,14 +32,14 @@ public sealed partial class CharacterShips
     }
 
     private async Task<ShipChanged?> AssembleOneAsync(
-        long characterId, long stationId, long shipId, IReadOnlyList<long> subsystemIds, string? name, CancellationToken cancellationToken)
+        long characterId, long locationId, long shipId, IReadOnlyList<long> subsystemIds, string? name, bool inShipCargo, CancellationToken cancellationToken)
     {
         var before = await LoadShipAsync(characterId, shipId, cancellationToken);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
         if (await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship
-            || ship.OwnerId != characterId || ship.LocationId != stationId || ship.Flag != ItemFlags.Hangar || ship.Singleton)
+            || ship.OwnerId != characterId || ship.LocationId != locationId || ship.Flag != (inShipCargo ? CargoFlag : ItemFlags.Hangar) || ship.Singleton)
         {
             return null;
         }
@@ -50,16 +49,30 @@ public sealed partial class CharacterShips
             return null;
         }
 
+        if (inShipCargo)
+        {
+            if (shipType.GroupId == StrategicCruisers.GroupId
+                || await LoadSelectedShipAsync(characterId, null, cancellationToken, settleTraining: false) is not { } carrier
+                || carrier.Ship.Id != locationId || carrier.Ship.Flag != InSpaceFlag || carrier.Ship.LocationId != carrier.Character.SolarSystemId
+                || CapacityAttributeOf(CargoFlag) is not { } capacityAttribute)
+                return null;
+            var volume = ItemVolumeOf(shipType);
+            var extraVolume = volume - ItemVolumes.Packaged(ship.TypeId, shipType.GroupId, volume);
+            var cargo = (await items.InContainerAsync(locationId, cancellationToken)).Where(item => item.Flag == CargoFlag);
+            if (await VolumeOfAsync(cargo, cancellationToken) + extraVolume > carrier.World.Get(locationId, capacityAttribute) + RoomTolerance)
+                return null;
+        }
+
         // FitShips assembles one hull from a packaged stack. Split exactly one hull in this
         // transaction so changing its packaging state cannot consume the other hulls.
         var assemblyShip = ship.Quantity > 1
-            ? await items.MoveStackAsync(connection, transaction, ship, 1, characterId, stationId, ship.Flag, cancellationToken)
+            ? await items.MoveStackAsync(connection, transaction, ship, 1, characterId, locationId, ship.Flag, cancellationToken)
             : ship;
 
         var plan = new List<(Item Subsystem, int Flag)>();
         if (shipType.GroupId == StrategicCruisers.GroupId)
         {
-            if (await PlanSubsystemsAsync(connection, transaction, characterId, stationId, assemblyShip, subsystemIds, cancellationToken) is not { } chosen)
+            if (await PlanSubsystemsAsync(connection, transaction, characterId, locationId, assemblyShip, subsystemIds, cancellationToken) is not { } chosen)
             {
                 return null;
             }

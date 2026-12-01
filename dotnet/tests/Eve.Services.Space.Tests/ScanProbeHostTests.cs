@@ -648,6 +648,29 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
+    public async Task Analyze_without_an_idle_probe_refuses_before_the_client_marks_a_scan_and_allows_retry()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, _, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
+        var probe = (await rig.Probes.GetAsync(Assert.Single(Placed(rig)).ProbeId))!;
+        await rig.Probes.SaveAsync(probe with { State = 0 });
+        Events.Of(session);
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.ProbeScans.RequestScansAsync(session, PyNone.Instance, CancellationToken.None).AsTask());
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        Assert.Equal(0, (await rig.Probes.GetAsync(probe.ProbeId))!.State);
+        session.RunAfterResponse();
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+
+        await rig.Probes.SaveAsync(probe);
+        await rig.ProbeScans.RequestScansAsync(session, ScanRequest((probe.ProbeId, probe.Position.ToArray(), 1)), CancellationToken.None);
+        session.RunAfterResponse();
+        Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+    }
+
+    [PgFact]
     public async Task A_second_scan_asked_while_one_runs_is_not_started_and_a_probe_that_is_not_idle_is_left_out()
     {
         await using var rig = await Rig.CreateAsync();

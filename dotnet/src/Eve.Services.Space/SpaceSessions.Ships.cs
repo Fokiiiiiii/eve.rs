@@ -28,8 +28,8 @@ public sealed partial class SpaceSessions
     /// Sends the session's ship out of its station. The client is told in the order the reference tells it (the ship moved, the objects
     /// bound to the station let go, the session changed, the undocking protection started). The bound call answers None.
     /// </summary>
-    public Task<PyValue> UndockAsync(ClientSession session, string? boundObjectId, CancellationToken cancellationToken, bool ignoreContraband = false) =>
-        UndockFromAsync(session, "stationid", boundObjectId, cancellationToken, ignoreContraband);
+    public Task<PyValue> UndockAsync(ClientSession session, string? boundObjectId, CancellationToken cancellationToken, bool ignoreContraband = false, long? requestedShipId = null) =>
+        UndockFromAsync(session, "stationid", boundObjectId, cancellationToken, ignoreContraband, requestedShipId);
 
     /// <summary>
     /// The undock from the station or the structure the session is in (<paramref name="placeKey"/> names which): the same ship, simulation and session
@@ -53,7 +53,7 @@ public sealed partial class SpaceSessions
         }
     }
 
-    private async Task<PyValue> UndockFromAsync(ClientSession session, string placeKey, string? boundObjectId, CancellationToken cancellationToken, bool ignoreContraband = false)
+    private async Task<PyValue> UndockFromAsync(ClientSession session, string placeKey, string? boundObjectId, CancellationToken cancellationToken, bool ignoreContraband = false, long? requestedShipId = null)
     {
         if (session.CharacterId is not { } characterId || session.GetInt(placeKey) is not { } placeId || IsInSpace(session))
         {
@@ -66,7 +66,8 @@ public sealed partial class SpaceSessions
         {
             throw Notify("Space is not available right now. Try again in a moment.");
         }
-        if (await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot)
+        if (await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot
+            || (requestedShipId.HasValue && snapshot.Ship.Id != requestedShipId.Value))
         {
             throw MachoErrors.ThrowUserError("ShipNotInHangar");
         }
@@ -93,7 +94,7 @@ public sealed partial class SpaceSessions
         Pilot? pilot = null;
 
         var transition = await _transitions.ExecuteAsync(
-            token => _ships.UndockAsync(characterId, token),
+            token => _ships.UndockAsync(characterId, token, snapshot.Ship.Id),
             result => result.Moved is not null,
             async (result, token) =>
             {

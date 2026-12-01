@@ -20,13 +20,19 @@ public sealed partial class CorporationStore
     private const long VoteFiletimeEpoch = 116444736000000000L;
     private const long VoteTicksPerDay = 864_000_000_000L;
     private const string VoteCaseColumns = "id,corporation_id,creator_id,vote_case_text,description,vote_type,options_payload,option_count,parameter,parameter1,parameter2,start_filetime,end_filetime,sanction_in_effect,sanction_expires_filetime";
+    private static readonly AsyncLocal<List<(long CorporationId,long VoteCaseId)>?> PendingVoteResolutions = new();
+
+    public event Action<long,long>? VoteCaseResolved;
 
     public sealed record CorporationVoteCase(long VoteCaseId,long CorporationId,long CreatorId,string VoteCaseText,
         string Description,int VoteType,byte[] OptionsMarshal,int OptionCount,long? Parameter,long? Parameter1,long? Parameter2,
-        long StartDateTime,long EndDateTime,bool SanctionInEffect,long SanctionExpires);
+        long StartDateTime,long EndDateTime,bool SanctionInEffect,long SanctionExpires)
+    {
+        public decimal[]? OptionWeights { get; init; }
+    }
     public sealed record CorporationVoteBallot(long ShareholderId,long OptionId,long VotingPower,long CreatedMs);
     public sealed record CorporationVoteSanction(long VoteCaseId,long CorporationId,int VoteType,long? Parameter,
-        long? Parameter1,long? Parameter2,bool InEffect,long Expires);
+        long? Parameter1,long? Parameter2,bool InEffect,long Expires,long? TimeActedUpon,long? TimeRescinded);
 
     public long VoteNowFiletime => checked(VoteFiletimeEpoch + _now() * 10_000L);
 
@@ -157,14 +163,34 @@ public sealed partial class CorporationStore
         return cases;
     }
 
-    public async Task<CorporationVoteCase?> VoteCaseAsync(long corporationId,long voteCaseId,long actorId,CancellationToken token = default)
+    public async Task<CorporationVoteCase?> VoteCaseAsync(long corporationId,long voteCaseId,long actorId,
+        CancellationToken token = default,bool includeOptionWeights = false)
     {
         await ResolveExpiredVotesAsync(corporationId,actorId,token);
         if (!await CanViewVotesAsync(corporationId,actorId,token)) return null;
         await using var connection = await _source.OpenConnectionAsync(token);
-        await using var command = Command(connection,null,$"SELECT {VoteCaseColumns} FROM {_schema}.vote_cases WHERE corporation_id=$1 AND id=$2",corporationId,voteCaseId);
+        // Votes closed before snapshots were introduced only have their recorded cast weights.
+        var optionWeights = includeOptionWeights ? $"""
+            , (SELECT COALESCE(r.option_weights,ARRAY(
+                SELECT COALESCE(tally.weight,0)
+                FROM generate_series(0,v.option_count-1) AS options(option_id)
+                LEFT JOIN (
+                    SELECT b.option_id,SUM(b.voting_power) AS weight
+                    FROM {_schema}.vote_ballots b WHERE b.vote_case_id=v.id GROUP BY b.option_id
+                ) tally USING(option_id)
+                ORDER BY options.option_id
+            )) FROM {_schema}.vote_case_resolutions r WHERE r.vote_case_id=v.id)
+            """ : "";
+        await using var command = Command(connection,null,$"""
+            SELECT {VoteCaseColumns}{optionWeights}
+            FROM {_schema}.vote_cases v WHERE corporation_id=$1 AND id=$2
+            """,corporationId,voteCaseId);
         await using var reader = await command.ExecuteReaderAsync(token);
-        return await reader.ReadAsync(token) ? ReadVoteCase(reader) : null;
+        if (!await reader.ReadAsync(token)) return null;
+        var vote = ReadVoteCase(reader);
+        return includeOptionWeights && !reader.IsDBNull(15)
+            ? vote with { OptionWeights = reader.GetFieldValue<decimal[]>(15) }
+            : vote;
     }
 
     public Task<CorporationVoteBallot?> VoteBallotAsync(long corporationId,long voteCaseId,long actorId,CancellationToken token = default) =>
@@ -253,29 +279,32 @@ public sealed partial class CorporationStore
 
     public async Task<IReadOnlyList<CorporationVoteSanction>> VoteSanctionedActionsAsync(long corporationId,long actorId,CancellationToken token = default)
     {
-        var cases = await VoteCasesAsync(corporationId,actorId,token);
-        var now = VoteNowFiletime;
+        await ResolveExpiredVotesAsync(corporationId,actorId,token);
+        if (!await CanViewVotesAsync(corporationId,actorId,token)) return [];
         var actions = new List<CorporationVoteSanction>();
         await using var connection = await _source.OpenConnectionAsync(token);
-        foreach (var vote in cases.Where(vote => vote.EndDateTime <= now &&
-                     vote.VoteType is VoteCreateShares or VoteExpelMember or VoteUnlockBlueprint))
+        await using var command = Command(connection,null,$"""
+            SELECT v.id,v.vote_type,COALESCE(v.parameter,0),COALESCE(v.parameter1,0),COALESCE(v.parameter2,0),
+                   v.sanction_in_effect,v.sanction_expires_filetime,v.sanctioned_filetime,v.sanction_rescinded_filetime
+            FROM {_schema}.vote_cases v
+            JOIN {_schema}.vote_case_resolutions r ON r.vote_case_id=v.id AND r.corporation_id=v.corporation_id
+            WHERE v.corporation_id=$1 AND v.end_filetime<=$2 AND r.winning_option_id=0 AND r.passed
+              AND (v.vote_type IN ({VoteCreateShares},{VoteExpelMember},{VoteUnlockBlueprint})
+                   OR (v.vote_type={VoteLockBlueprint} AND v.sanctioned_filetime IS NOT NULL))
+            ORDER BY v.id DESC
+            """,corporationId,VoteNowFiletime);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
         {
-            await using var resolution = Command(connection,null,$"""
-                SELECT winning_option_id,passed
-                FROM {_schema}.vote_case_resolutions
-                WHERE vote_case_id=$1 AND corporation_id=$2
-                """,vote.VoteCaseId,corporationId);
-            await using var reader = await resolution.ExecuteReaderAsync(token);
-            if (!await reader.ReadAsync(token) || reader.GetInt64(0) != 0 || !reader.GetBoolean(1))
-                continue;
-            actions.Add(new(vote.VoteCaseId,vote.CorporationId,vote.VoteType,vote.Parameter ?? 0L,
-                vote.Parameter1 ?? 0L,vote.Parameter2 ?? 0L,vote.SanctionInEffect,vote.SanctionExpires));
+            actions.Add(new(reader.GetInt64(0),corporationId,reader.GetInt32(1),
+                reader.GetInt64(2),reader.GetInt64(3),reader.GetInt64(4),reader.GetBoolean(5),reader.GetInt64(6),
+                reader.IsDBNull(7) ? null : reader.GetInt64(7),reader.IsDBNull(8) ? null : reader.GetInt64(8)));
         }
         return actions;
     }
 
-private async Task<(long OptionId,decimal WinningWeight,decimal TotalCastWeight)> WinningVoteOptionAsync(
-        NpgsqlConnection connection,NpgsqlTransaction? tx,long voteCaseId,CancellationToken token = default)
+    private async Task<decimal[]> TallyVoteOptionsAsync(NpgsqlConnection connection,NpgsqlTransaction tx,
+        long voteCaseId,int optionCount,CancellationToken token)
     {
         await using var command = Command(connection,tx,$"""
             WITH ballot_weights AS (
@@ -305,22 +334,17 @@ private async Task<(long OptionId,decimal WinningWeight,decimal TotalCastWeight)
                       END
                 ) corporate ON true
                 WHERE b.vote_case_id=$1
-            ),
-            option_weights AS (
-                SELECT option_id,SUM(weight) AS weight
-                FROM ballot_weights
-                WHERE weight>0
-                GROUP BY option_id
             )
-            SELECT option_id,weight,SUM(weight) OVER ()
-            FROM option_weights
-            ORDER BY weight DESC,option_id ASC
-            LIMIT 1
+            SELECT option_id,SUM(weight)
+            FROM ballot_weights
+            WHERE weight>0
+            GROUP BY option_id
             """,voteCaseId);
         await using var reader = await command.ExecuteReaderAsync(token);
-        return await reader.ReadAsync(token)
-            ? (reader.GetInt64(0),reader.GetDecimal(1),reader.GetDecimal(2))
-            : (0L,0m,0m);
+        var weights = new decimal[optionCount];
+        while (await reader.ReadAsync(token))
+            weights[reader.GetInt64(0)] = reader.GetDecimal(1);
+        return weights;
     }
 
     public async Task ActivateSanctionedVoteAsync(long corporationId,long actorId,long voteCaseId,CancellationToken token = default)
@@ -412,6 +436,13 @@ private async Task<(long OptionId,decimal WinningWeight,decimal TotalCastWeight)
                     if (parameter is null or <= 0 || parameter1 is null or <= 0 || parameter2 is null or <= 0 || _setBlueprintLock is null)
                         throw new InvalidOperationException("CorporationStore requires setBlueprintLock for blueprint votes.");
                     await SetBlueprintLockAsync(connection,tx,corporationId,parameter.GetValueOrDefault(),parameter1.GetValueOrDefault(),parameter2.GetValueOrDefault(),false,token);
+                    await using (var rescind = Command(connection,tx,$"""
+                        UPDATE {_schema}.vote_cases
+                        SET sanction_in_effect=false,sanction_rescinded_filetime=$3,
+                            sanction_expires_filetime=LEAST(sanction_expires_filetime,$3)
+                        WHERE corporation_id=$1 AND parameter=$2 AND vote_type={VoteLockBlueprint} AND sanction_in_effect
+                        """,corporationId,parameter.Value,now))
+                        await rescind.ExecuteNonQueryAsync(token);
                     break;
             }
 
@@ -465,9 +496,9 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
         if (corporationId <= 0 || await GetAsync(connection,tx,corporationId,true,token) is null) return;
         if (actorId is { } actor && !await CanViewVotesAsync(connection,tx,corporationId,actor,token)) return;
         var now = checked(VoteFiletimeEpoch + _now() * 10_000L);
-        var due = new List<(long Id,int Type,long Creator,long? Parameter,long? Parameter1,long? Parameter2,long End)>();
+        var due = new List<(long Id,int Type,long Creator,long? Parameter,long? Parameter1,long? Parameter2,int OptionCount)>();
         await using (var command = Command(connection,tx,$"""
-            SELECT v.id,v.vote_type,v.creator_id,v.parameter,v.parameter1,v.parameter2,v.end_filetime
+            SELECT v.id,v.vote_type,v.creator_id,v.parameter,v.parameter1,v.parameter2,v.option_count
             FROM {_schema}.vote_cases v
             WHERE v.corporation_id=$1 AND v.end_filetime<=$2
               AND NOT EXISTS(
@@ -483,14 +514,15 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
                     reader.IsDBNull(3) ? null : reader.GetInt64(3),
                     reader.IsDBNull(4) ? null : reader.GetInt64(4),
                     reader.IsDBNull(5) ? null : reader.GetInt64(5),
-                    reader.GetInt64(6)));
+                    reader.GetInt32(6)));
         }
 
         foreach (var vote in due)
         {
-            var outcome = await WinningVoteOptionAsync(connection,tx,vote.Id,token);
-            var passed = outcome.OptionId == 0 && outcome.TotalCastWeight > 0m &&
-                outcome.WinningWeight * 2m > outcome.TotalCastWeight;
+            var optionWeights = await TallyVoteOptionsAsync(connection,tx,vote.Id,vote.OptionCount,token);
+            var winningWeight = optionWeights.Max();
+            var winningOption = Array.IndexOf(optionWeights,winningWeight);
+            var passed = winningOption == 0 && winningWeight * 2m > optionWeights.Sum();
 
             switch (vote.Type)
             {
@@ -563,7 +595,20 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
                     break;
                 }
                 case VoteLockBlueprint:
-                    if (!passed)
+                    if (passed)
+                    {
+                        await using var applyLock = Command(connection,tx,$"""
+                            UPDATE {_schema}.vote_cases v
+                            SET sanction_in_effect=true,sanctioned_filetime=$2
+                            WHERE v.id=$1 AND EXISTS (
+                                SELECT 1 FROM {_schema}.item_locks l
+                                WHERE l.item_id=v.parameter AND l.corporation_id=v.corporation_id
+                                  AND l.locked_filetime>=v.start_filetime
+                            )
+                            """,vote.Id,now);
+                        await applyLock.ExecuteNonQueryAsync(token);
+                    }
+                    else
                     {
                         if (_setBlueprintLock is null)
                             throw new InvalidOperationException("CorporationStore requires setBlueprintLock for blueprint votes.");
@@ -577,10 +622,11 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
 
             await using var resolved = Command(connection,tx,$"""
                 INSERT INTO {_schema}.vote_case_resolutions
-                    (vote_case_id,corporation_id,winning_option_id,passed,resolved_filetime)
-                VALUES($1,$2,$3,$4,$5)
-                """,vote.Id,corporationId,outcome.OptionId,passed,now);
+                    (vote_case_id,corporation_id,winning_option_id,passed,resolved_filetime,option_weights)
+                VALUES($1,$2,$3,$4,$5,$6)
+                """,vote.Id,corporationId,(long)winningOption,passed,now,optionWeights);
             await resolved.ExecuteNonQueryAsync(token);
+            PendingVoteResolutions.Value?.Add((corporationId,vote.Id));
         }
     }
 
@@ -614,20 +660,40 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
         return await _skills.LevelAsync(connection,tx,actorId,corporationManagementSkillTypeId,token) >= 1;
     }
 
+    private string AboveAverageShareholdersSql => $"""
+        SELECT shareholder.shareholder_id
+        FROM {_schema}.vote_shareholders shareholder
+        CROSS JOIN (
+            SELECT SUM(shares) AS total_shares,COUNT(*) AS holder_count
+            FROM {_schema}.vote_shareholders WHERE corporation_id=$1
+        ) totals
+        WHERE shareholder.corporation_id=$1
+          AND shareholder.shares::numeric*totals.holder_count>totals.total_shares
+        """;
+
+    public async Task<IReadOnlyList<long>> ExpulsionCandidatesAsync(long corporationId,CancellationToken token = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Command(connection,null,$"""
+            SELECT member.character_id
+            FROM ({AboveAverageShareholdersSql}) eligible
+            JOIN {_schema}.members member ON member.character_id=eligible.shareholder_id AND member.corporation_id=$1
+            JOIN {_schema}.corporations corporation ON corporation.id=member.corporation_id
+            WHERE member.character_id<>corporation.ceo_id
+            ORDER BY member.character_id
+            """,corporationId);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var candidates = new List<long>();
+        while (await reader.ReadAsync(token))
+            candidates.Add(reader.GetInt64(0));
+        return candidates;
+    }
+
     private async Task<bool> IsAboveAverageShareholderAsync(NpgsqlConnection connection,NpgsqlTransaction tx,
         long corporationId,long shareholderId,CancellationToken token)
     {
         await using var command = Command(connection,tx,$"""
-            SELECT COALESCE((
-                SELECT shareholder.shares::numeric*totals.holder_count>totals.total_shares
-                FROM {_schema}.vote_shareholders shareholder
-                CROSS JOIN (
-                    SELECT COALESCE(SUM(shares),0)::numeric AS total_shares,COUNT(*)::numeric AS holder_count
-                    FROM {_schema}.vote_shareholders WHERE corporation_id=$1
-                ) totals
-                WHERE shareholder.corporation_id=$1 AND shareholder.shareholder_id=$2
-                  AND totals.holder_count>0
-            ),false)
+            SELECT EXISTS(SELECT 1 FROM ({AboveAverageShareholdersSql}) eligible WHERE eligible.shareholder_id=$2)
             """,corporationId,shareholderId);
         return (bool)(await command.ExecuteScalarAsync(token) ?? false);
     }

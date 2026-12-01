@@ -284,7 +284,8 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
     {
         var corporationId = Number(call.Arg(0));
         var voteCaseId = Number(call.Arg(1));
-        var vote = await store.VoteCaseAsync(corporationId,voteCaseId,call.Session.CharacterId ?? 0,call.Cancellation);
+        var vote = await store.VoteCaseAsync(corporationId,voteCaseId,call.Session.CharacterId ?? 0,call.Cancellation,
+            includeOptionWeights: true);
         if (vote is null) return VoteOptionsRowset([]);
         var options = Eve.Marshal.MarshalCodec.DecodeExact(vote.OptionsMarshal);
         var rows = new List<PyValue>();
@@ -380,7 +381,10 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
                 ("parameter1",Optional(action.Parameter1)),
                 ("parameter2",Optional(action.Parameter2)),
                 ("inEffect",new PyInt(action.InEffect ? 1 : 0)),
-                ("expires",new PyLong(action.Expires)))) )]);
+                ("expires",new PyLong(action.Expires)),
+                ("actedUpon",new PyInt(action.TimeActedUpon.HasValue ? 1 : 0)),
+                ("timeActedUpon",Filetime(action.TimeActedUpon)),
+                ("timeRescended",Filetime(action.TimeRescinded)))) )]);
     }
 
     [Eve.Services.Method("ActivateSanctionedAction")]
@@ -397,15 +401,23 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
     private void NotifyCorporationAfterResponse(Eve.Services.ServiceCall call,long corporationId,long voteCaseId,string name)
     {
         if (characterSessions is null) return;
-        call.Session.AfterResponse(() =>
+        call.Session.AfterResponse(() => NotifyCorporation(characterSessions,corporationId,voteCaseId,name));
+    }
+
+    public static void NotifyResolved(Eve.Services.CharacterSessions sessions,long corporationId,long voteCaseId)
+    {
+        NotifyCorporation(sessions,corporationId,voteCaseId,"OnVoteCaseChanged");
+        NotifyCorporation(sessions,corporationId,voteCaseId,"OnSanctionedActionChanged");
+    }
+
+    private static void NotifyCorporation(Eve.Services.CharacterSessions sessions,long corporationId,long voteCaseId,string name)
+    {
+        foreach (var session in sessions.All())
         {
-            foreach (var session in characterSessions.All())
-            {
-                if ((session.GetInt("corpid") ?? session.GetInt("corporationID")) != corporationId) continue;
-                try { session.SendNotification(name,"corpid",new PyInt(corporationId),new PyInt(voteCaseId)); }
-                catch (Exception) { }
-            }
-        });
+            if ((session.GetInt("corpid") ?? session.GetInt("corporationID")) != corporationId) continue;
+            try { session.SendNotification(name,"corpid",new PyInt(corporationId),new PyInt(voteCaseId)); }
+            catch (Exception) { }
+        }
     }
 
     private static PyValue VoteCasesRowset(IReadOnlyList<Eve.Corporations.CorporationStore.CorporationVoteCase> cases) =>
@@ -426,11 +438,17 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
         ["voteCaseID","corporationID","voteCaseText","description","voteType","startDateTime","endDateTime"];
 
     private static PyValue VoteOptionsRowset(IEnumerable<PyValue> rows) =>
-        Eve.Services.Py.Rowset(["voteCaseID","optionID","optionText","parameter","parameter1","parameter2"],rows);
+        Eve.Services.Py.Rowset(["voteCaseID","optionID","optionText","parameter","parameter1","parameter2","votesFor"],rows);
 
-    private static PyValue OptionRow(Eve.Corporations.CorporationStore.CorporationVoteCase vote,long optionId,
-        PyValue text,long? parameter,long? parameter1,long? parameter2) =>
-        Py.List(new PyInt(vote.VoteCaseId),new PyInt(optionId),text,Optional(parameter),Optional(parameter1),Optional(parameter2));
+    private static PyValue OptionRow(Eve.Corporations.CorporationStore.CorporationVoteCase vote,int optionId,
+        PyValue text,long? parameter,long? parameter1,long? parameter2)
+    {
+        var weight = vote.OptionWeights?[optionId] ?? 0m;
+        PyValue votesFor = weight <= long.MaxValue ? new PyInt((long)weight) : new PyBigInteger(new System.Numerics.BigInteger(weight));
+        return Py.List(new PyInt(vote.VoteCaseId),new PyInt(optionId),text,Optional(parameter),Optional(parameter1),Optional(parameter2),votesFor);
+    }
+
+    private static PyValue Filetime(long? value) => value is { } time ? new PyLong(time) : PyNone.Instance;
 
     private static (int Count,long? Parameter,long? Parameter1,long? Parameter2) VoteOptions(int voteType,PyValue options)
     {

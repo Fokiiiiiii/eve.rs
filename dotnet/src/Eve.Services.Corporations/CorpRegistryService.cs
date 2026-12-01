@@ -640,20 +640,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     {
         if (await Current(call) is not { } corporation)
             return new PyList([]);
-        var members = await store.MembersAsync(corporation.Id,call.Cancellation);
-        if (members.Count == 0)
-            return new PyList([]);
-        var holdings = await store.ShareholdersAsync(corporation.Id,call.Cancellation);
-        var corporationShares = holdings
-            .Where(holding => holding.ShareholderId == corporation.Id)
-            .Select(holding => holding.Shares)
-            .FirstOrDefault();
-        var sharesByMember = holdings.ToDictionary(holding => holding.ShareholderId,holding => holding.Shares);
-        var average = (decimal)corporationShares / members.Count;
-        return new PyList(members
-            .Where(member => sharesByMember.GetValueOrDefault(member.CharacterId) > average)
-            .Select(member => (PyValue)CorporationWire.Id(member.CharacterId))
-            .ToArray());
+        var candidates = await store.ExpulsionCandidatesAsync(corporation.Id,call.Cancellation);
+        return new PyList(candidates.Select(id => CorporationWire.Id(id)).ToArray());
     }
 
     [Method("GetInfoWindowDataForChar")]

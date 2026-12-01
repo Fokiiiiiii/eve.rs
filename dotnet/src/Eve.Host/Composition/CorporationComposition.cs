@@ -73,6 +73,8 @@ internal sealed partial class CharacterServicesComposition
         corporations = new Eve.Corporations.CorporationStore(source, characters, wallets, economyWallets, skills, now, corporationSchema,
             setBlueprintLock: SetCorporationBlueprintLockAsync, sde: sde, events: foundations.Events);
         corporations.ItemLockChanged += change => Eve.Services.Corporations.ItemLockingService.NotifyChanged(characterSessions, change);
+        corporations.VoteCaseResolved += (corporationId, voteCaseId) =>
+            Eve.Services.Corporations.VoteManagerService.NotifyResolved(characterSessions, corporationId, voteCaseId);
         await corporations.SeedNpcAsync(sde);
         foundations.Scheduler.Register("corporation.votes.resolve",
             async (_, token) => await corporations.ResolveAllExpiredVotesAsync(token));

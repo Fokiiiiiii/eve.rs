@@ -2664,6 +2664,8 @@ public class CorporationProtocolTests
             await store.RespondAsync(member,application,2,"","");
 
             var service = new VoteManagerService(store);
+            var resolvedVotes = new List<long>();
+            store.VoteCaseResolved += (_,voteCaseId) => resolvedVotes.Add(voteCaseId);
             var founderSession = new ClientSession { CharacterId = founder };
             founderSession.Set("corporationID",new PyInt(corporation.Id));
             founderSession.Set("corpid",new PyInt(corporation.Id));
@@ -2700,7 +2702,7 @@ public class CorporationProtocolTests
 
             var caseId = Assert.IsType<PyInt>(await FounderRpc("InsertVoteCase",
                 new PyWString("General vote"),new PyWString("Choose"),new PyInt(4),
-                new PyList([new PyWString("For"),new PyWString("Against")]),new PyInt(1))).Value;
+                new PyList([new PyWString("For"),new PyWString("Against"),new PyWString("Abstain")]),new PyInt(1))).Value;
 
             async Task AssertVoteInputRefused(string expectedCode, params PyValue[] args)
             {
@@ -2757,7 +2759,7 @@ public class CorporationProtocolTests
             Assert.Empty(Lines(closedEntry.Value));
             Assert.Equal(new PyInt(caseId),RowField(await MemberRpc("GetVoteCase",new PyInt(corporation.Id),new PyInt(caseId)),"voteCaseID"));
             var generalOptions = Lines(await MemberRpc("GetVoteCaseOptions",new PyInt(corporation.Id),new PyInt(caseId)));
-            Assert.Equal(2,generalOptions.Count);
+            Assert.Equal(3,generalOptions.Count);
             Assert.Equal(new PyInt(0),Assert.IsType<PyList>(generalOptions[0]).Items[1]);
             Assert.Equal(new PyInt(1),Assert.IsType<PyList>(generalOptions[1]).Items[1]);
 
@@ -2798,7 +2800,31 @@ public class CorporationProtocolTests
             Assert.Equal(new PyInt(0),Assert.IsType<PyList>(optionRows[1]).Items[3]);
             Assert.IsType<PyNone>(await MemberRpc("InsertVote",new PyInt(corporation.Id),new PyInt(unlockId),new PyInt(0)));
 
+            Assert.IsType<PyNone>(await SharesRpc(founderSession,"MovePrivateShares",
+                new PyInt(corporation.Id),new PyInt(member),new PyInt(50)));
             rig.Now += 86_400_001L;
+            async Task<PyValue[]> ClosedTallies()
+            {
+                var response = await MemberRpc("GetVoteCaseOptions",new PyInt(corporation.Id),new PyInt(caseId));
+                var header = Assert.IsType<PyList>(Field(response,"header"));
+                var tallyIndex = header.Items.ToList().FindIndex(column => Eve.Macho.JsSemantics.StringValue(column) == "votesFor");
+                Assert.True(tallyIndex >= 0);
+                return Lines(response).Select(row => Assert.IsType<PyList>(row).Items[tallyIndex]).ToArray();
+            }
+            var expectedTallies = new PyValue[] { new PyInt(650),new PyInt(350),new PyInt(0) };
+            Assert.Equal(expectedTallies,await ClosedTallies());
+            Assert.IsType<PyNone>(await SharesRpc(founderSession,"MovePrivateShares",
+                new PyInt(corporation.Id),new PyInt(member),new PyInt(25)));
+            Assert.Equal(expectedTallies,await ClosedTallies());
+            Assert.Single(resolvedVotes,id => id == caseId);
+            await using (var legacyResolution = rig.Source.CreateCommand(
+                $"UPDATE {schema}.vote_case_resolutions SET option_weights=NULL WHERE vote_case_id=$1"))
+            {
+                legacyResolution.Parameters.AddWithValue(caseId);
+                Assert.Equal(1,await legacyResolution.ExecuteNonQueryAsync());
+            }
+            Assert.Equal(new PyValue[] { new PyInt(700),new PyInt(300),new PyInt(0) },await ClosedTallies());
+
             var pending = Assert.IsType<PyDict>(await MemberRpc("GetCorpSanctionedActions"));
             var action = Assert.Single(pending.Entries,entry => entry.Key.Equals(new PyInt(unlockId))).Value;
             Assert.Equal(new PyInt(6),Field(action,"voteType"));
@@ -3281,7 +3307,19 @@ public class CorporationProtocolTests
             var pendingCreateShares = Assert.Single(pendingShares.Entries,
                 entry => entry.Key.Equals(new PyInt(createShares))).Value;
             Assert.Equal(new PyInt(2),Field(pendingCreateShares,"voteType"));
+            Assert.Equal(new PyInt(0),Field(pendingCreateShares,"inEffect"));
+            Assert.Equal(new PyInt(0),Field(pendingCreateShares,"actedUpon"));
+            Assert.IsType<PyNone>(Field(pendingCreateShares,"timeActedUpon"));
+            Assert.IsType<PyNone>(Field(pendingCreateShares,"timeRescended"));
+            var appliedAt = store.VoteNowFiletime;
             Assert.IsType<PyNone>(await VoteRpc(ceoSession,"ActivateSanctionedAction",new PyInt(createShares)));
+            var appliedShares = Assert.IsType<PyDict>(await VoteRpc(ceoSession,"GetCorpSanctionedActions"));
+            var appliedCreateShares = Assert.Single(appliedShares.Entries,
+                entry => entry.Key.Equals(new PyInt(createShares))).Value;
+            Assert.Equal(new PyInt(1),Field(appliedCreateShares,"inEffect"));
+            Assert.Equal(new PyInt(1),Field(appliedCreateShares,"actedUpon"));
+            Assert.Equal(new PyLong(appliedAt),Field(appliedCreateShares,"timeActedUpon"));
+            Assert.IsType<PyNone>(Field(appliedCreateShares,"timeRescended"));
             var afterIssue = await SharesAsync(ceoSession);
             Assert.Equal(1200,afterIssue.Values.Sum());
             Assert.Equal(1200,afterIssue[corporation.Id]);
@@ -3358,14 +3396,31 @@ public class CorporationProtocolTests
             await CastVote(candidateSession,lockVote,0);
             await CloseVote(candidateSession);
             Assert.Equal((corporation.Id,blueprintId,blueprintTypeId,officeId,true),Assert.Single(blueprintEffects));
+            var lockActions = Assert.IsType<PyDict>(await VoteRpc(candidateSession,"GetCorpSanctionedActions"));
+            var lockAction = Assert.Single(lockActions.Entries,entry => entry.Key.Equals(new PyInt(lockVote))).Value;
+            Assert.Equal(new PyInt(5),Field(lockAction,"voteType"));
+            Assert.Equal(new PyInt(blueprintId),Field(lockAction,"parameter"));
+            Assert.Equal(new PyInt(1),Field(lockAction,"inEffect"));
+            Assert.Equal(new PyInt(1),Field(lockAction,"actedUpon"));
+            Assert.IsType<PyNone>(Field(lockAction,"timeRescended"));
 
             var unlockVote = await CreateVote(candidateSession,"Unlock blueprint",6,BlueprintOptions(true));
             await CastVote(candidateSession,unlockVote,0);
             await CloseVote(candidateSession);
             var pendingUnlock = Assert.IsType<PyDict>(await VoteRpc(candidateSession,"GetCorpSanctionedActions"));
             Assert.Contains(pendingUnlock.Entries,entry => entry.Key.Equals(new PyInt(unlockVote)));
+            Assert.Equal(new PyInt(1),Field(Assert.Single(pendingUnlock.Entries,
+                entry => entry.Key.Equals(new PyInt(lockVote))).Value,"inEffect"));
+            var rescindedAt = store.VoteNowFiletime;
             Assert.IsType<PyNone>(await VoteRpc(candidateSession,"ActivateSanctionedAction",new PyInt(unlockVote)));
             Assert.Equal(new[] { (corporation.Id,blueprintId,blueprintTypeId,officeId,true),(corporation.Id,blueprintId,blueprintTypeId,officeId,false) },blueprintEffects);
+            var unlocked = Assert.IsType<PyDict>(await VoteRpc(candidateSession,"GetCorpSanctionedActions"));
+            var rescindedLock = Assert.Single(unlocked.Entries,entry => entry.Key.Equals(new PyInt(lockVote))).Value;
+            Assert.Equal(new PyInt(0),Field(rescindedLock,"inEffect"));
+            Assert.Equal(new PyInt(1),Field(rescindedLock,"actedUpon"));
+            Assert.Equal(Field(lockAction,"timeActedUpon"),Field(rescindedLock,"timeActedUpon"));
+            Assert.Equal(new PyLong(rescindedAt),Field(rescindedLock,"timeRescended"));
+            Assert.Equal(new PyLong(rescindedAt),Field(rescindedLock,"expires"));
 
             var expelOptions = Py.Tuple(
                 Py.Tuple(new PyWString("UI/Corporations/CorporationWindow/Politics/ExpelFromCorporation"),
@@ -3374,6 +3429,8 @@ public class CorporationProtocolTests
                     Py.Dict(("memberName",new PyWString("Vote Target")))),
                 new PyInt(target),PyNone.Instance,PyNone.Instance);
             var targetRoles = (await store.MemberAsync(target))!.Masks;
+            var expelCandidates = Assert.IsType<PyList>(await ShareRpc(candidateSession,"GetMemberIDsWithMoreThanAvgShares"));
+            Assert.Equal(new PyValue[] { new PyInt(target) },expelCandidates.Items);
             var failedExpel = await CreateVote(candidateSession,"Failed expel",3,expelOptions);
             Assert.Equal(0,(await store.MemberAsync(target))!.Masks.Roles);
             await CastVote(candidateSession,failedExpel,0);
@@ -3609,7 +3666,7 @@ public class CorporationProtocolTests
         await rig.Store.SetVoteShareholderAsync(corp.Id,corp.Id,6);
         await rig.Store.SetVoteShareholderAsync(corp.Id,member,4);
         var aboveAverage = Assert.IsType<PyList>(await service.CallAsync(Call(session,"GetMemberIDsWithMoreThanAvgShares")));
-        Assert.Equal(new[] { new PyInt(member) },aboveAverage.Items);
+        Assert.Empty(aboveAverage.Items);
 
         await rig.Store.UpdateTitleAsync(founder,corp.Id,new CorporationTitle(1,"Private title scheme",new RoleMasks()));
         var info = await service.CallAsync(Call(session,"GetInfoWindowDataForChar",new PyInt(member)));

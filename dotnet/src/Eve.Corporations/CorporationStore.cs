@@ -440,6 +440,22 @@ public sealed partial class CorporationStore
                 ADD COLUMN welcome_mail_character_id bigint,
                 ADD COLUMN welcome_mail_change_filetime bigint;
             """),
+        new Migration("022_vote_resolution_details", """
+            ALTER TABLE vote_case_resolutions ADD COLUMN option_weights numeric[];
+            ALTER TABLE vote_cases ADD COLUMN sanction_rescinded_filetime bigint;
+
+            WITH current_locks AS (
+                SELECT DISTINCT ON (l.item_id) v.id
+                FROM item_locks l
+                JOIN vote_cases v ON v.corporation_id=l.corporation_id AND v.parameter=l.item_id
+                    AND v.vote_type=5 AND v.start_filetime<=l.locked_filetime
+                ORDER BY l.item_id,v.id DESC
+            )
+            UPDATE vote_cases v
+            SET sanction_in_effect=true,sanctioned_filetime=r.resolved_filetime
+            FROM current_locks l JOIN vote_case_resolutions r ON r.vote_case_id=l.id
+            WHERE v.id=l.id AND r.passed AND r.winning_option_id=0;
+            """),
     ];
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);
@@ -468,13 +484,18 @@ public sealed partial class CorporationStore
             await using var connection = await _source.OpenConnectionAsync(token);
             await using var transaction = await connection.BeginTransactionAsync(isolationLevel,token);
             var lockChanges = new List<ItemLockChange>();
+            var voteResolutions = new List<(long CorporationId,long VoteCaseId)>();
             PendingItemLockChanges.Value = lockChanges;
+            PendingVoteResolutions.Value = voteResolutions;
             try
             {
                 var result = await action(connection,transaction);
                 await transaction.CommitAsync(token);
                 PendingItemLockChanges.Value = null;
+                PendingVoteResolutions.Value = null;
                 NotifyItemLockChanges(lockChanges);
+                foreach (var (corporationId,voteCaseId) in voteResolutions)
+                    VoteCaseResolved?.Invoke(corporationId,voteCaseId);
                 return result;
             }
             catch (PostgresException error) when (attempt < 3 && error.SqlState is "40001" or "40P01")
@@ -485,6 +506,7 @@ public sealed partial class CorporationStore
             finally
             {
                 PendingItemLockChanges.Value = null;
+                PendingVoteResolutions.Value = null;
             }
         }
     }

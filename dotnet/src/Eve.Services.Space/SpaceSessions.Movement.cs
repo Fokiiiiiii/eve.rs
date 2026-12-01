@@ -524,7 +524,8 @@ public sealed partial class SpaceSessions
                 async (_, token) =>
                 {
                     await CancelRepairsAsync(pilot, token);
-                    if (JumpDrive is { } drive)
+                    // A gate has no jump-drive spool. Only field arrivals carry a zero departure gate.
+                    if (jumped.FromGate == 0 && JumpDrive is { } drive)
                     {
                         await drive.ArrivedAsync(pilot.CharacterId, token);
                     }
@@ -664,8 +665,14 @@ public sealed partial class SpaceSessions
                         ? await _ships.DockAtStationAsync(pilot.CharacterId, stationId, shipCondition, place, cancellationToken)
                         : await _ships.DockAsync(pilot.CharacterId, stationId, shipCondition, cancellationToken);
                     if (docked.Moved is not null)
-                        await CancelShipSelfDestructAsync(pilot.ShipId, cancellationToken);
-                    if (docked.Moved is not null && PilotDocked is { } onDocked) await onDocked(pilot.CharacterId, stationId, cancellationToken);
+                    {
+                        await CancelDepartedShipCountdownAsync(pilot.ShipId, _nowUnixMs());
+                        if (PilotDocked is { } onDocked)
+                        {
+                            try { await onDocked(pilot.CharacterId, stationId, cancellationToken); }
+                            catch (Exception error) { _log?.Invoke($"mission update after docking character {pilot.CharacterId} failed: {error.Message}"); }
+                        }
+                    }
                     return docked;
                 },
                 result => result.Moved is not null,

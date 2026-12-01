@@ -260,14 +260,16 @@ public sealed class SpaceBridges(
 
         if (!await ships.DebitBridgeAsync(fatigue, bridge.BridgerCharacterId, bridge.BridgerShipId, bridge.FuelTypeId, quantity, character, next, cancellationToken))
             throw Notify("The bridge ship does not have enough jump portal fuel.");
+        var accepted = false;
         try
         {
-            var passage = await space.BridgeJumpAsync(session, shipId, bridge.BridgerShipId, bridge.FieldId, solarSystemId, boundObjectId, cancellationToken);
+            var passage = await space.BridgeJumpAsync(session, shipId, bridge.BridgerShipId, bridge.FieldId, solarSystemId, boundObjectId, cancellationToken,
+                () => accepted = true);
             // the passenger's client replaces its cached jump timers with the fatigue just written, as a clone jump tells its pilot
             SendJumpTimers(session, next, now);
             return passage;
         }
-        catch
+        catch when (!accepted)
         {
             try
             {

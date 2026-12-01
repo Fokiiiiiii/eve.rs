@@ -89,6 +89,40 @@ public sealed class StargateJumpWireTests
         Assert.Equal(new double[] { Gate, DestinationGate }, commands[1].Args.ToArray());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Fleet_jump_acknowledges_departure_when_countdown_cleanup_fails(bool conduit)
+    {
+        var sim = new FakeSim { CynoJumpAnswer = new CommandReply(false, 0, "JUMP_DISRUPTED") };
+        var statics = new DogmaStatic([], [], [new TypeDef(1001, 1, 1, new Dictionary<int, double>(), [], "Test ship")]);
+        using var space = new SpaceSessions(sim, null!, statics, new StationCatalog([]), new SolarSystemCatalog([]), () => UnixMs);
+        var session = new ClientSession(new Sink()) { SessionId = 7, ClientId = 7, CharacterId = Character, UserId = 1 };
+        session.Set("shipid", new PyLong(Ship));
+        session.Set("solarsystemid", new PyInt(System));
+        SeedPilotAndObserver(space, session);
+
+        // A closed pool fails before opening a database connection.
+        var source = Npgsql.NpgsqlDataSource.Create("Host=localhost");
+        await source.DisposeAsync();
+        await using var scheduler = new Eve.Scheduler.DurableScheduler(source, () => UnixMs);
+        space.TimedActions = scheduler;
+        var accepted = 0;
+        Task<PyValue> Jump() => conduit
+            ? space.ConduitJumpAsync(session, Ship, Gate, DestinationSystem, [], null, CancellationToken.None, () => accepted++)
+            : space.BridgeJumpAsync(session, Ship, DestinationGate, Gate, DestinationSystem, null, CancellationToken.None, () => accepted++);
+
+        await Assert.ThrowsAsync<MachoWrappedException>(Jump);
+        Assert.Equal(0, accepted);
+        Assert.Empty(Events.Of(session));
+
+        sim.CynoJumpAnswer = new CommandReply(true, 0, null, null, DestinationSystem);
+        Assert.IsType<PyTuple>(await Jump());
+        Assert.Equal(1, accepted);
+        var queue = Assert.Single(Events.Of(session), e => e.Name == "OnJumpQueueUpdate");
+        Assert.Equal(DestinationSystem, Events.Number(queue.Args[0]));
+    }
+
     private static void SeedPilotAndObserver(SpaceSessions space, ClientSession session)
     {
         var pilotType = typeof(SpaceSessions).GetNestedType("Pilot", BindingFlags.NonPublic)!;

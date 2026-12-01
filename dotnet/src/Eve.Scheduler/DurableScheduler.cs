@@ -163,6 +163,14 @@ public sealed class DurableScheduler : IAsyncDisposable
     public async Task<bool> CancelAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, string kind, string key, CancellationToken cancellationToken = default) =>
         await Sql.ExecuteAsync(connection, transaction, Q("DELETE FROM {schema}.jobs WHERE kind = $1 AND key = $2 AND state = 'pending'"), cancellationToken, kind, key) > 0;
 
+    /// <summary>Cancels a pending job without taking a later job that reused the same key.</summary>
+    public async Task<bool> CancelCreatedThroughAsync(string kind, string key, long createdThroughMs, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await Sql.ExecuteAsync(connection, null, Q("DELETE FROM {schema}.jobs WHERE kind = $1 AND key = $2 AND state = 'pending' AND created_ms <= $3"),
+            cancellationToken, kind, key, createdThroughMs) > 0;
+    }
+
     private const string Columns = "id, kind, key, payload::text, run_at_ms, state, attempts, max_attempts, every_ms, last_error";
 
     private static JobInfo Read(NpgsqlDataReader r) => new(

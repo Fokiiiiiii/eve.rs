@@ -150,11 +150,13 @@ public sealed class SpaceConduits(
         if (!await ships.DebitGroupJumpAsync(fatigue, character, shipId, (int)fuelType, quantity, states, cancellationToken))
             throw Notify("Your ship does not have enough jump fuel for the conduit.");
         PyValue answer;
+        var accepted = false;
         try
         {
-            answer = await space.ConduitJumpAsync(session, shipId, fieldId, destinationSystem, passengers.Select(passenger => passenger.Ship).ToArray(), boundObjectId, cancellationToken);
+            answer = await space.ConduitJumpAsync(session, shipId, fieldId, destinationSystem, passengers.Select(passenger => passenger.Ship).ToArray(), boundObjectId, cancellationToken,
+                () => accepted = true);
         }
-        catch
+        catch when (!accepted)
         {
             try
             {

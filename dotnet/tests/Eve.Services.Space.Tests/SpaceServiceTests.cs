@@ -1359,6 +1359,36 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Docking_finishes_before_retrying_an_unavailable_self_destruct_store()
+    {
+        var retry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timers = new Eve.Scheduler.LocalTimers(delay: (duration, token) =>
+            duration == TimeSpan.FromSeconds(1) ? retry.Task.WaitAsync(token) : Task.Delay(duration, token));
+        var (rig, character, session) = await DockedAsync(localTimers: timers);
+        await using var _ = rig;
+        await InSpaceAsync(rig, session);
+        await rig.Space.StartSelfDestructAsync(session, character.ShipId, CancellationToken.None);
+        await using var unavailable = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchedulerSchema + "_missing");
+        rig.Space.TimedActions = unavailable;
+        rig.Space.PilotDocked = (_, _, _) => throw new InvalidOperationException("Dock observer unavailable");
+        Events.Of(session);
+
+        rig.Sim.Say(new SimDocked((ulong)session.SessionId, Rig.Station));
+        await rig.Space.QuiesceAsync();
+
+        Assert.Equal(Rig.Station, session.GetInt("stationid"));
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(character.ShipId))!.LocationId);
+        Assert.Single(Events.Of(session), e => e.Name == "OnDockingFinished");
+        rig.Space.TimedActions = rig.Scheduler;
+        Assert.True(await rig.Space.IsSelfDestructingAsync(character.ShipId, CancellationToken.None));
+        rig.Sim.Heard.Clear();
+        retry.SetResult();
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimSetSlimField>().Any(field =>
+            field == new SimSetSlimField(character.ShipId, "selfDestructTime", new SimSlimNone())));
+        Assert.False(await rig.Space.IsSelfDestructingAsync(character.ShipId, CancellationToken.None));
+    }
+
+    [PgFact]
     public async Task A_pilot_that_docks_is_reported_to_the_mission_runtime_with_the_station_it_docked_at()
     {
         using var timers = CooldownElapsedTimers();

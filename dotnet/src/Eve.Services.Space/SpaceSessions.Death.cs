@@ -169,6 +169,26 @@ public sealed partial class SpaceSessions
         _sim.SetSlimField(shipId, SelfDestructTimeField, new SimSlimNone());
     }
 
+    // Departure is final. Retry only deadlines which could already have existed when the ship left.
+    private async Task CancelDepartedShipCountdownAsync(long shipId, long departedAtMs)
+    {
+        if (TimedActions is not { } scheduler) return;
+        var key = ShipSelfDestructJobKey(shipId);
+        try
+        {
+            if (await scheduler.CancelCreatedThroughAsync(ShipSelfDestructJobKind, key, departedAtMs))
+                _sim.SetSlimField(shipId, SelfDestructTimeField, new SimSlimNone());
+        }
+        catch (Exception error)
+        {
+            _log?.Invoke($"self-destruct cleanup after departure of ship {shipId} failed: {error.Message}");
+            var elapsed = _nowUnixMs() - departedAtMs;
+            if (elapsed < ShipSelfDestructDuration.TotalMilliseconds)
+                _timers.Set($"space.self-destruct.cleanup:{shipId}:{departedAtMs}", TimeSpan.FromMilliseconds(Math.Clamp(elapsed, 1_000, 15_000)),
+                    () => CancelDepartedShipCountdownAsync(shipId, departedAtMs));
+        }
+    }
+
     /// <summary>How long <c>/suicide</c> waits for the simulation and the character's items before it says it failed.</summary>
     private static readonly TimeSpan SelfDestructWait = TimeSpan.FromSeconds(20);
 

@@ -34,9 +34,26 @@ public class CynoJumpHostTests
     private static JumpSpool SpoolOf(Rig rig, long characterId, long ship, long quantity) =>
         new(characterId, ship, Field, Destination, rig.Now + (long)Spool, Helium, quantity, JumpFatigueState.None);
 
-    private static SpaceJumpDrive Drive(Rig rig, Func<long, ClientSession?>? sessionOf = null, SolarSystemCatalog? systemCatalog = null) => new(
-        rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), new PgJumpSpoolStore(rig.Source, rig.SpaceSchema), systemCatalog ?? Systems(), rig.Skills, rig.Source, rig.Space,
+    private static SpaceJumpDrive Drive(Rig rig, Func<long, ClientSession?>? sessionOf = null, SolarSystemCatalog? systemCatalog = null, string? spoolSchema = null) => new(
+        rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), new PgJumpSpoolStore(rig.Source, spoolSchema ?? rig.SpaceSchema), systemCatalog ?? Systems(), rig.Skills, rig.Source, rig.Space,
         rig.FleetStore, () => rig.Now, null, sessionOf);
+
+    [PgFact]
+    public async Task Gate_arrival_updates_the_session_when_the_jump_drive_spool_table_is_unavailable()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, _) = await JumperAsync(rig, fuel: 0);
+        rig.Space.JumpDrive = Drive(rig, spoolSchema: rig.SpaceSchema + "_missing");
+        Events.Of(session);
+
+        rig.Sim.Say(new SimJumped((ulong)session.SessionId, Origin, 1, Destination, 2));
+        await rig.Space.QuiesceAsync();
+
+        Assert.Equal(Destination, session.GetInt("solarsystemid"));
+        Assert.Equal(Destination, (await rig.Characters.GetAsync(character.CharacterId))!.SolarSystemId);
+        Assert.Equal(Destination, (await rig.Items.GetAsync(ship))!.LocationId);
+        Assert.Contains(Events.Of(session), e => e.Name == "OnJumpCloakUpdated");
+    }
 
     private static async Task SetModuleStateAsync(Rig rig, long moduleId, Eve.Dogma.ItemState state)
     {
@@ -313,10 +330,13 @@ public class CynoJumpHostTests
         rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), Systems(), rig.Skills, rig.Source, rig.Space,
         rig.FleetStore, () => rig.Now, null, null);
 
-    [PgFact]
-    public async Task A_titan_bridge_opens_to_the_fleets_field_and_a_fleetmate_passes_through_for_the_isotopes_and_the_fatigue()
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_titan_bridge_opens_to_the_fleets_field_and_a_fleetmate_passes_through_for_the_isotopes_and_the_fatigue(bool countdownStoreUnavailable)
     {
-        await using var rig = await Rig.CreateAsync();
+        using var localTimers = Rig.CooldownElapsedTimers();
+        await using var rig = await Rig.CreateAsync(localTimers: localTimers);
         var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000, hull: Avatar, fuelType: Helium, generator: PortalGenerator, strontium: 500);
         await FleetOfAsync(rig, character.CharacterId);
         await LightAsync(rig, Field, character.CharacterId, ship);
@@ -351,7 +371,10 @@ public class CynoJumpHostTests
             competingDebit = await rig.Ships.DebitFuelAsync(character.CharacterId, ship, Helium, 50_000, cancellationToken);
             return rig.Sim.CynoJumpAnswer;
         };
+        await using var unavailable = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchedulerSchema + "_missing");
+        if (countdownStoreUnavailable) rig.Space.TimedActions = unavailable;
         var answer = await bridges.JumpThroughAsync(passengerSession, ship, Field, Destination, passengerOid, CancellationToken.None);
+        rig.Space.TimedActions = rig.Scheduler;
         Assert.IsType<PyTuple>(answer);
         Assert.False(competingDebit);
         var passage = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.BridgeJump);
@@ -554,10 +577,13 @@ public class CynoJumpHostTests
         Assert.NotNull(await rig.FleetStore.JoinAsync(fleet, character));
     }
 
-    [PgFact]
-    public async Task A_black_ops_conduit_takes_the_fleetmate_in_range_through_with_it_at_once()
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_black_ops_conduit_takes_the_fleetmate_in_range_through_with_it_at_once(bool countdownStoreUnavailable)
     {
-        await using var rig = await Rig.CreateAsync();
+        using var timers = Rig.CooldownElapsedTimers();
+        await using var rig = await Rig.CreateAsync(localTimers: timers);
         var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000, hull: Redeemer, fuelType: Helium, generator: CovertGenerator);
         await FleetOfAsync(rig, character.CharacterId);
         await LightAsync(rig, Field, character.CharacterId, ship);
@@ -567,7 +593,11 @@ public class CynoJumpHostTests
         var conduits = Conduits(rig, passengerCharacter.CharacterId, passengerSession);
         rig.Sim.Heard.Clear();
 
+        await using var unavailable = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchedulerSchema + "_missing");
+        if (countdownStoreUnavailable) rig.Space.TimedActions = unavailable;
         await conduits.GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None);
+        rig.Space.TimedActions = rig.Scheduler;
+        Assert.Contains(Events.Of(passengerSession), e => e.Name == "OnGroupJumpedPassenger");
 
         // the field, its system, the conduit's 10 km, and the passenger's ship: the anchor and the passenger leave at once
         var passage = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.ConduitJump);

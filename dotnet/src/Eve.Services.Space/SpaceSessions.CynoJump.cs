@@ -114,7 +114,8 @@ public sealed partial class SpaceSessions
     /// <paramref name="destinationSystem"/>, and the arrival is the simulation's, as a cynosural jump's.
     /// </summary>
     public async Task<PyValue> BridgeJumpAsync(
-        ClientSession session, long shipId, long bridgeShipId, long fieldId, int destinationSystem, string? boundObjectId, CancellationToken cancellationToken)
+        ClientSession session, long shipId, long bridgeShipId, long fieldId, int destinationSystem, string? boundObjectId, CancellationToken cancellationToken,
+        Action? onAccepted = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -152,13 +153,14 @@ public sealed partial class SpaceSessions
             pilot.CynoJumpPending = false;
             throw;
         }
+        if (reply.Accepted) onAccepted?.Invoke();
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)
         {
             pilot.CynoJumpPending = false;
             _log?.Invoke($"bridge jump of session {session.SessionId} through ship {bridgeShipId} refused: {reply.Reason}");
             throw BridgeRefusal(reply.Reason);
         }
-        await CancelShipSelfDestructAsync(pilot.ShipId, cancellationToken);
+        await CancelDepartedShipCountdownAsync(pilot.ShipId, _nowUnixMs());
         SendJumpQueueUpdate(session, pilot.CharacterId, destination);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
     }
@@ -168,7 +170,8 @@ public sealed partial class SpaceSessions
     /// passengers within the conduit's range. Refused as a whole when the simulation finds one that is not.
     /// </summary>
     public async Task<PyValue> ConduitJumpAsync(
-        ClientSession session, long shipId, long fieldId, int destinationSystem, IReadOnlyList<long> passengers, string? boundObjectId, CancellationToken cancellationToken)
+        ClientSession session, long shipId, long fieldId, int destinationSystem, IReadOnlyList<long> passengers, string? boundObjectId, CancellationToken cancellationToken,
+        Action? onAccepted = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -205,14 +208,16 @@ public sealed partial class SpaceSessions
             foreach (var jumper in jumpingPilots) jumper.CynoJumpPending = false;
             throw;
         }
+        if (reply.Accepted) onAccepted?.Invoke();
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)
         {
             foreach (var jumper in jumpingPilots) jumper.CynoJumpPending = false;
             _log?.Invoke($"conduit jump of session {session.SessionId} to field {fieldId} refused: {reply.Reason}");
             throw BridgeRefusal(reply.Reason);
         }
+        var departedAtMs = _nowUnixMs();
         foreach (var jumper in jumpingPilots)
-            await CancelShipSelfDestructAsync(jumper.ShipId, cancellationToken);
+            await CancelDepartedShipCountdownAsync(jumper.ShipId, departedAtMs);
         SendJumpQueueUpdate(session, pilot.CharacterId, destination);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
     }

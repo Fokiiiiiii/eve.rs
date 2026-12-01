@@ -269,12 +269,7 @@ internal sealed partial class CharacterServicesComposition
             WireKillRightCallbacks();
             dogmaSync.RefreshSpaceShip = (session, token) => spaceSessions.RefreshShipAsync(session, token);
             spaceSessions.TimedActions = foundations.Scheduler;
-            foundations.Scheduler.Register(Eve.Services.Space.SpaceSessions.ShipSelfDestructJobKind, async (context, token) =>
-            {
-                var countdown = context.Payload<Eve.Services.ShipSelfDestructCountdown>()
-                    ?? throw new InvalidDataException("A ship self-destruct deadline has no payload.");
-                await spaceSessions.CompleteShipSelfDestructAsync(countdown, token);
-            });
+            foundations.Scheduler.Register(Eve.Services.Space.SpaceSessions.ShipSelfDestructJobKind, spaceSessions.CompleteShipSelfDestructAsync);
             // the stargate lists and tolls: the embedded client data, or the export named by EVE_CLIENT_SDE_DIR where it holds the file
             var clientDirectory = Env(Eve.Universe.ClientStaticData.DirectoryVariable, "");
             spaceSessions.GateRules = await Eve.Services.Space.Gates.GateRules.LoadAsync(sde, clientDirectory);
@@ -390,24 +385,8 @@ internal sealed partial class CharacterServicesComposition
                     boarded.BoardedAtFileTime, boarded.ActorCharacterId,
                     boarded.ActorCorporationId > 0 ? boarded.ActorCorporationId : null), token);
             };
-            // a pilot's kill claims the bounties on the victim (pilot, corporation, alliance); the payout is credited by its own job, once
-            spaceSessions.ShipLost += loss =>
-            {
-                if (loss.ShipTypeId == Eve.Ships.CharacterShips.CapsuleTypeId)
-                    return;
-                try
-                {
-                    insuranceService.SettleShipLossAsync(new Eve.Services.Core.InsuranceLossSettlementRequest(
-                        loss.ShipId, loss.ShipId,
-                        checked(116444736000000000L + now() * 10_000L),
-                        loss.Cause == Eve.Services.Space.ShipLossCause.Concord,
-                        loss.CharacterId, 0, ShipTypeId: loss.ShipTypeId), CancellationToken.None).AsTask().GetAwaiter().GetResult();
-                }
-                catch (Exception error)
-                {
-                    Console.Error.WriteLine($"eve-host: insurance loss {loss.ShipId} could not be settled: {error}");
-                }
-            };
+            spaceSessions.QueueInsuranceSettlementAsync = (connection, transaction, loss, token) =>
+                InsuranceSettlementJob.ScheduleAsync(foundations.Scheduler, connection, transaction, loss, now(), token);
             var npcFactionStanding = new Eve.Services.Space.NpcFactionStanding(foundations.Relations, now);
             spaceSessions.NpcDestroyed += RecordFactionWarfareNpcKill;
             spaceSessions.NpcDestroyed += kill =>

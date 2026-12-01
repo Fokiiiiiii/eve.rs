@@ -741,6 +741,12 @@ public class SpaceServiceTests
 
         Assert.IsType<PyTuple>(await rig.Space.EjectAsync(session, CancellationToken.None));
         var capsuleId = (await rig.Characters.GetAsync(character.CharacterId))!.ShipId!.Value;
+        ShipLoss? settlement = null;
+        rig.Space.QueueInsuranceSettlementAsync = (_, _, loss, _) =>
+        {
+            settlement = loss;
+            return Task.CompletedTask;
+        };
 
         rig.Sim.Report(new SimDestroyed(
             (ulong)session.SessionId,
@@ -753,6 +759,7 @@ public class SpaceServiceTests
 
         var loss = await lost.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+        Assert.Same(loss, settlement);
         Assert.Equal(character.CharacterId, loss.CharacterId);
         Assert.Equal(shipId, loss.ShipId);
         Assert.Equal((await rig.Characters.GetAsync(character.CharacterId))!.ShipId, capsuleId);
@@ -3318,6 +3325,17 @@ public class SpaceServiceTests
             && rig.Sim.Heard.OfType<SimDestroy>().Any(destroy => destroy.ShipId == character.ShipId));
         Assert.Equal(3, rig.Sim.Heard.OfType<SimSpawn>().Count());
         Assert.Single(rig.Sim.Heard.OfType<SimSpawn>(), spawn => spawn.Ship.TypeId == 1912);
+        ShipLoss? queued = null;
+        rig.Space.QueueInsuranceSettlementAsync = (_, _, loss, _) =>
+        {
+            queued = loss;
+            return Task.CompletedTask;
+        };
+        rig.Sim.Say(new SimDestroyed((ulong)session.SessionId, character.ShipId, 0, [0, 0, 0], [1, 0, 0], 47, 0, null));
+        await rig.Space.QuiesceAsync();
+        var enforced = Assert.Single(losses, loss => loss.ShipId == character.ShipId);
+        Assert.Equal(ShipLossCause.Concord, enforced.Cause);
+        Assert.Same(enforced, queued);
     }
 
     [PgFact]

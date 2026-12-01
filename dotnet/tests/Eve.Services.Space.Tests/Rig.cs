@@ -154,12 +154,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         Space.UseBounties(Bounties);
         Scheduler = new Eve.Scheduler.DurableScheduler(source, () => Now, null, _schemas[7]);
         Space.TimedActions = Scheduler;
-        Scheduler.Register(SpaceSessions.ShipSelfDestructJobKind, async (context, token) =>
-        {
-            var countdown = context.Payload<Eve.Services.ShipSelfDestructCountdown>()
-                ?? throw new InvalidDataException("A ship self-destruct deadline has no payload.");
-            await Space.CompleteShipSelfDestructAsync(countdown, token);
-        });
+        Scheduler.Register(SpaceSessions.ShipSelfDestructJobKind, Space.CompleteShipSelfDestructAsync);
         Containers = new SpaceContainers(Sim, Ships, Items, SpaceItems, new Eve.Ships.PgWorkCycleLedger(source, _schemas[6]), new EventBusFacts(Events), statics, Space, () => Now, Log.Add, deployed: Deployed, scheduler: Scheduler, source: source);
         Space.ControlTowerAnchor = Containers.AnchorControlTowerAsync;
         Space.ControlTowerUnanchor = Containers.UnanchorControlTowerAsync;

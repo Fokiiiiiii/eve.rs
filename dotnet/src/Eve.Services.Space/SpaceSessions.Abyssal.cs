@@ -716,7 +716,8 @@ public sealed partial class SpaceSessions
                 ("shipid", new PyLong(capsuleDeath.Ship.Id)),
                 ("locationid", new PyInt(station.Id)));
             if (shipDeath is not null && destroyed is not null)
-                RaiseShipLost(pilot, shipDeath, destroyed);
+                RaiseShipLost(ShipLossOf(pilot.CharacterId, pilot.SolarSystemId, shipDeath.Ship,
+                    shipDeath.Changes, destroyed, _deaths.ContainsKey(pilot.ShipId)));
             NotifyAbyssalCapsuleDeath(client, capsuleDeath);
             sessionUpdated = true;
         }

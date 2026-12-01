@@ -44,6 +44,14 @@ public sealed partial class CharacterShips(
     private async Task<IReadOnlyDictionary<int, int>?> GrantsOfAsync(long characterId, CancellationToken cancellationToken) =>
         expertSystems is null ? null : await expertSystems.GrantsAsync(characterId, cancellationToken);
 
+    public async Task<bool> IsActiveHullInSystemAsync(long characterId, long shipId, int systemId, CancellationToken token)
+    {
+        var character = await characters.GetAsync(characterId, token);
+        return character is not null && character.ShipId == shipId &&
+            character.SolarSystemId == systemId && await items.GetAsync(shipId, token) is { } ship &&
+            ship.OwnerId == characterId && ship.LocationId == systemId && ship.Flag == InSpaceFlag;
+    }
+
     /// <summary>The character's active ship, or null when it has none. What the character's training has finished is settled into its skills first.</summary>
     public Task<ShipSnapshot?> LoadAsync(long characterId, CancellationToken cancellationToken = default) =>
         LoadSelectedShipAsync(characterId, null, cancellationToken);

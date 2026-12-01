@@ -241,8 +241,9 @@ public sealed partial class PersistenceStore
         return (long)(await command.ExecuteScalarAsync(ct))!;
     }
 
-    private async Task EnsureTableAsync(string name, CancellationToken ct)
+    public async Task EnsureTableAsync(string table, CancellationToken ct = default)
     {
+        var name = TableNames.RequirePersistence(table);
         if (_ensuredTables.ContainsKey(name))
         {
             return;

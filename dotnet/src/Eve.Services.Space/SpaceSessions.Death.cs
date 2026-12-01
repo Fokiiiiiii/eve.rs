@@ -21,6 +21,7 @@ namespace Eve.Services.Space;
 public sealed partial class SpaceSessions
 {
     public Func<NpgsqlConnection, NpgsqlTransaction, ShipLoss, CancellationToken, Task>? RecordDynamicBountyLossInTransactionAsync { get; set; }
+    public Func<NpgsqlConnection, NpgsqlTransaction, ShipLoss, CancellationToken, Task>? QueueInsuranceSettlementAsync { get; set; }
     public const string ShipSelfDestructJobKind = "ship.self-destruct";
     private static readonly TimeSpan ShipSelfDestructDuration = TimeSpan.FromSeconds(120);
     private const string SelfDestructTimeField = "selfDestructTime";
@@ -70,7 +71,7 @@ public sealed partial class SpaceSessions
             if (prior?.ShipId != pilot.ShipId || prior.CharacterId != pilot.CharacterId ||
                 prior.SolarSystemId != pilot.SolarSystemId || prior.InstanceId != pilot.SimulationScene.InstanceId)
                 throw SelfDestructError("The active ship cannot self-destruct here.");
-            _sim.SetSlimField(pilot.ShipId, SelfDestructTimeField, new SimSlimInt(FileTimeOfUnixMs(existing.RunAtMs)));
+            _sim.SetSlimField(pilot.ShipId, SelfDestructTimeField, new SimSlimInt(FileTimeOfUnixMs(prior.ExpiresAtMs)));
             return None;
         }
 
@@ -130,20 +131,24 @@ public sealed partial class SpaceSessions
         var countdown = JsonSerializer.Deserialize<ShipSelfDestructCountdown>(job.PayloadJson, SelfDestructJson);
         if (countdown?.CharacterId == pilot.CharacterId && countdown.SolarSystemId == pilot.SolarSystemId &&
             countdown.InstanceId == pilot.SimulationScene.InstanceId)
-            _sim.SetSlimField(pilot.ShipId, SelfDestructTimeField, new SimSlimInt(FileTimeOfUnixMs(job.RunAtMs)));
+            _sim.SetSlimField(pilot.ShipId, SelfDestructTimeField, new SimSlimInt(FileTimeOfUnixMs(countdown.ExpiresAtMs)));
         else if (await scheduler.CancelAsync(ShipSelfDestructJobKind, ShipSelfDestructJobKey(pilot.ShipId), cancellationToken))
             _sim.SetSlimField(pilot.ShipId, SelfDestructTimeField, new SimSlimNone());
     }
 
-    public async Task CompleteShipSelfDestructAsync(ShipSelfDestructCountdown countdown, CancellationToken cancellationToken)
+    public async Task CompleteShipSelfDestructAsync(JobContext context, CancellationToken cancellationToken)
     {
+        var countdown = context.Payload<ShipSelfDestructCountdown>()
+            ?? throw new InvalidDataException("A ship self-destruct deadline has no payload.");
         if (_nowUnixMs() < countdown.ExpiresAtMs)
             throw new InvalidOperationException("A ship self-destruct job ran before its deadline.");
         var pilot = _pilots.Values.FirstOrDefault(candidate =>
             candidate.CharacterId == countdown.CharacterId && candidate.ShipId == countdown.ShipId);
         if (pilot is null)
         {
-            _sim.SetSlimField(countdown.ShipId, SelfDestructTimeField, new SimSlimNone());
+            if (await _ships.IsActiveHullInSystemAsync(countdown.CharacterId, countdown.ShipId,
+                    countdown.SolarSystemId, cancellationToken))
+                context.RunAgainAt(context.NowMs + 15_000);
             return;
         }
         if (pilot.SolarSystemId != countdown.SolarSystemId || pilot.SimulationScene.InstanceId != countdown.InstanceId)
@@ -267,6 +272,7 @@ public sealed partial class SpaceSessions
                     }
                 };
             }
+            ShipLoss? committedLoss = null;
             var death = await _ships.DestroyAbandonedShipAsync(
                 abandoned.OwnerCharacterId,
                 abandoned.SolarSystemId,
@@ -274,7 +280,18 @@ public sealed partial class SpaceSessions
                 wreckTypeId,
                 seed,
                 replaceActiveShip: abandoned.CombatLogoff || abandoned.StructureControlSessionId is not null,
-                inTransaction: persistOfflineDeath);
+                inTransaction: async (connection, transaction, lost, token) =>
+                {
+                    if (persistOfflineDeath is not null)
+                        await persistOfflineDeath(connection, transaction, lost, token);
+                    if (lost.Ship.TypeId != CharacterShips.CapsuleTypeId)
+                    {
+                        committedLoss = ShipLossOf(abandoned.OwnerCharacterId, abandoned.SolarSystemId,
+                            lost.Ship, lost.Changes, destroyed, selfDestruct: false);
+                        if (QueueInsuranceSettlementAsync is { } queue)
+                            await queue(connection, transaction, committedLoss, token);
+                    }
+                });
             if (death is null)
             {
                 _log?.Invoke($"unpiloted ship {destroyed.ShipId} was destroyed in space but is no longer owned by character {abandoned.OwnerCharacterId} at system {abandoned.SolarSystemId}");
@@ -313,42 +330,7 @@ public sealed partial class SpaceSessions
                     }
                 }
 
-                var killer = destroyed.KillerShipId == 0
-                    ? null
-                    : _pilots.Values.FirstOrDefault(other => other.ShipId == destroyed.KillerShipId);
-                var npcKiller = destroyed.KillerShipId != 0
-                    && _npcShips.TryGetValue(destroyed.KillerShipId, out var npc)
-                    ? npc
-                    : null;
-                var cause = npcKiller?.Profile?.EntityType.Equals("concord", StringComparison.OrdinalIgnoreCase) == true
-                    || npcKiller?.Profile?.Id.Contains("concord_response", StringComparison.OrdinalIgnoreCase) == true
-                    ? ShipLossCause.Concord
-                    : killer is not null
-                        ? ShipLossCause.Player
-                        : npcKiller is not null
-                            ? ShipLossCause.Npc
-                            : ShipLossCause.Unknown;
-                var loss = new ShipLoss(
-                    abandoned.OwnerCharacterId,
-                    death.Ship.Id,
-                    death.Ship.TypeId,
-                    cause,
-                    abandoned.SolarSystemId,
-                    cause == ShipLossCause.Player ? killer!.CharacterId : 0,
-                    [.. death.Changes.Select(change => new ShipLossItem(change.Item.TypeId, change.Item.Quantity))]);
-                Raise(ShipLost, loss, nameof(ShipLost));
-                Announce(
-                    "ship.lost",
-                    new
-                    {
-                        characterId = loss.CharacterId,
-                        shipId = loss.ShipId,
-                        shipTypeId = loss.ShipTypeId,
-                        cause = loss.Cause.ToString(),
-                        solarSystemId = loss.SolarSystemId,
-                        killerCharacterId = loss.KillerCharacterId
-                    },
-                    $"char:{loss.CharacterId}");
+                RaiseShipLost(committedLoss!);
             }
 
             if (death.Wreck is { } left && destroyed.WreckKind is { } kind)
@@ -532,12 +514,16 @@ public sealed partial class SpaceSessions
                 $"ship:{pilot.ShipId}:{_nowUnixMs()}");
             var killmailAttackers = TakeKillmailAttackers(
                 pilot.ShipId, destroyed.KillerShipId, out var killmailDamageTaken, out _);
+            ShipLoss? committedLoss = null;
             death = await _transitions.ExecuteAsync(
                 token => _ships.DestroyShipAsync(
                       pilot.CharacterId, pilot.ShipId, destroyed.WreckKind?.TypeId, seed, token,
                       inTransaction: async (connection, transaction, lost, innerToken) =>
                       {
-                          var loss = ShipLossOf(pilot, lost, destroyed);
+                          var loss = committedLoss = ShipLossOf(pilot.CharacterId, pilot.SolarSystemId,
+                              lost.Ship, lost.Changes, destroyed, _deaths.ContainsKey(pilot.ShipId));
+                          if (QueueInsuranceSettlementAsync is { } queue)
+                              await queue(connection, transaction, loss, innerToken);
                           if (RecordDynamicBountyLossInTransactionAsync is { } recordLoss &&
                               loss.Cause == ShipLossCause.Player && loss.KillerCharacterId != loss.CharacterId)
                               await recordLoss(connection, transaction, loss, innerToken);
@@ -646,7 +632,7 @@ public sealed partial class SpaceSessions
                 async (result, _) =>
                 {
                     var lost = result!;
-                    RaiseShipLost(pilot, lost, destroyed);
+                    RaiseShipLost(committedLoss!);
                     NotifyDeathCosmetics(pilot, lost);
                     var placed = pendingRespawn is not { } respawn || await TakeSurvivorAsync(pilot, respawn, pendingDescription);
                     if (placed && !simulationFailed)
@@ -694,29 +680,29 @@ public sealed partial class SpaceSessions
         }
     }
 
-    private void RaiseShipLost(Pilot pilot, ShipDeath death, SimDestroyed destroyed)
+    private void RaiseShipLost(ShipLoss loss)
     {
-        _concordDestroyed.TryRemove(pilot.ShipId, out _);
-        var loss = ShipLossOf(pilot, death, destroyed);
+        _concordDestroyed.TryRemove(loss.ShipId, out _);
         Raise(ShipLost, loss, nameof(ShipLost));
         Announce("ship.lost", new { characterId = loss.CharacterId, shipId = loss.ShipId, shipTypeId = loss.ShipTypeId, cause = loss.Cause.ToString(), solarSystemId = loss.SolarSystemId, killerCharacterId = loss.KillerCharacterId }, $"char:{loss.CharacterId}");
     }
 
-    private ShipLoss ShipLossOf(Pilot pilot, ShipDeath death, SimDestroyed destroyed)
+    private ShipLoss ShipLossOf(long characterId, int solarSystemId, Item ship, IReadOnlyList<DeathChange> changes,
+        SimDestroyed destroyed, bool selfDestruct)
     {
         var killer = destroyed.KillerShipId == 0 ? null : _pilots.Values.FirstOrDefault(other => other.ShipId == destroyed.KillerShipId);
-        var concord = _concordDestroyed.ContainsKey(pilot.ShipId)
+        var concord = _concordDestroyed.ContainsKey(ship.Id)
             || (destroyed.KillerShipId != 0
                 && _npcShips.TryGetValue(destroyed.KillerShipId, out var npc)
                   && (npc.Profile?.EntityType.Equals("concord", StringComparison.OrdinalIgnoreCase) == true
                       || npc.Profile?.Id.Contains("concord_response", StringComparison.OrdinalIgnoreCase) == true));
-        var cause = _deaths.ContainsKey(pilot.ShipId) ? ShipLossCause.SelfDestruct
+        var cause = selfDestruct ? ShipLossCause.SelfDestruct
             : concord ? ShipLossCause.Concord
             : killer is not null ? ShipLossCause.Player
             : destroyed.KillerShipId != 0 && _npcShips.ContainsKey(destroyed.KillerShipId) ? ShipLossCause.Npc
             : ShipLossCause.Unknown;
-        return new ShipLoss(pilot.CharacterId, death.Ship.Id, death.Ship.TypeId, cause, pilot.SolarSystemId, cause == ShipLossCause.Player ? killer!.CharacterId : 0,
-            [.. death.Changes.Select(change => new ShipLossItem(change.Item.TypeId, change.Item.Quantity))]);
+        return new ShipLoss(characterId, ship.Id, ship.TypeId, cause, solarSystemId, cause == ShipLossCause.Player ? killer!.CharacterId : 0,
+            [.. changes.Select(change => new ShipLossItem(change.Item.TypeId, change.Item.Quantity))]);
     }
 
     private void RaisePodLost(Pilot pilot, Item capsule, SimDestroyed destroyed, IReadOnlyList<Item> implants)

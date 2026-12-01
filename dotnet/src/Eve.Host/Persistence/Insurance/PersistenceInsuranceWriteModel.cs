@@ -47,10 +47,62 @@ sealed class PersistenceInsuranceWriteModel(
 {
     private const string Table = "insuranceContracts";
     private const string ContractsRow = "contractsByShipID";
-    private const string SettlementsRow = "settlementsByLossID";
+    private const string LastContractRow = "lastContractID";
+    private const string SettlementTable = "insuranceSettlements";
     private const int InsuranceRefType = 0;
-    // ponytail: serialize the single GameStore contract document; shard rows if claim volume requires concurrency.
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private static string ContractKey(long shipId) => $"{ContractsRow}{GameStoreTables.RowKeySeparator}{Key(shipId)}";
+
+    private async Task<JsonObject?> ReadObjectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string table, string key, CancellationToken token) =>
+        await store.ReadRowAsync(connection, transaction, table, key, token) is { } json
+            ? JsonNode.Parse(json)!.AsObject() : null;
+
+    // Older writers stored whole groups. Keep the same precedence as RowCodec.Assemble:
+    // an existing individual row wins over the legacy group entry.
+    internal async Task MigrateLegacyRowsAsync()
+    {
+        await store.EnsureTableAsync(Table);
+        await store.EnsureTableAsync(SettlementTable);
+        await using var connection = await source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await LockInsuranceContractsAsync(connection, transaction, CancellationToken.None);
+        foreach (var group in new[] { ContractsRow, "settlementsByLossID" })
+        {
+            var target = group == ContractsRow ? Table : SettlementTable;
+            var prefix = group == ContractsRow ? ContractsRow + GameStoreTables.RowKeySeparator : "";
+            await using var split = new NpgsqlCommand($"""
+                INSERT INTO "{store.Schema}"."{target}" (key, doc)
+                SELECT $1 || entry.key, entry.value FROM "{store.Schema}"."{Table}" AS legacy,
+                    LATERAL jsonb_each(legacy.doc) AS entry
+                WHERE legacy.key = $2 ON CONFLICT (key) DO NOTHING
+                """, connection, transaction);
+            split.Parameters.AddWithValue(prefix);
+            split.Parameters.AddWithValue(group);
+            await split.ExecuteNonQueryAsync();
+        }
+        List<RowUpsert> initialCounter = [];
+        if (await store.ReadRowAsync(connection, transaction, Table, LastContractRow) is null)
+        {
+            // Only the first migration scans existing policy IDs. Purchases advance this row
+            // under the same advisory lock and transaction as the premium debit.
+            await using var ids = new NpgsqlCommand($"""
+                SELECT doc->>'contractID' FROM "{store.Schema}"."{Table}"
+                WHERE starts_with(key, $1) AND doc ? 'contractID'
+                """, connection, transaction);
+            ids.Parameters.AddWithValue(ContractsRow + GameStoreTables.RowKeySeparator);
+            long highest = 0;
+            await using var reader = await ids.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                if (!reader.IsDBNull(0) && long.TryParse(reader.GetString(0),
+                        System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var id))
+                    highest = Math.Max(highest, id);
+            initialCounter.Add(new RowUpsert(LastContractRow, Key(highest)));
+        }
+        await store.ApplyChangesAsync(connection, transaction, Table, initialCounter, [ContractsRow, "settlementsByLossID"], ownerFence);
+        await transaction.CommitAsync();
+    }
 
     public async ValueTask<Eve.Services.Core.InsuranceMutationResult> InsureShipAsync(
         Eve.Services.Core.InsurancePurchaseCommand command,
@@ -82,22 +134,19 @@ sealed class PersistenceInsuranceWriteModel(
                 Eve.Services.Core.InsuranceQuotes.ForPremium(fullPayoutCents, command.PremiumCents) is not { } quote)
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible, ownerId);
 
-            var state = await store.LoadTableAsync(Table, ct: cancellationToken);
-            var contracts = state[ContractsRow] as JsonObject ?? new JsonObject();
-            var shipKey = Key(command.ShipId);
-            var current = contracts[shipKey] as JsonObject;
+            var shipKey = ContractKey(command.ShipId);
+            var current = await ReadObjectAsync(connection, transaction, Table, shipKey, cancellationToken);
             var currentContract = Contract(current, command.ShipId);
-            if (ActiveAt(currentContract, command.StartDateFileTime))
-            {
-                if (!command.ReplaceExisting)
-                    return Result(Eve.Services.Core.InsuranceMutationStatus.AlreadyInsured, currentContract!.OwnerId);
-                current!["status"] = "void";
-            }
+            if (ActiveAt(currentContract, command.StartDateFileTime) && !command.ReplaceExisting)
+                return Result(Eve.Services.Core.InsuranceMutationStatus.AlreadyInsured, currentContract!.OwnerId);
 
-            var contractId = NextContractId(contracts);
-            if (contractId <= 0)
+            var counter = await store.ReadRowAsync(connection, transaction, Table, LastContractRow, cancellationToken)
+                ?? throw new InvalidDataException("Missing insurance contract counter.");
+            var lastId = JsonNode.Parse(counter)!.GetValue<long>();
+            if (lastId == long.MaxValue)
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible, ownerId);
-            contracts[shipKey] = new JsonObject
+            var contractId = lastId + 1;
+            var purchased = new JsonObject
             {
                 ["contractID"] = contractId,
                 ["shipID"] = command.ShipId,
@@ -116,7 +165,8 @@ sealed class PersistenceInsuranceWriteModel(
                 $"insurance:premium:{command.ShipId}:{contractId}", cancellationToken);
             await store.ApplyChangesAsync(
                 connection, transaction, Table,
-                [new RowUpsert(ContractsRow, contracts.ToJsonString())], [], ownerFence, cancellationToken);
+                [new RowUpsert(shipKey, purchased.ToJsonString()), new RowUpsert(LastContractRow, Key(contractId))],
+                [], ownerFence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             wallets.AnnounceCommitted(new WalletBalanceChange(ownerId, 1000, balance));
             return Result(Eve.Services.Core.InsuranceMutationStatus.Applied, ownerId, command.PremiumCents);
@@ -157,10 +207,9 @@ sealed class PersistenceInsuranceWriteModel(
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
 
             await LockInsuranceContractsAsync(connection, transaction, cancellationToken);
-            var state = await store.LoadTableAsync(Table, ct: cancellationToken);
-            var contracts = state[ContractsRow] as JsonObject;
-            var key = Key(command.ShipId);
-            if (contracts?[key] is not JsonObject row || Contract(row, command.ShipId) is not { } contract)
+            var key = ContractKey(command.ShipId);
+            var row = await ReadObjectAsync(connection, transaction, Table, key, cancellationToken);
+            if (row is null || Contract(row, command.ShipId) is not { } contract)
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NoActiveContract);
             if (string.Equals(contract.Status, "void", StringComparison.OrdinalIgnoreCase))
                 return Result(Eve.Services.Core.InsuranceMutationStatus.AlreadyApplied, contract.OwnerId);
@@ -175,7 +224,7 @@ sealed class PersistenceInsuranceWriteModel(
             row["status"] = "void";
             await store.ApplyChangesAsync(
                 connection, transaction, Table,
-                [new RowUpsert(ContractsRow, contracts!.ToJsonString())], [], ownerFence, cancellationToken);
+                [new RowUpsert(key, row.ToJsonString())], [], ownerFence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return Result(Eve.Services.Core.InsuranceMutationStatus.Applied, contract.OwnerId);
         }
@@ -189,6 +238,20 @@ sealed class PersistenceInsuranceWriteModel(
         Eve.Services.Core.InsuranceLossSettlementRequest request,
         CancellationToken cancellationToken)
     {
+        try
+        {
+            return await SettleDurableLossAsync(request, cancellationToken);
+        }
+        catch (Exception error) when (error is Eve.Wallet.WalletNotFoundException or
+                                      Eve.Wallet.MoneyLimitException or Eve.Wallet.WalletOperationConflictException)
+        {
+            return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
+        }
+    }
+
+    internal async ValueTask<Eve.Services.Core.InsuranceMutationResult> SettleDurableLossAsync(
+        Eve.Services.Core.InsuranceLossSettlementRequest request, CancellationToken cancellationToken)
+    {
         if (request.LossId <= 0 || request.ShipId <= 0 || request.LossDateFileTime <= 0)
             return Result(Eve.Services.Core.InsuranceMutationStatus.InvalidRequest);
 
@@ -199,11 +262,8 @@ sealed class PersistenceInsuranceWriteModel(
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             var ship = await items.LockAndGetAsync(connection, transaction, request.ShipId, cancellationToken);
             await LockInsuranceContractsAsync(connection, transaction, cancellationToken);
-            var state = await store.LoadTableAsync(Table, ct: cancellationToken);
-            var contracts = state[ContractsRow] as JsonObject ?? new JsonObject();
-            var settlements = state[SettlementsRow] as JsonObject ?? new JsonObject();
             var lossKey = Key(request.LossId);
-            if (settlements[lossKey] is JsonObject settled)
+            if (await ReadObjectAsync(connection, transaction, SettlementTable, lossKey, cancellationToken) is { } settled)
             {
                 var result = Result(Eve.Services.Core.InsuranceMutationStatus.AlreadyApplied,
                     Number(settled["ownerID"]), Number(settled["amountCents"]));
@@ -221,10 +281,10 @@ sealed class PersistenceInsuranceWriteModel(
                 return result;
             }
 
-            var shipKey = Key(request.ShipId);
-            var contractRow = contracts[shipKey] as JsonObject;
+            var shipKey = ContractKey(request.ShipId);
+            var contractRow = await ReadObjectAsync(connection, transaction, Table, shipKey, cancellationToken);
             var contract = Contract(contractRow, request.ShipId);
-            // ShipLost runs after the destroyed hull has been removed from inventory.
+            // The loss job normally runs after the hull has been removed from inventory.
             var typeId = ship?.TypeId ?? (request.ShipTypeId > 0 ? request.ShipTypeId : contract?.TypeId ?? 0);
             if (typeId <= 0)
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
@@ -255,8 +315,12 @@ sealed class PersistenceInsuranceWriteModel(
                     $"insurance:payout:{request.LossId}", cancellationToken);
 
             if (contractRow is not null)
+            {
                 contractRow["status"] = !defaultPayout && payoutCents > 0 ? "paid" : "void";
-            settlements[lossKey] = new JsonObject
+                await store.ApplyChangesAsync(connection, transaction, Table,
+                    [new RowUpsert(shipKey, contractRow.ToJsonString())], [], ownerFence, cancellationToken);
+            }
+            var receipt = new JsonObject
             {
                 ["lossID"] = request.LossId,
                 ["shipID"] = request.ShipId,
@@ -269,9 +333,8 @@ sealed class PersistenceInsuranceWriteModel(
                 ["defaultPayout"] = defaultPayout,
             };
             await store.ApplyChangesAsync(
-                connection, transaction, Table,
-                [new RowUpsert(ContractsRow, contracts.ToJsonString()),
-                 new RowUpsert(SettlementsRow, settlements.ToJsonString())], [], ownerFence, cancellationToken);
+                connection, transaction, SettlementTable,
+                [new RowUpsert(lossKey, receipt.ToJsonString())], [], ownerFence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             if (payoutCents > 0)
             {
@@ -280,12 +343,6 @@ sealed class PersistenceInsuranceWriteModel(
                     defaultPayout, request.LossId, cancellationToken);
             }
             return Result(Eve.Services.Core.InsuranceMutationStatus.Applied, ownerId, payoutCents);
-        }
-        catch (Exception error) when (error is Eve.Wallet.WalletNotFoundException or
-                                      Eve.Wallet.MoneyLimitException or
-                                      Eve.Wallet.WalletOperationConflictException)
-        {
-            return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
         }
         finally
         {
@@ -351,10 +408,9 @@ sealed class PersistenceInsuranceWriteModel(
              (request.ActorCharacterId <= 0 || request.ActorCorporationId is null)))
             return Result(Eve.Services.Core.InsuranceMutationStatus.InvalidRequest);
 
-        var state = await store.LoadTableAsync(Table, ct: cancellationToken);
-        var contracts = state[ContractsRow] as JsonObject;
-        var key = Key(request.ShipId);
-        if (contracts?[key] is not JsonObject row || Contract(row, request.ShipId) is not { } contract)
+        var key = ContractKey(request.ShipId);
+        var row = await ReadObjectAsync(connection, transaction, Table, key, cancellationToken);
+        if (row is null || Contract(row, request.ShipId) is not { } contract)
             return Result(Eve.Services.Core.InsuranceMutationStatus.NoActiveContract);
         if (!string.Equals(contract.Status, "active", StringComparison.OrdinalIgnoreCase))
             return Result(Eve.Services.Core.InsuranceMutationStatus.AlreadyApplied, contract.OwnerId);
@@ -378,7 +434,7 @@ sealed class PersistenceInsuranceWriteModel(
         row["invalidationReason"] = request.Reason.ToString();
         await store.ApplyChangesAsync(
             connection, transaction, Table,
-            [new RowUpsert(ContractsRow, contracts!.ToJsonString())], [], ownerFence, cancellationToken);
+            [new RowUpsert(key, row.ToJsonString())], [], ownerFence, cancellationToken);
         return Result(Eve.Services.Core.InsuranceMutationStatus.Applied, contract.OwnerId);
     }
 
@@ -425,16 +481,6 @@ sealed class PersistenceInsuranceWriteModel(
 
     private static bool CorrectHangar(bool corporationInsurance, int flag) =>
         Eve.Inventory.ItemFlags.IsCorporationHangar(flag) == corporationInsurance;
-
-    private static long NextContractId(JsonObject contracts)
-    {
-        var highest = contracts.Select(pair => pair.Value as JsonObject)
-            .Where(row => row is not null)
-            .Select(row => Number(row!["contractID"]))
-            .DefaultIfEmpty(0)
-            .Max();
-        return highest == long.MaxValue ? 0 : highest + 1;
-    }
 
     private static Eve.Services.Core.InsuranceContractSnapshot? Contract(JsonObject? row, long fallbackShipId)
     {

@@ -1,12 +1,15 @@
 using Eve.Characters;
 using Eve.Data;
+using Eve.GameStore;
 using Eve.Identity;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Sde;
+using Eve.Scheduler;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Services.Space;
 using Eve.Universe;
 using Eve.Wallet;
 using Npgsql;
@@ -102,6 +105,113 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         PyReal value => checked((long)decimal.Round((decimal)value.Value * 100m, 0, MidpointRounding.AwayFromZero)),
         _ => throw new Xunit.Sdk.XunitException($"Unexpected insurance price type: {amount.GetType().Name}"),
     };
+
+    [PgFact]
+    public async Task Two_escrow_transfers_void_both_legacy_policies_and_preserve_prior_settlements()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+        await store.EnsureSchemaAsync();
+        await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, _prefix);
+        await PgItemStore.MigrateAsync(source, Schema("EVE_INVENTORY_SCHEMA"));
+        var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+        var reads = new PersistenceInsuranceReadModel(store, new ItemTypeCatalog(new SdeReader(source)));
+        var writer = new PersistenceInsuranceWriteModel(source, items, store, owner.Fence,
+            new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA")), reads, (_, _, _, _, _, _) => Task.CompletedTask, () => 1);
+        items.ShipInsuranceInvalidator = writer;
+        long first;
+        long second;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var hull = new NewItem(587, 100, 200, ItemFlags.Hangar, 1, true);
+            first = await items.CreateAsync(connection, transaction, hull);
+            second = await items.CreateAsync(connection, transaction, hull);
+            await transaction.CommitAsync();
+        }
+        var policies = System.Text.Json.JsonSerializer.Serialize(new[] { first, second }.ToDictionary(id => id,
+            id => new { contractID = id + 100, shipID = id, ownerID = 100, typeID = 587, status = "active" }));
+        await store.ApplyChangesAsync("insuranceContracts",
+            [new RowUpsert("contractsByShipID", policies),
+             new RowUpsert("settlementsByLossID", """{"19":{"shipID":19,"ownerID":100,"amountCents":12}}""")], [], owner.Fence);
+        await writer.MigrateLegacyRowsAsync();
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            foreach (var id in new[] { first, second })
+                await items.MoveToOwnerAsync(connection, transaction, id, 300, 400, 0);
+            await transaction.CommitAsync();
+        }
+        var contracts = await reads.GetContractsAsync(100, InsuranceOwnerKind.Character, CancellationToken.None);
+        Assert.Equal(2, contracts.Count);
+        Assert.All(contracts, contract => Assert.Equal("void", contract.Status));
+        await writer.MigrateLegacyRowsAsync();
+        var replay = await writer.SettleShipLossAsync(new(19, 19, 1, false, 100, 0), CancellationToken.None);
+        Assert.Equal((InsuranceMutationStatus.AlreadyApplied, 12L), (replay.Status, replay.AmountCents));
+        Assert.Equal("19", Assert.Single(await store.LoadRowsAsync("insuranceSettlements")).Key);
+        var rows = await store.LoadRowsAsync("insuranceContracts");
+        Assert.DoesNotContain(rows, row => row.Key == "settlementsByLossID");
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(Math.Max(first, second) + 100),
+            Assert.Single(rows, row => row.Key == "lastContractID").Json);
+    }
+
+    [PgFact]
+    public async Task Committed_loss_retries_after_restart_and_credits_the_wallet_once()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var jobs = Schema("EVE_SCHEDULER_SCHEMA");
+        var walletSchema = Schema("EVE_WALLET_SCHEMA");
+        await DurableScheduler.MigrateAsync(source, jobs);
+        await PgWalletStore.MigrateAsync(source, walletSchema);
+        await PgItemStore.MigrateAsync(source, Schema("EVE_INVENTORY_SCHEMA"));
+        await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+        await store.EnsureSchemaAsync();
+        await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, _prefix);
+        var time = 100_000L;
+        var loss = new ShipLoss(100, 200, 587, ShipLossCause.Npc, 300, 0);
+        var reads = new PersistenceInsuranceReadModel(store, new ItemTypeCatalog(new SdeReader(source)));
+        var notified = 0;
+        var writer = new PersistenceInsuranceWriteModel(source, new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA")),
+            store, owner.Fence, new WalletTransactions(source, walletSchema), reads, (_, _, _, _, _, _) =>
+                ++notified == 1 ? Task.FromException(new IOException("Notification unavailable")) : Task.CompletedTask, () => time);
+        await writer.MigrateLegacyRowsAsync();
+        var wallets = new PgWalletStore(source, walletSchema);
+        await using (var scheduler = new DurableScheduler(source, () => time, schema: jobs))
+        await using (var connection = await source.OpenConnectionAsync())
+        {
+            await using (var rolledBack = await connection.BeginTransactionAsync())
+            {
+                await InsuranceSettlementJob.ScheduleAsync(scheduler, connection, rolledBack, loss, time, CancellationToken.None);
+                await rolledBack.RollbackAsync();
+            }
+            Assert.Null(await scheduler.FindAsync(InsuranceSettlementJob.Kind, "ship:200"));
+            await using var transaction = await connection.BeginTransactionAsync();
+            await InsuranceSettlementJob.ScheduleAsync(scheduler, connection, transaction, loss, time, CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+        await using var restarted = new DurableScheduler(source, () => time, schema: jobs);
+        InsuranceSettlementJob.Register(restarted, writer.SettleDurableLossAsync);
+        Assert.Equal(1, await restarted.RunDueAsync());
+        var unpaid = Assert.IsType<JobInfo>(await restarted.FindAsync(InsuranceSettlementJob.Kind, "ship:200"));
+        Assert.Empty(await store.LoadRowsAsync("insuranceSettlements"));
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await wallets.OpenAsync(connection, transaction, loss.CharacterId, 0, 0);
+            await transaction.CommitAsync();
+        }
+        time = unpaid.RunAtMs;
+        Assert.Equal(1, await restarted.RunDueAsync());
+        var pending = Assert.IsType<JobInfo>(await restarted.FindAsync(InsuranceSettlementJob.Kind, "ship:200"));
+        var balance = (await wallets.GetAsync(loss.CharacterId))!.Isk;
+        Assert.True(balance > 0);
+        time = pending.RunAtMs;
+        Assert.Equal(1, await restarted.RunDueAsync());
+        Assert.Null(await restarted.FindAsync(InsuranceSettlementJob.Kind, "ship:200"));
+        Assert.Equal(2, notified);
+        Assert.Equal(balance, (await wallets.GetAsync(loss.CharacterId))!.Isk);
+        Assert.Equal("200", Assert.Single(await store.LoadRowsAsync("insuranceSettlements")).Key);
+    }
 
     [PgFact]
     public async Task Insurance_uses_SDE_prices_for_purchase_and_loss_without_a_seeded_price_table()

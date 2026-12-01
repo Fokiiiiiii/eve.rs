@@ -224,7 +224,7 @@ internal sealed partial class CharacterServicesComposition
     private ValueTask FixProjectDiscoveryTaskIdAsync(long characterId, long? taskId, CancellationToken cancellationToken) =>
         new(ProjectDiscoveryTaskPins.SetAsync(characterId, taskId, now(), cancellationToken));
 
-    private Task EconomyAndInsurance()
+    private async Task EconomyAndInsurance()
     {
         economyWallets = new WalletTransactions(source, walletSchema);
         economyAnnouncer = new WalletAnnouncer(economyWallets, characterSessions);
@@ -246,6 +246,8 @@ internal sealed partial class CharacterServicesComposition
                     recipientId, shipId, amount, defaultPayout, lossId, token),
             now);
         items.ShipInsuranceInvalidator = insuranceWriteModel;
+        await insuranceWriteModel.MigrateLegacyRowsAsync();
+        InsuranceSettlementJob.Register(foundations.Scheduler, insuranceWriteModel.SettleDurableLossAsync);
         insuranceService = new Eve.Services.Core.InsuranceService(
             insuranceReadModel, now, insuranceWriteModel,
             async (characterId, corporationId, cancellationToken) =>
@@ -260,7 +262,6 @@ internal sealed partial class CharacterServicesComposition
         // a slot's end pauses the queues it no longer covers: the job is scheduled with the grant (multipleTrainingExpiry is set by TrainingSkillsAndCreation)
         storeRuntime.ScheduleSlotExpiry = (connection, transaction, accountId, endsAt, token) =>
             multipleTrainingExpiry.ScheduleAsync(connection, transaction, accountId, endsAt, token);
-        return Task.CompletedTask;
     }
 
     private async Task CharacterEntryHooks()

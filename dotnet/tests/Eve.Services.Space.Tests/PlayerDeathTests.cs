@@ -345,6 +345,35 @@ public class PlayerDeathTests
     }
 
     [PgFact]
+    public async Task Overdue_self_destruct_survives_a_runner_with_no_restored_pilot()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var bound = await rig.BindShipInSpaceAsync(session);
+        await rig.ShipCallAsync(session, "SelfDestruct", bound, new PyLong(character.ShipId));
+        using var emptySpace = new SpaceSessions(new FakeSim(), rig.Ships, rig.Statics, rig.Stations, rig.Systems, () => rig.Now);
+        await using var restarted = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, null, rig.SchedulerSchema);
+        restarted.Register(SpaceSessions.ShipSelfDestructJobKind, emptySpace.CompleteShipSelfDestructAsync);
+        rig.Now += 120_000;
+        var deadline = rig.Now;
+        Assert.Equal(1, await restarted.RunDueAsync());
+        var key = $"self-destruct:{character.ShipId}";
+        var pending = Assert.IsType<Eve.Scheduler.JobInfo>(await restarted.FindAsync(SpaceSessions.ShipSelfDestructJobKind, key));
+        Assert.True(pending.RunAtMs > deadline);
+        Assert.Empty(rig.Sim.Heard.OfType<SimDestroy>());
+        await rig.Space.RefreshSelfDestructCountdownAsync(session, CancellationToken.None);
+        Assert.Equal(new SimSlimInt(Py.FileTimeFromUnixMs(deadline)), rig.Sim.Heard.OfType<SimSetSlimField>().Last().Value);
+
+        rig.Now = pending.RunAtMs;
+        var completing = rig.Scheduler.RunDueAsync();
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimDestroy>().Any());
+        rig.Sim.Say(Destroyed(session, character.ShipId, FrigateWreck));
+        await completing;
+        Assert.Null(await restarted.FindAsync(SpaceSessions.ShipSelfDestructJobKind, key));
+        Assert.Null(await rig.Items.GetAsync(character.ShipId));
+    }
+
+    [PgFact]
     public async Task Bound_ship_self_destruct_runs_the_existing_death_settlement_after_its_persisted_deadline()
     {
         var (rig, character, session) = await InSpaceAsync();

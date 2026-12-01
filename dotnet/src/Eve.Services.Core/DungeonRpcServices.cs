@@ -130,9 +130,11 @@ public sealed class DungeonService(
 /// <summary>The universe-wide instance cache RPCs. All dynamic sources are injectable.</summary>
 public sealed class DungeonInstanceCacheMgrService(
     Func<CancellationToken, ValueTask<DungeonCacheSnapshot>>? readSnapshot = null,
-    Func<long>? nowUnixMs = null) : IService
+    Func<long>? nowUnixMs = null,
+    Func<long, CancellationToken, ValueTask<IReadOnlyDictionary<long, int>?>>? readSharedAnomalyCounts = null) : IService
 {
-    private static readonly HashSet<long> CombatArchetypes = [24];
+    private const long CombatArchetype = 24;
+    private static readonly HashSet<long> CombatArchetypes = [CombatArchetype];
     private static readonly HashSet<long> OreArchetypes = [27];
     private static readonly HashSet<long> IceArchetypes = [28];
     private static readonly HashSet<long> FactionWarfareArchetypes = [33, 34, 35, 36, 68];
@@ -165,6 +167,10 @@ public sealed class DungeonInstanceCacheMgrService(
         call.Cancellation.ThrowIfCancellationRequested();
         if (!HasMethod(call.Method))
             return PyNone.Instance;
+
+        if (call.Method == "GetCombatAnomaliesCount" && readSharedAnomalyCounts is not null &&
+            await readSharedAnomalyCounts(CombatArchetype, call.Cancellation).ConfigureAwait(false) is { } counts)
+            return CountDict(counts);
 
         var snapshot = await _readSnapshot(call.Cancellation).ConfigureAwait(false);
         return call.Method switch

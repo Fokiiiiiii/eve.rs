@@ -9,6 +9,8 @@
 
 ## Project status
 
+PvE audit items 11, 14 and 16: NPC wreck pose and expiry now commit with loot and salvage; combat anomaly counts use database grouping for standard rows and retain the compatibility projection for legacy data; Abyssal startup skips runs with a committed terminal cleanup receipt. Older runs without that receipt remain eligible for recovery until cleanup commits. PostgreSQL restart and graphical client verification remain open.
+
 V24.02 QA rows 67 and 61: the scan request returned without any scan lifecycle notification, and the ejection update carried `Stop` without a position or velocity correction. `RequestScans` now accepts the decoded byte string class name and uses the existing `OnSystemScanStarted` position update and `OnSystemScanStopped` idle/result transition (`scanSvc.py`, `probeTracker.py`, `scanHandler.py`). The abandoned hull still coasts in stop mode as in EveJS (`presentation.js::presentAbandonedShip`, `stopSpeedCommands.js::stopShipEntity`); eve.rs additionally sends the simulation's position and velocity with the stop to all current viewers. Focused regression changes are in `ScanProbeHostTests` and the ejection scene test. Test execution and graphical recheck are pending.
 
 The assorted service audit rows RPC-00780–RPC-02778 are recorded in [implement-assorted-services.md](implement-assorted-services.md). `ship.LaunchFromContainer` now covers hull maintenance bays and POS arrays in groups 363 and 397, including persistent tower association, access checks, space restoration, notifications and the next `Board` transition. Abyssal content-authoring calls preserve EveJS's rejected `None` response; they do not generate content. No graphical V24 client verification was run.

@@ -69,7 +69,7 @@ internal sealed partial class CharacterServicesComposition
         var terminal = instance.State is "completed" or "failed" or "expired" or "abandoned";
         var settled = data.Participants.All(AbyssalParticipantSettled);
         // Generic terminal announcements precede actual destruction settlement. The last participant receipt wakes cleanup again.
-        if (terminal && !settled) return;
+        if (terminal && (!settled || data.TerminalCleanupCompletedAtMs is not null)) return;
         if (request.RoomOrdinal is { } requested && (requested is < 1 or > 3 || requested >= data.CurrentRoomIndex && !terminal))
             throw new InvalidDataException("Only a departed room can be released before the run ends.");
 
@@ -107,6 +107,9 @@ internal sealed partial class CharacterServicesComposition
         if (!removed.Succeeded) throw new InvalidOperationException(removed.Error ?? "Abyssal trace removal failed.");
         if (trace is not null)
             await items.DeleteAsync(context.Connection, context.Transaction, trace.Id, ct).ConfigureAwait(false);
+        if (!await foundations.Content.UpdateDataAsync(context.Connection, context.Transaction, instance.Id,
+                data with { TerminalCleanupCompletedAtMs = foundations.Scheduler.Now }, ct).ConfigureAwait(false))
+            throw new InvalidOperationException("The terminal Abyssal cleanup receipt could not be saved.");
         abyssalDogmaEffectsByContentId.TryRemove(data.ContentId, out _);
         ownedIds.Add(data.TraceItemId);
         await foundations.Events.PublishAsync(context.Connection, context.Transaction, AbyssalCleanupCompletedTopic,

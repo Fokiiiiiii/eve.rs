@@ -486,10 +486,16 @@ public sealed class ContentRuntime
 
     private sealed record Row(ContentInstance Info, string OrderMode, string OnComplete, string OnFail);
 
+    private const string InstanceColumns = "id, kind, definition, owner, state, data::text, created_ms, expires_ms, finished_ms, result";
+
+    private static ContentInstance ReadInstance(NpgsqlDataReader reader) =>
+        new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3), reader.GetString(4), reader.GetString(5), reader.GetInt64(6),
+            reader.IsDBNull(7) ? null : reader.GetInt64(7), reader.IsDBNull(8) ? null : reader.GetInt64(8), reader.IsDBNull(9) ? null : reader.GetString(9));
+
     private async Task<Row?> LoadAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long id, bool forUpdate, CancellationToken cancellationToken)
     {
         await using var command = Sql.Command(connection, transaction, Q($$"""
-            SELECT id, kind, definition, owner, state, data::text, created_ms, expires_ms, finished_ms, result, order_mode, on_complete::text, on_fail::text
+            SELECT {{InstanceColumns}}, order_mode, on_complete::text, on_fail::text
             FROM {schema}.instances WHERE id = $1{{(forUpdate ? " FOR UPDATE" : "")}}
             """), id);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -497,9 +503,7 @@ public sealed class ContentRuntime
         {
             return null;
         }
-        var info = new ContentInstance(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3), reader.GetString(4), reader.GetString(5), reader.GetInt64(6),
-            reader.IsDBNull(7) ? null : reader.GetInt64(7), reader.IsDBNull(8) ? null : reader.GetInt64(8), reader.IsDBNull(9) ? null : reader.GetString(9));
-        return new Row(info, reader.GetString(10), reader.GetString(11), reader.GetString(12));
+        return new Row(ReadInstance(reader), reader.GetString(10), reader.GetString(11), reader.GetString(12));
     }
 
     private sealed record ObjectiveRow(int Index, string Id, string Type, string ParamsJson, string? Topic, string ScopeField, long ScopeId, double Target, bool Required, double Progress, string State);
@@ -767,46 +771,59 @@ public sealed class ContentRuntime
         return (await LoadAsync(connection, null, instanceId, false, cancellationToken))?.Info;
     }
 
-    public async Task<IReadOnlyList<ContentInstance>> ActiveOfAsync(string kind, long owner, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<ContentInstance>> ActiveOfAsync(string kind, long owner, CancellationToken cancellationToken = default) =>
+        ReadActiveAsync("kind = $1 AND owner = $2", cancellationToken, kind, owner);
+
+    public Task<IReadOnlyList<ContentInstance>> ActiveByKindAsync(string kind, CancellationToken cancellationToken = default) =>
+        ReadActiveAsync("kind = $1", cancellationToken, kind);
+
+    private async Task<IReadOnlyList<ContentInstance>> ReadActiveAsync(string predicate, CancellationToken cancellationToken, params object[] parameters)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        var ids = new List<long>();
-        await using (var command = Sql.Command(connection, null, Q("SELECT id FROM {schema}.instances WHERE kind = $1 AND owner = $2 AND state = 'active' ORDER BY id"), kind, owner))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                ids.Add(reader.GetInt64(0));
-            }
-        }
+        await using var command = Sql.Command(connection, null,
+            Q($$"""SELECT {{InstanceColumns}} FROM {schema}.instances WHERE state = 'active' AND {{predicate}} ORDER BY id"""), parameters);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var list = new List<ContentInstance>();
-        foreach (var id in ids)
-        {
-            if ((await LoadAsync(connection, null, id, false, cancellationToken))?.Info is { } info)
-            {
-                list.Add(info);
-            }
-        }
+        while (await reader.ReadAsync(cancellationToken))
+            list.Add(ReadInstance(reader));
         return list;
     }
 
-    public async Task<IReadOnlyList<ContentInstance>> ActiveByKindAsync(string kind, CancellationToken cancellationToken = default)
+    /// <summary>Counts standard cosmic site rows by system; null asks the caller to use the compatibility projection.</summary>
+    public async Task<IReadOnlyDictionary<long, int>?> CountSharedAnomaliesAsync(
+        long archetypeId, long now, CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        var ids = new List<long>();
-        await using (var command = Sql.Command(connection, null, Q("SELECT id FROM {schema}.instances WHERE kind = $1 AND state = 'active' ORDER BY id"), kind))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        // Standard rows use the content ID, owner, kind and state as their cache identity. Overrides,
+        // legacy IDs and SDE-derived archetypes still go through the full cache projection.
+        await using var command = Sql.Command(connection, null, Q("""
+            WITH classified AS (
+                SELECT data->>'archetypeID' AS archetype,
+                    CASE WHEN kind = 'anomaly' AND owner BETWEEN 1 AND 2147483647 AND jsonb_typeof(data) = 'object'
+                        AND (data->>'solarSystemID' IS NULL OR data->'solarSystemID' = to_jsonb(owner))
+                        AND data->>'instanceID' IS NULL AND data->>'siteKind' IS NULL
+                        AND data->>'instanceScope' IS NULL AND data->>'lifecycleState' IS NULL
+                        AND data->>'sourceDungeonID' IS NULL
+                        AND data->>'dungeonID' ~ '^[1-9][0-9]{0,8}$'
+                        AND data->>'archetypeID' ~ '^[1-9][0-9]{0,8}$'
+                    THEN owner END AS system_id
+                FROM {schema}.instances
+                WHERE state = 'active' AND (expires_ms IS NULL OR expires_ms > $1)
+                    AND (kind = 'anomaly' OR (kind = 'signature' AND data->>'siteKind' <> 'signature'))
+            )
+            SELECT system_id, count(*) FROM classified
+            WHERE system_id IS NULL OR archetype = $2
+            GROUP BY system_id
+            """), now, archetypeId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var counts = new Dictionary<long, int>();
+        while (await reader.ReadAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken))
-                ids.Add(reader.GetInt64(0));
+            if (reader.IsDBNull(0))
+                return null;
+            counts.Add(reader.GetInt64(0), checked((int)reader.GetInt64(1)));
         }
-        var list = new List<ContentInstance>();
-        foreach (var id in ids)
-        {
-            if ((await LoadAsync(connection, null, id, false, cancellationToken))?.Info is { } info)
-                list.Add(info);
-        }
-        return list;
+        return counts;
     }
 
     public async Task<IReadOnlyList<ObjectiveInfo>> ObjectivesOfAsync(long instanceId, CancellationToken cancellationToken = default)

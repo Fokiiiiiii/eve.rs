@@ -815,11 +815,17 @@ public sealed partial class AbyssalHostFlowTests
     }
 
     [PgFact]
-    public async Task Startup_selects_expired_and_failed_unsettled_runs_and_preserves_lethal_outcomes()
+    public async Task Startup_selects_unsettled_or_uncleaned_runs_and_preserves_lethal_outcomes()
     {
         await using var rig = await Rig.Create();
+        var cleaned = await rig.CreateRun();
+        await rig.Recover(cleaned.InstanceId);
+        await rig.Drain();
+        Assert.Null(await rig.Items.GetAsync(cleaned.Data.TraceItemId));
+
         var failed = await rig.CreateRun();
         var expired = await rig.CreateRun();
+        var active = await rig.CreateRun(enter: false);
         var p = Assert.Single(failed.Data.Participants);
         await rig.Transaction(async (c, tx) =>
             await rig.Runtime.ParticipantDestroyedAsync(c, tx,
@@ -828,7 +834,9 @@ public sealed partial class AbyssalHostFlowTests
         await rig.Transaction(async (c, tx) => await rig.Runtime.ExpireIfDueAsync(c, tx, expired.InstanceId));
         await rig.Transaction(async (c, tx) =>
         {
-            var rows = await new AbyssalStartupReadModel(rig.Foundations.Content, rig.Foundations.ContentSchema).ReadAsync(c, tx);
+            var rows = await new AbyssalStartupReadModel(rig.Foundations.ContentSchema).ReadAsync(c, tx);
+            Assert.DoesNotContain(rows, row => row.Id == cleaned.InstanceId);
+            Assert.Contains(rows, row => row.Id == active.InstanceId && row.State == "active");
             Assert.Contains(rows, row => row.Id == failed.InstanceId && row.State == "failed");
             Assert.Contains(rows, row => row.Id == expired.InstanceId && row.State == "expired");
         });

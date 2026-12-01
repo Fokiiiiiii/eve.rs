@@ -76,14 +76,43 @@ public class NpcLootHostTests
         Assert.Equal(Place, placed.Position);
         Assert.Equal(Facing, placed.Direction);
         Assert.Equal(47.0, placed.Radius);
-        // it is kept where it lies, to be put back with the scene and to go when its time is up: the host saves it in the background after
-        // telling the scene, so the test waits for the row rather than racing the save
-        await Rig.UntilAsync(() => rig.SpaceItems.GetAsync(placed.WreckId).Result is not null);
         Assert.NotNull(await rig.SpaceItems.GetAsync(placed.WreckId));
         var rewards = await new Eve.Ships.PgWreckSalvageStore(rig.Source, rig.SpaceSchema).GetAsync(placed.WreckId);
         Assert.NotNull(rewards);
         Assert.NotEmpty(rewards!);
         Assert.All(rewards!, reward => Assert.Equal("Salvaged Materials", rig.Statics.GroupName(rig.Statics.Type(reward.TypeId)!.GroupId)));
+    }
+
+    [PgFact]
+    public async Task An_npc_wreck_can_be_restored_without_the_placement_listener_that_used_to_save_its_pose()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var spawn = await SpawnAsync(rig, session);
+        rig.Containers.Dispose();
+
+        rig.Sim.Say(Destroyed(spawn, character.ShipId));
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimPlaceWreck>().Any());
+        var placed = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        var saved = Assert.IsType<Eve.Ships.SpaceItem>(await rig.SpaceItems.GetAsync(placed.WreckId));
+        Assert.Equal(rig.Now + (long)SpaceContainers.CanLifetime.TotalMilliseconds, saved.ExpiresAtMs);
+
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, rig.Ships, rig.Statics, rig.Stations, rig.Systems, () => rig.Now);
+        using var containers = new SpaceContainers(sim, rig.Ships, rig.Items, rig.SpaceItems,
+            new Eve.Ships.PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events),
+            rig.Statics, space, () => rig.Now);
+        await containers.RestoreAsync(placed.Scene.LocationId);
+
+        var restored = Assert.Single(sim.Heard.OfType<SimPlaceWreck>());
+        Assert.Equal(placed.WreckId, restored.WreckId);
+        Assert.Equal(placed.Credit, restored.Credit);
+        Assert.Equal(placed.LauncherId, restored.LauncherId);
+        Assert.Equal(Place, restored.Position);
+        Assert.Equal(Facing, restored.Direction);
+        Assert.Equal(47.0, restored.Radius);
+        Assert.False(restored.IsEmpty);
+        Assert.Single(await rig.Items.InContainerAsync(restored.WreckId));
     }
 
     [PgFact]

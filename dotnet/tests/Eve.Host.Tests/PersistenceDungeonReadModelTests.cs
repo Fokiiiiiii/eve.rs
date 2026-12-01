@@ -13,6 +13,54 @@ namespace Eve.Host.Tests;
 public sealed class PersistenceDungeonReadModelTests
 {
     [Fact]
+    public async Task Combat_count_uses_aggregates_but_keeps_legacy_anomalies_and_content_precedence()
+    {
+        const long systemId = 30_000_142;
+        var state = new JsonObject();
+        var reads = new List<string>();
+        var model = new PersistenceDungeonReadModel(
+            (_, _) => Task.FromResult<IReadOnlyList<SdeRow>>([]),
+            (kind, _) =>
+            {
+                reads.Add(kind);
+                return Task.FromResult<IReadOnlyList<ContentInstance>>(kind == "anomaly"
+                    ? [new ContentInstance(801, "anomaly", "test", systemId, "active",
+                        """{"dungeonID":5001,"archetypeID":24}""", 1, null, null, null)]
+                    : []);
+            },
+            (_, _) => Task.FromResult(state), () => 1000,
+            countSharedAnomalies: (archetype, now, _) =>
+            {
+                Assert.Equal(24L, archetype);
+                Assert.Equal(1000L, now);
+                return Task.FromResult<IReadOnlyDictionary<long, int>?>(new Dictionary<long, int>
+                {
+                    [systemId] = 1,
+                    [systemId + 1] = 3,
+                });
+            });
+        var service = new DungeonInstanceCacheMgrService(model.ReadCacheSnapshotAsync, () => 1000,
+            model.ReadSharedAnomalyCountsAsync);
+
+        var counts = Assert.IsType<PyDict>(await service.CallAsync(Request("GetCombatAnomaliesCount")));
+        Assert.Equal(new PyInt(1), Lookup(counts, systemId));
+        Assert.Equal(new PyInt(3), Lookup(counts, systemId + 1));
+        Assert.Empty(reads);
+
+        state = JsonNode.Parse("""
+            {"instancesByID":{
+              "801":{"siteKind":"anomaly","lifecycleState":"active","solarSystemID":30000143,"dungeonID":5001,"archetypeID":24},
+              "802":{"siteKind":"anomaly","lifecycleState":"paused","solarSystemID":30000142,"dungeonID":5001,"archetypeID":24},
+              "803":{"siteKind":"anomaly","lifecycleState":"active","instanceScope":"character","solarSystemID":30000142,"dungeonID":5001,"archetypeID":24}
+            }}
+            """)!.AsObject();
+        counts = Assert.IsType<PyDict>(await service.CallAsync(Request("GetCombatAnomaliesCount")));
+        Assert.Single(counts.Entries);
+        Assert.Equal(new PyInt(2), Lookup(counts, systemId));
+        Assert.Equal(["anomaly", "signature"], reads);
+    }
+
+    [Fact]
     public async Task Dungeon_room_palette_lists_placeable_SDE_types_by_named_group()
     {
         Task<IReadOnlyList<SdeRow>> ReadSde(string table, CancellationToken _) =>

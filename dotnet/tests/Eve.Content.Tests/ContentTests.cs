@@ -407,6 +407,36 @@ public class ContentTests
         Assert.Empty(await rig.Content.ActiveByKindAsync("missing-kind"));
     }
 
+    [PgFact]
+    public async Task Shared_anomaly_counts_group_live_combat_sites_and_defer_nonstandard_rows()
+    {
+        const long systemA = 30_000_142, systemB = 30_000_143;
+        await using var rig = await Rig.Create();
+        rig.Content.Define(new ContentDefinition("anomaly", "combat", [new ObjectiveDef("done", "manual")]));
+        rig.Content.Define(new ContentDefinition("anomaly", "timed", [new ObjectiveDef("done", "manual")]) { DurationMs = 100 });
+        rig.Content.Define(new ContentDefinition("signature", "signature", [new ObjectiveDef("done", "manual")]));
+        await rig.Ready();
+
+        var combat = new { dungeonID = 5001, archetypeID = 24 };
+        await rig.Start("combat", systemA, combat);
+        await rig.Start("combat", systemA, combat);
+        await rig.Start("combat", systemB, combat);
+        await rig.Start("combat", systemB, new { dungeonID = 5002, archetypeID = 27 });
+        await rig.Start("timed", systemB, combat);
+        await rig.Start("signature", systemB, combat);
+        var terminal = await rig.Start("combat", systemB, combat);
+        await rig.Commit((c, tx) => rig.Content.FailAsync(c, tx, terminal.Id, "test failure"));
+
+        var counts = await rig.Content.CountSharedAnomaliesAsync(24, rig.Now + 100);
+        Assert.NotNull(counts);
+        Assert.Collection(counts.OrderBy(pair => pair.Key),
+            pair => Assert.Equal(KeyValuePair.Create(systemA, 2), pair),
+            pair => Assert.Equal(KeyValuePair.Create(systemB, 1), pair));
+
+        await rig.Start("combat", systemB, new { dungeonID = 5001 }); // Archetype must be resolved from the SDE.
+        Assert.Null(await rig.Content.CountSharedAnomaliesAsync(24, rig.Now + 100));
+    }
+
     private static (DurableScheduler Scheduler, EventBus Bus, ContentRuntime Content) Restart(Rig rig)
     {
         var scheduler = new DurableScheduler(rig.Source, () => rig.Now, new SchedulerOptions { Concurrency = 1 }, rig.SchedulerSchema);

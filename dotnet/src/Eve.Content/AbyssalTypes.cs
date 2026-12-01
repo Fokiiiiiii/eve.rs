@@ -261,6 +261,9 @@ public sealed record AbyssalRunData(
 {
     /// <summary>Saved private-scene origin; null retains the legacy SDE-centered coordinate frame.</summary>
     public AbyssalPosition? PrivateSceneOrigin { get; init; }
+
+    /// <summary>Set after all participant settlements, scene removals and private item cleanup have completed.</summary>
+    public long? TerminalCleanupCompletedAtMs { get; init; }
 }
 
 public sealed record AbyssalRunState(long InstanceId, string ContentState, long? ExpiresAtMs, AbyssalRunData Data);

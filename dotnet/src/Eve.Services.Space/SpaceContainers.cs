@@ -90,6 +90,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         _sim.Lost += Forgotten;
         _space.SystemEntered += SystemEntered;
         _space.WreckPlaced += WreckPlaced;
+        _space.PlacePersistedWreckAsync = PlacePersistedWreckAsync;
         // the rocks of a belt are items of the store: a module's target is looked up here (SpaceSessions.ActivateAsync)
         _space.TypeOfSpaceItemAsync = async (id, _) => (await _items.GetAsync(id))?.TypeId;
         _space.MayPullAsync = MayPullAsync;
@@ -106,6 +107,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         _sim.Lost -= Forgotten;
         _space.SystemEntered -= SystemEntered;
         _space.WreckPlaced -= WreckPlaced;
+        if (_space.PlacePersistedWreckAsync == PlacePersistedWreckAsync)
+            _space.PlacePersistedWreckAsync = null;
         if (_space.CommandBurstSourceInForceFieldAsync == IsCommandBurstSourceInForceFieldAsync)
             _space.CommandBurstSourceInForceFieldAsync = null;
         if (_space.PrepareBeltsForBindAsync == PrepareNaturalBeltsAsync)
@@ -723,6 +726,22 @@ private void OnReceived(SimMessage message)
     {
         _placed[wreck.WreckId] = 0;
         _space.Background(() => KeepAsync(wreck));
+    }
+
+    private async Task PlacePersistedWreckAsync(SimPlaceWreck wreck, CancellationToken cancellationToken)
+    {
+        if (!_placed.TryAdd(wreck.WreckId, 0))
+            return;
+        var queued = false;
+        try
+        {
+            queued = await _sim.QueueOneWayAsync(wreck, cancellationToken);
+        }
+        finally
+        {
+            if (!queued)
+                _placed.TryRemove(wreck.WreckId, out _);
+        }
     }
 
     private async Task KeepAsync(SimPlaceWreck wreck)

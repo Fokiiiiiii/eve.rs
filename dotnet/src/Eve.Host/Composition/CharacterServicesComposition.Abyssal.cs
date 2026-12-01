@@ -118,10 +118,10 @@ internal sealed partial class CharacterServicesComposition
         await using (var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
         {
-            var active = await new AbyssalStartupReadModel(foundations.Content, foundations.ContentSchema)
+            var pending = await new AbyssalStartupReadModel(foundations.ContentSchema)
                 .ReadAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
 
-            foreach (var instance in active.OrderBy(value => value.Id))
+            foreach (var instance in pending)
             {
                 var data = instance.Data<AbyssalRunData>()
                     ?? throw new InvalidDataException($"Abyssal ContentRuntime instance {instance.Id} has no saved run data.");

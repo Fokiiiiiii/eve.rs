@@ -59,7 +59,8 @@ internal sealed partial class CharacterServicesComposition
             foundations.Content.ActiveByKindAsync,
             ReadGameStoreTableAsync,
             now,
-            includeClientEditorData: true);
+            includeClientEditorData: true,
+            countSharedAnomalies: foundations.Content.CountSharedAnomaliesAsync);
         keeperRpcCallbacks = new Eve.Services.Core.KeeperRpcCallbacks(
             ReadCurrentDungeonAsync: CurrentDungeonPayloadAsync,
             ReadEditorCatalogAsync: dungeonReadModel.ReadEditorCatalogAsync,

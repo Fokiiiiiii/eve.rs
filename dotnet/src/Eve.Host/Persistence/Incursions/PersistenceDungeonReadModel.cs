@@ -13,7 +13,8 @@ public sealed class PersistenceDungeonReadModel(
     Func<string, CancellationToken, Task<IReadOnlyList<ContentInstance>>> activeByKind,
     Func<string, CancellationToken, Task<JsonObject>> readGameStoreTable,
     Func<long> nowUnixMs,
-    bool includeClientEditorData = false)
+    bool includeClientEditorData = false,
+    Func<long, long, CancellationToken, Task<IReadOnlyDictionary<long, int>?>>? countSharedAnomalies = null)
 {
     private readonly object _catalogLock = new();
     private readonly object _paletteLock = new();
@@ -82,6 +83,19 @@ public sealed class PersistenceDungeonReadModel(
                     _catalogTask = null;
             throw;
         }
+    }
+
+    public async ValueTask<IReadOnlyDictionary<long, int>?> ReadSharedAnomalyCountsAsync(
+        long archetypeId, CancellationToken cancellationToken)
+    {
+        if (countSharedAnomalies is null)
+            return null;
+        var dungeonState = await readGameStoreTable("dungeonRuntimeState", cancellationToken).ConfigureAwait(false);
+        if (dungeonState["instancesByID"] is JsonObject instances && instances.Any(entry =>
+            entry.Value is JsonObject instance && (instance["siteKind"] is JsonObject ||
+                Text(instance["siteKind"]).Trim().Equals("anomaly", StringComparison.OrdinalIgnoreCase))))
+            return null;
+        return await countSharedAnomalies(archetypeId, nowUnixMs(), cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<DungeonCacheSnapshot> ReadCacheSnapshotAsync(CancellationToken cancellationToken)

@@ -573,16 +573,20 @@ public sealed partial class SpaceSessions
         {
             var character = kill.FinalBlowCharacterId == 0 ? null : await _ships.CharacterAsync(kill.FinalBlowCharacterId, token);
             var profile = kill.Profile;
+            var credit = character is null ? new SimCredit(0, 0, 0, 0) : new SimCredit(character.Id, character.CorporationId, character.AllianceId ?? 0, character.FactionId ?? 0);
+            var pose = new SpaceItem(0, kill.SolarSystemId, destroyed.Position, destroyed.Direction, destroyed.Radius, WreckGroup,
+                destroyed.ShipId, credit.CharacterId, credit.CorporationId, credit.AllianceId, credit.WarFactionId,
+                _nowUnixMs() + (long)SpaceContainers.CanLifetime.TotalMilliseconds);
             var made = await wrecks.LeaveAsync(
                 kind.TypeId, profile.LootTableId, character?.Id ?? profile.CorporationId, kill.SolarSystemId,
-                token, profile.FactionId, context);
-            var credit = character is null ? new SimCredit(0, 0, 0, 0) : new SimCredit(character.Id, character.CorporationId, character.AllianceId ?? 0, character.FactionId ?? 0);
-            void Place() => PlaceWreck(new SimPlaceWreck(SimSceneKey.SolarSystem(kill.SolarSystemId), made.Wreck.Id, WreckGroup, kind,
-                destroyed.Position, destroyed.Direction, destroyed.Radius, destroyed.ShipId, credit, made.Contents.Count == 0));
+                token, profile.FactionId, context, pose);
+            var placement = new SimPlaceWreck(SimSceneKey.SolarSystem(pose.SolarSystemId), made.Wreck.Id, pose.GroupId, kind,
+                destroyed.Position, destroyed.Direction, pose.Radius, pose.LauncherId, credit, made.Contents.Count == 0);
+            Task Place(CancellationToken ct) => PlacePersistedWreckAsync?.Invoke(placement, ct) ?? _sim.QueueOneWayAsync(placement, ct);
             if (context is null)
-                Place();
+                await Place(token);
             else
-                context.AfterCommit(_ => { Place(); return Task.CompletedTask; });
+                context.AfterCommit(Place);
             return made.Contents.Select(item => new ShipDeathItem(
                 item.TypeId, ItemFlags.Hangar, item.Singleton, item.Quantity, 0, [])).ToArray();
         }
@@ -592,6 +596,8 @@ public sealed partial class SpaceSessions
             return [];
         }
     }
+
+    internal Func<SimPlaceWreck, CancellationToken, Task>? PlacePersistedWreckAsync { get; set; }
 
     /// <summary><c>buildRandomUnitVector</c> of the reference's <c>npcAnchors.js</c>: a direction chosen evenly over the sphere.</summary>
     private static double[] RandomUnitVector()

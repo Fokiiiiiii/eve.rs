@@ -553,21 +553,9 @@ public static class MailboxMutation
         if (ownLabelCount >= MaxCustomLabels)
             throw MailLimitRefusal("MAIL_LABEL_LIMIT_EXCEEDED");
 
-        var meta = mailbox["_meta"] as JsonObject;
-        if (meta is null)
-            mailbox["_meta"] = meta = new JsonObject();
-        var candidate = Math.Max(FirstCustomLabelMask, meta["nextLabelMask"] is null
-            ? FirstCustomLabelMask
-            : Math.Max(0, Integer(meta["nextLabelMask"])));
+        var candidate = FirstCustomLabelMask;
         while (labels.ContainsKey(candidate.ToString(CultureInfo.InvariantCulture)))
-        {
-            if (candidate > long.MaxValue / 2)
-                return MailboxMutationResult.Empty;
             candidate *= 2;
-        }
-        if (candidate > long.MaxValue / 2)
-            return MailboxMutationResult.Empty;
-        meta["nextLabelMask"] = candidate * 2;
         var color = Math.Max(0, arguments.Count > 1 ? Integer(arguments[1]) : 0);
         labels[candidate.ToString(CultureInfo.InvariantCulture)] = new JsonObject
         {

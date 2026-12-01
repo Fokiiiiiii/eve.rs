@@ -53,12 +53,13 @@ public AllianceRegistryService(CorporationStore store, PgCharacterStore characte
     private readonly ConcurrentDictionary<string,long> _alliancesByObject = new(StringComparer.Ordinal);
     private const int MaxAllianceContactIds = 500;
 
-    private static readonly string[] AllianceHeader =
-    [
-        "allianceID","allianceName","shortName","executorCorpID","creatorCorpID","creatorCharID","warFactionID",
-        "description","url","startDate","memberCount","dictatorial","allowWar","currentCapital","currentPrimeHour",
-        "newPrimeHour","newPrimeHourValidAfter","deleted"
-    ];
+    private static readonly Descriptor AllianceDescriptor = CorporationWire.DescriptorOf(
+        ("allianceID",3),("allianceName",130),("shortName",130),("executorCorpID",3),("creatorCorpID",3),
+        ("creatorCharID",3),("warFactionID",3),("description",130),("url",130),("startDate",64),
+        ("memberCount",3),("dictatorial",11),("allowWar",11),("currentCapital",3),("currentPrimeHour",2),
+        ("newPrimeHour",2),("newPrimeHourValidAfter",64),("deleted",11));
+
+    private static readonly string[] AllianceHeader = [.. AllianceDescriptor.Columns.Select(column => column.Name)];
 
     internal static (string Key,PyValue Value)[] AllianceFields(
         Alliance a,
@@ -135,7 +136,7 @@ private static double RelationshipValue(PyValue value)
             capital.CurrentSystemId);
         return Py.KeyVal([
             .. fields,
-            ("__header__",Py.Tuple([.. AllianceHeader.Select(name => (PyValue)new PyStr(name))])),
+            ("__header__",AllianceDescriptor.Header),
             ("currentCapitalSystem",capital.CurrentSystemId is { } current ? new PyLong(current) : PyNone.Instance),
             ("newCapitalSystem",capital.NewSystemId is { } pending ? new PyLong(pending) : PyNone.Instance),
             ("newCapitalSystemValidAfter",new PyLong(capital.ValidAfterFileTime))

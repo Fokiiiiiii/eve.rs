@@ -4128,6 +4128,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         public string CrimewatchSchema => _schemas["EVE_CRIMEWATCH_SCHEMA"];
         public string CorporationsSchema => _schemas["EVE_CORPORATIONS_SCHEMA"];
         public string FactionWarfareSchema => _schemas["EVE_FACTIONWARFARE_SCHEMA"];
+        public string EventsSchema => _schemas["EVE_EVENTS_SCHEMA"];
         public string GameStoreSchema => _schemas["EVE_GAMESTORE_SCHEMA"];
         public string RelationsSchema => _schemas["EVE_RELATIONS_SCHEMA"];
         public string SchedulerSchema => _schemas["EVE_SCHEDULER_SCHEMA"];

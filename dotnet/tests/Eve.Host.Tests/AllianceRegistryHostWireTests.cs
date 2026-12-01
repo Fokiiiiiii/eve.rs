@@ -75,8 +75,13 @@ public partial class HostServerTests
         var allianceFields = Assert.IsType<PyDict>(allianceInfo.Args);
         Assert.Equal(allianceId, Number(Assert.Single(allianceFields.Entries, entry => T(entry.Key) == "allianceID").Value));
         Assert.Equal(corporation.Id, Number(Assert.Single(allianceFields.Entries, entry => T(entry.Key) == "executorCorpID").Value));
-        Assert.Equal(18, Assert.IsType<PyTuple>(
-            Assert.Single(allianceFields.Entries, entry => T(entry.Key) == "__header__").Value).Items.Count);
+        var descriptor = Descriptor.FromHeader(Assert.Single(allianceFields.Entries,
+            entry => T(entry.Key) == "__header__").Value);
+        Assert.Equal(18, descriptor.Columns.Count);
+        var line = descriptor.Columns.Select(column => Assert.IsType<PyList>(Assert.Single(
+            changes.Entries, entry => T(entry.Key) == column.Name).Value).Items[1]).ToArray();
+        var cached = Assert.IsType<PyPackedRow>(MarshalCodec.Decode(MarshalCodec.Encode(new PyPackedRow(descriptor, line))));
+        Assert.Equal(allianceId, Number(cached.Values[0]));
 
         var publicInfo = Assert.IsType<PyObject>(await CallOverHostAfterQueuedNotifications(front, open, 3,
             "allianceRegistry", "GetAlliancePublicInfo", Py.Tuple(new PyLong(allianceId))));

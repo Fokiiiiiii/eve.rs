@@ -32,8 +32,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     public async ValueTask<PyValue> GetCorporation(ServiceCall call)
     {
         if (await Current(call) is not { } corp) return PyNone.Instance;
-        var members = await store.MembersAsync(corp.Id,call.Cancellation);
-        return CorporationWire.Row(corp,members.Count(member => member.CharacterId != corp.CeoId),
+        var memberCount = await store.MemberCountAsync(corp.Id,call.Cancellation);
+        return CorporationWire.Row(corp,memberCount,
             readWarEligibility is not null && await readWarEligibility(corp.Id,call.Cancellation));
     }
 
@@ -689,14 +689,10 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     }
 
     [Method("GetSuggestedTickerNames")]
-    public ValueTask<PyValue> GetSuggestedTickerNames(ServiceCall call)
+    public async ValueTask<PyValue> GetSuggestedTickerNames(ServiceCall call)
     {
-        var ticker = new char[4];
-        for (var index = 0; index < ticker.Length; index++)
-            ticker[index] = (char)('A' + System.Security.Cryptography.RandomNumberGenerator.GetInt32(26));
-        return ValueTask.FromResult<PyValue>(new PyList([
-            Py.KeyVal([("tickerName",(PyValue)new PyStr(new string(ticker)))])
-        ]));
+        var ticker = await store.SuggestTickerAsync(Text(call.Arg(0)), call.Cancellation);
+        return ticker is null ? new PyList([]) : new PyList([Py.KeyVal([("tickerName",new PyStr(ticker))])]);
     }
 
     [Method("DoesMyCorpAcceptStructures")]
@@ -1095,7 +1091,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var members = await store.MembersAsync(created.Id,call.Cancellation);
         if (members.FirstOrDefault(m => m.CharacterId == founder) is { } member)
             CorporationNotificationAdapter.MemberChanged(characterSessions,call,created.Id,founder,null,member);
-        return CorporationWire.Row(created,members.Count(member => member.CharacterId != created.CeoId));
+        return CorporationWire.Row(created,members.Count);
     }
 
     [Method("UpdateCorporation")]
@@ -2118,10 +2114,10 @@ public sealed partial class CorpRecruitmentProxyService(
     public async ValueTask<PyValue> GetRecruiters(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } actor ||
-            await characters.GetAsync(actor,call.Cancellation) is not { } character)
+            await characters.GetAsync(actor,call.Cancellation) is null)
             return new PyList([]);
-        var ad = await store.RecruitmentAdAsync(character.CorporationId,Number(call.Arg(0)),call.Cancellation);
-        return ad is null ? new PyList([]) : new PyList(ad.Recruiters.Select(id => (PyValue)CorporationWire.Id(id)).ToArray());
+        var recruiters = await store.PublicRecruitersAsync(Number(call.Arg(0)),call.Cancellation);
+        return new PyList([.. recruiters.Select(id => CorporationWire.Id(id))]);
     }
 
     [Method("GetRecruitmentAd")]
@@ -2133,8 +2129,7 @@ public sealed partial class CorpRecruitmentProxyService(
             await store.GetAsync(corporationId,call.Cancellation) is not { } corporation ||
             await store.RecruitmentAdAsync(corporationId,adId,call.Cancellation) is not { } ad)
             return PyNone.Instance;
-        var count = (await store.MembersAsync(corporationId,call.Cancellation))
-            .Count(member => member.CharacterId != corporation.CeoId);
+        var count = await store.MemberCountAsync(corporationId,call.Cancellation);
         return CorporationWire.RecruitmentAdRow(ad,corporation.AllianceId,count);
     }
 
@@ -2147,7 +2142,7 @@ public sealed partial class CorpRecruitmentProxyService(
         var corporationIds = ads.Select(ad => ad.CorporationId).Distinct().ToArray();
         var corporations = (await store.GetManyAsync(corporationIds,call.Cancellation))
             .ToDictionary(corporation => corporation.Id);
-        var memberCounts = await store.RecruitmentMemberCountsAsync(corporationIds,call.Cancellation);
+        var memberCounts = await store.MemberCountsAsync(corporationIds,call.Cancellation);
         var nowFiletime = Number(CorporationWire.Time(now()));
         var typeMask = Number(call.Arg(0));
         var langMask = Number(call.Arg(1));
@@ -2180,7 +2175,7 @@ public sealed partial class CorpRecruitmentProxyService(
                 searchTimeMask > 0 && ad.HourMask1 > 0 && (ad.HourMask1 & searchTimeMask) == 0 ||
                 otherMask > 0 && (ad.OtherMask & otherMask) == 0)
                 continue;
-            rows.Add(CorporationWire.RecruitmentAdRow(ad,corporation.AllianceId,memberCount));
+            rows.Add(Py.Tuple(PyNone.Instance, CorporationWire.RecruitmentAdRow(ad,corporation.AllianceId,memberCount)));
         }
         return new PyList(rows);
     }
@@ -2275,8 +2270,7 @@ public sealed partial class CorpRecruitmentProxyService(
     private async Task<PyValue> AdsForCorporation(Corporation corporation,CancellationToken token)
     {
         var ads = await store.RecruitmentAdsAsync(corporation.Id,token);
-        var memberCount = (await store.MembersAsync(corporation.Id,token))
-            .Count(member => member.CharacterId != corporation.CeoId);
+        var memberCount = await store.MemberCountAsync(corporation.Id,token);
         return new PyList(ads.Select(ad => (PyValue)CorporationWire.RecruitmentAdRow(ad,corporation.AllianceId,memberCount)).ToArray());
     }
 

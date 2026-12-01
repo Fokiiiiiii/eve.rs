@@ -80,18 +80,17 @@ public sealed partial class WarsInfoMgrService
     public async ValueTask<Eve.Marshal.PyValue> GetWarsRequiringAssistance(Eve.Services.ServiceCall call)
     {
         var ownerId = IntegerValue(call.Arg(0));
-        if (ownerId == 0)
+        var allDefenders = call.Args.Count == 0;
+        if (!allDefenders && ownerId == 0)
         {
-            ownerId = SessionOwnerId(call.Session);
-        }
-        if (ownerId == 0)
-        {
-            return new Eve.Marshal.PyList([]);
+            ownerId = PositiveId(call.Session.Get("allianceID")) ?? PositiveId(call.Session.Get("allianceid")) ??
+                PositiveId(call.Session.Get("corporationID")) ?? PositiveId(call.Session.Get("corpid")) ?? 0;
+            if (ownerId == 0) return new Eve.Marshal.PyList([]);
         }
 
         var wars = await WarsAsync(call.Cancellation);
         return new Eve.Marshal.PyList([.. wars
-            .Where(war => war.AgainstId == ownerId && war.OpenForAllies)
+            .Where(war => (allDefenders || war.AgainstId == ownerId) && war.OpenForAllies)
             .OrderBy(war => war.WarId)
             .Select(Payload)]);
     }
@@ -267,10 +266,6 @@ public sealed partial class WarsInfoMgrService
         ]));
         return new Eve.Marshal.PyObjectEx(Eve.Marshal.ObjectExKind.Ex2, header, [.. rows], []);
     }
-
-    private static long SessionOwnerId(Eve.Services.ClientSession session) =>
-        PositiveId(session.Get("allianceID")) ?? PositiveId(session.Get("allianceid")) ??
-        PositiveId(session.Get("corporationID")) ?? PositiveId(session.Get("corpid")) ?? 0;
 
     private static long? PositiveId(Eve.Marshal.PyValue? value)
     {

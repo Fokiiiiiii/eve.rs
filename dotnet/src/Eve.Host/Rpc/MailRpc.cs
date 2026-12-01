@@ -151,7 +151,12 @@ internal sealed partial class CharacterServicesComposition
             mailSendWriter.SendAsync,
             mailSendWriter.SendGmChatPokeAsync,
             MutateMailboxAsync),
-        new NotificationMgrService(notificationMgr.ReadAsync, now, mutate: notificationMgr.MutateAsync),
+        new NotificationMgrService(notificationMgr.ReadAsync, now, async (referenceId, session, ct) =>
+        {
+            if (referenceId > 0 && session.CharacterId is > 0 and var characterId)
+                await foundations.Events.PublishAsync("notification.interaction",
+                    new { characterId, referenceId }, cancellationToken: ct);
+        }, notificationMgr.MutateAsync),
         new MailingListService(
             async ct =>
             {

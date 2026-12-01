@@ -111,7 +111,7 @@ public sealed class WarsInfoMgrServiceTests
     }
 
     [Eve.Corporations.Tests.PgFact]
-    public async Task Assistance_lookup_is_defender_only_and_uses_session_owner_defaults()
+    public async Task Assistance_lookup_is_public_unless_a_defender_is_requested()
     {
         await using var rig = await WarRig.CreateAsync();
         await rig.SetAsync("war", 1101, 1201, attrs: new { openForAllies = true });
@@ -120,10 +120,10 @@ public sealed class WarsInfoMgrServiceTests
         var service = new Eve.Services.Corporations.WarsInfoMgrService(rig.Relations, () => rig.Now);
 
         var session = new Eve.Services.ClientSession();
-        session.Set("allianceID", new Eve.Marshal.PyLong(1201));
+        session.Set("allianceID", new Eve.Marshal.PyLong(1401));
         var bySession = Assert.IsType<Eve.Marshal.PyList>(await service.GetWarsRequiringAssistance(Call("GetWarsRequiringAssistance", session: session)));
-        Assert.Single(bySession.Items);
-        Assert.Equal(1101, Number(KeyValFields(bySession.Items[0])["declaredByID"]));
+        Assert.Equal(new long[] { 1101, 1201 },
+            bySession.Items.Select(row => Number(KeyValFields(row)["declaredByID"])).Order());
 
         var byDefender = Assert.IsType<Eve.Marshal.PyList>(await service.GetWarsRequiringAssistance(Call("GetWarsRequiringAssistance", new Eve.Marshal.PyLong(1201))));
         Assert.Single(byDefender.Items);
@@ -704,7 +704,7 @@ public class CorporationProtocolTests
         Assert.IsType<PySubStruct>(bound.Items[0]);
         Assert.Equal(MarshalCodec.Encode(row),MarshalCodec.Encode(bound.Items[1]));
         var publicInfo = await new CorpMgrService(rig.Store,rig.Characters).GetPublicInfo(Call(session,"GetPublicInfo",new PyInt(corp.Id)));
-        Assert.Equal(new PyInt(0),Field(publicInfo,"memberCount"));
+        Assert.Equal(new PyInt(1),Field(publicInfo,"memberCount"));
         var history = await new CorporationService(rig.Store,rig.Characters).GetEmploymentRecord(Call(session,"GetEmploymentRecord",new PyInt(founder)));
         Assert.Equal(2,Assert.IsType<PyList>(Field(history,"lines")).Items.Count);
     }
@@ -1299,7 +1299,7 @@ public class CorporationProtocolTests
         Assert.False((await rig.Store.GetAsync(corporation.Id))!.Settings.GetProperty("applicationsEnabled").GetBoolean());
         var corporationRow = await Rpc(founderSession,"GetCorporation");
         Assert.Equal(new PyInt(100),RowField(corporationRow,"memberLimit"));
-        Assert.Equal(new PyInt(1),RowField(corporationRow,"memberCount"));
+        Assert.Equal(new PyInt(2),RowField(corporationRow,"memberCount"));
         Assert.Empty(founderSink.Packets);
         Assert.Empty(memberSink.Packets);
 
@@ -1595,7 +1595,7 @@ public class CorporationProtocolTests
         Assert.Equal(corporationId,(await rig.Store.MemberAsync(founder))!.CorporationId);
         var manager = (IService)new CorpMgrService(rig.Store,rig.Characters);
         var publicRow = await manager.CallAsync(Call(session,"GetCorporations",new PyInt(corporationId)));
-        Assert.Equal(new PyInt(0),RowField(publicRow,"memberCount"));
+        Assert.Equal(new PyInt(1),RowField(publicRow,"memberCount"));
 
         var replay = await service.CallAsync(call);
         Assert.Equal(new PyInt(corporationId),RowField(replay,"corporationID"));
@@ -1948,7 +1948,9 @@ public class CorporationProtocolTests
             Assert.Equal(new PyReal(2.0), firstCorporationRow[1]);
             await relations.SetAsync(Eve.Relations.RelationKinds.Standing.Name, 500001, corporation.Id, 4.5, "corporation override");
             var explicitCorporationRows = Lines(await service.GetCorpStandings(Call(corporationSession, "GetCorpStandings")));
-            Assert.Single(explicitCorporationRows);
+            Assert.Equal(2, explicitCorporationRows.Count);
+            Assert.Equal(new PyValue[] { new PyInt(500002), new PyReal(-0.5) },
+                Assert.IsType<PyList>(explicitCorporationRows[1]).Items);
             var explicitCorporationRow = Assert.IsType<PyList>(explicitCorporationRows[0]).Items;
             Assert.Equal(new PyReal(4.5), explicitCorporationRow[1]);
 
@@ -2250,6 +2252,17 @@ public class CorporationProtocolTests
             session, "AuditMember", new PyInt(targetId), new PyLong(0), new PyLong(0), new PyInt(10)));
         Assert.Empty(Lines(Assert.IsType<PyTuple>(refused).Items[0]));
         Assert.Equal(1, auditReads);
+    }
+
+    [Fact]
+    public async Task Aggression_settings_accept_the_set_of_uncached_corporations()
+    {
+        var service = new CorpMgrService(null!, null!, readAggressionSettings: (_, _) =>
+            ValueTask.FromResult<CorpMgrAggressionSettings?>(new(0, null)));
+        var response = await service.GetAggressionSettingsForCorps(Call(new ClientSession(),
+            "GetAggressionSettingsForCorps", PyValue.PythonSet([new PyInt(41), new PyLong(42)])));
+        Assert.Equal(new PyValue[] { new PyLong(41), new PyLong(42) },
+            Assert.IsType<PyDict>(response).Entries.Select(entry => entry.Key));
     }
 
     [Fact]
@@ -3548,10 +3561,11 @@ public class CorporationProtocolTests
         Assert.Equal(new PyWString(""),Field(info,"title"));
         Assert.Same(PyNone.Instance,Field(info,"title1"));
         Assert.All(Enumerable.Range(2,15),index => Assert.Same(PyNone.Instance,Field(info,$"title{index}")));
-        var suggestions = Assert.IsType<PyList>(await service.CallAsync(Call(session,"GetSuggestedTickerNames")));
+        var suggestions = Assert.IsType<PyList>(await service.CallAsync(Call(session,"GetSuggestedTickerNames",new PyWString("Sample Works"))));
         var ticker = Assert.IsType<PyStr>(Field(suggestions.Items.Single(),"tickerName")).Value;
-        Assert.Equal(4,ticker.Length);
-        Assert.All(ticker,character => Assert.InRange(character,'A','Z'));
+        Assert.Equal("SAMPL",ticker);
+        Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(
+            Call(session,"GetSuggestedTickerNames",new PyWString("Query Works")))).Items);
     }
 
     private static PyValue MemberTrackingField(PyPackedRow row,string name) =>
@@ -3689,7 +3703,7 @@ public class CorporationProtocolTests
         Assert.Equal("adID", Eve.Macho.JsSemantics.StringValue(header[0]));
         Assert.Equal(new PyInt(adId),line[0]);
         Assert.Equal(new PyWString("Join Recruit Works"),line[7]);
-        Assert.Equal(new PyInt(0),line[13]);
+        Assert.Equal(new PyInt(1),line[13]);
         var selectedAd = await service.CallAsync(Call(session,"GetRecruitmentAd",new PyInt(corp.Id),new PyInt(adId)));
         Assert.Equal(new PyInt(adId), RowField(selectedAd, "adID"));
 
@@ -3699,7 +3713,13 @@ public class CorporationProtocolTests
             new PyInt(10),Py.Number(0.1),Py.Number(0.1),new PyInt(8),new PyInt(16)
         };
         var matches = Assert.IsType<PyList>(await service.CallAsync(Call(session,"SearchCorpAds",searchArgs)));
-        Assert.Equal(new PyInt(adId), RowField(Assert.Single(matches.Items), "adID"));
+        var match = Assert.IsType<PyTuple>(Assert.Single(matches.Items));
+        Assert.Equal(2, match.Items.Count);
+        Assert.Same(PyNone.Instance, match.Items[0]);
+        Assert.Equal(new PyInt(adId), RowField(match.Items[1], "adID"));
+        var viewer = new ClientSession { CharacterId = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]) };
+        var recruiters = await service.CallAsync(Call(viewer,"GetRecruiters",new PyInt(adId)));
+        Assert.Equal(new PyInt(founder), Assert.Single(Assert.IsType<PyList>(recruiters).Items));
         searchArgs[0] = new PyInt(8);
         Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(Call(session,"SearchCorpAds",searchArgs))).Items);
 

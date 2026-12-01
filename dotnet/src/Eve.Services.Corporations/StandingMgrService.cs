@@ -111,7 +111,7 @@ public sealed partial class StandingMgrService
                 SELECT from_id, standing FROM direct
                 UNION ALL
                 SELECT from_id, standing FROM member_average
-                WHERE NOT EXISTS (SELECT 1 FROM direct)
+                WHERE NOT EXISTS (SELECT 1 FROM direct WHERE direct.from_id = member_average.from_id)
             ) standings
             """,
             [

@@ -100,7 +100,7 @@ public sealed class CorporationPublicInfoHostWireTests
                 .Single(entry => Eve.Macho.JsSemantics.StringValue(entry.value) == name).index;
             Assert.Equal(new PyInt(corporation.Id), values.Items[Column("corporationID")]);
             Assert.Equal("Identity Corporation", Eve.Macho.JsSemantics.StringValue(values.Items[Column("corporationName")]));
-            Assert.Equal(new PyInt(1), values.Items[Column("memberCount")]);
+            Assert.Equal(new PyInt(2), values.Items[Column("memberCount")]);
 
             Assert.True(await dispatcher.DispatchAsync(ClientCallPacket(
                 "GetCorporations", new PyInt(corporation.Id + 999)), session));
@@ -235,7 +235,7 @@ public sealed class CorporationPublicInfoHostWireTests
             Assert.Equal(new PyStr("Public description"), Field(response, "description"));
             Assert.IsType<PyNone>(Field(response, "allianceID"));
             Assert.Equal(PyBool.False, Field(response, "allowWar"));
-            Assert.Equal(new PyInt(0), Field(response, "memberCount"));
+            Assert.Equal(new PyInt(1), Field(response, "memberCount"));
 
             Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("GetPublicInfo", new PyInt(corporation.Id + 999)), session));
             Assert.IsType<PyNone>(Result(capture.Packets[^1]));

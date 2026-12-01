@@ -24,6 +24,8 @@ public sealed class XmppChatMgrServiceTests
         var service = new XmppChatMgrService(new XmppChatHub(new ConnectedSessions(), new XmppChatSettings("chat.example", "127.0.0.1")));
         Assert.Equal("system_263238_263259", Assert.IsType<PyStr>(service.GetRookieChannel(new ServiceCall { Method = "GetRookieChannel", Args = [], Session = session })).Value);
         Assert.Equal("system_263238_263262", Assert.IsType<PyStr>(service.GetHelpChannel(new ServiceCall { Method = "GetHelpChannel", Args = [], Session = session })).Value);
+        session.Set("languageID", new PyStr("de"));
+        Assert.Equal("system_263238_263267", Assert.IsType<PyStr>(service.GetHelpChannel(new ServiceCall { Method = "GetHelpChannel", Args = [], Session = session })).Value);
         Assert.Equal("system_263238_263302", Assert.IsType<PyStr>(service.GetHelpChannel(new ServiceCall { Method = "GetHelpChannel", Args = [new PyStr("ja-JP")], Session = session })).Value);
         Assert.Equal("system_263238_263262", Assert.IsType<PyStr>(service.GetHelpChannel(new ServiceCall
         {

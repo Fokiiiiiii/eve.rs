@@ -7,6 +7,31 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [PgFact]
+    public async Task Registered_notification_manager_records_only_referenced_interactions()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var characterId = await rig.CreateCharacterAsync();
+        var service = Assert.IsAssignableFrom<Eve.Services.IService>(rig.Registry.Lookup("notificationMgr"));
+        Start(configure: registry => registry.Register(service),
+            sessionOpened: session => session.CharacterId = characterId);
+        var (front, open) = await OpenFrontAsync();
+        Assert.Same(PyNone.Instance, await HostRpcAsync(front, open, 1,
+            "notificationMgr", "LogNotificationInteraction", new PyInt(55)));
+        Assert.Same(PyNone.Instance, await HostRpcAsync(front, open, 2,
+            "notificationMgr", "LogNotificationInteraction", PyNone.Instance));
+
+        await using var command = rig.Source.CreateCommand($"""
+            SELECT (payload->>'referenceId')::bigint FROM {rig.EventsSchema}.outbox
+            WHERE topic='notification.interaction' AND (payload->>'characterId')::bigint=$1
+            """);
+        command.Parameters.AddWithValue(characterId);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(55L,reader.GetInt64(0));
+        Assert.False(await reader.ReadAsync());
+    }
+
     // Client call site: notifications/client/notificationCenter.py OnEntryClick sends
     // sm.RemoteSvc('notificationMgr').LogNotificationInteraction(notification.data.get('reference_id', None)),
     // so the single positional argument may be an int or None.

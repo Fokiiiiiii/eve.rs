@@ -902,6 +902,23 @@ public sealed class MailServiceTests
     }
 
     [Fact]
+    public async Task Create_label_reuses_deleted_bits_in_a_mailbox_with_an_exhausted_cursor()
+    {
+        var state = new JsonObject();
+        var service = new MailService(_ => Task.FromResult(state), (_, _, _, _) => Task.CompletedTask,
+            mutateMailbox: (request, _) => Task.FromResult(MailboxMutation.Apply(state, request)));
+        var first = await service.CallAsync(Request("CreateLabel", new PyStr("First")));
+        var second = await service.CallAsync(Request("CreateLabel", new PyStr("Second")));
+        await service.CallAsync(Request("DeleteLabel", first));
+        state["mailboxes"]!["90000001"]!["_meta"] = new JsonObject { ["nextLabelMask"] = 1L << 62 };
+
+        Assert.Equal(first, await service.CallAsync(Request("CreateLabel", new PyStr("Replacement"))));
+        var labels = Assert.IsType<PyDict>(await service.CallAsync(Request("GetLabels")));
+        Assert.Equal(new PyStr("Replacement"), Field(labels.Entries.Single(entry => entry.Key == first).Value, "name"));
+        Assert.Equal(new PyStr("Second"), Field(labels.Entries.Single(entry => entry.Key == second).Value, "name"));
+    }
+
+    [Fact]
     public async Task Create_label_initializes_a_mailbox_before_the_character_receives_mail()
     {
         var state = new JsonObject();

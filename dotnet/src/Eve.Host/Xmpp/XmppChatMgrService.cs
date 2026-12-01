@@ -25,10 +25,15 @@ public sealed partial class XmppChatMgrService(XmppChatHub hub)
     [Method("GetHelpChannel")]
     public PyValue GetHelpChannel(ServiceCall call)
     {
-        var languageValue = call.Session.Get("languageID") ?? call.Arg(0);
-        var language = languageValue is PyStr { Value.Length: <= 32 } text
-            ? text.Value.Split('-', '_')[0].ToLowerInvariant()
-            : "en";
+        var languageValue = call.Arg(0) is PyNone ? call.Session.Get("languageID") : call.Arg(0);
+        var tag = languageValue switch
+        {
+            PyStr { Value.Length: <= 32 } text => text.Value,
+            PyWString { Value.Length: <= 32 } text => text.Value,
+            PyBytes { Value.Length: <= 32 } bytes => JsSemantics.StringValue(bytes),
+            _ => null,
+        };
+        var language = tag?.Split('-', '_')[0].ToLowerInvariant();
         var room = language switch
         {
             "de" => "system_263238_263267",

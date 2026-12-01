@@ -58,8 +58,12 @@ public sealed class OwnerGroupManagerServiceTests
         await Call(service, alice, "AddMembers", new PyLong(publicGroup), Dict((0, 0)));
         var stranger = Connect(sessions, Stranger, CorpB, new Sink());
 
-        Assert.IsType<PyNone>(await Call(service, stranger, "GetGroup", new PyLong(privateGroup)));
-        Assert.IsType<PyNone>(await Call(service, stranger, "GetGroup", new PyLong(Unknown)));
+        foreach (var unavailable in new[] { privateGroup, Unknown })
+        {
+            var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+                Call(service, stranger, "GetGroup", new PyLong(unavailable)));
+            Assert.Equal("GroupNotFound", error.Error.UserErrorMessage);
+        }
         var publicSummary = Fields(await Call(service, stranger, "GetGroup", new PyLong(publicGroup)));
         Assert.Equal(publicGroup, Num(publicSummary["groupID"]));
         Assert.Equal((long)MembershipType.Member, Num(publicSummary["membershipType"]));

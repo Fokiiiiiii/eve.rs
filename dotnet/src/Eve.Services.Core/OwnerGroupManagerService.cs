@@ -26,7 +26,7 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
 
     [Method("GetGroup")]
     public async ValueTask<PyValue> GetGroup(ServiceCall call) =>
-        await store.GroupSummaryAsync(Who(call), Integral(call.Arg(0)) ?? 0, call.Cancellation) is { } view ? GroupPayload(view) : PyNone.Instance;
+        await store.GroupSummaryAsync(Who(call), Integral(call.Arg(0)) ?? 0, call.Cancellation) is { } view ? GroupPayload(view) : throw MachoErrors.ThrowUserError("GroupNotFound");
 
     [Method("GetGroupsMany")]
     public async ValueTask<PyValue> GetGroupsMany(ServiceCall call)

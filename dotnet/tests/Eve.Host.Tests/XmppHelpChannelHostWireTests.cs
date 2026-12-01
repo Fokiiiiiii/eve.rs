@@ -22,5 +22,8 @@ public partial class HostServerTests
         var channel = Assert.IsType<PyBytes>(await HostRpcAsync(
             front, open, 1, "XmppChatMgr", "GetHelpChannel"));
         Assert.Equal("system_263238_263302", Encoding.ASCII.GetString(channel.Value.Span));
+        var requested = Assert.IsType<PyBytes>(await HostRpcAsync(
+            front, open, 2, "XmppChatMgr", "GetHelpChannel", new PyStr("de")));
+        Assert.Equal("system_263238_263267", Encoding.ASCII.GetString(requested.Value.Span));
     }
 }

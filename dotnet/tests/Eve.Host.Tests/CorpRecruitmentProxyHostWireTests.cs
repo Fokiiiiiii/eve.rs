@@ -97,9 +97,14 @@ public sealed class CorpRecruitmentProxyHostWireTests
             }
             AssertAdvert(await Call("GetRecruitmentAdsForCorporation", []));
             AssertAdvert(await Call("GetRecruitmentAdsByCorpID", [new PyInt(corporation.Id)]));
-            AssertAdvert(await Call("SearchCorpAds",
+            var search = Assert.IsType<PyList>(await Call("SearchCorpAds",
                 [new PyInt(0), new PyInt(0), PyBool.False, PyBool.False, new PyInt(0), new PyInt(0),
                  new PyInt(0), new PyInt(1), new PyInt(1), new PyInt(0), new PyInt(0)]));
+
+            var match = Assert.IsType<PyTuple>(Assert.Single(search.Items));
+            Assert.Equal(2, match.Items.Count);
+            Assert.Same(PyNone.Instance, match.Items[0]);
+            Assert.Equal(new PyInt(adId), ClientRow.Decode(match.Items[1]).Values.Items[0]);
 
             Assert.IsType<PyNone>(await Call("UpdateRecruitmentAd",
                 [new PyInt(adId), new PyInt(4), new PyInt(16), new PyStr("Updated description"),

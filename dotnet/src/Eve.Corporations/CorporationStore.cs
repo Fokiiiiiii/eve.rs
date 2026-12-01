@@ -629,13 +629,26 @@ public sealed partial class CorporationStore
         return (new WalletAccount(corp.Id,key),roles);
     }
 
+    private static string TickerFromName(string name) =>
+        new(name.ToUpperInvariant().Where(c => c is >= 'A' and <= 'Z' or >= '0' and <= '9').Take(5).ToArray());
+
+    public async Task<string?> SuggestTickerAsync(string name, CancellationToken token)
+    {
+        var ticker = TickerFromName(name.Normalize(NormalizationForm.FormC));
+        if (ticker.Length == 0) return null;
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Command(connection,null,
+            $"SELECT 1 FROM {_schema}.owner_names WHERE ticker_key=$1 AND NOT deleted LIMIT 1",Key(ticker));
+        return await command.ExecuteScalarAsync(token) is null ? ticker : null;
+    }
+
     public async Task<Corporation> CreateAsync(long founder,NewCorporation request,string operationKey,CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationKey);
         var name = request.Name.Normalize(NormalizationForm.FormC).Trim();
         var ticker = request.Ticker.Normalize(NormalizationForm.FormC).Trim();
         if (name.Length == 0) throw new CorporationError("CORPORATION_NAME_REQUIRED");
-        if (ticker.Length == 0) ticker = new string(name.ToUpperInvariant().Where(c => c is >= 'A' and <= 'Z' or >= '0' and <= '9').Take(5).ToArray());
+        if (ticker.Length == 0) ticker = TickerFromName(name);
         if (ticker.Length == 0) ticker = "CORP";
         var settings = request.Settings.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? new Dictionary<string,object?>()
             : JsonSerializer.Deserialize<Dictionary<string,object?>>(request.Settings.GetRawText())!;
@@ -867,14 +880,26 @@ public sealed partial class CorporationStore
         return await RecruitmentAdAsync(connection,null,corporationId,adId,false,token);
     }
 
-    public async Task<IReadOnlyDictionary<long,int>> RecruitmentMemberCountsAsync(
+    public async Task<long[]> PublicRecruitersAsync(long adId, CancellationToken token)
+    {
+        if (adId <= 0) return [];
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Command(connection,null,
+            $"SELECT recruiters FROM {_schema}.corporation_recruitment_ads WHERE ad_id=$1",adId);
+        return await command.ExecuteScalarAsync(token) as long[] ?? [];
+    }
+
+    public async Task<int> MemberCountAsync(long corporationId, CancellationToken token) =>
+        (await MemberCountsAsync([corporationId],token)).GetValueOrDefault(corporationId);
+
+    public async Task<IReadOnlyDictionary<long,int>> MemberCountsAsync(
         IEnumerable<long> corporationIds,CancellationToken token = default)
     {
         var ids = corporationIds.Where(id => id > 0).Distinct().ToArray();
         if (ids.Length == 0) return new Dictionary<long,int>();
         await using var connection = await _source.OpenConnectionAsync(token);
         await using var command = Command(connection,null,
-            $"SELECT m.corporation_id,count(*) FROM {_schema}.members m JOIN {_schema}.corporations c ON c.id=m.corporation_id WHERE m.corporation_id=ANY($1) AND m.character_id<>c.ceo_id GROUP BY m.corporation_id",ids);
+            $"SELECT corporation_id,count(*) FROM {_schema}.members WHERE corporation_id=ANY($1) GROUP BY corporation_id",ids);
         await using var reader = await command.ExecuteReaderAsync(token);
         var counts = new Dictionary<long,int>();
         while (await reader.ReadAsync(token)) counts[reader.GetInt64(0)] = checked((int)reader.GetInt64(1));

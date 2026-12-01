@@ -71,6 +71,7 @@ public sealed partial class CorpMgrService
             PyList list => list.Items,
             PyTuple tuple => tuple.Items,
             PyDict dictionary => dictionary.Entries.Select(entry => entry.Key).ToArray(),
+            PyObjectEx value when PyValue.PythonSetItems(value) is { } set => set.Items,
             _ => throw new CorporationError("CORPMGR_BULK_ARGUMENT_INVALID"),
         };
         if (identifiers.Count > 500)

@@ -185,6 +185,22 @@ public sealed class AccessGroupStoreTests
     }
 
     [PgFact]
+    public async Task Edits_log_and_notify_only_fields_that_changed_after_normalization()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var who = Aff(Alice);
+        var group = (await rig.Store.CreateAsync(who, "Roster", "")).Result.GroupId;
+        Assert.Empty((await rig.Store.RenameAsync(who, group, " Roster ")).Changes);
+        var description = new string('d', AccessRules.MaxDescriptionLength);
+        Assert.Single((await rig.Store.DescribeAsync(who, group, description)).Changes);
+        Assert.Single((await rig.Store.RenameAsync(who, group, "Updated")).Changes);
+        Assert.Empty((await rig.Store.DescribeAsync(who, group, description + "x")).Changes);
+        Assert.Empty((await rig.Store.RenameAsync(who, group, "")).Changes);
+        Assert.Equal(new[] { AccessGroupChanges.Created, AccessGroupChanges.DescriptionChanged, AccessGroupChanges.NameChanged },
+            (await rig.Reopen().LogsAsync(who, group)).Select(entry => entry.ActionId));
+    }
+
+    [PgFact]
     public async Task The_logs_keep_each_change_in_order_with_its_codes()
     {
         await using var rig = await Rig.CreateAsync();

@@ -89,6 +89,40 @@ public sealed partial class AccessGroupStore
             return AccessRules.CanManage(AccessRules.RoleOf(group, members, who)) ? members : (IReadOnlyList<AccessMember>)[];
         }, token);
 
+    /// <summary>Rosters of requested lists the character manages, plus an empty roster for their fixed corporation list.</summary>
+    public async Task<IReadOnlyDictionary<long, List<AccessMember>>> VisibleRostersAsync(
+        Affiliation who, long[] groupIds, CancellationToken token = default)
+    {
+        if (groupIds.Length == 0) return new Dictionary<long, List<AccessMember>>();
+        return await InTransactionAsync(0, async (connection, tx) =>
+        {
+            await EnsureCorporationGroupAsync(connection, tx, who.CorporationId, token);
+            // Only a character entry can grant a management role, and it takes precedence over inherited roles.
+            await using var command = Command(connection, tx, $"""
+                SELECT g.group_id, m.member_id, m.member_kind, m.membership_type
+                FROM {_schema}.groups g
+                LEFT JOIN {_schema}.members m ON NOT g.corp_built_in AND m.group_id = g.group_id
+                WHERE g.group_id = ANY($1) AND (
+                    (g.corp_built_in AND $2 > 0 AND g.creator_id = $2) OR
+                    (NOT g.corp_built_in AND EXISTS (
+                        SELECT 1 FROM {_schema}.members actor WHERE actor.group_id = g.group_id
+                        AND actor.member_id = $3 AND actor.member_kind = {(short)MemberKind.Character}
+                        AND actor.membership_type IN ({(short)MembershipType.Admin}, {(short)MembershipType.Manager}))))
+                ORDER BY g.group_id, m.member_id
+                """, groupIds, who.CorporationId, who.CharacterId);
+            var result = new Dictionary<long, List<AccessMember>>();
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+            {
+                var groupId = reader.GetInt64(0);
+                if (!result.TryGetValue(groupId, out var members)) result[groupId] = members = [];
+                if (!reader.IsDBNull(1))
+                    members.Add(new(reader.GetInt64(1), (MemberKind)reader.GetInt16(2), (MembershipType)reader.GetInt16(3)));
+            }
+            return result;
+        }, token);
+    }
+
     /// <summary>Entries applicable to a pilot in the requested lists, including exclusions and empty existing lists.</summary>
     public async Task<IReadOnlyDictionary<long, List<AccessMember>>> ApplicableMembersAsync(
         Affiliation who, long[] groupIds, CancellationToken token = default)
@@ -174,6 +208,7 @@ public sealed partial class AccessGroupStore
             var (group, members) = await RequireAdminAsync(connection, tx, who, groupId, token);
             var old = group.Name;
             var updated = group with { Name = AccessRules.Name(name, group.Name) };
+            if (updated.Name == old) return new GroupMutation<AccessGroup>(group, []);
             await Execute(connection, tx, $"UPDATE {_schema}.groups SET group_name=$2 WHERE group_id=$1", token, groupId, updated.Name);
             await LogAsync(connection, tx, groupId, who.CharacterId, AccessGroupChanges.NameChanged, 0, null, null, (old, updated.Name), token);
             return new GroupMutation<AccessGroup>(updated, [new GroupChange(groupId, [AccessGroupChanges.NameChanged], AudienceOf(group, members, [who.CharacterId]))]);
@@ -185,6 +220,7 @@ public sealed partial class AccessGroupStore
         {
             var (group, members) = await RequireAdminAsync(connection, tx, who, groupId, token);
             var updated = group with { Description = AccessRules.Description(description) };
+            if (updated.Description == group.Description) return new GroupMutation<AccessGroup>(group, []);
             await Execute(connection, tx, $"UPDATE {_schema}.groups SET description=$2 WHERE group_id=$1", token, groupId, updated.Description);
             await LogAsync(connection, tx, groupId, who.CharacterId, AccessGroupChanges.DescriptionChanged, 0, null, null, (group.Description, updated.Description), token);
             return new GroupMutation<AccessGroup>(updated, [new GroupChange(groupId, [AccessGroupChanges.DescriptionChanged], AudienceOf(group, members, [who.CharacterId]))]);

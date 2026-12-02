@@ -78,7 +78,8 @@ internal sealed partial class CharacterServicesComposition
         allianceRegistry.PlanSharedFolderAffiliationChangesAsync = sharedNotifier.PlanAffiliationChangesAsync;
         services = [.. services, allianceRegistry];
         UpkeepSharedFolders(sharedNotifier);
-        services = [.. services, new Eve.Services.Core.OwnerGroupRefusals(new Eve.Services.Core.OwnerGroupManagerService(accessGroups, OwnerKind, characterSessions, sharedNotifier))];
+        services = [.. services, new Eve.Services.Core.OwnerGroupRefusals(new Eve.Services.Core.OwnerGroupManagerService(accessGroups, OwnerKind, characterSessions, sharedNotifier,
+            async (id, token) => await corporations.GetAsync(id, token) is { IsNpc: false, Deleted: false } corporation ? corporation.Name : null))];
         var bookmarkMgr = new Eve.Services.Core.AccessGroupBookmarkMgrService(bookmarks, StaticBookmarkTarget, MemberLists, characterSessions, sharedNotifier);
         var bookmarkService = new Eve.Services.Core.BookmarkRefusals(bookmarkMgr);
         if (spaceSessions is not null)

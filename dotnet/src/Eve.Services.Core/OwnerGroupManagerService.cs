@@ -12,29 +12,34 @@ namespace Eve.Services.Core;
 /// </summary>
 [Service("ownerGroupManager")]
 public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Func<long, ValueTask<MemberKind?>> kindOf, CharacterSessions? sessions,
-    SharedFolderNotifier? folders = null)
+    SharedFolderNotifier? folders = null, Func<long, CancellationToken, ValueTask<string?>>? playerCorporationName = null)
 {
     private const int MaxBulkIds = 500;
+    private const int MaxManagedGroups = 1_000;
+    private const int MaxGroupEntries = 10_000;
 
     [Method("GetMyGroups")]
     public async ValueTask<PyValue> GetMyGroups(ServiceCall call)
     {
         // a reader with no acting character has no groups (the client probes with one)
         if ((call.Session.CharacterId ?? 0) <= 0) return new PyList([]);
-        return new PyList([.. (await store.VisibleGroupsAsync(Who(call), call.Cancellation)).Select(GroupPayload)]);
+        var groups = new List<PyValue>();
+        foreach (var view in await store.VisibleGroupsAsync(Who(call), call.Cancellation))
+            groups.Add(await GroupSummaryPayload(view, call.Cancellation));
+        return new PyList(groups);
     }
 
     [Method("GetGroup")]
     public async ValueTask<PyValue> GetGroup(ServiceCall call) =>
-        await store.GroupSummaryAsync(Who(call), Integral(call.Arg(0)) ?? 0, call.Cancellation) is { } view ? GroupPayload(view) : throw MachoErrors.ThrowUserError("GroupNotFound");
+        await store.GroupSummaryAsync(Who(call), Integral(call.Arg(0)) ?? 0, call.Cancellation) is { } view ? await GroupSummaryPayload(view, call.Cancellation) : throw MachoErrors.ThrowUserError("GroupNotFound");
 
     [Method("GetGroupsMany")]
     public async ValueTask<PyValue> GetGroupsMany(ServiceCall call)
     {
         var who = Who(call);
         var groups = new List<PyValue>();
-        foreach (var groupId in IdsOf(call.Arg(0)))
-            if (await store.GroupSummaryAsync(who, groupId, call.Cancellation) is { } view) groups.Add(GroupPayload(view));
+        foreach (var groupId in IdsOf(call.Arg(0), MaxBulkIds))
+            if (await store.GroupSummaryAsync(who, groupId, call.Cancellation) is { } view) groups.Add(await GroupSummaryPayload(view, call.Cancellation));
         return new PyList(groups);
     }
 
@@ -48,12 +53,9 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
     {
         var who = Who(call);
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
-        foreach (var groupId in IdsOf(call.Arg(0)))
-        {
-            if (await store.VisibleGroupAsync(who, groupId, call.Cancellation) is null) continue;
-            var members = await store.MembersAsync(who, groupId, call.Cancellation);
+        var ids = IdsOf(call.Arg(0), MaxManagedGroups);
+        foreach (var (groupId, members) in await store.VisibleRostersAsync(who, ids, call.Cancellation))
             entries.Add(new(InventoryWire.Id(groupId), new PyList([.. members.Select(MemberPayload)])));
-        }
         return new PyDict(entries);
     }
 
@@ -116,7 +118,7 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
     public async ValueTask<PyValue> DeleteMembers(ServiceCall call)
     {
         var groupId = Integral(call.Arg(0)) ?? 0;
-        var mutation = await store.DeleteMembersAsync(Who(call), groupId, MemberIdsOf(call.Arg(1)), call.Cancellation);
+        var mutation = await store.DeleteMembersAsync(Who(call), groupId, MemberIdsOf(call.Arg(1), MaxGroupEntries), call.Cancellation);
         Broadcast(call, mutation.Changes);
         await AccessChanged(call, groupId);
         return Failures(mutation.Result);
@@ -128,7 +130,7 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
     {
         var who = Who(call);
         var groupId = Integral(call.Arg(0)) ?? 0;
-        var memberIds = MemberIdsOf(call.Arg(1));
+        var memberIds = MemberIdsOf(call.Arg(1), MaxBulkIds);
         if (!TryType(call.Arg(2), out var type))
             return Failures(memberIds.Select(id => new MemberFailure(id, "NotAllowed")));
         var mutation = await store.ChangeMembershipTypesAsync(who, groupId, memberIds, type, call.Cancellation);
@@ -185,10 +187,17 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
         return number is >= 0 and <= 3;
     }
 
-    private static PyValue GroupPayload(GroupView view) => Py.KeyVal(
+    private async ValueTask<PyValue> GroupSummaryPayload(GroupView view, CancellationToken token)
+    {
+        var name = view.Group.CorpBuiltIn && playerCorporationName is not null
+            ? await playerCorporationName(view.Group.CreatorId, token) : null;
+        return GroupPayload(view, name);
+    }
+
+    private static PyValue GroupPayload(GroupView view, string? name = null) => Py.KeyVal(
         ("groupID", InventoryWire.Id(view.Group.GroupId)),
         ("creatorID", InventoryWire.Id(view.Group.CreatorId)),
-        ("name", new PyWString(view.Group.Name)),
+        ("name", new PyWString(name ?? view.Group.Name)),
         ("description", new PyWString(view.Group.Description)),
         ("membershipType", new PyInt((int)view.Role)),
         ("admins", new PyList([.. view.Admins.Select(InventoryWire.Id)])));
@@ -197,15 +206,20 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
         ("memberID", InventoryWire.Id(member.MemberId)),
         ("membershipType", new PyInt((int)member.Type)));
 
-    private static PyValue LogPayload(AccessLogEntry entry) => Py.KeyVal(
-        ("logDate", new PyLong(Py.FileTimeFromUnixMs(entry.LoggedMs))),
-        ("actionID", new PyInt(entry.ActionId)),
-        ("characterID", InventoryWire.Id(entry.CharacterId)),
-        ("ownerID", InventoryWire.Id(entry.OwnerId)),
-        ("oldMembershipType", entry.OldType is { } oldType ? new PyInt(oldType) : PyNone.Instance),
-        ("newMembershipType", entry.NewType is { } newType ? new PyInt(newType) : PyNone.Instance),
-        ("oldText", entry.OldText is null ? PyNone.Instance : new PyWString(entry.OldText)),
-        ("newText", entry.NewText is null ? PyNone.Instance : new PyWString(entry.NewText)));
+    private static readonly Descriptor LogDescriptor = Descriptor.FromHeader(new PyObjectEx(ObjectExKind.Ex1,
+        Py.Tuple(new PyToken("blue.DBRowDescriptor"), Py.Tuple(Py.Tuple(
+            Column("logDate", DbType.I8), Column("actionID", DbType.I4), Column("characterID", DbType.I8),
+            Column("ownerID", DbType.I8), Column("oldMembershipType", DbType.I4), Column("newMembershipType", DbType.I4),
+            Column("oldText", DbType.WStr), Column("newText", DbType.WStr)))), [], []));
+
+    private static PyValue Column(string name, long type) => Py.Tuple(new PyStr(name), new PyInt(type));
+
+    internal static PyPackedRow LogPayload(AccessLogEntry entry) => new(LogDescriptor, [
+        new PyLong(Py.FileTimeFromUnixMs(entry.LoggedMs)), new PyInt(entry.ActionId), InventoryWire.Id(entry.CharacterId),
+        InventoryWire.Id(entry.OwnerId), entry.OldType is { } oldType ? new PyInt(oldType) : PyNone.Instance,
+        entry.NewType is { } newType ? new PyInt(newType) : PyNone.Instance,
+        entry.OldText is null ? PyNone.Instance : new PyWString(entry.OldText),
+        entry.NewText is null ? PyNone.Instance : new PyWString(entry.NewText)]);
 
     private static PyValue Failures(IEnumerable<MemberFailure> failures) =>
         new PyList([.. failures.Select(failure => (PyValue)new PyTuple([InventoryWire.Id(failure.MemberId), new PyStr(failure.Reason)]))]);
@@ -224,18 +238,18 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
     }
 
     /// <summary>A list, tuple or set of ids (the client sends a Python set for bookmark ids and a list for group ids).</summary>
-    private static IReadOnlyList<long> IdsOf(PyValue value)
+    private static long[] IdsOf(PyValue value, int limit)
     {
-        var raw = ArgsOf(value).Take(MaxBulkIds + 1).ToArray();
-        if (raw.Length > MaxBulkIds) throw new AccessGroupError("ACCESS_GROUP_BULK_LIMIT_EXCEEDED", "ACCESS_GROUP_BULK_LIMIT_EXCEEDED");
-        return raw.Select(Integral).Where(id => id is > 0).Select(id => id!.Value).Distinct().ToList();
+        var raw = ArgsOf(value).Take(limit + 1).ToArray();
+        if (raw.Length > limit) throw new AccessGroupError("ACCESS_GROUP_BULK_LIMIT_EXCEEDED", "ACCESS_GROUP_BULK_LIMIT_EXCEEDED");
+        return raw.Select(Integral).Where(id => id is > 0).Select(id => id!.Value).Distinct().ToArray();
     }
 
     /// <summary>Member arguments preserve zero for Everyone; unlike group-id lists, negative ids reach the store for a refusal.</summary>
-    private static IReadOnlyList<long> MemberIdsOf(PyValue value)
+    private static IReadOnlyList<long> MemberIdsOf(PyValue value, int limit)
     {
-        var raw = MemberArgsOf(value).Take(MaxBulkIds + 1).ToArray();
-        if (raw.Length > MaxBulkIds) throw new AccessGroupError("ACCESS_GROUP_BULK_LIMIT_EXCEEDED", "ACCESS_GROUP_BULK_LIMIT_EXCEEDED");
+        var raw = MemberArgsOf(value).Take(limit + 1).ToArray();
+        if (raw.Length > limit) throw new AccessGroupError("ACCESS_GROUP_BULK_LIMIT_EXCEEDED", "ACCESS_GROUP_BULK_LIMIT_EXCEEDED");
         var ids = new List<long>(raw.Length);
         foreach (var item in raw)
         {

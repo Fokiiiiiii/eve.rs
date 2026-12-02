@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.AccessGroups;
 using Eve.Bookmarks;
 using Eve.Macho;
@@ -44,6 +45,11 @@ public sealed class OwnerGroupManagerServiceTests
         var listed = mine.Items.Select(Fields).Single(fields => Text(fields["name"]) == "Haulers");
         Assert.Equal(2, Num(listed["membershipType"]));
         Assert.Equal(Num(created["groupID"]), Num(listed["groupID"]));
+        var history = Assert.IsType<PyList>(await Call(service, alice, "GetGroupLogs", created["groupID"]));
+        var createdLog = Assert.IsType<PyPackedRow>(Assert.Single(history.Items)).Fields().ToDictionary();
+        Assert.Equal(Alice, Num(createdLog["characterID"]));
+        Assert.Equal(AccessGroupChanges.Created, Num(createdLog["actionID"]));
+        Assert.Equal(Py.FileTimeFromUnixMs(rig.Now), Num(createdLog["logDate"]));
     }
 
     [PgFact]
@@ -181,7 +187,7 @@ public sealed class OwnerGroupManagerServiceTests
     }
 
     [PgFact]
-    public async Task Owner_group_bulk_inputs_refuse_over_500_raw_ids_before_callbacks()
+    public async Task Group_summary_and_member_addition_inputs_refuse_over_500_raw_ids_before_callbacks()
     {
         await using var rig = await Rig.CreateAsync();
         var sessions = new CharacterSessions();
@@ -202,6 +208,94 @@ public sealed class OwnerGroupManagerServiceTests
         var membersError = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(service, alice, "AddMembers", new PyLong(1), manyMembers));
         Assert.Equal("CustomNotify", membersError.Error.UserErrorMessage);
         Assert.Equal(0, callbackCount);
+    }
+
+    [PgFact]
+    public async Task Bulk_delete_and_search_accept_selections_above_500_and_include_the_last_result()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var sessions = new CharacterSessions();
+        var service = Service(rig, sessions);
+        var admin = Connect(sessions, Alice, CorpA, new Sink());
+        var group = Num(Fields(await Call(service, admin, "Create", new PyWString("Roster"), new PyWString("")))["groupID"]);
+        await using var seed = rig.Source.CreateCommand($"""
+            INSERT INTO {rig.Schema}.members (group_id, member_id, member_kind, membership_type)
+            SELECT $1, id, 1, 0 FROM generate_series(1, 501) AS id
+            """);
+        seed.Parameters.AddWithValue(group);
+        await seed.ExecuteNonQueryAsync();
+
+        var requested = Enumerable.Range(1, 999).Select(id => (PyValue)new PyLong(id)).Append(new PyLong(group)).ToArray();
+        var search = Assert.IsType<PyDict>(await Call(service, admin, "GetMembersForMultipleGroups", new PyList(requested)));
+        var found = Assert.Single(search.Entries);
+        Assert.Equal(group, Num(found.Key));
+        Assert.Equal(502, Assert.IsType<PyList>(found.Value).Items.Count);
+
+        var selected = Enumerable.Range(1, 502).Select(id => (PyValue)new PyLong(id)).ToArray();
+        var deleted = Assert.IsType<PyList>(await Call(service, admin, "DeleteMembers", new PyLong(group), new PyList(selected)));
+        var failure = Assert.IsType<PyTuple>(Assert.Single(deleted.Items));
+        Assert.Equal(502, Num(failure.Items[0]));
+        Assert.Equal("NotAMember", Text(failure.Items[1]));
+        var remaining = Assert.IsType<PyList>(await Call(service, admin, "GetMembers", new PyLong(group)));
+        Assert.Equal(Alice, Num(Fields(Assert.Single(remaining.Items))["memberID"]));
+    }
+
+    [PgFact]
+    public async Task Corporation_group_links_read_the_current_player_corporation_name()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var sessions = new CharacterSessions();
+        var name = "Original corporation";
+        var service = new OwnerGroupManagerService(rig.Store, _ => ValueTask.FromResult<MemberKind?>(null), sessions,
+            playerCorporationName: (id, _) => ValueTask.FromResult<string?>(id == CorpA ? name : null));
+        var caller = Connect(sessions, Alice, CorpA, new Sink());
+        var mine = Assert.IsType<PyList>(await Call(service, caller, "GetMyGroups"));
+        Assert.Equal(name, Text(Fields(Assert.Single(mine.Items))["name"]));
+        name = "Renamed corporation";
+        var linked = Fields(await Call(service, caller, "GetGroup", new PyLong(CorpA)));
+        Assert.Equal(name, Text(linked["name"]));
+    }
+
+    [PgFact]
+    public async Task Batch_rosters_preserve_management_visibility_and_the_empty_fixed_list()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var creator = new Affiliation(Bob, CorpB, 0);
+        var reader = new Affiliation(Alice, CorpA, 0);
+        var requested = new List<long> { CorpA, CorpB, Unknown };
+        var managed = new List<long>();
+        foreach (var role in new[] { MembershipType.Admin, MembershipType.Manager, MembershipType.Member, MembershipType.Excluded })
+        {
+            var id = (await rig.Store.CreateAsync(creator, "Roster", "")).Result.GroupId;
+            await rig.Store.AddMembersAsync(creator, id, [new(reader.CharacterId, MemberKind.Character, role)]);
+            requested.Add(id);
+            if (role is MembershipType.Admin or MembershipType.Manager) managed.Add(id);
+        }
+        var sessions = new CharacterSessions();
+        var caller = Connect(sessions, reader.CharacterId, reader.CorporationId, new Sink());
+        using var search = new Activity("group roster search").Start();
+        var rosterReads = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentId == search.Id && activity.GetTagItem("db.query.text") is string sql &&
+                    sql.Contains(rig.Schema + ".members", StringComparison.Ordinal))
+                    Interlocked.Increment(ref rosterReads);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var response = Assert.IsType<PyDict>(await Call(Service(rig, sessions), caller, "GetMembersForMultipleGroups",
+            new PyList(requested.Select(id => (PyValue)new PyLong(id)).ToArray())));
+        Assert.Equal(1, rosterReads);
+        var rosters = response.Entries.ToDictionary(entry => Num(entry.Key), entry => Assert.IsType<PyList>(entry.Value).Items);
+        Assert.Equal(managed.Append(CorpA).Order(), rosters.Keys.Order());
+        Assert.Empty(rosters[CorpA]);
+        foreach (var id in managed)
+            Assert.Equal((await rig.Store.MembersAsync(reader, id)).Select(member => (member.MemberId, (long)member.Type)),
+                rosters[id].Select(Fields).Select(fields => (Num(fields["memberID"]), Num(fields["membershipType"]))));
     }
 
     private static IService Service(Rig rig, CharacterSessions sessions) =>

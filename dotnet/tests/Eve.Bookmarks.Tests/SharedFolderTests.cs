@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
@@ -28,6 +29,129 @@ public sealed class SharedFolderTests
 
     /// <summary>Alice holds all four lists as admin, so she may put each on the folder she makes.</summary>
     private static AccessLists AliceLists() => Lists((AdminList, 2), (ManageList, 2), (UseList, 2), (ViewList, 2));
+
+    [PgFact]
+    public async Task Losing_view_access_frees_an_active_slot_for_another_known_folder()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var viewer = Lists((ViewList, 0));
+        var folders = new List<long>();
+        for (var i = 0; i <= BookmarkRules.MaxActiveSharedFolders; i++)
+        {
+            var id = await SharedFolderAsync(rig);
+            folders.Add(id);
+            var opened = await rig.Store.AddKnownFolderAsync(Bob, id, true, viewer);
+            Assert.Equal(i < BookmarkRules.MaxActiveSharedFolders, opened.Folder.IsActive);
+        }
+        await rig.Store.UpdateFolderAsync(Alice, folders[0], null, "", All() with { ViewGroupId = null }, AliceLists());
+
+        await rig.Store.SetKnownFolderActiveAsync(Bob, folders[^1], true, viewer);
+        var visible = Shared(await rig.Store.ActiveAsync(Bob, viewer));
+        Assert.Equal(folders.Skip(1), visible.Where(view => view.IsActive).Select(view => view.Folder.FolderId));
+    }
+
+    [PgFact]
+    public async Task An_edit_waiting_for_a_move_cannot_restore_the_source_folder()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var from = await SharedFolderAsync(rig);
+        var to = await SharedFolderAsync(rig);
+        var bookmark = await rig.Store.CreateBookmarkAsync(Alice, from, Station, "Original", "", 0, null, AliceLists());
+        await using var blocker = await rig.Source.OpenConnectionAsync();
+        await using var tx = await blocker.BeginTransactionAsync();
+        await using var move = blocker.CreateCommand();
+        move.CommandText = $"UPDATE {rig.Schema}.bookmarks SET folder_id=$1 WHERE bookmark_id=$2";
+        move.Parameters.Add(new() { Value = to });
+        move.Parameters.Add(new() { Value = bookmark.BookmarkId });
+        Assert.Equal(1, await move.ExecuteNonQueryAsync());
+
+        var edit = rig.Store.UpdateBookmarkAsync(Bob, bookmark.BookmarkId, from, "Renamed", "", null, from, null, Lists((ManageList, 0)));
+        await WaitForBlockedWriters(rig, blocker.ProcessID, 1);
+        await tx.CommitAsync();
+        var refused = await Assert.ThrowsAsync<BookmarkError>(() => edit);
+        Assert.Equal("BookmarkNotAvailable", refused.Code);
+        Assert.Equal(bookmark with { FolderId = to }, Assert.Single((await rig.Store.ActiveAsync(Alice, AliceLists())).Bookmarks));
+    }
+
+    [PgFact]
+    public async Task Two_writers_can_create_only_one_last_shared_subfolder()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var folder = await SharedFolderAsync(rig);
+        for (var i = 1; i < BookmarkRules.MaxSubfolders; i++)
+            await rig.Store.CreateSubfolderAsync(Alice, folder, $"Group {i}", AliceLists());
+
+        await using var blocker = await rig.Source.OpenConnectionAsync();
+        await using var tx = await blocker.BeginTransactionAsync();
+        await using var gate = blocker.CreateCommand();
+        gate.CommandText = $"LOCK TABLE {rig.Schema}.subfolders IN SHARE MODE";
+        await gate.ExecuteNonQueryAsync();
+        var first = rig.Store.CreateSubfolderAsync(Alice, folder, "First", AliceLists());
+        await WaitForBlockedWriters(rig, blocker.ProcessID, 1);
+        var second = rig.Store.CreateSubfolderAsync(Bob, folder, "Second", Lists((UseList, 0)));
+        await WaitForBlockedWriters(rig, blocker.ProcessID, 2);
+        await tx.CommitAsync();
+
+        await first;
+        var refused = await Assert.ThrowsAsync<BookmarkError>(() => second);
+        Assert.Equal("MaxSubfolders", refused.Code);
+        Assert.Equal(BookmarkRules.MaxSubfolders, (await rig.Store.ActiveAsync(Alice, AliceLists())).Subfolders.Count);
+    }
+
+    private static async Task WaitForBlockedWriters(Rig rig, int blocker, int expected)
+    {
+        // Include indirect waiters: the second creator can be waiting on the first one's folder lock.
+        await using var command = rig.Source.CreateCommand("""
+            WITH RECURSIVE waiting(pid) AS (
+                SELECT $1::int UNION
+                SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid))
+            )
+            SELECT count(*) - 1 FROM waiting
+            """);
+        command.Parameters.Add(new() { Value = blocker });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while ((long)(await command.ExecuteScalarAsync(timeout.Token))! < expected)
+            await Task.Delay(10, timeout.Token);
+    }
+
+    [PgFact]
+    public async Task Multiple_copies_use_one_insert_and_keep_source_order_and_payloads()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var from = await SharedFolderAsync(rig);
+        var to = Assert.Single((await rig.Store.ActiveAsync(Bob)).Folders).Folder.FolderId;
+        var sub = await rig.Store.CreateSubfolderAsync(Bob, to, "Copies");
+        var first = await rig.Store.CreateBookmarkAsync(Alice, from, Station, "Station", "", 0, null, AliceLists());
+        var second = await rig.Store.CreateBookmarkAsync(Alice, from, new(null, 5, Station.LocationId, 1, 2, 3),
+            "Point", "Note", BookmarkRules.Expiry4Hours, null, AliceLists());
+        rig.Now++;
+        using var operation = new Activity("copy bookmarks").Start();
+        var writes = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentId == operation.Id && activity.GetTagItem("db.query.text") is string sql &&
+                    (sql.Contains($"INSERT INTO {rig.Schema}.bookmarks", StringComparison.Ordinal) ||
+                     sql.StartsWith("SELECT nextval", StringComparison.Ordinal)))
+                    Interlocked.Increment(ref writes);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var copies = await rig.Store.CopyBookmarksAsync(Bob, from, to, sub.SubfolderId,
+            [second.BookmarkId, first.BookmarkId, second.BookmarkId, -1], Lists((ViewList, 0)));
+
+        Assert.Equal(1, writes);
+        Assert.Equal(2, copies.Count);
+        Assert.True(second.BookmarkId < copies[0].BookmarkId && copies[0].BookmarkId < copies[1].BookmarkId);
+        Assert.Equal(new[] { first, second }.Select((source, i) => source with
+        {
+            BookmarkId = copies[i].BookmarkId, FolderId = to, SubfolderId = sub.SubfolderId, CreatorId = Bob, CreatedMs = rig.Now,
+        }), copies);
+        Assert.Equal(copies.ToArray(), (await rig.Store.ActiveAsync(Bob)).Bookmarks.ToArray());
+    }
 
     [PgFact]
     public async Task A_character_creates_at_most_30_folders_counting_its_default_folder()

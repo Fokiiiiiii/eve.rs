@@ -160,8 +160,8 @@ public sealed partial class BookmarkStore
         await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.folders WHERE owner_id=$1 AND is_personal AND known AND is_active", token, owner);
 
     /// <summary>The shared folders the character has active (the limit of active shared folders, three in the client).</summary>
-    private async Task<long> SharedActiveCountAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long characterId, CancellationToken token) =>
-        await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.connections WHERE character_id=$1 AND is_active", token, characterId);
+    private async Task<int> SharedActiveCountAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long characterId, AccessLists lists, CancellationToken token) =>
+        (await ViewsAsync(connection, tx, characterId, lists, "NOT f.is_personal AND c.is_active", token)).Count;
 
     /// <summary>The folders the character has in its list: its known personal folders and its shared connections.</summary>
     private async Task<long> KnownCountAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long characterId, CancellationToken token) =>
@@ -210,10 +210,10 @@ public sealed partial class BookmarkStore
         return Convert.ToInt64(await command.ExecuteScalarAsync(token));
     }
 
-    private static async Task Execute(NpgsqlConnection connection, NpgsqlTransaction tx, string sql, CancellationToken token, params object?[] args)
+    private static async Task<int> Execute(NpgsqlConnection connection, NpgsqlTransaction tx, string sql, CancellationToken token, params object?[] args)
     {
         await using var command = Command(connection, tx, sql, args);
-        await command.ExecuteNonQueryAsync(token);
+        return await command.ExecuteNonQueryAsync(token);
     }
 
     private static NpgsqlCommand Command(NpgsqlConnection connection, NpgsqlTransaction? tx, string sql, params object?[] args)

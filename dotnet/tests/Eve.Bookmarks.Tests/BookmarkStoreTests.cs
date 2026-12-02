@@ -9,6 +9,23 @@ public sealed class BookmarkStoreTests
     private static readonly BookmarkTarget Station = new(60000001, 1529, 30000142);
 
     [PgFact]
+    public async Task An_unsubscribed_personal_folder_can_be_found_and_reopened_by_its_owner()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var folder = Assert.Single((await rig.Store.ActiveAsync(CharacterId)).Folders).Folder.FolderId;
+        var bookmark = await rig.Store.CreateBookmarkAsync(CharacterId, folder, Station, "Saved", "", 0, null);
+        await rig.Store.RemoveKnownFolderAsync(CharacterId, folder);
+
+        Assert.Empty((await rig.Store.ActiveAsync(CharacterId)).Folders);
+        Assert.DoesNotContain(await rig.Store.AdminFoldersAsync(OtherCharacterId), view => view.Folder.FolderId == folder);
+        var found = Assert.Single(await rig.Store.AdminFoldersAsync(CharacterId));
+        Assert.Equal(folder, found.Folder.FolderId);
+        Assert.False(found.IsActive);
+        var opened = await rig.Store.AddKnownFolderAsync(CharacterId, found.Folder.FolderId, true);
+        Assert.Equal(bookmark, Assert.Single(opened.Bookmarks));
+    }
+
+    [PgFact]
     public async Task A_character_without_folders_gets_the_default_active_personal_folder()
     {
         await using var rig = await Rig.CreateAsync();

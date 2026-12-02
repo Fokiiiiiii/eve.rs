@@ -51,8 +51,8 @@ public sealed partial class CharacterHostTests
         var awarded = await DispatchMedalAsync(dispatcher, chiefSession, "corporationSvc", "GiveMedalToCharacters",
             new PyInt(medalId), new PyList([new PyLong(firstRecipient), new PyLong(secondRecipient)]), new PyWString("Award"));
         Assert.Same(PyNone.Instance, MedalResponse(awarded));
-        Assert.Equal("OnMedalIssued", MedalNotificationName(Assert.Single(firstSink.Sent)));
-        Assert.Equal("OnMedalIssued", MedalNotificationName(Assert.Single(secondSink.Sent)));
+        Assert.Equal(["OnMedalIssued", "OnCorporationMedalAdded"], firstSink.Sent.Select(MedalNotificationName));
+        Assert.Equal(["OnMedalIssued", "OnCorporationMedalAdded"], secondSink.Sent.Select(MedalNotificationName));
 
         firstSink.Sent.Clear();
         secondSink.Sent.Clear();

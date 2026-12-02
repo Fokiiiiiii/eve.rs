@@ -110,6 +110,9 @@ public sealed partial class HostServerTests
                 new PyList([new PyLong(founder)]), new PyWString("Host award")));
             var issuedNotice = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
             Assert.Equal(("OnMedalIssued", "clientID"), (issuedNotice.Name, issuedNotice.IdType));
+            var countNotice = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
+            Assert.Equal(("OnCorporationMedalAdded", "corpid"), (countNotice.Name, countNotice.IdType));
+            Assert.Equal(medalId, MedalNumber(Assert.Single(countNotice.Args)));
 
             var received = Assert.IsType<PyTuple>(await Call("GetMedalsReceived", new PyInt(founder)));
             var receivedRow = Assert.IsType<PyList>(Assert.Single(Lines(received.Items[0])));

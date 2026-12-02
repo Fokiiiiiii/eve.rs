@@ -386,7 +386,7 @@ public partial class HostServerTests
 
     private static CalendarCspaBilling FreeCalendarCspaBilling() => new(
         (_, _) => ValueTask.FromResult<int?>(0),
-        (_, _, _) => ValueTask.FromResult(CalendarCspaRecipientRule.Exempt),
+        (_, _) => _ => ValueTask.FromResult(CalendarCspaRecipientRule.Exempt),
         null);
 
     private async Task<(TestFront Front, SessionOpen Open)> OpenCalendarFrontAsync(uint userId)

@@ -371,7 +371,7 @@ public class CalendarMgrServiceTests
             (_, _) => ValueTask.FromResult(groupAuthority ? (CorporationId, AllianceId) : (0L, 0L)),
             cspaBilling: new CalendarCspaBilling(
                 (_, _) => ValueTask.FromResult<int?>(0),
-                (_, _, _) => ValueTask.FromResult(CalendarCspaRecipientRule.Charge),
+                (_, _) => _ => ValueTask.FromResult(CalendarCspaRecipientRule.Charge),
                 null)));
         services.Register((IService)new CalendarProxyService(store,
             (_, _) => ValueTask.FromResult(groupAuthority ? (CorporationId, AllianceId) : (0L, 0L))));

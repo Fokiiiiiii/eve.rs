@@ -77,20 +77,23 @@ internal sealed partial class CharacterServicesComposition
         return ValueTask.CompletedTask;
     }
 
-    private async ValueTask<Eve.Services.Core.CalendarCspaRecipientRule> ReadCalendarCspaRecipientRuleAsync(
-        long recipientId, long senderId, CancellationToken cancellationToken)
+    internal static Func<long, ValueTask<CalendarCspaRecipientRule>> CalendarRulesForSender(
+        long senderId, CancellationToken token, Func<long, CancellationToken, ValueTask<CharMgrPersonalData?>> readPersonal,
+        Func<long, CancellationToken, ValueTask<long>> readCorporation)
     {
-        var personal = await charMgrReadModel.ReadAsync(recipientId, cancellationToken);
-        if (personal?.BlockedSenders.Contains(senderId) == true)
-            return Eve.Services.Core.CalendarCspaRecipientRule.Blocked;
-        if (personal?.Contacts.Any(contact => contact.ContactId == senderId) == true)
-            return Eve.Services.Core.CalendarCspaRecipientRule.Exempt;
+        long? senderCorporation = null;
+        return async recipientId =>
+        {
+            var personal = await readPersonal(recipientId, token);
+            if (personal?.BlockedSenders.Contains(senderId) == true)
+                return CalendarCspaRecipientRule.Blocked;
+            if (personal?.Contacts.Any(contact => contact.ContactId == senderId) == true)
+                return CalendarCspaRecipientRule.Exempt;
 
-        var recipient = await characters.GetAsync(recipientId, cancellationToken);
-        var sender = await characters.GetAsync(senderId, cancellationToken);
-        return recipient is not null && sender is not null && recipient.CorporationId > 0 &&
-            recipient.CorporationId == sender.CorporationId
-            ? Eve.Services.Core.CalendarCspaRecipientRule.Exempt
-            : Eve.Services.Core.CalendarCspaRecipientRule.Charge;
+            var corporation = await readCorporation(recipientId, token);
+            if (corporation <= 0) return CalendarCspaRecipientRule.Charge;
+            senderCorporation ??= await readCorporation(senderId, token);
+            return corporation == senderCorporation ? CalendarCspaRecipientRule.Exempt : CalendarCspaRecipientRule.Charge;
+        };
     }
 }

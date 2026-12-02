@@ -6,6 +6,7 @@ using Eve.Host;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.CharacterInfo;
 using Eve.Services.Core;
 using Eve.Services.Wallet;
 using Eve.Wallet;
@@ -14,6 +15,38 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [Fact]
+    public async Task Calendar_invite_rules_read_sender_corporation_only_when_needed_once_per_batch()
+    {
+        const long sender = 1;
+        var reads = new List<long>();
+        long senderCorporation = 40;
+        Func<long, ValueTask<CalendarCspaRecipientRule>> StartBatch() =>
+            CharacterServicesComposition.CalendarRulesForSender(sender, CancellationToken.None,
+                (id, _) => ValueTask.FromResult<CharMgrPersonalData?>(id switch
+                {
+                    2 => CharMgrPersonalData.Empty with { BlockedSenders = [sender], Contacts = [new(sender, false, 0, 0)] },
+                    3 => CharMgrPersonalData.Empty with { Contacts = [new(sender, false, 0, 0)] },
+                    _ => null,
+                }),
+                (id, _) =>
+                {
+                    reads.Add(id);
+                    return ValueTask.FromResult(id switch { sender => senderCorporation, 4 => 40L, _ => 50L });
+                });
+        var rule = StartBatch();
+        Assert.Equal(CalendarCspaRecipientRule.Blocked, await rule(2));
+        Assert.Equal(CalendarCspaRecipientRule.Exempt, await rule(3));
+        Assert.Empty(reads);
+        Assert.Equal(CalendarCspaRecipientRule.Exempt, await rule(4));
+        Assert.Equal(CalendarCspaRecipientRule.Charge, await rule(5));
+        Assert.Equal([4L, sender, 5L], reads);
+
+        senderCorporation = 50;
+        Assert.Equal(CalendarCspaRecipientRule.Exempt, await StartBatch()(5));
+        Assert.Equal([4L, sender, 5L, 5L, sender], reads);
+    }
+
     [PgFact]
     public async Task Calendar_personal_invites_with_zero_cost_or_an_exempt_recipient_do_not_debit()
     {
@@ -28,7 +61,7 @@ public partial class HostServerTests
         var costs = new Dictionary<long, int?> { [zeroCostInvitee] = 0, [exemptInvitee] = 500 };
         var billing = new CalendarCspaBilling(
             (id, _) => ValueTask.FromResult<int?>(costs.GetValueOrDefault(id) ?? 0),
-            (recipientId, _, _) => ValueTask.FromResult(recipientId == exemptInvitee
+            (_, _) => recipientId => ValueTask.FromResult(recipientId == exemptInvitee
                 ? CalendarCspaRecipientRule.Exempt
                 : CalendarCspaRecipientRule.Charge),
             wallets);
@@ -76,7 +109,7 @@ public partial class HostServerTests
         };
         var billing = new CalendarCspaBilling(
             (id, _) => ValueTask.FromResult<int?>(costs.GetValueOrDefault(id) ?? 0),
-            (_, _, _) => ValueTask.FromResult(CalendarCspaRecipientRule.Charge),
+            (_, _) => _ => ValueTask.FromResult(CalendarCspaRecipientRule.Charge),
             wallets);
         var store = new CalendarStore(dataSource);
         var announcements = 0;

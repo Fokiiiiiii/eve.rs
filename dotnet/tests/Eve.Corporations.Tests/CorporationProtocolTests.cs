@@ -1660,6 +1660,102 @@ public class CorporationProtocolTests
     }
 
     [PgFact]
+    public async Task Publishing_a_reissued_medal_only_exposes_the_new_award()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var recipient = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var viewer = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var corp = await rig.Store.CreateAsync(recipient, new("Awards", "AWD", "", "", 0), "awards");
+        var medal = await rig.Store.CreateMedalAsync(corp.Id, recipient, "Service", "", []);
+        var service = new CorporationService(rig.Store, rig.Characters);
+        var owner = new ClientSession { CharacterId = recipient };
+        var observer = new ClientSession { CharacterId = viewer };
+        async Task SetStatus(int status) => await service.SetMedalStatus(Call(owner, "SetMedalStatus",
+            new PyDict([new(new PyLong(medal), new PyInt(status))])));
+        await rig.Store.AwardMedalAsync(corp.Id, medal, [recipient], recipient, "Original");
+        await SetStatus(1);
+        rig.Now += 1000;
+        await rig.Store.AwardMedalAsync(corp.Id, medal, [recipient], recipient, "Reissued");
+        await SetStatus(2);
+        await SetStatus(3);
+        var received = Assert.IsType<PyTuple>(await service.GetMedalsReceived(
+            Call(observer, "GetMedalsReceived", new PyLong(recipient))));
+        var row = Assert.IsType<PyList>(Assert.Single(Lines(received.Items[0])));
+        Assert.Equal(new PyWString("Reissued"), row.Items[4]);
+        Assert.Equal(CorporationWire.Time(rig.Now), row.Items[5]);
+    }
+
+    [PgFact]
+    public async Task Awarding_a_medal_refreshes_the_count_for_another_corporation_member()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var issuer = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var viewer = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var corp = await rig.Store.CreateAsync(issuer, new("Awards", "AWD", "", "", 0), "award-count");
+        var application = await rig.Store.ApplyAsync(viewer, corp.Id, "");
+        await rig.Store.RespondAsync(issuer, application, 6, "", "");
+        await rig.Store.RespondAsync(viewer, application, 2, "", "");
+        var medal = await rig.Store.CreateMedalAsync(corp.Id, issuer, "Service", "", []);
+        var sessions = new CharacterSessions();
+        var sink = new PacketSink();
+        var observer = new ClientSession(sink) { CharacterId = viewer };
+        observer.Set("corpid", new PyInt(corp.Id));
+        sessions.Enter(viewer, observer);
+        var manager = new ClientSession { CharacterId = issuer };
+        var service = new CorporationService(rig.Store, rig.Characters, sessions);
+        async Task<long> ReadCount()
+        {
+            var all = Assert.IsType<PyTuple>(CachedPayload(await service.GetAllCorpMedals(
+                Call(observer, "GetAllCorpMedals", new PyInt(corp.Id)))));
+            var row = Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyObjectEx>(all.Items[0]).List));
+            return Assert.IsType<PyInt>(row.Values[6]).Value;
+        }
+        Assert.Equal(0, await ReadCount());
+        await service.GiveMedalToCharacters(Call(manager, "GiveMedalToCharacters",
+            new PyLong(medal), new PyLong(issuer), new PyWString("Award")));
+        Assert.Empty(sink.Packets);
+        manager.RunAfterResponse();
+        Assert.Equal("OnCorporationMedalAdded", NotificationName(Assert.Single(sink.Packets)));
+        Assert.Equal(1, await ReadCount());
+    }
+
+    [PgFact]
+    public async Task All_501_medal_permissions_change_together()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var recipient = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var corp = await rig.Store.CreateAsync(recipient, new("Awards", "AWD", "", "", 0), "bulk-awards");
+        await using var seed = rig.Source.CreateCommand($"""
+            WITH medals AS (
+                INSERT INTO {rig.CorporationSchema}.medals(corporation_id,creator_id,title,description,data,created_ms)
+                SELECT $1,$2,'Service','',jsonb_build_object(),1 FROM generate_series(1,501) RETURNING id
+            )
+            INSERT INTO {rig.CorporationSchema}.medal_awards(medal_id,character_id,issuer_id,reason,created_ms)
+            SELECT id,$2,$2,'Award',1 FROM medals
+            """);
+        seed.Parameters.AddWithValue(corp.Id);
+        seed.Parameters.AddWithValue(recipient);
+        Assert.Equal(501, await seed.ExecuteNonQueryAsync());
+        var ids = (await rig.Store.MedalsReceivedAsync(recipient)).Select(r => r.Medal.Id).ToArray();
+        Assert.Equal(501, ids.Distinct().Count());
+        var service = new CorporationService(rig.Store, rig.Characters);
+        var owner = new ClientSession { CharacterId = recipient };
+        async Task SetAll(IEnumerable<long> medals, int status) => await service.SetMedalStatus(Call(owner, "SetMedalStatus",
+            new PyDict(medals.Select(id => new KeyValuePair<PyValue, PyValue>(new PyLong(id), new PyInt(status))).ToArray())));
+        await SetAll(ids, 2);
+        await Assert.ThrowsAsync<CorporationError>(() => SetAll(ids.Append(long.MaxValue), 3));
+        async Task AssertStatuses(int expected)
+        {
+            var awards = await rig.Store.MedalsReceivedAsync(recipient);
+            Assert.Equal(501, awards.Count);
+            Assert.All(awards, r => Assert.Equal(expected, r.Award.Status));
+        }
+        await AssertStatuses(2);
+        await SetAll(ids, 3);
+        await AssertStatuses(3);
+    }
+
+    [PgFact]
     public async Task Corporation_medal_rpcs_enforce_manager_roles_and_member_recipients()
     {
         await using var rig = await Rig.CreateAsync();
@@ -1724,11 +1820,6 @@ public class CorporationProtocolTests
         Assert.Equal("MEDAL_GRAPHICS_LIMIT_EXCEEDED", graphicsError.Code);
         var medalId = Assert.IsType<PyInt>(await MemberRpc("CreateMedal",
             new PyWString("Service"), new PyWString("For service"), graphics)).Value;
-        var oversizedStatuses = new PyDict(Enumerable.Range(1, 501).Select(id =>
-            new KeyValuePair<PyValue, PyValue>(new PyInt(id), new PyInt(2))).ToArray());
-        var statusLimitError = await Assert.ThrowsAsync<CorporationError>(async () =>
-            await MemberRpc("SetMedalStatus", oversizedStatuses));
-        Assert.Equal("MEDAL_BULK_LIMIT_EXCEEDED", statusLimitError.Code);
         var oversizedRecipients = new PyList(Enumerable.Repeat((PyValue)new PyInt(founder), 501).ToArray());
         var recipientLimitError = await Assert.ThrowsAsync<CorporationError>(async () =>
             await MemberRpc("GiveMedalToCharacters", new PyInt(medalId), oversizedRecipients, new PyWString("Bulk")));

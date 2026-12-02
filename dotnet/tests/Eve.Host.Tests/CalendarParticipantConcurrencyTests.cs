@@ -82,7 +82,7 @@ public sealed class CalendarParticipantConcurrencyTests
                 DateTime.UtcNow.AddDays(2).ToFileTimeUtc(), 60, "CSPA concurrency", string.Empty, 0), []);
         var billing = new CalendarCspaBilling(
             (_, _) => ValueTask.FromResult<int?>(500),
-            (_, _, _) => ValueTask.FromResult(CalendarCspaRecipientRule.Charge),
+            (_, _) => _ => ValueTask.FromResult(CalendarCspaRecipientRule.Charge),
             wallets);
         IService service = new CalendarMgrService(store, cspaBilling: billing);
         var session = new ClientSession { CharacterId = ownerId };
@@ -247,7 +247,7 @@ public sealed class CalendarParticipantConcurrencyTests
 
     private static CalendarCspaBilling FreeCspaBilling() => new(
         (_, _) => ValueTask.FromResult<int?>(0),
-        (_, _, _) => ValueTask.FromResult(CalendarCspaRecipientRule.Charge),
+        (_, _) => _ => ValueTask.FromResult(CalendarCspaRecipientRule.Charge),
         null);
 
     private static async Task<bool> CaptureResult(Task<PyValue> call)

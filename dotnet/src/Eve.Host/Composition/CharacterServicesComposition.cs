@@ -125,7 +125,9 @@ internal sealed partial class CharacterServicesComposition
             ReadWatchlistAsync,
             characterId => characterSessions.Of(characterId));
         return (services, spaceSessions, sim, crimewatchRuntime, calendarStore, calendarAudience,
-            new Eve.Services.Core.CalendarCspaBilling(ReadContactCostAsync, ReadCalendarCspaRecipientRuleAsync, economyWallets),
+            new Eve.Services.Core.CalendarCspaBilling(ReadContactCostAsync, (senderId, token) =>
+                CalendarRulesForSender(senderId, token, charMgrReadModel.ReadAsync,
+                    async (id, ct) => (await characters.GetAsync(id, ct))?.CorporationId ?? 0), economyWallets),
             gameRpcCallbacks, keeperRpcCallbacks, characterSessions, onlineStatusNotifications,
             async (characterId, solarSystemId, cancellationToken) =>
             {

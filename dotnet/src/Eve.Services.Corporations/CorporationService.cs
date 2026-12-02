@@ -151,8 +151,6 @@ public sealed partial class CorporationService(
         if (characterId <= 0 || await characters.GetAsync(characterId, call.Cancellation) is null)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var rawStatuses = call.Arg(0);
-        if (MedalStatusEntryCount(rawStatuses) > 500)
-            throw new CorporationError("MEDAL_BULK_LIMIT_EXCEEDED");
         await store.SetMedalStatusesAsync(characterId, MedalStatusEntries(rawStatuses), call.Cancellation);
         return PyNone.Instance;
     }
@@ -222,6 +220,7 @@ public sealed partial class CorporationService(
         await store.AwardMedalAsync(corporationId,medalId,recipients,
             actor,reason,call.Cancellation);
         CorporationNotificationAdapter.MedalsReceived(characterSessions,call,medalId,recipients);
+        CorporationNotificationAdapter.CorporationMedalAdded(characterSessions,call,corporationId,medalId);
         return PyNone.Instance;
     }
 
@@ -334,11 +333,6 @@ public sealed partial class CorporationService(
             throw new CorporationError(errorCode);
         return text;
     }
-
-    private static int MedalStatusEntryCount(PyValue value) =>
-        MedalText(MedalField(value, "type")) == "dict"
-            ? MedalSequence(MedalField(value, "entries")).Count
-            : MedalDictionary(value)?.Entries.Count ?? 0;
 
     private static long MedalInteger(PyValue value) => value switch
     {

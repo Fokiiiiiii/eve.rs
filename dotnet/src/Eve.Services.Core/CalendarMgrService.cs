@@ -16,7 +16,7 @@ public enum CalendarCspaRecipientRule
 
 public sealed record CalendarCspaBilling(
     Func<long, CancellationToken, ValueTask<int?>> ReadContactCostAsync,
-    Func<long, long, CancellationToken, ValueTask<CalendarCspaRecipientRule>> ReadRecipientRuleAsync,
+    Func<long, CancellationToken, Func<long, ValueTask<CalendarCspaRecipientRule>>> RulesForSender,
     WalletTransactions? Wallets);
 
 
@@ -249,10 +249,11 @@ public sealed partial class CalendarMgrService
         var billing = _cspaBilling ?? throw new InvalidOperationException(
             "Personal calendar invitations require CSPA billing providers.");
         var senderId = CalendarWire.CharacterId(call);
+        var readRule = billing.RulesForSender(senderId, cancellationToken);
         var charges = new List<(long RecipientId, int Cost)>();
         foreach (var recipientId in invitees.Distinct().Order())
         {
-            switch (await billing.ReadRecipientRuleAsync(recipientId, senderId, cancellationToken))
+            switch (await readRule(recipientId))
             {
                 case CalendarCspaRecipientRule.Exempt:
                     continue;

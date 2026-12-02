@@ -44,16 +44,26 @@ public sealed partial class CorporationStore
         if (characterId <= 0 || statuses.Any(status => status.MedalId <= 0 || status.Status is < 1 or > 3))
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         if (statuses.Count == 0) return;
+        var changes = new Dictionary<long, long>();
+        foreach (var (medalId, status) in statuses)
+            if (changes.GetValueOrDefault(medalId) != 1)
+                changes[medalId] = status;
+        var ids = changes.Keys.ToArray();
+        var values = ids.Select(id => (int)changes[id]).ToArray();
         await WriteAsync(async (connection, tx) =>
         {
-            foreach (var (medalId, status) in statuses)
-            {
-                await using var command = Command(connection, tx,
-                    $"UPDATE {_schema}.medal_awards SET status=$3 WHERE character_id=$1 AND medal_id=$2",
-                    characterId, medalId, status);
-                if (await command.ExecuteNonQueryAsync(token) < 1)
-                    throw new CorporationError("CORPORATION_ACCESS_DENIED");
-            }
+            // Deleted awards still establish ownership for retries, but their status is final.
+            await using var command = Command(connection, tx, $"""
+                WITH requested AS (SELECT * FROM unnest($2::bigint[], $3::integer[]) AS r(medal_id, status)),
+                updated AS (
+                    UPDATE {_schema}.medal_awards a SET status = r.status FROM requested r
+                    WHERE a.character_id = $1 AND a.medal_id = r.medal_id AND a.status <> 1 AND a.status <> r.status
+                )
+                SELECT EXISTS(SELECT 1 FROM requested r WHERE NOT EXISTS (
+                    SELECT 1 FROM {_schema}.medal_awards a WHERE a.character_id = $1 AND a.medal_id = r.medal_id))
+                """, characterId, ids, values);
+            if ((bool)(await command.ExecuteScalarAsync(token))!)
+                throw new CorporationError("CORPORATION_ACCESS_DENIED");
             return true;
         }, token);
     }

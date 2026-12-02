@@ -5,7 +5,17 @@ using Npgsql;
 namespace Eve.Planets;
 
 /// <summary>A planet body of the static data: its system, type, radius, number and place.</summary>
-public sealed record PlanetBody(long PlanetId, int TypeId, long SolarSystemId, double Radius, int CelestialIndex, double X, double Y, double Z);
+public sealed record PlanetBody(long PlanetId, int TypeId, long SolarSystemId, double Radius, int CelestialIndex, double X, double Y, double Z)
+{
+    public (double X, double Y, double Z) LaunchPosition(Random random)
+    {
+        var height = 2 * random.NextDouble() - 1;
+        var (sin, cos) = Math.SinCos(Math.Tau * random.NextDouble());
+        var distance = 2 * Radius;
+        var horizontal = distance * Math.Sqrt(1 - height * height);
+        return (X + horizontal * cos, Y + distance * height, Z + horizontal * sin);
+    }
+}
 
 /// <summary>
 /// Reads the planetary static data from the SDE tables of the server database (<c>sde</c>): the pins, links and commodity types,
@@ -89,20 +99,29 @@ public static class PlanetCatalogLoader
     }
 
     /// <summary>A planet body of the static data (mapPlanets); the system is the star's when the planet does not carry it.</summary>
-    public static async Task<PlanetBody?> PlanetAsync(NpgsqlDataSource source, long planetId, CancellationToken cancellationToken = default)
+    public static async Task<PlanetBody?> PlanetAsync(NpgsqlDataSource source, long planetId, CancellationToken cancellationToken = default) =>
+        (await PlanetsAsync(source, [planetId], cancellationToken)).SingleOrDefault();
+
+    public static async Task<IReadOnlyList<PlanetBody>> PlanetsAsync(NpgsqlDataSource source, long[] planetIds, CancellationToken cancellationToken = default)
     {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand("SELECT doc::text FROM sde.\"mapPlanets\" WHERE key = $1", connection)
+        await using var command = source.CreateCommand("""
+            SELECT p.key::bigint, (p.doc->>'typeID')::integer, (s.doc->>'solarSystemID')::bigint,
+                   (p.doc->>'radius')::float8, (p.doc->>'celestialIndex')::integer,
+                   (p.doc#>>'{position,x}')::float8, (p.doc#>>'{position,y}')::float8, (p.doc#>>'{position,z}')::float8,
+                   p.doc->>'orbitID'
+            FROM sde."mapPlanets" p LEFT JOIN sde."mapStars" s ON s.key = (p.doc->>'orbitID')
+            WHERE p.key = ANY($1)
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = planetIds.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray() });
+        var bodies = new List<PlanetBody>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            Parameters = { new() { Value = planetId.ToString(CultureInfo.InvariantCulture) } },
-        };
-        if (await command.ExecuteScalarAsync(cancellationToken) is not string text) return null;
-        var doc = JsonDocument.Parse(text).RootElement;
-        var orbit = doc.GetProperty("orbitID").GetInt64();
-        var system = await SolarSystemOfStarAsync(connection, orbit, cancellationToken);
-        var position = doc.GetProperty("position");
-        return new PlanetBody(planetId, doc.GetProperty("typeID").GetInt32(), system, doc.GetProperty("radius").GetDouble(),
-            doc.GetProperty("celestialIndex").GetInt32(), position.GetProperty("x").GetDouble(), position.GetProperty("y").GetDouble(), position.GetProperty("z").GetDouble());
+            if (reader.IsDBNull(2)) throw new InvalidDataException($"planet orbit {reader.GetString(8)} is not a star of the static data");
+            bodies.Add(new(reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2), reader.GetDouble(3), reader.GetInt32(4),
+                reader.GetDouble(5), reader.GetDouble(6), reader.GetDouble(7)));
+        }
+        return bodies;
     }
 
     /// <summary>The security status of a solar system (sde.mapSolarSystems, securityStatus).</summary>
@@ -115,17 +134,6 @@ public static class PlanetCatalogLoader
         var text = await command.ExecuteScalarAsync(cancellationToken) as string
             ?? throw new InvalidDataException($"solar system {solarSystemId} is not in the static data");
         return JsonDocument.Parse(text).RootElement.GetProperty("securityStatus").GetDouble();
-    }
-
-    private static async Task<long> SolarSystemOfStarAsync(NpgsqlConnection connection, long orbitId, CancellationToken cancellationToken)
-    {
-        await using var command = new NpgsqlCommand("SELECT doc::text FROM sde.\"mapStars\" WHERE key = $1", connection)
-        {
-            Parameters = { new() { Value = orbitId.ToString(CultureInfo.InvariantCulture) } },
-        };
-        var text = await command.ExecuteScalarAsync(cancellationToken) as string
-            ?? throw new InvalidDataException($"planet orbit {orbitId} is not a star of the static data");
-        return JsonDocument.Parse(text).RootElement.GetProperty("solarSystemID").GetInt64();
     }
 
     private static double? Number(JsonElement doc, string name)

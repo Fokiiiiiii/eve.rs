@@ -62,7 +62,7 @@ public partial class HostServerTests
                 (_, _) => Task.CompletedTask, _ => Task.CompletedTask, "unused");
             Start(
                 configure: registry => registry.Register(service),
-                sessionOpened: session => session.Set("charid", new PyLong(firstOwner)));
+                sessionOpened: session => session.Set("charid", new PyLong(secondOwner)));
             var front = await Handshaken(await ConnectAsync());
             var open = Open();
             await front.SendAsync(open);
@@ -112,6 +112,7 @@ public partial class HostServerTests
             Assert.Equal(0, Volatile.Read(ref simulationClockReads));
 
             var networkValue = await Call(3, "GetFullNetworkForOwner", Py.Tuple(new PyLong(planetId), new PyLong(firstOwner)));
+            Assert.Equal(0, Volatile.Read(ref simulationClockReads));
             if (networkValue is not PyTuple { Items.Count: 2 } network)
             {
                 failures.Add($"GetFullNetworkForOwner returned {networkValue?.GetType().Name ?? "null"}, expected two-value PyTuple");
@@ -124,6 +125,7 @@ public partial class HostServerTests
             {
                 var pinIds = pins.Items.Select(p => PlanetReadFieldOrNull(p, "pinID")).Order().ToArray();
                 if (!pinIds.SequenceEqual(new long?[] { firstCommandId, firstEcuId })) failures.Add("full network pin rows omitted pinID");
+                AssertPinCoordinates(pins.Items.Single(p => PlanetReadFieldOrNull(p, "pinID") == firstEcuId), 0.75, 1.5);
                 var expectedLink = new PyList([new PyLong(firstCommandId), new PyLong(firstEcuId)]);
                 if (!links.Items.SequenceEqual([expectedLink])) failures.Add("full network links were not endpoint-pair lists");
             }

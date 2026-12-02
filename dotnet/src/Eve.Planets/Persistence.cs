@@ -35,6 +35,7 @@ public sealed record ColonyDocument(long PlanetId, long OwnerId, int PlanetTypeI
 public sealed record OrbitalStateRecord(long ItemId, int SolarSystemId, int State, long? StartedAtMs, long? EndsAtMs);
 
 public sealed record MapPin(long ColonyOwnerId, long Id, int TypeId, long OwnerId, double Latitude, double Longitude);
+public sealed record ColonySummary(long PlanetId, int PlanetTypeId, int PinCount);
 
 /// <summary>The PostgreSQL side of PI: the colony documents and the launches. Writes run in the caller's transaction.</summary>
 public sealed class PlanetStore(NpgsqlDataSource source, string schema = PlanetStore.DefaultSchema)
@@ -172,6 +173,20 @@ public sealed class PlanetStore(NpgsqlDataSource source, string schema = PlanetS
         return found;
     }
 
+    public async Task<IReadOnlyList<ColonySummary>> ColonySummariesAsync(long ownerId, CancellationToken cancellationToken = default)
+    {
+        await using var command = source.CreateCommand($"""
+            SELECT planet_id, (doc->>'PlanetTypeId')::integer, jsonb_array_length(doc->'Pins')
+            FROM {schema}.colonies WHERE owner_id = $1 ORDER BY planet_id
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = ownerId });
+        var found = new List<ColonySummary>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            found.Add(new(reader.GetInt64(0), reader.GetInt32(1), reader.GetInt32(2)));
+        return found;
+    }
+
     /// <summary>Reads only the stored pin fields used to draw the planet map.</summary>
     public async Task<IReadOnlyList<MapPin>> MapPinsOnAsync(long planetId, PinKind kind, CancellationToken cancellationToken = default)
     {
@@ -236,15 +251,15 @@ public sealed class PlanetStore(NpgsqlDataSource source, string schema = PlanetS
         return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
-    public async Task<IReadOnlyList<LaunchRecord>> LaunchesOfAsync(long ownerId, long nowTicks, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<LaunchRecord>> LaunchesOfAsync(long ownerId, CancellationToken cancellationToken = default)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand($"""
             SELECT launch_id, owner_id, planet_id, solar_system_id, item_id, status, launch_time, expires_ticks, x, y, z, contents::text
-            FROM {schema}.launches WHERE owner_id = $1 AND NOT deleted AND expires_ticks > $2 ORDER BY launch_id
+            FROM {schema}.launches WHERE owner_id = $1 AND NOT deleted ORDER BY launch_id
             """, connection)
         {
-            Parameters = { new() { Value = ownerId }, new() { Value = nowTicks } },
+            Parameters = { new() { Value = ownerId } },
         };
         var found = new List<LaunchRecord>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -276,12 +291,12 @@ public sealed class PlanetStore(NpgsqlDataSource source, string schema = PlanetS
             : null;
     }
 
-    public async Task ExpireLaunchesAsync(long ownerId, long nowTicks, CancellationToken cancellationToken = default)
+    public async Task PruneLaunchHistoryAsync(long ownerId, long nowTicks, CancellationToken cancellationToken = default)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand($"UPDATE {schema}.launches SET deleted = true WHERE owner_id = $1 AND NOT deleted AND expires_ticks <= $2", connection)
         {
-            Parameters = { new() { Value = ownerId }, new() { Value = nowTicks } },
+            Parameters = { new() { Value = ownerId }, new() { Value = nowTicks - PlanetRules.LaunchHistoryGrace } },
         };
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

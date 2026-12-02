@@ -28,6 +28,7 @@ public static class PlanetRules
     public const long ExpeditedMinTime = 5 * Min;
 
     public const long LaunchLifetime = 5L * 24 * Hour;
+    public const long LaunchHistoryGrace = 30L * 24 * Hour;
 
     /// <summary>Power output, CPU output and upgrade cost per command center level 0..5 (planetCommon.py:149-154).</summary>
     public static readonly (long Power, long Cpu, long UpgradeCost)[] CommandCenterLevels =

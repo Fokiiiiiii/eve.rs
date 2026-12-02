@@ -22,7 +22,7 @@ Server side is not in the snapshot. Shapes come from client callsites.
 | `planetMgr.DeleteLaunch(launchID)` | `eve/client/script/ui/shared/neocom/journal.py:464` | |
 | `eveMoniker.GetPlanet(planetID)` = bound `planetMgr(planetID)` | `eve/common/script/net/eveMoniker.py:211`, `clientPlanet.py:34` | per-planet object |
 | `GetPlanetInfo()` | `clientPlanet.py:83-93` | solarSystemID, planetTypeID, radius, celestialIndex, plus colony (`currentSimTime`, `pins`, `links`, `routes`, `level`) when the character has one |
-| `GetFullNetworkForOwner(planetID, charID)` | `planetSvc.py:106` | colony snapshot of another owner |
+| `GetFullNetworkForOwner(planetID, charID)` | `planetSvc.py:106` | stored pin locations and link endpoints of the selected owner |
 | `GetCommandPinsForPlanet`, `GetExtractorsForPlanet` | `planetSvc.py:116,126` | |
 | `UserUpdateNetwork(commands)` | `clientPlanet.py:180` | command stream, returns the colony (`_PrimeColony`, `:185`) |
 | `UserAbandonPlanet()` | `clientPlanet.py:174` | command center removed |
@@ -74,7 +74,7 @@ All numbers are per the file named. Time is in milliseconds (the client's `const
 - Pin ids: the command center uses the hold item's id (the client sends it, `clientPlanet.py:208`); other pins use a new id from the item store (`PgItemStore.CreateAsync`).
 - Command center removal ends the colony (client `UserAbandonPlanet`, `clientPlanet.py:172-174`). Pins and links are deleted in the same transaction. The command center item is destroyed; no refund. Basis: none in the client; wiki silent. Recorded as decision D3.
 - Output that is not stored is lost (wiki, Planetary Interaction page: "if it isn't stored it is lost").
-- Uncollected launch: deleted when its time is up (wiki). Launch expiry: 5 days (wiki war section; decision D5).
+- An uncollected launch expires after five days (decision D5). Its can and warp destination share the position recorded at launch. The journal retains the burned-up entry for manual removal (`planetWindow.py:127`, `journal.py:443`) for another 30 days, matching the reference server's cleanup grace period.
 
 ## 6. Deviations (recorded in DEVIATIONS.md)
 

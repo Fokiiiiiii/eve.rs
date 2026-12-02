@@ -54,7 +54,7 @@ public sealed class StoreTests
     }
 
     [PgFact]
-    public async Task A_launch_is_listed_until_it_is_deleted_or_its_time_is_up()
+    public async Task Launch_recovery_expires_before_the_journal_entry_is_pruned()
     {
         await using var source = Source();
         var schema = Schema();
@@ -67,11 +67,13 @@ public sealed class StoreTests
             var id = await store.InsertLaunchAsync(connection, transaction,
                 new LaunchRecord(0, 7, 40000011, 30000001, 0, true, 100, 1000, 1.0, 2.0, 3.0, "{\"3645\":5}"));
             await transaction.CommitAsync();
-            Assert.Single(await store.LaunchesOfAsync(7, 500));
-            Assert.Empty(await store.LaunchesOfAsync(7, 2000));
+            Assert.NotNull(await store.LaunchOfAsync(7, id, 999));
+            Assert.Null(await store.LaunchOfAsync(7, id, 1000));
+            await store.PruneLaunchHistoryAsync(7, 1000 + PlanetRules.LaunchHistoryGrace - 1);
+            Assert.Equal(id, Assert.Single(await store.LaunchesOfAsync(7)).LaunchId);
             Assert.False(await store.DeleteLaunchAsync(8, id));
-            Assert.True(await store.DeleteLaunchAsync(7, id));
-            Assert.Empty(await store.LaunchesOfAsync(7, 500));
+            await store.PruneLaunchHistoryAsync(7, 1000 + PlanetRules.LaunchHistoryGrace);
+            Assert.Empty(await store.LaunchesOfAsync(7));
         }
         finally
         {

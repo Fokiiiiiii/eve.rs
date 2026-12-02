@@ -120,7 +120,7 @@ public partial class HostServerTests
                     rejectedSnapshots.Add((
                         afterRejectedLaunch.Pins.Single().Contents.GetValueOrDefault(commodityTypeId),
                         afterRejectedLaunch.Pins.Single().Contents.GetValueOrDefault(secondCommodityTypeId),
-                        (await planets.LaunchesOfAsync(owner, Py.FileTimeFromUnixMs(FixedNowMs))).Count));
+                        (await planets.LaunchesOfAsync(owner)).Count));
                     Assert.Equal(startingBalance, (await walletStore.GetAsync(owner))!.Isk);
                     Assert.Empty(await wallets.JournalAsync(owner));
                     Assert.Empty(await scheduler.ListAsync());
@@ -145,7 +145,7 @@ public partial class HostServerTests
             var entry = Assert.Single(await wallets.JournalAsync(owner));
             Assert.Equal((97, (long?)planetId, planetId, -expectedTax, startingBalance - expectedTax),
                 (entry.RefTypeId, entry.ReferenceId, entry.CounterpartyId, entry.Amount, entry.Balance));
-            var launches = await planets.LaunchesOfAsync(owner, Py.FileTimeFromUnixMs(FixedNowMs));
+            var launches = await planets.LaunchesOfAsync(owner);
             var launch = Assert.Single(launches);
             using var launchContents = JsonDocument.Parse(launch.ContentsJson);
             Assert.Equal(3, launchContents.RootElement.GetProperty(commodityTypeId.ToString()).GetInt64());

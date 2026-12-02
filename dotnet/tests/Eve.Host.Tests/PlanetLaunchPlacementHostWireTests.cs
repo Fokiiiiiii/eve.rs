@@ -126,7 +126,7 @@ public partial class HostServerTests
                 open, 2, objectId, "UserLaunchCommodities", new PyTuple([new PyLong(commandPinId), commodities]), kwargs))));
             var launchReply = Assert.IsType<Send>(await front.ReceiveAsync());
             var responseType = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(launchReply.Payload))).Type;
-            var launches = await planets.LaunchesOfAsync(owner, Py.FileTimeFromUnixMs(FixedNowMs));
+            var launches = await planets.LaunchesOfAsync(owner);
             var saved = Assert.IsType<ColonyDocument>(await planets.ReadAsync(owner, planetId));
             var failures = new List<string>();
             if (responseType != MachoMessage.CallRsp)
@@ -149,7 +149,7 @@ public partial class HostServerTests
             await scheduler.DisposeAsync();
             nowMs += 5_000;
             await using var restartedScheduler = new DurableScheduler(source, () => nowMs, schema: schedulerSchema);
-            _ = CreateService(restartedScheduler);
+            var restarted = CreateService(restartedScheduler);
             Assert.Equal(1, await restartedScheduler.RunDueAsync());
             Assert.Single(placement.PlacedWrecks);
             Assert.Equal(1, launchNotifications);
@@ -160,6 +160,26 @@ public partial class HostServerTests
             Assert.Equal("OnPILaunchesChange", notification.Dest.BroadcastId);
             var savedSpaceItem = Assert.IsType<SpaceItem>(await spaceItems.GetAsync(launch.ItemId));
             Assert.Equal((launch.ExpiresTicks - 116_444_736_000_000_000L) / 10_000, savedSpaceItem.ExpiresAtMs);
+
+            nowMs += PlanetRules.LaunchCooldown / TimeSpan.TicksPerMillisecond;
+            await restarted.UserLaunchCommodities(new ServiceCall
+            {
+                Method = "UserLaunchCommodities", Session = hostSession!, BoundObjectParameters = new PyLong(planetId),
+                Args = [new PyLong(commandPinId), new PyDict([new(new PyInt(commodityTypeId), new PyLong(1))])],
+            });
+            Assert.Equal(1, await restartedScheduler.RunDueAsync());
+            var history = await planets.LaunchesOfAsync(owner);
+            Assert.Equal(2, history.Count);
+            Assert.NotEqual((history[0].X, history[0].Y, history[0].Z), (history[1].X, history[1].Y, history[1].Z));
+            foreach (var row in history)
+            {
+                var target = Assert.IsType<PlanetLaunchWarpTarget>(
+                    await restarted.ResolveLaunchWarpTargetAsync(owner, row.LaunchId, (int)body.SolarSystemId));
+                double[] position = [row.X, row.Y, row.Z];
+                Assert.Equal((row.X, row.Y, row.Z), (target.X, target.Y, target.Z));
+                Assert.Equal(position, Assert.IsType<SpaceItem>(await spaceItems.GetAsync(row.ItemId)).Position);
+                Assert.Equal(position, placement.PlacedWrecks.Single(w => w.WreckId == row.ItemId).Position);
+            }
         }
         finally
         {

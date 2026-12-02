@@ -81,24 +81,29 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     public async ValueTask<PyValue> GetPlanetsForChar(ServiceCall call)
     {
         var owner = call.Session.CharacterId ?? 0;
-        var colonies = owner == 0 ? [] : await store.ColoniesOfAsync(owner, call.Cancellation);
+        var colonies = owner == 0 ? [] : await store.ColonySummariesAsync(owner, call.Cancellation);
+        var missing = colonies.Select(c => c.PlanetId).Where(id => !_bodies.ContainsKey(id)).ToArray();
+        if (missing.Length > 0)
+            foreach (var body in await PlanetCatalogLoader.PlanetsAsync(source, missing, call.Cancellation))
+                _bodies[body.PlanetId] = body;
         var rows = new List<PyValue>();
         foreach (var colony in colonies)
         {
-            var body = await BodyAsync(colony.PlanetId, call.Cancellation);
+            if (!_bodies.TryGetValue(colony.PlanetId, out var body))
+                throw UnknownPlanet(colony.PlanetId);
             rows.Add(new PyPackedRow(PlanetRowDescriptor, [new PyInt(body.SolarSystemId), new PyInt(colony.PlanetId), new PyInt(colony.PlanetTypeId),
-                new PyInt(colony.Pins.Count), new PyInt(body.CelestialIndex)]));
+                new PyInt(colony.PinCount), new PyInt(body.CelestialIndex)]));
         }
         return CRowset(PlanetRowDescriptor, rows);
     }
 
-    /// <summary>GetMyLaunchesDetails: the launches still in orbit (planetUISvc.py:172).</summary>
+    /// <summary>GetMyLaunchesDetails: the journal includes burned-up launches until removed.</summary>
     [Method("GetMyLaunchesDetails")]
     public async ValueTask<PyValue> GetMyLaunchesDetails(ServiceCall call)
     {
         var owner = call.Session.CharacterId ?? 0;
-        if (owner != 0) await store.ExpireLaunchesAsync(owner, Ticks(), call.Cancellation);
-        var launches = owner == 0 ? [] : await store.LaunchesOfAsync(owner, Ticks(), call.Cancellation);
+        if (owner != 0) await store.PruneLaunchHistoryAsync(owner, Ticks(), call.Cancellation);
+        var launches = owner == 0 ? [] : await store.LaunchesOfAsync(owner, call.Cancellation);
         return CRowset(LaunchRowDescriptor, [.. launches.Select(l => (PyValue)new PyPackedRow(LaunchRowDescriptor,
             [new PyInt(l.LaunchId), new PyInt(l.SolarSystemId), new PyLong(l.ItemId), new PyInt(l.OwnerId), new PyInt(l.PlanetId),
              PyValue.Of(l.Status), new PyLong(l.LaunchTime), new PyReal(l.X), new PyReal(l.Y), new PyReal(l.Z)]))]);
@@ -139,7 +144,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         };
         var owner = call.Session.CharacterId ?? 0;
         var colony = owner == 0 ? null : await SnapshotAsync(owner, planetId, call.Cancellation);
-        if (colony is not null) fields.AddRange(colony.Value.Fields);
+        if (colony is not null) fields.AddRange(colony);
         return Py.KeyVal([.. fields]);
     }
 
@@ -148,10 +153,10 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     {
         var planetId = PlanetOf(call);
         var owner = Integral(call.Arg(1)) ?? 0;
-        var colony = owner == 0 ? null : await SnapshotAsync(owner, planetId, call.Cancellation);
+        var colony = owner == 0 ? null : await store.ReadAsync(owner, planetId, call.Cancellation);
         if (colony is null) return Py.Tuple(new PyList([]), new PyList([]));
-        var pins = PinRows(colony.Value.Colony, null);
-        var links = colony.Value.Colony.Links.Values.OrderBy(l => l.End1).ThenBy(l => l.End2)
+        var pins = colony.Pins.OrderBy(p => p.Id).Select(PinRow);
+        var links = colony.Links.OrderBy(l => l.End1).ThenBy(l => l.End2)
             .Select(l => (PyValue)new PyList([new PyLong(l.End1), new PyLong(l.End2)]));
         return Py.Tuple(new PyList([.. pins]), new PyList([.. links]));
     }
@@ -302,7 +307,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var colony = owner == 0 ? null : await SnapshotAsync(owner, planetId, call.Cancellation);
         var duration = System.Diagnostics.Stopwatch.GetElapsedTime(started).Ticks;
-        var fields = colony?.Fields ?? [("level", new PyInt(0)), ("currentSimTime", new PyLong(0)), ("pins", new PyList([]))];
+        var fields = colony ?? [("level", new PyInt(0)), ("currentSimTime", new PyLong(0)), ("pins", new PyList([]))];
         return Py.Tuple(new PyLong(duration), Py.KeyVal([.. fields]));
     }
 
@@ -359,9 +364,9 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             var container = await items.CreateAsync(connection, transaction, new NewItem(LaunchContainerType, owner, body.SolarSystemId, ContainerFlag, 1, Singleton: true), call.Cancellation);
             foreach (var (type, quantity) in commodities)
                 await items.CreateAsync(connection, transaction, new NewItem(type, owner, container, ContainerFlag, quantity), call.Cancellation);
-            // near the planet: two radii out along x from its centre (the launch's place in the system)
+            var position = body.LaunchPosition(Random.Shared);
             var launch = new LaunchRecord(0, owner, planetId, body.SolarSystemId, container, true,
-                launchTime, launchTime + PlanetRules.LaunchLifetime, body.X + 2 * body.Radius, body.Y, body.Z,
+                launchTime, launchTime + PlanetRules.LaunchLifetime, position.X, position.Y, position.Z,
                 System.Text.Json.JsonSerializer.Serialize(commodities.ToDictionary(kv => kv.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), kv => kv.Value)));
             var launchId = await store.InsertLaunchAsync(connection, transaction, launch, call.Cancellation);
             await scheduler.ScheduleAsync(connection, transaction, new JobSpec(LaunchPlacementJobKind, nowMs())
@@ -672,13 +677,13 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     }
 
     /// <summary>The colony as the client reads it (clientPlanet._PrimeColony), run to now, not saved.</summary>
-    private async Task<(Colony Colony, List<(string, PyValue)> Fields)?> SnapshotAsync(long owner, long planetId, CancellationToken cancellationToken)
+    private async Task<List<(string, PyValue)>?> SnapshotAsync(long owner, long planetId, CancellationToken cancellationToken)
     {
         var doc = await store.ReadAsync(owner, planetId, cancellationToken);
         if (doc is null) return null;
         var colony = doc.ToColony(catalog, field);
         colony.RunTo(Ticks());
-        return (colony, Snapshot(colony));
+        return Snapshot(colony);
     }
 
     private List<(string, PyValue)> Snapshot(Colony colony) =>
@@ -748,10 +753,13 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     {
         if (_bodies.TryGetValue(planetId, out var known)) return known;
         var body = await PlanetCatalogLoader.PlanetAsync(source, planetId, cancellationToken)
-            ?? throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr($"Unknown planet {planetId}")));
+            ?? throw UnknownPlanet(planetId);
         _bodies[planetId] = body;
         return body;
     }
+
+    private static MachoWrappedException UnknownPlanet(long planetId) =>
+        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr($"Unknown planet {planetId}")));
 
     private static long PlanetOf(ServiceCall call) =>
         call.BoundObjectParameters is { } parameters ? Integral(parameters) ?? 0 : Integral(call.Arg(0)) ?? UnboundPlanetKey;

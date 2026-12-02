@@ -232,6 +232,22 @@ public sealed partial class PersistenceStore
         return (string?)await command.ExecuteScalarAsync(ct);
     }
 
+    /// <summary>Reads one row from an optional table without creating it. Null when the table or key is missing.</summary>
+    public async Task<string?> ReadRowAsync(string table, string key, CancellationToken ct = default)
+    {
+        var name = TableNames.RequirePersistence(table);
+        await using var connection = await _source.OpenConnectionAsync(ct);
+        await using var command = Command(connection, null, $"SELECT doc::text FROM {Qualified(name)} WHERE key = @key", ("key", NpgsqlDbType.Text, key));
+        try
+        {
+            return (string?)await command.ExecuteScalarAsync(ct);
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            return null;
+        }
+    }
+
     public async Task<JsonObject?> ReadGroupEntityAsync(string table, string group, string entity, CancellationToken ct = default)
     {
         var name = TableNames.RequirePersistence(table);

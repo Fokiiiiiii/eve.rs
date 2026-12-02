@@ -28,6 +28,14 @@ internal sealed class FakeSim : ISimulation
         return Task.FromResult(reply);
     }
 
+    public async Task<SimEnterPublicParticipantReply> EnterPublicParticipantInOrderAwaitingAsync(SimEnterPublicParticipant request,
+        Func<SimEnterPublicParticipantReply, Task> beforeFollowingMessages, CancellationToken cancellationToken = default)
+    {
+        var reply = await EnterPublicParticipantInOrderAsync(request, _ => { }, cancellationToken);
+        await beforeFollowingMessages(reply);
+        return reply;
+    }
+
     public async Task<SimMovePublicParticipantReply> MovePublicParticipantInOrderAsync(SimMovePublicParticipant move,
         Action<SimMovePublicParticipantReply> beforeFollowingMessages, CancellationToken cancellationToken = default)
     {

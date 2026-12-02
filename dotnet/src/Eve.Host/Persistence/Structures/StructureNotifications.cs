@@ -1,4 +1,5 @@
 using Eve.Events;
+using Eve.Characters;
 using Eve.Dogma;
 using Eve.Marshal;
 using Eve.Services;
@@ -36,7 +37,8 @@ public static class StructureNotifications
         EventBus events,
         StructureStore store,
         CharacterSessions sessions,
-        Func<long, CancellationToken, ValueTask<PyValue?>> getMyHangarViewStateAsync)
+        Func<long, CancellationToken, ValueTask<PyValue?>> getMyHangarViewStateAsync,
+        PgCharacterStore? characters = null)
     {
         events.Subscribe(SubscriberName, [StructureTimers.StateChangedTopic], async (context, cancellation) =>
         {
@@ -48,6 +50,13 @@ public static class StructureNotifications
             var owner = (await store.GetAsync(context.Connection, context.Transaction, change.StructureId, false, cancellation))?.OwnerCorporationId ?? 0;
             var stateChanged = change.State > 0 && change.PreviousState != change.State;
             var directoryChanged = stateChanged || change.PreviousUpkeep != change.Upkeep || change.Removal is not null;
+            IReadOnlyList<long> homePilots = [];
+            if (change.Removal is not null && characters is not null)
+            {
+                var onlineIds = sessions.All().Select(session => session.CharacterId).OfType<long>().Distinct().ToArray();
+                homePilots = await characters.AtHomeStationAsync(context.Connection, context.Transaction,
+                    change.StructureId, onlineIds, cancellation);
+            }
             if (owner > 0 && stateChanged)
             {
                 foreach (var session in sessions.OfCorporation(owner))
@@ -82,6 +91,10 @@ public static class StructureNotifications
                 foreach (var session in sessions.All())
                     if (session.CharacterId is not null)
                         session.SendNotification("OnStructureRemovedFromSpace", "clientID", structureId);
+            }
+            foreach (var characterId in homePilots)
+            {
+                sessions.Of(characterId)?.SendNotification("OnHomeStationMovedFromStructure", "charid");
             }
         });
         events.Subscribe("structure.service.notify", [StructureTimers.ServiceChangedTopic], (context, _) =>

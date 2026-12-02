@@ -35,6 +35,31 @@ public sealed class CombatLogoffRestoreTests
     }
 
     [PgFact]
+    public async Task Character_selection_shows_undocked_when_the_saved_ship_will_reenter_in_space()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var shipObject = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", shipObject, new PyLong(character.ShipId), PyBool.False);
+        await rig.Space.OnCharacterLeavingAsync(session, character.CharacterId, CancellationToken.None);
+        session.Close();
+
+        var saved = Assert.IsType<SpaceItem>(await rig.SpaceItems.GetAsync(character.ShipId));
+        var persisted = (await rig.Characters.GetAsync(character.CharacterId))!;
+        var ship = await rig.Items.GetAsync(character.ShipId);
+        var reenter = await rig.SessionAsync(character, 2);
+        var location = await rig.Space.ReadSelectionLocationAsync(reenter, persisted, ship, CancellationToken.None);
+        Assert.Null(location.Station);
+        Assert.Equal(saved.SolarSystemId, location.System);
+        var attributes = (await rig.Space.GetSessionAttributesAsync(reenter, character.CharacterId, CancellationToken.None))
+            .ToDictionary(attribute => attribute.Name, attribute => attribute.Value);
+        Assert.Equal(PyNone.Instance, attributes["stationid"]);
+        Assert.Equal(new PyInt(location.System), attributes["solarsystemid"]);
+        Assert.True(persisted.StationId > 0);
+    }
+
+    [PgFact]
     public async Task A_resumed_CONCORD_response_resolves_an_offline_ship_after_the_host_restarts()
     {
         var waits = new List<(TimeSpan After, TaskCompletionSource Done)>();

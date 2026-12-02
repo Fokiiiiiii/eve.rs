@@ -1341,6 +1341,37 @@ public sealed partial class CharacterHostTests
     }
 
     [PgFact]
+    public async Task A_failed_biomass_settlement_leaves_the_character_selectable_and_can_be_retried()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var id = await rig.CreateCharacterAsync();
+        await rig.AddCorporationMemberAsync(id);
+        await rig.FundAsync(id, 100m);
+        var itemId = await GiveItemAsync(rig, id, 587, rig.Station, 4, singleton: true);
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("charUnboundMgr"));
+        var session = new ClientSession { UserId = 1 };
+        Assert.True(await rig.Characters.SetDeletePrepareAsync(id, 1, DateTimeOffset.UtcNow.AddMinutes(-1)));
+
+        await using (var command = rig.Source.CreateCommand(
+            $"CREATE TABLE {rig.InventorySchema}.biomass_test(item_id bigint REFERENCES {rig.InventorySchema}.items(id)); " +
+            $"INSERT INTO {rig.InventorySchema}.biomass_test VALUES ({itemId})"))
+            await command.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<PostgresException>(() => CallAsync(service, "DeleteCharacter", session, new PyLong(id)));
+        Assert.Contains(await rig.Characters.ForAccountAsync(1), c => c.Id == id && c.IsQueuedForDeletion);
+        Assert.NotNull(await items.GetAsync(itemId));
+        Assert.Equal(100m, await BalanceAsync(rig, id));
+
+        await using (var command = rig.Source.CreateCommand($"DROP TABLE {rig.InventorySchema}.biomass_test"))
+            await command.ExecuteNonQueryAsync();
+        await CallAsync(service, "DeleteCharacter", session, new PyLong(id));
+        Assert.DoesNotContain(await rig.Characters.ForAccountAsync(1), c => c.Id == id);
+        Assert.Equal(1000001L, (await rig.Characters.GetAsync(id))!.CorporationId);
+        Assert.Null(await items.GetAsync(itemId));
+        Assert.Equal(0m, await BalanceAsync(rig, id));
+    }
+
+    [PgFact]
     public async Task Player_corporation_biomass_without_an_office_destroys_assets_transfers_isk_and_notifies_members_once()
     {
         await using var rig = await CharacterHostRig.CreateAsync();
@@ -1750,7 +1781,9 @@ public sealed partial class CharacterHostTests
             $"SELECT count(*) FROM {rig.WalletSchema}.journal WHERE ref_type_id = 9 AND " +
             $"((owner_id = {CharacterHostRigCorporation} AND counterparty_id = {character} AND amount = 12345.67) OR " +
             $"(owner_id = {character} AND counterparty_id = {CharacterHostRigCorporation} AND amount = -12345.67))"));
-        Assert.Equal(CharacterHostRigCorporation, (await rig.Characters.GetAsync(character))!.DeletionCorporationId);
+        var queued = Assert.IsType<Character>(await rig.Characters.GetAsync(character));
+        Assert.True(queued.IsQueuedForDeletion);
+        Assert.Null(queued.DeletionCorporationId);
 
         await using (var connection = await rig.Source.OpenConnectionAsync())
         {

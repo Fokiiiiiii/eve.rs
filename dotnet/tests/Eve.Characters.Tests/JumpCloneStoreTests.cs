@@ -117,6 +117,34 @@ public sealed class JumpCloneStoreTests
     }
 
     [PgFact]
+    public async Task A_named_clone_keeps_its_name_and_implants_after_a_same_station_round_trip()
+    {
+        await using var s = await PgSchemas.CreateAsync();
+        var characterId = await Insert(s, Pilot(Guid.NewGuid().ToString("N")[..16]));
+        const long station = 60000610;
+        const long now = 133000000000000000;
+        var cloneId = await AddCloneAsync(s, characterId, station, "station", "Implant body", [24242]);
+
+        async Task<InstalledJumpClone> JumpAsync(IReadOnlyList<(int Slot, int TypeId)> implants)
+        {
+            var store = new PgJumpCloneStore(s.Source, s.CharactersSchema);
+            await using var connection = await s.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var jump = await store.JumpAsync(connection, transaction, characterId, cloneId, station, "station", implants, 24, now);
+            await transaction.CommitAsync();
+            return Assert.IsType<InstalledJumpClone>(jump.Target);
+        }
+
+        var namedBody = await JumpAsync([(1, 33399)]);
+        var originalBody = await JumpAsync([(1, Assert.Single(namedBody.ImplantTypeIds))]);
+        var stored = Assert.Single((await new PgJumpCloneStore(s.Source, s.CharactersSchema).ReadAsync(characterId)).Clones);
+        Assert.Equal("", originalBody.Name);
+        Assert.Equal(33399, Assert.Single(originalBody.ImplantTypeIds));
+        Assert.Equal("Implant body", stored.Name);
+        Assert.Equal(24242, Assert.Single(stored.ImplantTypeIds));
+    }
+
+    [PgFact]
     public async Task Jump_rechecks_the_cooldown_inside_the_transaction_before_moving_a_second_clone()
     {
         await using var s = await PgSchemas.CreateAsync();

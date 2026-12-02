@@ -1337,7 +1337,10 @@ def id_mapping(recorded_character: int, character: int, skills) -> dict[int, int
     return {recorded_character: character, **{recorded_character * 100000 + int(t): character * 100000 + int(t) for t in skills}}
 
 def speed_of(client: Client) -> float:
-    """How fast this server trains: Intelligence starts at 20, so its value isolates the server multiplier."""
+    """Use the Host setting; the reference instead encodes its multiplier in Intelligence."""
+    if not REFERENCE:
+        speed = float(os.environ.get("EVE_SKILL_TRAINING_SPEED", "1"))
+        return speed if speed > 0 else 1.0
     attributes = dict(describe(client.call("skillHandler", "GetAttributes"))["$dict"])
     return attributes[165] / 20
 

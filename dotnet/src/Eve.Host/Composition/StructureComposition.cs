@@ -382,7 +382,7 @@ internal sealed partial class CharacterServicesComposition
         structureProfilesRpcBackend = new Eve.Host.PersistenceStructureProfilesRpcBackend(
             ReadGameStoreTableAsync, mailCache, characterSessions, SetStructureProfileAsync, structureStore.ActiveSystemsForProfileAsync);
         Eve.Host.StructureNotifications.Subscribe(foundations.Events, structureStore, characterSessions,
-            structureProfilesRpcBackend.GetMyHangarViewStateAsync);
+            structureProfilesRpcBackend.GetMyHangarViewStateAsync, characters);
         // the corporation office source reads its rental and the corporation hangar access when a pilot compresses (the office store is set later in the start-up)
         structureCompression = new StructureCompressionAuthority(source, structureStore, items, dogma, sde, skills,
             Eve.Host.HostInventoryServiceFactory.HangarAccessOf(corporations),

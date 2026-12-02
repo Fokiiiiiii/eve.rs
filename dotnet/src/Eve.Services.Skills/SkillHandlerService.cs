@@ -547,8 +547,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
     }
 
     /// <summary>
-    /// The learning attributes. The client works its training-time estimates out from them, so they carry the server's training speed (the
-    /// reference does the same; at the game's own speed they are what they are).
+    /// The pilot's effective attributes. The neural remap screen subtracts augmentation bonuses to recover the base allocation.
     /// </summary>
     [Method("GetAttributes")]
     public async ValueTask<PyValue> GetAttributes(ServiceCall call)
@@ -561,7 +560,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
             await training.Settings.RefreshLearningBonus(id, call.Cancellation);
         }
         var owner = character ?? 0;
-        return new PyDict([.. AttributeIds.Select(id => new KeyValuePair<PyValue, PyValue>(new PyInt(id), Py.Number((training.Settings.Attribute(owner, id) + training.Settings.LearningBonus(owner, id)) * training.Settings.Speed)))]);
+        return new PyDict([.. AttributeIds.Select(id => new KeyValuePair<PyValue, PyValue>(new PyInt(id), Py.Number(training.Settings.Attribute(owner, id) + training.Settings.LearningBonus(owner, id))))]);
     }
 
     [Method("GetCharacterAttributeModifiers")]

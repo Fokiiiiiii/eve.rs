@@ -1,5 +1,9 @@
 # Deviations from the reference server
 
+## Training speed and remap attributes
+
+EveJS scales the learning attributes it sends to the client by the configured training speed (`services/skills/skillMgrService.js:314,325,421`). The neural remap window uses the same attributes, subtracts implant and booster bonuses, and clamps the resulting base points (`attributes.py:74-105`). eve.rs returns the pilot's effective attributes at any configured speed so that the base allocation stays correct. The Host still uses the speed multiplier for skill points and queue completion times. Client estimates calculated locally from the attributes cannot account for a custom multiplier.
+
 ## Activity badge reads
 
 EveJS sends `OnSystemActivityUpdated` from `activityMgrService.js:Handle_GetActivityBadgeStatuses`. The client uses only the returned IDs for badges (`activitiesSvc.py:47`); the notification clears the industry facility cache (`facilitySvc.py:37-40,97-101`). eve.rs returns the sorted IDs without sending an industry update.

@@ -174,6 +174,24 @@ public sealed partial class PgCharacterStore
         return list;
     }
 
+    public async Task<IReadOnlyList<long>> AtHomeStationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long stationId, long[] characterIds, CancellationToken cancellationToken)
+    {
+        if (characterIds.Length == 0)
+            return [];
+        await using var command = new NpgsqlCommand(
+            $"SELECT id FROM {_schema}.characters WHERE id = ANY($1) AND home_station_id = $2 AND deleted_at IS NULL",
+            connection, transaction)
+        {
+            Parameters = { new() { Value = characterIds }, new() { Value = stationId } },
+        };
+        var ids = new List<long>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            ids.Add(reader.GetInt64(0));
+        return ids;
+    }
+
     /// <summary>The live characters in a caller's transaction, locked so their deletion state cannot change before commit.</summary>
     public async Task<IReadOnlyList<Character>> GetLiveManyAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, IEnumerable<long> ids, CancellationToken cancellationToken = default)
@@ -279,6 +297,17 @@ public sealed partial class PgCharacterStore
     public async Task SetCorporationAsync(long characterId, long corporationId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"UPDATE {_schema}.characters SET corporation_id = $2 WHERE id = $1");
+        await SetCorporationAsync(command, characterId, corporationId, cancellationToken);
+    }
+
+    public async Task SetCorporationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long corporationId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"UPDATE {_schema}.characters SET corporation_id = $2 WHERE id = $1", connection, transaction);
+        await SetCorporationAsync(command, characterId, corporationId, cancellationToken);
+    }
+
+    private static async Task SetCorporationAsync(NpgsqlCommand command, long characterId, long corporationId, CancellationToken cancellationToken)
+    {
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         command.Parameters.Add(new NpgsqlParameter { Value = corporationId });
         await command.ExecuteNonQueryAsync(cancellationToken);
@@ -298,13 +327,40 @@ public sealed partial class PgCharacterStore
     /// <summary>Marks a queued character deleted once its waiting time has passed. False when it is not queued, or the time has not come.</summary>
     public async Task<bool> MarkDeletedAsync(long characterId, int accountId, DateTimeOffset at, CancellationToken cancellationToken = default)
     {
-        await using var command = _source.CreateCommand(
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var changed = await MarkDeletedAsync(connection, transaction, characterId, accountId, at, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return changed;
+    }
+
+    public async Task<bool> MarkDeletedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, int accountId, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
             $"UPDATE {_schema}.characters SET deleted_at = $3, deletion_corporation_id = corporation_id, delete_prepare_at = NULL WHERE id = $1 AND account_id = $2 " +
-            "AND delete_prepare_at IS NOT NULL AND delete_prepare_at <= $3 AND deleted_at IS NULL");
+            "AND delete_prepare_at IS NOT NULL AND delete_prepare_at <= $3 AND deleted_at IS NULL", connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         command.Parameters.Add(new NpgsqlParameter { Value = accountId });
         command.Parameters.Add(new NpgsqlParameter { Value = at });
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    public async Task<bool> FinalizeDeletionWithoutAssetsAsync(long characterId, int accountId, DateTimeOffset at,
+        long graveyardCorporationId, CancellationToken cancellationToken)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (await LockAndGetAsync(connection, transaction, characterId, cancellationToken) is not { } character ||
+            character.AccountId != accountId)
+            return false;
+        if (character.IsDeleted && character.CorporationId == graveyardCorporationId)
+            return true;
+        if (!character.IsDeleted && !await MarkDeletedAsync(connection, transaction, characterId, accountId, at, cancellationToken))
+            return false;
+        await SetCorporationAsync(connection, transaction, characterId, graveyardCorporationId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     /// <summary>
@@ -565,6 +621,16 @@ public sealed partial class PgCharacterStore
         await using var command = new NpgsqlCommand($"UPDATE {_schema}.characters SET solar_system_id = $1, constellation_id = $2, region_id = $3 WHERE id = $4", connection, transaction)
         {
             Parameters = { new() { Value = solarSystemId }, new() { Value = constellationId }, new() { Value = regionId }, new() { Value = characterId } },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task ClearActiveCloneNameAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"UPDATE {_schema}.characters SET active_jump_clone_name = '' WHERE id = $1 AND active_jump_clone_name <> ''", connection, transaction)
+        {
+            Parameters = { new() { Value = characterId } },
         };
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

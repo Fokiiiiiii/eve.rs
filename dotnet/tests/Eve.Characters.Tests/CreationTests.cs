@@ -28,6 +28,21 @@ public class CreationTests
         new(account, name, race, bloodline, gender, AncestryId: 10, school, [1, 2], [3]);
 
     [PgFact]
+    public async Task A_legacy_school_choice_keeps_its_id_corporation_and_starting_station()
+    {
+        await using var s = await PgSchemas.CreateAsync();
+        var catalog = await CreationCatalog.LoadAsync(new Eve.Sde.SdeReader(s.Source));
+        var creation = new CharacterCreation(s.Source, s.Characters, s.Items, s.Skills, Skills, s.Wallets,
+            new StartingWallet(), catalog, s.Modules);
+
+        var created = Assert.IsType<Created>(await creation.CreateAsync(Request($"Test {Guid.NewGuid():N}"[..18], school: 19)));
+
+        var character = Assert.IsType<Character>(await s.Characters.GetAsync(created.CharacterId));
+        Assert.Equal((19, 1000044L, 60015158L), (character.SchoolId, character.CorporationId, character.StationId));
+        Assert.Equal(character.StationId, (await s.Items.GetAsync(created.ShipId))!.LocationId);
+    }
+
+    [PgFact]
     public async Task A_character_is_made_with_its_rookie_ship_docked_at_the_school_station()
     {
         await using var s = await PgSchemas.CreateAsync();

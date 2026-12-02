@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Eve.Sde;
+using Npgsql;
 
 namespace Eve.Characters;
 
@@ -15,13 +16,12 @@ public sealed record StarterLocation(long CorporationId, long? FactionId, long S
 
 /// <summary>
 /// What character creation needs from the static data: the four playable races and the rookie ship each starts
-/// in, the bloodlines, and, for each starting corporation, its headquarters station and where that is.
+/// in, the bloodlines, the schools and their starting stations.
 /// </summary>
 public sealed class CreationCatalog
 {
     /// <summary>
-    /// The schools the client offers a new player, two per race: a game fact (the school's number and the corporation
-    /// it belongs to), not part of the export.
+    /// The default schools for the newer creation flow, in fallback order.
     /// </summary>
     public static readonly IReadOnlyList<School> Schools =
     [
@@ -43,12 +43,17 @@ public sealed class CreationCatalog
     private readonly Dictionary<int, Race> _races;
     private readonly Dictionary<int, Bloodline> _bloodlines;
     private readonly Dictionary<long, StarterLocation> _starters;
+    private readonly Dictionary<int, School> _schools;
+    private readonly IReadOnlyDictionary<int, StarterLocation>? _schoolStarters;
 
-    public CreationCatalog(IEnumerable<Race> races, IEnumerable<Bloodline> bloodlines, IEnumerable<StarterLocation> starters)
+    public CreationCatalog(IEnumerable<Race> races, IEnumerable<Bloodline> bloodlines, IEnumerable<StarterLocation> starters,
+        IEnumerable<School>? schools = null, IReadOnlyDictionary<int, StarterLocation>? schoolStarters = null)
     {
         _races = races.ToDictionary(r => r.Id);
         _bloodlines = bloodlines.ToDictionary(b => b.Id);
         _starters = starters.ToDictionary(s => s.CorporationId);
+        _schools = (schools ?? Schools).ToDictionary(s => s.Id);
+        _schoolStarters = schoolStarters;
     }
 
     public IReadOnlyCollection<Race> Races => _races.Values;
@@ -64,6 +69,14 @@ public sealed class CreationCatalog
 
     public StarterLocation? StarterFor(long corporationId) => _starters.GetValueOrDefault(corporationId);
 
+    public StarterLocation? StarterForSchool(School school) =>
+        _schoolStarters is null ? StarterFor(school.CorporationId) : _schoolStarters.GetValueOrDefault(school.Id);
+
+    public School? SchoolFor(int requested, int raceId) =>
+        _schools.GetValueOrDefault(requested) is { } school && school.RaceId == raceId
+            ? school
+            : Schools.Where(s => s.RaceId == raceId).Select(s => _schools.GetValueOrDefault(s.Id)).FirstOrDefault(s => s is not null);
+
     public static int CharacterTypeId(int bloodlineId) => CharacterTypes.GetValueOrDefault(bloodlineId, DefaultCharacterType);
 
     public static int CharacterTypeId(int bloodlineId, int fallback) => CharacterTypes.GetValueOrDefault(bloodlineId, fallback);
@@ -78,7 +91,7 @@ public sealed class CreationCatalog
     /// <summary>
     /// Reads the catalog from the static data. Every new character starts at <paramref name="startStationId"/> when it
     /// is given (as on the reference, which starts everyone at one station), and otherwise at the headquarters of its
-    /// school's corporation.
+    /// school's corporation for the newer flow, or at the school's starting station for the legacy flow.
     /// </summary>
     public static async Task<CreationCatalog> LoadAsync(SdeReader sde, long? startStationId = null, CancellationToken cancellationToken = default)
     {
@@ -98,39 +111,63 @@ public sealed class CreationCatalog
             .Select(row => new Bloodline((int)row.Key, row.Doc.GetProperty("raceID").GetInt32()))
             .ToList();
 
-        var corporations = await sde.ReadAsync("npcCorporations", Schools.Select(s => s.CorporationId), cancellationToken);
+        var playableRaces = races.Select(r => r.Id).ToHashSet();
+        var schools = (await ReadSchoolsAsync(sde, cancellationToken))
+            .Where(row => playableRaces.Contains(row.School.RaceId))
+            .ToArray();
+        var corporations = (await sde.ReadAsync("npcCorporations", schools.Select(s => s.School.CorporationId).Distinct(), cancellationToken))
+            .ToDictionary(row => row.Key, row => row.Doc);
 
-        // Where each corporation's pupils start: the one station asked for, or the corporation's own.
-        var stations = new Dictionary<long, long>();
-        if (startStationId is { } chosen)
+        var headquarters = corporations
+            .Where(row => row.Value.TryGetProperty("stationID", out var station) && station.ValueKind == JsonValueKind.Number)
+            .ToDictionary(row => row.Key, row => row.Value.GetProperty("stationID").GetInt64());
+        var stations = new Dictionary<int, long>();
+        foreach (var row in schools)
         {
-            foreach (var corporation in corporations)
-            {
-                stations[corporation.Key] = chosen;
-            }
+            if (!corporations.ContainsKey(row.School.CorporationId))
+                continue;
+            var station = startStationId ?? (row.NewFlow || row.Station == 0
+                ? headquarters.GetValueOrDefault(row.School.CorporationId, row.Station)
+                : row.Station);
+            if (station > 0)
+                stations[row.School.Id] = station;
         }
-        else
-        {
-            foreach (var corporation in corporations.Where(c => c.Doc.TryGetProperty("stationID", out _)))
-            {
-                stations[corporation.Key] = corporation.Doc.GetProperty("stationID").GetInt64();
-            }
-        }
-        var stationRows = (await sde.ReadAsync("npcStations", stations.Values.Distinct(), cancellationToken))
+        var stationRows = (await sde.ReadAsync("npcStations", stations.Values.Concat(startStationId is null ? headquarters.Values : []).Distinct(), cancellationToken))
             .ToDictionary(r => r.Key, r => r.Doc.GetProperty("solarSystemID").GetInt32());
         var systems = (await sde.ReadAsync("mapSolarSystems", stationRows.Values.Distinct().Select(v => (long)v), cancellationToken))
             .ToDictionary(r => (int)r.Key, r => (Constellation: r.Doc.GetProperty("constellationID").GetInt32(), Region: r.Doc.GetProperty("regionID").GetInt32()));
 
-        var starters = new List<StarterLocation>();
-        foreach (var row in corporations)
+        StarterLocation? Locate(long corporationId, long station)
         {
-            if (!stations.TryGetValue(row.Key, out var station) || !stationRows.TryGetValue(station, out var systemId) || !systems.TryGetValue(systemId, out var place))
-            {
-                continue;
-            }
-            long? faction = row.Doc.TryGetProperty("factionID", out var f) && f.ValueKind == JsonValueKind.Number ? f.GetInt64() : null;
-            starters.Add(new StarterLocation(row.Key, faction, station, systemId, place.Constellation, place.Region));
+            if (!stationRows.TryGetValue(station, out var systemId) || !systems.TryGetValue(systemId, out var place))
+                return null;
+            long? faction = corporations[corporationId].TryGetProperty("factionID", out var f) && f.ValueKind == JsonValueKind.Number ? f.GetInt64() : null;
+            return new StarterLocation(corporationId, faction, station, systemId, place.Constellation, place.Region);
         }
-        return new CreationCatalog(races.Select(r => new Race(r.Id, r.ShipType, shipNames.GetValueOrDefault(r.ShipType, ""))), bloodlines, starters);
+
+        var schoolStarters = schools.Where(row => stations.ContainsKey(row.School.Id))
+            .Select(row => (row.School.Id, Location: Locate(row.School.CorporationId, stations[row.School.Id])))
+            .Where(row => row.Location is not null).ToDictionary(row => row.Id, row => row.Location!);
+        var starters = corporations.Keys.Select(id => Locate(id, startStationId ?? headquarters.GetValueOrDefault(id))).OfType<StarterLocation>();
+        return new CreationCatalog(races.Select(r => new Race(r.Id, r.ShipType, shipNames.GetValueOrDefault(r.ShipType, ""))), bloodlines, starters,
+            schools.Select(row => row.School), schoolStarters);
+    }
+
+    private static async Task<IEnumerable<(School School, bool NewFlow, long Station)>> ReadSchoolsAsync(SdeReader sde, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await sde.ReadAsync("schools", cancellationToken: cancellationToken)).Select(row => (
+                new School((int)row.Key, row.Doc.GetProperty("raceID").GetInt32(), row.Doc.GetProperty("corporationID").GetInt64()),
+                row.Doc.TryGetProperty("isStarterSpaceSchool", out var starterSpace) && starterSpace.ValueKind == JsonValueKind.True,
+                row.Doc.TryGetProperty("startingStations", out var startingStations) && startingStations.ValueKind == JsonValueKind.Array
+                    ? startingStations.EnumerateArray().Select(station => station.GetInt64()).FirstOrDefault()
+                    : 0));
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            // Older static data builds did not export schools.
+            return Schools.Select(school => (school, true, 0L));
+        }
     }
 }

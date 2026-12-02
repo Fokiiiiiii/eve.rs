@@ -468,6 +468,7 @@ public sealed partial class CharacterShips
             held.Add(item);
         }
         await items.DeleteAsync(connection, transaction, capsule.Id, cancellationToken);
+        await characters.ClearActiveCloneNameAsync(connection, transaction, characterId, cancellationToken);
 
         var shipId = await items.CreateAsync(connection, transaction, new NewItem(rookieShipTypeId, characterId, home.StationId, ItemFlags.Hangar, 1, true), cancellationToken);
         var ship = new Item(shipId, rookieShipTypeId, characterId, home.StationId, ItemFlags.Hangar, 1, true, null);

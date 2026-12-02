@@ -79,6 +79,24 @@ internal sealed partial class CharacterServicesComposition
             ? cap
             : SystemPopulation.DefaultCapacity);
 
+    private HostCharacterDeletionPurge CreateCharacterDeletionPurge()
+    {
+        var privateState = new CharacterPrivateStatePurge(mailCache,
+            Environment.GetEnvironmentVariable("EVE_AGENTS_SCHEMA") ?? Eve.Agents.AgentMissionStore.DefaultSchema,
+            Environment.GetEnvironmentVariable("EVE_BOOKMARKS_SCHEMA") ?? Eve.Bookmarks.BookmarkStore.DefaultSchema,
+            Environment.GetEnvironmentVariable("EVE_SPACE_SCHEMA") ?? Eve.Ships.PgProbeStore.DefaultSchema,
+            Environment.GetEnvironmentVariable("EVE_SKILLS_SCHEMA") ?? Eve.Skills.PgSkillStore.DefaultSchema,
+            Environment.GetEnvironmentVariable("EVE_CHARACTERS_SCHEMA") ?? Eve.Characters.PgCharacterStore.DefaultSchema);
+        foundations.Events.Subscribe(CharacterBiomassEvents.PrivateStateTopic, [CharacterBiomassEvents.PrivateStateTopic],
+            (context, token) => privateState.PurgeGameStoreAsync(context.Event.Payload<CharacterBiomassPrivateState>()!.CharacterId, token),
+            Eve.Events.StartAt.Beginning);
+        return new HostCharacterDeletionPurge(source, items, skills, characters, fittingSchema,
+            async (corporationId, token) => await corporations.GetAsync(corporationId, token) is { IsNpc: true },
+            privateState, corporationOfficeStore, economyWallets, foundations.Events,
+            (connection, transaction, corporationId, token) =>
+                corporations.ActiveMemberCharacterIdsAsync(connection, transaction, corporationId, token));
+    }
+
     private IReadOnlyList<IService> CoreRpc() =>
     [
             new CharUnboundMgrService(
@@ -88,18 +106,7 @@ internal sealed partial class CharacterServicesComposition
                 unreadMailCount: ReadUnreadMailCount,
                 securityStatusOf: securityStatusOf,
                 population: SystemPopulationModel,
-                deletionPurge: new HostCharacterDeletionPurge(source, items, skills, characters, fittingSchema,
-                    async (corporationId, cancellationToken) => await corporations.GetAsync(corporationId, cancellationToken) is { IsNpc: true },
-                    new CharacterPrivateStatePurge(mailCache, Environment.GetEnvironmentVariable("EVE_AGENTS_SCHEMA") ?? Eve.Agents.AgentMissionStore.DefaultSchema,
-                        Environment.GetEnvironmentVariable("EVE_BOOKMARKS_SCHEMA") ?? Eve.Bookmarks.BookmarkStore.DefaultSchema,
-                        Environment.GetEnvironmentVariable("EVE_SPACE_SCHEMA") ?? Eve.Ships.PgProbeStore.DefaultSchema,
-                        Environment.GetEnvironmentVariable("EVE_SKILLS_SCHEMA") ?? Eve.Skills.PgSkillStore.DefaultSchema,
-                        Environment.GetEnvironmentVariable("EVE_CHARACTERS_SCHEMA") ?? Eve.Characters.PgCharacterStore.DefaultSchema),
-                    corporationOfficeStore,
-                    economyWallets,
-                    foundations.Events,
-                    (connection, transaction, corporationId, cancellationToken) =>
-                        corporations.ActiveMemberCharacterIdsAsync(connection, transaction, corporationId, cancellationToken)),
+                deletionPurge: CreateCharacterDeletionPurge(),
                 isCorporationCeo: async (characterId, corporationId, cancellationToken) =>
                     await corporations.GetAsync(corporationId, cancellationToken) is { IsNpc: false, Deleted: false } corporation &&
                     corporation.CeoId == characterId,
@@ -108,7 +115,8 @@ internal sealed partial class CharacterServicesComposition
                         [.. selectedCharacters.Select(character => (character.Id, character.CorporationId, character.AllianceId))], cancellationToken),
                 warFactionOfAsync: WarFactionOfAsync,
                 announceSubscriptionTime: CloneGradeSource.AnnounceSubscriptionTime,
-                readActiveTrainingSlots: storeRuntime.GetActiveSlotsAsync),
+                readActiveTrainingSlots: storeRuntime.GetActiveSlotsAsync,
+                readSelectionLocation: spaceSessions is { } space ? space.ReadSelectionLocationAsync : null),
             new MultiLoginBlockerService(session => CloneGradeSource.CloneGradeOf(session.Get("userid"))),
             new PopulationCapService(characters, SystemPopulationModel),
             new Eve.Services.CharacterInfo.ConfigService(characters, corporations, stations, solarSystems,

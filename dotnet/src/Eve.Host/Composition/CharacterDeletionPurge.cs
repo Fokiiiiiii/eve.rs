@@ -11,11 +11,13 @@ using Npgsql;
 namespace Eve.Host;
 
 internal sealed record CharacterBiomassed(long CharacterId, long CorporationId, long[] RecipientIds);
+internal sealed record CharacterBiomassPrivateState(long CharacterId);
 
 /// <summary>Durable notice that the corporation member listed in the event was permanently deleted.</summary>
 internal static class CharacterBiomassEvents
 {
     public const string Topic = "character.biomassed";
+    public const string PrivateStateTopic = "character.biomassed.private_state";
 }
 
 /// <summary>
@@ -39,13 +41,8 @@ internal sealed class HostCharacterDeletionPurge(
     // CCP's wallet journal mapping names ref type 9 "inheritance".
     private const int InheritanceRefTypeId = 9;
 
-    public async Task PurgeAsync(long characterId, long corporationId, CancellationToken cancellationToken)
+    public async Task<bool> FinalizeAsync(long characterId, int accountId, DateTimeOffset at, long graveyardCorporationId, CancellationToken cancellationToken)
     {
-        if (characterId <= 0 || corporationId <= 0)
-            throw new ArgumentOutOfRangeException(characterId <= 0 ? nameof(characterId) : nameof(corporationId));
-
-        var npc = await isNpcCorporation(corporationId, cancellationToken);
-        var playerCorporation = !npc;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var characterLock = new NpgsqlCommand(
@@ -55,6 +52,17 @@ internal sealed class HostCharacterDeletionPurge(
             await characterLock.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken) is not { } character ||
+            character.AccountId != accountId)
+            return false;
+        if (character.IsDeleted && character.CorporationId == graveyardCorporationId)
+            return true;
+        if (!character.IsDeleted && !await characters.MarkDeletedAsync(connection, transaction, characterId, accountId, at, cancellationToken))
+            return false;
+
+        var corporationId = character.DeletionCorporationId ?? character.CorporationId;
+        var npc = await isNpcCorporation(corporationId, cancellationToken);
+        var playerCorporation = !npc;
         var owned = await items.LockOwnedAsync(connection, transaction, characterId, cancellationToken);
         var ownedIds = owned.Select(item => item.Id).ToHashSet();
         var children = owned.GroupBy(item => item.LocationId).ToDictionary(group => group.Key, group => group.ToArray());
@@ -130,7 +138,6 @@ internal sealed class HostCharacterDeletionPurge(
         await privateState.PurgePostgresAsync(connection, transaction, characterId, cancellationToken);
         await characters.ClearAppearanceAsync(connection, transaction, characterId, cancellationToken);
 
-        var publishedMail = false;
         if (playerCorporation)
         {
             var recipientIds = (await activeMemberCharacterIds(connection, transaction, corporationId, cancellationToken))
@@ -147,19 +154,20 @@ internal sealed class HostCharacterDeletionPurge(
                     new CharacterBiomassed(characterId, corporationId, recipientIds),
                     $"character-biomass:{characterId}",
                     cancellationToken);
-                publishedMail = true;
             }
         }
 
+        await characters.SetCorporationAsync(connection, transaction, characterId, graveyardCorporationId, cancellationToken);
+        await events.PublishOnceInTransactionAsync(connection, transaction, CharacterBiomassEvents.PrivateStateTopic,
+            new CharacterBiomassPrivateState(characterId), $"character-biomass:{characterId}", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         if (iskBalance > 0 && playerCorporation)
         {
             wallets.AnnounceCommitted(new WalletBalanceChange(characterId, 1000, 0));
             wallets.AnnounceCommitted(new WalletBalanceChange(corporationId, 1000, corporationBalance));
         }
-        if (publishedMail)
-            events.Wake();
-        await privateState.PurgeGameStoreAsync(characterId, cancellationToken);
+        events.Wake();
+        return true;
     }
 
     /// <summary>The root and every item inside it, parents before their contents.</summary>

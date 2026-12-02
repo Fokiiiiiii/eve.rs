@@ -167,12 +167,26 @@ public sealed class PgJumpCloneStore
         long originLocationId, string originLocationKind, IReadOnlyList<(int Slot, int TypeId)> bodyImplants, int cooldownHours, long nowFileTime,
         CancellationToken cancellationToken = default)
     {
+        long lastJump;
+        string activeName;
+        await using (var body = new NpgsqlCommand(
+            $"SELECT time_last_clone_jump_filetime, active_jump_clone_name FROM {_schema}.characters WHERE id = $1 FOR UPDATE", connection, transaction)
+        {
+            Parameters = { new() { Value = characterId } },
+        })
+        await using (var reader = await body.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await reader.ReadAsync(cancellationToken))
+                return new(null, false);
+            lastJump = reader.GetInt64(0);
+            activeName = reader.GetString(1);
+        }
+
         var clones = await ReadClonesAsync(connection, transaction, characterId, cancellationToken);
         if (clones.FirstOrDefault(clone => clone.JumpCloneId == targetCloneId) is not { } target)
         {
             return new(null, false);
         }
-        var lastJump = await ReadLastJumpAsync(connection, transaction, characterId, cancellationToken);
         if (target.LocationId != originLocationId && cooldownHours > 0 && lastJump > 0
             && lastJump + cooldownHours * TimeSpan.TicksPerHour > nowFileTime)
         {
@@ -200,7 +214,7 @@ public sealed class PgJumpCloneStore
                 new() { Value = characterId },
                 new() { Value = originLocationId },
                 new() { Value = originLocationKind },
-                new() { Value = origin?.Name ?? "" },
+                new() { Value = activeName },
             },
         })
         {
@@ -216,14 +230,13 @@ public sealed class PgJumpCloneStore
             }
         }
 
-        if (target.LocationId != originLocationId)
+        await using (var body = new NpgsqlCommand(
+            $"UPDATE {_schema}.characters SET active_jump_clone_name = $1, time_last_clone_jump_filetime = $2 WHERE id = $3", connection, transaction)
         {
-            await using var time = new NpgsqlCommand(
-                $"UPDATE {_schema}.characters SET time_last_clone_jump_filetime = $1 WHERE id = $2", connection, transaction)
-            {
-                Parameters = { new() { Value = nowFileTime }, new() { Value = characterId } },
-            };
-            await time.ExecuteNonQueryAsync(cancellationToken);
+            Parameters = { new() { Value = target.Name }, new() { Value = keepId ? lastJump : nowFileTime }, new() { Value = characterId } },
+        })
+        {
+            await body.ExecuteNonQueryAsync(cancellationToken);
         }
         return new(target, false);
     }

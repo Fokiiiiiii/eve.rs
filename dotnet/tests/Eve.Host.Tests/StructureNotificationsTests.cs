@@ -1,4 +1,5 @@
 using Eve.Data;
+using Eve.Characters;
 using Eve.Events;
 using Eve.Host;
 using Eve.Macho;
@@ -178,10 +179,11 @@ public sealed class StructureNotificationsTests
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         await using var _ = source;
         var id = Guid.NewGuid().ToString("N")[..12];
-        var schemas = new[] { $"ntf_sch_{id}", $"ntf_evt_{id}", $"ntf_str_{id}" };
+        var schemas = new[] { $"ntf_sch_{id}", $"ntf_evt_{id}", $"ntf_str_{id}", $"ntf_char_{id}" };
         await DurableScheduler.MigrateAsync(source, schemas[0]);
         await EventBus.MigrateAsync(source, schemas[1]);
         await StructureStore.MigrateAsync(source, schemas[2]);
+        await PgCharacterStore.MigrateAsync(source, schemas[3]);
         try
         {
             var clock = Now;
@@ -204,7 +206,19 @@ public sealed class StructureNotificationsTests
             }
 
             var sessions = new CharacterSessions();
-            StructureNotifications.Subscribe(bus, store, sessions, GetHangarViewStateAsync);
+            var characters = new PgCharacterStore(source, schemas[3]);
+            long homePilot;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                homePilot = await characters.InsertAsync(connection, transaction,
+                    new NewCharacter(1, $"Test {Guid.NewGuid():N}"[..18], 1, 1, 1, 1, 35, 1373, OtherCorporation,
+                        null, 60003760, Tanoo, 20000001, 10000001, null, null));
+                await transaction.CommitAsync();
+            }
+            Assert.Equal(HomeStationChangeResult.Changed, await characters.TryChangeHomeStationAsync(homePilot, Structure,
+                false, DateTimeOffset.FromUnixTimeMilliseconds(Now).ToFileTime()));
+            StructureNotifications.Subscribe(bus, store, sessions, GetHangarViewStateAsync, characters);
             await bus.PumpAsync();
 
             var member = new Sink();
@@ -225,11 +239,11 @@ public sealed class StructureNotificationsTests
             sessions.Enter(3, strangerSession);
 
             var elsewhere = new Sink();
-            var elsewhereSession = new ClientSession(elsewhere) { SessionId = 4, CharacterId = 4 };
+            var elsewhereSession = new ClientSession(elsewhere) { SessionId = 4, CharacterId = homePilot };
             elsewhereSession.Set("corpid", new PyInt(OtherCorporation));
             elsewhereSession.Set("structureid", new PyLong(Structure + 1));
             elsewhereSession.Set("solarsystemid2", new PyInt(Tanoo + 1));
-            sessions.Enter(4, elsewhereSession);
+            sessions.Enter(homePilot, elsewhereSession);
 
             var controlSeat = new Sink();
             var controlSeatSession = new ClientSession(controlSeat) { SessionId = 5, CharacterId = 5 };
@@ -317,6 +331,7 @@ public sealed class StructureNotificationsTests
             Assert.Equal(4, hangarStateReads);
 
             // Removal has no next structure row: keep the existing state notices, but send no hangar-view update.
+            Assert.Empty(ClientNotices(elsewhere));
             var unanchoring = await store.GetAsync(Structure) ?? throw new InvalidOperationException("structure was not persisted");
             clock = unanchoring.Snapshot.UnanchorEndsMs;
             await Apply(new TimerDue());
@@ -347,18 +362,19 @@ public sealed class StructureNotificationsTests
             Assert.Equal(4, hangarStateReads);
             var removed = new ClientNotice("OnStructureRemovedFromSpace", "clientID", Py.Tuple(new PyLong(Structure)));
             Assert.Equal(removed, Assert.Single(ClientNotices(stranger)));
-            Assert.Equal(removed, Assert.Single(ClientNotices(elsewhere)));
+            var expectedElsewhere = new[] { removed, new ClientNotice("OnHomeStationMovedFromStructure", "charid", Py.Tuple()) };
+            Assert.Equal(expectedElsewhere, ClientNotices(elsewhere));
             Assert.Equal(removed, afterRemoval[^1]);
             Assert.Equal(Enumerable.Repeat("OnCurrentStructureStateChanged", 4).Append(removed.Name), Notices(controlSeat));
 
             // The subscriber cursor survives a bus restart; acknowledged events are not delivered twice.
             var replayScheduler = new DurableScheduler(source, () => clock, new SchedulerOptions { Concurrency = 1 }, schemas[0], _ => { });
             var replay = new EventBus(source, replayScheduler, new EventBusOptions { MaxAttempts = 3 }, schemas[1], _ => { });
-            StructureNotifications.Subscribe(replay, store, sessions, GetHangarViewStateAsync);
+            StructureNotifications.Subscribe(replay, store, sessions, GetHangarViewStateAsync, characters);
             await replay.PumpAsync();
             Assert.Equal(9, ClientNotices(docked).Count);
             Assert.Equal(17, ClientNotices(member).Count);
-            Assert.Equal(removed, Assert.Single(ClientNotices(elsewhere)));
+            Assert.Equal(expectedElsewhere, ClientNotices(elsewhere));
             Assert.Equal(4, hangarStateReads);
         }
         finally

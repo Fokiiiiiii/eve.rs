@@ -42,7 +42,8 @@ public sealed partial class CharUnboundMgrService(
     Func<IReadOnlyList<Character>, CancellationToken, Task<IReadOnlyList<PyValue>>>? readCharacterSelectionWarsAsync = null,
     Func<long, CancellationToken, ValueTask<long>>? warFactionOfAsync = null,
     Action<ClientSession>? announceSubscriptionTime = null,
-    Func<long, CancellationToken, ValueTask<IReadOnlyList<(int Slot, long EndsAt)>>>? readActiveTrainingSlots = null)
+    Func<long, CancellationToken, ValueTask<IReadOnlyList<(int Slot, long EndsAt)>>>? readActiveTrainingSlots = null,
+    Func<ClientSession, Character, Item?, CancellationToken, ValueTask<(long? Station, int System, int Constellation, int Region)>>? readSelectionLocation = null)
 {
     /// <summary>What every session's role gets on top of the account's (the client shows staff roles and the base bits alike).</summary>
     public const long SessionBaseRole = 0x6000000080000000;
@@ -108,7 +109,7 @@ public sealed partial class CharUnboundMgrService(
             return None;
         }
         var walletsByOwner = await wallets.ForOwnersWithLastIskChangeAsync([character.Id], Token(call));
-        return await SelectionRow(character, walletsByOwner.GetValueOrDefault(character.Id), Token(call));
+        return await SelectionRow(call.Session, character, walletsByOwner.GetValueOrDefault(character.Id), Token(call));
     }
 
     /// <summary>
@@ -134,7 +135,7 @@ public sealed partial class CharUnboundMgrService(
         var rows = new List<PyValue>();
         foreach (var character in list)
         {
-            rows.Add(await SelectionRow(character, walletsByOwner.GetValueOrDefault(character.Id), Token(call)));
+            rows.Add(await SelectionRow(call.Session, character, walletsByOwner.GetValueOrDefault(character.Id), Token(call)));
         }
         return Py.Tuple(
             new PyList(info is null ? [] : [AccountRow(info)]),
@@ -541,28 +542,23 @@ public sealed partial class CharUnboundMgrService(
     [Method("DeleteCharacter")]
     public async ValueTask<PyValue> DeleteCharacter(ServiceCall call)
     {
+        await using var lifecycle = await online.AcquireCharacterLifecycleLockAsync(RequestCharacterId(call), Token(call));
         var (character, account) = await OwnedOfflineCharacter(call, includeDeleted: true);
-        if (character.IsDeleted)
+        var now = Now();
+        if (!character.IsDeleted)
         {
-            if (deletionPurge is not null)
-                await deletionPurge.PurgeAsync(character.Id, character.DeletionCorporationId ?? character.CorporationId, Token(call));
-            await characters.SetCorporationAsync(character.Id, DoomheimCorporationId, Token(call));
-            return None;
+            await EnsureNotCorporationCeo(character, Token(call));
+            if (character.DeletePrepareAt is not { } readyAt)
+                throw Info("That character is not in the biomass queue.");
+            if (readyAt > now)
+                throw Info("That character is still waiting for the biomass timer to expire.");
         }
 
-        await EnsureNotCorporationCeo(character, Token(call));
-        if (character.DeletePrepareAt is not { } readyAt)
-            throw Info("That character is not in the biomass queue.");
-        var now = Now();
-        if (readyAt > now)
-            throw Info("That character is still waiting for the biomass timer to expire.");
-        var originalCorporation = character.CorporationId;
-        if (!await characters.MarkDeletedAsync(character.Id, account, now, Token(call)))
+        var finalized = deletionPurge is not null
+            ? await deletionPurge.FinalizeAsync(character.Id, account, now, DoomheimCorporationId, Token(call))
+            : await characters.FinalizeDeletionWithoutAssetsAsync(character.Id, account, now, DoomheimCorporationId, Token(call));
+        if (!finalized)
             throw Info("Failed to finalize that character deletion.");
-
-        if (deletionPurge is not null)
-            await deletionPurge.PurgeAsync(character.Id, originalCorporation, Token(call));
-        await characters.SetCorporationAsync(character.Id, DoomheimCorporationId, Token(call));
         return None;
     }
 
@@ -681,13 +677,16 @@ public sealed partial class CharUnboundMgrService(
         ("subscriptionEndTime", info.SubscriptionEndsAt is { } endsAt ? new PyLong(FileTime(endsAt)) : None),
         ("maxCharacterSlots", new PyInt(CharacterCreation.SlotsPerAccount)));
 
-    private async Task<PyValue> SelectionRow(Character c, BalanceWithLastIskChange? wallet, CancellationToken ct)
+    private async Task<PyValue> SelectionRow(ClientSession session, Character c, BalanceWithLastIskChange? wallet, CancellationToken ct)
     {
         var warFactionId = warFactionOfAsync is { } readWarFaction
             ? await readWarFaction(c.Id, ct)
             : throw new InvalidOperationException("character selection militia projection is not wired");
         var balance = wallet?.Balance;
         var ship = c.ShipId is { } shipId ? await items.GetAsync(shipId, ct) : null;
+        var location = readSelectionLocation is not null
+            ? await readSelectionLocation(session, c, ship, ct)
+            : (Station: (long?)(c.StructureId ?? c.StationId), System: c.SolarSystemId, Constellation: c.ConstellationId, Region: c.RegionId);
         var trainingView = await training.ViewAsync(c.Id, c.AccountId, ct);
         var currentTraining = trainingView.Current;
         var trainingQueueEnd = currentTraining is null ? null : trainingView.Queue.LastOrDefault()?.End;
@@ -711,10 +710,10 @@ public sealed partial class CharUnboundMgrService(
             ("corporationID", new PyInt(c.CorporationId)),
             ("allianceID", c.AllianceId is { } alliance ? new PyInt(alliance) : None),
             ("factionID", warFactionId > 0 ? new PyInt(warFactionId) : None),
-            ("stationID", new PyInt(c.StationId)),
-            ("solarSystemID", new PyInt(c.SolarSystemId)),
-            ("constellationID", new PyInt(c.ConstellationId)),
-            ("regionID", new PyInt(c.RegionId)),
+            ("stationID", location.Station is { } station ? new PyInt(station) : None),
+            ("solarSystemID", new PyInt(location.System)),
+            ("constellationID", new PyInt(location.Constellation)),
+            ("regionID", new PyInt(location.Region)),
             ("balance", new PyReal((double)(balance?.Isk ?? 0m))),
             ("plexBalance", new PyInt(balance?.Plex ?? 0)),
             ("balanceChange", new PyReal((double)(wallet?.LastIskChange ?? 0m))),

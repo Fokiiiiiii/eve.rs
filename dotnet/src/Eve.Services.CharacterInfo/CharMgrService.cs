@@ -1316,7 +1316,7 @@ public sealed class HomeStationResolver(
 
     private Station? SchoolStation(Character character)
     {
-        var school = CreationCatalog.ResolveSchool(character.SchoolId, character.RaceId);
+        var school = creation.SchoolFor(character.SchoolId, character.RaceId);
         var starter = school is null ? null : creation.StarterFor(school.CorporationId);
         return starter is null ? null : stations.Get(starter.StationId);
     }

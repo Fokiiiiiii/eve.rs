@@ -65,9 +65,9 @@ public sealed class CharacterCreation(
         }
         var race = catalog.Race(request.RaceId);
         var bloodline = catalog.Bloodline(request.BloodlineId);
-        var school = CreationCatalog.ResolveSchool(request.SchoolId, request.RaceId);
+        var school = catalog.SchoolFor(request.SchoolId, request.RaceId);
         if (race is null || bloodline is null || bloodline.RaceId != race.Id || school is null || request.Gender is < 0 or > 2
-            || catalog.StarterFor(school.CorporationId) is not { } start)
+            || catalog.StarterForSchool(school) is not { } start)
         {
             return new CreationRefused(CreationRefusal.InvalidChoice);
         }

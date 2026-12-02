@@ -255,9 +255,9 @@ internal sealed partial class CharacterServicesComposition
     {
         if (characterId <= 0)
             return null;
-        var table = await ReadGameStoreTableAsync("characters", cancellationToken);
         var key = characterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return table[key] is JsonObject row && row["description"] is JsonValue value &&
+        var json = await mailStore.ReadRowAsync("characters", key, cancellationToken);
+        return json is not null && JsonNode.Parse(json) is JsonObject row && row["description"] is JsonValue value &&
             value.TryGetValue<string>(out var description) ? description : null;
     }
 
@@ -272,9 +272,7 @@ internal sealed partial class CharacterServicesComposition
         for (var attempt = 0; attempt < 500; attempt++)
         {
             await mailCache.FlushTableAsync("characters", cancellationToken);
-            var persisted = await mailStore.LoadTableAsync("characters", createIfMissing: false, cancellationToken);
-            if (persisted[key] is JsonObject row && row["description"] is JsonValue value &&
-                value.TryGetValue<string>(out var stored) && stored == description)
+            if (await ReadCharacterDescriptionAsync(characterId, cancellationToken) == description)
                 return;
             await Task.Delay(10, cancellationToken);
         }

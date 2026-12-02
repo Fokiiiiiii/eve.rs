@@ -43,8 +43,8 @@ internal sealed class CharacterPrivateStatePurge(GameStoreCache cache, string ag
         // Clone implants cascade from the clone row. Settlement idempotency rows reference either participant.
         $"DELETE FROM {charactersSchema}.character_jump_clones WHERE character_id = $1",
         $"DELETE FROM {charactersSchema}.character_jump_clone_settlements WHERE character_id = $1 OR offering_character_id = $1",
-        // The last-jump timestamp lives on the tombstoned character row.
-        $"UPDATE {charactersSchema}.characters SET time_last_clone_jump_filetime = 0 WHERE id = $1",
+        // The current body's name and last-jump timestamp live on the tombstoned character row.
+        $"UPDATE {charactersSchema}.characters SET time_last_clone_jump_filetime = 0, active_jump_clone_name = '' WHERE id = $1",
         // Owned bookmark folders cascade to bookmarks/subfolders; owned calendar events cascade responses.
         $"DELETE FROM {bookmarksSchema}.folders WHERE owner_id = $1",
         $"DELETE FROM {CalendarSchema}.events WHERE owner_id = $1",
@@ -109,9 +109,6 @@ internal sealed class CharacterPrivateStatePurge(GameStoreCache cache, string ag
             tables.Add(table);
         }
         foreach (var table in tables)
-            if (table == "mapTelemetry")
-                await cache.FlushTableAndWaitAsync(table, cancellationToken);
-            else
-                await cache.FlushTableAsync(table, cancellationToken);
+            await cache.FlushTableAndWaitAsync(table, cancellationToken);
     }
 }

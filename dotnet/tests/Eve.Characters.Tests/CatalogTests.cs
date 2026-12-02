@@ -150,6 +150,22 @@ public class CatalogTests
     }
 
     [Fact]
+    public void Schools_that_share_a_corporation_keep_their_own_starting_places()
+    {
+        var legacy = new School(19, 1, 1000044);
+        var modern = CreationCatalog.Schools.Single(school => school.Id == 36);
+        var headquarters = new StarterLocation(modern.CorporationId, null, 100, 200, 300, 400);
+        var legacyStart = headquarters with { StationId = 101 };
+        var catalog = new CreationCatalog([], [], [headquarters], [.. CreationCatalog.Schools, legacy],
+            new Dictionary<int, StarterLocation> { [modern.Id] = headquarters, [legacy.Id] = legacyStart });
+
+        Assert.Equal(legacyStart, catalog.StarterForSchool(Assert.IsType<School>(catalog.SchoolFor(legacy.Id, 1))));
+        Assert.Equal(headquarters, catalog.StarterForSchool(Assert.IsType<School>(catalog.SchoolFor(modern.Id, 1))));
+        Assert.Equal(35, catalog.SchoolFor(0, 1)!.Id);
+        Assert.Equal(31, catalog.SchoolFor(legacy.Id, 4)!.Id);
+    }
+
+    [Fact]
     public void A_school_is_the_one_asked_for_when_it_takes_the_race_else_the_races_first()
     {
         Assert.Equal(36, CreationCatalog.ResolveSchool(36, 1)!.Id);

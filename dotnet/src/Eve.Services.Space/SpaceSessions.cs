@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using Eve.Characters;
 using Eve.Crimewatch;
 using Eve.Events;
 using Eve.Inventory;
@@ -781,6 +782,21 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     // ── character entry ─────────────────────────────────────────────────────
 
+    /// <summary>Projects the character selection location without moving the ship or consuming its saved space state.</summary>
+    public async ValueTask<(long? Station, int System, int Constellation, int Region)> ReadSelectionLocationAsync(
+        ClientSession session, Character character, Item? ship, CancellationToken cancellationToken)
+    {
+        if (ship is not null && IsStoredInPublicSpace(character, ship))
+        {
+            if ((await ReadPublicSpaceRestoreAsync(session, character, ship, cancellationToken)).CanRestore ||
+                await ReadAbyssalReconnectAsync(session, character.Id, ship, cancellationToken) is not null)
+                return (null, character.SolarSystemId, character.ConstellationId, character.RegionId);
+            if (PlaceOfStation(character.StationId) is { } station)
+                return (character.StationId, station.SolarSystemId, station.ConstellationId, station.RegionId);
+        }
+        return (character.StructureId ?? character.StationId, character.SolarSystemId, character.ConstellationId, character.RegionId);
+    }
+
     /// <summary>Builds the selected character's session location and ship state, including any deferred restore.</summary>
     public async ValueTask<IReadOnlyList<(string Name, PyValue Value)>> GetSessionAttributesAsync(
         ClientSession session, long characterId, CancellationToken cancellationToken)
@@ -797,13 +813,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             ("shipName", new PyStr(ship.CustomName ?? type?.Name ?? "Ship")),
         ];
 
-        if (character.ShipId == ship.Id &&
-            ship.LocationId == character.SolarSystemId &&
-            ship.Flag == CharacterShips.InSpaceFlag)
+        if (IsStoredInPublicSpace(character, ship))
         {
-            if (FindAbyssalReconnectAsync is { } find &&
-                ship.OwnerId == characterId && ship.Singleton && ship.Quantity == 1 &&
-                await find(session, characterId, ship.Id, cancellationToken).ConfigureAwait(false) is { } reconnect)
+            if (await ReadAbyssalReconnectAsync(session, characterId, ship, cancellationToken).ConfigureAwait(false) is { } reconnect)
             {
                 if (!reconnect.Scene.IsValid || reconnect.Scene.InstanceId <= 0)
                     throw new InvalidDataException("The Abyssal reconnect returned an invalid scene key.");
@@ -818,13 +830,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 return attributes;
             }
 
-            var live = _pilots.TryGetValue((ulong)session.SessionId, out var pilot) &&
-                pilot.CharacterId == characterId && pilot.ShipId == ship.Id &&
-                pilot.SolarSystemId == character.SolarSystemId;
-            var saved = live || _spaceItems is null
-                ? null
-                : await _spaceItems.GetAsync(ship.Id, cancellationToken);
-            if (live || saved is not null && HasValidSpaceRestore(snapshot, saved))
+            var restore = await ReadPublicSpaceRestoreAsync(session, character, ship, cancellationToken);
+            if (restore.CanRestore)
             {
                 if (!_sim.IsConnected)
                     throw Notify("Space is not available right now. Try again in a moment.");
@@ -842,7 +849,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 return attributes;
             }
 
-            if (_spaceItems is not null && saved is not null)
+            if (_spaceItems is not null && restore.HasSavedRow)
                 await _spaceItems.RemoveAsync(ship.Id, cancellationToken);
             if (!await _ships.RecoverFromSpaceAsync(characterId, PlaceOfStation, cancellationToken))
                 throw Notify("Space is not available right now. Try again in a moment.");
@@ -1025,13 +1032,31 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
     }
 
-    private bool HasValidSpaceRestore(ShipSnapshot snapshot, SpaceItem state)
+    private static bool IsStoredInPublicSpace(Character character, Item ship) =>
+        character.ShipId == ship.Id && ship.LocationId == character.SolarSystemId && ship.Flag == CharacterShips.InSpaceFlag;
+
+    private Task<AbyssalReconnectBinding?> ReadAbyssalReconnectAsync(
+        ClientSession session, long characterId, Item ship, CancellationToken cancellationToken) =>
+        FindAbyssalReconnectAsync is { } find && ship.OwnerId == characterId && ship.Singleton && ship.Quantity == 1
+            ? find(session, characterId, ship.Id, cancellationToken) : Task.FromResult<AbyssalReconnectBinding?>(null);
+
+    private async ValueTask<(bool CanRestore, bool HasSavedRow)> ReadPublicSpaceRestoreAsync(
+        ClientSession session, Character character, Item ship, CancellationToken cancellationToken)
     {
-        var character = snapshot.Character;
-        var ship = snapshot.Ship;
-        return character.ShipId == ship.Id &&
-               ship.LocationId == character.SolarSystemId &&
-               ship.Flag == CharacterShips.InSpaceFlag &&
+        if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot) &&
+            pilot.CharacterId == character.Id && pilot.ShipId == ship.Id && pilot.SolarSystemId == character.SolarSystemId)
+            return (true, false);
+        if (_spaceItems is not null && await _spaceItems.GetAsync(ship.Id, cancellationToken) is { } saved)
+            return (HasValidSpaceRestore(character, ship, saved), true);
+        return (false, false);
+    }
+
+    private bool HasValidSpaceRestore(ShipSnapshot snapshot, SpaceItem state) =>
+        HasValidSpaceRestore(snapshot.Character, snapshot.Ship, state);
+
+    private bool HasValidSpaceRestore(Character character, Item ship, SpaceItem state)
+    {
+        return IsStoredInPublicSpace(character, ship) &&
                state.SolarSystemId == character.SolarSystemId &&
                state.ExpiresAtMs > _nowUnixMs() &&
                state.Position.Count >= 3 &&

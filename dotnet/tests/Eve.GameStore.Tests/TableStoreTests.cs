@@ -48,6 +48,20 @@ public class TableStoreTests
     }
 
     [PgFact]
+    public async Task A_biography_lookup_reads_only_the_requested_character_row()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var fence = await World(pg);
+        Assert.Null(await pg.Store.ReadRowAsync("characters", "2"));
+        await pg.Store.ApplyChangesAsync("characters",
+            [Up("1", """{"description":"Other"}"""), Up("2", """{"description":"Selected"}""")], [], fence);
+
+        var row = await pg.Store.ReadRowAsync("characters", "2");
+        Assert.Equal("Selected", JsonNode.Parse(row!)!["description"]!.GetValue<string>());
+        Assert.Null(await pg.Store.ReadRowAsync("characters", "3"));
+    }
+
+    [PgFact]
     public async Task Rows_are_upserted_and_deleted()
     {
         await using var pg = await PgScope.CreateAsync();

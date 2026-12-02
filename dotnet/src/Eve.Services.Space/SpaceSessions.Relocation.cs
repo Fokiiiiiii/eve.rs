@@ -344,6 +344,11 @@ public sealed partial class SpaceSessions
 
         var spaceEnter = new SimEnter(sessionId, SimSceneKey.SolarSystem(solarSystemId), position is null ? EnterHow.Anchor : EnterHow.InSpace,
             0, spec, position, direction);
+        var origin = snapshot.Character;
+        (int SolarSystemId, int ConstellationId, int RegionId)? RecoveryPlace(long stationId) =>
+            settlement is not null && stationId == origin.StationId
+                ? (origin.SolarSystemId, origin.ConstellationId, origin.RegionId)
+                : PlaceOfStation(stationId);
         string? refusal;
         string? settlementRefusal = null;
         Exception? settlementError = null;
@@ -397,7 +402,7 @@ public sealed partial class SpaceSessions
         if (refusal is null && (settlementRefusal is not null || settlementError is not null))
         {
             _sim.Leave(sessionId, LeaveWhy.Jumped);
-            if (!await _ships.RecoverFromSpaceAsync(characterId, PlaceOfStation, CancellationToken.None))
+            if (!await _ships.RecoverFromSpaceAsync(characterId, RecoveryPlace, CancellationToken.None))
                 throw new InvalidOperationException("A refused ship clone jump could not recover its capsule to the origin station.", settlementError);
             if (settlementError is not null)
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(settlementError).Throw();
@@ -407,7 +412,7 @@ public sealed partial class SpaceSessions
         {
             _log?.Invoke($"the relocation of character {characterId} to system {solarSystemId} was refused by the simulation: {refusal}");
             // the ship is not in any scene: it is recovered to the station its character last was at, as a ship the simulation loses is
-            if (!await _ships.RecoverFromSpaceAsync(characterId, PlaceOfStation, CancellationToken.None))
+            if (!await _ships.RecoverFromSpaceAsync(characterId, RecoveryPlace, CancellationToken.None))
                 throw new InvalidOperationException("The capsule could not be recovered to the origin station after a refused relocation.");
             return "Space is not available right now. Try again in a moment.";
         }

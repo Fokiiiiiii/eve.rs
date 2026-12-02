@@ -271,7 +271,7 @@ public class TrainingServiceTests
     }
 
     [PgFact]
-    public async Task The_learning_attributes_carry_the_servers_training_speed()
+    public async Task Training_speed_changes_the_queue_end_without_changing_remap_attributes()
     {
         var (rig, session, _) = await ReadyAsync();
         await using var owned = rig;
@@ -279,10 +279,22 @@ public class TrainingServiceTests
         Assert.Equal([164L, 165, 166, 167, 168], normal.Entries.Select(e => Notes.Number(e.Key)));
         Assert.Equal([new PyInt(19), new PyInt(20), new PyInt(20), new PyInt(20), new PyInt(20)], normal.Entries.Select(e => e.Value));
 
-        var (fast, fastSession, _) = await ReadyAsync(new TrainingSettings { Speed = 60_000 });
+        var (fast, fastSession, _) = await ReadyAsync(new TrainingSettings { Speed = 2 });
         await using var ownedFast = fast;
-        Assert.Equal([new PyInt(1_140_000), new PyInt(1_200_000), new PyInt(1_200_000), new PyInt(1_200_000), new PyInt(1_200_000)],
-            ((PyDict)await Call(fast, fastSession, "GetAttributes", [])).Entries.Select(e => e.Value));
+        Assert.Equal(normal.Entries, ((PyDict)await Call(fast, fastSession, "GetAttributes", [])).Entries);
+
+        static async Task<long> Duration(Rig rig, ClientSession session)
+        {
+            await Call(rig, session, "SaveNewQueue", [Queue((0, 3301, 2))]);
+            var queue = Assert.IsType<PyList>(await Call(rig, session, "GetSkillQueue", []));
+            var line = Notes.Fields(Assert.Single(queue.Items));
+            return Notes.Number(line["trainingEndTime"]) - Notes.Number(line["trainingStartTime"]);
+        }
+
+        var normalDuration = await Duration(rig, session);
+        var fastDuration = await Duration(fast, fastSession);
+        Assert.True(fastDuration > 0);
+        Assert.InRange(normalDuration - fastDuration * 2, -2, 2);
     }
 
     [PgFact]

@@ -128,6 +128,41 @@ public sealed class StructureDockingTests
     }
 
     [PgFact]
+    public async Task A_refused_remote_ship_clone_jump_restores_the_upwell_location_before_relogin()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var owned = rig;
+        await rig.Space.DockStructureAsync(session, Structure, character.ShipId, CancellationToken.None);
+        rig.Sim.Say(new SimAccepted((ulong)session.SessionId, SimCommands.DockingReady, Structure));
+        await rig.Space.QuiesceAsync();
+        rig.Sim.Say(new SimDocked((ulong)session.SessionId, Structure));
+        await rig.Space.QuiesceAsync();
+        await rig.Space.LeaveShipAsync(session, character.ShipId, CancellationToken.None);
+
+        var origin = Assert.IsType<Eve.Characters.Character>(await rig.Characters.GetAsync(character.CharacterId));
+        Assert.Equal(Structure, origin.StructureId);
+        var capsuleId = Assert.IsType<long>(origin.ShipId);
+        Assert.Equal(Eve.Ships.CharacterShips.CapsuleTypeId, (await rig.Items.GetAsync(capsuleId))!.TypeId);
+        var destination = origin.SolarSystemId == 30000142 ? 30000144 : 30000142;
+        var refusal = await rig.Space.RelocateForCloneJumpAsync(session, destination, [1, 2, 3], [1, 0, 0],
+            async token =>
+            {
+                Assert.Equal(destination, (await rig.Characters.GetAsync(character.CharacterId, token))!.SolarSystemId);
+                return "INSUFFICIENT_FUNDS";
+            }, CancellationToken.None);
+
+        Assert.Equal("INSUFFICIENT_FUNDS", refusal);
+        var ship = (await rig.Items.GetAsync(capsuleId))!;
+        Assert.Equal((Structure, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
+        var attributes = (await rig.Space.GetSessionAttributesAsync(session, character.CharacterId, CancellationToken.None))
+            .ToDictionary(attribute => attribute.Name, attribute => attribute.Value);
+        Assert.Equal(new PyLong(Structure), attributes["structureid"]);
+        Assert.Equal(new PyInt(origin.SolarSystemId), attributes["solarsystemid2"]);
+        Assert.Equal(new PyInt(origin.ConstellationId), attributes["constellationid"]);
+        Assert.Equal(new PyInt(origin.RegionId), attributes["regionid"]);
+    }
+
+    [PgFact]
     public async Task A_docking_the_simulation_reports_puts_the_ship_in_the_structure_hangar_and_the_session_in_the_structure()
     {
         var (rig, character, session) = await InSpaceAsync();

@@ -32,7 +32,8 @@ computes points from the time the running line began, and settles finished lines
    character.
 5. **Rules of points follow the reference and the game**: a level costs `ceil(250 * rank * 2^(2.5 * (level - 1)))`; a skill trains at
    its primary attribute plus half its secondary, times 1 for Omega (0.5 otherwise) and the server's speed multiplier
-   (`EVE_SKILL_TRAINING_SPEED`, also carried by the learning attributes the client sees, as the reference does).
+   (`EVE_SKILL_TRAINING_SPEED`). The client receives the effective learning attributes without this multiplier so it
+   can recover the base allocation in the neural remap window.
 
 ## Consequences
 

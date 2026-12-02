@@ -35,6 +35,18 @@ public class StoreTests
     }
 
     [PgFact]
+    public async Task Lookup_loads_only_candidates_for_all_terms_or_the_exact_collapsed_name()
+    {
+        await using var s = await PgSchemas.CreateAsync();
+        var match = await Insert(s, Pilot("Test-Row 1"));
+        await Insert(s, Pilot("Test 2"));
+        await Insert(s, Pilot("Row 3"));
+        Assert.Equal(match, Assert.Single(await s.Characters.FindNameCandidatesAsync(["row", "test"], false)).Id);
+        Assert.Equal(match, Assert.Single(await s.Characters.FindNameCandidatesAsync(["testrow1"], true)).Id);
+        Assert.Empty(await s.Characters.FindNameCandidatesAsync(["testrow"], true));
+    }
+
+    [PgFact]
     public async Task An_account_sees_its_own_characters_oldest_first()
     {
         await using var s = await PgSchemas.CreateAsync();

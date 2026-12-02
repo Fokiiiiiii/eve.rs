@@ -61,7 +61,10 @@ public sealed class LookupSvcService : IService
         var search = SearchString(call.Arg(0));
         if (Collapse(search).Length == 0) return new PyList([]);
         var exactMode = ExactMode(call.Arg(1));
-        var characters = await directory.CharactersAsync(call.Cancellation);
+        var exact = exactMode is 1 or 2 or 3;
+        string[] terms = exact ? [Collapse(search)] : search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Select(Collapse).Where(term => term.Length > 0).ToArray();
+        var characters = await directory.CharacterCandidatesAsync(terms, exact, call.Cancellation);
         var entries = characters
             .Where(character => character.Id > 0)
             .Select(character => new OwnerEntry(

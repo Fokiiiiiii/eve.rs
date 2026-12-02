@@ -873,8 +873,9 @@ public sealed class ContractReadModelTests
                 VALUES (0, '30000001', '{"constellationID":20000001,"regionID":10000001,"securityStatus":0.8,"name":{"en":"Solar System"}}'::jsonb),
                        (1, '30000002', '{"constellationID":20000002,"regionID":10000002,"securityStatus":0.2,"name":{"en":"Other System"}}'::jsonb);
                 INSERT INTO "{{{sdeSchema}}}".types (ord, key, doc)
-                VALUES (0, 34, '{"groupID":300,"volume":5,"name":{"en":"Rifter"}}'::jsonb),
-                       (1, 35, '{"groupID":301,"volume":10,"name":{"en":"Other"}}'::jsonb);
+                VALUES (0, 34, '{"groupID":300,"volume":5,"name":{"en":"Rifter","ja":"リフター"}}'::jsonb),
+                       (1, 35, '{"groupID":301,"volume":10,"name":{"en":"Other"}}'::jsonb),
+                       (2, 36, '{"groupID":300,"volume":5,"name":{"en":"Unlisted","ja":"未出品"}}'::jsonb);
                 INSERT INTO "{{{sdeSchema}}}".groups (ord, key, doc)
                 VALUES (0, 300, '{"categoryID":6}'::jsonb),
                        (1, 301, '{"categoryID":6}'::jsonb);
@@ -884,7 +885,7 @@ public sealed class ContractReadModelTests
             }
 
             var store = new PersistenceContractReadModel(source, schema, sdeSchema, inventorySchema);
-            var result = await store.SearchContractsAsync(new ContractSearchQuery(
+            var query = new ContractSearchQuery(
                 CharacterId: 42,
                 CorporationId: 200,
                 AllianceId: 300,
@@ -914,7 +915,19 @@ public sealed class ContractReadModelTests
                 SortBy: 1,
                 SortDirection: 1,
                 HasExplicitSortBy: true,
-                StartNum: 0), now, CancellationToken.None);
+                StartNum: 0);
+            var result = await store.SearchContractsAsync(query, now, CancellationToken.None);
+            var names = await new Eve.Sde.SdeReader(source, sdeSchema).ReadTypeNamesAsync(CancellationToken.None);
+            ContractSearchQuery Localized(string text) => query with
+            {
+                ItemTypeName = text,
+                ItemTypeIds = [Assert.Single(names, row => row.Name == text).TypeId],
+            };
+            var listed = await store.SearchContractsAsync(Localized("リフター"), now, CancellationToken.None);
+            Assert.Equal(10, Assert.Single(listed.Contracts).Contract.ContractId);
+            var unlisted = await store.SearchContractsAsync(Localized("未出品"), now, CancellationToken.None);
+            Assert.Empty(unlisted.Contracts);
+            Assert.Equal(0, unlisted.NumFound);
 
             var entry = Assert.Single(result.Contracts);
             Assert.Equal(1, result.NumFound);

@@ -107,32 +107,18 @@ impl Scene {
         {
             return Some((belt.id, belt.position));
         }
-        let candidates = system.bodies.iter().filter(|body| body.kind == BodyKind::Belt).map(|body| {
-            crate::geo::SpatialEntity {
-                id: body.id,
-                kind: crate::geo::SpatialKind::SystemBody,
-                character_id: None,
-                owner_id: None,
-                corporation_id: None,
-                alliance_id: None,
-                type_id: None,
-                group_id: None,
-                category_id: None,
-                position: [body.position.x, body.position.y, body.position.z],
-                radius: body.radius,
-                warping: false,
-                item: body,
-            }
-        });
-        crate::geo::SpatialQuery::radius(
-            [position.x, position.y, position.z],
-            f64::MAX,
-            crate::geo::SpatialFilter::default(),
-        )
-        .execute(candidates)
-        .into_iter()
-        .find(|hit| hit.distance <= BELT_LANDING_RADIUS + hit.item.radius)
-        .map(|hit| (hit.id, hit.item.position))
+        let center = [position.x, position.y, position.z];
+        system
+            .bodies
+            .iter()
+            .filter(|body| body.kind == BodyKind::Belt && body.radius.is_finite() && body.radius >= 0.0)
+            .filter_map(|body| {
+                let distance =
+                    crate::geo::distance3(center, [body.position.x, body.position.y, body.position.z])?;
+                (distance <= BELT_LANDING_RADIUS + body.radius).then_some((distance, body))
+            })
+            .min_by(|(a, left), (b, right)| a.total_cmp(b).then(left.id.cmp(&right.id)))
+            .map(|(_, body)| (body.id, body.position))
     }
 
     pub(super) fn position_of(&self, session: SessionId, target_id: i64) -> Vec<Out> {

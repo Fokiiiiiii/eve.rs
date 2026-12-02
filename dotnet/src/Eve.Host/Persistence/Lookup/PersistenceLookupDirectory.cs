@@ -16,16 +16,20 @@ public sealed class PersistenceLookupDirectory(
     private readonly Lazy<Task<IReadOnlyList<Eve.Services.Core.LookupType>>> _types =
         new(() => LoadTypesAsync(sde, CancellationToken.None));
 
-    public async ValueTask<IReadOnlyList<Eve.Services.Core.LookupCharacter>> CharactersAsync(CancellationToken cancellationToken)
-    {
-        var rows = await characters.AllAsync(cancellationToken);
-        return rows.Select(character => new Eve.Services.Core.LookupCharacter(
+    public async ValueTask<IReadOnlyList<Eve.Services.Core.LookupCharacter>> CharactersAsync(CancellationToken cancellationToken) =>
+        MapCharacters(await characters.AllAsync(cancellationToken));
+
+    public async ValueTask<IReadOnlyList<Eve.Services.Core.LookupCharacter>> CharacterCandidatesAsync(
+        string[] terms, bool exact, CancellationToken cancellationToken) =>
+        MapCharacters(await characters.FindNameCandidatesAsync(terms, exact, cancellationToken));
+
+    private static Eve.Services.Core.LookupCharacter[] MapCharacters(IReadOnlyList<Eve.Characters.Character> rows) =>
+        rows.Select(character => new Eve.Services.Core.LookupCharacter(
             character.Id,
             character.Name,
             Gender: character.Gender,
             CorporationId: character.CorporationId,
             AllianceId: character.AllianceId ?? 0)).ToArray();
-    }
 
     public async ValueTask<IReadOnlyList<Eve.Services.Core.LookupCorporation>> CorporationsAsync(CancellationToken cancellationToken)
     {
@@ -95,8 +99,7 @@ public sealed class PersistenceLookupDirectory(
     private static async Task<IReadOnlyList<Eve.Services.Core.LookupType>> LoadTypesAsync(
         Eve.Sde.SdeReader sde,
         CancellationToken cancellationToken) =>
-        (await sde.ReadTypeSummariesAsync(cancellationToken))
-            .Where(type => type.TypeId > 0 && !string.IsNullOrWhiteSpace(type.Name))
+        (await sde.ReadTypeNamesAsync(cancellationToken))
             .Select(type => new Eve.Services.Core.LookupType(type.TypeId, type.Name))
             .ToArray();
 

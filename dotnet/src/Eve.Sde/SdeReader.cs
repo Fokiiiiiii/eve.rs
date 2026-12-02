@@ -314,6 +314,25 @@ public sealed partial class SdeReader
             cancellationToken);
     }
 
+    /// <summary>The distinct searchable names of each type, without loading its other static data.</summary>
+    public async Task<IReadOnlyList<(int TypeId, string Name)>> ReadTypeNamesAsync(CancellationToken cancellationToken)
+    {
+        var names = new List<(int, string)>();
+        await using var command = _source.CreateCommand($"SELECT key, doc->'name' FROM {_schema}.\"types\"");
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (!int.TryParse(reader.GetString(0), out var id) || id <= 0 || reader.IsDBNull(1)) continue;
+            using var doc = reader.GetFieldValue<JsonDocument>(1);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) continue;
+            foreach (var name in doc.RootElement.EnumerateObject()
+                .Where(field => field.Value.ValueKind == JsonValueKind.String)
+                .Select(field => field.Value.GetString()!).Distinct(StringComparer.Ordinal))
+                if (!string.IsNullOrWhiteSpace(name)) names.Add((id, name));
+        }
+        return names;
+    }
+
     /// <summary>A text in the export's English, from a <c>{"en": ..., ...}</c> object.</summary>
     public static string English(JsonElement value) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty("en", out var en) && en.ValueKind == JsonValueKind.String

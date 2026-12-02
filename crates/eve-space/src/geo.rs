@@ -337,7 +337,7 @@ fn valid_range(range: f64, tolerance: f64) -> bool {
     range.is_finite() && range >= 0.0 && tolerance.is_finite() && tolerance >= 0.0
 }
 
-fn distance3(a: [f64; 3], b: [f64; 3]) -> Option<f64> {
+pub(crate) fn distance3(a: [f64; 3], b: [f64; 3]) -> Option<f64> {
     let distance = (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
     distance.is_finite().then_some(distance)
 }

@@ -1,6 +1,7 @@
 namespace Eve.Services.Core;
 using Eve.Marshal;
 using Eve.Macho;
+using System.Text;
 
 public sealed record LookupEntity(
     long Id,
@@ -22,7 +23,18 @@ public sealed record LookupLocation(
     long? ConstellationId = null,
     long? RegionId = null);
 
-public sealed record LookupType(int Id, string Name);
+public sealed record LookupType(int Id, string Name)
+{
+    internal string SearchKey { get; } = CollapseName(Name);
+
+    internal static string CollapseName(string name)
+    {
+        var key = new StringBuilder(name.Length);
+        foreach (var rune in name.EnumerateRunes())
+            if (Rune.IsLetterOrDigit(rune)) key.Append(Rune.ToLowerInvariant(rune));
+        return key.ToString();
+    }
+}
 
 public sealed record LookupAgent(long Id, string Name);
 

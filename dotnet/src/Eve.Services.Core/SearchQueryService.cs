@@ -10,6 +10,7 @@ public sealed class SearchQueryService(
     private const string QueryMethod = "Query";
     private const string QuickQueryMethod = "QuickQuery";
     private const int MaxSearchLength = 256;
+    private const int ItemType = 10;
     private const int StructureWithInlinedData = 13;
 
     public string Name => "search";
@@ -25,13 +26,15 @@ public sealed class SearchQueryService(
         if (search.Length > MaxSearchLength)
             throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("Lookup text is too long.")));
 
-        var matchesName = MatchName(search, ReadExactMode(call.Kwarg("exact")));
+        var exact = ReadExactMode(call.Kwarg("exact"));
+        var matchesName = MatchName(search, exact);
         var resultTypes = ReadGroupIds(call.Arg(1));
         var entries = new List<KeyValuePair<PyValue, PyValue>>(resultTypes.Count);
         foreach (var resultType in resultTypes)
         {
             PyValue[] matches = search.Length == 0
                 ? []
+                : resultType == ItemType ? await ItemTypeIdsAsync(search, exact, call.Cancellation)
                 : (await EntriesAsync(resultType, call.Cancellation).ConfigureAwait(false))
                     .Where(entry => entry.Id > 0 && !string.IsNullOrWhiteSpace(entry.Name) && matchesName(entry.Name))
                     .OrderBy(entry => Rank(entry.Name, search))
@@ -57,7 +60,8 @@ public sealed class SearchQueryService(
         if (search.Length == 0)
             return new PyList([]);
 
-        var matchesName = MatchName(search, ReadExactMode(call.Kwarg("exact")));
+        var exact = ReadExactMode(call.Kwarg("exact"));
+        var matchesName = MatchName(search, exact);
         var hideNpc = JsSemantics.Truthy(call.Kwarg("hideNPC") ?? PyNone.Instance);
         var onlyAltName = JsSemantics.Truthy(call.Kwarg("onlyAltName") ?? PyNone.Instance);
         var seen = new HashSet<long>();
@@ -66,6 +70,13 @@ public sealed class SearchQueryService(
         {
             if (resultType == StructureWithInlinedData)
                 continue;
+            if (resultType == ItemType)
+            {
+                if (!onlyAltName)
+                    foreach (var id in await ItemTypeIdsAsync(search, exact, call.Cancellation))
+                        if (seen.Add(id.Value)) matches.Add(id);
+                continue;
+            }
             var entries = await EntriesAsync(resultType, call.Cancellation).ConfigureAwait(false);
             var ranked = entries
                 .Select(entry => (Entry: entry, Name: onlyAltName ? entry.AlternateName : entry.Name))
@@ -110,9 +121,6 @@ public sealed class SearchQueryService(
                 return LocationEntries(await directory.LocationsByGroupAsync(3, cancellationToken).ConfigureAwait(false));
             case 9:
                 return LocationEntries(await directory.LocationsByGroupAsync(15, cancellationToken).ConfigureAwait(false));
-            case 10:
-                return (await directory.TypesAsync(cancellationToken).ConfigureAwait(false))
-                    .Select(row => new SearchEntry(row.Id, row.Name)).ToArray();
             case StructureWithInlinedData when structures is not null:
                 return (await structures(cancellationToken).ConfigureAwait(false))
                     .Select(row => new SearchEntry(row.Id, row.Name, TypeId: row.TypeId)).ToArray();
@@ -123,6 +131,29 @@ public sealed class SearchQueryService(
 
     private static IReadOnlyList<SearchEntry> LocationEntries(IReadOnlyList<LookupLocation> locations) =>
         locations.Select(location => new SearchEntry(location.Id, location.Name ?? string.Empty)).ToArray();
+
+    private async Task<PyInt[]> ItemTypeIdsAsync(string search, int exact, CancellationToken cancellationToken)
+    {
+        var key = LookupType.CollapseName(search);
+        var terms = Words(search).Select(LookupType.CollapseName).Where(term => term.Length > 0).ToArray();
+        var match = MatchName(search, exact);
+        bool MatchesType(LookupType type)
+        {
+            if (type.Id <= 0) return false;
+            if (exact is 1 or 2 or 3) return match(type.Name);
+            foreach (var term in terms)
+                if (!type.SearchKey.Contains(term, StringComparison.Ordinal)) return false;
+            return terms.Length > 0;
+        }
+        var types = await directory.TypesAsync(cancellationToken).ConfigureAwait(false);
+        return types.Where(MatchesType)
+            .OrderBy(type => type.SearchKey == key ? 0 : type.SearchKey.StartsWith(key, StringComparison.Ordinal) ? 1 : 2)
+            .ThenBy(type => type.Name, StringComparer.CurrentCulture)
+            .ThenBy(type => type.Id)
+            .DistinctBy(type => type.Id)
+            .Take(500)
+            .Select(type => new PyInt(type.Id)).ToArray();
+    }
 
     private static IReadOnlyList<int> ReadGroupIds(PyValue value)
     {

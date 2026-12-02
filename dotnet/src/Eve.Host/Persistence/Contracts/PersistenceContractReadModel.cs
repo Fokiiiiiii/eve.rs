@@ -664,7 +664,12 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                       FROM {_schema}.contract_items AS item
                       JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
                       WHERE item.contract_id = c.contract_id
-                        AND strpos(lower(COALESCE(item_type.doc->'name'->>'en', item_type.doc->>'name', '')), lower(@itemTypeName)) > 0
+                        AND (strpos(lower(COALESCE(item_type.doc->'name'->>'en', item_type.doc->>'name', '')), lower(@itemTypeName)) > 0
+                             OR EXISTS (
+                                 SELECT 1 FROM jsonb_each_text(CASE WHEN jsonb_typeof(item_type.doc->'name') = 'object'
+                                     THEN item_type.doc->'name' END) AS translation
+                                 WHERE strpos(lower(translation.value), lower(@itemTypeName)) > 0
+                             ))
                   ))
                   AND (cardinality(@securityClasses) = 0 OR start_system.key IS NOT NULL AND
                        CASE

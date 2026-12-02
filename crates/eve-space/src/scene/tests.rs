@@ -2378,6 +2378,20 @@ fn a_warp_that_ends_far_from_every_belt_is_no_arrival() {
 }
 
 #[test]
+fn belt_arrival_filters_by_each_radius_then_breaks_distance_ties_by_id() {
+    let mut world = (*system()).clone();
+    let mut large = celestial(BELT_B, BodyKind::Belt, 9, 300_000.0);
+    large.radius = 50_000.0;
+    world.bodies.push(large.clone());
+    world.bodies.push(celestial(BELT_B + 1, BodyKind::Belt, 9, 260_000.0));
+    large.id = BELT_A;
+    large.position.x = -300_000.0;
+    world.bodies.push(large);
+    let scene = Scene::new(Arc::new(world));
+    assert_eq!(scene.belt_arrived_at(SESSION, Vec3::new(0.0, 0.0, 0.0)).unwrap().0, BELT_A);
+}
+
+#[test]
 fn a_belt_just_out_of_the_landing_radius_is_not_arrived_at_and_one_just_inside_is() {
     // 250 km (plus the belt's radius) off belt A, on the side away from belt B, is the edge of it
     let scene = scene_with_belts();

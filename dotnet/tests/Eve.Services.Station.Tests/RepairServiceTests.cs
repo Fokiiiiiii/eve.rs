@@ -269,21 +269,35 @@ public sealed class RepairServiceTests
     }
 
     [RepairPgFact]
-    public async Task Oversized_repair_item_lists_are_refused_before_wallet_or_damage_changes()
+    public async Task Repair_all_settles_501_quoted_items_for_the_displayed_total()
     {
         await using var rig = await RepairRig.CreateAsync();
-        await rig.OpenWalletAsync(RepairRig.Character, 100m);
-        var ship = await rig.CreateAsync(RepairRig.Character, RepairRig.Rifter);
-        await rig.SetShipAsync(ship, Damaged);
-        var tooMany = Ids(Enumerable.Repeat(ship, 501).ToArray());
-
-        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            CallShop(rig.Service(), Session(RepairRig.Character, RepairRig.Station), RepairRig.Station, "RepairItemsInStation", tooMany, PyNone.Instance));
-
-        Assert.Equal("REPAIR_BULK_LIMIT_EXCEEDED", refused.Error.UserErrorMessage);
-        Assert.Equal(Damaged, await rig.Modules.ShipConditionAsync(ship));
-        Assert.Equal(100m, await rig.IskAsync(RepairRig.Character));
-        Assert.Equal(0, await rig.JournalCountAsync(RepairService.RepairBillRefType, RepairRig.Character));
+        await rig.SetPriceAsync(RepairRig.Rifter, 1000);
+        await rig.OpenWalletAsync(RepairRig.Character, 20000m);
+        var ids = new long[501];
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            for (var i = 0; i < ids.Length; i++)
+            {
+                ids[i] = await rig.Items.CreateAsync(connection, transaction,
+                    new NewItem(RepairRig.Rifter, RepairRig.Character, RepairRig.Station, ItemFlags.Hangar, 1, Singleton: true));
+                await rig.Modules.SetShipConditionAsync(connection, transaction, ids[i], Damaged);
+            }
+            await transaction.CommitAsync();
+        }
+        var service = rig.Service();
+        var session = Session(RepairRig.Character, RepairRig.Station);
+        var quotes = Assert.IsType<PyDict>(await CallShop(service, session, RepairRig.Station, "GetRepairQuotes", Ids(ids)));
+        var rows = quotes.Entries.Select(entry => Assert.Single(Assert.IsType<PyList>(entry.Value).Items)).ToArray();
+        Assert.Equal(ids.Length, rows.Length);
+        var payment = rows.Sum(row => Math.Ceiling(Field(row, "damage")) * Field(row, "costToRepairOneUnitOfDamage"));
+        await CallShop(service, session, RepairRig.Station, "RepairItemsInStation", Ids(ids), new PyReal(payment));
+        Assert.Equal(20000m - (decimal)Math.Round(payment, 2), await rig.IskAsync(RepairRig.Character));
+        Assert.Equal(1, await rig.JournalCountAsync(RepairService.RepairBillRefType, RepairRig.Character));
+        var after = Assert.IsType<PyDict>(await CallShop(service, session, RepairRig.Station, "GetRepairQuotes", Ids(ids)));
+        Assert.Equal(ids.Length, after.Entries.Count);
+        Assert.All(after.Entries, entry => Assert.Empty(Assert.IsType<PyList>(entry.Value).Items));
     }
 
     [RepairPgFact]

@@ -44,6 +44,20 @@ public sealed class SearchQueryServiceTests
     }
 
     [Theory]
+    [InlineData("リフタ")]
+    [InlineData("リフター")]
+    [InlineData("Rifter")]
+    public async Task Contract_item_search_returns_one_type_for_its_localized_names(string search)
+    {
+        var directory = new LookupSearchSources(_ => throw new NotSupportedException(), _ => throw new NotSupportedException(),
+            _ => throw new NotSupportedException(), _ => throw new NotSupportedException(),
+            Types: _ => Task.FromResult<IReadOnlyList<LookupType>>([new(587, "Rifter"), new(587, "リフター"), new(588, "Other")]));
+        var result = Assert.IsType<PyList>(await new SearchQueryService(directory).CallAsync(
+            Request(search, new PyList([new PyInt(10)]), method: "QuickQuery")));
+        Assert.Equal(new PyInt(587), Assert.Single(result.Items));
+    }
+
+    [Theory]
     [InlineData(1, "Depot Orbital", true)]
     [InlineData(1, "Dep", false)]
     [InlineData(2, "service\tDEPOT", true)]

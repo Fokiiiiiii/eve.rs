@@ -9,6 +9,8 @@ using Eve.Macho;
 public interface ILookupDirectory
 {
     ValueTask<IReadOnlyList<LookupCharacter>> CharactersAsync(CancellationToken cancellationToken);
+    ValueTask<IReadOnlyList<LookupCharacter>> CharacterCandidatesAsync(string[] terms, bool exact, CancellationToken cancellationToken) =>
+        CharactersAsync(cancellationToken);
     ValueTask<IReadOnlyList<LookupCorporation>> CorporationsAsync(CancellationToken cancellationToken);
     async ValueTask<IReadOnlyList<LookupCorporationName>> CorporationNamesAsync(CancellationToken cancellationToken) =>
         (await CorporationsAsync(cancellationToken).ConfigureAwait(false))

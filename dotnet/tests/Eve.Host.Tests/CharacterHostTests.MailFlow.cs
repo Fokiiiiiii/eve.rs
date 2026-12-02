@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 using Eve.Characters;
@@ -57,6 +58,35 @@ public sealed partial class CharacterHostTests
         Assert.True(current > deleted);
         var sync = await DispatchMailFlowAsync(dispatcher, session, "mailMgr", "SyncMail", new PyLong(deleted), new PyLong(deleted));
         Assert.Contains(Assert.IsType<PyList>(Field(sync, "newMail")).Items, row => Integer(Field(row, "messageID")) == current);
+    }
+
+    [PgFact]
+    public async Task Mailing_list_create_is_durable_without_reading_the_mail_table_back()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var owner = await rig.CreateCharacterAsync();
+        var session = OpenMailSession(rig, owner, 88_001);
+        var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        var reads = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.GetTagItem("db.query.text") is string sql &&
+                    sql.StartsWith("SELECT key, doc::text FROM", StringComparison.Ordinal) &&
+                    sql.Contains($"\"{rig.GameStoreSchema}\".\"mail\"", StringComparison.Ordinal))
+                    Interlocked.Increment(ref reads);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var id = Integer(await DispatchMailFlowAsync(dispatcher, session, "mailingListsMgr", "Create",
+            new PyWString("Test List"), new PyInt(1), new PyInt(1), new PyInt(0)));
+        Assert.Equal(0, reads);
+        var saved = await ReadGameStoreTableAsync(rig, "mail");
+        Assert.Equal(owner, saved["mailingLists"]![id.ToString()]!["ownerID"]!.GetValue<long>());
+        Assert.Equal(1, reads);
     }
 
     [PgFact]

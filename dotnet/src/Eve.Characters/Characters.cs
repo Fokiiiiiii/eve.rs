@@ -195,6 +195,23 @@ public sealed partial class PgCharacterStore
         return list;
     }
 
+    /// <summary>Lookup terms have already been folded to lowercase ASCII letters and digits by the caller.</summary>
+    public async Task<IReadOnlyList<Character>> FindNameCandidatesAsync(string[] terms, bool exact, CancellationToken cancellationToken = default)
+    {
+        if (terms.Length == 0) return [];
+        // Fold the display name as lookupSvc does, independently of the database locale.
+        // The Kelvin sign also lowercases to ASCII k under invariant casing.
+        const string key = """regexp_replace(lower(replace(coalesce(nullif(name, ''), 'Character ' || id), 'K', 'k') COLLATE "C"), '[^a-z0-9]', '', 'g')""";
+        var predicate = exact ? "= $1" : "LIKE ALL ($1)";
+        await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.characters WHERE {key} {predicate}");
+        command.Parameters.Add(new NpgsqlParameter { Value = exact ? terms[0] : terms.Select(term => $"%{term}%").ToArray() });
+        var rows = new List<Character>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            rows.Add(Read(reader));
+        return rows;
+    }
+
     public async Task<bool> SetGenderAsync(long characterId, int gender, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"UPDATE {_schema}.characters SET gender = $1 WHERE id = $2");

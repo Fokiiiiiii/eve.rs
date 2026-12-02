@@ -115,16 +115,7 @@ internal sealed partial class CharacterServicesComposition
         if (!result.Success)
             throw new InvalidOperationException($"Could not persist mailing list {listId}: {result.ErrorMsg}");
 
-        for (var attempt = 0; attempt < 500; attempt++)
-        {
-            await mailCache.FlushTableAsync("mail", cancellationToken);
-            var persisted = await mailStore.LoadTableAsync("mail", createIfMissing: false, cancellationToken);
-            if ((persisted["mailingLists"] as JsonObject)?[key] is JsonObject actual &&
-                JsonNode.DeepEquals(actual, row))
-                return;
-            await Task.Delay(10, cancellationToken);
-        }
-        throw new TimeoutException($"Mailing list {listId} was not durable after its GameStore flush.");
+        await mailCache.FlushTableAndWaitAsync("mail", cancellationToken);
     }
 
     private Task MailingLists()

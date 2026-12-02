@@ -45,8 +45,6 @@ public sealed class PersistenceCharMgrReadModel(
 {
 
     private readonly SemaphoreSlim _updateGate = new(1, 1);
-    private const string DefaultFoldersLabel = "S:Folders";
-    private const string DefaultFoldersNote = "1::F::0::Main|";
 
     public ValueTask<IReadOnlyList<PyValue>> ReadRecentShipKillmailPageAsync(
         long characterId, int num, long beforeKillId, CancellationToken cancellationToken) =>

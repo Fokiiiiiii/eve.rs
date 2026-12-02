@@ -332,7 +332,7 @@ All `billMgr` reads, automatic-pay settings calls and bill payments consume 10 u
 
 ## Character note RPC text bounds (2026-10-20)
 
-V24.01 `eve/client/script/ui/shared/neocom/notepad.py:85-140,157-185` loads the virtual `S:Folders` note ID and calls `charMgr.EditOwnerNote` when saving its folder layout. EveJS 261028.1 `server/src/services/character/characterNoteState.js:337-379` ignores edits for missing note IDs. eve.rs materializes the matching virtual folder note on first edit so the client’s saved folder layout survives reload; this is an intentional client-compatibility difference from current EveJS behavior.
+The client (`eve/client/script/ui/shared/neocom/notepad.py:112-134,158-180`) creates a localized default folder when no `S:Folders` setting exists. It adds the setting on first save and edits the stored notes on later saves. eve.rs returns only saved notes; it does not insert the English folder name used by EveJS (`server/src/services/character/characterNoteState.js:26-27,279-282`). Previously saved layouts keep their original names.
 
 `charMgr.AddOwnerNote` and `EditOwnerNote` cap owner-note labels at 82 characters and bodies at the V24.01 notepad counter limit of 3,900 characters; `SetNote` refuses item notes above the client's 5,000-character save slice. Over-limit direct RPC calls receive named refusals before personal data persistence. The focused CharacterInfo regression verifies refusal and unchanged stored note values.
 
@@ -5603,6 +5603,10 @@ The V24 `ship.SelfDestruct` and `ship.AbortSelfDestruct` bound calls now require
 ## Skill service bulk and arithmetic bounds (2026-10-20)
 
 `InjectSkillIntoBrain` and `ExtractSkills` refuse more than 500 raw entries before transactional item or skill changes. The shared skill numeric parser rejects non-finite and out-of-range real IDs; duplicate requested extraction points saturate at Int64 maximum before calculation, and both `GetDiminishedSpFromInjectors` and `InjectSkillpoints` cap the combined trained and free points at 80 million before addition, where marginal awards have reached their final tier. These checks preserve the V24.01 successful client flow and reject oversized or overflowing payloads. `SkillServiceTests.Skill_bulk_item_operations_refuse_more_than_500_raw_entries_before_mutation` covers both refusals, `SkillServiceTests.Injector_diminishing_total_saturates_without_overflowing_authoritative_point_balances` covers near-Int64 cumulative balances, and the extraction success regression exercises duplicate point aggregation near the integer limit. `SplitSkillInjector` refuses a quantity whose three-for-one output would exceed Int64 before inventory mutation; `SkillServiceTests.Splitting_an_oversized_skill_injector_stack_refuses_before_mutation` verifies that the original stack remains unchanged.
+
+## Insurance cancellation and open ship information
+
+EveJS cancels without a notification (`insuranceRuntime.js:1373-1381`). The client refreshes its insurance window after cancellation (`base_insurance.py:395-403`), but the separate ship overview fetches the new contract on `OnShipInsured` (`panelOverview.py:194-203,326-328`). eve.rs sends that event without arguments after the successful cancellation reply. A failed or repeated cancellation does not send it.
 
 ## Insurance ship identifier validation (2026-10-20)
 

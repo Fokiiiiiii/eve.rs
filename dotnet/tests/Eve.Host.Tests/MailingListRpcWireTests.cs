@@ -23,7 +23,12 @@ public partial class HostServerTests
                 ["members"] = new System.Text.Json.Nodes.JsonObject { [characterId.ToString()] = 3 },
             },
         };
-        var service = new MailingListService(_ => ValueTask.FromResult<System.Text.Json.Nodes.JsonObject?>(state));
+        var service = CharacterServicesComposition.CreateMailingListService((table, path) =>
+        {
+            Assert.Equal("mail", table);
+            Assert.Equal("/mailingLists", path);
+            return new Eve.GameStore.ReadResult(true, null, state);
+        });
         Start(strictRpc: true, configure: registry => registry.Register(service),
             sessionOpened: session => session.Set("charid", new PyLong(characterId)));
         var (front, open) = await OpenFrontAsync();

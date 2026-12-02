@@ -311,6 +311,7 @@ public partial class HostServerTests
         var cancel = await Bound(oid, 15, "UnInsureShip", Args(new PyLong(InsuranceWireShipId)), version);
         Assert.Equal(MachoMessage.CallRsp, Decode(cancel).Type);
         Assert.Same(PyNone.Instance, Result(MarshalCodec.Decode(cancel.Payload)));
+        await AssertInsuranceNotification();
         Assert.Same(PyNone.Instance, Result(MarshalCodec.Decode(
             (await Bound(oid, 16, "GetContractForShip", Args(new PyLong(InsuranceWireShipId)), version)).Payload)));
         Assert.Empty(Assert.IsType<PyList>(Result(MarshalCodec.Decode(

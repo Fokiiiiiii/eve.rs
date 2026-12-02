@@ -343,11 +343,9 @@ public partial class HostServerTests
         Assert.Empty(Assert.IsType<PyList>(PersonalWireField(PersonalWireField(contacts, "addresses"), "lines")).Items);
 
         var folderLabels = Assert.IsType<PyObject>(await CallOverHostAfterQueuedNotifications(front, open, 8, "charMgr", "GetOwnerNoteLabels", Py.Tuple([])));
-        var virtualFolder = Assert.IsType<PyList>(Assert.Single(Assert.IsType<PyList>(PersonalWireField(folderLabels, "lines")).Items));
-        var folderId = virtualFolder.Items[0];
-        Assert.Equal("S:Folders", T(virtualFolder.Items[1]));
-        Assert.Equal(PyNone.Instance, await CallOverHostAfterQueuedNotifications(front, open, 9, "charMgr", "EditOwnerNote",
-            Py.Tuple(folderId, new PyStr("S:Folders"), new PyStr("2::F::0::Projects|"))));
+        Assert.Empty(Assert.IsType<PyList>(PersonalWireField(folderLabels, "lines")).Items);
+        var folderId = Assert.IsType<PyInt>(await CallOverHostAfterQueuedNotifications(front, open, 9, "charMgr", "AddOwnerNote",
+            Py.Tuple(new PyStr("S:Folders"), new PyStr("2::F::0::Projects|"))));
         var folderRows = Assert.IsType<PyList>(await CallOverHostAfterQueuedNotifications(front, open, 10, "charMgr", "GetOwnerNote", Py.Tuple(folderId)));
         Assert.Equal("2::F::0::Projects|", T(PersonalWireField(Assert.Single(folderRows.Items), "note")));
 

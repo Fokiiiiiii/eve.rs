@@ -155,15 +155,19 @@ internal sealed partial class CharacterServicesComposition
                 await foundations.Events.PublishAsync("notification.interaction",
                     new { characterId, referenceId }, cancellationToken: ct);
         }, notificationMgr.MutateAsync),
-        new MailingListService(
-            async ct =>
-            {
-                var mailState = await ReadGameStoreTableAsync("mail", ct);
-                return mailState["mailingLists"] as JsonObject;
-            },
-            mutateMailingList),
+        CreateMailingListService(mailCache.Read, mutateMailingList),
     ];
 }
+
+    internal static MailingListService CreateMailingListService(
+        Func<string, string?, ReadResult> read, MailingListMutationCallback? mutate = null) =>
+        new(_ =>
+        {
+            var result = read("mail", "/mailingLists");
+            if (!result.Success && result.ErrorMsg != "ENTRY_NOT_FOUND")
+                throw new InvalidOperationException($"Could not read mailing lists: {result.ErrorMsg}");
+            return ValueTask.FromResult(result.Data as JsonObject);
+        }, mutate);
 
     private async Task<MailboxMutationResult> MutateMailboxAsync(
         MailboxMutationRequest request,

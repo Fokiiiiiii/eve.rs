@@ -541,9 +541,11 @@ private readonly IInsuranceWriteModel? _writeModel;
         var result = await WriteModel("InsCouldNotFindItem").UnInsureShipAsync(
             new InsuranceCancellationCommand(actor, shipId, Py.FileTimeFromUnixMs(_nowUnixMs())),
             call.Cancellation);
-        return result.Status == InsuranceMutationStatus.Applied
-            ? PyNone.Instance
-            : throw Eve.Services.MachoErrors.ThrowUserError("InsCouldNotFindItem");
+        if (result.Status != InsuranceMutationStatus.Applied)
+            throw Eve.Services.MachoErrors.ThrowUserError("InsCouldNotFindItem");
+
+        call.Session.AfterResponse(() => call.Session.SendNotification("OnShipInsured", "clientID"));
+        return PyNone.Instance;
     }
 
     /// <summary>Called by the authoritative ship-loss path; not exposed as a client RPC.</summary>

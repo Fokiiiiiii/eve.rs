@@ -10,6 +10,25 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
+    public async Task Notepad_lists_only_saved_folder_settings_and_preserves_their_text()
+    {
+        var data = CharMgrPersonalData.Empty;
+        var service = new CharMgrService(null!, null!, null!, null!, null!, null!,
+            readPersonalData: (_, _) => ValueTask.FromResult<CharMgrPersonalData?>(data));
+        var session = new ClientSession { CharacterId = 1 };
+        var labels = new ServiceCall { Session = session, Method = "GetOwnerNoteLabels", Args = [] };
+        var note = new ServiceCall { Session = session, Method = "GetOwnerNote", Args = [new PyInt(1)] };
+
+        Assert.Equal(Py.Rowset(["noteID", "label"], []), await service.GetOwnerNoteLabels(labels));
+        const string layout = "1::F::0::My folders|";
+        data = data with { OwnerNotes = [new CharMgrOwnerNote(1, "S:Folders", layout)] };
+        Assert.Equal(Py.Rowset(["noteID", "label"], [new PyList([new PyInt(1), new PyStr("S:Folders")])]),
+            await service.GetOwnerNoteLabels(labels));
+        Assert.Equal(new PyList([Py.KeyVal(("noteID", new PyInt(1)), ("label", new PyStr("S:Folders")),
+            ("note", new PyStr(layout)))]), await service.GetOwnerNote(note));
+    }
+
+    [Fact]
     public async Task Char_mgr_client_read_shapes_match_the_registered_host_wire_contract()
     {
         const long characterId = 900101;
@@ -54,13 +73,9 @@ public partial class HostServerTests
         Assert.Equal(["noteID", "label"], Assert.IsType<PyList>(ClientReadField(labelFields, "header")).Items.Select(JsSemantics.StringValue));
         Assert.Equal(new PyToken("util.Row"), ClientReadField(labelFields, "RowClass"));
         var labelRows = Assert.IsType<PyList>(ClientReadField(labelFields, "lines"));
-        Assert.Equal(2, labelRows.Items.Count);
-        var noteLabelRow = Assert.IsType<PyList>(Assert.Single(labelRows.Items.OfType<PyList>(),
-            row => JsSemantics.StringValue(row.Items[1]) == "N:Wire note"));
+        var noteLabelRow = Assert.IsType<PyList>(Assert.Single(labelRows.Items));
+        Assert.Equal("N:Wire note", JsSemantics.StringValue(noteLabelRow.Items[1]));
         Assert.Equal(new PyInt(7001), noteLabelRow.Items[0]);
-        var foldersLabelRow = Assert.IsType<PyList>(Assert.Single(labelRows.Items.OfType<PyList>(),
-            row => JsSemantics.StringValue(row.Items[1]) == "S:Folders"));
-        Assert.Equal(new PyInt(1), foldersLabelRow.Items[0]);
 
         Assert.Equal(new PyInt(1), await CallOverHost(
             front, open, 2, "charMgr", "GetPaperdollState", Py.Tuple([])));

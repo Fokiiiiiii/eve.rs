@@ -811,14 +811,13 @@ public class CharMgrTests
         Assert.Equal(
             Py.Rowset(["noteID", "label"], [
                 new PyList([Id(4), new PyStr("Personal")]),
-                new PyList([Id(5), new PyStr("S:Folders")]),
             ]),
             await Ask(second, "GetOwnerNoteLabels"));
         Assert.Equal(
             new PyList([Py.KeyVal(
                 ("noteID", Id(5)),
-                ("label", new PyStr("S:Folders")),
-                ("note", new PyStr("1::F::0::Main|")))]),
+                ("label", new PyStr("")),
+                ("note", new PyStr("")))]),
             await Ask(second, "GetOwnerNote", Id(5)));
         Assert.Equal(new PyStr(""), await Ask(second, "GetNote", Id(4001)));
     }
@@ -1208,7 +1207,7 @@ public class CharMgrTests
     }
 
     [PgFact]
-    public async Task Social_and_note_reads_keep_the_Evejs_empty_contract()
+    public async Task Empty_note_settings_leave_default_folder_creation_to_the_client()
     {
         await using var rig = await Rig.CreateAsync();
         var id = await rig.MakeAsync("Ann Lee");
@@ -1217,13 +1216,13 @@ public class CharMgrTests
 
         Assert.Equal(new PyDict([]), await Ask("GetLabels"));
         Assert.Equal(
-            Py.Rowset(["noteID", "label"], [new PyList([Id(1), new PyStr("S:Folders")])]),
+            Py.Rowset(["noteID", "label"], []),
             await Ask("GetOwnerNoteLabels"));
         Assert.Equal(
             new PyList([Py.KeyVal(
                 ("noteID", Id(1)),
-                ("label", new PyStr("S:Folders")),
-                ("note", new PyStr("1::F::0::Main|")))]),
+                ("label", new PyStr("")),
+                ("note", new PyStr("")))]),
             await Ask("GetOwnerNote", Id(1)));
         Assert.Equal(
             new PyList([Py.KeyVal(

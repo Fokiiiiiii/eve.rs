@@ -856,41 +856,13 @@ public sealed partial class CharMgrService(
         return None;
     }
 
-    /// <summary>The reference exposes its default notes folder for a bound character.</summary>
-    private static CharMgrOwnerNote? DefaultFoldersNote(CharMgrPersonalData data)
-    {
-        if (data.OwnerNotes.Any(note => note.Label == "S:Folders"))
-        {
-            return null;
-        }
-
-        var usedIds = data.OwnerNotes.Select(note => note.NoteId).ToHashSet();
-        var noteId = data.NextOwnerNoteId is > 0 ? data.NextOwnerNoteId.Value : 1;
-        while (usedIds.Contains(noteId) && noteId < long.MaxValue)
-        {
-            noteId++;
-        }
-
-        return usedIds.Contains(noteId)
-            ? null
-            : new CharMgrOwnerNote(noteId, "S:Folders", "1::F::0::Main|");
-    }
-
     [Method("GetOwnerNoteLabels")]
     public async ValueTask<PyValue> GetOwnerNoteLabels(ServiceCall call)
     {
         var data = await ReadPersonalDataAsync(call);
-        var notes = data.OwnerNotes
+        var rows = data.OwnerNotes
             .Where(note => note.NoteId > 0)
             .OrderBy(note => note.NoteId)
-            .ToList();
-        if (call.Session.CharacterId is > 0 && DefaultFoldersNote(data) is { } defaultFolders)
-        {
-            notes.Add(defaultFolders);
-            notes.Sort((left, right) => left.NoteId.CompareTo(right.NoteId));
-        }
-
-        var rows = notes
             .Select(note => (PyValue)new PyList([new PyInt(note.NoteId), new PyStr(note.Label ?? "")]))
             .ToArray();
         return Py.Rowset(["noteID", "label"], rows);
@@ -903,11 +875,6 @@ public sealed partial class CharMgrService(
         var noteId = IdOf(call.Arg(0)) ?? 0;
         var data = await ReadPersonalDataAsync(call);
         var note = data.OwnerNotes.FirstOrDefault(entry => entry.NoteId == noteId);
-        if (note is null && call.Session.CharacterId is > 0 && DefaultFoldersNote(data) is { } defaultFolders &&
-            defaultFolders.NoteId == noteId)
-        {
-            note = defaultFolders;
-        }
 
         return new PyList([Py.KeyVal(
             ("noteID", new PyInt(noteId)),
@@ -1129,48 +1096,17 @@ public sealed partial class CharMgrService(
         {
             var notes = data.OwnerNotes.ToList();
             var index = notes.FindIndex(note => note.NoteId == noteId);
-            if (noteId <= 0)
+            if (noteId <= 0 || index < 0)
             {
                 return data;
             }
-
-            var previous = index >= 0
-                ? notes[index]
-                : DefaultFoldersNote(data) is { } defaultFolders && defaultFolders.NoteId == noteId
-                    ? defaultFolders
-                    : null;
-            if (previous is null)
-            {
-                return data;
-            }
-            var updated = previous with
+            var previous = notes[index];
+            notes[index] = previous with
             {
                 Label = label ?? previous.Label,
                 Note = noteText ?? previous.Note,
             };
-            if (index >= 0)
-                notes[index] = updated;
-            else
-                notes.Add(updated);
-            var nextNoteId = data.NextOwnerNoteId;
-            if (index < 0 && noteId < long.MaxValue && (nextNoteId is null || nextNoteId <= noteId))
-                nextNoteId = noteId + 1;
-            if (previous.Label == "S:Folders" && updated.Label != "S:Folders" &&
-                !notes.Any(note => note.Label == "S:Folders"))
-            {
-                var foldersId = NextOwnerNoteId(data, notes);
-                if (foldersId > 0)
-                {
-                    notes.Add(new CharMgrOwnerNote(foldersId, "S:Folders", "1::F::0::Main|"));
-                    nextNoteId = foldersId + 1;
-                }
-            }
-
-            return data with
-            {
-                OwnerNotes = notes.OrderBy(note => note.NoteId).ToArray(),
-                NextOwnerNoteId = nextNoteId,
-            };
+            return data with { OwnerNotes = notes.OrderBy(note => note.NoteId).ToArray() };
         });
         return None;
     }
@@ -1207,30 +1143,8 @@ public sealed partial class CharMgrService(
                 return data;
             }
 
-            var existing = notes[index];
-            if (existing.Label == "S:Folders" &&
-                notes.Count(note => note.Label == "S:Folders") <= 1)
-            {
-                notes[index] = existing with { Note = "1::F::0::Main|" };
-                return data with { OwnerNotes = notes.ToArray() };
-            }
-
             notes.RemoveAt(index);
-            var nextNoteId = data.NextOwnerNoteId;
-            if (existing.Label == "S:Folders" && !notes.Any(note => note.Label == "S:Folders"))
-            {
-                var foldersId = NextOwnerNoteId(data, notes);
-                if (foldersId > 0)
-                {
-                    notes.Add(new CharMgrOwnerNote(foldersId, "S:Folders", "1::F::0::Main|"));
-                    nextNoteId = foldersId + 1;
-                }
-            }
-            return data with
-            {
-                OwnerNotes = notes.OrderBy(note => note.NoteId).ToArray(),
-                NextOwnerNoteId = nextNoteId,
-            };
+            return data with { OwnerNotes = notes.OrderBy(note => note.NoteId).ToArray() };
         });
         return None;
     }

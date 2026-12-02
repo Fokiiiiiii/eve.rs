@@ -47,6 +47,33 @@ public class StoreTests
     }
 
     [PgFact]
+    public async Task Faction_member_counts_group_direct_enlistment_and_corporations_without_deleted_pilots()
+    {
+        await using var s = await PgSchemas.CreateAsync();
+        const long corporation = 1000006, otherCorporation = 1000007, faction = 500001, otherFaction = 500002;
+        await Insert(s, Pilot("Fixture 1"));
+        var direct = await Insert(s, Pilot("Fixture 2"));
+        var external = await Insert(s, Pilot("Fixture 3") with { CorporationId = otherCorporation });
+        var deleted = await Insert(s, Pilot("Fixture 4"));
+        await using (var seed = s.Source.CreateCommand($"""
+            UPDATE {s.CharactersSchema}.characters SET direct_faction_id = {otherFaction} WHERE id = {direct};
+            UPDATE {s.CharactersSchema}.characters SET direct_faction_id = {faction} WHERE id = {external};
+            UPDATE {s.CharactersSchema}.characters SET deleted_at = now() WHERE id = {deleted};
+            """))
+            await seed.ExecuteNonQueryAsync();
+
+        var counts = await s.Characters.CountFactionMembershipsAsync([faction, otherFaction], [corporation]);
+        Assert.Equal(3, counts.Count);
+        Assert.Contains(((long?)corporation, (long?)null, 1L), counts);
+        Assert.Contains(((long?)corporation, (long?)otherFaction, 1L), counts);
+        Assert.Contains(((long?)null, (long?)faction, 1L), counts);
+        Assert.True(await s.ScalarAsync<bool>($"""
+            SELECT to_regclass('{s.CharactersSchema}.characters_live_corporation_idx') IS NOT NULL
+               AND to_regclass('{s.CharactersSchema}.characters_live_direct_faction_idx') IS NOT NULL
+            """));
+    }
+
+    [PgFact]
     public async Task An_account_sees_its_own_characters_oldest_first()
     {
         await using var s = await PgSchemas.CreateAsync();

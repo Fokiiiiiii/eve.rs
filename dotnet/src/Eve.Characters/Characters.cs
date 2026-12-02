@@ -332,27 +332,22 @@ public sealed partial class PgCharacterStore
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
-    /// <summary>
-    /// The members of a war faction: a character whose direct factional warfare enlistment is the faction, or, with none, whose corporation is one of
-    /// <paramref name="enlistedCorporationIds"/> (the corporations enlisted in the faction). Factional warfare statistics (facWarMgr FactionInfo).
-    /// </summary>
-    public async Task<long> CountWarFactionMembersAsync(long factionId, IReadOnlyList<long> enlistedCorporationIds, CancellationToken cancellationToken = default)
+    /// <summary>Counts only characters relevant to the faction warfare dashboard, retaining direct enlistment separately from corporation membership.</summary>
+    public async Task<IReadOnlyList<(long? CorporationId, long? DirectFactionId, long Count)>> CountFactionMembershipsAsync(
+        IReadOnlyList<long> factionIds, IReadOnlyList<long> corporationIds, CancellationToken cancellationToken = default)
     {
-        await using var command = _source.CreateCommand($"SELECT count(*) FROM {_schema}.characters WHERE deleted_at IS NULL AND (direct_faction_id = $1 OR (direct_faction_id IS NULL AND corporation_id = ANY($2)))");
-        command.Parameters.Add(new NpgsqlParameter { Value = factionId });
-        command.Parameters.Add(new NpgsqlParameter { Value = enlistedCorporationIds.ToArray() });
-        return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
-    }
-
-    /// <summary>The number of characters of each corporation of the list (a corporation with none is absent).</summary>
-    public async Task<IReadOnlyDictionary<long, long>> CountByCorporationAsync(IReadOnlyList<long> corporationIds, CancellationToken cancellationToken = default)
-    {
-        await using var command = _source.CreateCommand($"SELECT corporation_id, count(*) FROM {_schema}.characters WHERE deleted_at IS NULL AND corporation_id = ANY($1) GROUP BY corporation_id");
+        await using var command = _source.CreateCommand($"""
+            SELECT CASE WHEN corporation_id = ANY($1) THEN corporation_id END AS enlisted_corporation_id,
+                   direct_faction_id, count(*) FROM {_schema}.characters
+            WHERE deleted_at IS NULL AND (corporation_id = ANY($1) OR (direct_faction_id IS NOT NULL AND direct_faction_id = ANY($2)))
+            GROUP BY enlisted_corporation_id, direct_faction_id
+            """);
         command.Parameters.Add(new NpgsqlParameter { Value = corporationIds.ToArray() });
-        var counts = new Dictionary<long, long>();
+        command.Parameters.Add(new NpgsqlParameter { Value = factionIds.ToArray() });
+        var counts = new List<(long? CorporationId, long? DirectFactionId, long Count)>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            counts[reader.GetInt64(0)] = reader.GetInt64(1);
+            counts.Add((reader.IsDBNull(0) ? null : reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.GetInt64(2)));
         return counts;
     }
 

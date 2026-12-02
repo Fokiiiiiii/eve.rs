@@ -15,8 +15,10 @@ public interface IDungeonNpcSpawner
     /// <summary>
     /// Makes <paramref name="amount"/> NPCs rolled from <paramref name="selection"/> beside <paramref name="origin"/>. The answer lists the ships the simulation made; when fewer than
     /// <paramref name="amount"/> were made, or the simulation was not reachable, <see cref="DungeonSpawnResult.Error"/> says why.
+    /// If supplied, <paramref name="register"/> persists the batch's IDs before any of them are exposed to the simulation.
     /// </summary>
-    Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken);
+    Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken,
+        Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null);
 
     /// <summary>Whether any pilot is in space in the solar system.</summary>
     bool HasPilotsInSystem(int solarSystemId);
@@ -108,6 +110,7 @@ public sealed class DungeonWaveDirector
     private readonly Action<string>? _log;
     private readonly Func<DateTimeOffset> _clock;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<long, DateTimeOffset> _absentSince = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, byte> _restoring = new();
 
     /// <summary>
     /// How long a pilot may be out of the system before the dungeon ends. A logoff in space is an absence of the pilot's session, and a pilot
@@ -418,36 +421,25 @@ public sealed class DungeonWaveDirector
 
     private async Task RestoreWaveNpcsAsync(long instanceId, DungeonInstanceData data, CancellationToken cancellationToken)
     {
-        if (!_spawner.HasPilotsInSystem(data.SolarSystemId))
+        if (!_spawner.HasPilotsInSystem(data.SolarSystemId) || !_restoring.TryAdd(instanceId, 0))
             return;
 
-        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-
-        // A kill can arrive as soon as a replacement appears. Hold the wave table's write lock
-        // until the new IDs are committed, so the kill subscriber can find their rows.
-        await Sql.ExecuteAsync(connection, transaction, Q("LOCK TABLE {schema}.dungeon_wave_npcs IN SHARE ROW EXCLUSIVE MODE"), cancellationToken);
-        var missing = new List<(long ShipId, int WaveIndex)>();
-        await using (var command = Sql.Command(connection, transaction,
-            Q("SELECT ship_id, wave_index FROM {schema}.dungeon_wave_npcs WHERE instance_id = $1"), instanceId))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                var shipId = reader.GetInt64(0);
-                if (!_spawner.IsNpcTracked(data.SolarSystemId, shipId))
-                    missing.Add((shipId, reader.GetInt32(1)));
-            }
-        }
-        if (missing.Count == 0
-            || await _bus.HasUnprocessedAsync(connection, transaction, SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, long.MaxValue, cancellationToken)
-            || await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, NpcKilledTopic, long.MaxValue, cancellationToken)
-            || await _content.GetForUpdateAsync(connection, transaction, instanceId, cancellationToken) is not { State: "active" })
-            return;
-
-        var spawned = new List<long>();
         try
         {
+            var missing = new List<(long ShipId, int WaveIndex)>();
+            await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
+            await using (var command = Sql.Command(connection, null,
+                Q("SELECT ship_id, wave_index FROM {schema}.dungeon_wave_npcs WHERE instance_id = $1"), instanceId))
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    var shipId = reader.GetInt64(0);
+                    if (!_spawner.IsNpcTracked(data.SolarSystemId, shipId))
+                        missing.Add((shipId, reader.GetInt32(1)));
+                }
+            }
+
             foreach (var group in missing.GroupBy(npc => npc.WaveIndex))
             {
                 var wave = data.Waves.Single(wave => wave.WaveIndex == group.Key);
@@ -459,26 +451,40 @@ public sealed class DungeonWaveDirector
                 }
 
                 var oldIds = group.Select(npc => npc.ShipId).ToArray();
-                var result = await _spawner.SpawnAsync(data.SolarSystemId, data.Origin, selection, oldIds.Length, cancellationToken);
-                spawned.AddRange(result.ShipIds);
-                for (int i = 0; i < result.ShipIds.Count; i++)
-                {
-                    await Sql.ExecuteAsync(connection, transaction,
-                        Q("UPDATE {schema}.dungeon_wave_npcs SET ship_id = $1 WHERE ship_id = $2"),
-                        cancellationToken, result.ShipIds[i], oldIds[i]);
-                }
+                var result = await _spawner.SpawnAsync(data.SolarSystemId, data.Origin, selection, oldIds.Length, cancellationToken,
+                    (newIds, token) => RegisterRestoredNpcsAsync(instanceId, data.SolarSystemId, oldIds, newIds, token));
                 if (result.SceneUnavailable)
                     break;
                 if (result.Error is not null)
                     _log?.Invoke($"dungeon {instanceId} wave {group.Key} could not be fully restored: {result.Error}");
             }
-            await transaction.CommitAsync(cancellationToken);
         }
-        catch
+        finally
         {
-            _spawner.Remove(spawned);
-            throw;
+            _restoring.TryRemove(instanceId, out _);
         }
+    }
+
+    private async Task<bool> RegisterRestoredNpcsAsync(long instanceId, int systemId, long[] oldIds, IReadOnlyList<long> newIds, CancellationToken cancellationToken)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (newIds.Count != oldIds.Length || oldIds.Any(id => _spawner.IsNpcTracked(systemId, id))
+            || await _bus.HasUnprocessedAsync(connection, transaction, SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, long.MaxValue, cancellationToken)
+            || await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, NpcKilledTopic, long.MaxValue, cancellationToken))
+            return false;
+
+        var updated = await Sql.ExecuteAsync(connection, transaction, Q("""
+            UPDATE {schema}.dungeon_wave_npcs AS npc SET ship_id = replacement.new_id
+            FROM unnest($1::bigint[], $2::bigint[]) AS replacement(old_id, new_id)
+            WHERE npc.ship_id = replacement.old_id AND npc.instance_id = $3
+            """), cancellationToken, oldIds, newIds.ToArray(), instanceId);
+        if (updated != oldIds.Length || await _content.GetForUpdateAsync(connection, transaction, instanceId, cancellationToken) is not { State: "active" })
+            return false;
+
+        // A kill can arrive as soon as the simulation sees a replacement. Unspawned IDs remain eligible for the next sweep.
+        await transaction.CommitAsync(cancellationToken);
+        return true;
     }
 
     private async Task SweepAsync(JobContext context, CancellationToken cancellationToken)
@@ -515,6 +521,8 @@ public sealed class DungeonWaveDirector
         var removed = new List<long>();
         foreach (var (instanceId, shipIds) in withNpcs)
         {
+            if (_restoring.ContainsKey(instanceId))
+                continue;
             if (!abandoned.Contains(instanceId) && await _content.GetAsync(instanceId, cancellationToken) is { State: "active" } instance)
             {
                 if (instance.Data<DungeonInstanceData>() is { } data && _spawner.HasPilotsInSystem(data.SolarSystemId)

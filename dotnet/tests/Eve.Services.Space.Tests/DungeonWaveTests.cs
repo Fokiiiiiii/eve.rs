@@ -196,6 +196,43 @@ public sealed class DungeonWaveTests
     }
 
     [PgFact]
+    public async Task Restoration_tracks_immediate_kills_without_blocking_a_different_system()
+    {
+        await using var rig = await WaveRig.CreateAsync();
+        var restoring = await rig.Director.StartForSystemAsync(SystemId, Origin, 2173, "restore", DungeonWaveDirector.Lifetime);
+        var other = await rig.Director.StartForSystemAsync(SystemId + 1, Origin, 2173, "other", DungeonWaveDirector.Lifetime);
+        Assert.True(restoring.Started, restoring.Refusal);
+        Assert.True(other.Started, other.Refusal);
+        await rig.RunDueAndDeliverAsync();
+        var otherShip = rig.Spawner.ShipIn(SystemId + 1);
+        rig.Spawner.ForgetSystem = SystemId;
+        var appeared = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Spawner.OnRestored = async ships =>
+        {
+            appeared.TrySetResult(ships[0]);
+            await release.Task;
+        };
+        rig.Advance(DungeonWaveDirector.Sweep);
+        var sweep = rig.Scheduler.RunDueAsync();
+        try
+        {
+            var replacement = await appeared.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await rig.Bus.PublishAsync(DungeonWaveDirector.NpcKilledTopic, new { shipId = otherShip });
+            await rig.Bus.PublishAsync(DungeonWaveDirector.NpcKilledTopic, new { shipId = replacement });
+            await rig.Bus.PumpAsync(timeout.Token);
+            Assert.Equal(1d, Assert.Single(await rig.Content.ObjectivesOfAsync(other.InstanceId!.Value)).Progress);
+            Assert.Equal(1d, Assert.Single(await rig.Content.ObjectivesOfAsync(restoring.InstanceId!.Value)).Progress);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await sweep;
+        }
+    }
+
+    [PgFact]
     public async Task A_restart_keeps_the_wave_in_progress_and_does_not_spawn_it_again()
     {
         await using var rig = await WaveRig.CreateAsync();
@@ -427,15 +464,20 @@ public sealed class DungeonWaveTests
         public List<long> Removed { get; } = [];
 
         public bool Present { get; set; } = true;
+        public int? ForgetSystem { get; set; }
+        public Func<IReadOnlyList<long>, Task>? OnRestored { get; set; }
 
         private int _firstSceneBatch;
+        private readonly List<int> _systems = [];
 
         public void ForgetScene() => _firstSceneBatch = Batches.Count;
+
+        public long ShipIn(int systemId) => Batches[_systems.IndexOf(systemId)].Ships[0];
 
         public bool IsNpcTracked(int solarSystemId, long shipId)
         {
             lock (_gate)
-                return Batches.Skip(_firstSceneBatch).Any(batch => batch.Ships.Contains(shipId));
+                return ForgetSystem != solarSystemId && Batches.Skip(_firstSceneBatch).Any(batch => batch.Ships.Contains(shipId));
         }
 
         /// <summary>When set, each wave gets at most this many NPCs from the simulation.</summary>
@@ -443,21 +485,24 @@ public sealed class DungeonWaveTests
 
         public bool SceneUnavailable { get; set; }
 
-        public Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken)
+        public async Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount,
+            CancellationToken cancellationToken, Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null)
         {
+            var count = SceneUnavailable ? 1 : MakeAtMost is { } limit ? Math.Min(limit, amount) : amount;
+            List<long> ids;
+            lock (_gate)
+                ids = Enumerable.Range(0, register is null ? count : amount).Select(_ => ++_next).ToList();
+            if (register is not null && !await register(ids, cancellationToken))
+                return new([], null);
+            var ships = ids.Take(count).ToList();
             lock (_gate)
             {
-                if (SceneUnavailable)
-                {
-                    var partial = new[] { ++_next };
-                    Batches.Add((amount, selection.Name, partial));
-                    return Task.FromResult(new DungeonSpawnResult(partial, "NO_SCENE", SceneUnavailable: true));
-                }
-                var count = MakeAtMost is { } limit ? Math.Min(limit, amount) : amount;
-                var ships = Enumerable.Range(0, count).Select(_ => ++_next).ToList();
+                _systems.Add(solarSystemId);
                 Batches.Add((amount, selection.Name, ships));
-                return Task.FromResult(new DungeonSpawnResult(ships, count < amount ? "the simulation refused the rest" : null));
             }
+            if (register is not null && OnRestored is { } onRestored)
+                await onRestored(ships);
+            return new(ships, SceneUnavailable ? "NO_SCENE" : count < amount ? "the simulation refused the rest" : null, SceneUnavailable);
         }
 
         public bool HasPilotsInSystem(int solarSystemId) => Present;

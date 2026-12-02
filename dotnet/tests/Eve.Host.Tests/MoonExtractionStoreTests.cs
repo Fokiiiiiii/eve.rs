@@ -85,6 +85,25 @@ public sealed class MoonExtractionStoreTests
     }
 
     [PgFact]
+    public async Task Moon_id_allocation_does_not_wait_for_an_uncommitted_start_and_respects_imported_ids()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        Assert.Equal(4, await fixture.ImportAsync(LegacyTable()));
+        await using var first = await fixture.Source.OpenConnectionAsync();
+        await using var second = await fixture.Source.OpenConnectionAsync();
+        await using var firstTransaction = await first.BeginTransactionAsync();
+        await using var secondTransaction = await second.BeginTransactionAsync();
+        await using (var timeout = new NpgsqlCommand("SET LOCAL lock_timeout = '1s'", second, secondTransaction))
+            await timeout.ExecuteNonQueryAsync();
+        var withoutCalendar = await fixture.Store.NextIdsAsync(first, firstTransaction, addToCalendar: false);
+        var withCalendar = await fixture.Store.NextIdsAsync(second, secondTransaction, addToCalendar: true);
+        Assert.True(withoutCalendar.ExtractionId > 102);
+        Assert.True(withCalendar.ExtractionId > withoutCalendar.ExtractionId);
+        Assert.Equal(0L, withoutCalendar.EventId);
+        Assert.Equal(7655L, withCalendar.EventId);
+    }
+
+    [PgFact]
     public async Task A_second_import_adds_nothing_and_keeps_the_row_already_there()
     {
         await using var fixture = await Fixture.CreateAsync();

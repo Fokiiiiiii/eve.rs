@@ -10,6 +10,35 @@ namespace Eve.Host.Tests;
 
 public sealed class ContractReadModelTests
 {
+    [PgFact]
+    public async Task Login_notices_find_corporation_issues_by_corporation_even_when_another_member_issued_them()
+    {
+        var schema = $"contract_login_{Guid.NewGuid():N}";
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        try
+        {
+            await PersistenceContractReadModel.MigrateAsync(source, schema);
+            await using var seed = source.CreateCommand($"""
+                INSERT INTO {schema}.contract_records
+                    (contract_id, issuer_id, issuer_corporation_id, is_corporation_issued, contract_type,
+                     status, start_station_id, date_expired_filetime, created_at_filetime)
+                VALUES (1, 101, 200, true, 1, 0, 600, 99, 1),
+                       (2, 101, 300, true, 1, 0, 600, 99, 1),
+                       (3, 101, 200, false, 1, 0, 600, 99, 1);
+                """);
+            await seed.ExecuteNonQueryAsync();
+            var login = await new PersistenceContractReadModel(source, schema).GetLoginInfoAsync(100, 200, 0, 100, CancellationToken.None);
+            Assert.Equal(new ContractNeedsAttentionRow(1, 1), Assert.Single(login.NeedsAttention));
+            await using var index = source.CreateCommand($"SELECT to_regclass('{schema}.contract_records_corporation_issuer') IS NOT NULL");
+            Assert.Equal(true, await index.ExecuteScalarAsync());
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
     [Fact]
     public async Task Dismissed_contract_notifications_stay_hidden_after_reopening_the_read_model()
     {

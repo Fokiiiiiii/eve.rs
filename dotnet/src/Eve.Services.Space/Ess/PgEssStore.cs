@@ -17,9 +17,6 @@ public sealed record EssLinkRecord(string Id, long CharacterId, long ShipId, lon
 /// </summary>
 public sealed record EssHolder(bool InSystem, bool LinkableShip, double DistanceMeters, long ShipId);
 
-/// <summary>One taken amount: a Main Bank theft (<c>AtMs</c> the moment) or the reserve payouts of a character (summed, the last one's moment).</summary>
-public sealed record EssTheftRecord(long CharacterId, decimal Amount, long AtMs);
-
 /// <summary>The ESS of a solar system as the rules see it.</summary>
 public sealed record EssState(
     int SolarSystemId,
@@ -37,9 +34,7 @@ public sealed record EssState(
     int PulsesRemaining,
     long? ReserveOpenedMs,
     long? NextPulseMs,
-    IReadOnlySet<long> ReserveLinked,
-    IReadOnlyList<EssTheftRecord> MainThefts,
-    IReadOnlyList<EssTheftRecord> ReserveThefts);
+    IReadOnlySet<long> ReserveLinked);
 
 public enum EssEventKind
 {
@@ -463,7 +458,7 @@ public sealed class PgEssStore
                         walletBalances[new WalletAccount(link.CharacterId)] = adjustment.Balance;
                     await InsertTheftAsync(connection, transaction, systemId, "main", link.CharacterId, thiefPayout, nowMs, cancellationToken);
                 }
-                state = state with { MainValue = 0, MainLink = null, MainThefts = [.. state.MainThefts, new(link.CharacterId, thiefPayout, nowMs)] };
+                state = state with { MainValue = 0, MainLink = null };
                 events.Add(new EssEvent(EssEventKind.Theft, systemId, link.Id, link.CharacterId, thiefPayout, 0));
             }
         }
@@ -612,9 +607,7 @@ public sealed class PgEssStore
                 PulsesRemaining: reader.GetInt32(15),
                 ReserveOpenedMs: reader.IsDBNull(16) ? null : reader.GetInt64(16),
                 NextPulseMs: reader.IsDBNull(17) ? null : reader.GetInt64(17),
-                ReserveLinked: new HashSet<long>(),
-                MainThefts: [],
-                ReserveThefts: []);
+                ReserveLinked: new HashSet<long>());
         }
 
         var linked = new HashSet<long>();
@@ -627,31 +620,30 @@ public sealed class PgEssStore
             }
         }
 
-        var mainThefts = new List<EssTheftRecord>();
-        await using (var command = Command(
-            "SELECT character_id, amount, at_ms FROM {schema}.thefts WHERE solar_system_id = $1 AND bank = 'main' ORDER BY id DESC LIMIT 50", connection, transaction, systemId))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                mainThefts.Add(new EssTheftRecord(reader.GetInt64(0), reader.GetDecimal(1), reader.GetInt64(2)));
-            }
-        }
-        mainThefts.Reverse();
+        return state with { ReserveLinked = linked };
+    }
 
-        var reserveThefts = new List<EssTheftRecord>();
-        await using (var command = Command(
-            "SELECT character_id, SUM(amount), MAX(at_ms) FROM {schema}.thefts WHERE solar_system_id = $1 AND bank = 'reserve' GROUP BY character_id ORDER BY MAX(at_ms)",
-            connection, transaction, systemId))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+    /// <summary>Reads the bank's latest 50 display entries without loading the bank state or locking its row.</summary>
+    public async ValueTask<IReadOnlyList<PyValue>> ReadClientTheftsAsync(long systemId, bool reserve, CancellationToken cancellationToken)
+    {
+        if (systemId is < 1 or > int.MaxValue)
+            return [];
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(
+            "SELECT character_id, amount, at_ms FROM {schema}.thefts WHERE solar_system_id = $1 AND bank = $2 ORDER BY id DESC LIMIT 50",
+            connection, null, (int)systemId, reserve ? "reserve" : "main");
+        var rows = new List<PyValue>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                reserveThefts.Add(new EssTheftRecord(reader.GetInt64(0), reader.GetDecimal(1), reader.GetInt64(2)));
-            }
+            var character = ("characterID", Py.Number(reader.GetInt64(0)));
+            var amount = ("amount", Py.Number((double)reader.GetDecimal(1)));
+            rows.Add(reserve
+                ? Py.Dict(character, amount, ("lastTheft", Py.FileTimeLong(NpcBounty.Filetime(reader.GetInt64(2)))))
+                : Py.Dict(character, amount));
         }
-
-        return state with { ReserveLinked = linked, MainThefts = mainThefts, ReserveThefts = reserveThefts };
+        rows.Reverse();
+        return rows;
     }
 
     /// <summary>The state as the client's essMgr reads it (the payload of <c>GetDataForClientSolarSystem</c> and of the change notifications).</summary>
@@ -667,14 +659,7 @@ public sealed class PgEssStore
         ReserveBankLastPulseInitiatedFileTime: state.ReserveOpenedMs is { } opened ? NpcBounty.Filetime(opened) : null,
         ReserveBankPulsesRemaining: state.PulsesRemaining,
         ReserveBankPulsesTotal: state.PulsesTotal,
-        ReserveLinkedCharacterIds: state.ReserveLinked,
-        MainBankThefts: [.. state.MainThefts.Select(theft => (PyValue)Py.Dict(
-            ("characterID", Py.Number(theft.CharacterId)),
-            ("amount", Py.Number((double)theft.Amount))))],
-        ReserveBankThefts: [.. state.ReserveThefts.Select(theft => (PyValue)Py.Dict(
-            ("characterID", Py.Number(theft.CharacterId)),
-            ("amount", Py.Number((double)theft.Amount)),
-            ("lastTheft", Py.FileTimeLong(NpcBounty.Filetime(theft.AtMs)))))])
+        ReserveLinkedCharacterIds: state.ReserveLinked)
     {
         NextScheduledAutopaymentFileTime = NpcBounty.Filetime(state.NextPayoutMs),
         LastAutopaymentFileTime = NpcBounty.Filetime(state.NextPayoutMs - EssRules.AutoPayIntervalMs),

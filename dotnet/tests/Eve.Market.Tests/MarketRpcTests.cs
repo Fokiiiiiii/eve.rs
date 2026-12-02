@@ -708,6 +708,24 @@ public class MarketRpcTests
     }
 
     [PgFact]
+    public async Task Character_transactions_default_to_thirty_days_and_keep_an_explicit_earlier_date()
+    {
+        await using var r = await TradeRig.Create();
+        var actor = await r.Actor("Fixture 1", 100000m);
+        var seat = await SeatAsync(r, actor);
+        await r.Book.SeedNpcAsync([new("ask", Tritanium, false, 10, 100, 32767, MarketLocation.From(r.Station), r.Now)]);
+        await seat.Proxy.BuyMultipleItems(Call(seat.Session, "BuyMultipleItems", 1, new PyInt(r.Station.Id), new PyList([Line(Tritanium, 2, 10)]), PyBool.False));
+        var beforeOldFill = Py.FileTimeFromUnixMs(r.Now - 1);
+        r.Now += 1;
+        await seat.Proxy.BuyMultipleItems(Call(seat.Session, "BuyMultipleItems", 2, new PyInt(r.Station.Id), new PyList([Line(Tritanium, 3, 10)]), PyBool.False));
+        r.Now += 30L * 24 * 60 * 60 * 1000;
+        var recent = Assert.IsType<PyList>(Received(await seat.Proxy.CharGetTransactions(Call(seat.Session, "CharGetTransactions", 3, PyNone.Instance))));
+        Assert.Equal(3d, Num(Field(Fields(Assert.Single(recent.Items)), "quantity")));
+        var explicitDate = Assert.IsType<PyList>(Received(await seat.Proxy.CharGetTransactions(Call(seat.Session, "CharGetTransactions", 4, new PyLong(beforeOldFill)))));
+        Assert.Equal(2, explicitDate.Items.Count);
+    }
+
+    [PgFact]
     public async Task A_seller_sees_the_sale_in_its_own_transactions()
     {
         // The seller side of a fill: sellerID is the character, buyerID the NPC corporation that owns the station's bid.

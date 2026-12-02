@@ -407,10 +407,11 @@ public sealed class InsurgencyDirectorTests
     {
         private long _next = 4_400_000_000_000_000;
 
-        public Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken)
+        public async Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount,
+            CancellationToken cancellationToken, Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null)
         {
             var ships = Enumerable.Range(0, amount).Select(_ => ++_next).ToList();
-            return Task.FromResult(new DungeonSpawnResult(ships, null));
+            return register is null || await register(ships, cancellationToken) ? new(ships, null) : new([], null);
         }
 
         public bool HasPilotsInSystem(int solarSystemId) => true;

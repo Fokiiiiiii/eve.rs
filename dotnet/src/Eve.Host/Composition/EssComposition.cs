@@ -191,6 +191,7 @@ internal sealed partial class CharacterServicesComposition
     /// <summary>The essMgr calls: the state, the requests, what the other pilots of a system are told, and the weapon timer a link starts.</summary>
     private Eve.Services.Space.EssMgrCallbacks EssCallbacks() => new(
         ReadSystemStateAsync: ReadEssSystemAsync,
+        ReadTheftsAsync: (systemId, reserve, cancellationToken) => Ess.ReadClientTheftsAsync(systemId, reserve, cancellationToken),
         ExecuteAsync: async (request, cancellationToken) =>
         {
             var now = this.now();

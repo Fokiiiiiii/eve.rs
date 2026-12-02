@@ -153,10 +153,11 @@ public sealed class MoonExtractions
         var yieldMultiplier = profile.YieldMultiplier * rules.YieldMultiplier;
         var volume = YieldPerDayM3 * duration / 86_400 * yieldMultiplier;
         var ore = profile.Resources.ToDictionary(share => share.Key, share => share.Value * volume);
-        var (extractionId, eventId) = await _store.NextIdsAsync(connection, transaction, cancellationToken);
+        var (extractionId, eventId) = await _store.NextIdsAsync(connection, transaction, addToCalendar, cancellationToken);
         var extraction = new MoonExtraction(extractionId, structureId, profile.MoonId, structure.SolarSystemId, structure.OwnerCorporationId, now, chunkAvailable,
-            chunkAvailable + rules.AutoFractureDelayMs, duration, yieldMultiplier, addToCalendar ? eventId : 0, "active", 0, 0, 0, ore, now, 0, "", 0, rules.FieldDecayMs);
-        await _store.InsertExtractionAsync(connection, transaction, extraction, cancellationToken);
+            chunkAvailable + rules.AutoFractureDelayMs, duration, yieldMultiplier, eventId, "active", 0, 0, 0, ore, now, 0, "", 0, rules.FieldDecayMs);
+        if (await _store.InsertExtractionAsync(connection, transaction, extraction, cancellationToken) != 1)
+            throw new InvalidOperationException("An allocated moon extraction ID already exists.");
         await ScheduleAsync(connection, transaction, extraction, cancellationToken);
         await _events.PublishInTransactionAsync(connection, transaction, StartedTopic,
             new MoonExtractionStarted(extractionId, structureId, extraction.SolarSystemId, extraction.OwnerCorporationId, actorCharacterId), $"structure:{structureId}", cancellationToken);

@@ -30,9 +30,7 @@ public sealed record EssMgrSystemData(
     long? ReserveBankLastPulseInitiatedFileTime = null,
     int ReserveBankPulsesRemaining = 0,
     int ReserveBankPulsesTotal = 0,
-    IReadOnlySet<long>? ReserveLinkedCharacterIds = null,
-    IReadOnlyList<PyValue>? MainBankThefts = null,
-    IReadOnlyList<PyValue>? ReserveBankThefts = null)
+    IReadOnlySet<long>? ReserveLinkedCharacterIds = null)
 {
     /// <summary>The persisted deadline of the next Main Bank automatic payout, in the client's FILETIME units.</summary>
     public long NextScheduledAutopaymentFileTime { get; init; }
@@ -55,7 +53,8 @@ public sealed record EssMgrOperationResult(
 
 public sealed record EssMgrCallbacks(
     Func<long, CancellationToken, ValueTask<EssMgrSystemData?>>? ReadSystemStateAsync = null,
-    Func<EssMgrOperationRequest, CancellationToken, ValueTask<EssMgrOperationResult>>? ExecuteAsync = null);
+    Func<EssMgrOperationRequest, CancellationToken, ValueTask<EssMgrOperationResult>>? ExecuteAsync = null,
+    Func<long, bool, CancellationToken, ValueTask<IReadOnlyList<PyValue>>>? ReadTheftsAsync = null);
 
 [Service("essMgr")]
 public sealed partial class EssMgrService
@@ -106,19 +105,17 @@ public sealed partial class EssMgrService
         MutateAsync(call, EssMgrOperation.RequestUnlockReserveBank, NumberOrZero(call.Arg(0)));
 
     [Method("GetMainBankTheftsForClientSolarSystem")]
-    public async ValueTask<PyValue> GetMainBankTheftsForClientSolarSystem(ServiceCall call)
-    {
-        var systemId = call.Args.Count == 0 ? SessionSystemId(call.Session) : PositiveInteger(call.Arg(0));
-        var state = await ReadStateAsync(call, systemId).ConfigureAwait(false);
-        return new PyList(state?.MainBankThefts ?? []);
-    }
+    public ValueTask<PyValue> GetMainBankTheftsForClientSolarSystem(ServiceCall call) => ReadTheftsAsync(call, reserve: false);
 
     [Method("GetReserveBankTheftsForClientSolarSystem")]
-    public async ValueTask<PyValue> GetReserveBankTheftsForClientSolarSystem(ServiceCall call)
+    public ValueTask<PyValue> GetReserveBankTheftsForClientSolarSystem(ServiceCall call) => ReadTheftsAsync(call, reserve: true);
+
+    private async ValueTask<PyValue> ReadTheftsAsync(ServiceCall call, bool reserve)
     {
         var systemId = call.Args.Count == 0 ? SessionSystemId(call.Session) : PositiveInteger(call.Arg(0));
-        var state = await ReadStateAsync(call, systemId).ConfigureAwait(false);
-        return new PyList(state?.ReserveBankThefts ?? []);
+        return new PyList(systemId > 0 && _callbacks.ReadTheftsAsync is { } read
+            ? await read(systemId, reserve, call.Cancellation).ConfigureAwait(false)
+            : []);
     }
 
     private async ValueTask<EssMgrSystemData?> ReadStateAsync(ServiceCall call, long systemId)

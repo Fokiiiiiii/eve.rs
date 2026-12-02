@@ -13,7 +13,7 @@ public sealed record FacWarMgrCallbacks(
     Func<long, long?, long, CancellationToken, ValueTask<bool>> SaveCharacterAsync,
     Func<long, long, CancellationToken, ValueTask<double>> ReadStandingAsync,
     Func<long>? NowMs = null,
-    Func<long, IReadOnlyList<long>, CancellationToken, ValueTask<FwFactionMembers>>? FactionMembersAsync = null,
+    Func<IReadOnlyDictionary<long, IReadOnlyList<long>>, CancellationToken, ValueTask<IReadOnlyDictionary<long, FwFactionMembers>>>? FactionMembersAsync = null,
     Func<CancellationToken, ValueTask<IReadOnlyList<(long CorporationId, long AllianceId)>>>? AffiliationsAsync = null,
     Func<long, long, CancellationToken, ValueTask<bool>>? CanActAsCorporationDirectorAsync = null,
     Func<long, long, CancellationToken, ValueTask<bool>>? CanActAsAllianceExecutorDirectorAsync = null,
@@ -179,11 +179,14 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
     {
         var members = callbacks.FactionMembersAsync ?? throw new InvalidOperationException("the faction members are not wired");
         var systems = await factionWarfare.OccupiedSystemsAsync(cancellation);
+        var enlisted = new Dictionary<long, IReadOnlyList<long>>();
+        foreach (var faction in FwFactions.Occupiers)
+            enlisted[faction] = await CorporationsInFactionAsync(faction, now, cancellation);
+        var counts = await members(enlisted, cancellation);
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var faction in FwFactions.Occupiers)
         {
-            var corporations = await CorporationsInFactionAsync(faction, now, cancellation);
-            var count = await members(faction, corporations, cancellation);
+            var count = counts[faction];
             var held = systems.Count(system => system.OccupierId == faction);
             entries.Add(new KeyValuePair<PyValue, PyValue>(new PyInt(faction), Py.KeyVal(
                 ("totalMembersCount", new PyInt(count.Total)),

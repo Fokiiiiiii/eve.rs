@@ -48,6 +48,17 @@ public sealed class PgBountyStore
         return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
+    public async Task<IReadOnlyList<long>> ReserveNpcShipIdsAsync(int count, CancellationToken cancellationToken)
+    {
+        await using var command = _source.CreateCommand($"SELECT nextval('{_schema}.npc_ship_id_seq') FROM generate_series(1, $1)");
+        command.Parameters.AddWithValue(count);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new List<long>(count);
+        while (await reader.ReadAsync(cancellationToken))
+            ids.Add(reader.GetInt64(0));
+        return ids;
+    }
+
     private NpgsqlCommand Command(string sql, NpgsqlConnection connection, NpgsqlTransaction? transaction, params object[] values)
     {
         var command = new NpgsqlCommand(sql.Replace("{schema}", _schema), connection, transaction);

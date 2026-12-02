@@ -163,13 +163,26 @@ internal sealed partial class CharacterServicesComposition
     /// The members of a war faction for the faction statistics: the characters whose war faction it is, the members of its militia corporation, and the
     /// largest enlisted corporation's members (characters per corporation).
     /// </summary>
-    private async ValueTask<Eve.Services.Core.FwFactionMembers> FactionMembersAsync(long factionId, IReadOnlyList<long> enlisted, CancellationToken cancellationToken)
+    private async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.FwFactionMembers>> FactionMembersAsync(
+        IReadOnlyDictionary<long, IReadOnlyList<long>> enlisted, CancellationToken cancellationToken)
     {
-        var militia = FwFactions.MilitiaCorporationOf(factionId);
-        var total = await characters.CountWarFactionMembersAsync(factionId, enlisted, cancellationToken);
-        var counts = await characters.CountByCorporationAsync([.. enlisted, militia], cancellationToken);
-        long top = enlisted.Select(corporation => counts.GetValueOrDefault(corporation)).DefaultIfEmpty(0).Max();
-        return new Eve.Services.Core.FwFactionMembers(total, counts.GetValueOrDefault(militia), top);
+        var corps = enlisted.Values.SelectMany(ids => ids).Concat(enlisted.Keys.Select(FwFactions.MilitiaCorporationOf)).Distinct().ToArray();
+        var counts = await characters.CountFactionMembershipsAsync([.. enlisted.Keys], corps, cancellationToken);
+        var byCorporation = counts.Where(row => row.CorporationId.HasValue)
+            .GroupBy(row => row.CorporationId.GetValueOrDefault()).ToDictionary(group => group.Key, group => group.Sum(row => row.Count));
+        var byDirectFaction = counts.Where(row => row.DirectFactionId.HasValue)
+            .GroupBy(row => row.DirectFactionId.GetValueOrDefault()).ToDictionary(group => group.Key, group => group.Sum(row => row.Count));
+        var byCorporationWithoutDirect = counts.Where(row => row.CorporationId.HasValue && row.DirectFactionId is null)
+            .ToDictionary(row => row.CorporationId.GetValueOrDefault(), row => row.Count);
+        var results = new Dictionary<long, Eve.Services.Core.FwFactionMembers>();
+        foreach (var (faction, corporations) in enlisted)
+        {
+            var total = byDirectFaction.GetValueOrDefault(faction) + corporations.Distinct().Sum(corp => byCorporationWithoutDirect.GetValueOrDefault(corp));
+            var militia = byCorporation.GetValueOrDefault(FwFactions.MilitiaCorporationOf(faction));
+            var top = corporations.Select(corp => byCorporation.GetValueOrDefault(corp)).DefaultIfEmpty(0).Max();
+            results[faction] = new(total, militia, top);
+        }
+        return results;
     }
 
     /// <summary>The alliance affiliation of each corporation that is in an alliance now (the alliance statistics group the corporations by it).</summary>

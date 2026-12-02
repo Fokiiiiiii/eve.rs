@@ -63,11 +63,17 @@ public sealed class EssMgrServiceTests
     {
         var state = State();
         var requestedSystems = new List<long>();
+        var historyRequests = new List<(long System, bool Reserve)>();
         var service = new EssMgrService(new EssMgrCallbacks(
             (systemId, _) =>
             {
                 requestedSystems.Add(systemId);
                 return ValueTask.FromResult<EssMgrSystemData?>(state);
+            },
+            ReadTheftsAsync: (systemId, reserve, _) =>
+            {
+                historyRequests.Add((systemId, reserve));
+                return ValueTask.FromResult<IReadOnlyList<PyValue>>([new PyStr(reserve ? "reserve" : "main")]);
             }));
         var rpc = (IService)service;
         var session = Session();
@@ -100,12 +106,13 @@ public sealed class EssMgrServiceTests
 
         var mainHistory = Assert.IsType<PyList>(await Call(rpc, session, "GetMainBankTheftsForClientSolarSystem"));
         var reserveHistory = Assert.IsType<PyList>(await Call(rpc, session, "GetReserveBankTheftsForClientSolarSystem", new PyInt(SolarSystemId + 1)));
-        Assert.Equal(state.MainBankThefts, mainHistory.Items);
-        Assert.Equal(state.ReserveBankThefts, reserveHistory.Items);
+        Assert.Equal(new PyStr("main"), Assert.Single(mainHistory.Items));
+        Assert.Equal(new PyStr("reserve"), Assert.Single(reserveHistory.Items));
         Assert.Same(PyBool.True, await Call(rpc, session, "IsClientLinkedToReserveBank"));
         session.CharacterId = CharacterId + 100;
         Assert.Same(PyBool.False, await Call(rpc, session, "IsClientLinkedToReserveBank"));
-        Assert.Equal([SolarSystemId, SolarSystemId, SolarSystemId + 1, SolarSystemId, SolarSystemId], requestedSystems);
+        Assert.Equal([SolarSystemId, SolarSystemId, SolarSystemId], requestedSystems);
+        Assert.Equal([(SolarSystemId, false), (SolarSystemId + 1, true)], historyRequests);
     }
 
     [Fact]
@@ -163,9 +170,7 @@ public sealed class EssMgrServiceTests
         ReserveBankLastPulseInitiatedFileTime: 1337,
         ReserveBankPulsesRemaining: 3,
         ReserveBankPulsesTotal: 9,
-        ReserveLinkedCharacterIds: new HashSet<long> { CharacterId, CharacterId + 1 },
-        MainBankThefts: [new PyDict([new(new PyStr("bank"), new PyStr("main"))])],
-        ReserveBankThefts: [new PyDict([new(new PyStr("bank"), new PyStr("reserve"))])])
+        ReserveLinkedCharacterIds: new HashSet<long> { CharacterId, CharacterId + 1 })
     {
         NextScheduledAutopaymentFileTime = 3002,
         LastAutopaymentFileTime = 2002,

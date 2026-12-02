@@ -657,14 +657,19 @@ public sealed class IncursionDirectorTests
 
         public List<long> Removed { get; } = [];
 
-        public Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken)
+        public async Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount,
+            CancellationToken cancellationToken, Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null)
         {
+            List<long> ships;
+            lock (_gate)
+                ships = Enumerable.Range(0, amount).Select(_ => ++_next).ToList();
+            if (register is not null && !await register(ships, cancellationToken))
+                return new([], null);
             lock (_gate)
             {
-                var ships = Enumerable.Range(0, amount).Select(_ => ++_next).ToList();
                 Batches.Add((amount, selection.Name, ships));
-                return Task.FromResult(new DungeonSpawnResult(ships, null));
             }
+            return new(ships, null);
         }
 
         public bool HasPilotsInSystem(int solarSystemId) => true;

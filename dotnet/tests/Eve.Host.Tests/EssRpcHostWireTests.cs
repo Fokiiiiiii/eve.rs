@@ -21,15 +21,15 @@ public partial class HostServerTests
             MainBankLink: new EssMgrMainBankLink("link", characterId, 1001, 2002),
             ReserveBankPulsesRemaining: 2,
             ReserveBankPulsesTotal: 9,
-            ReserveLinkedCharacterIds: new HashSet<long> { characterId },
-            MainBankThefts: [new PyStr("main-theft")],
-            ReserveBankThefts: [new PyStr("reserve-theft")]);
+            ReserveLinkedCharacterIds: new HashSet<long> { characterId });
         var operations = new List<EssMgrOperationRequest>();
         var launchedItems = new List<(long Source, long Item)>();
         Eve.Services.ClientSession? openedSession = null;
         var essMgr = new EssMgrService(new EssMgrCallbacks(
             ReadSystemStateAsync: (requestedSystem, _) =>
                 ValueTask.FromResult(requestedSystem == systemId ? state : null),
+            ReadTheftsAsync: (requestedSystem, reserve, _) => ValueTask.FromResult<IReadOnlyList<PyValue>>(
+                requestedSystem == systemId ? [new PyStr(reserve ? "reserve-theft" : "main-theft")] : []),
             ExecuteAsync: (request, _) =>
             {
                 operations.Add(request);

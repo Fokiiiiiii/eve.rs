@@ -132,13 +132,28 @@ public sealed class MoonExtractionStore
         var added = 0;
         if (table["extractions"] is JsonObject extractions)
         {
+            await Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock(hashtext($1), hashtext('moon_extraction_import'))",
+                cancellationToken, _schema);
+            long maxExtractionId = 0, maxEventId = 0;
             foreach (var (_, node) in extractions)
             {
-                if (node is JsonObject row && ParseExtraction(row) is { } extraction)
+                if (node is JsonObject row && ParseExtraction(row) is { } extraction &&
+                    await InsertExtractionAsync(connection, transaction, extraction, cancellationToken) == 1)
                 {
-                    added += await InsertExtractionAsync(connection, transaction, extraction, cancellationToken);
+                    added++;
+                    maxExtractionId = Math.Max(maxExtractionId, extraction.ExtractionId);
+                    maxEventId = Math.Max(maxEventId, extraction.CalendarEventId);
                 }
             }
+            // The import may run after migration has seeded the sequences. Never rewind allocated IDs.
+            await Sql.ExecuteAsync(connection, transaction, Q("""
+                SELECT setval('{schema}.moon_extraction_id_seq', $1)
+                FROM {schema}.moon_extraction_id_seq WHERE $1 >= last_value;
+                """), cancellationToken, maxExtractionId);
+            await Sql.ExecuteAsync(connection, transaction, Q("""
+                SELECT setval('{schema}.moon_extraction_calendar_id_seq', $1)
+                FROM {schema}.moon_extraction_calendar_id_seq WHERE $1 >= last_value;
+                """), cancellationToken, maxEventId);
         }
         if (table["resourcesByStructureID"] is JsonObject profiles)
         {
@@ -153,14 +168,16 @@ public sealed class MoonExtractionStore
         return added;
     }
 
-    /// <summary>
-    /// The next extraction id and the next calendar event id (one past the highest ones). The advisory lock serialises the starts of every structure until the
-    /// caller's transaction ends, so two starts cannot take the same id.
-    /// </summary>
-    public async Task<(long ExtractionId, long EventId)> NextIdsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
+    /// <summary>Allocates an extraction ID and, when requested, a calendar ID. Only legacy imports exclude concurrent allocations.</summary>
+    public async Task<(long ExtractionId, long EventId)> NextIdsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, bool addToCalendar, CancellationToken cancellationToken = default)
     {
-        await Sql.ScalarAsync(connection, transaction, "SELECT pg_advisory_xact_lock(hashtext('structure_moon_extractions'))", cancellationToken);
-        await using var command = Sql.Command(connection, transaction, Q("SELECT COALESCE(MAX(extraction_id), 0) + 1, COALESCE(MAX(calendar_event_id), 0) + 1 FROM {schema}.structure_moon_extractions"));
+        await Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock_shared(hashtext($1), hashtext('moon_extraction_import'))",
+            cancellationToken, _schema);
+        await using var command = Sql.Command(connection, transaction, Q("""
+            SELECT nextval('{schema}.moon_extraction_id_seq'),
+                   CASE WHEN $1 THEN nextval('{schema}.moon_extraction_calendar_id_seq') ELSE 0 END
+            """), addToCalendar);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         await reader.ReadAsync(cancellationToken);
         return (reader.GetInt64(0), reader.GetInt64(1));

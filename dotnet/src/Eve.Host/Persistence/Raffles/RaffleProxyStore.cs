@@ -120,6 +120,7 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
             ALTER TABLE {_schema}.raffle_records ADD COLUMN IF NOT EXISTS escrow_location_id BIGINT NULL;
             ALTER TABLE {_schema}.raffle_records ALTER COLUMN escrow_location_id DROP NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS raffle_records_running_id ON {_schema}.raffle_records(running_id);
+            CREATE INDEX IF NOT EXISTS raffle_records_type_id ON {_schema}.raffle_records(type_id);
             CREATE TABLE IF NOT EXISTS {_schema}.raffle_tickets (
                 raffle_id BIGINT NOT NULL REFERENCES {_schema}.raffle_records(raffle_id),
                 ticket_number INTEGER NOT NULL,
@@ -352,49 +353,41 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
         }
         if (ReadField(data, "solar_system_id") is { } declaredSystem && declaredSystem is not PyNone && Integer(declaredSystem) != solarSystemId)
             throw new InvalidOperationException("ItemLocationError");
+        const int raffleTokenTypeId = 52568;
+        var prizeKey = typeId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var tokenKey = raffleTokenTypeId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var typeMetadata = new Dictionary<string, (int GroupId, int CategoryId, int MetaGroupId, bool DynamicType)>();
+        await using (var typeCommand = new NpgsqlCommand($"""
+            SELECT t.key, (t.doc->>'groupID')::integer, (g.doc->>'categoryID')::integer,
+                   COALESCE((t.doc->>'metaGroupID')::integer, 0), COALESCE((t.doc->>'isDynamicType')::boolean, false)
+            FROM {_sdeSchema}.types t
+            JOIN {_sdeSchema}.groups g ON g.key = t.doc->>'groupID'
+            WHERE t.key = ANY($1)
+            """, connection, transaction))
+        {
+            typeCommand.Parameters.AddWithValue(new[] { prizeKey, tokenKey });
+            await using var typeReader = await typeCommand.ExecuteReaderAsync(cancellationToken);
+            while (await typeReader.ReadAsync(cancellationToken))
+                typeMetadata.Add(typeReader.GetString(0), (typeReader.GetInt32(1), typeReader.GetInt32(2), typeReader.GetInt32(3), typeReader.GetBoolean(4)));
+        }
         var prize = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         var tokens = await items.LockAndGetAsync(connection, transaction, tokenId, cancellationToken);
         if (prize is null) throw new InvalidOperationException("ItemEscrowError");
         if (tokens is null) throw new InvalidOperationException("TokenPaymentError");
         if (prize.TypeId != typeId) throw new InvalidOperationException("TypeMismatchError");
-        if (tokens.TypeId != 52568) throw new InvalidOperationException("TokenTypeError");
+        if (tokens.TypeId != raffleTokenTypeId) throw new InvalidOperationException("TokenTypeError");
         if (prize.OwnerId != ownerId) throw new InvalidOperationException("ItemOwnerError");
         if (tokens.OwnerId != ownerId) throw new InvalidOperationException("TokenOwnerError");
-        if (prize.Id == tokens.Id || prize.TypeId == 52568) throw new InvalidOperationException("ItemTypeError");
+        if (prize.Id == tokens.Id || prize.TypeId == raffleTokenTypeId) throw new InvalidOperationException("ItemTypeError");
         if (prize.LocationId != stationId || locationId != stationId) throw new InvalidOperationException("ItemLocationError");
         if (tokens.LocationId != stationId || tokenLocationId != stationId) throw new InvalidOperationException("TokenLocationError");
         if (prize.Flag != ItemFlags.Hangar || (call.Session.GetInt("shipid") is { } activeShip && activeShip == prize.Id))
             throw new InvalidOperationException("ItemInventoryError");
         if (tokens.Flag != ItemFlags.Hangar || tokens.Singleton) throw new InvalidOperationException("TokenInventoryError");
         if (tokens.Quantity < requiredTokens) throw new InvalidOperationException("TokenAmountError");
-        int groupId, categoryId, metaGroupId;
-        bool dynamicType;
-        await using (var typeCommand = new NpgsqlCommand($"""
-            SELECT (t.doc->>'groupID')::integer, (g.doc->>'categoryID')::integer,
-                   COALESCE((t.doc->>'metaGroupID')::integer,0), COALESCE((t.doc->>'isDynamicType')::boolean,FALSE)
-            FROM {_sdeSchema}.types t
-            JOIN {_sdeSchema}.groups g ON (g.doc->>'_key')::integer=(t.doc->>'groupID')::integer
-            WHERE (t.doc->>'_key')::integer=$1
-            """, connection, transaction))
-        {
-            typeCommand.Parameters.AddWithValue(typeId);
-            await using var typeReader = await typeCommand.ExecuteReaderAsync(cancellationToken);
-            if (!await typeReader.ReadAsync(cancellationToken)) throw new InvalidOperationException("ItemTypeError");
-            groupId=typeReader.GetInt32(0); categoryId=typeReader.GetInt32(1); metaGroupId=typeReader.GetInt32(2); dynamicType=typeReader.GetBoolean(3);
-        }
-        int tokenGroupId, tokenCategoryId;
-        await using (var typeCommand = new NpgsqlCommand($"""
-            SELECT (t.doc->>'groupID')::integer, (g.doc->>'categoryID')::integer
-            FROM {_sdeSchema}.types t
-            JOIN {_sdeSchema}.groups g ON (g.doc->>'_key')::integer=(t.doc->>'groupID')::integer
-            WHERE (t.doc->>'_key')::integer=$1
-            """, connection, transaction))
-        {
-            typeCommand.Parameters.AddWithValue(tokens.TypeId);
-            await using var typeReader = await typeCommand.ExecuteReaderAsync(cancellationToken);
-            if (!await typeReader.ReadAsync(cancellationToken)) throw new InvalidOperationException("TokenTypeError");
-            tokenGroupId = typeReader.GetInt32(0); tokenCategoryId = typeReader.GetInt32(1);
-        }
+        if (!typeMetadata.TryGetValue(prizeKey, out var prizeType)) throw new InvalidOperationException("ItemTypeError");
+        if (!typeMetadata.TryGetValue(tokenKey, out var tokenType)) throw new InvalidOperationException("TokenTypeError");
+        var (groupId, categoryId, metaGroupId, dynamicType) = prizeType;
         var lists = await RaffleTypeListsAsync(connection, transaction, cancellationToken);
         if (IsInTypeList(lists[36], typeId, groupId, categoryId) ||
             IsInTypeList(lists[142], typeId, groupId, categoryId) || IsInTypeList(lists[133], typeId, groupId, categoryId))
@@ -431,7 +424,7 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
         var prizeRow = InventoryRow(escrowedPrize, groupId, categoryId);
         NotifyItemChangeForCharacterSafely(ownerId, call.Session, raffleId, prizeRow,
             new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(4), new PyInt(ItemFlags.Hangar))]));
-        var tokenRow = InventoryRow(tokens with { Quantity = remainingTokens }, tokenGroupId, tokenCategoryId);
+        var tokenRow = InventoryRow(tokens with { Quantity = remainingTokens }, tokenType.GroupId, tokenType.CategoryId);
         NotifyItemChangeForCharacterSafely(ownerId, call.Session, raffleId, tokenRow,
             new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(9), new PyInt(tokens.Quantity))]));
         return raffleId;
@@ -851,19 +844,29 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
 
     private async Task<PyValue> ReadTypeStatisticsAsync(int typeId, long nowUnixMs, CancellationToken cancellationToken)
     {
-        var active = new List<decimal>(); var historic = new List<decimal>();
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand($"SELECT ticket_price*ticket_count,status=6 AND expires_at_ms>$2 FROM {_schema}.raffle_records WHERE type_id=$1", connection);
+        // Prices are positive. Adding half the divisor before truncating rounds the average once, including exact ties.
+        await using var command = new NpgsqlCommand($"""
+            SELECT active, count(*), min(price), max(price), div(sum(price) + count(*)::numeric * 0.5, count(*))
+            FROM (
+                SELECT status = 6 AND expires_at_ms > $2 AS active, ticket_price * ticket_count AS price
+                FROM {_schema}.raffle_records WHERE type_id = $1
+            ) prices
+            GROUP BY active
+            """, connection);
         command.Parameters.AddWithValue(typeId); command.Parameters.AddWithValue(nowUnixMs);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        (long Count, double Min, double Max, double Average) historic = default, active = default;
         while (await reader.ReadAsync(cancellationToken))
-            (reader.GetBoolean(1) ? active : historic).Add(reader.GetDecimal(0));
-        static PyValue Stat(List<decimal> prices, bool avg = false) =>
-            new PyReal(prices.Count == 0 ? 0 : avg ? (double)decimal.Round(prices.Average(), 0, MidpointRounding.AwayFromZero) : (double)prices[0]);
-        return Py.KeyVal(("historic_count", new PyInt(historic.Count)), ("historic_min", Stat(historic.Order().ToList())),
-            ("historic_max", Stat(historic.OrderDescending().ToList())), ("historic_average", Stat(historic, true)),
-            ("active_count", new PyInt(active.Count)), ("active_min", Stat(active.Order().ToList())),
-            ("active_max", Stat(active.OrderDescending().ToList())), ("active_average", Stat(active, true)));
+        {
+            var stats = (reader.GetInt64(1), (double)reader.GetDecimal(2), (double)reader.GetDecimal(3), (double)reader.GetDecimal(4));
+            if (reader.GetBoolean(0)) active = stats;
+            else historic = stats;
+        }
+        return Py.KeyVal(("historic_count", new PyInt(historic.Count)), ("historic_min", new PyReal(historic.Min)),
+            ("historic_max", new PyReal(historic.Max)), ("historic_average", new PyReal(historic.Average)),
+            ("active_count", new PyInt(active.Count)), ("active_min", new PyReal(active.Min)),
+            ("active_max", new PyReal(active.Max)), ("active_average", new PyReal(active.Average)));
     }
 
     private async Task<bool?> IsAccountBannedAsync(long userId, CancellationToken cancellationToken)

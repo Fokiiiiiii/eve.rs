@@ -98,16 +98,13 @@ public partial class HostServerTests
                 SaveCharacterAsync: (_, _, _, _) => ValueTask.FromResult(false),
                 ReadStandingAsync: (_, _, _) => ValueTask.FromResult(0d),
                 NowMs: () => now,
-                FactionMembersAsync: (faction, enlisted, _) =>
+                FactionMembersAsync: (enlisted, _) =>
                 {
-                    if (faction == factionId)
-                    {
-                        Assert.Contains(corporationId, enlisted);
-                        Assert.Contains(alliedCorporationId, enlisted);
-                    }
-                    return ValueTask.FromResult(faction == factionId
-                        ? new FwFactionMembers(9, 2, 5)
-                        : new FwFactionMembers(0, 0, 0));
+                    Assert.Equal(4, enlisted.Count);
+                    Assert.Contains(corporationId, enlisted[factionId]);
+                    Assert.Contains(alliedCorporationId, enlisted[factionId]);
+                    return ValueTask.FromResult<IReadOnlyDictionary<long, FwFactionMembers>>(enlisted.Keys.ToDictionary(
+                        faction => faction, faction => faction == factionId ? new FwFactionMembers(9, 2, 5) : new FwFactionMembers(0, 0, 0)));
                 },
                 AffiliationsAsync: _ => ValueTask.FromResult<IReadOnlyList<(long CorporationId, long AllianceId)>>(
                     [(corporationId, allianceId), (alliedCorporationId, allianceId)]));

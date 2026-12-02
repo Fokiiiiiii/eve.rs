@@ -622,13 +622,16 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
 
     /// <summary>
     /// The character's transactions (EVE.js proxy 6582): the fills where the character's personal wallet bought or sold, newest first,
-    /// from the fromDate (a FILETIME; none is every fill).
+    /// from the fromDate (a FILETIME; none defaults to the last 30 days).
     /// </summary>
     [Method("CharGetTransactions")]
     public async ValueTask<PyValue> CharGetTransactions(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } actor) return Py.List();
-        var fills = await store.WalletFillsAsync(actor, 1000, FromDateMs(call.Arg(0)), call.Cancellation);
+        const long defaultWindowMs = 30L * 24 * 60 * 60 * 1000;
+        var fromDate = call.Arg(0);
+        var fromMs = fromDate is PyNone ? Math.Max(0, now() - defaultWindowMs) : FromDateMs(fromDate);
+        var fills = await store.WalletFillsAsync(actor, 1000, fromMs, call.Cancellation);
         return Py.List([.. fills.Select(fill => MarketWire.TransactionRow(fill, fill.BuyerWallet == actor))]);
     }
 

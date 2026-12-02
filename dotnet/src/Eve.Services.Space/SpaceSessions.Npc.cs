@@ -767,7 +767,8 @@ public sealed partial class SpaceSessions
         List<long>? shipIds = null,
         bool stationary = false,
         Action? sceneUnavailable = null,
-        bool allowUnpilotedScene = false)
+        bool allowUnpilotedScene = false,
+        IReadOnlyList<long>? reservedShipIds = null)
     {
         var composition = new List<(string Name, int Count)>();
         var unarmed = 0;
@@ -780,9 +781,9 @@ public sealed partial class SpaceSessions
             }
             var profile = profiles[index];
             var type = _statics.Type(profile.ShipTypeId)!;
-            var shipId = _bounties is { } npcStore
+            var shipId = reservedShipIds?[index] ?? (_bounties is { } npcStore
                 ? await npcStore.NextNpcShipIdAsync(cancellationToken)
-                : NpcIdBase + Interlocked.Increment(ref _npcs);
+                : NpcIdBase + Interlocked.Increment(ref _npcs));
             var weapon = NpcArmament.HullWeapon(type, shipId, _statics);
             var aggression = Math.Max(NpcArmament.AggressionRange(type, _statics), aggressionRangeOverride);
             var identity = new SimNpcIdentity(hostileResponseThreshold, NpcFriendlyThreshold, aggression, weapon is null ? [] : [weapon], null, HostWreck: NpcWrecks is not null, SelfRepairs: NpcArmament.SelfRepairsOf(type, _statics));

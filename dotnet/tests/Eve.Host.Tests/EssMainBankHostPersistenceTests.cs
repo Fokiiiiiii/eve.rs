@@ -50,7 +50,8 @@ public partial class HostServerTests
                         : null;
                     return state is null ? null : PgEssStore.ToClient(state);
                 },
-                ExecuteAsync: async (request, cancellationToken) => await store.ExecuteAsync(request, now, cancellationToken)));
+                ExecuteAsync: async (request, cancellationToken) => await store.ExecuteAsync(request, now, cancellationToken),
+                ReadTheftsAsync: store.ReadClientTheftsAsync));
             Eve.Services.ClientSession? openedSession = null;
             Start(
                 configure: registry =>

@@ -35,6 +35,32 @@ public sealed partial class CrimewatchKillRightHostTests
     private sealed record WireNotification(string Name, string IdType, PyValue[] Arguments);
 
     [PgFact]
+    public async Task Target_lookups_keep_private_rights_out_of_public_sales()
+    {
+        const long now = 1_900_000_000_000, target = 90000002, buyer = 90000003;
+        var schema = $"cw_target_{Guid.NewGuid():N}";
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        try
+        {
+            await PgCrimewatchStore.MigrateAsync(source, schema);
+            var store = new PgCrimewatchStore(source, schema);
+            var publicRight = await store.CreateKillRightAsync(90000001, target, 30000142, now);
+            Assert.NotNull(publicRight);
+            Assert.True(await store.SetKillRightSaleAsync(90000001, publicRight.Value, 0m, null, now));
+            Assert.NotNull(await store.CreateKillRightAsync(90000004, target, 30000142, now));
+            Assert.Equal(2, (await store.KillRightsForCharacterAsync(target, now)).Count);
+            Assert.Equal(publicRight.Value, Assert.Single(await store.AvailableKillRightsOnCharactersAsync([target], [buyer], now)).KillRightId);
+            await using var index = source.CreateCommand($"SELECT to_regclass('{schema}.kill_rights_active_target') IS NOT NULL");
+            Assert.Equal(true, await index.ExecuteScalarAsync());
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
     public async Task A_player_ship_loss_through_the_host_composition_consumes_only_the_matching_right_and_notifies_online_clients()
     {
         const long now = 1_900_000_000_000;

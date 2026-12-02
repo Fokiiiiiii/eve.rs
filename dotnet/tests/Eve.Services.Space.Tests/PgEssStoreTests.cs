@@ -330,7 +330,8 @@ public sealed class PgEssStoreTests
         Assert.Equal(320.32m, await rig.BalanceAsync(Thief));
         var state = (await rig.Ess.ReadAsync(Jita))!;
         Assert.Equal((0m, (EssLinkRecord?)null), (state.MainValue, state.MainLink));
-        Assert.Equal(Thief, Assert.Single(state.MainThefts).CharacterId);
+        var historyRow = Assert.IsType<PyDict>(Assert.Single(await rig.Ess.ReadClientTheftsAsync(Jita, false, CancellationToken.None)));
+        Assert.Contains(historyRow.Entries, entry => entry.Key == new PyStr("characterID") && entry.Value == Py.Number(Thief));
     }
 
     [PgFact]
@@ -403,6 +404,39 @@ public sealed class PgEssStoreTests
     }
 
     [PgFact]
+    public async Task Reserve_link_does_not_read_history_and_the_history_rpc_returns_the_latest_payouts()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, null, Now);
+        await rig.FundReserveAsync(Jita, 1000m);
+        Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.RequestUnlockReserveBank, Jita, Thief, keyTypeId: 57714), Now)).Succeeded);
+        await using (var seed = rig.Source.CreateCommand($"""
+            INSERT INTO {rig.EssSchema}.thefts (solar_system_id, bank, character_id, amount, at_ms)
+            SELECT {Jita}, 'reserve', {Thief}, n, {Now} + n FROM generate_series(1, 51) AS n;
+            """))
+            await seed.ExecuteNonQueryAsync();
+
+        await using var locker = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await locker.BeginTransactionAsync();
+        await using (var tableLock = new NpgsqlCommand($"LOCK TABLE {rig.EssSchema}.thefts IN ACCESS EXCLUSIVE MODE", locker, transaction))
+            await tableLock.ExecuteNonQueryAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Thief), Now, timeout.Token)).Succeeded);
+        await transaction.RollbackAsync();
+
+        var rpc = new EssMgrService(new(ReadTheftsAsync: rig.Ess.ReadClientTheftsAsync));
+        var session = new ClientSession();
+        session.Set("solarsystemid2", new PyInt(Jita));
+        var history = Assert.IsType<PyList>(await rpc.GetReserveBankTheftsForClientSolarSystem(
+            new ServiceCall { Session = session, Method = "GetReserveBankTheftsForClientSolarSystem", Args = [] }));
+        Assert.Equal(50, history.Items.Count);
+        Assert.DoesNotContain(history.Items, row => Assert.IsType<PyDict>(row).Entries.Any(entry =>
+            entry.Key == new PyStr("lastTheft") && entry.Value == Py.FileTimeLong(NpcBounty.Filetime(Now + 1))));
+        await using var count = rig.Source.CreateCommand($"SELECT count(*) FROM {rig.EssSchema}.thefts");
+        Assert.Equal(51L, await count.ExecuteScalarAsync());
+    }
+
+    [PgFact]
 public async Task Each_reserve_pulse_credits_the_linked_pilots_corporation_and_expires_after_its_key_duration()
 {
     await using var rig = await EssRig.CreateAsync();
@@ -424,7 +458,7 @@ public async Task Each_reserve_pulse_credits_the_linked_pilots_corporation_and_e
     Assert.Equal("ESS reserve bank payout", firstEntry.Reason);
     var afterFirstPulse = (await store.ReadAsync(Jita))!;
     Assert.Equal((999m, 14), (afterFirstPulse.ReserveValue, afterFirstPulse.PulsesRemaining));
-    Assert.Equal(2, afterFirstPulse.ReserveThefts.Count);
+    Assert.Equal(2, (await store.ReadClientTheftsAsync(Jita, true, CancellationToken.None)).Count);
 
     await store.TickAsync(Now + EssRules.PulseIntervalMs);
     Assert.Equal(1.00m, await rig.CorporationBalanceAsync(EssRig.LinkedCorporation));

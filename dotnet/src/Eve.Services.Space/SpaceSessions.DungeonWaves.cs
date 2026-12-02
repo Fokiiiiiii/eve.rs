@@ -11,7 +11,8 @@ public sealed partial class SpaceSessions
     /// Makes the NPCs of one wave beside <paramref name="origin"/> in the system: the selection rolled for <paramref name="amount"/> hulls that can be hurt, each spawned with the
     /// authority's profile and armament (<see cref="SpawnGroupAsync"/>). A refusal by the simulation stops the batch; the answer lists what was made.
     /// </summary>
-    public async Task<DungeonSpawnResult> SpawnDungeonWaveAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken)
+    public async Task<DungeonSpawnResult> SpawnDungeonWaveAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken,
+        Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null)
     {
         if (Npcs is not { } selector)
         {
@@ -27,12 +28,21 @@ public sealed partial class SpaceSessions
         {
             return new DungeonSpawnResult([], $"the NPCs of '{selection.Name}' could not be rolled: {plan.Error}");
         }
+        IReadOnlyList<long>? reservedIds = null;
+        if (register is not null)
+        {
+            reservedIds = _bounties is { } npcStore
+                ? await npcStore.ReserveNpcShipIdsAsync(plan.Profiles.Count, cancellationToken)
+                : Enumerable.Range(0, plan.Profiles.Count).Select(_ => NpcIdBase + Interlocked.Increment(ref _npcs)).ToArray();
+            if (!await register(reservedIds, cancellationToken))
+                return new DungeonSpawnResult([], null);
+        }
         var ships = new List<long>();
         var sceneUnavailable = false;
         try
         {
             await SpawnGroupAsync(plan.Profiles, new SpawnAnchor(solarSystemId, 0, origin), cancellationToken,
-                shipIds: ships, sceneUnavailable: () => sceneUnavailable = true);
+                shipIds: ships, sceneUnavailable: () => sceneUnavailable = true, reservedShipIds: reservedIds);
             return new DungeonSpawnResult(ships, sceneUnavailable ? "NO_SCENE" : null, sceneUnavailable);
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -75,8 +85,9 @@ public sealed partial class SpaceSessions
 /// <summary>The space as the dungeon waves see it (<see cref="IDungeonNpcSpawner"/>).</summary>
 public sealed class SpaceDungeonNpcs(SpaceSessions space) : IDungeonNpcSpawner
 {
-    public Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken) =>
-        space.SpawnDungeonWaveAsync(solarSystemId, origin, selection, amount, cancellationToken);
+    public Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken,
+        Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null) =>
+        space.SpawnDungeonWaveAsync(solarSystemId, origin, selection, amount, cancellationToken, register);
 
     public bool HasPilotsInSystem(int solarSystemId) => space.HasPilotsIn(solarSystemId);
 

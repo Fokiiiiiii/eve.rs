@@ -242,7 +242,11 @@ public sealed class PgCrimewatchStore
                   ADD COLUMN target_kind smallint NOT NULL CHECK (target_kind IN (0, 1));
               ALTER TABLE security_status_penalty_memory
                   ADD PRIMARY KEY (attacker_character_id, target_item_id, target_kind);
-          """)
+          """),
+        new Migration("0011_kill_right_target_index", """
+            CREATE INDEX kill_rights_active_target ON kill_rights (target_character_id, expires_at_ms)
+                WHERE used_at_ms IS NULL;
+            """),
     ];
 
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>

@@ -132,6 +132,11 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                 ADD COLUMN auction_accounting_level smallint NOT NULL DEFAULT 0
                     CHECK (auction_accounting_level BETWEEN 0 AND 5);
             """),
+        new Eve.Data.Migration("0011_contract_corporation_issuer_index", """
+            CREATE INDEX contract_records_corporation_issuer
+                ON contract_records (issuer_corporation_id, status, date_expired_filetime)
+                WHERE is_corporation_issued;
+            """),
     ];
 
     public static Task MigrateAsync(

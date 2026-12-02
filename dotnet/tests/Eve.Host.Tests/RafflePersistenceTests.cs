@@ -45,6 +45,55 @@ public sealed class RafflePersistenceTests
     private static PyValue Field(PyValue value, string name) => Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries
         .Single(pair => JsSemantics.StringValue(pair.Key) == name).Value;
 
+    [PgFact]
+    public async Task HyperNet_type_statistics_keep_expired_rows_and_round_the_average_away_from_zero()
+    {
+        var schema = $"rf_stats_{Guid.NewGuid():N}";
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var store = new RaffleProxyStore(source, new PgItemStore(source), new WalletTransactions(source), schema: schema, now: () => now);
+        ServiceCall CallStatistics(int typeId) => new()
+        {
+            Method = "GetActiveHistoricPrices",
+            Session = new ClientSession { CharacterId = 100 },
+            Args = [new PyInt(typeId)],
+        };
+        try
+        {
+            await store.MigrateAsync();
+            await using var seed = source.CreateCommand($"""
+                INSERT INTO {schema}.raffle_records
+                    (owner_id, item_id, type_id, location_id, ticket_count, ticket_price, created_at_ms, expires_at_ms, status)
+                VALUES (100, 1, 587, 600, 8, 125.01, $1, $1 + 60000, 6),
+                       (100, 2, 587, 600, 8, 125.02, $1, $1 + 60000, 6),
+                       (100, 3, 587, 600, 8, 150.00, $1, $1, 6),
+                       (100, 4, 587, 600, 8, 200.00, $1, $1 + 60000, 7),
+                       (100, 5, 588, 600, 8, 999.00, $1, $1 + 60000, 6),
+                       (100, 6, 587, 600, 8, 125.08, $1, $1 + 60000, 6),
+                       (100, 7, 587, 600, 8, 125.14, $1, $1 + 60000, 6);
+                """);
+            seed.Parameters.AddWithValue(now);
+            await seed.ExecuteNonQueryAsync();
+            var stats = await store.InvokeAsync("GetActiveHistoricPrices", CallStatistics(587), default);
+            Assert.Equal(new PyInt(4), Field(stats, "active_count"));
+            Assert.Equal(new PyReal(1000.08), Field(stats, "active_min"));
+            Assert.Equal(new PyReal(1001.12), Field(stats, "active_max"));
+            Assert.Equal(new PyReal(1001), Field(stats, "active_average"));
+            Assert.Equal(new PyInt(2), Field(stats, "historic_count"));
+            Assert.Equal(new PyReal(1400), Field(stats, "historic_average"));
+            var empty = await store.InvokeAsync("GetActiveHistoricPrices", CallStatistics(589), default);
+            Assert.Equal(new PyInt(0), Field(empty, "active_count"));
+            Assert.Equal(new PyReal(0), Field(empty, "historic_average"));
+            await using var index = source.CreateCommand($"SELECT to_regclass('{schema}.raffle_records_type_id') IS NOT NULL");
+            Assert.Equal(true, await index.ExecuteScalarAsync());
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
     [Fact]
     public async Task Migration_create_sellout_award_and_expiry_preserve_custody_and_money()
     {

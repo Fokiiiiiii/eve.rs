@@ -174,6 +174,15 @@ mod tests {
             !out.iter().any(|o| matches!(o, Out::Refused { .. })),
             "the warp to the gate is refused: {out:?}"
         );
+        // Stop can cancel alignment. Try to interrupt only after the ship has entered warp.
+        for _ in 0..15 {
+            now += TICKS_PER_SECOND;
+            scene.update_state(SESSION, now);
+            if scene.pilots[&SESSION].flight.as_ref().is_some_and(Flight::is_warping) {
+                break;
+            }
+        }
+        assert!(scene.pilots[&SESSION].flight.as_ref().is_some_and(Flight::is_warping));
         for command in [Command::Stop, Command::AlignTo { target_id: GATE }] {
             let interrupted = scene.command(SESSION, command, now);
             assert!(

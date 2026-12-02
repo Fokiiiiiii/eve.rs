@@ -27,6 +27,7 @@ from tests import dbseed
 from tests.runid import run_token
 from tests import test_login_to_character as base
 from tests.test_undock import STATION, UNDOCK, actions_of, arrive, number
+from tests.test_warp_arrival import ego_ball
 
 LIVE = os.environ.get("EVE_LIVE_HOST", "")
 SEEDED_STRUCTURE = 1040000000777  # the Astrahus the module seeds (its item id; the structure store's key)
@@ -46,6 +47,7 @@ CARGO_FLAG = 5  # the ship's cargo hold (CharacterShips ship-hold flags)
 DELIVERIES_FLAG = 173
 ASTRAHUS = 35832
 OBELISK = 20187  # the freighter has room for the control tower hull
+DESTINY_WARP_MODE = 3  # DSTBALL_WARP
 # a system where Upwell structures can be anchored (its pinned SDE record does not forbid category 65 or the Astrahus group): low security, not a
 # trade hub, one station and no asteroid belt. The selected anchor point is also checked against all pinned SDE placement balls.
 LEGAL_SYSTEM, LEGAL_STATION = 30000903, 60014062
@@ -379,6 +381,21 @@ def _ship_saw_warp_drop_warning(events: list, ship_id: int) -> bool:
                 return True
     return False
 
+
+def _wait_for_warp_drop(client, ballpark, ship_id: int) -> None:
+    events = timed_events(client, 150.0, until=lambda seen: _ship_saw_warp_drop_warning(seen, ship_id))
+    assert _ship_started_warp(events, ship_id), "the ship never started its warp"
+    assert _ship_saw_warp_drop_warning(events, ship_id), "the ship never received its warp-drop massless action"
+    # The warning precedes dropout. Wait for the ego ball to leave DSTBALL_WARP.
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        client.call_bound(ballpark, "UpdateStateRequest")
+        state = timed_events(client, 1.0)
+        if any(name == "SetState" for event in _named(state, "DoDestinyUpdate") for _, name, _ in actions_of(event)[0]):
+            if ego_ball(state, ship_id)[0] != DESTINY_WARP_MODE:
+                return
+    pytest.fail("the ship did not leave warp after its warp-drop warning")
+
 def test_a_docked_pilot_takes_control_of_the_structure_and_the_structure_names_it():
     """structureControl.TakeControl by a pilot docked in the structure (V24.01 structureControlService.js Handle_TakeControl, which returns
     None): the structure's pilot is the character from then on. The reference's assumeStructureControl changes the session's shipid to the
@@ -511,8 +528,8 @@ def test_a_director_anchors_an_astrahus_from_its_ship_in_a_legal_system_and_the_
     sovPlayerDeployment.js; the wiki's Anchoring structures): the Astrahus leaves the ship (the item is consumed), the structure is created in the
     corporation in its anchoring state (AnchorVulnerable) with its default profile, the simulation places it in the system (the pilot sees it in
     the ballpark), and the corporation's sessions hear OnStructureStateChanged. The pilot warps 5000 km from the station first (the free-space rule),
-    then verifies the V24 ballpark deployment conflict with the ship at 1.4 km before anchoring 100 km away. The anchor is retried while the ship is in
-    warp. The 5,000 km destination is outside the pinned SDE moon clearance; the former 2,000 km point was only 1,724,888 m from moon 40057788. Then
+    then verifies the V24 ballpark deployment conflict with the ship at 1.4 km before anchoring 100 km away.
+    The 5,000 km destination is outside the pinned SDE moon clearance; the former 2,000 km point was only 1,724,888 m from moon 40057788. Then
     the Director unanchors and cancels the unanchoring."""
     run = run_token()
     with base.connect(f"walk-anchor-ok-{run}") as client:
@@ -553,26 +570,15 @@ def test_a_director_anchors_an_astrahus_from_its_ship_in_a_legal_system_and_the_
             client.call_bound(ballpark[0], "CmdWarpToStuff", "position", (x + WARP_OFF, y, z), minRange=0)
         except p.MachoError as failure:
             pytest.fail(f"the warp was refused: {_refusal(failure)[0]}: {describe(failure.payload)}")
+        _wait_for_warp_drop(client, ballpark[0], ship_id)
         item = dbseed.new_item(ASTRAHUS, owner=character, location=ship_id, flag=CARGO_FLAG, singleton=True)
-        deadline = time.time() + 300
-        while True:
-            try:
-                client.call("structureDeployment", "Anchor", item, 1000.0, 1000.0, 0.0, None, "Live anchor", "", None, None, None)
-            except p.MachoError as failure:
-                label, text = _refusal(failure)
-                if label == "ShipInWarp" and time.time() <= deadline:
-                    # Stopping the warp clears the server-side warp refusal, as a pilot's stop does.
-                    client.call_bound(ballpark[0], "CmdStop")
-                    client.call_bound(ballpark[0], "UpdateStateRequest")
-                    timed_events(client, 3.0)
-                    continue
-                assert label == "CantDeployBlocked", f"the too-close placement was refused as {label}: {text}"
-                ship_type_id = int(dbseed.sql(f"select type_id from {dbseed.schema('INVENTORY')}.items where id = {ship_id}"))
-                assert (f"['typeID', {ship_type_id}]" in text or
-                        f"'typeID', {{'$long': {ship_type_id}}}" in text), text
-                break
-            else:
-                pytest.fail("the Astrahus was allowed within the live ship's deployment clearance")
+        label, text = _refused(lambda: client.call(
+            "structureDeployment", "Anchor", item, 1000.0, 1000.0, 0.0, None, "Live anchor", "", None, None, None
+        ))
+        assert label == "CantDeployBlocked", f"the too-close placement was refused as {label}: {text}"
+        ship_type_id = int(dbseed.sql(f"select type_id from {dbseed.schema('INVENTORY')}.items where id = {ship_id}"))
+        assert (f"['typeID', {ship_type_id}]" in text or
+                f"'typeID', {{'$long': {ship_type_id}}}" in text), text
         # V24's StructurePlacementEntity passes GetBallsAndItems into the deployment-conflict check; the live ship is a 5 km blocker.
         # EveJS's scene validator includes dynamic entities for the same check. At 100 km the ship clearance is satisfied.
         assert dbseed.sql(f"select count(*) from {dbseed.schema('INVENTORY')}.items where id = {item}") == "1", "the refused item was consumed"
@@ -721,25 +727,17 @@ def test_a_corporation_unanchors_and_scoops_its_control_tower():
         ballpark = client.call("beyonce", "MachoBindObject", LEGAL_SYSTEM, None)
         x, y, z = LEGAL_STATION_POSITION
         client.call_bound(ballpark[0], "CmdWarpToStuff", "position", (x + WARP_OFF, y, z), minRange=0)
-        warp_events = []
+        _wait_for_warp_drop(client, ballpark[0], ship_id)
         tower = dbseed.new_item(12235, owner=character, location=ship_id, flag=CARGO_FLAG, singleton=True)
-        deadline = time.time() + 300
-        while True:
-            try:
-                client.call_bound(ship[0], "Drop", [(tower, 1)], None, False)
-                break
-            except p.MachoError as failure:
-                if _refusal(failure)[0] != "ShipInWarp" or time.time() > deadline:
-                    pytest.fail(f"the tower drop was refused: {_refusal(failure)[0]}: {describe(failure.payload)}")
-            client.call_bound(ballpark[0], "CmdStop")
-            client.call_bound(ballpark[0], "UpdateStateRequest")
-            warp_events.extend(timed_events(client, 3.0))
+        try:
+            client.call_bound(ship[0], "Drop", [(tower, 1)], None, False)
+        except p.MachoError as failure:
+            pytest.fail(f"the tower drop was refused: {_refusal(failure)[0]}: {describe(failure.payload)}")
 
         # Drop can become legal on the first tick after warp exit, while the ship still has
         # substantial sublight velocity. Stop it before the nearby structure-management calls.
         client.call_bound(ballpark[0], "CmdStop")
-        client.call_bound(ballpark[0], "UpdateStateRequest")
-        warp_events.extend(timed_events(client, 2.0))
+        timed_events(client, 2.0)
 
         assert dbseed.sql(
             f"select count(*) from {dbseed.schema('SPACE')}.deployed "
@@ -773,7 +771,7 @@ def test_a_corporation_unanchors_and_scoops_its_control_tower():
         while time.time() < deadline and dbseed.sql(
             f"select count(*) from {dbseed.schema('SPACE')}.deployed where deployable_id = {tower}"
         ) != "0":
-            warp_events.extend(timed_events(client, 2.0))
+            timed_events(client, 2.0)
         assert dbseed.sql(f"select count(*) from {dbseed.schema('SPACE')}.deployed where deployable_id = {tower}") == "0"
         assert dbseed.sql(f"select count(*) from {dbseed.schema('SPACE')}.space_items where item_id = {tower}") == "1"
         item = dbseed.sql(
@@ -781,31 +779,14 @@ def test_a_corporation_unanchors_and_scoops_its_control_tower():
         )
         assert item == f"{corporation}|{LEGAL_SYSTEM}|0|evejs:structure-unanchor:hull:{tower}", item
 
-        # A ship can drift away while the unanchor timer completes. The sim's
-        # massless action is sent two seconds before warp drop; V24's autopilot
-        # waits for InWarp() to clear, then warps to an out-of-range target
-        # (minWarpDistance=150,000 m, end range 0) before it uses ShipApproach.
-        deadline = time.time() + 150
-        while not _ship_saw_warp_drop_warning(warp_events, ship_id) and time.time() < deadline:
-            warp_events.extend(timed_events(client, 2.0))
-        assert _ship_saw_warp_drop_warning(warp_events, ship_id), "the ship never received its warp-drop massless action"
-        timed_events(client, 2.5)
-        client.call_bound(ballpark[0], "UpdateStateRequest")
-        timed_events(client, 0.5)
+        # Make the return warp possible even if the stopped ship is still beside the hull.
+        client.call_bound(ballpark[0], "CmdWarpToStuff", "position", (x + 2 * WARP_OFF, y, z), minRange=0)
+        _wait_for_warp_drop(client, ballpark[0], ship_id)
         client.call_bound(ballpark[0], "CmdWarpToStuff", "item", tower, minRange=0)
-        return_warp_events = []
-        deadline = time.time() + 150
-        while not _ship_started_warp(return_warp_events, ship_id) and time.time() < deadline:
-            return_warp_events.extend(timed_events(client, 2.0))
-        assert _ship_started_warp(return_warp_events, ship_id), "the ship never started its warp to the unanchored hull"
-        deadline = time.time() + 150
-        while not _ship_saw_warp_drop_warning(return_warp_events, ship_id) and time.time() < deadline:
-            return_warp_events.extend(timed_events(client, 2.0))
-        assert _ship_saw_warp_drop_warning(return_warp_events, ship_id), "the ship never received the hull warp-drop action"
+        _wait_for_warp_drop(client, ballpark[0], ship_id)
         # The server's generic entity stop distance leaves the ship within the
         # V24 surface-distance scoop range, so navigation does not need a
         # FollowBall order after this warp.
-        timed_events(client, 2.5)
         deadline = time.time() + 90
         while True:
             try:

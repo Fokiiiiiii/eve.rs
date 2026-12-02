@@ -211,10 +211,12 @@ fn a_mended_ship_is_whole_and_says_what_changed() {
     );
     let changes = mended.attribute_changes();
     assert_eq!(changes.iter().map(|c| c.0).collect::<Vec<_>>(), [SHIELD_CHARGE, ARMOR_DAMAGE, HULL_DAMAGE]);
-    // the empty shield had recharged for a second from one point
-    assert!(changes[0].1 == 220.0 && changes[0].2 > 1.0 && changes[0].2 < 2.0, "{changes:?}");
-    assert_eq!(changes[1].1, 0.0);
-    assert_eq!(changes[2].1, 0.0);
+    // The client projects the old charge from the zero fraction sent after the hit.
+    let old_shield = 220.0 * (1.0 - (-1_000.0_f64 / 172_000.0).exp()).powi(2);
+    assert_eq!(changes[0].1, 220.0);
+    assert!((changes[0].2 - old_shield).abs() < 0.5e-6, "{changes:?}");
+    assert_eq!(changes[1], (ARMOR_DAMAGE, 0.0, 137.5));
+    assert_eq!(changes[2], (HULL_DAMAGE, 0.0, 201.25));
     // mended again there is nothing to say
     let again = health.restore(2 * SECOND);
     assert!(!again.changed && again.attribute_changes().is_empty());

@@ -2139,6 +2139,7 @@ public class AllianceTests
             var sourceBillId = sourceAttrs.GetProperty("billID").GetInt64();
             var sourceBill = Assert.Single(await rig.Store.AllianceBillsAsync(alliance.Id),
                 bill => bill.BillId == sourceBillId);
+            Assert.Equal(500_000_000m, sourceBill.AmountIsk);
 
             var worker = new Eve.Services.Corporations.AllianceWarInheritanceWorker(
                 rig.Source, rig.Store, rig.OfficeStore, relations, scheduler, () => rig.Now, sessions);
@@ -2184,6 +2185,7 @@ public class AllianceTests
             var renewedBill = Assert.Single(await rig.Store.PendingWarBillsAsync(),
                 bill => bill.DebtorId == alliance.Id);
             Assert.NotEqual(sourceBill.BillId, renewedBill.BillId);
+            Assert.Equal(sourceBill.AmountIsk, renewedBill.AmountIsk);
             Assert.Equal(sourceBill.DueFiletime + 6_048_000_000_000L, renewedBill.DueFiletime);
             var renewedWar = (await relations.GetAsync("war", alliance.Id, targetCorp.Id))!;
             Assert.Equal(renewedBill.BillId,

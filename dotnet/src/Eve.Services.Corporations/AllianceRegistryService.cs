@@ -1812,7 +1812,6 @@ public sealed class AllianceWarInheritanceWorker(
     private const string JobKind = "alliance-war-inheritance";
     private const string WarBillJobKind = "alliance-war-bill-due";
     private const int WarBillTypeId = 4;
-    private const long WarBillAmount = 100_000_000;
     private const long ConcordCorporationId = 1_000_125;
     private const long FiletimeEpochOffsetMs = 11_644_473_600_000L;
     private const long WeekFiletime = 7L * 24 * 60 * 60 * 10_000_000;
@@ -2140,7 +2139,7 @@ public sealed class AllianceWarInheritanceWorker(
                 var result = await store.CreateWarDeclarationAsync(
                     declaredById, actorId, againstId, warHqId,
                     sourceWar.TimeDeclaredFiletime, sourceWar.TimeStartedFiletime, due,
-                    WarBillTypeId, WarBillAmount, ConcordCorporationId, operationKey,
+                    WarBillTypeId, CorporationStore.WarDeclarationFeeIsk, ConcordCorporationId, operationKey,
                     (connection, transaction, billId, cancellationToken) =>
                         CreateInheritedRelationAsync(connection, transaction, job, sourceWar,
                             declaredById, againstId, warHqId, inheritedFinish, billId, operationKey, cancellationToken),
@@ -2156,7 +2155,7 @@ public sealed class AllianceWarInheritanceWorker(
                 throw new CorporationError("INHERITED_WAR_OWNER_NOT_FOUND");
             var inherited = await store.CreateInheritedAllianceWarAsync(
                 declaredById, againstId, warHqId, sourceWar.TimeDeclaredFiletime,
-                sourceWar.TimeStartedFiletime, due, WarBillTypeId, WarBillAmount,
+                sourceWar.TimeStartedFiletime, due, WarBillTypeId, CorporationStore.WarDeclarationFeeIsk,
                 ConcordCorporationId, operationKey,
                 (connection, transaction, billId, cancellationToken) =>
                     CreateInheritedRelationAsync(connection, transaction, job, sourceWar,

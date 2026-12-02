@@ -220,6 +220,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         {
             return true;
         }
+        if (rights is { LootFleetId: > 0 } && _space.FleetIdOfAsync is { } fleetOf &&
+            await fleetOf(characterId, cancellationToken) == rights.LootFleetId)
+        {
+            return true;
+        }
         return rights is { CorporationId: > 0 }
             && await _ships.CharacterAsync(characterId, cancellationToken) is { } pilot
             && rights.CorporationId == pilot.CorporationId;
@@ -299,10 +304,10 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     }
 
     private static bool IsAbandoned(SpaceItem? item) =>
-        item is { CharacterId: 0, CorporationId: 0, AllianceId: 0, WarFactionId: 0 };
+        item is { CharacterId: 0, CorporationId: 0, AllianceId: 0, WarFactionId: 0, LootFleetId: 0 };
 
     private static SpaceItem Abandon(SpaceItem item) =>
-        item with { CharacterId = 0, CorporationId = 0, AllianceId = 0, WarFactionId = 0 };
+        item with { CharacterId = 0, CorporationId = 0, AllianceId = 0, WarFactionId = 0, LootFleetId = 0 };
 
     /// <summary>Validates the whole request before releasing any loot rights; contents stay in their container.</summary>
     public async Task AbandonLootAsync(ClientSession session, IReadOnlyList<long> containerIds, CancellationToken cancellationToken)
@@ -813,7 +818,8 @@ private void OnReceived(SimMessage message)
             }
             var item = new SpaceItem(
                 wreck.WreckId, wreck.Scene.LocationId, wreck.Position, wreck.Direction, wreck.Radius, wreck.GroupId, wreck.LauncherId, wreck.Credit.CharacterId, wreck.Credit.CorporationId,
-                wreck.Credit.AllianceId, wreck.Credit.WarFactionId, _nowUnixMs() + (long)CanLifetime.TotalMilliseconds);
+                wreck.Credit.AllianceId, wreck.Credit.WarFactionId, _nowUnixMs() + (long)CanLifetime.TotalMilliseconds,
+                LootFleetId: wreck.LootFleetId);
             var saved = _abandonedLoot.ContainsKey(wreck.WreckId) ? Abandon(item) : item;
             await _spaceItems.SaveAsync(saved);
             if (_abandonedLoot.ContainsKey(wreck.WreckId) && !IsAbandoned(saved))
@@ -932,7 +938,7 @@ private void OnReceived(SimMessage message)
                         SimSceneKey.SolarSystem(system), item.ItemId, item.GroupId,
                         new SimWreckKind(stored.TypeId, stored.CustomName ?? type?.Name ?? "", type?.GraphicId ?? 0),
                         item.Position, item.Direction, item.Radius, item.LauncherId,
-                        new SimCredit(item.CharacterId, item.CorporationId, item.AllianceId, item.WarFactionId), empty)))
+                        new SimCredit(item.CharacterId, item.CorporationId, item.AllianceId, item.WarFactionId), empty, item.LootFleetId)))
                     {
                         _placed.TryRemove(item.ItemId, out _);
                         return;

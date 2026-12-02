@@ -26,6 +26,7 @@ fn read_wreck_placement(r: &mut Reader) -> Result<WreckPlacement, DecodeError> {
         launcher_id,
         credit,
         is_empty,
+        loot_fleet_id: r.i64()?,
     })
 }
 

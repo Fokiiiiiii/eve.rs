@@ -37,6 +37,7 @@ pub struct WreckKind {
 pub struct LootRights {
     pub character_id: i64,
     pub corporation_id: i64,
+    pub fleet_id: i64,
 }
 
 /// The pull of a tractor beam on a wreck or a can: the ship that pulls it, how far off it is held (metres from its surface) and the top speed the beam
@@ -188,7 +189,7 @@ impl Wreck {
             list([
                 id(self.rights.character_id),
                 id(self.rights.corporation_id),
-                Value::None,
+                if self.rights.fleet_id > 0 { id(self.rights.fleet_id) } else { Value::None },
                 Value::Bool(self.abandoned),
             ]),
         );
@@ -267,7 +268,7 @@ mod tests {
             corporation_id: 1_000_006,
             alliance_id: 0,
             war_faction_id: 500_001,
-            rights: LootRights { character_id: 140_000_393, corporation_id: 1_000_006 },
+            rights: LootRights { character_id: 140_000_393, corporation_id: 1_000_006, fleet_id: 0 },
             abandoned: false,
             launcher_id: 4_200_000_000_000_000,
             is_empty: true,
@@ -394,6 +395,14 @@ mod tests {
         );
         assert_eq!(value("isEmpty"), int(1));
         assert_eq!(value("launcherID"), id(4_200_000_000_000_000));
+    }
+
+    #[test]
+    fn wreck_slim_lists_the_loot_fleet_as_the_third_rights_entry() {
+        let mut wreck = recorded();
+        wreck.rights.fleet_id = 42;
+        let rights = list([id(140_000_393), id(1_000_006), id(42), Value::Bool(false)]);
+        assert!(wreck.slim_entries().contains(&("lootRights", rights)));
     }
 
     #[test]

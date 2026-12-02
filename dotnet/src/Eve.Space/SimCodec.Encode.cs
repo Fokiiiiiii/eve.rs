@@ -780,6 +780,7 @@ private static void WriteStructureDamageCorrelation(
         w.I64(m.LauncherId);
         WriteCredit(w, m.Credit);
         w.U8((byte)(m.IsEmpty ? 1 : 0));
+        w.I64(m.LootFleetId);
     }
 
     private static void WriteShip(Writer w, SimShip s)

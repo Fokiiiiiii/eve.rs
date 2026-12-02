@@ -116,6 +116,7 @@ public class NpcLootHostTests
         var (rig, character, session) = await InSpaceAsync();
         await using var _ = rig;
         var spawn = await SpawnAsync(rig, session);
+        rig.Space.FleetIdOfAsync = (_, _) => Task.FromResult<long?>(42);
         rig.Containers.Dispose();
 
         rig.Sim.Say(Destroyed(spawn, character.ShipId));
@@ -134,12 +135,57 @@ public class NpcLootHostTests
         var restored = Assert.Single(sim.Heard.OfType<SimPlaceWreck>());
         Assert.Equal(placed.WreckId, restored.WreckId);
         Assert.Equal(placed.Credit, restored.Credit);
+        Assert.Equal(42, restored.LootFleetId);
         Assert.Equal(placed.LauncherId, restored.LauncherId);
         Assert.Equal(Place, restored.Position);
         Assert.Equal(Facing, restored.Direction);
         Assert.Equal(47.0, restored.Radius);
         Assert.False(restored.IsEmpty);
         Assert.Single(await rig.Items.InContainerAsync(restored.WreckId));
+    }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_npc_wreck_allows_a_member_of_the_recorded_fleet_to_loot(bool takeAll)
+    {
+        var (rig, killer, session) = await InSpaceAsync();
+        await using var cleanup = rig;
+        var looter = await rig.NewCharacterAsync($"Test {Guid.NewGuid().ToString("N")[..8]}");
+        var killerCorporation = (await rig.Characters.GetAsync(killer.CharacterId))!.CorporationId;
+        await rig.Characters.SetCorporationAsync(looter.CharacterId, killerCorporation + 1);
+        var looterSession = await rig.SessionAsync(looter, 2);
+        var oid = await rig.BindShipAsync(looterSession);
+        await rig.ShipCallAsync(looterSession, "Undock", oid, new PyLong(looter.ShipId), PyBool.False);
+        await rig.BindBeyonceAsync(looterSession);
+        rig.Sim.MeasureAnswer = 100;
+        var store = rig.FleetStore;
+        var fleetId = await store.CreateAsync(killer.CharacterId);
+        rig.Space.FleetIdOfAsync = store.FleetIdForCharacterAsync;
+        var spawn = await SpawnAsync(rig, session);
+        rig.Sim.Say(Destroyed(spawn, killer.ShipId));
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimPlaceWreck>().Any());
+        var placed = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        var loot = Assert.Single(await rig.Items.InContainerAsync(placed.WreckId));
+        Assert.Equal(fleetId, placed.LootFleetId);
+
+        async Task TakeAsync()
+        {
+            if (takeAll)
+                Assert.True(await rig.Containers.MoveAllAsync(looterSession, [loot.Id], placed.WreckId,
+                    looter.ShipId, CancellationToken.None));
+            else
+                Assert.NotNull(await rig.Containers.MoveAsync(looterSession, loot.Id, placed.WreckId,
+                    looter.ShipId, null, CancellationToken.None));
+        }
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(TakeAsync);
+        Assert.Equal("SafetyActivated", error.Error.UserErrorMessage);
+        Assert.True(await store.InviteAsync(fleetId, killer.CharacterId, looter.CharacterId,
+            FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+        Assert.NotNull(await store.JoinAsync(fleetId, looter.CharacterId));
+        await TakeAsync();
+        Assert.Equal(looter.ShipId, (await rig.Items.GetAsync(loot.Id))!.LocationId);
     }
 
     [PgFact]

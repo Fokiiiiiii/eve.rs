@@ -12,6 +12,20 @@ internal static class FleetBroadcasts
         "HoldPosition", "Location", "TravelTo", "JumpBeacon", "Target", "HealTarget", "WarpTo",
         "AlignTo", "JumpTo"
     };
+
+    internal static bool ShouldReceive(FleetMemberSnapshot recipient, FleetMemberSnapshot sender, int scope)
+    {
+        if (scope == 3 || recipient.CharacterId == sender.CharacterId) return true;
+        if (scope == 2)
+            return sender.Role != FleetStore.Leader &&
+                   (recipient.Role == FleetStore.Leader ||
+                    sender.SquadId > 0 && recipient.Role != FleetStore.Member && recipient.WingId == sender.WingId);
+        if (scope == 1)
+            return sender.Role == FleetStore.Leader ||
+                   sender.SquadId > 0 && recipient.SquadId == sender.SquadId ||
+                   sender.Role == FleetStore.WingCommander && recipient.WingId == sender.WingId;
+        return false;
+    }
 }
 
 [Service("fleetObjectHandler")]
@@ -262,10 +276,10 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (FleetId(call) is not { } fleetId) return None;
         var before = await store.SnapshotAsync(fleetId, call.Cancellation);
         var characterId = CharacterId(call.Session);
-        FleetMemberSnapshot? member;
+        FleetArrival? arrival;
         try
         {
-            member = await store.JoinForObjectServiceAsync(fleetId, characterId, Number(call.Arg(0)), call.Cancellation);
+            arrival = await store.JoinForObjectServiceAsync(fleetId, characterId, Number(call.Arg(0)), call.Cancellation);
         }
         catch (FleetInviteTargetAlreadyInFleetException conflict)
         {
@@ -276,7 +290,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         {
             throw MachoErrors.ThrowUserError("FleetError");
         }
-        if (member is null)
+        if (arrival is null)
         {
             var current = await store.SnapshotAsync(fleetId, call.Cancellation);
             var advert = await store.ReadJoinAdvertPolicyAsync(fleetId, call.Session, call.Cancellation);
@@ -291,10 +305,12 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         var after = await store.SnapshotAsync(fleetId, call.Cancellation);
         if (before is not null) PublishJoinRequestChanges(before, after);
         call.Session.SendNotification("OnFleetRespawnPointsUpdate", "clientID", new PyList([]));
-        SetSession(call.Session, fleetId, member);
+        SetSession(call.Session, fleetId, arrival.Member);
         call.Session.SendNotification("OnFleetStateChange", "charid",
             Py.KeyVal([("targetTags", new PyDict([]))]));
-        if (before is not null) await PublishMemberChangesAsync(call.Session, fleetId, before, after, call.Cancellation);
+        await PublishMemberChangesAsync(call.Session, fleetId,
+            arrival.Roster.Where(candidate => candidate.CharacterId != characterId).ToArray(),
+            arrival.Roster, call.Cancellation);
         return PyBool.True;
     }
 
@@ -322,11 +338,11 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     public async ValueTask<PyValue> LeaveFleet(ServiceCall call)
     {
         if (FleetId(call) is not { } fleetId) return None;
-        var before = await store.SnapshotAsync(fleetId, call.Cancellation);
-        if (await store.LeaveAsync(fleetId, CharacterId(call.Session), call.Cancellation) is null) return None;
+        var characterId = CharacterId(call.Session);
+        if (await store.LeaveWithChangesAsync(fleetId, characterId, call.Cancellation) is not { } departure) return None;
         ClearSession(call.Session);
-        var after = await store.SnapshotAsync(fleetId, call.Cancellation);
-        if (before is not null) await PublishVoluntaryLeaveChangesAsync(call.Session, fleetId, before, after, call.Cancellation);
+        await PublishMemberChangesAsync(call.Session, fleetId, departure.Before, departure.After,
+            call.Cancellation, suppressLeaveNotificationForCharacterId: characterId);
         return None;
     }
 
@@ -334,10 +350,8 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     {
         var member = await store.MemberForCharacterAsync(characterId, cancellationToken);
         if (member is not { FleetId: > 0 }) return;
-        var before = await store.SnapshotAsync(member.FleetId, cancellationToken);
-        if (before is null || await store.LeaveAsync(member.FleetId, characterId, cancellationToken, sessionEnded: true) is null) return;
-        var after = await store.SnapshotAsync(member.FleetId, cancellationToken);
-        await PublishMemberChangesAsync(session, member.FleetId, before, after, cancellationToken,
+        if (await store.LeaveWithChangesAsync(member.FleetId, characterId, cancellationToken) is not { } departure) return;
+        await PublishMemberChangesAsync(session, member.FleetId, departure.Before, departure.After, cancellationToken,
             excludedCharacterId: characterId);
     }
 
@@ -549,7 +563,11 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         {
             var raw = call.Arg(0);
             var squadId = raw is PyNone ? null : Number(raw);
-            await store.SetAutoJoinSquadAsync(id, CharacterId(call.Session), squadId, call.Cancellation);
+            var (updated, previous) = await store.ChangeAutoJoinSquadAsync(id, CharacterId(call.Session), squadId, call.Cancellation);
+            if (updated && previous != squadId &&
+                await store.SnapshotAsync(id, call.Cancellation) is { } after)
+                NotifyFleetOptionsChanged(id, after with { AutoJoinSquadId = previous },
+                    after with { AutoJoinSquadId = squadId }, call.Session);
         }
         return None;
     }
@@ -868,7 +886,7 @@ public sealed partial class FleetObjectService
             ? await bubbleRecipients(call.Session, call.Cancellation) : null;
         foreach (var member in snapshot.Members)
         {
-            if (!ShouldReceiveBroadcast(member, sender, (int)scope.Value)) continue;
+            if (!FleetBroadcasts.ShouldReceive(member, sender, (int)scope.Value)) continue;
             var recipient = member.CharacterId == senderId
                 ? call.Session
                 : sessionForCharacter?.Invoke(member.CharacterId);
@@ -1004,20 +1022,6 @@ public sealed partial class FleetObjectService
         ("acceptsFleetRegroups", member.AcceptsFleetRegroups ? PyBool.True : PyBool.False)
     ]);
 
-    private static bool ShouldReceiveBroadcast(FleetMemberSnapshot recipient, FleetMemberSnapshot sender, int scope)
-    {
-        if (scope == 3 || recipient.CharacterId == sender.CharacterId) return true;
-        if (scope == 2)
-            return sender.Role != FleetStore.Leader &&
-                (recipient.Role == FleetStore.Leader ||
-                 sender.SquadId > 0 && recipient.Role != FleetStore.Member && recipient.WingId == sender.WingId);
-        if (scope == 1)
-            return sender.Role == FleetStore.Leader ||
-                sender.SquadId > 0 && recipient.SquadId == sender.SquadId ||
-                sender.Role == FleetStore.WingCommander && recipient.WingId == sender.WingId;
-        return false;
-    }
-
     private static bool? BooleanValue(PyValue value) => value switch
     {
         PyBool boolean => boolean.Value,
@@ -1050,17 +1054,27 @@ public sealed partial class FleetObjectService
         return skills;
     }
 
-    internal async Task PublishMemberChangesAsync(
+    internal Task PublishMemberChangesAsync(
         ClientSession issuer,
         long fleetId,
         FleetSnapshot before,
         FleetSnapshot? after,
         CancellationToken cancellationToken,
+        long? suppressLeaveNotificationForCharacterId = null) =>
+        PublishMemberChangesAsync(issuer, fleetId, before.Members, after?.Members ?? [], cancellationToken,
+            suppressLeaveNotificationForCharacterId);
+
+    private async Task PublishMemberChangesAsync(
+        ClientSession issuer,
+        long fleetId,
+        IReadOnlyList<FleetMemberSnapshot> before,
+        IReadOnlyList<FleetMemberSnapshot> after,
+        CancellationToken cancellationToken,
         long? suppressLeaveNotificationForCharacterId = null,
         long? excludedCharacterId = null)
     {
-        var oldMembers = before.Members.ToDictionary(member => member.CharacterId);
-        var newMembers = after?.Members.ToDictionary(member => member.CharacterId) ?? [];
+        var oldMembers = before.ToDictionary(member => member.CharacterId);
+        var newMembers = after.ToDictionary(member => member.CharacterId);
         ClientSession? LiveSession(long characterId)
         {
             if (characterId == excludedCharacterId) return null;
@@ -1070,7 +1084,7 @@ public sealed partial class FleetObjectService
 
         var recipients = new System.Collections.Generic.HashSet<ClientSession>();
         if (excludedCharacterId is null) recipients.Add(issuer);
-        foreach (var member in before.Members.Concat(after?.Members ?? []))
+        foreach (var member in before.Concat(after))
             if (LiveSession(member.CharacterId) is { } session)
                 recipients.Add(session);
 
@@ -1119,7 +1133,7 @@ public sealed partial class FleetObjectService
                         change.Old is null ? PyNone.Instance : MemberOptOutsValue(change.Old),
                         NullableLong(change.New.WingId), NullableLong(change.New.SquadId),
                         NullableInt(change.New.Role), NullableInt(change.New.Job), MemberOptOutsValue(change.New),
-                        after?.Members.Count == 1 ? PyBool.True : PyBool.False);
+                        after.Count == 1 ? PyBool.True : PyBool.False);
             }
         }
 

@@ -91,14 +91,11 @@ public sealed partial class SpaceContainers
         {
             return WorkOutcome.Refuse("FORCE_FIELD");
         }
-        var fleets = new Dictionary<long, long>();
-        foreach (var character in pilots.Values.Select(pilot => pilot.CharacterId ?? 0).Where(id => id > 0).Distinct())
-        {
-            if (_space.FleetIdOfAsync is { } fleetOf && await fleetOf(character, CancellationToken.None) is { } fleet)
-            {
-                fleets[character] = fleet;
-            }
-        }
+        var candidates = pilots.Values.Select(pilot => pilot.CharacterId ?? 0)
+            .Where(id => id > 0 && id != cycle.CharacterId).Distinct().ToArray();
+        var fleetMates = candidates.Length > 0 && _space.FleetMatesAmongAsync is { } lookup
+            ? await lookup(cycle.CharacterId, candidates, CancellationToken.None)
+            : null;
         var ships = pilots.Select(pair => new BurstShip(pair.Key, pair.Value.CharacterId ?? 0, 0)).ToList();
         // the simulation measured the reach (the ships in range), so the distance here is none: the host only decides which of them are the fleet's
         var reached = BurstRecipients.Resolve(
@@ -106,9 +103,9 @@ public sealed partial class SpaceContainers
             ships,
             Math.Max(0d, ship.World.Get(cycle.OwnerId, CommandBurstEffect.RangeAttribute)),
             _ => 0d,
-            (first, second) => fleets.TryGetValue(first, out var fleetOfFirst) && fleets.TryGetValue(second, out var fleetOfSecond) && fleetOfFirst == fleetOfSecond,
+            (_, candidate) => fleetMates?.Contains(candidate) == true,
             eligible: candidate => !shieldedShips.Contains(candidate.ShipId));
-        _log?.Invoke($"command burst cycle {cycle.CycleId} resolved: pilots [{string.Join(",", pilots.Keys)}]; fleet ids [{string.Join(",", fleets.Select(pair => $"{pair.Key}:{pair.Value}"))}]; reached [{string.Join(",", reached)}]");
+        _log?.Invoke($"command burst cycle {cycle.CycleId} resolved: pilots [{string.Join(",", pilots.Keys)}]; reached [{string.Join(",", reached)}]");
         foreach (var target in reached)
         {
             foreach (var (collection, value) in buffs)

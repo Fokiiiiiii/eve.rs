@@ -21,14 +21,13 @@ public sealed partial class FleetManagerService(
     [Method("ForceLeaveFleet")]
     public async ValueTask<PyValue> ForceLeaveFleet(ServiceCall call)
     {
-        var context = await ContextAsync(call);
-        if (context is null) return PyNone.Instance;
-        var (fleetId, before, _) = context.Value;
         var characterId = CharacterId(call.Session);
-        if (await store.LeaveAsync(fleetId, characterId, call.Cancellation) is null) return PyNone.Instance;
+        if (characterId <= 0 ||
+            await store.FleetIdForCharacterAsync(characterId, call.Cancellation) is not { } fleetId ||
+            await store.LeaveWithChangesAsync(fleetId, characterId, call.Cancellation) is not { } departure)
+            return PyNone.Instance;
         ClearSession(call.Session);
-        var after = await store.SnapshotAsync(fleetId, call.Cancellation);
-        PublishMemberChanges(call.Session, fleetId, before, after);
+        PublishMemberChanges(call.Session, fleetId, departure.Before, departure.After);
         return PyNone.Instance;
     }
 
@@ -115,7 +114,7 @@ public sealed partial class FleetManagerService(
             ? await bubbleRecipients(call.Session, call.Cancellation) : null;
         foreach (var member in snapshot.Members)
         {
-            if (!ShouldReceive(member, sender, (int)scope.Value)) continue;
+            if (!FleetBroadcasts.ShouldReceive(member, sender, (int)scope.Value)) continue;
             var recipient = member.CharacterId == sender.CharacterId
                 ? call.Session
                 : sessionOf?.Invoke(member.CharacterId);
@@ -149,10 +148,11 @@ public sealed partial class FleetManagerService(
         return member is null ? null : (fleetId, snapshot, member);
     }
 
-    private void PublishMemberChanges(ClientSession issuer, long fleetId, FleetSnapshot before, FleetSnapshot? after)
+    private void PublishMemberChanges(ClientSession issuer, long fleetId,
+        IReadOnlyList<FleetMemberSnapshot> before, IReadOnlyList<FleetMemberSnapshot> after)
     {
-        var oldMembers = before.Members.ToDictionary(member => member.CharacterId);
-        var newMembers = after?.Members.ToDictionary(member => member.CharacterId) ?? [];
+        var oldMembers = before.ToDictionary(member => member.CharacterId);
+        var newMembers = after.ToDictionary(member => member.CharacterId);
         ClientSession? LiveSession(long characterId)
         {
             var session = characterId == CharacterId(issuer) ? issuer : sessionOf?.Invoke(characterId);
@@ -160,7 +160,7 @@ public sealed partial class FleetManagerService(
         }
 
         var recipients = new System.Collections.Generic.HashSet<ClientSession> { issuer };
-        foreach (var member in before.Members.Concat(after?.Members ?? []))
+        foreach (var member in before.Concat(after))
             if (LiveSession(member.CharacterId) is { } session)
                 recipients.Add(session);
 
@@ -188,7 +188,7 @@ public sealed partial class FleetManagerService(
                         change.Old is null ? PyNone.Instance : MemberOptOuts(change.Old),
                         NullableLong(change.New.WingId), NullableLong(change.New.SquadId),
                         NullableInt(change.New.Role), NullableInt(change.New.Job), MemberOptOuts(change.New),
-                        after?.Members.Count == 1 ? PyBool.True : PyBool.False);
+                        after.Count == 1 ? PyBool.True : PyBool.False);
             }
         }
 
@@ -208,20 +208,6 @@ public sealed partial class FleetManagerService(
         ("acceptsConduitJumps", member.AcceptsConduitJumps ? PyBool.True : PyBool.False),
         ("acceptsFleetRegroups", member.AcceptsFleetRegroups ? PyBool.True : PyBool.False)
     ]);
-
-    private static bool ShouldReceive(FleetMemberSnapshot recipient, FleetMemberSnapshot sender, int scope)
-    {
-        if (scope == 3 || recipient.CharacterId == sender.CharacterId) return true;
-        if (scope == 2)
-            return sender.Role != FleetStore.Leader &&
-                   (recipient.Role == FleetStore.Leader ||
-                    sender.SquadId > 0 && recipient.Role != FleetStore.Member && recipient.WingId == sender.WingId);
-        if (scope == 1)
-            return sender.Role == FleetStore.Leader ||
-                   sender.SquadId > 0 && recipient.SquadId == sender.SquadId ||
-                   sender.Role == FleetStore.WingCommander && recipient.WingId == sender.WingId;
-        return false;
-    }
 
     private static IReadOnlyList<long> Ids(PyValue value)
     {

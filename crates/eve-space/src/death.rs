@@ -173,6 +173,7 @@ impl Scene {
                 rights: LootRights {
                     character_id: credit.character_id,
                     corporation_id: credit.corporation_id,
+                    fleet_id: 0,
                 },
                 abandoned: false,
                 launcher_id: ship_id,

@@ -1737,6 +1737,7 @@ fn message_of(case: &Value) -> Message {
                 war_faction_id: wide(case, "warFactionId"),
             },
             is_empty: case["isEmpty"].as_bool().unwrap(),
+            loot_fleet_id: case.get("lootFleetId").map_or(0, |_| wide(case, "lootFleetId")),
         })),
         "PlaceContainer" => Message::PlaceContainer(Box::new(ContainerPlacement {
             session_id: session_id(),

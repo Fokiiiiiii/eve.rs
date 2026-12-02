@@ -23,6 +23,7 @@ fn put_wreck_placement(out: &mut Vec<u8>, placement: &WreckPlacement) {
     out.extend_from_slice(&placement.launcher_id.to_le_bytes());
     put_credit(out, &placement.credit);
     out.push(u8::from(placement.is_empty));
+    out.extend_from_slice(&placement.loot_fleet_id.to_le_bytes());
 }
 
 #[allow(clippy::too_many_arguments)]

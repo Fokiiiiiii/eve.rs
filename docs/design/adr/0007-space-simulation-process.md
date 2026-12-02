@@ -109,9 +109,11 @@ not exist is the scene: which balls a system has, who is where, how commands cha
 - **A library called through FFI**: fastest, but couples lifetimes and memory (ADR 0002 rejected the same for
   the front).
 
-## Current SimLink kinds (protocol 116)
+## Current SimLink kinds (protocol 117)
 
-The current protocol version is 116 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
+The current protocol version is 117 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
+
+Protocol 117 appends an `i64` loot fleet ID to `PlaceWreck`, including placements embedded in `EnsureAbyssalLootContainer`. Zero means the wreck has no fleet loot rights.
 
 Protocol 114 extends `Destroyed` with a u32 count and i64 character IDs from the NPC's grid at death, followed by the i32 solar-system ID, i64 FILETIME of the death and u8 flag for a ship registered by the simulation. The Host uses the snapshot for NPC bounty sharing and the system and time to identify a resident NPC's wreck across scene reloads.
 

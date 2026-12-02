@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 116
+PROTOCOL_VERSION = 117
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -752,7 +752,7 @@ def build(m):
         return frame(k, scene_key(m) + i64(m["wreckId"]) + struct.pack("<i", m["groupId"]) + wreck_kind(m["wreck"])
                      + struct.pack("<7d", *m["position"], *m["direction"], m["radius"]) + i64(m["launcherId"])
                      + i64(m["characterId"]) + i64(m["corporationId"]) + i64(m["allianceId"]) + i64(m["warFactionId"])
-                     + bytes([1 if m["isEmpty"] else 0]))
+                     + bytes([1 if m["isEmpty"] else 0]) + i64(m.get("lootFleetId", "0")))
     if k == "PlaceContainer":
         return frame(k, u64(m["sessionId"]) + i64(m["containerId"]) + wreck_kind(m["container"]) + struct.pack("<d", m["radius"]) + i64(m["launcherId"])
                      + i64(m["characterId"]) + i64(m["corporationId"]) + i64(m["allianceId"]) + i64(m["warFactionId"]) + struct.pack("<d", m["distance"])
@@ -1642,7 +1642,7 @@ valid = [
      "wreckId": "9988400002417", "groupId": 186, "wreck": {"typeId": 26506, "name": "Caldari Frigate Wreck", "graphicId": 3117},
      "position": [311989835983.1308, -13069154020.916222, 156646308895.76187], "direction": [0.6159, 0.01306, 0.78769],
      "radius": 47.0, "launcherId": "9988400002411", "characterId": "140000394", "corporationId": "1000006",
-     "allianceId": "0", "warFactionId": "500001", "isEmpty": False},
+     "allianceId": "0", "warFactionId": "500001", "lootFleetId": "4201", "isEmpty": False},
     {"name": "wreck of no kind of the reference's graphic", "kind": "PlaceWreck", "solarSystemId": 30000142,
      "wreckId": "9988400002420", "groupId": 14, "wreck": {"typeId": 26507, "name": "Amarr Frigate Wreck", "graphicId": 0},
      "position": [0.0, 0.0, 0.0], "direction": [1.0, 0.0, 0.0], "radius": 30.0, "launcherId": "9988400002400",

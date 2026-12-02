@@ -1128,7 +1128,7 @@ fn mining_and_salvage_orders_are_visible_on_the_drone_state() {
             corporation_id,
             alliance_id: 0,
             war_faction_id: 0,
-            rights: crate::wreck::LootRights { character_id, corporation_id },
+            rights: crate::wreck::LootRights { character_id, corporation_id, fleet_id: 0 },
             abandoned: false,
             launcher_id: 0,
             is_empty: false,
@@ -1363,6 +1363,7 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
             rights: crate::wreck::LootRights {
                 character_id: character_id + 1,
                 corporation_id: corporation_id + 1,
+                fleet_id: 0,
             },
             abandoned: false,
             launcher_id: 0,

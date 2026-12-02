@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 116;
+pub const PROTOCOL_VERSION: u16 = 117;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
@@ -207,6 +207,8 @@ pub struct WreckPlacement {
     pub credit: Credit,
     /// Nothing in it to take.
     pub is_empty: bool,
+    /// The loot owner's fleet at placement, or zero for no fleet rights.
+    pub loot_fleet_id: i64,
 }
 
 /// A deployable the host keeps a record of (a cynosural field, protocol 44): where it lies, whose it is and how long it lives from now. The simulation

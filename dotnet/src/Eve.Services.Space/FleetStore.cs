@@ -24,11 +24,21 @@ internal sealed class FleetRoleConflictException : Exception
     public FleetRoleConflictException() : base("The requested fleet command role is already assigned in that position.") { }
 }
 
+internal sealed class FleetAtCapacityException : Exception
+{
+    public FleetAtCapacityException() : base("The fleet has reached its member limit.") { }
+}
+
 internal sealed class FleetInviteTargetAlreadyInFleetException(long inviterId)
     : Exception("The invited character joined another fleet before accepting the invitation.")
 {
     public long InviterId { get; } = inviterId;
 }
+
+internal sealed record FleetDeparture(FleetMemberSnapshot Member,
+    IReadOnlyList<FleetMemberSnapshot> Before, IReadOnlyList<FleetMemberSnapshot> After);
+
+internal sealed record FleetArrival(FleetMemberSnapshot Member, IReadOnlyList<FleetMemberSnapshot> Roster);
 
 public sealed partial class FleetStore(System.Data.Common.DbDataSource source, string schema = "fleet", int maxJoinRequests = 4096)
 {
@@ -237,16 +247,7 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
             motd = reader.GetString(4);
         }
 
-        var members = new List<FleetMemberSnapshot>();
-        await using (var query = Command(connection, null,
-            $"SELECT character_id, wing_id, squad_id, role, job, accepts_fleet_warp, accepts_conduit_jumps, accepts_fleet_regroups, ship_type_id FROM {_schema}.fleet_members WHERE fleet_id = $1 ORDER BY joined_at, character_id", fleetId))
-        await using (var reader = await query.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-                members.Add(new FleetMemberSnapshot(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2),
-                    reader.GetInt16(3), reader.GetInt16(4), reader.GetBoolean(5), reader.GetBoolean(6),
-                    reader.GetBoolean(7), reader.IsDBNull(8) ? null : reader.GetInt64(8)));
-        }
+        var members = await MembersAsync(connection, null, fleetId, cancellationToken);
 
         var wingRows = new List<(long Id, string Name)>();
         await using (var query = Command(connection, null,
@@ -505,6 +506,22 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
         return await FleetIdForCharacterAsync(connection, null, characterId, cancellationToken);
     }
 
+    public async Task<IReadOnlySet<long>> FleetMatesAmongAsync(long characterId, long[] candidates,
+        CancellationToken cancellationToken)
+    {
+        var members = new HashSet<long>();
+        if (candidates.Length == 0) return members;
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null,
+            $"SELECT target.character_id FROM {_schema}.fleet_members pilot " +
+            $"JOIN {_schema}.fleet_members target USING (fleet_id) WHERE pilot.character_id = $1 AND target.character_id = ANY($2)",
+            characterId, candidates);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            members.Add(reader.GetInt64(0));
+        return members;
+    }
+
     public async Task<IReadOnlySet<long>> FleetMemberIdsAsync(long[] characterIds, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -532,8 +549,13 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
         return members.Count == 0 ? [hunterId] : members;
     }
 
-    public async Task<bool> InviteAsync(long fleetId, long inviterId, long characterId, long wingId, long squadId, int role,
-        CancellationToken cancellationToken = default, bool placementRequested = true)
+    public Task<bool> InviteAsync(long fleetId, long inviterId, long characterId, long wingId, long squadId, int role,
+        CancellationToken cancellationToken = default, bool placementRequested = true) =>
+        InviteAsync(fleetId, inviterId, characterId, wingId, squadId, role, cancellationToken, placementRequested,
+            fromFinder: false);
+
+    internal async Task<bool> InviteAsync(long fleetId, long inviterId, long characterId, long wingId, long squadId,
+        int role, CancellationToken cancellationToken, bool placementRequested, bool fromFinder)
     {
         if (characterId <= 0 || characterId == inviterId || !IsValidAssignment(role, wingId, squadId)) return false;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -542,9 +564,17 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
         var inviter = await MemberAsync(connection, transaction, fleetId, inviterId, cancellationToken, forUpdate: true);
         if (memberLimit is null || inviter is null ||
             await MemberAsync(connection, transaction, fleetId, characterId, cancellationToken) is not null ||
-            await FleetIdForCharacterAsync(connection, transaction, characterId, cancellationToken) is not null ||
-            await CountAsync(connection, transaction, $"SELECT COUNT(*) FROM {_schema}.fleet_members WHERE fleet_id = $1", cancellationToken, fleetId) >= memberLimit)
+            await FleetIdForCharacterAsync(connection, transaction, characterId, cancellationToken) is not null)
             return false;
+        var capacity = fromFinder
+            ? await EffectiveAdvertLimitAsync(connection, transaction, fleetId, memberLimit.Value, cancellationToken)
+            : memberLimit.Value;
+        if (await CountAsync(connection, transaction, $"SELECT COUNT(*) FROM {_schema}.fleet_members WHERE fleet_id = $1",
+                cancellationToken, fleetId) >= capacity)
+        {
+            if (fromFinder) throw new FleetAtCapacityException();
+            return false;
+        }
 
         if (placementRequested)
         {
@@ -581,7 +611,8 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
     {
         try
         {
-            return await JoinForObjectServiceAsync(fleetId, characterId, shipTypeId, cancellationToken);
+            return (await JoinForObjectServiceAsync(fleetId, characterId, shipTypeId, cancellationToken,
+                captureRoster: false))?.Member;
         }
         catch (FleetInviteTargetAlreadyInFleetException)
         {
@@ -593,8 +624,8 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         }
     }
 
-    internal async Task<FleetMemberSnapshot?> JoinForObjectServiceAsync(long fleetId, long characterId, long? shipTypeId,
-        CancellationToken cancellationToken = default)
+    internal async Task<FleetArrival?> JoinForObjectServiceAsync(long fleetId, long characterId, long? shipTypeId,
+        CancellationToken cancellationToken, bool captureRoster = true)
     {
         if (shipTypeId is <= 0) shipTypeId = null;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -677,8 +708,9 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         await using (var removeRequest = Command(connection, transaction,
             $"DELETE FROM {_schema}.fleet_join_requests WHERE fleet_id = $1 AND character_id = $2", fleetId, characterId))
             await removeRequest.ExecuteNonQueryAsync(cancellationToken);
+        var roster = captureRoster ? await MembersAsync(connection, transaction, fleetId, cancellationToken) : [];
         await transaction.CommitAsync(cancellationToken);
-        return new FleetMemberSnapshot(characterId, wingId, squadId, role, 0, ShipTypeId: shipTypeId);
+        return new FleetArrival(new FleetMemberSnapshot(characterId, wingId, squadId, role, 0, ShipTypeId: shipTypeId), roster);
     }
 
     public async Task<long?> RejectInviteAsync(long fleetId, long characterId, CancellationToken cancellationToken = default)
@@ -701,8 +733,12 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
     public Task<bool> RequestJoinAsync(long fleetId, long characterId, CancellationToken cancellationToken = default) =>
         RequestJoinAsync(fleetId, new FleetJoinRequest(characterId), cancellationToken);
 
-    public async Task<bool> RequestJoinAsync(long fleetId, FleetJoinRequest request,
-        CancellationToken cancellationToken = default)
+    public Task<bool> RequestJoinAsync(long fleetId, FleetJoinRequest request,
+        CancellationToken cancellationToken = default) =>
+        RequestJoinAsync(fleetId, request, cancellationToken, fromFinder: false);
+
+    internal async Task<bool> RequestJoinAsync(long fleetId, FleetJoinRequest request,
+        CancellationToken cancellationToken, bool fromFinder)
     {
         var characterId = request.CharacterId;
         if (characterId <= 0 || !double.IsFinite(request.SecurityStatus)) return false;
@@ -714,14 +750,12 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
             return false;
         var memberCount = await CountAsync(connection, transaction,
             $"SELECT COUNT(*) FROM {_schema}.fleet_members WHERE fleet_id = $1", cancellationToken, fleetId);
-        var advertLimitValue = await ScalarAsync(connection, transaction,
-            $"SELECT advert_join_limit FROM {_schema}.fleets WHERE fleet_id = $1 AND advert_active",
-            cancellationToken, fleetId);
-        var effectiveLimit = memberLimit;
-        if (advertLimitValue is not null and not DBNull)
-            effectiveLimit = Math.Min(effectiveLimit,
-                Math.Max(1, Convert.ToInt32(advertLimitValue, System.Globalization.CultureInfo.InvariantCulture)));
-        if (memberCount >= effectiveLimit) return false;
+        var effectiveLimit = await EffectiveAdvertLimitAsync(connection, transaction, fleetId, memberLimit, cancellationToken);
+        if (memberCount >= effectiveLimit)
+        {
+            if (fromFinder) throw new FleetAtCapacityException();
+            return false;
+        }
         if (await CountAsync(connection, transaction,
                 $"SELECT COUNT(*) FROM {_schema}.fleet_join_requests WHERE fleet_id = $1 AND character_id <> $2",
                 cancellationToken, fleetId, characterId) >= _maxJoinRequests)
@@ -755,7 +789,10 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         return removed;
     }
 
-    public async Task<FleetMemberSnapshot?> LeaveAsync(long fleetId, long characterId, CancellationToken cancellationToken = default, bool sessionEnded = false)
+    public async Task<FleetMemberSnapshot?> LeaveAsync(long fleetId, long characterId, CancellationToken cancellationToken = default) =>
+        (await LeaveWithChangesAsync(fleetId, characterId, cancellationToken))?.Member;
+
+    internal async Task<FleetDeparture?> LeaveWithChangesAsync(long fleetId, long characterId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -766,19 +803,17 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
             if (!await reader.ReadAsync(cancellationToken)) return null;
         }
 
-        var member = await MemberAsync(connection, transaction, fleetId, characterId, cancellationToken);
-        if (member is null || (!sessionEnded && member.Role == Leader && !HasBossJob(member.Job))) return null;
+        var before = await MembersAsync(connection, transaction, fleetId, cancellationToken);
+        var member = before.FirstOrDefault(candidate => candidate.CharacterId == characterId);
+        if (member is null) return null;
 
+        var remaining = before.Where(candidate => candidate.CharacterId != characterId).ToArray();
         long? successorId = null;
         var closesFleet = false;
         if (HasBossJob(member.Job))
         {
-            await using var successor = Command(connection, transaction,
-                $"SELECT character_id FROM {_schema}.fleet_members WHERE fleet_id = $1 AND character_id <> $2 ORDER BY character_id LIMIT 1",
-                fleetId, characterId);
-            var value = await successor.ExecuteScalarAsync(cancellationToken);
-            if (value is null or DBNull) closesFleet = true;
-            else successorId = Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);
+            closesFleet = remaining.Length == 0;
+            if (!closesFleet) successorId = remaining.Min(candidate => candidate.CharacterId);
         }
 
         await using (var command = Command(connection, transaction,
@@ -801,10 +836,12 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
             await using var updateLeader = Command(connection, transaction,
                 $"UPDATE {_schema}.fleets SET leader_character_id = $1 WHERE fleet_id = $2", nextBoss, fleetId);
             if (await updateLeader.ExecuteNonQueryAsync(cancellationToken) != 1) return null;
+            var index = Array.FindIndex(remaining, candidate => candidate.CharacterId == nextBoss);
+            remaining[index] = remaining[index] with { Job = CreatorJob };
         }
 
         await transaction.CommitAsync(cancellationToken);
-        return member;
+        return new FleetDeparture(member, before, remaining);
     }
 
     public async Task<bool> DisbandAsync(long fleetId, long issuerId, CancellationToken cancellationToken = default)
@@ -983,12 +1020,16 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
 
     public async Task<bool> KickMemberAsync(long fleetId, long issuerId, long characterId, CancellationToken cancellationToken = default)
     {
+        if (issuerId == characterId) return false;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        if (await MemberLimitAsync(connection, transaction, fleetId, lockFleet: true, cancellationToken) is null ||
-            !await CanCommandAsync(connection, transaction, fleetId, issuerId, cancellationToken)) return false;
+        if (await MemberLimitAsync(connection, transaction, fleetId, lockFleet: true, cancellationToken) is null)
+            return false;
+        var issuer = await MemberAsync(connection, transaction, fleetId, issuerId, cancellationToken);
         var target = await MemberAsync(connection, transaction, fleetId, characterId, cancellationToken);
-        if (target is null || target.Role == Leader) return false;
+        if (issuer is null || target is null || HasBossJob(target.Job) ||
+            !HasBossJob(issuer.Job) && !IsInCommandChain(issuer, target))
+            return false;
         await using var command = Command(connection, transaction,
             $"DELETE FROM {_schema}.fleet_members WHERE fleet_id = $1 AND character_id = $2", fleetId, characterId);
         var removed = await command.ExecuteNonQueryAsync(cancellationToken) > 0;
@@ -996,19 +1037,38 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         return removed;
     }
 
-    public async Task<bool> SetAutoJoinSquadAsync(long fleetId, long issuerId, long? squadId, CancellationToken cancellationToken = default)
+    private static bool IsInCommandChain(FleetMemberSnapshot commander, FleetMemberSnapshot subordinate) =>
+        commander.Role < subordinate.Role && commander.Role switch
+        {
+            Leader => true,
+            WingCommander => commander.WingId > 0 && commander.WingId == subordinate.WingId,
+            SquadCommander => commander.SquadId > 0 && commander.SquadId == subordinate.SquadId,
+            _ => false
+        };
+
+    public async Task<bool> SetAutoJoinSquadAsync(long fleetId, long issuerId, long? squadId,
+        CancellationToken cancellationToken = default) =>
+        (await ChangeAutoJoinSquadAsync(fleetId, issuerId, squadId, cancellationToken)).Updated;
+
+    internal async Task<(bool Updated, long? Previous)> ChangeAutoJoinSquadAsync(long fleetId, long issuerId,
+        long? squadId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var previous = await ScalarAsync(connection, transaction,
+            $"SELECT auto_join_squad_id FROM {_schema}.fleets WHERE fleet_id = $1 FOR UPDATE", cancellationToken, fleetId);
+        if (previous is null) return (false, null);
+        var previousId = previous is long idValue ? idValue : (long?)null;
         if (!await CanManageAsync(connection, transaction, fleetId, issuerId, cancellationToken) ||
             squadId is { } id && !await UnitExistsAsync(connection, transaction,
                 $"SELECT EXISTS (SELECT 1 FROM {_schema}.fleet_squads WHERE fleet_id = $1 AND squad_id = $2)", cancellationToken, fleetId, id))
-            return false;
+            return (false, null);
+        if (squadId == previousId) return (true, previousId);
         await using var command = Command(connection, transaction,
             $"UPDATE {_schema}.fleets SET auto_join_squad_id = $1 WHERE fleet_id = $2", squadId, fleetId);
         var updated = await command.ExecuteNonQueryAsync(cancellationToken) > 0;
         if (updated) await transaction.CommitAsync(cancellationToken);
-        return updated;
+        return (updated, previousId);
     }
 
     private async Task<bool> MoveMemberAsync(System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
@@ -1103,11 +1163,26 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         await using var command = Command(connection, transaction, sql, fleetId, characterId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? new FleetMemberSnapshot(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt16(3),
-                reader.GetInt16(4), reader.GetBoolean(5), reader.GetBoolean(6), reader.GetBoolean(7),
-                reader.IsDBNull(8) ? null : reader.GetInt64(8))
+            ? ReadMember(reader)
             : null;
     }
+
+    private async Task<IReadOnlyList<FleetMemberSnapshot>> MembersAsync(System.Data.Common.DbConnection connection,
+        System.Data.Common.DbTransaction? transaction, long fleetId, CancellationToken cancellationToken)
+    {
+        var members = new List<FleetMemberSnapshot>();
+        await using var query = Command(connection, transaction,
+            $"SELECT character_id, wing_id, squad_id, role, job, accepts_fleet_warp, accepts_conduit_jumps, accepts_fleet_regroups, ship_type_id FROM {_schema}.fleet_members WHERE fleet_id = $1 ORDER BY joined_at, character_id", fleetId);
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            members.Add(ReadMember(reader));
+        return members;
+    }
+
+    private static FleetMemberSnapshot ReadMember(System.Data.Common.DbDataReader reader) =>
+        new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt16(3),
+            reader.GetInt16(4), reader.GetBoolean(5), reader.GetBoolean(6), reader.GetBoolean(7),
+            reader.IsDBNull(8) ? null : reader.GetInt64(8));
 
     public async Task<FleetMemberSnapshot?> SetMemberOptionsAsync(long fleetId, long characterId,
         bool? acceptsFleetWarp = null, bool? acceptsConduitJumps = null, bool? acceptsFleetRegroups = null,
@@ -1236,6 +1311,16 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         if (await update.ExecuteNonQueryAsync(cancellationToken) != 1) return false;
         await transaction.CommitAsync(cancellationToken);
         return true;
+    }
+
+    private async Task<int> EffectiveAdvertLimitAsync(System.Data.Common.DbConnection connection,
+        System.Data.Common.DbTransaction transaction, long fleetId, int memberLimit, CancellationToken cancellationToken)
+    {
+        var value = await ScalarAsync(connection, transaction,
+            $"SELECT advert_join_limit FROM {_schema}.fleets WHERE fleet_id = $1 AND advert_active",
+            cancellationToken, fleetId);
+        return value is null or DBNull ? memberLimit :
+            Math.Min(memberLimit, Math.Max(1, Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture)));
     }
 
     private async Task<int?> MemberLimitAsync(System.Data.Common.DbConnection connection,

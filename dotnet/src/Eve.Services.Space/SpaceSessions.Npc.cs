@@ -684,9 +684,11 @@ public sealed partial class SpaceSessions
         {
             var character = killerId == 0 ? null : await _ships.CharacterAsync(killerId, token);
             var credit = character is null ? new SimCredit(0, 0, 0, 0) : new SimCredit(character.Id, character.CorporationId, character.AllianceId ?? 0, character.FactionId ?? 0);
+            var lootFleetId = character is not null && FleetIdOfAsync is { } fleetOf
+                ? await fleetOf(character.Id, token) ?? 0 : 0;
             var pose = new SpaceItem(0, solarSystemId, destroyed.Position, destroyed.Direction, destroyed.Radius, WreckGroup,
                 destroyed.ShipId, credit.CharacterId, credit.CorporationId, credit.AllianceId, credit.WarFactionId,
-                _nowUnixMs() + (long)SpaceContainers.CanLifetime.TotalMilliseconds);
+                _nowUnixMs() + (long)SpaceContainers.CanLifetime.TotalMilliseconds, LootFleetId: lootFleetId);
             var ownerId = character?.Id ?? npcCorporationId;
             // The gate Damavik always leaves one survey database (EveJS trigDrifterNpcCatalog.js, gate line pool).
             var made = lootTableId is not null
@@ -694,7 +696,7 @@ public sealed partial class SpaceSessions
                 : await _ships.LeaveWreckInTransactionAsync(context!.Connection, context.Transaction, kind.TypeId,
                     ownerId, solarSystemId, [new WreckContent(TriglavianSurveyDatabaseTypeId, 1, false)], token, factionId, pose);
             var placement = new SimPlaceWreck(SimSceneKey.SolarSystem(pose.SolarSystemId), made.Wreck.Id, pose.GroupId, kind,
-                destroyed.Position, destroyed.Direction, pose.Radius, pose.LauncherId, credit, made.Contents.Count == 0);
+                destroyed.Position, destroyed.Direction, pose.Radius, pose.LauncherId, credit, made.Contents.Count == 0, lootFleetId);
             Task Place(CancellationToken ct) => PlacePersistedWreckAsync?.Invoke(placement, ct) ?? _sim.QueueOneWayAsync(placement, ct);
             if (context is null)
                 await Place(token);

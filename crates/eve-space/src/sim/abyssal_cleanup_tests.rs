@@ -12,6 +12,7 @@ fn loot(scene: SceneKey, id: i64) -> crate::link::WreckPlacement {
         launcher_id: 0,
         credit: crate::death::Credit { character_id: 140_000_342, ..Default::default() },
         is_empty: false,
+        loot_fleet_id: 0,
     }
 }
 

@@ -41,29 +41,33 @@ public sealed partial class FleetProxyService(FleetStore store, Func<string, lon
         var bossId = FleetObjectService.BossCharacterId(snapshot);
         if (bossId is null)
             throw MachoErrors.ThrowUserError("FleetNotFound");
-        if (advert.Value.JoinNeedsApproval)
+        try
         {
-            var request = FleetObjectService.JoinRequestFromSession(call.Session);
-            try
+            if (advert.Value.JoinNeedsApproval)
             {
-                if (!await store.RequestJoinAsync(fleetId, request, call.Cancellation))
+                var request = FleetObjectService.JoinRequestFromSession(call.Session);
+                if (!await store.RequestJoinAsync(fleetId, request, call.Cancellation, fromFinder: true))
                     return PyBool.False;
+                sessionForCharacter?.Invoke(bossId.Value)?.SendNotification(
+                    "OnFleetJoinRequest", "fleetid",
+                    FleetObjectService.JoinRequestValue(request, call.Session));
+                return PyBool.True;
             }
-            catch (FleetJoinRequestLimitException)
-            {
-                throw MachoErrors.ThrowUserError("FleetError");
-            }
-            sessionForCharacter?.Invoke(bossId.Value)?.SendNotification(
-                "OnFleetJoinRequest", "fleetid",
-                FleetObjectService.JoinRequestValue(request, call.Session));
-            return PyBool.True;
-        }
 
-        var (wingId, squadId) = DefaultPlacement(snapshot);
-        if (await store.InviteAsync(fleetId, bossId.Value, characterId, wingId, squadId,
-                FleetStore.Member, call.Cancellation))
-            FleetObjectService.SendInviteNotification(call.Session, fleetId, bossId.Value, autoAccept);
-        return PyBool.False;
+            var (wingId, squadId) = DefaultPlacement(snapshot);
+            if (await store.InviteAsync(fleetId, bossId.Value, characterId, wingId, squadId,
+                    FleetStore.Member, call.Cancellation, placementRequested: true, fromFinder: true))
+                FleetObjectService.SendInviteNotification(call.Session, fleetId, bossId.Value, autoAccept);
+            return PyBool.False;
+        }
+        catch (FleetAtCapacityException)
+        {
+            throw MachoErrors.ThrowUserError("FleetTooManyMembers");
+        }
+        catch (FleetJoinRequestLimitException)
+        {
+            throw MachoErrors.ThrowUserError("FleetError");
+        }
     }
 
     private static (long WingId, long SquadId) DefaultPlacement(FleetSnapshot snapshot)

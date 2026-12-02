@@ -108,6 +108,7 @@ impl Scene {
             rights: crate::wreck::LootRights {
                 character_id: can.credit.character_id,
                 corporation_id: can.credit.corporation_id,
+                fleet_id: 0,
             },
             abandoned: false,
             launcher_id: can.launcher_id,

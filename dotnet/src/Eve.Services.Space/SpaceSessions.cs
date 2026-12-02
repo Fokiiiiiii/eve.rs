@@ -139,6 +139,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
 
     /// <summary>The fleet a character is in (its id), or null when it is in none: a command burst reaches the ships of its source's fleet (track C6).</summary>
     public Func<long, CancellationToken, Task<long?>>? FleetIdOfAsync { get; set; }
+    public Func<long, long[], CancellationToken, Task<IReadOnlySet<long>>>? FleetMatesAmongAsync { get; set; }
 
     /// <summary>Whether a command burst's source is contained by an online control-tower force field (the EVE.js activation check).</summary>
     public Func<ClientSession, long, int, CancellationToken, Task<bool>>? CommandBurstSourceInForceFieldAsync { get; set; }

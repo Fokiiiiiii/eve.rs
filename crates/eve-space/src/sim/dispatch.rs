@@ -1911,8 +1911,11 @@ impl Sim {
                         rights: LootRights {
                             character_id: placement.credit.character_id,
                             corporation_id: placement.credit.corporation_id,
+                            fleet_id: placement.loot_fleet_id,
                         },
-                        abandoned: placement.credit.character_id == 0 && placement.credit.corporation_id == 0,
+                        abandoned: placement.credit.character_id == 0
+                            && placement.credit.corporation_id == 0
+                            && placement.loot_fleet_id == 0,
                         launcher_id: placement.launcher_id,
                         is_empty: placement.is_empty,
                         rights_known: !placement.is_empty,

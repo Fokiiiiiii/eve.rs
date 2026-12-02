@@ -23,6 +23,9 @@ public class CommandBurstHostTests
     private const int PanicCore = 42522, ShieldInvulnerability = 8, DisallowWeapons = 59;
     private const long CoreMs = 240_000;
 
+    private static Task<IReadOnlySet<long>> AllFleetMates(long source, long[] candidates, CancellationToken ct) =>
+        Task.FromResult<IReadOnlySet<long>>(candidates.ToHashSet());
+
     private static PyTuple AttributeChange(IEnumerable<Events.Event> notifications, long itemId, int attributeId) =>
         notifications.Where(notification => notification.Name == "OnModuleAttributeChanges")
             .SelectMany(notification => ((PyList)notification.Args[0]).Items.OfType<PyTuple>())
@@ -37,7 +40,7 @@ public class CommandBurstHostTests
             rig,
             characterName: $"Burst Mate {Guid.NewGuid().ToString("N")[..8]}",
             sessionId: Random.Shared.Next(100, int.MaxValue));
-        rig.Space.FleetIdOfAsync = (_, _) => Task.FromResult<long?>(FleetId);
+        rig.Space.FleetMatesAmongAsync = AllFleetMates;
         (int Module, int Charge)[] families =
         [
             (42526, 42832), // Armor
@@ -95,7 +98,7 @@ public class CommandBurstHostTests
             rig, characterName: Guid.NewGuid().ToString("N")[..12], sessionId: 2, shipTypeId: tristan);
         var propulsion = await FitOnlineMidSlotModuleAsync(rig, ally, afterburner);
         await LoadChargeAsync(rig, source, rapidDeployment);
-        rig.Space.FleetIdOfAsync = (_, _) => Task.FromResult<long?>(FleetId);
+        rig.Space.FleetMatesAmongAsync = AllFleetMates;
         rig.Space.StartModuleForTest((ulong)source.Session.SessionId, source.Module);
 
         var snapshot = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(ally.Character));
@@ -122,7 +125,7 @@ public class CommandBurstHostTests
         await using var rig = await Rig.CreateAsync();
         var source = await FlyingWithAsync(rig, ShieldCommandBurstI);
         var ally = await DroneHostTests.FlyingWithADroneAsync(rig, characterName: "Fleet Mate", sessionId: 2);
-        rig.Space.FleetIdOfAsync = (_, _) => Task.FromResult<long?>(FleetId);
+        rig.Space.FleetMatesAmongAsync = AllFleetMates;
         await LoadChargeAsync(rig, source, ShieldHarmonizing);
         rig.Space.StartModuleForTest((ulong)source.Session.SessionId, source.Module);
 
@@ -150,20 +153,37 @@ public class CommandBurstHostTests
     }
 
     [PgFact]
-    public async Task A_successful_burst_notifies_its_source_with_module_type_and_the_number_of_boosted_ships()
+    public async Task A_successful_burst_reads_fleet_membership_once_and_counts_only_boosted_ships()
     {
         await using var rig = await Rig.CreateAsync();
         var source = await FlyingWithAsync(rig, ShieldCommandBurstI);
         var ally = await DroneHostTests.FlyingWithADroneAsync(rig, characterName: "Boosted Fleet Mate", sessionId: 2);
-        rig.Space.FleetIdOfAsync = (_, _) => Task.FromResult<long?>(FleetId);
+        var outsider = await DroneHostTests.FlyingWithADroneAsync(
+            rig, characterName: $"Test {Guid.NewGuid().ToString("N")[..8]}", sessionId: 3);
+        var store = rig.FleetStore;
+        var fleet = await store.CreateAsync(source.Character);
+        Assert.True(await store.InviteAsync(fleet, source.Character, ally.Character,
+            FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+        Assert.NotNull(await store.JoinAsync(fleet, ally.Character));
+        var lookups = 0;
+        rig.Space.FleetMatesAmongAsync = (character, candidates, ct) =>
+        {
+            lookups++;
+            Assert.Equal(source.Character, character);
+            Assert.Equal(new[] { ally.Character, outsider.Character }.Order(), candidates.Order());
+            return store.FleetMatesAmongAsync(character, candidates, ct);
+        };
         await LoadChargeAsync(rig, source, ShieldHarmonizing);
         rig.Space.StartModuleForTest((ulong)source.Session.SessionId, source.Module);
         Events.Of(source.Session);
         Events.Of(ally.Session);
 
-        var result = await ModuleFuelHostTests.SettleAsync(rig, BurstCycle(source, 10, ShipIdOf(source), ShipIdOf(ally)));
+        var result = await ModuleFuelHostTests.SettleAsync(rig,
+            BurstCycle(source, 10, ShipIdOf(source), ShipIdOf(ally), ShipIdOf(outsider)));
 
         Assert.True(result.Accepted, result.Reason);
+        Assert.Equal(1, lookups);
+        Assert.Empty(rig.Space.Buffs.StateOf(ShipIdOf(outsider), rig.Now));
         var boosted = Assert.Single(Events.Of(source.Session), notification => notification.Name == "OnFleetBoosted");
         Assert.Equal("clientID", boosted.IdType);
         Assert.Equal(new PyValue[] { new PyInt(ShieldCommandBurstI), new PyInt(2) }, boosted.Args);
@@ -176,7 +196,7 @@ public class CommandBurstHostTests
         await using var rig = await Rig.CreateAsync();
         var source = await FlyingWithAsync(rig, ShieldCommandBurstI);
         var outsider = await DroneHostTests.FlyingWithADroneAsync(rig, characterName: "Outsider", sessionId: 3);
-        rig.Space.FleetIdOfAsync = (character, _) => Task.FromResult<long?>(character == source.Character ? FleetId : null);
+        rig.Space.FleetMatesAmongAsync = (_, _, _) => Task.FromResult<IReadOnlySet<long>>(new HashSet<long>());
         await LoadChargeAsync(rig, source, ShieldHarmonizing);
         rig.Space.StartModuleForTest((ulong)source.Session.SessionId, source.Module);
 
@@ -194,7 +214,7 @@ public class CommandBurstHostTests
         var source = await FlyingWithAsync(rig, ShieldCommandBurstI);
         var ally = await DroneHostTests.FlyingWithADroneAsync(
             rig, characterName: $"FieldMate{Guid.NewGuid().ToString("N")[..8]}", sessionId: 2);
-        rig.Space.FleetIdOfAsync = (_, _) => Task.FromResult<long?>(FleetId);
+        rig.Space.FleetMatesAmongAsync = AllFleetMates;
         await LoadChargeAsync(rig, source, ShieldHarmonizing);
         rig.Space.StartModuleForTest((ulong)source.Session.SessionId, source.Module);
 
@@ -311,7 +331,7 @@ public class CommandBurstHostTests
         await using var rig = await Rig.CreateAsync();
         var source = await FlyingWithAsync(rig, ShieldCommandBurstI);
         var ally = await DroneHostTests.FlyingWithADroneAsync(rig, characterName: "Expiring Fleet Mate", sessionId: 2);
-        rig.Space.FleetIdOfAsync = (_, _) => Task.FromResult<long?>(FleetId);
+        rig.Space.FleetMatesAmongAsync = AllFleetMates;
         await LoadChargeAsync(rig, source, ShieldHarmonizing);
         rig.Space.StartModuleForTest((ulong)source.Session.SessionId, source.Module);
         Assert.True((await ModuleFuelHostTests.SettleAsync(rig, BurstCycle(source, 5, ShipIdOf(source), ShipIdOf(ally)))).Accepted);

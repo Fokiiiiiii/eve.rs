@@ -715,6 +715,7 @@ fn abyssal_rebind_combat_death_loot_return_cleanup_retires_only_scene_projectile
         launcher_id: npc_ship_id,
         credit: crate::death::Credit { character_id: player_ship_id + 1, ..Default::default() },
         is_empty: false,
+        loot_fleet_id: 0,
     };
     let loot_request = Message::EnsureAbyssalLootContainer {
         request_id: 9,
@@ -799,6 +800,7 @@ fn abyssal_confirmed_loot_upsert_preserves_live_state_and_does_not_resurrect_rem
         launcher_id: 8_800_001,
         credit: crate::death::Credit { character_id: 140_000_001, ..Default::default() },
         is_empty: false,
+        loot_fleet_id: 0,
     };
     let request = Message::EnsureAbyssalLootContainer {
         request_id: 1,
@@ -2841,6 +2843,7 @@ fn wreck_placement(system: i32, id: i64, at: [f64; 3]) -> Message {
             war_faction_id: 500_001,
         },
         is_empty: false,
+        loot_fleet_id: 0,
     }))
 }
 
@@ -6039,5 +6042,5 @@ fn tether_host_policy_dispatches_to_the_real_scene_and_transitions_return_to_the
         .unwrap_err();
     assert!(wrong_direction.0.contains("kind 81"));
     // The Host and simulation carry Abyssal FOLLOW pose state in SimLink v100.
-    assert_eq!(crate::link::PROTOCOL_VERSION, 116);
+    assert_eq!(crate::link::PROTOCOL_VERSION, 117);
 }

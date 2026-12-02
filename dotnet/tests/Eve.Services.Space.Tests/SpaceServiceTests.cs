@@ -5455,6 +5455,183 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Fleet_commander_can_leave_after_transferring_the_boss_job()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var store = rig.FleetStore;
+        var commander = new ClientSession(new Sink()) { CharacterId = 101 };
+        var boss = new ClientSession(new Sink()) { CharacterId = 102 };
+        var fleetId = await store.CreateAsync(101);
+        var fleets = new FleetObjectService(store, () => Rig.ClockMs,
+            sessionForCharacter: id => id == 102 ? boss : null);
+        Assert.True(await store.InviteAsync(fleetId, 101, 102, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+        Assert.NotNull(await store.JoinAsync(fleetId, 102));
+        Assert.True(await store.MakeLeaderAsync(fleetId, 101, 102));
+        commander.Set("fleetid", new PyLong(fleetId));
+
+        await FleetObjectCallAsync(fleets, fleetId, commander, "LeaveFleet", []);
+
+        Assert.Null(commander.GetInt("fleetid"));
+        Assert.Null(await store.MemberForCharacterAsync(101));
+        var left = Assert.Single(Events.Of(boss), item => item.Name == "OnFleetLeave");
+        Assert.Equal(101, Events.Number(Assert.Single(left.Args)));
+        var nextFleet = await store.CreateAsync(103);
+        Assert.True(await store.InviteAsync(nextFleet, 103, 101, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+        Assert.NotNull(await store.JoinAsync(nextFleet, 101));
+    }
+
+    [PgFact]
+    public async Task Fleet_boss_can_kick_the_commander_but_the_commander_cannot_kick_the_boss()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var store = rig.FleetStore;
+        var fleetId = await store.CreateAsync(101);
+        Assert.True(await store.InviteAsync(fleetId, 101, 102, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+        Assert.NotNull(await store.JoinAsync(fleetId, 102));
+        Assert.True(await store.MakeLeaderAsync(fleetId, 101, 102));
+
+        Assert.False(await store.KickMemberAsync(fleetId, 101, 102));
+        Assert.True(await store.KickMemberAsync(fleetId, 102, 101));
+        var boss = Assert.Single((await store.SnapshotAsync(fleetId))!.Members);
+        Assert.Equal(102, boss.CharacterId);
+        Assert.True(FleetStore.HasBossJob(boss.Job));
+    }
+
+    [Fact]
+    public void Fleet_broadcast_scope_matches_the_client_recipient_rules()
+    {
+        var fleet = new FleetMemberSnapshot(1, -1, -1, FleetStore.Leader, 0);
+        var wing = new FleetMemberSnapshot(2, 1, -1, FleetStore.WingCommander, 0);
+        var squad = new FleetMemberSnapshot(3, 1, 1, FleetStore.SquadCommander, 0);
+        var siblingSquad = new FleetMemberSnapshot(4, 1, 2, FleetStore.SquadCommander, 0);
+        var member = new FleetMemberSnapshot(5, 1, 1, FleetStore.Member, FleetStore.CreatorJob);
+        var otherWing = new FleetMemberSnapshot(6, 2, -1, FleetStore.WingCommander, 0);
+        var roster = new[] { fleet, wing, squad, siblingSquad, member, otherWing };
+        long[] Recipients(FleetMemberSnapshot sender, int scope) =>
+            roster.Where(recipient => FleetBroadcasts.ShouldReceive(recipient, sender, scope))
+                .Select(recipient => recipient.CharacterId).ToArray();
+
+        Assert.Equal([1L, 2, 3, 4, 5], Recipients(member, 2));
+        Assert.Equal([1L, 2], Recipients(wing, 2));
+        Assert.Equal([3L, 5], Recipients(member, 1));
+        Assert.Equal([3L, 5], Recipients(squad, 1));
+        Assert.Equal([2L, 3, 4, 5], Recipients(wing, 1));
+        Assert.Equal([1L, 2, 3, 4, 5, 6], Recipients(member, 3));
+    }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Fleet_finder_reports_full_fleet_even_with_a_higher_advert_limit(bool approval)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var store = rig.FleetStore;
+        var fleetId = await store.CreateAsync(101);
+        var boss = new ClientSession(new Sink()) { CharacterId = 101 };
+        var applicant = new ClientSession(new Sink()) { CharacterId = 102 };
+        Eve.Services.IService proxy = new FleetProxyService(store, store.FleetFinderAdvertOperationAsync);
+        Assert.True(await store.SetMaxMemberCountAsync(fleetId, 101, 1));
+        await proxy.CallAsync(new ServiceCall
+        {
+            Method = "AddFleetFinderAdvert", Session = boss, CallId = new PyInt(1),
+            Args = [Py.KeyVal([("fleetName", new PyWString("Fleet Finder test")),
+                ("inviteScope", new PyInt(16)), ("joinNeedsApproval", approval ? PyBool.True : PyBool.False)])]
+        });
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+            await proxy.CallAsync(new ServiceCall
+            {
+                Method = "ApplyToJoinFleet", Session = applicant, CallId = new PyInt(2),
+                Args = [new PyLong(fleetId), PyBool.False]
+            }));
+        Assert.Equal("FleetTooManyMembers", error.Error.UserErrorMessage);
+        Assert.Empty((await store.SnapshotAsync(fleetId))!.JoinRequests);
+        Assert.Empty(Events.Of(applicant));
+    }
+
+    [PgFact]
+    public async Task Fleet_auto_join_squad_set_and_clear_notify_the_boss_and_other_members()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var store = rig.FleetStore;
+        var fleetId = await store.CreateAsync(101);
+        var boss = new ClientSession(new Sink()) { CharacterId = 101 };
+        var member = new ClientSession(new Sink()) { CharacterId = 102 };
+        var fleets = new FleetObjectService(store, () => Rig.ClockMs,
+            sessionForCharacter: id => id == 102 ? member : null);
+        Assert.True(await store.InviteAsync(fleetId, 101, 102, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+        Assert.NotNull(await store.JoinAsync(fleetId, 102));
+        var squadId = (await store.SnapshotAsync(fleetId))!.Wings[0].Squads[0].SquadId;
+        PyValue Squad(PyValue options) => Assert.Single(
+            Assert.IsType<PyDict>(Assert.IsType<PyObject>(options).Args).Entries,
+            entry => JsSemantics.StringValue(entry.Key) == "autoJoinSquadID").Value;
+
+        foreach (var (previous, next) in new (PyValue, PyValue)[]
+                 { (PyNone.Instance, new PyLong(squadId)), (new PyLong(squadId), PyNone.Instance) })
+        {
+            await FleetObjectCallAsync(fleets, fleetId, boss, "SetAutoJoinSquadID", [next]);
+            Assert.Equal(next is PyLong id ? id.Value : (long?)null,
+                (await store.SnapshotAsync(fleetId))!.AutoJoinSquadId);
+            foreach (var client in new[] { boss, member })
+            {
+                var changed = Assert.Single(Events.Of(client), item => item.Name == "OnFleetOptionsChanged");
+                Assert.Equal("fleetid", changed.IdType);
+                Assert.Equal(new[] { previous, next }, changed.Args.Select(Squad));
+            }
+        }
+    }
+
+    [PgFact]
+    public async Task Fleet_disconnect_during_invite_acceptance_notifies_the_remaining_member_once()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var store = rig.FleetStore;
+        var fleetId = await store.CreateAsync(101);
+        var boss = new ClientSession(new Sink()) { CharacterId = 101 };
+        var leaving = new ClientSession(new Sink()) { CharacterId = 102 };
+        var joining = new ClientSession(new Sink()) { CharacterId = 103 };
+        var fleets = new FleetObjectService(store, () => Rig.ClockMs,
+            sessionForCharacter: id => id == 101 ? boss : null);
+        Assert.True(await store.InviteAsync(fleetId, 101, 102, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+        Assert.NotNull(await store.JoinAsync(fleetId, 102));
+        Assert.True(await store.InviteAsync(fleetId, 101, 103, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+
+        // Queue the disconnect before the acceptance, while both can still read the old roster.
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var gate = await connection.BeginTransactionAsync();
+        await using var hold = new Npgsql.NpgsqlCommand(
+            $"SELECT fleet_id FROM {rig.FleetSchema}.fleets WHERE fleet_id = $1 FOR UPDATE", connection, gate);
+        hold.Parameters.AddWithValue(fleetId);
+        await hold.ExecuteScalarAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        async Task WaitForFleetWritersAsync(long count)
+        {
+            await using var query = rig.Source.CreateCommand("""
+                SELECT count(*) FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'
+                    AND position($1 in query) > 0 AND query LIKE '%FOR UPDATE%'
+                """);
+            query.Parameters.AddWithValue(rig.FleetSchema + ".fleets");
+            while ((long)(await query.ExecuteScalarAsync(timeout.Token))! < count)
+                await Task.Delay(20, timeout.Token);
+        }
+
+        var disconnect = fleets.RemoveDisconnectedMemberAsync(leaving, 102, timeout.Token);
+        await WaitForFleetWritersAsync(1);
+        var accept = FleetObjectCallAsync(fleets, fleetId, joining, "AcceptInvite", []);
+        await WaitForFleetWritersAsync(2);
+        await gate.CommitAsync(timeout.Token);
+        await disconnect;
+        Assert.Equal(PyBool.True, await accept);
+
+        var notices = Events.Of(boss);
+        Assert.Equal(102, Events.Number(Assert.Single(notices, item => item.Name == "OnFleetLeave").Args[0]));
+        Assert.Single(notices, item => item.Name == "OnFleetJoin");
+        Assert.Null(await store.MemberForCharacterAsync(102));
+        Assert.NotNull(await store.MemberForCharacterAsync(103));
+    }
+
+    [PgFact]
     public async Task Fleet_finder_joins_create_invites_or_approval_requests_with_client_notifications()
     {
         await using var rig = await Rig.CreateAsync(maxFleetJoinRequests: 1);

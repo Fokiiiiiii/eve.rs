@@ -535,7 +535,6 @@ public class CalendarMgrServiceTests
             Task.FromResult(Events.FirstOrDefault(row => row.EventId == eventId));
 
         public List<(long EventId, long CharacterId)> InvitationLookups { get; } = [];
-        public int ResponseHistoryReads { get; private set; }
 
         public Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default)
         {

@@ -219,7 +219,7 @@ public partial class HostServerTests
         var cost = 500;
         var billing = new CalendarCspaBilling(
             (_, _) => ValueTask.FromResult<int?>(Volatile.Read(ref cost)),
-            (_, _, _) => ValueTask.FromResult(CalendarCspaRecipientRule.Charge), wallets);
+            (_, _) => _ => ValueTask.FromResult(CalendarCspaRecipientRule.Charge), wallets);
         Start(strictRpc: true, configure: registry => registry.Register(new CalendarMgrService(store, cspaBilling: billing)),
             sessionOpened: session => session.Set("charid", new PyLong(ownerId)));
 

@@ -86,7 +86,7 @@ public sealed partial class MarketStore
                 INSERT INTO {_schema}.orders(id,type_id,bid,price,vol_remaining,vol_entered,min_volume,range_value,station_id,solar_system_id,constellation_id,region_id,issued_ms,duration_days,is_npc,seed_key,seed_volume_remaining)
                 VALUES(COALESCE($13::bigint,nextval('{_schema}.order_ids')),$1,$2,$3,$15,$4,$14,$5,$6,$7,$8,$9,$10,$11,true,$12,$15)
                 ON CONFLICT(seed_key) DO UPDATE SET type_id=$1,bid=$2,price=$3,
-                    vol_remaining=GREATEST(0,$15-(COALESCE(orders.seed_volume_remaining,orders.vol_entered)-orders.vol_remaining)),
+                    vol_remaining=GREATEST(0,$15-orders.npc_filled_volume),
                     vol_entered=$4,min_volume=$14,range_value=$5,station_id=$6,solar_system_id=$7,
                     constellation_id=$8,region_id=$9,duration_days=$11,seed_volume_remaining=$15
                 WHERE orders.is_npc AND orders.type_id=$1 AND orders.bid=$2 AND orders.station_id=$6
@@ -222,8 +222,7 @@ public sealed partial class MarketStore
                     id,type_id,bid,price,vol_remaining,vol_entered,min_volume,range_value,station_id,
                     solar_system_id,constellation_id,region_id,issued_ms,duration_days,is_npc,seed_key,seed_volume_remaining
                 )
-                SELECT COALESCE(old.id,nextval('{_schema}.order_ids')),seed.type_id,seed.bid,seed.price,
-                    GREATEST(0,seed.vol_remaining-GREATEST(0,COALESCE(old.seed_volume_remaining,old.vol_entered,0)-COALESCE(old.vol_remaining,0))),
+                SELECT COALESCE(old.id,nextval('{_schema}.order_ids')),seed.type_id,seed.bid,seed.price,seed.vol_remaining,
                     seed.vol_entered,seed.min_volume,seed.range_value,seed.station_id,seed.solar_system_id,
                     seed.constellation_id,seed.region_id,seed.issued_ms,seed.duration_days,true,seed.seed_key,seed.vol_remaining
                 FROM market_seed_v4_stage AS seed
@@ -232,8 +231,7 @@ public sealed partial class MarketStore
                 ORDER BY seed.row_no
                 ON CONFLICT(seed_key) DO UPDATE SET
                     price=EXCLUDED.price,
-                    vol_remaining=GREATEST(0,EXCLUDED.seed_volume_remaining-
-                        (COALESCE(current_orders.seed_volume_remaining,current_orders.vol_entered)-current_orders.vol_remaining)),
+                    vol_remaining=GREATEST(0,EXCLUDED.seed_volume_remaining-current_orders.npc_filled_volume),
                     vol_entered=EXCLUDED.vol_entered,min_volume=EXCLUDED.min_volume,range_value=EXCLUDED.range_value,
                     station_id=EXCLUDED.station_id,solar_system_id=EXCLUDED.solar_system_id,
                     constellation_id=EXCLUDED.constellation_id,region_id=EXCLUDED.region_id,
@@ -437,18 +435,21 @@ public sealed partial class MarketStore
         return rows;
     }
 
-    public async Task<IReadOnlyList<MarketHistory>> HistoryAsync(int region,int type,long fromUnixDay,CancellationToken token = default)
+    public async Task<IReadOnlyList<MarketHistory>> HistoryAsync(int region,int type,long fromUnixDay,CancellationToken token = default,long? untilUnixDay = null)
     {
+        var upperBound=untilUnixDay is null ? "" : "AND time_ms < $4::bigint*86400000";
         await using var command=_source.CreateCommand($"""
             SELECT floor(time_ms/86400000.0)::bigint,MIN(price),MAX(price),SUM(gross)/SUM(quantity),
                    SUM(quantity)::bigint,COUNT(*)::bigint
             FROM {_schema}.fills
-            WHERE region_id=$1 AND type_id=$2 AND time_ms >= $3::bigint*86400000
+            WHERE region_id=$1 AND type_id=$2 AND time_ms >= $3::bigint*86400000 {upperBound}
             GROUP BY 1 ORDER BY 1
             """);
         command.Parameters.Add(new NpgsqlParameter { Value=region });
         command.Parameters.Add(new NpgsqlParameter { Value=type });
         command.Parameters.Add(new NpgsqlParameter { Value=fromUnixDay });
+        if (untilUnixDay is { } until)
+            command.Parameters.Add(new NpgsqlParameter { Value=until });
         var rows=new List<MarketHistory>();
         await using var r=await command.ExecuteReaderAsync(token);
         while(await r.ReadAsync(token)) rows.Add(new(r.GetInt64(0),r.GetDecimal(1),r.GetDecimal(2),r.GetDecimal(3),r.GetInt64(4),r.GetInt64(5)));

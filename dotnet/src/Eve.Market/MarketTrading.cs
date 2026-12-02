@@ -52,6 +52,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         int SolarSystemId,int ConstellationId,int RegionId,bool IsStructure,double? BrokerTaxPercent)
     {
         public MarketLocation Location => new(Id,SolarSystemId,ConstellationId,RegionId);
+        public WalletAccount? BrokerFeeRecipient => IsStructure ? new WalletAccount(OwnerId) : null;
         public static MarketVenue From(Station station) => new(station.Id,station.OwnerId,station.FactionId,station.TypeId,
             station.Name,station.SolarSystemId,station.ConstellationId,station.RegionId,false,null);
     }
@@ -136,6 +137,9 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         if (stations.Get(locationId) is not null) return true;
         return StructureDirectory is { } directory && await directory.CanAccessMarketAsync(actorId,locationId,token);
     }
+
+    public bool IsStructureLocation(long locationId) => stations.Get(locationId) is null;
+
     /// <summary>
     /// Reads the book in (price, issue time, id) batches under FOR UPDATE and stops when filled; one final batch may contain unfilled rows.
     /// </summary>
@@ -145,10 +149,12 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         var walk=new MarketFillWalk(topology,typeId,buying,venue.Location,priceLimit,quantity,range,time);
         var held=new List<HeldOrder>();
         var visibility=new Dictionary<long,bool>();
+        long? stationId=buying && range==MarketRules.RangeStation ? venue.Id : null;
         HeldOrder? cursor=null;
         while (!walk.Filled)
         {
-            var batch=await CandidateBatchAsync(c,tx,typeId,buying,priceLimit,venue.RegionId,time,cursor,token);
+            var batch=await CandidateBatchAsync(c,tx,typeId,buying,priceLimit,venue.RegionId,time,cursor,stationId,token);
+            Interlocked.Add(ref _candidateRowsLocked,batch.Count);
             foreach (var order in batch)
             {
                 var locationId=order.Row.Location.StationId;
@@ -161,12 +167,11 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             if (batch.Count < MatchBatchSize) break;
             cursor=batch[^1];
         }
-        Interlocked.Add(ref _candidateRowsLocked,held.Count);
         return (held,walk.Fills);
     }
 
     private async Task<IReadOnlyList<HeldOrder>> CandidateBatchAsync(NpgsqlConnection c,NpgsqlTransaction tx,int typeId,bool buying,
-        decimal priceLimit,int regionId,long time,HeldOrder? after,CancellationToken token)
+        decimal priceLimit,int regionId,long time,HeldOrder? after,long? stationId,CancellationToken token)
     {
         var values=new List<object?> { regionId,typeId,!buying,time,priceLimit+(buying ? 0.0001m : -0.0001m) };
         var cursor="";
@@ -176,11 +181,17 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             // The range predicate starts the index at the cursor; the remaining predicate preserves book order.
             cursor=$"AND price {(buying ? ">=" : "<=")} $6 AND (price {(buying ? ">" : "<")} $6 OR (price = $6 AND (issued_ms > $7 OR (issued_ms = $7 AND id > $8))))";
         }
+        var stationFilter="";
+        if (stationId is { } location)
+        {
+            values.Add(location);
+            stationFilter=$"AND station_id=${values.Count}";
+        }
         await using var command=Command(c,tx,$"""
             SELECT {MarketStore.BookColumns},actor_id,wallet_owner_id,account_key,escrow_item_id,escrow_isk,source_owner_id,source_location_id,source_flag
             FROM {Schema}.orders WHERE region_id=$1 AND type_id=$2 AND bid=$3 AND state=0 AND vol_remaining>0
                 AND (is_npc OR issued_ms+duration_days::bigint*86400000>$4)
-                AND price {(buying ? "<=" : ">=")} $5 {cursor}
+                AND price {(buying ? "<=" : ">=")} $5 {stationFilter} {cursor}
             ORDER BY price {(buying ? "ASC" : "DESC")},issued_ms,id LIMIT {MatchBatchSize} FOR UPDATE
             """,values.ToArray());
         var result=new List<HeldOrder>();
@@ -197,6 +208,22 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
     {
         if (amount != 0 && (await wallets.AdjustAsync(c,tx,account,amount,counterparty,refType,reason,time,key,"market:"+station,token,referenceId:station)).Replayed)
             throw new MarketError("MARKET_SETTLEMENT_RECONCILIATION_REQUIRED");
+    }
+
+    private async Task SettleBrokerFee(NpgsqlConnection c,NpgsqlTransaction tx,WalletAccount payer,decimal fee,MarketVenue venue,
+        string reason,long time,string key,CancellationToken token)
+    {
+        if (fee==0) return;
+        if (venue.BrokerFeeRecipient is { } recipient && recipient!=payer)
+        {
+            if ((await wallets.TransferAsync(c,tx,payer,recipient,fee,46,reason,time,key,"market:"+venue.Id,token,referenceId:venue.Id)).Replayed)
+                throw new MarketError("MARKET_SETTLEMENT_RECONCILIATION_REQUIRED");
+            return;
+        }
+
+        await Adjust(c,tx,payer,-fee,venue.OwnerId,46,reason,time,key,venue.Id,token);
+        if (venue.IsStructure)
+            await Adjust(c,tx,payer,fee,payer.OwnerId,46,reason,time,key+":credit",venue.Id,token);
     }
 
     private static bool HasCorporateHangarTakeRole(SessionRoles? roles, long stationId, int flag) =>
@@ -216,7 +243,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             throw new MarketError("MktInvalidMinVolumeCannotExceedQuantity");
         if (request.TypeId <= 0 || request.Price <= 0 || request.Price > (decimal)MarketRules.MaximumOrderPrice || request.Price != decimal.Round(request.Price,2))
             throw new MarketError("INVALID_MARKET_PRICE");
-        if (!MarketRules.IsTick(request.Price)) throw new MarketError("MARKET_PRICE_TICK");
+        if (request.Duration>0 && !MarketRules.IsTick(request.Price)) throw new MarketError("MARKET_PRICE_TICK");
         if (!MarketRules.IsAllowedDuration(request.Duration) || !MarketRules.IsAllowedBuyRange(request.Range)) throw new MarketError("INVALID_MARKET_DURATION_OR_RANGE");
         return request;
     }
@@ -317,7 +344,15 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         var makerRemaining = held.ToDictionary(o => o.Row.Id,o => o.Row.VolumeRemaining);
         var makerEscrow = held.ToDictionary(o => o.Row.Id,o => o.Escrow);
         var changedMakerIds = new HashSet<long>();
-        var participants = plans.Where(p => !p.Order.IsNpc).Select(p => byId[p.Order.Id].Wallet).Append(account).Distinct().ToArray();
+        var upper = checked(request.Price*request.Quantity);
+        var brokerFee = duration>0 ? (decimal)MarketRules.BrokerFee(context,null,(double)upper).Amount : 0m;
+        var accounts = plans.Where(p => !p.Order.IsNpc).Select(p => byId[p.Order.Id].Wallet).Append(account);
+        if (brokerFee>0 && station.BrokerFeeRecipient is { } recipient)
+        {
+            await wallets.EnsureAsync(c,tx,recipient.OwnerId,token);
+            accounts=accounts.Append(recipient);
+        }
+        var participants=accounts.Distinct().ToArray();
         var locked = await wallets.LockBalancesAsync(c,tx,participants,token);
         Item? stock = null;
         CorporationOffice? stockOffice = null;
@@ -332,10 +367,9 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
                 throw new MarketError("MARKET_ITEM_CUSTODY_INVALID");
             if (stock.Singleton) throw new MarketError("MARKET_ITEM_ASSEMBLED");
         }
-        var upper = checked(request.Price*request.Quantity);
         if (request.Buying)
         {
-            var required = upper + (duration>0 ? (decimal)MarketRules.BrokerFee(context,null,(double)upper).Amount + (decimal)MarketRules.SccSurcharge(context,null,(double)upper).Amount : 0);
+            var required = upper + brokerFee + (duration>0 ? (decimal)MarketRules.SccSurcharge(context,null,(double)upper).Amount : 0);
             if (locked[account]<required) throw new InsufficientFundsException(account.OwnerId);
         }
         var delivered = new List<long>();
@@ -404,6 +438,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
                 UPDATE {Schema}.orders SET vol_remaining=vol_remaining-$2,
                     state=CASE WHEN vol_remaining-$2=0 AND NOT is_npc THEN 1 ELSE state END,
                     escrow_isk=escrow_isk-$3,escrow_item_id=CASE WHEN vol_remaining-$2=0 THEN NULL ELSE escrow_item_id END,
+                    npc_filled_volume=npc_filled_volume+CASE WHEN is_npc THEN $2 ELSE 0 END,
                     last_state_change_ms=$4 WHERE id=$1 AND vol_remaining >= $2
                 """,maker.Row.Id,plan.Quantity,makerEscrowDelta,time))
                 if (await update.ExecuteNonQueryAsync(token)!=1) throw new MarketError("MARKET_ORDER_NOT_ACTIVE");
@@ -421,11 +456,10 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         }
         long? opened = null;
         var remaining = request.Quantity-filled;
+        await SettleBrokerFee(c,tx,account,brokerFee,station,"Market broker fee",time,$"market:{Schema}:{operationKey}:broker",token);
         if (duration>0 && remaining>0)
         {
             var value = checked(request.Price*remaining);
-            await Adjust(c,tx,account,-(decimal)MarketRules.BrokerFee(context,null,(double)value).Amount,station.OwnerId,46,"Market broker fee",time,
-                $"market:{Schema}:{operationKey}:broker",station.Id,token);
             await Adjust(c,tx,account,-(decimal)MarketRules.SccSurcharge(context,null,(double)value).Amount,station.OwnerId,149,"Market provider tax",time,
                 $"market:{Schema}:{operationKey}:scc",station.Id,token);
             if (request.Buying) await Adjust(c,tx,account,-value,station.OwnerId,42,"Market buy escrow",time,$"market:{Schema}:{operationKey}:escrow",station.Id,token);
@@ -573,6 +607,8 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
             }
             if (current.State != 0 || order.Row.VolumeRemaining <= 0)
                 return await Save(new(operationKey,orderId,0,0m,[],[]));
+            if ((decimal)order.Row.IssuedMs+order.Row.Duration*86400000L<=time)
+                throw new MarketError("MARKET_ORDER_NOT_ACTIVE");
             // Require the client's price and issue time to match the order; reject stale views.
             if (expectedPrice is { } shownPrice && shownPrice != order.Row.Price ||
                 expectedIssuedMs is { } shownIssued && shownIssued != order.Row.IssuedMs)
@@ -589,6 +625,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
             var oldVolume=order.Row.VolumeRemaining;
             var oldValue=checked(order.Row.Price*oldVolume);
             var newValue=checked(newPrice*oldVolume);
+            var brokerFee=(decimal)MarketRules.BrokerFee(context,(double)oldValue,(double)newValue).Amount;
             if (order.Row.Bid && order.Escrow != oldValue || !order.Row.Bid && order.Escrow != 0m)
                 throw new MarketError("MARKET_ESCROW_INCONSISTENT");
             var (opposing,fills)=await MatchAsync(c,tx,actor.Id,order.Row.TypeId,order.Row.Bid,newPrice,oldVolume,order.Row.Range,station,time,token);
@@ -596,6 +633,11 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
             var makerRemaining=opposing.ToDictionary(o=>o.Row.Id,o=>o.Row.VolumeRemaining);
             var makerEscrow=opposing.ToDictionary(o=>o.Row.Id,o=>o.Escrow);
             var changedWallets=new HashSet<WalletAccount>{order.Wallet};
+            if (brokerFee>0 && station.BrokerFeeRecipient is { } recipient)
+            {
+                await wallets.EnsureAsync(c,tx,recipient.OwnerId,token);
+                changedWallets.Add(recipient);
+            }
             if (order.Row.Bid)
                 foreach (var maker in fills.Where(fill=>!fill.Order.IsNpc))
                     changedWallets.Add(byId[maker.Order.Id].Wallet);
@@ -611,13 +653,12 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
 
 
             var reserveDelta=order.Row.Bid ? newValue-oldValue : 0m;
-            var brokerFee=(decimal)MarketRules.BrokerFee(context,(double)oldValue,(double)newValue).Amount;
             var sccFee=(decimal)MarketRules.SccSurcharge(context,(double)oldValue,(double)newValue).Amount;
             await Adjust(c,tx,order.Wallet,-reserveDelta,station.OwnerId,42,
                 reserveDelta > 0 ? "Market buy escrow increase" : "Market buy escrow refund",time,
                 $"market:{Schema}:{operationKey}:reserve",station.Id,token);
-            await Adjust(c,tx,order.Wallet,-brokerFee,station.OwnerId,46,"Market broker fee for modified order",time,
-                $"market:{Schema}:{operationKey}:broker",station.Id,token);
+            await SettleBrokerFee(c,tx,order.Wallet,brokerFee,station,"Market broker fee for modified order",time,
+                $"market:{Schema}:{operationKey}:broker",token);
             await Adjust(c,tx,order.Wallet,-sccFee,station.OwnerId,149,"Market provider tax for modified order",time,
                 $"market:{Schema}:{operationKey}:scc",station.Id,token);
 
@@ -714,6 +755,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                     UPDATE {Schema}.orders SET vol_remaining=vol_remaining-$2,
                         state=CASE WHEN vol_remaining-$2=0 AND NOT is_npc THEN 1 ELSE state END,
                         escrow_isk=escrow_isk-$3,escrow_item_id=CASE WHEN vol_remaining-$2=0 THEN NULL ELSE escrow_item_id END,
+                        npc_filled_volume=npc_filled_volume+CASE WHEN is_npc THEN $2 ELSE 0 END,
                         last_state_change_ms=$4 WHERE id=$1 AND vol_remaining >= $2
                     """,maker.Row.Id,plan.Quantity,makerEscrowDelta,time))
                     if (await update.ExecuteNonQueryAsync(token)!=1) throw new MarketError("MARKET_ORDER_NOT_ACTIVE");

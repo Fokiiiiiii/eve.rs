@@ -103,6 +103,28 @@ public class MarketHistoryTests
     }
 
     [PgFact]
+    public async Task History_ranges_split_at_midnight_without_aggregating_the_other_days()
+    {
+        await using var r = await TradeRig.Create();
+        var buyer = await r.Actor();
+        var today = r.Now / Day;
+        await TritaniumSupplyAsync(r);
+        await BuyAsync(r, buyer, Tritanium, 10, 2, today * Day - 1, "before-midnight");
+        await BuyAsync(r, buyer, Tritanium, 10, 3, today * Day, "at-midnight");
+
+        var old = Assert.Single(await r.Book.HistoryAsync(r.Station.RegionId, Tritanium, 0, untilUnixDay: today));
+        var fresh = Assert.Single(await r.Book.HistoryAsync(r.Station.RegionId, Tritanium, today));
+        Assert.Equal((today - 1, 2L), (old.UnixDay, old.Volume));
+        Assert.Equal((today, 3L), (fresh.UnixDay, fresh.Volume));
+
+        var (session, proxy) = await ViewerAsync(r, buyer, 408);
+        AssertRow(Assert.Single(Lines(Received(await proxy.GetOldPriceHistory(Call(session, "GetOldPriceHistory", 1, new PyInt(Tritanium)))))),
+            today - 1, low: 10, high: 10, average: 10, volume: 2, orders: 1);
+        AssertRow(Assert.Single(Lines(Received(await proxy.GetNewPriceHistory(Call(session, "GetNewPriceHistory", 2, new PyInt(Tritanium)))))),
+            today, low: 10, high: 10, average: 10, volume: 3, orders: 1);
+    }
+
+    [PgFact]
     public async Task Each_day_is_one_row_and_the_day_in_progress_is_the_new_row()
     {
         await using var r = await TradeRig.Create();

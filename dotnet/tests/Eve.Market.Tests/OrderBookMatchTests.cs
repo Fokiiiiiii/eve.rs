@@ -7,6 +7,28 @@ namespace Eve.Market.Tests;
 public class OrderBookMatchTests
 {
     [PgFact]
+    public async Task A_station_buy_locks_only_candidates_at_the_requested_station()
+    {
+        await using var r = await TradeRig.Create();
+        var buyer = await r.Actor();
+        var location = MarketLocation.From(r.Station);
+        var other = MarketLocation.From(r.Stations.All.First(station =>
+            station.RegionId == r.Station.RegionId && station.Id != r.Station.Id));
+        var seeds = Enumerable.Range(0, 2 * MarketTrading.MatchBatchSize)
+            .Select(i => new MarketNpcSeed($"other:{i}", 34, false, 10m, 1, -1, other, r.Now));
+        var local = new MarketNpcSeed("local", 34, false, 11m, 1, -1, location, r.Now);
+        await r.Book.SeedNpcAsync(seeds.Append(local));
+
+        var before = r.Trading.CandidateRowsLocked;
+        var receipts = await r.Trading.PlaceBuyOrdersAsync([(r.Buy(buyer, 11m, 1), "station-buy")]);
+
+        var trade = Assert.Single(receipts);
+        Assert.Equal(1, trade.FilledQuantity);
+        Assert.Equal(11m, trade.GrossAmount);
+        Assert.Equal(1, r.Trading.CandidateRowsLocked - before);
+    }
+
+    [PgFact]
     public async Task A_match_across_batches_fills_in_price_then_issue_order_and_locks_only_the_batches_it_reads()
     {
         await using var r = await TradeRig.Create();

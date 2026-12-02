@@ -13,6 +13,34 @@ public class MarketSeedImportTests
     private static readonly DateTimeOffset LastModified = new(2025,9,30,12,0,0,TimeSpan.Zero);
 
     [PgFact]
+    public async Task Reimport_preserves_all_local_fills_after_a_smaller_snapshot_exhausts_the_order()
+    {
+        await using var r = await TradeRig.Create();
+        var buyer = await r.Actor();
+        var seed = new MarketNpcSeed("reimport-ask", 34, false, 10, 100, -1, MarketLocation.From(r.Station), r.Now);
+        Task<long> Import(long remaining, string fingerprint) => r.Book.SeedNpcV4Async(
+            Rows(seed with { VolumeRemaining = remaining }), fingerprint, 3396210, r.Now, () => r.Now);
+        Task<MarketBook> Book() => r.Book.BookAsync(r.Station.RegionId, 34, r.Now);
+
+        await Import(100, "initial");
+        var id = Assert.Single((await Book()).Asks).Id;
+        Assert.Equal(60, (await r.Trading.PlaceAsync(r.Buy(buyer, 10, 60), "local-purchase")).FilledQuantity);
+        await Import(20, "small");
+        Assert.Empty((await Book()).Asks);
+        await Import(100, "larger");
+
+        var order = Assert.Single((await Book()).Asks);
+        Assert.Equal(id, order.Id);
+        Assert.Equal(40, order.VolumeRemaining);
+
+        static async IAsyncEnumerable<MarketNpcSeed> Rows(MarketNpcSeed row)
+        {
+            await Task.CompletedTask;
+            yield return row;
+        }
+    }
+
+    [PgFact]
     public async Task A_captured_artifact_imports_the_sde_npc_station_orders_and_the_book_serves_them()
     {
         await using var r = await TradeRig.Create();

@@ -93,6 +93,83 @@ public class MarketRpcTests
         ("typeID", new PyInt(typeId)), ("quantity", new PyInt(quantity)), ("price", new PyReal(price)), ("minVolume", new PyInt(minVolume)));
 
     [PgFact]
+    public async Task Order_history_distinguishes_filled_expired_and_cancelled_orders()
+    {
+        await using var r = await TradeRig.Create();
+        var seller = await r.Actor();
+        var buyer = await r.Actor();
+        var seat = await SeatAsync(r, seller);
+        var filled = await r.Trading.PlaceAsync(r.Sell(seller, await r.Stock(seller, 1), 10, 1, 1), "history-fill");
+        await r.Trading.PlaceAsync(r.Buy(buyer, 10, 1), "history-buy");
+        var expired = await r.Trading.PlaceAsync(r.Sell(seller, await r.Stock(seller, 2), 10, 2, 1), "history-expire");
+        var cancelled = await r.Trading.PlaceAsync(r.Sell(seller, await r.Stock(seller, 3), 10, 3, 1), "history-cancel");
+        await r.Trading.CancelAsync(seller, cancelled.OrderId!.Value, "history-cancel-command");
+        r.Now += 86_400_000 + MarketExpiry.GraceMs;
+        Assert.Single(await r.Trading.ExpireDueAsync());
+
+        var rows = MarketHistoryRows(await seat.Proxy.GetMarketOrderHistory(Call(seat.Session, "GetMarketOrderHistory", 1)));
+        Assert.Equal(3, rows.Count);
+        (int State, int Remaining) Entry(MarketReceipt order)
+        {
+            var row = Assert.Single(rows, row => Num(row.Items[0]) == order.OrderId);
+            return ((int)Num(row.Items[19]), (int)Num(row.Items[9]));
+        }
+        Assert.Equal((2, 0), Entry(filled));
+        Assert.Equal((2, 2), Entry(expired));
+        Assert.Equal((3, 3), Entry(cancelled));
+    }
+
+    [PgFact]
+    public async Task Reloading_a_structure_book_version_checks_and_removes_orders_after_access_is_revoked()
+    {
+        await using var r = await TradeRig.Create();
+        var viewer = await r.Actor();
+        var seat = await SeatAsync(r, viewer);
+        var location = MarketLocation.From(r.Station);
+        var structure = location with { StationId = 9_000_000_001_001 };
+        var directory = new TestStructureMarket(structure, 98_000_001, 1);
+        r.Trading.StructureDirectory = directory;
+        await r.Book.SeedNpcAsync([new("station-ask", Tritanium, false, 10, 1, -1, location, r.Now)]);
+
+        Task<PyValue> Read(long id) => seat.Proxy.GetOrders(Call(seat.Session, "GetOrders", id, new PyInt(Tritanium))).AsTask();
+        static PyTuple Cache(PyValue value) => Assert.IsType<PyTuple>(Assert.IsType<PyObject>(value).Args);
+        static string? Policy(PyValue value) => JsSemantics.PlainText(Field(Assert.IsType<PyDict>(Cache(value).Items[0]), "versionCheck"));
+        static IReadOnlyList<PyValue> Asks(PyValue value) =>
+            Assert.IsType<PyObjectEx>(Assert.IsType<PyTuple>(Received(value)).Items[0]).List;
+
+        Assert.Equal("run", Policy(await Read(1)));
+        await r.Book.SeedNpcAsync([new("structure-ask", Tritanium, false, 11, 1, -1, structure, r.Now)]);
+        var before = await Read(2);
+        Assert.Equal("always", Policy(before));
+        Assert.Equal(2, Asks(before).Count);
+
+        directory.Allowed = false;
+        var after = await Read(3);
+        Assert.Equal("always", Policy(after));
+        Assert.Single(Asks(after));
+        Assert.NotEqual(Assert.IsType<PyList>(Cache(before).Items[2]).Items[1],
+            Assert.IsType<PyList>(Cache(after).Items[2]).Items[1]);
+    }
+
+    [PgFact]
+    public async Task Immediate_buy_accepts_the_displayed_npc_price_even_when_it_is_not_an_order_tick()
+    {
+        await using var r = await TradeRig.Create();
+        var buyer = await r.Actor(100_000m);
+        var seat = await SeatAsync(r, buyer);
+        await r.Book.SeedNpcAsync([new("precise-ask", Tritanium, false, 12_345.67m, 1, -1, MarketLocation.From(r.Station), r.Now)]);
+        var book = Assert.IsType<PyTuple>(Received(await seat.Proxy.GetOrders(Call(seat.Session, "GetOrders", 1, new PyInt(Tritanium)))));
+        var ask = Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyObjectEx>(book.Items[0]).List));
+        Assert.Equal(12_345.67, Num(ask.Values[0]));
+
+        await seat.Proxy.PlaceBuyOrder(Call(seat.Session, "PlaceBuyOrder", 2, new PyLong(r.Station.Id), new PyInt(Tritanium),
+            ask.Values[0], new PyInt(1), new PyInt(-1), new PyInt(1), new PyInt(0), PyBool.False));
+
+        Assert.Equal(87_654.33m, (await r.WalletStore.GetAsync(buyer))!.Isk);
+        Assert.Equal(1, Assert.Single(await r.Items.InLocationAsync(r.Station.Id, buyer)).Quantity);
+    }
+
+    [PgFact]
     public async Task Character_escrow_values_sell_items_at_stored_average_price()
     {
         await using var rig = await TradeRig.Create();

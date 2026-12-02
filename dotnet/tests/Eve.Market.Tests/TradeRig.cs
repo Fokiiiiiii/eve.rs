@@ -89,6 +89,7 @@ internal sealed class TradeRig : IAsyncDisposable
         await rig.Expiry.StartAsync();
         return rig;
     }
+    public Task<long> Actor(decimal isk=10000m) => Actor(Guid.NewGuid().ToString("N")[..12],isk);
     public async Task<long> Actor(string name,decimal isk=10000m)
     {
         await using var c=await Source.OpenConnectionAsync();
@@ -121,4 +122,19 @@ internal sealed class TradeRig : IAsyncDisposable
         }
         await Source.DisposeAsync();
     }
+}
+
+internal sealed class TestStructureMarket(MarketLocation location, long owner, double brokerPercent) : IMarketStructureDirectory
+{
+    public bool Allowed { get; set; } = true;
+
+    public ValueTask<MarketStructure?> GetAsync(long structureId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<MarketStructure?>(structureId == location.StationId
+            ? new(structureId, 35832, owner, location, "Test Market") : null);
+
+    public ValueTask<bool> CanAccessMarketAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Allowed && structureId == location.StationId);
+
+    public ValueTask<double?> BrokerTaxPercentAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<double?>(brokerPercent);
 }

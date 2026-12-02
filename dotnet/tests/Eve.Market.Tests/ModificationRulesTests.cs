@@ -10,6 +10,27 @@ public class ModificationRulesTests
     private const long Day = 86_400_000;
 
     [PgFact]
+    public async Task An_order_cannot_be_repriced_during_the_expiry_grace_period()
+    {
+        await using var r = await TradeRig.Create();
+        var actor = await r.Actor();
+        var issuedAt = r.Now;
+        var placed = await r.Trading.PlaceAsync(r.Buy(actor, 10, 5, days: 1), "expiry-place");
+        var orderId = Assert.IsType<long>(placed.OrderId);
+
+        r.Now = issuedAt + Day + MarketExpiry.GraceMs / 2;
+        Assert.Empty(await r.Trading.ExpireDueAsync());
+        var error = await Assert.ThrowsAsync<MarketError>(() => r.Trading.ModifyAsync(actor, orderId, 11m, "expiry-modify",
+            expectedPrice: 10m, expectedIssuedMs: issuedAt));
+        Assert.Equal("MARKET_ORDER_NOT_ACTIVE", error.Code);
+        Assert.Empty((await r.Book.BookAsync(r.Station.RegionId, 34, r.Now)).Bids);
+
+        r.Now = issuedAt + Day + MarketExpiry.GraceMs;
+        Assert.Single(await r.Trading.ExpireDueAsync());
+        Assert.Equal(9_900m, (await r.WalletStore.GetAsync(actor))!.Isk);
+    }
+
+    [PgFact]
     public async Task A_modification_inside_the_delay_is_refused_with_the_seconds_left()
     {
         await using var r = await TradeRig.Create();

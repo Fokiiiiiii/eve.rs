@@ -7,6 +7,64 @@ namespace Eve.Market.Tests;
 public class TradingTests
 {
     [PgFact]
+    public async Task Timed_placement_charges_one_broker_fee_on_the_entered_volume_regardless_of_fills()
+    {
+        await using var r = await TradeRig.Create();
+        var location = MarketLocation.From(r.Station);
+        foreach (var available in new[] { 0, 40, 100 })
+        {
+            var buyer = await r.Actor(100_000m);
+            if (available > 0)
+                await r.Book.SeedNpcAsync([new($"fee-ask:{available}", 34, false, 500, available, -1, location, r.Now)]);
+            var request = r.Buy(buyer, 500, 100, 1);
+            var key = $"fee-buy:{available}";
+            var receipt = await r.Trading.PlaceAsync(request, key);
+            await r.Reopen().PlaceAsync(request, key);
+
+            Assert.Equal(available, receipt.FilledQuantity);
+            Assert.Equal(available == 100, receipt.OrderId is null);
+            var fee = Assert.Single(await r.Wallets.JournalAsync(buyer), entry => entry.RefTypeId == 46);
+            Assert.Equal(-1_500m, fee.Amount);
+            Assert.Equal(48_500m, (await r.WalletStore.GetAsync(buyer))!.Isk);
+        }
+    }
+
+    [PgFact]
+    public async Task Structure_placement_and_repricing_pay_only_the_broker_fee_to_the_owners_first_division()
+    {
+        await using var r = await TradeRig.Create();
+        var founder = await r.Actor(10_000_000m);
+        var owner = await r.Corporations.CreateAsync(founder, new("Structure Test", "MKT", "", "", 0), "market-owner");
+        var buyer = await r.Actor(100_000m);
+        var location = MarketLocation.From(r.Station) with { StationId = 9_000_000_001_001 };
+        r.Trading.StructureDirectory = new TestStructureMarket(location, owner.Id, 2);
+        await using (var dock = r.Source.CreateCommand($"UPDATE {r.CharacterSchema}.characters SET station_id=$1 WHERE id=$2"))
+        {
+            dock.Parameters.AddWithValue(location.StationId);
+            dock.Parameters.AddWithValue(buyer);
+            await dock.ExecuteNonQueryAsync();
+        }
+
+        var destination = new WalletAccount(owner.Id);
+        var startingBalance = await r.Wallets.AccountBalanceAsync(destination);
+        var placed = await r.Trading.PlaceAsync(r.Buy(buyer, 500, 100, 1) with { StationId = location.StationId }, "structure-buy");
+        r.Now += MarketRules.ModificationDelayMs;
+        var modified = await r.Trading.ModifyAsync(buyer, placed.OrderId!.Value, 600, "structure-modify");
+
+        Assert.Contains(destination, placed.ChangedWallets);
+        Assert.Contains(destination, modified.ChangedWallets);
+        var credits = (await r.Wallets.JournalAsync(owner.Id)).Where(entry => entry.RefTypeId is 46 or 149)
+            .OrderBy(entry => entry.Id).ToArray();
+        Assert.Collection(credits,
+            entry => Assert.Equal((46, 1_000m, buyer), (entry.RefTypeId, entry.Amount, entry.CounterpartyId)),
+            entry => Assert.Equal((46, 800m, buyer), (entry.RefTypeId, entry.Amount, entry.CounterpartyId)));
+        Assert.Equal(startingBalance + 1_800m, await r.Wallets.AccountBalanceAsync(destination));
+        var buyerEntries = await r.Wallets.JournalAsync(buyer);
+        Assert.Equal(-1_800m, buyerEntries.Where(entry => entry.RefTypeId == 46).Sum(entry => entry.Amount));
+        Assert.Equal(2, buyerEntries.Count(entry => entry.RefTypeId == 149));
+    }
+
+    [PgFact]
     public async Task Only_open_player_orders_consume_the_pilots_order_slots()
     {
         await using var r=await TradeRig.Create();

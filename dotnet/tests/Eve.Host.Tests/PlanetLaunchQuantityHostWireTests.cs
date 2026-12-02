@@ -38,7 +38,6 @@ public partial class HostServerTests
         var walletSchema = "plq_w" + suffix;
         await PlanetStore.MigrateAsync(source, planetSchema);
         await PgItemStore.MigrateAsync(source, inventorySchema);
-        await PgSkillStore.MigrateAsync(source, skillsSchema);
         await DurableScheduler.MigrateAsync(source, schedulerSchema);
         await PgWalletStore.MigrateAsync(source, walletSchema);
         try
@@ -47,6 +46,7 @@ public partial class HostServerTests
             var body = Assert.IsType<PlanetBody>(await PlanetCatalogLoader.PlanetAsync(source, planetId));
             var planets = new PlanetStore(source, planetSchema);
             var items = new PgItemStore(source, inventorySchema);
+            // A launch has no construction prerequisites. The skills schema deliberately does not exist.
             var skills = new PgSkillStore(source, skillsSchema);
             var walletStore = new PgWalletStore(source, walletSchema);
             var wallets = new WalletTransactions(source, walletSchema);

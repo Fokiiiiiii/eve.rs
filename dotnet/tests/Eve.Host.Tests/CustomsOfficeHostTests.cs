@@ -750,7 +750,11 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
         var host = await HostComposition.BuildAsync(Settings());
         try
         {
-            await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
+            // The quote and both directions of transfer must fit in a single pool slot.
+            await using var source = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(PgConnection.ForTest(Url))
+            {
+                MaxPoolSize = 1, Timeout = 3,
+            }.ConnectionString);
             var pilot = await InsertPilotAsync(source, new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA")));
             var session = Session(pilot);
             var inventorySchema = Schema("EVE_INVENTORY_SCHEMA");

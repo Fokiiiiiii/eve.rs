@@ -999,6 +999,31 @@ public sealed class PgItemStore
         await AnnounceOwnershipAsync(connection, transaction, item, 0, cancellationToken);
     }
 
+    public async Task DeleteOwnedAtAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long[] ids,
+        long ownerId, long locationId, CancellationToken cancellationToken = default)
+    {
+        if (ids.Length == 0) return;
+        const string matches = "owner_id = $1 AND location_id = $2 AND id = ANY($3)";
+        var rows = new List<Item>();
+        await using (var select = Sql.Command(connection, transaction,
+            $"SELECT {Columns} FROM {_schema}.items WHERE {matches} ORDER BY id FOR UPDATE", ownerId, locationId, ids))
+        await using (var reader = await select.ExecuteReaderAsync(cancellationToken))
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var item = Read(reader);
+                EnsureUnlocked(item);
+                rows.Add(item);
+            }
+        if (rows.Count == 0) return;
+        await using var delete = Sql.Command(connection, transaction,
+            $"DELETE FROM {_schema}.items WHERE {matches}", ownerId, locationId, rows.Select(item => item.Id).ToArray());
+        await delete.ExecuteNonQueryAsync(cancellationToken);
+        if (Events is { } events && ownerId != 0)
+            await events.PublishBatchInTransactionAsync(connection, transaction, ItemOwnershipChangedTopic,
+                rows.Select(item => ($"item:{item.Id}", new ItemOwnershipChanged(item.Id, item.TypeId, ownerId, 0))).ToArray(),
+                cancellationToken);
+    }
+
     public async Task<IReadOnlyList<Item>> OwnedByAsync(long ownerId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.items WHERE owner_id = $1 ORDER BY id");

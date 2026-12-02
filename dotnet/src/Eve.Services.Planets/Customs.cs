@@ -136,7 +136,7 @@ public sealed partial class PlanetMgrService
     if (ownerId is null) return null;
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
     var skill = await skills.LevelAsync(connection, transaction, characterId, Customs.CustomsCodeExpertise, cancellationToken);
-    var security = await PlanetCatalogLoader.SecurityAsync(source, body.SolarSystemId, cancellationToken);
+    var security = await PlanetCatalogLoader.SecurityAsync(connection, transaction, body.SolarSystemId, cancellationToken);
     var policy = await CustomsPolicyAsync(connection, transaction, officeId, ownerId.Value, cancellationToken);
     var ownerRate = await OwnerTaxRateAsync(connection, transaction, policy, characterId, cancellationToken);
     if (ownerRate is null) return null;
@@ -179,7 +179,7 @@ public sealed partial class PlanetMgrService
     var colony = doc.ToColony(catalog, field);
     colony.RunTo(now);
 
-    var security = await PlanetCatalogLoader.SecurityAsync(source, body.SolarSystemId, cancellationToken);
+    var security = await PlanetCatalogLoader.SecurityAsync(connection, transaction, body.SolarSystemId, cancellationToken);
     var skill = await skills.LevelAsync(connection, transaction, owner, Customs.CustomsCodeExpertise, cancellationToken);
     var policy = await CustomsPolicyAsync(connection, transaction, officeId, office.OwnerId, cancellationToken);
     var ownerRate = await OwnerTaxRateAsync(connection, transaction, policy, owner, cancellationToken);
@@ -230,6 +230,7 @@ public sealed partial class PlanetMgrService
         ownerExportTax, RefPlanetaryExportTax, nowUnixMs, cancellationToken);
     await store.SaveAsync(connection, transaction, owner, planetId, ColonyDocument.From(colony), now, cancellationToken);
     await transaction.CommitAsync(cancellationToken);
+    await connection.CloseAsync();
     if ((payerAfterExport ?? payerAfterImport) is { } payerBalance)
         wallets.AnnounceCommitted(new(owner, 1000, payerBalance));
     if ((officeAfterExport ?? officeAfterImport) is { } officeBalance)

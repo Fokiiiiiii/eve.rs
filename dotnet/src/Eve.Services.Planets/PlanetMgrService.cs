@@ -242,7 +242,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             var commands = new List<ColonyCommand>();
             foreach (var change in changes) commands.Add(await DecodeAsync(change, colony, context, call.Cancellation));
             return commands;
-        }, call.Cancellation, session: call.Session);
+        }, call.Cancellation, session: call.Session, returnSnapshot: true);
         return Py.KeyVal([.. snapshot.Snapshot]);
     }
 
@@ -456,11 +456,12 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     /// One change of a colony: locks it, runs the colony to now, lets <paramref name="build"/> make the commands (and the direct
     /// </summary>
     private async Task<ChangeResult> ChangeAsync(long owner, long planetId, Func<Colony, ChangeContext, Task<List<ColonyCommand>>> build,
-        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, long, Task<decimal?>>? extra = null, ClientSession? session = null)
+        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, long, Task<decimal?>>? extra = null, ClientSession? session = null,
+        bool returnSnapshot = false)
     {
         try
         {
-            return await ChangeCoreAsync(owner, planetId, build, cancellationToken, extra, session);
+            return await ChangeCoreAsync(owner, planetId, build, cancellationToken, extra, session, returnSnapshot);
         }
         catch (PlanetRefusal refusal)
         {
@@ -469,7 +470,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     }
 
     private async Task<ChangeResult> ChangeCoreAsync(long owner, long planetId, Func<Colony, ChangeContext, Task<List<ColonyCommand>>> build,
-        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, long, Task<decimal?>>? extra = null, ClientSession? session = null)
+        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, long, Task<decimal?>>? extra, ClientSession? session,
+        bool returnSnapshot)
     {
         var nowUnixMs = nowMs();
         var now = Py.FileTimeFromUnixMs(nowUnixMs);
@@ -481,23 +483,26 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var doc = await store.LockAsync(connection, transaction, owner, planetId, cancellationToken);
         var colony = doc?.ToColony(catalog, field) ?? await NewColonyAsync(owner, planetId, now, cancellationToken);
         colony.RunTo(now);
-        var before = colony.Pins.Keys.ToHashSet();
+        var hadPins = colony.Pins.Count > 0;
         var commands = await build(colony, context);
-        var ctx = new ColonyContext(await store.OtherColoniesAsync(connection, transaction, owner, planetId, cancellationToken),
-            await SkillLevelAsync(connection, transaction, owner, TypeInterplanetaryConsolidation, cancellationToken),
-            await SkillLevelAsync(connection, transaction, owner, TypeCommandCenterUpgrade, cancellationToken), long.MaxValue);
-        var outcome = colony.ApplyCommands(commands, ctx);
+        var beforeRemoval = commands.Any(command => command is RemovePinCommand) ? colony.Pins.Keys.ToArray() : [];
+        var placesCenter = commands.Any(command => command is CreatePinCommand pin && catalog.KindOf(pin.TypeId) == PinKind.CommandCenter);
+        var otherColonies = placesCenter ? await store.OtherColoniesAsync(connection, transaction, owner, planetId, cancellationToken) : 0;
+        var consolidation = otherColonies > 0 ? await SkillLevelAsync(connection, transaction, owner, TypeInterplanetaryConsolidation, cancellationToken) : 0;
+        var upgrades = commands.Any(command => command is UpgradeCommandCenterCommand)
+            ? await SkillLevelAsync(connection, transaction, owner, TypeCommandCenterUpgrade, cancellationToken) : 0;
+        var outcome = colony.ApplyCommands(commands, new ColonyContext(otherColonies, consolidation, upgrades, long.MaxValue));
         var balance = extra is null ? null : await extra(connection, transaction, nowUnixMs);
-        foreach (var removed in before.Where(id => !colony.Pins.ContainsKey(id)))
-            if (await items.GetAsync(removed, cancellationToken) is { } item && item.OwnerId == owner && item.LocationId == planetId)
-                await items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
+        if (beforeRemoval.Length != 0)
+            await items.DeleteOwnedAtAsync(connection, transaction, beforeRemoval.Where(id => !colony.Pins.ContainsKey(id)).ToArray(),
+                owner, planetId, cancellationToken);
         if (outcome.IskCost > 0)
         {
             balance = await wallets.AdjustAsync(connection, transaction, owner, -outcome.IskCost, 0, PlanetaryConstructionRef, "planetary interaction",
                 nowUnixMs, $"pi:{owner}:{planetId}:{now}:{Guid.NewGuid():N}", cancellationToken, planetId);
             if (balance < 0) throw MachoErrors.ThrowUserError("CannotBuildNotEnoughCash");
         }
-        var snapshot = outcome.Abandoned ? [] : Snapshot(colony);
+        var snapshot = returnSnapshot && !outcome.Abandoned ? Snapshot(colony) : [];
         await store.SaveAsync(connection, transaction, owner, planetId, outcome.Abandoned ? null : ColonyDocument.From(colony), now, cancellationToken);
         // a planet with pins has its customs office (the client's launchpad reaches it through the office's ball in space)
         var office = !outcome.Abandoned && colony.Pins.Count > 0;
@@ -535,7 +540,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             try { PlaceOffice(planetId, body, officeOwnerId); }
             catch (Exception error) { Console.Error.WriteLine($"eve-host: customs office placement failed after planet {planetId} committed: {error.Message}"); }
         }
-        if (before.Count > 0 || colony.Pins.Count > 0)
+        if (hadPins || colony.Pins.Count > 0)
         {
             try { await notify(owner, new PyInt(planetId)); }
             catch (Exception error) { Console.Error.WriteLine($"eve-host: planet {planetId} notification failed after colony commit: {error.Message}"); }

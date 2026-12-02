@@ -106,10 +106,9 @@ public static class PlanetCatalogLoader
     }
 
     /// <summary>The security status of a solar system (sde.mapSolarSystems, securityStatus).</summary>
-    public static async Task<double> SecurityAsync(NpgsqlDataSource source, long solarSystemId, CancellationToken cancellationToken = default)
+    public static async Task<double> SecurityAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, CancellationToken cancellationToken = default)
     {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand("SELECT doc::text FROM sde.\"mapSolarSystems\" WHERE key = $1", connection)
+        await using var command = new NpgsqlCommand("SELECT doc::text FROM sde.\"mapSolarSystems\" WHERE key = $1", connection, transaction)
         {
             Parameters = { new() { Value = solarSystemId.ToString(CultureInfo.InvariantCulture) } },
         };

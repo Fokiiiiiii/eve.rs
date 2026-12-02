@@ -235,7 +235,7 @@ public sealed class EventBus
         ArgumentException.ThrowIfNullOrWhiteSpace(publicationKey);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock_shared(hashtext($1))", cancellationToken, LockName);
+        await LockPublisherAsync(connection, transaction, cancellationToken);
         await Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))", cancellationToken, topic, publicationKey);
         var prior = await Sql.ScalarAsync(connection, transaction, Q("SELECT event_id FROM {schema}.publication_receipts WHERE topic = $1 AND publication_key = $2"), cancellationToken, topic, publicationKey);
         long id;
@@ -251,6 +251,24 @@ public sealed class EventBus
         return id;
     }
 
+    private Task LockPublisherAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken) =>
+        Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock_shared(hashtext($1))", cancellationToken, LockName);
+
+    /// <summary>Writes one ordered outbox row per change, under one publisher lock.</summary>
+    public async Task PublishBatchInTransactionAsync<T>(NpgsqlConnection connection, NpgsqlTransaction transaction, string topic,
+        IReadOnlyList<(string Key, T Payload)> entries, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(topic);
+        if (entries.Count == 0) return;
+        await LockPublisherAsync(connection, transaction, cancellationToken);
+        await Sql.ExecuteAsync(connection, transaction, Q("""
+            INSERT INTO {schema}.outbox (topic, key, payload, occurred_ms)
+            SELECT $1, entry.key, entry.payload::jsonb, $4
+            FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS entry(key, payload, ord) ORDER BY entry.ord
+            """), cancellationToken, topic, entries.Select(e => e.Key).ToArray(),
+            entries.Select(e => JsonSerializer.Serialize(e.Payload, Json)).ToArray(), Now);
+    }
+
     /// <summary>Publishes one occurrence per key in the caller's transaction, so a retried state change reuses its event.</summary>
     public async Task<long> PublishOnceInTransactionAsync(
         NpgsqlConnection connection,
@@ -262,8 +280,7 @@ public sealed class EventBus
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(topic);
         ArgumentException.ThrowIfNullOrWhiteSpace(publicationKey);
-        await Sql.ExecuteAsync(connection, transaction,
-            "SELECT pg_advisory_xact_lock_shared(hashtext($1))", cancellationToken, LockName);
+        await LockPublisherAsync(connection, transaction, cancellationToken);
         await Sql.ExecuteAsync(connection, transaction,
             "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))", cancellationToken, topic, publicationKey);
         var prior = await Sql.ScalarAsync(connection, transaction,
@@ -292,7 +309,7 @@ public sealed class EventBus
         ArgumentException.ThrowIfNullOrWhiteSpace(topic);
         var json = JsonSerializer.Serialize(payload ?? new { }, Json);
         // until this transaction ends, a pump does not deliver past the rows it is writing
-        await Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock_shared(hashtext($1))", cancellationToken, LockName);
+        await LockPublisherAsync(connection, transaction, cancellationToken);
         var id = (long)(await Sql.ScalarAsync(connection, transaction,
             Q("INSERT INTO {schema}.outbox (topic, key, payload, occurred_ms) VALUES ($1, $2, $3::text::jsonb, $4) RETURNING id"), cancellationToken, topic, key, json, Now))!;
         return id;

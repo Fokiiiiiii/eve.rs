@@ -399,6 +399,7 @@ public sealed class StructureNotificationsTests
             var otherRefinery = Observe(2, Structure + 1, Structure + 1, Corporation);
             var docked = Observe(3, Structure, Structure + 2, Corporation);
             StructureNotifications.SubscribeMoonExtractionEnded(bus, sessions);
+            await bus.PumpAsync(); // Initialize the live subscriber before publishing.
             await bus.PublishAsync(MoonExtractions.EndedTopic, new MoonExtractionEnded(1, Structure, Tanoo, Corporation, "cancelled", Now, 0));
             await bus.PumpAsync();
 

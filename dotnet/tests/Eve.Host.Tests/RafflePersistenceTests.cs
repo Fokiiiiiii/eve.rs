@@ -49,9 +49,11 @@ public sealed class RafflePersistenceTests
     public async Task HyperNet_type_statistics_keep_expired_rows_and_round_the_average_away_from_zero()
     {
         var schema = $"rf_stats_{Guid.NewGuid():N}";
+        var inventory = $"rf_stats_i_{Guid.NewGuid():N}";
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var store = new RaffleProxyStore(source, new PgItemStore(source), new WalletTransactions(source), schema: schema, now: () => now);
+        var items = new PgItemStore(source, inventory);
+        var store = new RaffleProxyStore(source, items, new WalletTransactions(source), schema: schema, now: () => now);
         ServiceCall CallStatistics(int typeId) => new()
         {
             Method = "GetActiveHistoricPrices",
@@ -60,19 +62,29 @@ public sealed class RafflePersistenceTests
         };
         try
         {
+            await PgItemStore.MigrateAsync(source, inventory);
             await store.MigrateAsync();
+            long expiredPrize;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                expiredPrize = await items.CreateAsync(connection, transaction, new NewItem(587, 100, 600, ItemFlags.Hangar));
+                await items.PutInRaffleEscrowAsync(connection, transaction, expiredPrize, 100, 600);
+                await transaction.CommitAsync();
+            }
             await using var seed = source.CreateCommand($"""
                 INSERT INTO {schema}.raffle_records
                     (owner_id, item_id, type_id, location_id, ticket_count, ticket_price, created_at_ms, expires_at_ms, status)
                 VALUES (100, 1, 587, 600, 8, 125.01, $1, $1 + 60000, 6),
                        (100, 2, 587, 600, 8, 125.02, $1, $1 + 60000, 6),
-                       (100, 3, 587, 600, 8, 150.00, $1, $1, 6),
+                       (100, $2, 587, 600, 8, 150.00, $1, $1, 6),
                        (100, 4, 587, 600, 8, 200.00, $1, $1 + 60000, 7),
                        (100, 5, 588, 600, 8, 999.00, $1, $1 + 60000, 6),
                        (100, 6, 587, 600, 8, 125.08, $1, $1 + 60000, 6),
                        (100, 7, 587, 600, 8, 125.14, $1, $1 + 60000, 6);
                 """);
             seed.Parameters.AddWithValue(now);
+            seed.Parameters.AddWithValue(expiredPrize);
             await seed.ExecuteNonQueryAsync();
             var stats = await store.InvokeAsync("GetActiveHistoricPrices", CallStatistics(587), default);
             Assert.Equal(new PyInt(4), Field(stats, "active_count"));
@@ -81,6 +93,7 @@ public sealed class RafflePersistenceTests
             Assert.Equal(new PyReal(1001), Field(stats, "active_average"));
             Assert.Equal(new PyInt(2), Field(stats, "historic_count"));
             Assert.Equal(new PyReal(1400), Field(stats, "historic_average"));
+            Assert.Equal(ItemFlags.Hangar, (await items.GetAsync(expiredPrize))!.Flag);
             var empty = await store.InvokeAsync("GetActiveHistoricPrices", CallStatistics(589), default);
             Assert.Equal(new PyInt(0), Field(empty, "active_count"));
             Assert.Equal(new PyReal(0), Field(empty, "historic_average"));
@@ -89,7 +102,7 @@ public sealed class RafflePersistenceTests
         }
         finally
         {
-            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE; DROP SCHEMA IF EXISTS {inventory} CASCADE");
             await cleanup.ExecuteNonQueryAsync();
         }
     }

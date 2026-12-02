@@ -318,7 +318,7 @@ fn fake_full_build(path: &std::path::Path, build: u64) -> String {
 
 #[test]
 #[ignore = "requires EVE_PG_URL"]
-fn the_loader_cleans_up_its_subset_and_preserves_the_full_extract_of_the_same_build() {
+fn the_loader_reuses_and_preserves_the_full_extract_of_the_same_build() {
     let mut client = common::connect();
     let schema = scratch_schema("discard");
     drop_schema(&mut client, &schema);
@@ -330,10 +330,11 @@ fn the_loader_cleans_up_its_subset_and_preserves_the_full_extract_of_the_same_bu
     full.archive = Some(source.clone());
     let earlier = fetch::ensure_extracted(&full).unwrap().dir;
     let before = names_in(&earlier);
-    let wanted = options(&scratch, MISSION_BUILD, vec![file_url(&source)], Expect::Sha256(hash));
+    std::fs::remove_file(source).unwrap();
+    let wanted = options(&scratch, MISSION_BUILD, vec![], Expect::Sha256(hash));
     let outcome = ensure::ensure_tables_into(&mut client, &wanted, &schema, MISSION_TABLES).unwrap();
     assert!(
-        matches!(outcome, Outcome::Loaded { origin: Origin::Downloaded(_), tables: 10, records: 10 }),
+        matches!(outcome, Outcome::Loaded { origin: Origin::Cached, tables: 10, records: 10 }),
         "{outcome:?}"
     );
     assert_eq!(count(&mut client, &schema, "missions"), 1);

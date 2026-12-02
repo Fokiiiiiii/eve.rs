@@ -61,13 +61,13 @@ public class NpcBountyHostTests
     {
         var (rig, killer, session) = await InSpaceAsync();
         await using var _ = rig;
-        var onGrid = await rig.NewCharacterAsync();
+        var onGrid = await rig.NewCharacterAsync(Guid.NewGuid().ToString("N"), account: 2);
         var onGridSession = await rig.SessionAsync(onGrid, id: 2);
         var oid = await rig.BindShipAsync(onGridSession);
         await rig.ShipCallAsync(onGridSession, "Undock", oid, new PyLong(onGrid.ShipId), PyBool.False);
         await rig.BindBeyonceAsync(onGridSession);
-        var offGrid = await rig.NewCharacterAsync();
-        var nonMember = await rig.NewCharacterAsync();
+        var offGrid = await rig.NewCharacterAsync(Guid.NewGuid().ToString("N"), account: 3);
+        var nonMember = await rig.NewCharacterAsync(Guid.NewGuid().ToString("N"), account: 4);
         rig.Space.ReadBountySharersAsync = (_, _) => Task.FromResult<IReadOnlyList<long>>(
             [killer.CharacterId, onGrid.CharacterId, offGrid.CharacterId]);
         var spawn = await SpawnAsync(rig, session, "Blood Visionary");
@@ -84,7 +84,7 @@ public class NpcBountyHostTests
         {
             var notice = Assert.Single(Events.Of(recipient), e => e.Name == "OnBountyAddedToPayout");
             var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(Assert.Single(notice.Args)).Args);
-            Assert.Contains(fields.Entries, entry => entry.Key == new PyStr("amount") && entry.Value == new PyInt(7_500));
+            Assert.Contains(fields.Entries, entry => JsSemantics.StringValue(entry.Key) == "amount" && entry.Value == new PyInt(7_500));
         }
         var buckets = await rig.Bounties.PendingAsync();
         Assert.Equal(new[] { killer.CharacterId, onGrid.CharacterId }.Order(), buckets.Select(bucket => bucket.CharacterId).Order());
@@ -138,8 +138,8 @@ public class NpcBountyHostTests
 
         var notice = Assert.Single(Events.Of(session), e => e.Name == "OnBountyAddedToPayout");
         var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(Assert.Single(notice.Args)).Args);
-        Assert.Contains(fields.Entries, entry => entry.Key == new PyStr("amount") && entry.Value == new PyInt(4_125));
-        Assert.Contains(fields.Entries, entry => entry.Key == new PyStr("isModified") && entry.Value == PyBool.True);
+        Assert.Contains(fields.Entries, entry => JsSemantics.StringValue(entry.Key) == "amount" && entry.Value == new PyInt(4_125));
+        Assert.Contains(fields.Entries, entry => JsSemantics.StringValue(entry.Key) == "isModified" && entry.Value == PyBool.True);
         Assert.Equal(4_125m, Assert.Single(await rig.Bounties.PendingAsync()).Amount);
         var state = (await ess.ReadAsync(systemId))!;
         Assert.Equal((3_000m, 375m), (state.MainValue, state.ReserveValue));

@@ -227,7 +227,7 @@ public sealed class MarketSeedV4StoreTests
             Assert.Equal(0,await store.SeedNpcV4Async(Unread(),new string('a',64),3396210,now,()=>now+20));
             Assert.False(enumerated);
 
-            await using (var consume=source.CreateCommand($"UPDATE {schema}.orders SET vol_remaining=50 WHERE seed_key=$1"))
+            await using (var consume=source.CreateCommand($"UPDATE {schema}.orders SET vol_remaining=50,npc_filled_volume=10 WHERE seed_key=$1"))
             {
                 consume.Parameters.Add(new NpgsqlParameter { Value="tq:v4:1001" });
                 await consume.ExecuteNonQueryAsync();
@@ -236,6 +236,7 @@ public sealed class MarketSeedV4StoreTests
             var newAsk=new MarketNpcSeed("tq:v4:1004",35,false,20m,25,MarketRules.RangeRegion,location,now,30,2,25);
             Assert.Equal(2,await store.SeedNpcV4Async(Stream(refreshedAsk,newAsk),new string('b',64),3396210,now+1000,()=>now+1100));
             var refreshed=Assert.Single((await store.BookAsync(location.RegionId,34,now)).Asks);
+            Assert.Equal(seededAsk.Id,refreshed.Id);
             Assert.Equal(45,refreshed.VolumeRemaining); // New TQ remaining (55) less local consumption (10).
             Assert.Equal((2,0L),await SeedState("tq:v4:1002"));
             Assert.Equal((2,0L),await SeedState("tq:v4:1003"));

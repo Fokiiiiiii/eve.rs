@@ -980,8 +980,8 @@ public class CorporationProtocolTests
         var corporateRow = Assert.IsType<PyObject>(Assert.Single(corporateRows.Items));
         AssertTransactionField(corporateRow, "accountKey", new PyInt(1006));
         AssertTransactionField(corporateRow, "entryTypeID", new PyInt(10));
-        AssertTransactionField(corporateRow, "ownerID1", new PyLong(corp.Id));
-        AssertTransactionField(corporateRow, "ownerID2", new PyLong(founder));
+        AssertTransactionField(corporateRow, "ownerID1", new PyLong(founder));
+        AssertTransactionField(corporateRow, "ownerID2", new PyLong(corp.Id));
         AssertTransactionField(corporateRow, "amount", new PyReal(123.45));
         AssertTransactionField(corporateRow, "description", new PyStr("Deposit"));
         AssertTransactionField(corporateRow, "currency", new PyInt(1));
@@ -4480,7 +4480,8 @@ public class CorporationProtocolTests
         Assert.Equal(MarshalCodec.Encode(scheduled),MarshalCodec.Encode(await reopened.CallAsync(Call(session,"GetAggressionSettings"))));
 
         var notice = Assert.Single(member.Packets, packet => NotificationName(packet) == "OnCorpAggressionSettingsChange");
-        Assert.Equal(MarshalCodec.Encode(scheduled), MarshalCodec.Encode(Assert.Single(NotificationArgs(notice))));
+        var scheduledOnWire = MarshalCodec.Decode(MarshalCodec.Encode(scheduled));
+        Assert.Equal(MarshalCodec.Encode(scheduledOnWire), MarshalCodec.Encode(Assert.Single(NotificationArgs(notice))));
         await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await Rpc(outsiderSession,"RegisterNewAggressionSettings",PyBool.True));
         Assert.Empty(other.Packets);

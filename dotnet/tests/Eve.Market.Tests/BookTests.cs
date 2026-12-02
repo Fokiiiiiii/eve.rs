@@ -6,6 +6,24 @@ namespace Eve.Market.Tests;
 public class BookTests
 {
     [PgFact]
+    public async Task Replaying_npc_configuration_preserves_a_local_fill()
+    {
+        await using var r = await TradeRig.Create();
+        var buyer = await r.Actor();
+        var seed = new MarketNpcSeed("local-fill-ask", 34, false, 10, 100, MarketRules.RangeStation,
+            MarketLocation.From(r.Station), r.Now);
+        var original = Assert.Single(await r.Book.SeedNpcAsync([seed]));
+
+        var receipt = await r.Trading.PlaceAsync(r.Buy(buyer, 10, 80), "local-purchase");
+        Assert.Equal(80, receipt.FilledQuantity);
+        await r.Book.SeedNpcAsync([seed]);
+
+        var replayed = Assert.Single((await r.Book.BookAsync(r.Station.RegionId, 34, r.Now)).Asks);
+        Assert.Equal(original.Id, replayed.Id);
+        Assert.Equal(20, replayed.VolumeRemaining);
+    }
+
+    [PgFact]
     public async Task Npc_book_configuration_replays_stably_and_invalid_batches_roll_back_completely()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
@@ -24,7 +42,7 @@ public class BookTests
             await using (var sequence=source.CreateCommand($"SELECT last_value FROM {schema}.order_ids"))
                 Assert.Equal(4L,(long)(await sequence.ExecuteScalarAsync())!);
             var low = book.Asks.First();
-            await using (var consumed = source.CreateCommand($"UPDATE {schema}.orders SET vol_remaining=20 WHERE id=$1"))
+            await using (var consumed = source.CreateCommand($"UPDATE {schema}.orders SET vol_remaining=20,npc_filled_volume=80 WHERE id=$1"))
             {
                 consumed.Parameters.Add(new NpgsqlParameter { Value=low.Id });
                 await consumed.ExecuteNonQueryAsync();

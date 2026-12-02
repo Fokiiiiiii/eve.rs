@@ -1,5 +1,9 @@
 # Deviations from the reference server
 
+## Mailing list operator self-demotion and welcome mail length
+
+EveJS rejects role changes between operators, including changes to the acting operator (`services/mail/mailState.js:477`), and clips welcome mail through its 8,000-character ordinary body limit (`mailState.js:85` and `mailState.js:1870`). The client explicitly confirms an operator's own `SetMembersClear` or `SetMembersMuted` action, then closes management (`evemailingListConfig.py:266`). Its welcome editor uses the 10,000-character tagged body limit (`evemailingListConfig.py:467`, `appConst.py:1793`). eve.rs accepts those two self-demotions while protecting other operators and the owner, and preserves up to 10,000 characters when saving, reading, and delivering welcome mail.
+
 ## Failed surrender and dividend payments
 
 EveJS returns a normal reply when a surrender payment fails (`warRegistryService.js: Handle_AcceptSurrender`) or a dividend exceeds the corporation's balance (`corpRegistryRuntime.js: Handle_PayoutDividend`). The client ignores both return values (`warWindows.py:247`, `corp_ui_home.py:250`). eve.rs returns a `UserError` for these wallet failures so the caller can distinguish them from successful settlement. A failed surrender stays pending; the accepting party does not receive the offering party's balance.

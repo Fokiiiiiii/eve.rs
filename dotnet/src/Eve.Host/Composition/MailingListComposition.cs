@@ -88,9 +88,6 @@ internal sealed partial class CharacterServicesComposition
         return !levels.Contains(0) && (levels.Contains(1) || MailingListAccess(defaultAccess) == 1);
     }
 
-    static bool MailingListCanManageTarget(long actorRole, long targetRole) =>
-        actorRole is 2 or 3 && targetRole != 3 && !(actorRole == 2 && targetRole == 2);
-
     static string MailingListTimestamp(long unixMs) =>
         Py.FileTimeFromUnixMs(unixMs).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
@@ -106,7 +103,7 @@ internal sealed partial class CharacterServicesComposition
     static (string Name, string DisplayName) NormalizeMailingListName(string raw)
     {
         var display = string.Join(" ", raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Trim();
-        var name = new string(display.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+        var name = Eve.Services.Core.MailingListService.NameKey(display);
         return (name, display);
     }
 
@@ -160,9 +157,7 @@ internal sealed partial class CharacterServicesComposition
                         if (name.Length is 0 or > 64)
                             throw Eve.Services.MachoErrors.ThrowUserError("CustomInfo",
                                 ("info", new Eve.Marshal.PyStr("INVALID_MAILING_LIST")));
-                        if (lists.Any(entry => entry.Value is JsonObject existing &&
-                            !MailingListDeleted(existing) &&
-                            string.Equals(MailingListJsonText(existing["name"]), name, StringComparison.OrdinalIgnoreCase)))
+                        if (Eve.Services.Core.MailingListService.FindByName(lists, requestedName) is not null)
                             throw Eve.Services.MachoErrors.ThrowUserError("MailingListNameTaken");
 
                         var nextId = Math.Max(500_000_000L, lists
@@ -193,11 +188,7 @@ internal sealed partial class CharacterServicesComposition
                     {
                         if (args.Count < 1 || MailingListPyText(args[0]) is not { } requestedName)
                             throw Eve.Services.MachoErrors.ThrowUserError("MailingListNoSuchList");
-                        var (normalized, _) = NormalizeMailingListName(requestedName);
-                        var found = lists.FirstOrDefault(entry => entry.Value is JsonObject row &&
-                            !MailingListDeleted(row) &&
-                            string.Equals(MailingListJsonText(row["name"]), normalized, StringComparison.OrdinalIgnoreCase));
-                        if (found.Value is not JsonObject list)
+                        if (Eve.Services.Core.MailingListService.FindByName(lists, requestedName) is not { } list)
                             throw Eve.Services.MachoErrors.ThrowUserError("MailingListNoSuchList");
                         var id = MailingListJsonLong(list["listID"]);
                         var members = list["members"] as JsonObject ?? new JsonObject();
@@ -290,7 +281,8 @@ internal sealed partial class CharacterServicesComposition
                                 return Eve.Marshal.PyNone.Instance;
                             var updated = (JsonObject)current.DeepClone();
                             var members = updated["members"] as JsonObject ?? new JsonObject();
-                            var defaultRole = MailingListMemberRole(MailingListJsonLong(updated["defaultMemberAccess"]));
+                            var demotesOperator = mutation.Method is Eve.Services.Core.MailingListManagerMethod.SetMembersClear or
+                                Eve.Services.Core.MailingListManagerMethod.SetMembersMuted;
                             var seen = new HashSet<long>();
                             var changed = new List<long>();
                             foreach (var targetValue in targetList.Items)
@@ -304,7 +296,8 @@ internal sealed partial class CharacterServicesComposition
                                 if (!members.ContainsKey(targetKey))
                                     continue;
                                 var targetRole = MailingListRole(current, targetId);
-                                if (!MailingListCanManageTarget(currentRole, targetRole))
+                                if (targetRole == 3 || (currentRole == 2 && targetRole == 2 &&
+                                    !(targetId == characterId && demotesOperator)))
                                     continue;
 
                                 if (mutation.Method == Eve.Services.Core.MailingListManagerMethod.KickMembers)
@@ -318,7 +311,7 @@ internal sealed partial class CharacterServicesComposition
                                 {
                                     Eve.Services.Core.MailingListManagerMethod.SetMembersMuted => 0,
                                     Eve.Services.Core.MailingListManagerMethod.SetMembersOperator => 2,
-                                    _ => defaultRole,
+                                    _ => 1,
                                 };
                                 if (targetRole == nextRole)
                                     continue;
@@ -343,7 +336,6 @@ internal sealed partial class CharacterServicesComposition
                                 {
                                     Eve.Services.Core.MailingListManagerMethod.SetMembersMuted => "OnMailingListSetMuted",
                                     Eve.Services.Core.MailingListManagerMethod.SetMembersOperator => "OnMailingListSetOperator",
-                                    _ when defaultRole == 0 => "OnMailingListSetMuted",
                                     _ => "OnMailingListSetClear",
                                 };
                                 foreach (var targetId in changed)
@@ -413,7 +405,7 @@ internal sealed partial class CharacterServicesComposition
                             if (args.Count < 3 || !MailingListCanManage(current, characterId))
                                 return Eve.Marshal.PyNone.Instance;
                             var title = MailingListBoundedText(MailingListPyText(args[1]), 150);
-                            var body = MailingListBoundedText(MailingListPyText(args[2]), 8000);
+                            var body = MailingListBoundedText(MailingListPyText(args[2]), Eve.Services.Core.MailingListService.MaxWelcomeBodyCharacters);
                             var timestamp = MailingListTimestamp(now());
                             var updated = (JsonObject)current.DeepClone();
                             updated["welcomeMail"] = new JsonObject

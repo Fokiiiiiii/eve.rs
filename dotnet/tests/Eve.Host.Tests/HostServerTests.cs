@@ -4901,13 +4901,16 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         Assert.False(CharacterServicesComposition.MailingListCanJoin(1, [1, 0]));
     }
 
-    [Fact]
-    public async Task Mail_host_adapter_commits_mail_before_returning_id_without_a_server_mail_notification()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Mail_host_adapter_commits_mail_before_returning_id_without_a_server_mail_notification(bool receivedSource)
     {
         const long senderId = 90000031;
         const long recipientId = 90000032;
         const long allianceId = 90000033;
         const long allianceBillId = 90000034;
+        var originalSenderId = receivedSource ? recipientId : senderId;
         var cache = new Dictionary<string, System.Text.Json.Nodes.JsonObject>
         {
             ["mail"] = new()
@@ -4915,8 +4918,8 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
                 ["unrelated"] = new System.Text.Json.Nodes.JsonObject { ["keep"] = true },
                 ["messages"] = new System.Text.Json.Nodes.JsonObject
                 {
-                    ["10"] = new System.Text.Json.Nodes.JsonObject { ["messageID"] = 10, ["senderID"] = senderId },
-                    ["11"] = new System.Text.Json.Nodes.JsonObject { ["messageID"] = 11, ["senderID"] = senderId },
+                    ["10"] = new System.Text.Json.Nodes.JsonObject { ["messageID"] = 10, ["senderID"] = originalSenderId },
+                    ["11"] = new System.Text.Json.Nodes.JsonObject { ["messageID"] = 11, ["senderID"] = originalSenderId },
                 },
                 ["mailboxes"] = new System.Text.Json.Nodes.JsonObject
                 {
@@ -4927,6 +4930,14 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
                         {
                             ["10"] = new System.Text.Json.Nodes.JsonObject { ["statusMask"] = 8, ["labelMask"] = 32 },
                             ["11"] = new System.Text.Json.Nodes.JsonObject { ["statusMask"] = 16, ["labelMask"] = 64 },
+                        },
+                    },
+                    [recipientId.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["statuses"] = new System.Text.Json.Nodes.JsonObject
+                        {
+                            ["10"] = new System.Text.Json.Nodes.JsonObject { ["statusMask"] = 1, ["labelMask"] = 2 },
+                            ["11"] = new System.Text.Json.Nodes.JsonObject { ["statusMask"] = 1, ["labelMask"] = 2 },
                         },
                     },
                 },
@@ -5067,6 +5078,10 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             System.Globalization.CultureInfo.InvariantCulture)]!["statuses"]!["11"]!["statusMask"]!.GetValue<long>());
         Assert.Equal(64, committed["mail"]["mailboxes"]![senderId.ToString(
             System.Globalization.CultureInfo.InvariantCulture)]!["statuses"]!["11"]!["labelMask"]!.GetValue<int>());
+        var otherStatuses = committed["mail"]["mailboxes"]![recipientId.ToString(
+            System.Globalization.CultureInfo.InvariantCulture)]!["statuses"]!;
+        Assert.Equal(1, otherStatuses["10"]!["statusMask"]!.GetValue<int>());
+        Assert.Equal(1, otherStatuses["11"]!["statusMask"]!.GetValue<int>());
         Assert.Equal(1, committed["mail"]["mailboxes"]![recipientId.ToString(
             System.Globalization.CultureInfo.InvariantCulture)]!["statuses"]!["12"]!["labelMask"]!.GetValue<int>());
         Assert.Equal("keep", committed["notifications"]["metadata"]!.GetValue<string>());

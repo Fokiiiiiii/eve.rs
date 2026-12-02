@@ -67,6 +67,7 @@ public sealed class MailingListService : IService
     }
 
     public string Name => "mailingListsMgr";
+    public const int MaxWelcomeBodyCharacters = 10_000;
     private const int MaxBulkMutationEntries = 1000;
 
     public bool HasMethod(string method) => method is
@@ -145,7 +146,7 @@ public sealed class MailingListService : IService
                 ("access", AccessMap(list["access"] as JsonObject))),
             "GetWelcomeMail" when list["welcomeMail"] is JsonObject welcome => new PyList([
                 Py.KeyVal(("title", new PyStr(BoundedText(welcome["title"], 150))),
-                    ("body", new PyStr(BoundedText(welcome["body"], 8000))))]),
+                    ("body", new PyStr(BoundedText(welcome["body"], MaxWelcomeBodyCharacters))))]),
             _ => Empty(call.Method),
         };
     }
@@ -208,12 +209,46 @@ public sealed class MailingListService : IService
         if (rawName.Length == 0)
             rawName = Text(record["name"]);
         var displayName = Regex.Replace(BoundedText(JsonValue.Create(rawName), 60), @"[\s\uFEFF]+", " ").Trim();
-        var name = displayName.Replace(" ", "", StringComparison.Ordinal).Split('\\')[^1].ToLowerInvariant();
+        var name = StoredNameKey(record);
         var role = MemberAccess(record, characterId);
         return Py.KeyVal(
             ("id", new PyInt(id)), ("name", new PyStr(name)), ("displayName", new PyStr(displayName)),
             ("isMuted", PyValue.Of(role == 0)), ("isOperator", PyValue.Of(role == 2)),
             ("isOwner", PyValue.Of(role == 3)));
+    }
+
+    public static string NameKey(string name) => NameSuffix(CompactName(name)).ToLowerInvariant();
+
+    public static string StoredNameKey(JsonObject record) => NameKey(StoredName(record));
+
+    public static JsonObject? FindByName(JsonObject lists, string requestedName)
+    {
+        var fullKey = CompactName(requestedName);
+        var key = NameSuffix(fullKey);
+        JsonObject? match = null;
+        foreach (var (_, node) in lists)
+        {
+            if (node is not JsonObject row || Deleted(row))
+                continue;
+            var storedFullKey = CompactName(StoredName(row));
+            // Older rows could store distinct full names that share a suffix.
+            if (string.Equals(storedFullKey, fullKey, StringComparison.OrdinalIgnoreCase))
+                return row;
+            if (match is null && key.Length > 0 && string.Equals(NameSuffix(storedFullKey), key, StringComparison.OrdinalIgnoreCase))
+                match = row;
+        }
+        return match;
+    }
+
+    private static string CompactName(string name) =>
+        new string(name.Where(character => !char.IsWhiteSpace(character)).ToArray());
+
+    private static string NameSuffix(string key) => key[(key.LastIndexOf('\\') + 1)..];
+
+    private static string StoredName(JsonObject record)
+    {
+        var displayName = Text(record["displayName"]);
+        return displayName.Length == 0 ? Text(record["name"]) : displayName;
     }
 
     private static PyValue Members(JsonObject list)

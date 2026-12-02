@@ -127,14 +127,8 @@ internal sealed partial class CharacterServicesComposition
                 !string.Equals(MailingListJsonText(welcome?["body"]), request.Body, StringComparison.Ordinal))
                 return null;
 
-            foreach (var (key, _) in members)
-            {
-                if (!long.TryParse(key, System.Globalization.NumberStyles.Integer,
-                        System.Globalization.CultureInfo.InvariantCulture, out var characterId) || characterId <= 0 ||
-                    await characters.GetAsync(characterId, cancellationToken) is null)
-                    continue;
+            foreach (var characterId in await ResolveMailingListMembersAsync(members, 0, characters.GetManyAsync, cancellationToken))
                 AddRecipient(characterId, 0);
-            }
 
             return recipientIds.Count == 0
                 ? null
@@ -213,21 +207,8 @@ internal sealed partial class CharacterServicesComposition
                     System.Globalization.CultureInfo.InvariantCulture, out senderRole);
             if (ownerId != request.SenderCharacterId && Math.Truncate(senderRole) <= 0)
                 return null;
-            if (members is not null)
-            {
-                foreach (var (key, value) in members)
-                {
-                    if (!long.TryParse(key, System.Globalization.NumberStyles.Integer,
-                            System.Globalization.CultureInfo.InvariantCulture, out var characterId) || characterId <= 0 ||
-                        !double.TryParse(value?.ToString(), System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture, out var role) || Math.Truncate(role) == 0)
-                        continue;
-                    if (await characters.GetAsync(characterId, cancellationToken) is not null)
-                        AddRecipient(characterId, 1);
-                }
-            }
-            if (ownerId > 0 && await characters.GetAsync(ownerId, cancellationToken) is not null)
-                AddRecipient(ownerId, 1);
+            foreach (var characterId in await ResolveMailingListMembersAsync(members, ownerId, characters.GetManyAsync, cancellationToken))
+                AddRecipient(characterId, 0);
         }
 
         if (request.CorporationOrAllianceRecipientIds is { Count: > 0 } organizationIds)
@@ -241,13 +222,13 @@ internal sealed partial class CharacterServicesComposition
                     senderLabelMask |= 8;
                     foreach (var memberCorporation in await corporations.AllianceMembersAsync(organizationId, cancellationToken))
                         foreach (var member in await corporations.MembersAsync(memberCorporation.CorporationId, cancellationToken))
-                            AddRecipient(member.CharacterId, 1 | 8);
+                            AddRecipient(member.CharacterId, 8);
                 }
                 else if (await corporations.GetAsync(organizationId, cancellationToken) is not null)
                 {
                     senderLabelMask |= 4;
                     foreach (var member in await corporations.MembersAsync(organizationId, cancellationToken))
-                        AddRecipient(member.CharacterId, 1 | 4);
+                        AddRecipient(member.CharacterId, 4);
                 }
                 else
                     return null;
@@ -257,6 +238,28 @@ internal sealed partial class CharacterServicesComposition
         return recipientIds.Count == 0
             ? null
             : new PersistenceMailSendRecipients(recipientIds, sender.Name, senderLabelMask, recipientLabelMasks);
+    }
+
+    internal static async Task<IReadOnlyList<long>> ResolveMailingListMembersAsync(
+        JsonObject? members,
+        long ownerId,
+        Func<IEnumerable<long>, CancellationToken, Task<IReadOnlyList<Character>>> readCharactersAsync,
+        CancellationToken cancellationToken)
+    {
+        var candidates = new List<long>();
+        if (members is not null)
+            foreach (var (key, _) in members)
+                if (long.TryParse(key, System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out var characterId) && characterId > 0)
+                    candidates.Add(characterId);
+        if (ownerId > 0)
+            candidates.Add(ownerId);
+
+        var ids = candidates.Distinct().ToArray();
+        if (ids.Length == 0)
+            return [];
+        var existing = (await readCharactersAsync(ids, cancellationToken)).Select(character => character.Id).ToHashSet();
+        return ids.Where(existing.Contains).ToArray();
     }
 
     int ReadUnreadMailCount(long characterId)

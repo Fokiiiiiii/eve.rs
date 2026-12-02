@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json.Nodes;
+using Eve.Characters;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
@@ -26,8 +28,12 @@ public sealed partial class CharacterHostTests
             new PyWString("Fleet Ops"), new PyInt(1), new PyInt(1), new PyInt(0));
         var listId = Integer(create);
         Assert.True(listId >= 500_000_000);
+        var welcomeBody = "<b>" + new string('w', 9_993) + "</b>";
         Assert.Same(PyNone.Instance, await DispatchMailFlowAsync(dispatcher, ownerSession,
-            "mailingListsMgr", "SaveWelcomeMail", new PyLong(listId), new PyWString("Welcome"), new PyWString("Fleet briefing")));
+            "mailingListsMgr", "SaveWelcomeMail", new PyLong(listId), new PyWString("Welcome"), new PyWString(welcomeBody)));
+        var savedWelcome = Assert.Single(Assert.IsType<PyList>(await DispatchMailFlowAsync(dispatcher, ownerSession,
+            "mailingListsMgr", "GetWelcomeMail", new PyLong(listId))).Items);
+        Assert.Equal(new PyStr(welcomeBody), Field(savedWelcome, "body"));
 
         var joined = await DispatchMailFlowAsync(dispatcher, recipientSession, "mailingListsMgr", "Join", new PyWString("fleet ops"));
         Assert.Equal(listId, Integer(Field(joined, "id")));
@@ -51,7 +57,7 @@ public sealed partial class CharacterHostTests
         using var decompressor = new ZLibStream(input, CompressionMode.Decompress);
         using var body = new MemoryStream();
         await decompressor.CopyToAsync(body);
-        Assert.Equal("Fleet briefing", Encoding.UTF8.GetString(body.ToArray()));
+        Assert.Equal(welcomeBody, Encoding.UTF8.GetString(body.ToArray()));
 
         var notificationMgr = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("notificationMgr"));
         Assert.Empty(Assert.IsType<PyList>(await CallAsync(notificationMgr, "GetUnprocessed", recipientSession)).Items);
@@ -61,7 +67,7 @@ public sealed partial class CharacterHostTests
         Assert.Equal(listId, savedMessage["senderID"]!.GetValue<long>());
         Assert.Equal(listId, savedMessage["toListID"]!.GetValue<long>());
         Assert.Equal("Fleet Ops", savedMessage["senderName"]!.GetValue<string>());
-        Assert.Equal("Fleet briefing", savedMessage["body"]!.GetValue<string>());
+        Assert.Equal(welcomeBody, savedMessage["body"]!.GetValue<string>());
         Assert.Equal(32, savedMessage["statusMask"]!.GetValue<long>());
         Assert.Equal(32, persistedMail["mailboxes"]![recipient.ToString()]!["statuses"]![messageId.ToString()]!["statusMask"]!.GetValue<long>());
         Assert.Equal(0, persistedMail["mailboxes"]![recipient.ToString()]!["statuses"]![messageId.ToString()]!["labelMask"]!.GetValue<int>());
@@ -155,6 +161,223 @@ public sealed partial class CharacterHostTests
             session.Set("charid", new PyLong(characterId));
             return session;
         }
+    }
+
+    [PgFact]
+    public async Task Muted_list_members_receive_announcements_without_an_inbox_label_and_cannot_post()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var owner = await rig.CreateCharacterAsync();
+        var member = await rig.CreateCharacterAsync();
+        var ownerSession = OpenMailSession(rig, owner, 88_021);
+        var memberSession = OpenMailSession(rig, member, 88_022);
+        var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+
+        var listId = Integer(await DispatchMailFlowAsync(dispatcher, ownerSession, "mailingListsMgr", "Create",
+            new PyWString("Announcements"), new PyInt(1), new PyInt(0), new PyInt(0)));
+        var joined = await DispatchMailFlowAsync(dispatcher, memberSession, "mailingListsMgr", "Join", new PyWString("announcements"));
+        Assert.Equal(PyBool.True, Field(joined, "isMuted"));
+
+        var listOnly = Integer(await SendMailFlowAsync(dispatcher, ownerSession, [], listId));
+        var alsoDirect = Integer(await SendMailFlowAsync(dispatcher, ownerSession, [member], listId));
+        Assert.True(listOnly > 0);
+        Assert.True(alsoDirect > listOnly);
+        Assert.Same(PyNone.Instance, await SendMailFlowAsync(dispatcher, memberSession, [], listId));
+        Assert.Equal(0, await MailLabelAsync(dispatcher, memberSession, listOnly));
+        Assert.Equal(1, await MailLabelAsync(dispatcher, memberSession, alsoDirect));
+        var notice = Assert.Single(Notifications(Assert.IsType<RecordingPacketSink>(memberSession.Sink)),
+            notification => notification.Name == "OnMailSent" && Integer(notification.Args[0]) == listOnly);
+        Assert.Equal(listId, Integer(notice.Args[4]));
+    }
+
+    [PgFact]
+    public async Task Corporation_and_alliance_mail_only_add_inbox_for_direct_recipients()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var sender = await rig.CreateCharacterAsync();
+        var groupOnly = await rig.CreateCharacterAsync();
+        var alsoDirect = await rig.CreateCharacterAsync();
+        const long corporationId = CharacterHostRigCorporation;
+        const long allianceId = 990_001_001;
+        foreach (var pilot in new[] { sender, groupOnly, alsoDirect })
+        {
+            await rig.AddCorporationMemberAsync(pilot);
+            await rig.Characters.SetCorporationAsync(pilot, corporationId);
+        }
+        await using (var command = rig.Source.CreateCommand($"""
+            INSERT INTO {rig.CorporationsSchema}.owner_names(owner_id, name_key, ticker_key)
+                VALUES ($1, 'mail-label-alliance', 'MLA');
+            INSERT INTO {rig.CorporationsSchema}.alliances(id,name,short_name,description,url,executor_corporation_id,creator_corporation_id,creator_character_id,created_ms,founding_key)
+                VALUES ($1,'Mail Label Alliance','MLA','','',$2,$2,$3,0,'mail-label-alliance');
+            INSERT INTO {rig.CorporationsSchema}.alliance_members(alliance_id,corporation_id,started_ms,chosen_executor_id)
+                VALUES ($1,$2,0,$2);
+            UPDATE {rig.CorporationsSchema}.corporations SET ceo_id = $3, alliance_id = $1 WHERE id = $2;
+            """))
+        {
+            command.Parameters.AddWithValue(allianceId);
+            command.Parameters.AddWithValue(corporationId);
+            command.Parameters.AddWithValue(sender);
+            await command.ExecuteNonQueryAsync();
+        }
+        var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        var senderSession = OpenMailSession(rig, sender, 88_031);
+        var groupSession = OpenMailSession(rig, groupOnly, 88_032);
+        var directSession = OpenMailSession(rig, alsoDirect, 88_033);
+
+        foreach (var (organizationId, groupLabel) in new[] { (corporationId, 4), (allianceId, 8) })
+        {
+            var messageId = Integer(await SendMailFlowAsync(dispatcher, senderSession, [alsoDirect], organizationId: organizationId));
+            Assert.True(messageId > 0);
+            Assert.Equal(groupLabel, await MailLabelAsync(dispatcher, groupSession, messageId));
+            Assert.Equal(groupLabel | 1, await MailLabelAsync(dispatcher, directSession, messageId));
+            Assert.Equal(groupLabel | 2, await MailLabelAsync(dispatcher, senderSession, messageId));
+        }
+    }
+
+    [PgFact]
+    public async Task List_members_can_be_cleared_independently_of_the_default_and_operators_can_demote_themselves()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var owner = await rig.CreateCharacterAsync();
+        var first = await rig.CreateCharacterAsync();
+        var second = await rig.CreateCharacterAsync();
+        var ownerSession = OpenMailSession(rig, owner, 88_041);
+        var firstSession = OpenMailSession(rig, first, 88_042);
+        var secondSession = OpenMailSession(rig, second, 88_043);
+        var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        const string name = "Operations";
+        var listId = Integer(await DispatchMailFlowAsync(dispatcher, ownerSession, "mailingListsMgr", "Create",
+            new PyStr(name), new PyInt(1), new PyInt(0), new PyInt(0)));
+        var list = new PyLong(listId);
+        foreach (var session in new[] { firstSession, secondSession })
+        {
+            var joined = await DispatchMailFlowAsync(dispatcher, session, "mailingListsMgr", "Join", new PyStr(name));
+            Assert.Equal(PyBool.True, Field(joined, "isMuted"));
+        }
+
+        await ChangeRoleAsync(ownerSession, "SetMembersClear", first);
+        AssertRoleNotice(firstSession, "OnMailingListSetClear");
+        Assert.True(Integer(await SendMailFlowAsync(dispatcher, firstSession, [], listId)) > 0);
+        await ChangeRoleAsync(ownerSession, "SetMembersOperator", first, second);
+        await ChangeRoleAsync(firstSession, "SetMembersClear", first, second, owner);
+        await ChangeRoleAsync(secondSession, "SetMembersMuted", second);
+        AssertRoleNotice(secondSession, "OnMailingListSetMuted");
+        AssertRoleNotice(firstSession, "OnMailingListSetClear", expectedCount: 2);
+
+        await rig.RestartAsync();
+        dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        foreach (var (pilot, muted, isOwner) in new[] { (first, false, false), (second, true, false), (owner, false, true) })
+        {
+            var session = OpenMailSession(rig, pilot, pilot);
+            var joined = Assert.Single(Assert.IsType<PyDict>(await DispatchMailFlowAsync(dispatcher, session,
+                "mailingListsMgr", "GetJoinedLists")).Entries).Value;
+            Assert.Equal(PyValue.Of(muted), Field(joined, "isMuted"));
+            Assert.Equal(PyBool.False, Field(joined, "isOperator"));
+            Assert.Equal(PyValue.Of(isOwner), Field(joined, "isOwner"));
+        }
+
+        Task<PyValue> ChangeRoleAsync(ClientSession session, string method, params long[] targets) =>
+            DispatchMailFlowAsync(dispatcher, session, "mailingListsMgr", method, list,
+                new PyList([.. targets.Select(id => (PyValue)new PyLong(id))]));
+
+        void AssertRoleNotice(ClientSession session, string method, int expectedCount = 1)
+        {
+            var notices = Notifications(Assert.IsType<RecordingPacketSink>(session.Sink))
+                .Where(notification => notification.Name == method).ToArray();
+            Assert.Equal(expectedCount, notices.Length);
+            Assert.All(notices, notice => Assert.Equal(listId, Integer(Assert.Single(notice.Args))));
+        }
+    }
+
+    [PgFact]
+    public async Task Punctuation_distinguishes_list_names_even_when_a_saved_key_predates_the_fix()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var owner = await rig.CreateCharacterAsync();
+        var member = await rig.CreateCharacterAsync();
+        var ownerSession = OpenMailSession(rig, owner, 88_051);
+        var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        var hyphenated = Integer(await DispatchMailFlowAsync(dispatcher, ownerSession, "mailingListsMgr", "Create",
+            new PyStr("Fleet-Ops")));
+        Assert.True(hyphenated > 0);
+        await using (var command = rig.Source.CreateCommand($"""
+            UPDATE {rig.GameStoreSchema}.mail SET doc = jsonb_set(doc, ARRAY[$1::text, 'name'], '"fleetops"'::jsonb)
+            WHERE key = 'mailingLists';
+            """))
+        {
+            command.Parameters.AddWithValue(hyphenated);
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+        await rig.RestartAsync();
+        ownerSession = OpenMailSession(rig, owner, 88_051);
+        var memberSession = OpenMailSession(rig, member, 88_052);
+        dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        var unhyphenated = Integer(await DispatchMailFlowAsync(dispatcher, ownerSession, "mailingListsMgr", "Create",
+            new PyStr("FleetOps")));
+        Assert.True(unhyphenated > 0);
+        Assert.NotEqual(hyphenated, unhyphenated);
+
+        foreach (var (input, id, key) in new[] { ("FLEET - OPS", hyphenated, "fleet-ops"), ("Fleet Ops", unhyphenated, "fleetops") })
+        {
+            var joined = await DispatchMailFlowAsync(dispatcher, memberSession, "mailingListsMgr", "Join", new PyStr(input));
+            Assert.Equal(id, Integer(Field(joined, "id")));
+            Assert.Equal(new PyStr(key), Field(joined, "name"));
+        }
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("mailingListsMgr"));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => CallAsync(service, "Create", ownerSession, new PyStr("Fleet - Ops")));
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(101L)]
+    [InlineData(105L)]
+    public async Task Mailing_list_expansion_reads_distinct_members_and_owner_in_one_batch(long ownerId)
+    {
+        var members = new JsonObject { ["102"] = 0, ["101"] = 1, ["103"] = 1, ["invalid"] = 1, ["0"] = 1 };
+        var calls = new List<long[]>();
+        using var cancellation = new CancellationTokenSource();
+
+        var found = await CharacterServicesComposition.ResolveMailingListMembersAsync(
+            members, ownerId, ReadCharactersAsync, cancellation.Token);
+
+        Assert.Equal(ownerId == 105 ? new long[] { 102, 101, 103, 105 } : [102, 101, 103], Assert.Single(calls));
+        Assert.Equal(ownerId == 105 ? new long[] { 102, 101, 105 } : [102, 101], found);
+
+        Task<IReadOnlyList<Character>> ReadCharactersAsync(IEnumerable<long> ids, CancellationToken token)
+        {
+            Assert.Equal(cancellation.Token, token);
+            var requested = ids.ToArray();
+            calls.Add(requested);
+            return Task.FromResult<IReadOnlyList<Character>>(
+                [.. requested.Where(id => id is 101 or 102 or 105).Order().Select(id => new Character(
+                    id, 0, string.Empty, 0, 0, 0, 0, 0, 0, 0, null, null, 0, 0, 0, 0, 0, null, default, null, null))]);
+        }
+    }
+
+    private static ClientSession OpenMailSession(CharacterHostRig rig, long characterId, long sessionId)
+    {
+        var session = new ClientSession(new RecordingPacketSink())
+        {
+            SessionId = sessionId, ClientId = sessionId, CharacterId = characterId, UserId = 1,
+        };
+        session.Set("charid", new PyLong(characterId));
+        rig.Sessions.Enter(characterId, session);
+        return session;
+    }
+
+    private static Task<PyValue> SendMailFlowAsync(
+        PacketDispatcher dispatcher, ClientSession session, long[] direct, long? listId = null, long? organizationId = null) =>
+        DispatchMailFlowAsync(dispatcher, session, "mailMgr", "SendMail",
+            new PyList([.. direct.Select(id => (PyValue)new PyLong(id))]),
+            listId is { } list ? new PyLong(list) : PyNone.Instance,
+            organizationId is { } organization ? new PyList([new PyLong(organization)]) : PyNone.Instance,
+            new PyStr("Announcement"), new PyStr("Schedule update"), new PyInt(0), new PyInt(0));
+
+    private static async Task<long> MailLabelAsync(PacketDispatcher dispatcher, ClientSession session, long messageId)
+    {
+        var result = await DispatchMailFlowAsync(dispatcher, session, "mailMgr", "SyncMail", PyNone.Instance, new PyInt(0));
+        var rows = Assert.IsType<PyList>(Field(result, "mailStatus"));
+        return Integer(Field(Assert.Single(rows.Items, row => Integer(Field(row, "messageID")) == messageId), "labelMask"));
     }
 
     private static async Task<PyValue> DispatchMailFlowAsync(

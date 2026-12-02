@@ -157,8 +157,7 @@ public sealed class PersistenceMailSendHostAdapter(
                 sourceFlags[forwardedId] = sourceFlags.GetValueOrDefault(forwardedId) | 4;
             foreach (var (sourceId, flag) in sourceFlags)
             {
-                if (messages[Key(sourceId)] is not JsonObject source ||
-                    Number(source["senderID"]) != request.SenderCharacterId ||
+                if (messages[Key(sourceId)] is not JsonObject ||
                     (mailboxes[Key(request.SenderCharacterId)] as JsonObject)?["statuses"] is not JsonObject senderStatuses ||
                     senderStatuses[Key(sourceId)] is not JsonObject sourceStatus)
                     continue;

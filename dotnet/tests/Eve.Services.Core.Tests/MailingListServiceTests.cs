@@ -131,6 +131,23 @@ public sealed class MailingListServiceTests
     }
 
     [Fact]
+    public void List_lookup_preserves_punctuation_and_prefers_the_full_name_of_legacy_rows()
+    {
+        var lists = new JsonObject
+        {
+            ["1"] = new JsonObject { ["displayName"] = "Archive\\Fleet-Ops", ["name"] = "archivefleetops" },
+            ["2"] = new JsonObject { ["displayName"] = "Fleet-Ops", ["name"] = "fleetops" },
+        };
+        Assert.Null(MailingListService.FindByName(lists, "Fleet Ops"));
+        lists["3"] = new JsonObject { ["displayName"] = "FleetOps", ["name"] = "fleetops" };
+
+        Assert.Same(lists["1"], MailingListService.FindByName(lists, "ARCHIVE\\fleet - ops"));
+        Assert.Same(lists["2"], MailingListService.FindByName(lists, "Fleet - Ops"));
+        Assert.Same(lists["3"], MailingListService.FindByName(lists, "Fleet Ops"));
+        Assert.Equal("fleet-ops", MailingListService.StoredNameKey(lists["2"]!.AsObject()));
+    }
+
+    [Fact]
     public async Task Defaults_and_bounded_welcome_text_match_the_persisted_reference()
     {
         var lists = Lists();
@@ -148,14 +165,15 @@ public sealed class MailingListServiceTests
         Assert.Empty(Assert.IsType<PyDict>(Field(settings, "access")).Entries);
         Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(Request("GetWelcomeMail", 500000000))).Items);
 
+        var taggedBody = "<b>" + new string('b', 9_993) + "</b>";
         list["welcomeMail"] = new JsonObject
         {
             ["title"] = "  " + new string('t', 151) + "  ",
-            ["body"] = "  " + new string('b', 8001) + "  ",
+            ["body"] = "  " + taggedBody + "overflow  ",
         };
         var welcome = Assert.Single(Assert.IsType<PyList>(await service.CallAsync(Request("GetWelcomeMail", 500000000))).Items);
         Assert.Equal(150, Assert.IsType<PyStr>(Field(welcome, "title")).Value.Length);
-        Assert.Equal(8000, Assert.IsType<PyStr>(Field(welcome, "body")).Value.Length);
+        Assert.Equal(taggedBody, Assert.IsType<PyStr>(Field(welcome, "body")).Value);
     }
 
     [Fact]

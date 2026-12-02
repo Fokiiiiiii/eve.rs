@@ -64,7 +64,7 @@ internal sealed partial class CharacterServicesComposition
         long listId, JsonObject list, long characterId, long role) =>
         Py.KeyVal([
             ("id", new Eve.Marshal.PyLong(listId)),
-            ("name", new Eve.Marshal.PyStr(MailingListJsonText(list["name"]))),
+            ("name", new Eve.Marshal.PyStr(Eve.Services.Core.MailingListService.StoredNameKey(list))),
             ("displayName", new Eve.Marshal.PyStr(MailingListJsonText(list["displayName"]))),
             ("isMuted", role == 0 ? Eve.Marshal.PyBool.True : Eve.Marshal.PyBool.False),
             ("isOperator", role == 2 ? Eve.Marshal.PyBool.True : Eve.Marshal.PyBool.False),

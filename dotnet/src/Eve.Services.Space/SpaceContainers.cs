@@ -153,6 +153,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         await _statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         var type = _statics.Type(item.TypeId);
         if (type is null) return null;
+        if (type is { CategoryId: StarbaseCategoryId, GroupId: ShipMaintenanceArrayGroup })
+        {
+            await CheckPosShipMaintenanceInventoryAsync(session, item, cancellationToken);
+            return (item, false);
+        }
         if (IsSiteContainerGroup(type.GroupId) && SiteContainers is { } siteStore
             && await siteStore.GetAsync(containerId, cancellationToken) is { } site)
         {
@@ -242,6 +247,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     public async Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken)
     {
+        if (IsPosShipMaintenanceArray(container))
+            return await CheckPosShipMaintenanceInventoryAsync(session, container, cancellationToken);
         if (IsPosProductionInventory(container))
             return await ValidatePosProductionInventoryAsync(session, container, "viewput", cancellationToken);
         return await MayTakeFromAsync(session, container, cancellationToken)
@@ -325,6 +332,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             {
                 continue;
             }
+            if (IsPosShipMaintenanceArray(container))
+                continue;
             var rights = await _spaceItems.GetAsync(containerId, cancellationToken);
             if (!await MayTakeFromAsync(characterId, container, cancellationToken, rights))
             {
@@ -392,11 +401,12 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, containerId, !toShip,
                 [itemId], quantity, destinationFlag ?? CargoFlag, cancellationToken);
         var (container, site) = opened;
+        var maintenanceArray = IsPosShipMaintenanceArray(container);
         var customs = container.TypeId == Customs.OfficeTypeId;
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
         if (customs && !toShip)
             return null;
-        if (toShip && !customs)
+        if (toShip && !customs && !maintenanceArray)
         {
             if (IsPosProductionInventory(container))
             {
@@ -415,22 +425,25 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             if (!await MayDepositIntoAsync(session, container, item, cancellationToken))
                 throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_PROVISION_INVALID");
         }
-        var wasEmpty = !customs && (await _items.InContainerAsync(containerId, cancellationToken)).Count == 0;
+        var wasEmpty = !customs && !maintenanceArray && (await _items.InContainerAsync(containerId, cancellationToken)).Count == 0;
         var targetFlag = toShip ? destinationFlag ?? CargoFlag : CharacterShips.ContainerFlag;
         switch (await _ships.MoveInSpaceAsync(characterId, itemId, sourceId, destinationId, quantity, targetFlag, cancellationToken,
-            personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: theft))
+            personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: theft,
+            authorizeMaintenanceArray: maintenanceArray ? (locked, connection, transaction, token) =>
+                AuthorizePosMaintenanceInventoryMoveAsync(session, locked, !toShip, connection, transaction, token) : null))
         {
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, _statics);
             case ShipChanged { Stacks: { } stacks } changed:
                 if (theft is not null && SyncCrimewatchAsync is { } sync)
                     await sync(characterId, CancellationToken.None);
-                if (customs)
-                    TellCustomsWithdrawal(session, stacks);
+                if (customs || maintenanceArray)
+                    SendContainerItemChanges(session, stacks);
                 else
                     await TellMoveAsync(session, shipId, container, toShip, site, wasEmpty, stacks, targetFlag, cancellationToken);
                 return changed.ItemId;
             default:
+                if (maintenanceArray) throw MachoErrors.ThrowUserError("FakeItemNotFound");
                 return null;
         }
     }
@@ -494,6 +507,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, sourceId, false,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         var (container, site) = opened;
+        if (IsPosShipMaintenanceArray(container))
+            return null; // Stored hulls use the single-item move or launch and board operations.
         var customs = container.TypeId == Customs.OfficeTypeId;
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
         if (!customs)
@@ -515,7 +530,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 if (theft is not null && SyncCrimewatchAsync is { } sync)
                     await sync(characterId, CancellationToken.None);
                 if (customs)
-                    TellCustomsWithdrawal(session, stacks);
+                    SendContainerItemChanges(session, stacks);
                 else
                     await TellMoveAllAsync(session, shipId, container, site, stacks, flag, cancellationToken);
                 return true;
@@ -524,7 +539,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         }
     }
 
-    private void TellCustomsWithdrawal(ClientSession session, IReadOnlyList<ItemChanged> stacks)
+    private void SendContainerItemChanges(ClientSession session, IReadOnlyList<ItemChanged> stacks)
     {
         foreach (var stack in stacks)
             ShipNotifications.SendItemChange(session, stack, RowOf);

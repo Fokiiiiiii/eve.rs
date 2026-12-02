@@ -103,7 +103,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
                 && await AccessibleAsync(connection, transaction, item, character, facility.Id, call.Cancellation).ConfigureAwait(false))
             {
                 foreach (var quoted in await QuoteGroupAsync(connection, transaction, item, character, facility.IsStructure, call.Cancellation).ConfigureAwait(false))
-                    if (quoted.Health.Damage > 0)
+                    if (IsRepairableQuote(quoted, facility.IsStructure))
                         rows.Add(QuoteValue(quoted));
             }
             entries.Add(new(InventoryWire.Id(id), new PyList(rows)));
@@ -142,8 +142,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
                 || !await AccessibleAsync(connection, transaction, item, character, facilityId, call.Cancellation).ConfigureAwait(false))
                 continue;
             var quoted = await QuoteRowAsync(connection, transaction, item, call.Cancellation, isStructure).ConfigureAwait(false);
-            if (!(quoted.Health.Damage > 0)) continue;
-            if (!isStructure && !(quoted.UnitCost > 0)) throw Notify("No repair price is known for that item.");
+            if (!IsRepairableQuote(quoted, isStructure)) continue;
             targets.Add(new Damaged(quoted));
         }
         if (targets.Count == 0)
@@ -295,9 +294,14 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
             health = new RepairRules.Health(shieldCapacity, armorHp, structureHp, module.ShieldCharge, module.ArmorDamage, module.Damage);
         }
         var price = (await prices.GetAsync([item.TypeId], cancellationToken).ConfigureAwait(false)).GetValueOrDefault(item.TypeId);
+        if (!isStructure && (price <= 0 || !double.IsFinite(price)))
+            price = (double)type.BasePrice;
         var baseUnitCost = RepairRules.UnitCost(price, health.MaxHealth);
         return new Quoted(item, type.GroupId, type.CategoryId, health, baseUnitCost, isStructure ? 0 : baseUnitCost, 0, ship);
     }
+
+    private static bool IsRepairableQuote(Quoted quote, bool isStructure) =>
+        quote.Health.Damage > 0 && (isStructure || quote.UnitCost > 0);
 
     /// <summary>The quote rows of a requested item: the item itself, or for a ship in the hangar the ship with its fitted and repairable drone-bay items.</summary>
     private async Task<IReadOnlyList<Quoted>> QuoteGroupAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item item, long character, bool isStructure, CancellationToken cancellationToken)

@@ -289,11 +289,12 @@ public sealed partial class CharacterHostTests
     public async Task Jump_clones_are_read_changed_and_kept_through_the_host_registry_and_a_restart()
     {
         await using var rig = await CharacterHostRig.CreateAsync();
+        var station = await CloneFacilityStationAsync(rig);
         var character = await rig.CreateCharacterAsync();
         var sink = new RecordingPacketSink();
         var session = new ClientSession { CharacterId = character, Sink = sink };
         session.Set("charid", new PyLong(character));
-        session.Set("stationid", new PyInt(rig.Station));
+        session.Set("stationid", new PyLong(station));
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
         foreach (var method in new[]
         {
@@ -324,7 +325,7 @@ public sealed partial class CharacterHostTests
         await rig.SetSkillLevelAsync(character, 33407, 1);
         Assert.Empty(Assert.IsType<PyList>(await BoundAsync(service, session, "ValidateInstallJumpClone")).Items);
 
-        var first = await rig.AddCloneAsync(character, rig.Station, "station", "Home body", [24242, 33399]);
+        var first = await rig.AddCloneAsync(character, station, "station", "Home body", [24242, 33399]);
         var other = await rig.AddCloneAsync(character, 1_000_000_000_051, "structure", "Far body", []);
         state = await BoundAsync(service, session, "GetCloneState");
         Assert.Equal(new[] { first, other }, Rows(Field(state, "clones")).Select(row => ((PyLong)row.Items[0]).Value).ToArray());
@@ -4028,7 +4029,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         await using var rig = await CharacterHostRig.CreateAsync();
         var character = await rig.CreateCharacterAsync();
         var session = new ClientSession { CharacterId = character, Sink = new RecordingPacketSink() };
-        session.Set("stationid", new PyLong(rig.Station));
+        session.Set("stationid", new PyLong(await CloneFacilityStationAsync(rig)));
         await rig.SetSkillLevelAsync(character, 24242, 1);
         await FundAsync(rig, character, 7_200_000m);
         var clones = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
@@ -4061,11 +4062,12 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
     public async Task Different_characters_can_install_clones_in_the_same_station()
     {
         await using var rig = await CharacterHostRig.CreateAsync();
+        var station = await CloneFacilityStationAsync(rig);
         var characters = new[] { await rig.CreateCharacterAsync(), await rig.CreateCharacterAsync() };
         var sessions = characters.Select(character =>
         {
             var session = new ClientSession { CharacterId = character, Sink = new RecordingPacketSink() };
-            session.Set("stationid", new PyLong(rig.Station));
+            session.Set("stationid", new PyLong(station));
             return session;
         }).ToArray();
         foreach (var character in characters)
@@ -4086,7 +4088,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var command = new NpgsqlCommand(
             $"SELECT count(*) FROM {rig.CharactersSchema}.character_jump_clones WHERE location_id = $1 AND location_kind = 'station'", connection);
-        command.Parameters.AddWithValue(rig.Station);
+        command.Parameters.AddWithValue(station);
         Assert.Equal(2, Convert.ToInt32(await command.ExecuteScalarAsync()));
     }
 
@@ -4159,7 +4161,8 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         Assert.Equal(1, await rig.CreateAccountAsync());
         var character = await rig.CreateCharacterAsync();
         var session = new ClientSession { CharacterId = character, UserId = 1, Sink = new RecordingPacketSink() };
-        session.Set("stationid", new PyInt(rig.Station));
+        var station = await CloneFacilityStationAsync(rig);
+        session.Set("stationid", new PyLong(station));
         await rig.SetSkillLevelAsync(character, 24242, 1);
         await rig.SetSkillLevelAsync(character, 33407, 1);
         var clones = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
@@ -4179,7 +4182,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             Assert.Equal(1, await fund.ExecuteNonQueryAsync());
         }
         Assert.IsType<PyNone>(await CallAsync(clones, "InstallCloneInStation", session));
-        Assert.Equal(new[] { rig.Station }, Rows(await BoundAsync(clones, session, "GetStationCloneState"))
+        Assert.Equal(new[] { station }, Rows(await BoundAsync(clones, session, "GetStationCloneState"))
             .Select(row => ((PyLong)row.Items[1]).Value).ToArray());
         Assert.Equal(100000m, await BalanceAsync(rig, character));
 
@@ -4189,6 +4192,44 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         Assert.Single(Rows(Field(await BoundAsync(restarted, session, "GetCloneState"), "clones")));
         // the settlement is kept with the clone: the fee, the place, and no owner (a station has none)
         Assert.Equal(new[] { ("station", 900000m, 0L, 0L) }, (await SettlementsAsync(rig, character)).ToArray());
+    }
+
+    private static async Task<long> CloneFacilityStationAsync(CharacterHostRig rig)
+    {
+        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        return stations.All.First(station => stations.HasCloneFacility(station.Id)).Id;
+    }
+
+    [PgFact]
+    public async Task Station_install_respects_the_SDE_facility_and_uses_the_character_limit_for_multiple_local_clones()
+    {
+        const long noCloneFacility = 60004723;
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var session = new ClientSession { CharacterId = character, Sink = new RecordingPacketSink() };
+        session.Set("stationid", new PyLong(noCloneFacility));
+        await rig.SetSkillLevelAsync(character, 24242, 2);
+        await FundAsync(rig, character, 3_000_000m);
+        var balance = await BalanceAsync(rig, character);
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
+
+        var denied = Assert.IsType<PyList>(await BoundAsync(service, session, "ValidateInstallJumpClone"));
+        Assert.Equal(new PyStr("UI/Medical/Errors/JumpCloneValidationNoCloneBay"), Assert.Single(denied.Items));
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => CallAsync(service, "InstallCloneInStation", session));
+        Assert.Equal("JumpCharNoCloneBayHere", refusal.Error.UserErrorMessage);
+        Assert.Equal(balance, await BalanceAsync(rig, character));
+        Assert.Empty(await SettlementsAsync(rig, character));
+
+        var station = await CloneFacilityStationAsync(rig);
+        session.Set("stationid", new PyLong(station));
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.Empty(Assert.IsType<PyList>(await BoundAsync(service, session, "ValidateInstallJumpClone")).Items);
+            Assert.Same(PyNone.Instance, await CallAsync(service, "InstallCloneInStation", session));
+        }
+        await Assert.ThrowsAsync<MachoWrappedException>(() => CallAsync(service, "InstallCloneInStation", session));
+        Assert.Equal(2, Rows(await BoundAsync(service, session, "GetStationCloneState")).Count);
+        Assert.Equal(balance - 1_800_000m, await BalanceAsync(rig, character));
     }
 
     [PgFact]
@@ -4214,6 +4255,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         await rig.AddStructureAsync(structure, Eve.Structures.StructureServiceIds.Medical);
         clones = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
         Assert.Empty(Assert.IsType<PyList>(await BoundAsync(clones, session, "ValidateInstallJumpClone")).Items);
+        await BoundAsync(clones, session, "GetPriceForClone");
         Assert.IsType<PyNone>(await CallAsync(clones, "InstallCloneInStructure", session));
         Assert.Equal(new[] { structure }, Rows(await BoundAsync(clones, session, "GetStationCloneState")).Select(row => ((PyLong)row.Items[1]).Value).ToArray());
         Assert.Equal(100000m, await BalanceAsync(rig, character));

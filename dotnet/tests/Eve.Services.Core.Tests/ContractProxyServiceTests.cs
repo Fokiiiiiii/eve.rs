@@ -351,15 +351,18 @@ public sealed class ContractProxyServiceTests
         Assert.Equal(default, writer.LastComplete);
     }
 
-    [Fact]
-    public async Task Complete_contract_passes_status_station_and_corporation_role()
+    [Theory]
+    [InlineData("stationid", 60003000)]
+    [InlineData("stationid2", 60003000)]
+    [InlineData("structureid", 1000000000001L)]
+    public async Task Complete_contract_passes_status_docked_location_and_corporation_role(string locationKey, long locationId)
     {
         var writer = new RecordingWriteModel();
         var service = new ContractProxyService(new RecordingReadModel(), writer);
         var session = new ClientSession { CharacterId = 42 };
         session.Set("corpid", new PyInt(84));
         session.Set("allianceid", new PyInt(126));
-        session.Set("stationid", new PyInt(3002));
+        session.Set(locationKey, new PyLong(locationId));
         session.Set("corprole", new PyLong(72057594037927936L));
 
         var response = await service.CompleteContract(new ServiceCall
@@ -368,7 +371,7 @@ public sealed class ContractProxyServiceTests
         });
 
         Assert.Same(PyBool.True, response);
-        Assert.Equal((900L, 4, 42L, 84L, 126L, 3002L, true), writer.LastComplete);
+        Assert.Equal((900L, 4, 42L, 84L, 126L, locationId, true), writer.LastComplete);
     }
 
     [Fact]

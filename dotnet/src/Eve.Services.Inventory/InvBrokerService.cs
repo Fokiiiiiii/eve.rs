@@ -1416,9 +1416,16 @@ public sealed partial class InvBrokerService(
         }
         if (context.Kind == Kind.Container)
         {
-            if (await items.GetAsync(context.ItemId, call.Cancellation) is not { } container
-                || container.OwnerId != character
-                    && !await CanAccessCorporationItemAsync(call.Session, container, CorporationHangarOperation.Query, call.Cancellation))
+            if (await items.GetAsync(context.ItemId, call.Cancellation) is not { } container)
+                return None;
+            if (space is not null && space.IsInSpace(call.Session) &&
+                statics.Type(container.TypeId) is { CategoryId: 23, GroupId: CharacterShips.PosShipMaintenanceArrayGroup })
+            {
+                if (!await space.MayViewFromAsync(call.Session, container, call.Cancellation))
+                    return None;
+            }
+            else if (container.OwnerId != character &&
+                !await CanAccessCorporationItemAsync(call.Session, container, CorporationHangarOperation.Query, call.Cancellation))
                 return None;
             return await ships.ContainerRoomAsync(context.ItemId, call.Cancellation) is { } inside
                 ? KeyVal(inside.Capacity, inside.Used)

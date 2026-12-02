@@ -13,13 +13,64 @@ public sealed partial class SpaceContainers
 {
     private const double MaintenanceBayUseRange = 5_000;
     private const double MaintenanceBayLaunchOffset = 275;
-    private const int ShipMaintenanceArrayGroup = 363;
+    private const int ShipMaintenanceArrayGroup = CharacterShips.PosShipMaintenanceArrayGroup;
     private const int AssemblyArrayGroup = 397;
     private const long StarbaseCaretakerRole = 1L << 58;
     private const string PosMaintenanceArrayAccessDenied = "Your corporation roles or this Ship Maintenance Array's Use setting do not permit this operation.";
     private const string PosMaintenanceArrayOffline = "The Ship Maintenance Array must be anchored and online before it can be used.";
     private const string PosMaintenanceTowerUnavailable = "The Ship Maintenance Array requires its control tower to be anchored and online.";
     private const string PosMaintenanceArrayTooFar = "Move within 5,000 meters of the Ship Maintenance Array, or inside its control tower's shield, to use it.";
+
+    private bool IsPosShipMaintenanceArray(Item item) =>
+        _statics.Type(item.TypeId) is { CategoryId: StarbaseCategoryId, GroupId: ShipMaintenanceArrayGroup };
+
+    private async Task<bool> CheckPosShipMaintenanceInventoryAsync(ClientSession session, Item item, CancellationToken token)
+    {
+        if (session.GetInt("shipid") is not { } shipId || item.Flag != CharacterShips.InSpaceFlag ||
+            !_space.IsInSpace(session) || _space.SolarSystemOf(session) != item.LocationId ||
+            _deployed is null || await _deployed.GetAsync(item.Id, token) is not { } module ||
+            module.TypeId != item.TypeId || module.SolarSystemId != item.LocationId ||
+            await _deployed.GetAsync(module.ControlTowerId, token) is not { } tower)
+            throw MaintenanceBayRefuse(PosMaintenanceTowerUnavailable);
+        if (_space.IsWarping(session))
+            throw MachoErrors.ThrowUserError("ShipInWarp");
+        if (await PosMaintenanceArrayErrorAsync(session, module, tower, null, null, token) is { } error)
+            throw MaintenanceBayRefuse(error);
+
+        var distance = await MeasureContainerAsync(session, [item.Id], token);
+        var range = PosMaintenanceArrayRange(_statics.Type(item.TypeId)!);
+        if (distance > range && !await IsWithinMaintenanceTowerShieldAsync(session, shipId, tower, module.SolarSystemId, token))
+            throw MaintenanceBayRefuse(PosMaintenanceArrayTooFar);
+        return true;
+    }
+
+    private async Task<bool> IsWithinMaintenanceTowerShieldAsync(ClientSession session, long shipId, DeployedRecord tower,
+        long systemId, CancellationToken token)
+    {
+        var active = await _space.PositionOfAsync(session, shipId, token);
+        var position = await _space.PositionOfAsync(session, tower.DeployableId, token);
+        if (active is not { } pilot || position is not { } origin ||
+            pilot.SolarSystemId != systemId || origin.SolarSystemId != systemId)
+            return false;
+        await _statics.EnsureTypesAsync([tower.TypeId], token);
+        var radius = _statics.Type(tower.TypeId)?.Attributes.GetValueOrDefault(_statics.AttributeId("shieldRadius") ?? 680) ?? 0;
+        return radius > 0 && MetersBetween([pilot.X, pilot.Y, pilot.Z], [origin.X, origin.Y, origin.Z]) < radius;
+    }
+
+    private double PosMaintenanceArrayRange(TypeDef type) =>
+        Math.Max(0, type.Attributes.GetValueOrDefault(_statics.AttributeId("maxConfigureDistance") ?? 715, 2_500));
+
+    private async Task<bool> AuthorizePosMaintenanceInventoryMoveAsync(ClientSession session, Item item, bool deposit,
+        NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken token)
+    {
+        if (item.Flag != CharacterShips.InSpaceFlag || !IsPosShipMaintenanceArray(item) ||
+            _deployed is null || await _deployed.LockAndGetAsync(connection, transaction, item.Id, token) is not { } module ||
+            module.TypeId != item.TypeId || module.SolarSystemId != item.LocationId ||
+            await _deployed.LockAndGetAsync(connection, transaction, module.ControlTowerId, token) is not { } tower)
+            return false;
+        return await PosMaintenanceArrayErrorAsync(session, module, tower, connection, transaction, token,
+            requireViewPut: deposit) is null;
+    }
 
     /// <summary>Launches one assembled ship from a visible maintenance bay and records its space pose with the inventory move.</summary>
     public async Task LaunchFromContainerAsync(
@@ -114,9 +165,8 @@ public sealed partial class SpaceContainers
             }
             if (!measure.Accepted || measure.Distance is not { } distance)
                 throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
-            var maxArrayDistanceAttribute = _statics.AttributeId("maxConfigureDistance") ?? 715;
             var maximumDistance = isPosMaintenanceArray
-                ? Math.Max(0, sourceType.Attributes.GetValueOrDefault(maxArrayDistanceAttribute, 2_500))
+                ? PosMaintenanceArrayRange(sourceType)
                 : MaintenanceBayUseRange;
             if (!insideControlTowerShield && distance > maximumDistance)
                 throw MaintenanceBayRefuse(isPosMaintenanceArray ? PosMaintenanceArrayTooFar : "You are too far away from the ship maintenance bay.");
@@ -293,9 +343,8 @@ public sealed partial class SpaceContainers
                 [activePosition.Value.X, activePosition.Value.Y, activePosition.Value.Z],
                 [towerPosition.Value.X, towerPosition.Value.Y, towerPosition.Value.Z]) < shieldRadius;
         }
-        var maxConfigureDistanceAttribute = _statics.AttributeId("maxConfigureDistance") ?? 715;
         var maximumDistance = isPosArray
-            ? Math.Max(0, sourceType.Attributes.GetValueOrDefault(maxConfigureDistanceAttribute, 2_500))
+            ? PosMaintenanceArrayRange(sourceType)
             : MaintenanceBayUseRange;
         if (!withinTowerShield && distance > maximumDistance)
             throw MaintenanceBayRefuse(isPosArray ? PosMaintenanceArrayTooFar : "You are too far away from the ship maintenance bay.");

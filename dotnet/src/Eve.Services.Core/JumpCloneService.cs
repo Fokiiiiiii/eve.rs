@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
@@ -62,6 +63,8 @@ public static class CloneJumpRules
 /// <summary>The rows and the skill levels the jump clone service reads and writes (the host supplies them from PostgreSQL).</summary>
 public interface IJumpCloneStore
 {
+    bool HasStationCloneFacility(long stationId) => false;
+
     Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken);
     ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken);
     ValueTask<long?> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken);
@@ -138,11 +141,16 @@ public sealed class JumpCloneSpaceLink
 [Service("jumpCloneSvc")]
 public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneStore? store = null, JumpCloneSpaceLink? spaceLink = null)
 {
+    private sealed record InstallQuote(long CharacterId, long LocationId, long OwnerCorporationId, decimal Fee);
+
+    private readonly ConditionalWeakTable<ClientSession, InstallQuote> _installQuotes = new();
+
     /// <summary>The skills that set the clone limit: Infomorph Psychology, Advanced, Elite (one clone per level each).</summary>
     private const int CloneNameMaxLength = 100;
 
 
     private const decimal JumpCloneInstallFee = 900000m;
+    private const string StationCloneFacilityRequired = "UI/Medical/Errors/JumpCloneValidationNoCloneBay";
 
     /// <summary>
 
@@ -257,15 +265,12 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             errors.Add(Py.Tuple(new PyStr("UI/Medical/JumpCloneUsageAndCapacity"),
                 Py.Dict(("count", new PyInt(snapshot.Clones.Count)), ("limit", new PyInt(limit)))));
         }
-        var here = snapshot.Clones.Count(clone => clone.LocationId == location);
-        if (here > 0)
-        {
-            errors.Add(Py.Tuple(new PyStr("UI/CharacterSheet/CharacterSheetWindow/JumpCloneScroll/InstalledCloneCount"),
-                Py.Dict(("clone_count", new PyInt(here)))));
-        }
-
-        if (!IsStationDock(call.Session) && await StructureBay(characterId, location, call.Cancellation) is null)
-            errors.Add(new PyStr("UI/Medical/Errors/UnknownValidationError"));
+        var isStation = IsStationDock(call.Session);
+        var hasFacility = isStation
+            ? Store().HasStationCloneFacility(location)
+            : await StructureBay(characterId, location, call.Cancellation) is not null;
+        if (!hasFacility)
+            errors.Add(new PyStr(isStation ? StationCloneFacilityRequired : "UI/Medical/Errors/UnknownValidationError"));
         return new PyList([.. errors]);
     }
 
@@ -333,7 +338,11 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
     [Method("GetPriceForClone")]
     public async ValueTask<PyValue> GetPriceForClone(ServiceCall call)
     {
-        var (fee, _) = await CloneJumpFee(call);
+        var location = DockedLocation(call.Session);
+        var character = call.Session.CharacterId;
+        var (fee, owner) = await CloneJumpFee(call);
+        if (owner > 0 && character is { } characterId && location == DockedLocation(call.Session))
+            _installQuotes.AddOrUpdate(call.Session, new InstallQuote(characterId, location, owner, fee));
         return new PyReal((double)fee);
     }
 
@@ -438,8 +447,8 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
 
     /// <summary>
 
-    /// <c>performCloneJump</c>, <c>buildCloneJumpState</c>). The cooldown is checked when the clone is not where the character is, a
-    /// clone at the current place is replaced unless the client confirmed it, and the current clone-bay fee is charged once.
+    /// <c>performCloneJump</c>, <c>buildCloneJumpState</c>). A remote jump checks the cooldown, stores the departing body
+    /// alongside any other clones, and charges the current clone bay fee once.
     /// </summary>
     [Method("CloneJump")]
     public async ValueTask<PyValue> CloneJump(ServiceCall call)
@@ -462,9 +471,6 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             if (CloneJumpRules.CooldownActive(snapshot.TimeLastJumpFileTime, cooldownHours, now))
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("UI/CharacterSheet/CharacterSheetWindow/JumpCloneScroll/JumpCooldownError")));
         }
-        if (!confirmed && snapshot.Clones.Any(clone => clone.LocationId == current && clone.JumpCloneId != target.JumpCloneId))
-            throw MachoErrors.ThrowUserError("JumpCheckWillLoseExistingClone", ("locationID", new PyLong(current)));
-
         if (target.LocationKind == "structure")
         {
             if (await Space().StructureBayAsync(characterId, target.LocationId, call.Cancellation) is not { } targetBay)
@@ -556,6 +562,8 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         {
             var first = problems.Items[0];
             var label = first is PyStr text ? text.Value : (first as PyTuple)?.Items[0] is PyStr tupleLabel ? tupleLabel.Value : "UI/Medical/Errors/UnknownValidationError";
+            if (label == StationCloneFacilityRequired)
+                throw MachoErrors.ThrowUserError("JumpCharNoCloneBayHere");
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(label)));
         }
 
@@ -568,6 +576,10 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         {
             var bay = await StructureBay(characterId, location, call.Cancellation)
                 ?? throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("UI/Medical/Errors/UnknownValidationError")));
+            if (!_installQuotes.TryGetValue(call.Session, out var quote) || quote.CharacterId != characterId ||
+                quote.LocationId != location || quote.OwnerCorporationId != bay.OwnerCorporationId || quote.Fee < bay.Fee)
+                throw MachoErrors.ThrowUserError("CustomNotify", ("notify",
+                    new PyStr("The clone installation fee must be confirmed. Start the installation again to review the current fee.")));
             install = new JumpCloneInstall(location, "structure", bay.Fee, bay.OwnerCorporationId);
         }
         try
@@ -603,15 +615,18 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
 
     private IJumpCloneSpace Space() => spaceLink?.Space ?? throw new InvalidOperationException("the ship and structure clones are not wired on this server");
 
-    private static MachoWrappedException InstallRefusal(JumpCloneInstallRefusedException refused) =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(refused.Reason switch
+    private static MachoWrappedException InstallRefusal(JumpCloneInstallRefusedException refused)
+    {
+        if (refused.Reason == "STATION_CLONE_FACILITY_UNAVAILABLE")
+            return MachoErrors.ThrowUserError("JumpCharNoCloneBayHere");
+        return MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(refused.Reason switch
         {
             "SKILL_REQUIRED" => "UI/Medical/JumpCloneSkillReqNotMet",
             "CLONE_LIMIT" => "UI/Medical/JumpCloneUsageAndCapacity",
-            "LOCATION_OCCUPIED" => "UI/CharacterSheet/CharacterSheetWindow/JumpCloneScroll/InstalledCloneCount",
             "SHIP_CAPACITY" => "Clone bay is full",
             _ => "Jump clone installation unavailable",
         })));
+    }
 
     private async ValueTask ThrowCloneJumpRefusal(string refusal, long characterId, decimal fee, CancellationToken cancellationToken)
     {

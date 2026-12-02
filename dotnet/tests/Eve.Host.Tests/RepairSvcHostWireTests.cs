@@ -181,6 +181,38 @@ public partial class HostServerTests
             journal.Parameters.AddWithValue(9411L);
             journal.Parameters.AddWithValue(Eve.Services.Station.RepairService.RepairBillRefType);
             Assert.Equal(1L, (long)(await journal.ExecuteScalarAsync())!);
+
+            long fallbackHull;
+            long unpricedHull;
+            await using (var fallbackConnection = await source.OpenConnectionAsync())
+            await using (var fallbackTransaction = await fallbackConnection.BeginTransactionAsync())
+            {
+                fallbackHull = await items.CreateAsync(fallbackConnection, fallbackTransaction,
+                    new Eve.Inventory.NewItem(582, 9411, 60_000_011, Eve.Inventory.ItemFlags.Hangar, 1, Singleton: true));
+                unpricedHull = await items.CreateAsync(fallbackConnection, fallbackTransaction,
+                    new Eve.Inventory.NewItem(670, 9411, 60_000_011, Eve.Inventory.ItemFlags.Hangar, 1, Singleton: true));
+                var lightDamage = Eve.Fitting.ShipCondition.Full with { ShieldCharge = 0.998 };
+                await modules.SetShipConditionAsync(fallbackConnection, fallbackTransaction, fallbackHull, lightDamage);
+                await modules.SetShipConditionAsync(fallbackConnection, fallbackTransaction, unpricedHull, lightDamage);
+                await fallbackTransaction.CommitAsync();
+            }
+
+            var fallbackIds = new PyList([new PyLong(fallbackHull), new PyLong(unpricedHull)]);
+            var fallbackQuotes = Quotes(await Call(Packets.BoundCall(open, 6, objectId, "GetRepairQuotes", Py.Tuple(fallbackIds), version)));
+            var fallbackQuote = Assert.Single(fallbackQuotes[fallbackHull].Items);
+            Assert.True(Number(fallbackQuote, "costToRepairOneUnitOfDamage") > 0);
+            Assert.Empty(fallbackQuotes[unpricedHull].Items);
+            var fallbackPayment = Cost(fallbackQuote);
+            var beforeFallback = (await wallets.GetAsync(9411))!.Isk;
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.BoundCall(
+                open, 7, objectId, "RepairItemsInStation", Py.Tuple(fallbackIds, new PyReal(fallbackPayment)), version))));
+            Assert.Equal("OnModuleAttributeChanges", Assert.IsType<MachoPacket>(MachoPacket.Decode(await Receive())).Dest.BroadcastId);
+            Assert.Equal("OnItemChange", Assert.IsType<MachoPacket>(MachoPacket.Decode(await Receive())).Dest.BroadcastId);
+            Assert.Same(PyNone.Instance, Result(await Receive()));
+            Assert.Equal(Eve.Fitting.ShipCondition.Full, await modules.ShipConditionAsync(fallbackHull));
+            Assert.NotEqual(Eve.Fitting.ShipCondition.Full, await modules.ShipConditionAsync(unpricedHull));
+            Assert.Equal(beforeFallback - Math.Round((decimal)fallbackPayment, 2, MidpointRounding.AwayFromZero),
+                (await wallets.GetAsync(9411))!.Isk);
         }
     }
 }

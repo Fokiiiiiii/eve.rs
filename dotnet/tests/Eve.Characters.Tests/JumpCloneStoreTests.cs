@@ -194,7 +194,7 @@ public sealed class JumpCloneStoreTests
         await using (var connection = await s.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
-            var result = await store.JumpAsync(connection, transaction, characterId, local, origin, "station", [], 24, nextJump - 1);
+            var result = await store.JumpAsync(connection, transaction, characterId, local, origin, "station", [(1, 9941)], 24, nextJump - 1);
             Assert.False(result.CooldownActive);
             Assert.Equal(local, result.Target!.JumpCloneId);
             await transaction.CommitAsync();
@@ -211,7 +211,13 @@ public sealed class JumpCloneStoreTests
             await transaction.CommitAsync();
         }
 
-        Assert.Equal(nextJump, (await store.ReadAsync(characterId)).TimeLastJumpFileTime);
+        var afterRemoteJump = await store.ReadAsync(characterId);
+        Assert.Equal(nextJump, afterRemoteJump.TimeLastJumpFileTime);
+        Assert.Equal(2, afterRemoteJump.Clones.Count);
+        Assert.All(afterRemoteJump.Clones, clone => Assert.Equal(origin, clone.LocationId));
+        var retained = Assert.Single(afterRemoteJump.Clones, clone => clone.JumpCloneId == local);
+        Assert.Equal(new[] { 9941 }, retained.ImplantTypeIds);
+        Assert.DoesNotContain(afterRemoteJump.Clones, clone => clone.JumpCloneId == remote);
     }
 
     [PgFact]

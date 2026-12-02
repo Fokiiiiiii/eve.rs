@@ -114,19 +114,6 @@ public sealed class PgJumpCloneStore
         return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
     }
 
-    /// <summary>Counts one character's clones at a location inside the caller's transaction.</summary>
-    public async Task<int> CountAtForCharacterAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
-        long locationId, string locationKind, CancellationToken cancellationToken = default)
-    {
-        await using var command = new NpgsqlCommand(
-            $"SELECT count(*) FROM {_schema}.character_jump_clones WHERE character_id = $1 AND location_id = $2 AND location_kind = $3",
-            connection, transaction);
-        command.Parameters.AddWithValue(characterId);
-        command.Parameters.AddWithValue(locationId);
-        command.Parameters.AddWithValue(locationKind);
-        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
-    }
-
     /// <summary>Reads one character-owned clone inside the caller's transaction.</summary>
     public async Task<InstalledJumpClone?> FindAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
         long jumpCloneId, CancellationToken cancellationToken = default) =>
@@ -181,9 +168,7 @@ public sealed class PgJumpCloneStore
             lastJump = reader.GetInt64(0);
             activeName = reader.GetString(1);
         }
-
-        var clones = await ReadClonesAsync(connection, transaction, characterId, cancellationToken);
-        if (clones.FirstOrDefault(clone => clone.JumpCloneId == targetCloneId) is not { } target)
+        if (await FindAsync(connection, transaction, characterId, targetCloneId, cancellationToken) is not { } target)
         {
             return new(null, false);
         }
@@ -192,14 +177,12 @@ public sealed class PgJumpCloneStore
         {
             return new(null, true);
         }
-        var origin = clones.FirstOrDefault(clone => clone.LocationId == originLocationId && clone.JumpCloneId != targetCloneId);
-        foreach (var cloneId in origin is null ? new[] { targetCloneId } : new[] { origin.JumpCloneId, targetCloneId })
+        await using (var delete = new NpgsqlCommand(
+            $"DELETE FROM {_schema}.character_jump_clones WHERE jump_clone_id = $1 AND character_id = $2", connection, transaction)
         {
-            await using var delete = new NpgsqlCommand(
-                $"DELETE FROM {_schema}.character_jump_clones WHERE jump_clone_id = $1 AND character_id = $2", connection, transaction)
-            {
-                Parameters = { new() { Value = cloneId }, new() { Value = characterId } },
-            };
+            Parameters = { new() { Value = targetCloneId }, new() { Value = characterId } },
+        })
+        {
             await delete.ExecuteNonQueryAsync(cancellationToken);
         }
 

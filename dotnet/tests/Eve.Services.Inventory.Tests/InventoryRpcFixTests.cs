@@ -748,6 +748,125 @@ public class InventoryRpcFixTests
     }
 
     [PgFact]
+    public async Task MultiAdd_moves_assembled_hulls_to_the_active_ships_maintenance_bay_as_a_batch()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var ship = await rig.AddAsync(28606, Rig.Character, Rig.Stations.Get(Rig.Station)!.SolarSystemId,
+            CharacterShips.InSpaceFlag, singleton: true);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetShipAsync(connection, transaction, Rig.Character, ship);
+            await transaction.CommitAsync();
+        }
+        var first = await rig.AddAsync(11129, Rig.Character, ship, ItemFlags.Cargo, singleton: true);
+        var second = await rig.AddAsync(11129, Rig.Character, ship, ItemFlags.Cargo, singleton: true);
+        var packaged = await rig.AddAsync(11129, Rig.Character, ship, ItemFlags.Cargo);
+        var session = Rig.Session(station: null);
+        session.Set("shipid", InventoryWire.Id(ship));
+        var service = Service(rig, new RouteSpace());
+        var bound = Rig.OidOf(await service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "GetInventoryFromId", Args = [InventoryWire.Id(ship)],
+        }));
+        Task<PyValue> Move(params long[] ids) => service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "MultiAdd", BoundObjectId = bound,
+            Args = [new PyList([.. ids.Select(InventoryWire.Id)]), InventoryWire.Id(ship)],
+            Kwargs = Py.Dict(("flag", new PyInt(CharacterShips.ShipMaintenanceBayFlag))),
+        }).AsTask();
+
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Move(first, packaged));
+        Assert.Equal(ItemFlags.Cargo, (await rig.Items.GetAsync(first))!.Flag);
+        Assert.Same(PyBool.True, await Move(first, second));
+        Assert.Equal(new[] { first, second }, (await rig.Items.InContainerAsync(ship))
+            .Where(item => item.Flag == CharacterShips.ShipMaintenanceBayFlag).Select(item => item.Id).Order().ToArray());
+        Assert.Equal(ItemFlags.Cargo, (await rig.Items.GetAsync(packaged))!.Flag);
+    }
+
+    private static (IService Service, NpcCorporationOffice Office) CorporationDeliveries(Rig rig, CorporationHangarAccess access,
+        CharacterSessions? sessions = null)
+    {
+        var office = new NpcCorporationOffice(60010001, 60010002, Rig.Corporation, Rig.Station);
+        var service = new InvBrokerService(rig.Items, new ItemTypeCatalog(new SdeReader(rig.Source)), Rig.Stations,
+            rig.Ships, rig.Statics, () => Rig.ClockMs, corporationHangarAccess: access,
+            hasCorporationOffice: (corp, station, _) => ValueTask.FromResult(corp == Rig.Corporation && station == Rig.Station),
+            characterSessions: sessions,
+            readNpcCorporationOffice: (corp, station, _) => ValueTask.FromResult<NpcCorporationOffice?>(
+                corp == Rig.Corporation && station == Rig.Station ? office : null));
+        var registry = new ServiceRegistry();
+        registry.Register(service);
+        return (registry.Lookup("invbroker")!, office);
+    }
+
+    [PgFact]
+    public async Task DeliverToCorpHangar_resolves_the_displayed_office_to_the_station_and_folder_rows()
+    {
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var mayTake = false;
+        var (service, office) = CorporationDeliveries(rig, (_, _, _, flag, operation, _) =>
+            ValueTask.FromResult(operation == CorporationHangarOperation.Deposit && flag == ItemFlags.CorpSAG2 ||
+                mayTake && operation == CorporationHangarOperation.Take && flag == ItemFlags.CorpSAG1));
+        var first = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, Rig.Station, ItemFlags.CorpSAG1, quantity: 5);
+        var second = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, office.ItemId, ItemFlags.CorpSAG1, quantity: 7);
+        var session = Rig.Session(corporation: Rig.Corporation);
+        var call = new ServiceCall
+        {
+            Method = "DeliverToCorpHangar", Session = session,
+            Args = [new PyLong(office.OfficeId), new PyLong(Rig.Station),
+                new PyList([new PyLong(first), new PyLong(second)]), PyNone.Instance,
+                new PyLong(Rig.Corporation), new PyInt(ItemFlags.CorpSAG2)],
+        };
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+        Assert.Equal(ItemFlags.CorpSAG1, (await rig.Items.GetAsync(first))!.Flag);
+        mayTake = true;
+        Assert.Same(PyBool.True, await service.CallAsync(call));
+        var moved = await rig.Items.GetManyAsync([first, second]);
+        Assert.Equal(2, moved.Count);
+        Assert.All(moved,
+            item => Assert.Equal((Rig.Corporation, Rig.Station, ItemFlags.CorpSAG2), (item.OwnerId, item.LocationId, item.Flag)));
+    }
+
+    [PgFact]
+    public async Task DeliverToCorpMember_checks_membership_and_splits_the_requested_stack_to_the_recipients_hangar()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var sessions = new CharacterSessions();
+        var (service, office) = CorporationDeliveries(rig, (_, _, _, flag, operation, _) =>
+            ValueTask.FromResult(flag == ItemFlags.CorpSAG1 && operation == CorporationHangarOperation.Take), sessions);
+        var station = Rig.Stations.Get(Rig.Station)!;
+        long recipient;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            recipient = await rig.Characters.InsertAsync(connection, transaction,
+                new Eve.Characters.NewCharacter(2, Guid.NewGuid().ToString("N")[..20], 1, 1, 1, 1, 1, 1,
+                    Rig.Corporation + 1, null, station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId, null, null));
+            await transaction.CommitAsync();
+        }
+        var sender = Rig.Session(corporation: Rig.Corporation);
+        var recipientSink = new Sink();
+        sessions.Enter(recipient, new ClientSession(recipientSink) { SessionId = 2, CharacterId = recipient });
+        var stack = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, office.ItemId, ItemFlags.CorpSAG1, quantity: 10);
+        var call = new ServiceCall
+        {
+            Method = "DeliverToCorpMember", Session = sender,
+            Args = [new PyLong(recipient), new PyLong(station.Id), new PyList([new PyLong(stack)]), new PyInt(3),
+                new PyLong(Rig.Corporation), new PyInt(ItemFlags.CorpSAG1)],
+        };
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+        Assert.Empty(recipientSink.Packets);
+        Assert.Equal(10, (await rig.Items.GetAsync(stack))!.Quantity);
+
+        await rig.Characters.SetCorporationAsync(recipient, Rig.Corporation);
+        Assert.Same(PyBool.True, await service.CallAsync(call));
+        Assert.Equal(7, (await rig.Items.GetAsync(stack))!.Quantity);
+        var delivered = Assert.Single(await rig.Items.InLocationAsync(station.Id, recipient));
+        Assert.Equal((Rig.Tritanium, ItemFlags.Hangar, 3L), (delivered.TypeId, delivered.Flag, delivered.Quantity));
+        Assert.Single(recipientSink.Packets, packet => Named(packet, "OnItemChange"));
+    }
+
+    [PgFact]
     public async Task MultiAdd_forwards_quantity_to_the_space_batch_callback_and_preserves_its_refusal()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);

@@ -465,7 +465,9 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         foreach (var id in requested)
         {
             if (rows.TryGetValue(id, out var item)
-                && ReprocessingRules.MatchesSourceLocation(sourceLocationId, item.LocationId)
+                && (ReprocessingRules.MatchesSourceLocation(sourceLocationId, item.LocationId) ||
+                    office is not null && item.OwnerId == corporationId && item.Flag is >= 115 and <= 121 &&
+                    IsOfficeRoot(office, sourceLocationId) && IsOfficeRoot(office, item.LocationId))
                 && await RootAtFacilityAsync(connection, transaction, item, facility.Id, character, corporationId, office, corporationTakeAccess, cancellationToken, forUpdate, parents).ConfigureAwait(false))
                 eligible.Add(item);
         }
@@ -550,7 +552,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         long corporationId, CorporationOffice? office, Dictionary<int, bool>? corporationTakeAccess, CancellationToken cancellationToken,
         bool forUpdate = true, Dictionary<long, Item?>? parents = null)
     {
-        var root = facility;
+        CorporationOffice? corporationRoot = null;
         if (item.OwnerId != character)
         {
             if (corporationId <= 0 || item.OwnerId != corporationId || office is null || corporations is null || item.Flag is < 115 or > 121)
@@ -570,23 +572,27 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             {
                 return false;
             }
-            root = office.OfficeFolderId;
+            corporationRoot = office;
         }
         var current = item;
         for (var depth = 0; depth < MaxLocationDepth; depth++)
         {
-            if (current.LocationId == root) return true;
+            if (corporationRoot is { } allowedOffice ? IsOfficeRoot(allowedOffice, current.LocationId) : current.LocationId == facility)
+                return true;
             if (parents is null || !parents.TryGetValue(current.LocationId, out var parent))
             {
                 parent = forUpdate ? await items.LockAndGetAsync(connection, transaction, current.LocationId, cancellationToken)
                     : (await items.GetManyAsync(connection, transaction, [current.LocationId], false, cancellationToken)).SingleOrDefault();
                 parents?.Add(current.LocationId, parent);
             }
-            if (parent is null) return false;
+            if (parent is null || corporationRoot is not null && parent.OwnerId != corporationId) return false;
             current = parent;
         }
         return false;
     }
+
+    private static bool IsOfficeRoot(CorporationOffice office, long id) =>
+        id == office.StationId || id == office.OfficeId || id == office.OfficeFolderId;
 
     private async Task<double> StructureEfficiencyAsync(StructureRecord structure, IReadOnlyList<Item> rigs, ReprocessingTypeInfo info,
         CancellationToken cancellationToken)

@@ -202,6 +202,7 @@ public sealed class JumpCloneShipInstallTests
         var rig = new Rig { StructureFee = 2_000_000m };
         rig.Store.Balance = 1_000_000m;
         rig.TargetSession.Set("structureid", new PyLong(4001));
+        Assert.Equal(new PyReal(2_000_000), await rig.Call(rig.TargetSession, "GetPriceForClone"));
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Call(rig.TargetSession, "InstallCloneInStructure"));
         Assert.Equal("NotEnoughMoney", error.Error.UserErrorMessage);
         var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(error.Error.Payload).Header);
@@ -268,6 +269,8 @@ public sealed class JumpCloneShipInstallTests
 
     private sealed class FakeStore : IJumpCloneStore
     {
+        public bool HasStationCloneFacility(long stationId) => stationId == 4001;
+
         public decimal Balance { get; set; } = 5_000_000m;
         public List<Settled> Installs { get; } = [];
         private long _nextId = 140000000001;

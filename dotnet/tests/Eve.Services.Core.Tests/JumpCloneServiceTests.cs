@@ -48,9 +48,9 @@ public sealed class JumpCloneServiceTests
     }
 
     [Fact]
-    public async Task Clone_jump_uses_the_quoted_origin_bay_fee_and_owner()
+    public async Task Clone_jump_uses_the_quoted_origin_bay_fee_and_owner_without_a_warning_for_another_clone_there()
     {
-        var store = new SettlingStore();
+        var store = new SettlingStore { OriginClone = new JumpCloneRecord(901, 700, "structure", "", [9941]) };
         var link = new JumpCloneSpaceLink { Space = new CloneSpace() };
         var service = new JumpCloneService(() => 1_700_000_000_000, store, link);
         var session = new ClientSession(new Sink()) { SessionId = 1, CharacterId = 42 };
@@ -100,6 +100,48 @@ public sealed class JumpCloneServiceTests
         await service.CloneJump(jump);
         Assert.True(store.JumpCommitted);
         Assert.Equal(1249.99m, store.Fee);
+    }
+
+    [Fact]
+    public async Task An_upwell_install_cannot_charge_more_than_the_fee_quoted_to_the_session()
+    {
+        var store = new SettlingStore();
+        var space = new CloneSpace();
+        var service = new JumpCloneService(() => 0, store, new JumpCloneSpaceLink { Space = space });
+        var session = new ClientSession(new Sink()) { CharacterId = 42 };
+        session.Set("structureid", new PyLong(700));
+        var call = new ServiceCall { Session = session, Method = "InstallCloneInStructure", Args = [] };
+
+        Assert.Equal(new PyReal(1250), await service.GetPriceForClone(call));
+        space.Fee = 1500;
+        Assert.Equal("CustomNotify", (await Assert.ThrowsAsync<MachoWrappedException>(
+            () => service.InstallCloneInStructure(call).AsTask())).Error.UserErrorMessage);
+        Assert.Null(store.Install);
+
+        Assert.Equal(new PyReal(1500), await service.GetPriceForClone(call));
+        session.Set("structureid", new PyLong(701));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.InstallCloneInStructure(call).AsTask());
+        Assert.Null(store.Install);
+        session.Set("structureid", new PyLong(700));
+        space.Fee = 1400;
+        Assert.Same(PyNone.Instance, await service.InstallCloneInStructure(call));
+        Assert.Equal(new JumpCloneInstall(700, "structure", 1400, 99), store.Install);
+    }
+
+    [Fact]
+    public async Task Station_without_a_clone_facility_refuses_validation_and_install_before_settlement()
+    {
+        var store = new SettlingStore();
+        var service = new JumpCloneService(() => 0, store);
+        var session = new ClientSession(new Sink()) { CharacterId = 42 };
+        session.Set("stationid", new PyLong(60004723));
+        var call = new ServiceCall { Session = session, Method = "InstallCloneInStation", Args = [] };
+
+        var problems = Assert.IsType<PyList>(await service.ValidateInstallJumpClone(call));
+        Assert.Equal(new PyStr("UI/Medical/Errors/JumpCloneValidationNoCloneBay"), Assert.Single(problems.Items));
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.InstallCloneInStation(call).AsTask());
+        Assert.Equal("JumpCharNoCloneBayHere", refusal.Error.UserErrorMessage);
+        Assert.Null(store.Install);
     }
 
     [Theory]
@@ -238,23 +280,32 @@ public sealed class JumpCloneServiceTests
         public string? Refusal { get; init; }
         public string TargetKind { get; init; } = "station";
         public long TargetLocation { get; init; } = 200;
+        public JumpCloneRecord? OriginClone { get; init; }
         public bool JumpCommitted { get; private set; }
         public decimal Fee { get; private set; }
         public long OwnerCorporationId { get; private set; }
         public string OriginLocationKind { get; private set; } = "";
+        public JumpCloneInstall? Install { get; private set; }
 
         public Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
-        public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(new JumpCloneSnapshot([new JumpCloneRecord(900, TargetLocation, TargetKind, "Remote", [])], 0));
+        public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken)
+        {
+            var target = new JumpCloneRecord(900, TargetLocation, TargetKind, "Remote", []);
+            return ValueTask.FromResult(new JumpCloneSnapshot(OriginClone is { } origin ? [target, origin] : [target], 0));
+        }
         public ValueTask<long?> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) => ValueTask.FromResult<long?>(null);
-        public ValueTask<int> CloneLimitAsync(long characterId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<int> CloneLimitAsync(long characterId, CancellationToken cancellationToken) => ValueTask.FromResult(3);
         public ValueTask<int> CountAtStructureAsync(long structureId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask<(long OwnerId, JumpCloneRecord Clone)?> DestroyAsync(long characterId, long activeShipId, long jumpCloneId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask ResetLastJumpAsync(long characterId, CancellationToken cancellationToken) => ValueTask.CompletedTask;
         public ValueTask<int> SkillLevelAsync(long characterId, int typeId, CancellationToken cancellationToken) => ValueTask.FromResult(0);
-        public ValueTask<JumpCloneRecord?> InstallAsync(long characterId, JumpCloneInstall install, CancellationToken cancellationToken) => ValueTask.FromResult<JumpCloneRecord?>(null);
+        public ValueTask<JumpCloneRecord?> InstallAsync(long characterId, JumpCloneInstall install, CancellationToken cancellationToken)
+        {
+            Install = install;
+            return ValueTask.FromResult<JumpCloneRecord?>(new(901, install.LocationId, install.LocationKind, "", []));
+        }
         public ValueTask<decimal> IskBalanceAsync(long characterId, CancellationToken cancellationToken) => ValueTask.FromResult(100m);
 
         public ValueTask<CloneJumpResult> JumpAsync(long characterId, long targetCloneId, long originLocationId, string originLocationKind,

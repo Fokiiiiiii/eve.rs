@@ -26,6 +26,7 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
     private const int CorporationWalletKey = 1000;
 
     private const int FollowsJumpClonesAttributeId = 1916;
+    public bool HasStationCloneFacility(long stationId) => stations.HasCloneFacility(stationId);
 
     public Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken) =>
         clones.ReadShipClonesAsync(shipId, cancellationToken);
@@ -66,6 +67,8 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
 
     public async ValueTask<JumpCloneRecord?> InstallAsync(long characterId, JumpCloneInstall install, CancellationToken cancellationToken)
     {
+        if (install.LocationKind == "station" && !HasStationCloneFacility(install.LocationId))
+            throw new JumpCloneInstallRefusedException("STATION_CLONE_FACILITY_UNAVAILABLE");
         // the zero balances are opened on their own, so that a refused install keeps them
         await using (var setup = await source.OpenConnectionAsync(cancellationToken))
         await using (var setupTransaction = await setup.BeginTransactionAsync(cancellationToken))
@@ -91,10 +94,6 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
 
         if (await clones.CountForCharacterAsync(connection, transaction, characterId, cancellationToken) >= cloneLimit)
             throw new JumpCloneInstallRefusedException("CLONE_LIMIT");
-
-        if (install.LocationKind is "station" or "structure" &&
-            await clones.CountAtForCharacterAsync(connection, transaction, characterId, install.LocationId, install.LocationKind, cancellationToken) > 0)
-            throw new JumpCloneInstallRefusedException("LOCATION_OCCUPIED");
 
         if (install.LocationKind == "ship" &&
             await clones.CountAtAsync(connection, transaction, install.LocationId, install.LocationKind, cancellationToken) >= install.ShipCapacity)

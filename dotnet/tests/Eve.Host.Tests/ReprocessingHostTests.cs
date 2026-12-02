@@ -208,7 +208,7 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 corporationInput = await items.CreateAsync(connection, transaction,
-                    new NewItem(Veldspar, corporation.Id, office.OfficeFolderId, 115, 100));
+                    new NewItem(Veldspar, corporation.Id, StationId, 115, 100));
                 await transaction.CommitAsync();
             }
             founderSession.Set("corpid", new PyLong(corporation.Id));
@@ -224,7 +224,7 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             Assert.NotNull(await items.GetAsync(corporationInput));
 
             var corporationResultResponse = Assert.IsType<PyTuple>(await service.CallAsync(PlantCall(founderSession, "Reprocess",
-                new PyList([new PyLong(corporationInput)]), new PyLong(office.OfficeFolderId), new PyLong(corporation.Id),
+                new PyList([new PyLong(corporationInput)]), new PyLong(office.OfficeId), new PyLong(corporation.Id),
                 new PyLong(office.OfficeFolderId), new PyInt(115))));
             var corporationResult = Assert.IsType<PyList>(corporationResultResponse.Items[1]);
             Assert.Equal(corporationInput, Assert.IsType<PyLong>(Assert.Single(Assert.IsType<PyList>(corporationResult.Items[0]).Items)).Value);

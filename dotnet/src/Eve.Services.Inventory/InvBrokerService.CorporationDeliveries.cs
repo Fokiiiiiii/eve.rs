@@ -2,11 +2,62 @@ using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.Ships;
+using Eve.Ships;
 
 namespace Eve.Services.Inventory;
 
 public sealed partial class InvBrokerService
 {
+    [Method("DeliverToCorpMember")]
+    public async ValueTask<PyValue> DeliverToCorpMember(ServiceCall call)
+    {
+        if (call.Session.CharacterId is not { } characterId
+            || DockedLocationOf(call.Session) is not { } stationId || stations.Get(stationId) is null
+            || IdOf(call.Arg(0)) is not { } recipientId || recipientId <= 0
+            || IdOf(call.Arg(1)) != stationId
+            || IdOf(call.Arg(4)) is not { } ownerId
+            || IdOf(call.Arg(5)) is not { } sourceFlag || sourceFlag is < 0 or > int.MaxValue)
+            throw MachoErrors.ThrowUserError("CanOnlyDoInStations");
+
+        var corporationId = CorporationIdOf(call.Session);
+        var flag = (int)sourceFlag;
+        if (corporationId <= 0 || ownerId != corporationId ||
+            (!ItemFlags.IsCorporationHangar(flag) && flag != ItemFlags.CapsuleerDeliveries))
+            throw OfficeAccessDenied();
+
+        var mayTake = flag == ItemFlags.CapsuleerDeliveries
+            ? await CapsuleerDeliveriesAccessAsync(characterId, corporationId, call.Cancellation)
+            : await CorporationAccessAsync(characterId, corporationId, stationId, flag, CorporationHangarOperation.Take, call.Cancellation);
+        if (!mayTake)
+            throw OfficeAccessDenied();
+
+        var office = ItemFlags.IsCorporationHangar(flag) ? await NpcOfficeAtAsync(call.Session, call.Cancellation) : null;
+        if (flag is >= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7 && office is null)
+            throw OfficeAccessDenied();
+
+        var rawIds = call.Arg(2) switch { PyList list => list.Items, PyTuple tuple => tuple.Items, _ => [] };
+        var itemIds = rawIds.Select(IdOf).OfType<long>().Distinct().ToArray();
+        var quantity = IdOf(call.Arg(3));
+        if (itemIds.Length == 0 || itemIds.Any(id => id <= 0) || rawIds.Any(value => IdOf(value) is null)
+            || call.Arg(3) is not PyNone && quantity is null
+            || quantity is <= 0 || quantity is not null && itemIds.Length != 1)
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+
+        if (await ships.DeliverCorporationItemsAsync(characterId, corporationId, recipientId, stationId, flag,
+            office?.OfficeId, office?.ItemId, itemIds, quantity, call.Cancellation) is not ShipChanged { Stacks: { } changes } moved)
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+
+        await SendDockedMoveAsync(call.Session, characterId, moved, office);
+        if (recipientId != characterId && characterSessions?.Of(recipientId) is { } recipient)
+        {
+            foreach (var change in changes.Where(change => change.After.OwnerId == recipientId))
+                ShipNotifications.SendItemChange(recipient,
+                    new ItemChanged(change.After, 0, change.After.Flag, 0), DogmaRow);
+        }
+        return PyBool.True;
+    }
+
     [Method("DeliverToCorpHangar")]
     public async ValueTask<PyValue> DeliverToCorpHangar(ServiceCall call)
     {
@@ -39,14 +90,24 @@ public sealed partial class InvBrokerService
         if (itemIds.Any(id => id is null or <= 0))
             return None;
 
+        var office = ownerId == corporationId ? await NpcOfficeAtAsync(call.Session, call.Cancellation) : null;
+        var fromOffice = office is not null && office.Matches(sourceLocation);
         var selected = new List<Item>(itemIds.Length);
         foreach (var itemId in itemIds.Select(id => id!.Value).Distinct())
         {
-            if (await items.GetAsync(itemId, call.Cancellation) is not { } item
-                || item.LocationId != sourceLocation || item.OwnerId != ownerId
-                || ownerId == corporationId &&
-                    !await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Take, call.Cancellation))
+            if (await items.GetAsync(itemId, call.Cancellation) is not { } item || item.OwnerId != ownerId
+                || (fromOffice ? !MatchesOfficeSource(item, office!) : item.LocationId != sourceLocation))
+            {
+                if (fromOffice) throw MachoErrors.ThrowUserError("FakeItemNotFound");
                 return None;
+            }
+            if (ownerId == corporationId && !(fromOffice
+                ? await CanTakeFromOfficeAsync(characterId, item, office!, call.Cancellation)
+                : await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Take, call.Cancellation)))
+            {
+                if (fromOffice) throw OfficeAccessDenied();
+                return None;
+            }
             selected.Add(item);
         }
 
@@ -78,6 +139,8 @@ public sealed partial class InvBrokerService
                 });
                 if (result is not PyNone)
                     moved++;
+                else if (fromOffice)
+                    throw MachoErrors.ThrowUserError("FakeItemNotFound");
             }
             return moved > 0 ? PyBool.True : None;
         }

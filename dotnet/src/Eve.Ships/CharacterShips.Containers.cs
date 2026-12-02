@@ -13,6 +13,7 @@ public sealed partial class CharacterShips
 {
     /// <summary>The type of the can cargo is jettisoned into (<c>Cargo Container</c>).</summary>
     public const int CargoContainerTypeId = 23;
+    public const int PosShipMaintenanceArrayGroup = 363;
 
     /// <summary>The flag what is in a can (or a wreck) is kept under.</summary>
     public const int ContainerFlag = 0;
@@ -205,7 +206,8 @@ public sealed partial class CharacterShips
         if (await items.GetAsync(containerId, cancellationToken) is not { Singleton: true, Quantity: 1 } container)
             return null;
         await statics.EnsureTypesAsync([container.TypeId], cancellationToken);
-        if (statics.Type(container.TypeId) is not { } type || !IsCargoContainerType(type))
+        if (statics.Type(container.TypeId) is not { } type ||
+            !IsCargoContainerType(type) && type is not { CategoryId: 23, GroupId: PosShipMaintenanceArrayGroup })
             return null;
         var capacity = statics.AttributeId("capacity") is { } attribute
             ? type.Attributes.GetValueOrDefault(attribute, 0)
@@ -346,7 +348,8 @@ public sealed partial class CharacterShips
     public async Task<ShipOutcome> MoveInSpaceAsync(
         long characterId, long itemId, long sourceId, long destinationId, long? quantity, int? requestedFlag = null,
         CancellationToken cancellationToken = default, int? personalSourceFlag = null,
-        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null)
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null,
+        Func<Item, NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeMaintenanceArray = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -366,13 +369,22 @@ public sealed partial class CharacterShips
         var container = await items.LockAndGetAsync(connection, transaction, containerId, cancellationToken);
         if (container is null || container.LocationId != ship.LocationId || container.Id == ship.Id)
             return new NothingHappened();
+        if (authorizeMaintenanceArray is not null &&
+            !await authorizeMaintenanceArray(container, connection, transaction, cancellationToken))
+            return new NothingHappened();
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         if (item is null || item.LocationId != sourceId || item.Id == ship.Id || item.Id == destinationId)
             return new NothingHappened();
-        if (fromShip && (item.OwnerId != characterId || !IsJettisonable(item.Flag))
+        if (fromShip && (item.OwnerId != characterId || !IsJettisonable(item.Flag)
+                && !(authorizeMaintenanceArray is not null && item.Flag == ShipMaintenanceBayFlag))
             || personalSourceFlag is { } sourceFlag && (item.OwnerId != characterId || item.Flag != sourceFlag))
             return new NothingHappened();
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
+        if (authorizeMaintenanceArray is not null &&
+            (toShip && item.Flag != ContainerFlag ||
+             !CanAddToShipHold(ShipMaintenanceBayFlag, statics.Type(item.TypeId), item.Singleton, item.Quantity) ||
+             fromShip && !await ShipContentsAllowedInBayAsync(item, ShipMaintenanceBayFlag, snapshot.World, characterId, cancellationToken)))
+            return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
         if (quantity is { } asked && !item.Singleton && (asked <= 0 || asked > item.Quantity))
             return new NothingHappened();
         if (fromShip && await ContainerNestingRefusalAsync([item.TypeId], container.TypeId, cancellationToken) is { } nestingRefusal)
@@ -404,7 +416,15 @@ public sealed partial class CharacterShips
         if (splits)
             split = await items.MoveStackAsync(connection, transaction, item, moving, owner, destinationId, destinationFlag, cancellationToken);
         else
+        {
+            if (authorizeMaintenanceArray is not null && owner != item.OwnerId)
+            {
+                foreach (var child in await items.TreeAsync(connection, transaction, item.Id, cancellationToken))
+                    if (child.Id != item.Id && child.OwnerId != owner)
+                        await items.MoveToOwnerAsync(connection, transaction, child.Id, owner, child.LocationId, child.Flag, cancellationToken);
+            }
             await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, destinationId, destinationFlag, cancellationToken);
+        }
         if (beforeCommit is not null)
             await beforeCommit(connection, transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -419,6 +439,7 @@ public sealed partial class CharacterShips
     /// "Loot All": everything of <paramref name="itemIds"/> that is in a can or a wreck beside the ship goes into the hold of the ship the character flies, as stacks whole (they are the
     /// character's from then on). It is all or nothing for room: what the batch takes in all is checked against what is left of the hold, and when it does not fit nothing moves
     /// (<c>NotEnoughCargoSpace</c> with the room left and the room it takes). An id that is not in the container is left out of the batch; when none is, nothing happens.
+    /// The same batch check handles the active ship's own cargo moving into its maintenance bay.
     /// </summary>
     public async Task<ShipOutcome> MoveAllInSpaceAsync(long characterId, IReadOnlyList<long> itemIds, long containerId, int? requestedFlag = null,
         CancellationToken cancellationToken = default, long? quantity = null, int? personalSourceFlag = null,

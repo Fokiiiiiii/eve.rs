@@ -477,7 +477,7 @@ public sealed partial class ContractProxyService(
         };
         try
         {
-            var currentStationId = call.Session.GetInt("stationid") ?? call.Session.GetInt("stationid2") ?? 0;
+            var currentStationId = call.Session.DockedLocationId ?? call.Session.GetInt("stationid2") ?? 0;
             var isCorpManager = await HasContractManagerRoleAsync(call, characterId, corporationId);
             return await writer.CompleteContractAsync(contractId, status, characterId, corporationId,
                 allianceId, currentStationId, isCorpManager, call.Cancellation) ? PyBool.True : PyBool.False;

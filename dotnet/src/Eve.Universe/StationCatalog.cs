@@ -29,6 +29,9 @@ public sealed class StationCatalog
 
     public IReadOnlyList<int> ServicesOf(long id) => _stationServices.GetValueOrDefault(id) ?? [];
 
+    /// <summary>Whether the station operation offers Cloning or a Jump Clone Facility in the SDE.</summary>
+    public bool HasCloneFacility(long id) => ServicesOf(id).Any(service => service is 10 or 24);
+
     /// <summary>The stations of a solar system (EVE.js getStationsForSystem).</summary>
     public IEnumerable<Station> InSystem(int solarSystemId) => _stations.Values.Where(station => station.SolarSystemId == solarSystemId);
 

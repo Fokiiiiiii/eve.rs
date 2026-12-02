@@ -64,7 +64,7 @@ public interface IJumpCloneStore
 {
     Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken);
     ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken);
-    ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken);
+    ValueTask<long?> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken);
     ValueTask<(long OwnerId, JumpCloneRecord Clone)?> DestroyAsync(long characterId, long activeShipId, long jumpCloneId, CancellationToken cancellationToken);
     ValueTask<int> CountAtStructureAsync(long structureId, CancellationToken cancellationToken);
     ValueTask<int> CloneLimitAsync(long characterId, CancellationToken cancellationToken);
@@ -150,7 +150,12 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
     /// </summary>
     private readonly ConcurrentDictionary<long, ShipCloneOffer> _offers = new();
 
-    private sealed record ShipCloneOffer(long OfferingCharacterId, long TargetCharacterId, long ShipId);
+    private sealed class ShipCloneOffer(long offeringCharacterId, long targetCharacterId, long shipId)
+    {
+        public long OfferingCharacterId { get; } = offeringCharacterId;
+        public long TargetCharacterId { get; } = targetCharacterId;
+        public long ShipId { get; } = shipId;
+    }
 
     [Method("MachoResolveObject")]
     public PyValue MachoResolveObject(ServiceCall _) => new PyInt(MachoMessage.ProxyNodeId);
@@ -271,9 +276,9 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         var name = (JsSemantics.StringValue(call.Arg(1)) ?? string.Empty).Trim();
         if (name.Length > CloneNameMaxLength)
             name = name[..CloneNameMaxLength];
-        if (characterId == 0 || clone == 0 || !await Store().RenameAsync(characterId, clone, name, call.Cancellation))
+        if (characterId == 0 || clone == 0 || await Store().RenameAsync(characterId, clone, name, call.Cancellation) is not { } location)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Jump clone not found")));
-        Invalidate(call.Session, await LocationOf(characterId, clone, call), characterId);
+        Invalidate(call.Session, location, characterId);
         return PyNone.Instance;
     }
 
@@ -375,7 +380,9 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         if (offeringSession is null || offeringShip is null || offeringShip.ShipId != offer.ShipId
             || !await InCloneRange(space, offeringSession, offeringShip, call.Session, targetShip, call.Cancellation))
         {
-            _offers.TryRemove(target, out _);
+            if (_offers.TryRemove(new KeyValuePair<long, ShipCloneOffer>(target, offer)))
+                offeringSession?.SendNotification("OnShipJumpCloneInstallationCanceled", "clientID",
+                    OfferPayload(offer.OfferingCharacterId, target, offer.ShipId));
             throw MachoErrors.ThrowUserError("InviteClone2");
         }
 
@@ -640,10 +647,6 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         call.Session.CharacterId is { } characterId
             ? await Store().ReadAsync(characterId, call.Cancellation)
             : new JumpCloneSnapshot([], 0);
-
-    private async ValueTask<long> LocationOf(long characterId, long cloneId, ServiceCall call) =>
-        (await Store().ReadAsync(characterId, call.Cancellation)).Clones.FirstOrDefault(clone => clone.JumpCloneId == cloneId)?.LocationId
-        ?? DockedLocation(call.Session);
 
     /// <summary>The station or structure the session is docked in (the ship is not a dock); 0 in space.</summary>
     private static long DockedLocation(ClientSession session)

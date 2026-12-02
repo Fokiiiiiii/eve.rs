@@ -185,7 +185,7 @@ public partial class HostServerTests
 
         public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(new JumpCloneSnapshot([], LastJumpFileTime));
-        public ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) =>
+        public ValueTask<long?> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
         public ValueTask<int> CloneLimitAsync(long characterId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask<int> CountAtStructureAsync(long structureId, CancellationToken cancellationToken) => throw new NotSupportedException();

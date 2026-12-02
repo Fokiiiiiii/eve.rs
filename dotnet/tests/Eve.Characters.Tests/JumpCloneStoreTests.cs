@@ -52,8 +52,8 @@ public sealed class JumpCloneStoreTests
         var clone = await AddCloneAsync(s, owner, 60000610, "station", "Old", []);
         var store = new PgJumpCloneStore(s.Source, s.CharactersSchema);
 
-        Assert.False(await store.RenameAsync(other, clone, "Stolen"));
-        Assert.True(await store.RenameAsync(owner, clone, "New name"));
+        Assert.Null(await store.RenameAsync(other, clone, "Stolen"));
+        Assert.Equal(60000610L, await store.RenameAsync(owner, clone, "New name"));
 
         Assert.Equal("New name", (await store.ReadAsync(owner)).Clones.Single().Name);
         Assert.Empty((await store.ReadAsync(other)).Clones);

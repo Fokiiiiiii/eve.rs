@@ -8,6 +8,25 @@ namespace Eve.Services.Core.Tests;
 public sealed class JumpCloneServiceTests
 {
     [Fact]
+    public async Task Renaming_a_clone_invalidates_its_location_without_reading_the_clone_snapshot()
+    {
+        var store = new TestJumpCloneStore(0);
+        var service = new JumpCloneService(() => 0, store);
+        var sink = new Sink();
+        var session = new ClientSession(sink) { CharacterId = 42 };
+        session.Set("stationid", new PyLong(100));
+
+        await ((IService)service).CallAsync(new ServiceCall
+        {
+            Session = session, Method = "SetJumpCloneName", Args = [new PyLong(900), new PyStr(" New name ")],
+        });
+
+        Assert.Equal(0, store.SnapshotReads);
+        var notification = Assert.Single(Notifications(sink), n => n.Name == "OnStationJumpCloneCacheInvalidated");
+        Assert.Equal(new PyValue[] { new PyLong(200), new PyLong(42) }, notification.Args);
+    }
+
+    [Fact]
     public async Task Clone_jump_cooldown_uses_the_injected_game_clock()
     {
         const long nowUnixMs = 1_577_836_800_000;
@@ -229,7 +248,7 @@ public sealed class JumpCloneServiceTests
 
         public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(new JumpCloneSnapshot([new JumpCloneRecord(900, TargetLocation, TargetKind, "Remote", [])], 0));
-        public ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<long?> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) => ValueTask.FromResult<long?>(null);
         public ValueTask<int> CloneLimitAsync(long characterId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask<int> CountAtStructureAsync(long structureId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask<(long OwnerId, JumpCloneRecord Clone)?> DestroyAsync(long characterId, long activeShipId, long jumpCloneId, CancellationToken cancellationToken) => throw new NotSupportedException();
@@ -251,17 +270,21 @@ public sealed class JumpCloneServiceTests
     private sealed class TestJumpCloneStore(long lastJumpFileTime) : IJumpCloneStore
     {
         public int JumpCalls { get; private set; }
+        public int SnapshotReads { get; private set; }
 
         public Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
-        public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(new JumpCloneSnapshot(
+        public ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken)
+        {
+            SnapshotReads++;
+            return ValueTask.FromResult(new JumpCloneSnapshot(
                 [new JumpCloneRecord(900, 200, "station", "Remote", [])],
                 lastJumpFileTime));
+        }
 
-        public ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(false);
+        public ValueTask<long?> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<long?>((characterId, jumpCloneId, name) == (42, 900, "New name") ? 200 : null);
 
         public ValueTask<int> CloneLimitAsync(long characterId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask<int> CountAtStructureAsync(long structureId, CancellationToken cancellationToken) => throw new NotSupportedException();

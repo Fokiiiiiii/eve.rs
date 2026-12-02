@@ -51,15 +51,15 @@ public sealed class PgJumpCloneStore
         return clones;
     }
 
-    /// <summary>Renames a clone the character owns. False when the character has no such clone.</summary>
-    public async Task<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken = default)
+    /// <summary>Renames an owned clone and returns its location, or null if no row matched.</summary>
+    public async Task<long?> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand(
-            $"UPDATE {_schema}.character_jump_clones SET clone_name = $3 WHERE jump_clone_id = $2 AND character_id = $1");
+            $"UPDATE {_schema}.character_jump_clones SET clone_name = $3 WHERE jump_clone_id = $2 AND character_id = $1 RETURNING location_id");
         command.Parameters.AddWithValue(characterId);
         command.Parameters.AddWithValue(jumpCloneId);
         command.Parameters.AddWithValue(name);
-        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+        return (long?)await command.ExecuteScalarAsync(cancellationToken);
     }
 
     /// <summary>Removes the caller's clone or a passenger's clone aboard the caller's active ship.</summary>

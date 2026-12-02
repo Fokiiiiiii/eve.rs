@@ -88,6 +88,50 @@ public sealed class JumpCloneShipInstallTests
     }
 
     [Fact]
+    public async Task Moving_out_of_range_before_acceptance_cancels_the_captains_wait_without_installing()
+    {
+        var rig = new Rig();
+        var (captain, target) = rig.Pilots();
+        await rig.Call(captain, "OfferShipCloneInstallation", new PyLong(Target));
+        rig.Distance = 20000;
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Call(target, "AcceptShipCloneInstallation"));
+
+        Assert.Equal("InviteClone2", error.Error.UserErrorMessage);
+        var canceled = Assert.Single(Notifications(rig.OfferingSink));
+        Assert.Equal("OnShipJumpCloneInstallationCanceled", canceled.Name);
+        Assert.Equal(new long[] { Offering, Target, Ship, 0 }, Payload(canceled.Args));
+        Assert.Equal("OnShipJumpCloneInstallationOffered", Assert.Single(Notifications(rig.TargetSink)).Name);
+        await rig.Call(captain, "CancelShipCloneInstallation");
+        Assert.Single(Notifications(rig.OfferingSink));
+        Assert.Equal("Clone install offer expired", Notify(await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Call(target, "AcceptShipCloneInstallation"))));
+        Assert.Empty(rig.Store.Installs);
+    }
+
+    [Fact]
+    public async Task Rejecting_a_stale_acceptance_preserves_a_replacement_offer_from_the_same_ship()
+    {
+        var rig = new Rig();
+        var (captain, target) = rig.Pilots();
+        await rig.Call(captain, "OfferShipCloneInstallation", new PyLong(Target));
+
+        var staleDistance = new TaskCompletionSource<double?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.PendingDistance = staleDistance.Task;
+        var staleAccept = rig.Call(target, "AcceptShipCloneInstallation");
+        Assert.False(staleAccept.IsCompleted);
+        rig.PendingDistance = null;
+        await rig.Call(captain, "OfferShipCloneInstallation", new PyLong(Target));
+        staleDistance.SetResult(20000);
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => staleAccept);
+        Assert.Equal("InviteClone2", error.Error.UserErrorMessage);
+        Assert.Empty(Notifications(rig.OfferingSink));
+        Assert.Empty(rig.Store.Installs);
+        await rig.Call(target, "AcceptShipCloneInstallation");
+        Assert.Single(rig.Store.Installs);
+    }
+
+    [Fact]
     public async Task An_accept_is_refused_when_the_bay_is_full_or_the_pilot_cannot_pay_and_installs_nothing()
     {
         var full = new Rig { Capacity = 0 };
@@ -236,7 +280,7 @@ public sealed class JumpCloneShipInstallTests
             ValueTask.FromResult(new JumpCloneSnapshot(Installs.Where(i => i.Character == characterId)
                 .Select(i => new JumpCloneRecord(i.Id, i.Install.LocationId, i.Install.LocationKind, "", [])).ToArray(), 0));
 
-        public ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<long?> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask<(long OwnerId, JumpCloneRecord Clone)?> DestroyAsync(long characterId, long activeShipId, long jumpCloneId, CancellationToken cancellationToken)
         {
             var row = Installs.SingleOrDefault(i => i.Id == jumpCloneId && (i.Character == characterId ||
@@ -285,7 +329,7 @@ public sealed class JumpCloneShipInstallTests
             });
 
         public ValueTask<double?> DistanceAsync(ClientSession first, long firstShipId, ClientSession second, long secondShipId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<double?>(rig.Distance);
+            rig.PendingDistance is { } pending ? new ValueTask<double?>(pending) : ValueTask.FromResult<double?>(rig.Distance);
 
         public ClientSession? SessionOf(long characterId) => characterId switch
         {
@@ -326,7 +370,8 @@ public sealed class JumpCloneShipInstallTests
         public decimal? StructureFee { get; init; }
         public List<(long Owner, long Actor, long Clone)> Deletions { get; } = [];
         public int Capacity { get; init; } = 2;
-        public double Distance { get; init; } = 5000;
+        public double Distance { get; set; } = 5000;
+        public Task<double?>? PendingDistance { get; set; }
         public FakeStore Store { get; }
         public FakeSpace Space { get; }
         public JumpCloneService Service { get; }

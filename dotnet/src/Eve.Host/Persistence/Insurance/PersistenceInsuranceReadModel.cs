@@ -32,15 +32,24 @@ sealed class PersistenceInsuranceReadModel(NpgsqlDataSource source, PersistenceS
     }
 
     public async ValueTask<IReadOnlyList<InsuranceContractSnapshot>> GetContractsAsync(
-        long ownerId, InsuranceOwnerKind ownerKind, CancellationToken cancellationToken)
+        long ownerId, InsuranceOwnerKind ownerKind, long atFileTime, CancellationToken cancellationToken)
     {
+        // Legacy policies may omit status or store FILETIMEs as strings. An invalid date
+        // makes that policy ineligible; it must not abort the owner's whole list.
         await using var command = source.CreateCommand($"""
             SELECT key, doc::text FROM "{store.Schema}"."{Table}"
             WHERE {OwnerIdSql} = $1 AND {CorporationOwnerSql} = $2 AND starts_with(key, $3)
+              AND (jsonb_typeof(doc->'status') <> 'string' OR
+                   COALESCE(doc->>'status', '') ~* '^[[:space:]]*(active)?[[:space:]]*$')
+              AND CASE WHEN pg_input_is_valid(doc->>'startDate', 'bigint')
+                       THEN (doc->>'startDate')::bigint END BETWEEN 1 AND $4
+              AND CASE WHEN pg_input_is_valid(doc->>'endDate', 'bigint')
+                       THEN (doc->>'endDate')::bigint END > $4
             """);
         command.Parameters.AddWithValue(ownerId.ToString(CultureInfo.InvariantCulture));
         command.Parameters.AddWithValue(ownerKind == InsuranceOwnerKind.Corporation);
         command.Parameters.AddWithValue(ContractPrefix);
+        command.Parameters.AddWithValue(atFileTime);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var contracts = new List<InsuranceContractSnapshot>();
         while (await reader.ReadAsync(cancellationToken))

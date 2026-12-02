@@ -615,6 +615,7 @@ public sealed class InsuranceServiceTests
 
         var contracts = Assert.IsType<PyList>(await service.CallAsync(Call(session, "GetContracts")));
         Assert.Equal([500L], contracts.Items.Select(item => Long(Field(KeyVal(item), "shipID"))));
+        Assert.Equal(now, model.LastContractListTime);
         foreach (var shipId in new long[] { 501, 502, 503 })
         {
             Assert.Same(PyNone.Instance, await service.CallAsync(Call(session, "GetContractForShip", new PyInt(shipId))));
@@ -732,6 +733,7 @@ private sealed class FakeInsuranceWriteModel : IInsuranceWriteModel
         private readonly IReadOnlyList<InsuranceContractSnapshot> _contracts = contracts ?? [];
         public IReadOnlyList<long> LastPriceRequest { get; private set; } = [];
         public long? LastContractShipId { get; private set; }
+        public long? LastContractListTime { get; private set; }
 
         public ValueTask<IReadOnlyDictionary<long, long>> GetInsurancePricesCentsAsync(
             IReadOnlyCollection<long> typeIds,
@@ -746,9 +748,11 @@ private sealed class FakeInsuranceWriteModel : IInsuranceWriteModel
         public ValueTask<IReadOnlyList<InsuranceContractSnapshot>> GetContractsAsync(
             long ownerId,
             InsuranceOwnerKind ownerKind,
+            long atFileTime,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            LastContractListTime = atFileTime;
             return ValueTask.FromResult<IReadOnlyList<InsuranceContractSnapshot>>(
                 _contracts.Where(contract => contract.OwnerId == ownerId && contract.OwnerKind == ownerKind).ToArray());
         }

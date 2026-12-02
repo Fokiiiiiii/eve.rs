@@ -255,6 +255,7 @@ public interface IInsuranceReadModel
     ValueTask<IReadOnlyList<InsuranceContractSnapshot>> GetContractsAsync(
         long ownerId,
         InsuranceOwnerKind ownerKind,
+        long atFileTime,
         CancellationToken cancellationToken);
 
     ValueTask<InsuranceContractSnapshot?> GetContractForShipAsync(
@@ -429,7 +430,7 @@ private readonly IInsuranceWriteModel? _writeModel;
         }
 
         var nowFileTime = Py.FileTimeFromUnixMs(_nowUnixMs());
-        var contracts = await _readModel.GetContractsAsync(ownerId, ownerKind, call.Cancellation);
+        var contracts = await _readModel.GetContractsAsync(ownerId, ownerKind, nowFileTime, call.Cancellation);
         return new PyList([.. contracts
             .Select(NormalizeContract)
             .Where(contract => contract is not null &&

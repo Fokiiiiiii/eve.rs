@@ -15,6 +15,23 @@ public class CalendarMgrServiceTests
     private const long ChatManagerRole = 36_028_797_018_963_968L;
 
     [Fact]
+    public async Task Personal_event_details_check_only_the_callers_invitation_for_that_event()
+    {
+        var first = Event(101, OtherCharacterId, CalendarTags.Personal, FutureFileTime(), "First");
+        var second = first with { EventId = 102 };
+        var (services, store) = CalendarServices(first, second);
+        store.Responses.Add(new(first.EventId, CharacterId, CalendarResponseStates.Declined));
+        store.Responses.Add(new(second.EventId, CharacterId, CalendarResponseStates.Uninvited));
+        store.Responses.Add(new(second.EventId, OtherCharacterId, CalendarResponseStates.Accepted));
+        var proxy = services.Lookup("calendarProxy")!;
+        var visible = await proxy.CallAsync(Request("GetEventDetails", Session(), new PyLong(first.EventId), new PyLong(first.OwnerId)));
+        Assert.Equal(MarshalCodec.Encode(Details(first)), MarshalCodec.Encode(visible));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => proxy.CallAsync(
+            Request("GetEventDetails", Session(), new PyLong(second.EventId), new PyLong(second.OwnerId))).AsTask());
+        Assert.Equal(0, store.HistoryReads);
+    }
+
+    [Fact]
     public async Task Client_read_Rpcs_return_stored_events_details_and_responses()
     {
         var eventDate = DateTime.UtcNow.AddDays(2);

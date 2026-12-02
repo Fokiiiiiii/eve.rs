@@ -41,7 +41,7 @@ public partial class HostServerTests
                 typeIds.Distinct().Where(_prices.ContainsKey).ToDictionary(typeId => typeId, typeId => _prices[typeId]));
 
         public ValueTask<IReadOnlyList<InsuranceContractSnapshot>> GetContractsAsync(
-            long ownerId, InsuranceOwnerKind ownerKind, CancellationToken cancellationToken) =>
+            long ownerId, InsuranceOwnerKind ownerKind, long atFileTime, CancellationToken cancellationToken) =>
             ValueTask.FromResult<IReadOnlyList<InsuranceContractSnapshot>>(
                 _contracts.Values.Where(contract => contract.OwnerId == ownerId && contract.OwnerKind == ownerKind).ToArray());
 

@@ -259,14 +259,29 @@ sealed class PersistenceInsuranceWriteModel(
         }
     }
 
+    private readonly record struct Settlement(InsuranceMutationResult Result, long RecipientId = 0, long ShipId = 0, bool DefaultPayout = false);
+
     internal async ValueTask<Eve.Services.Core.InsuranceMutationResult> SettleDurableLossAsync(
         Eve.Services.Core.InsuranceLossSettlementRequest request, CancellationToken cancellationToken)
     {
         if (request.LossId <= 0 || request.ShipId <= 0 || request.LossDateFileTime <= 0)
             return Result(Eve.Services.Core.InsuranceMutationStatus.InvalidRequest);
 
+        Settlement settlement;
         await _gate.WaitAsync(cancellationToken);
         try
+        {
+            settlement = await CommitAsync();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+        await NotifyPayoutAsync(settlement.RecipientId, settlement.ShipId, settlement.Result.AmountCents,
+            settlement.DefaultPayout, request.LossId, cancellationToken);
+        return settlement.Result;
+
+        async ValueTask<Settlement> CommitAsync()
         {
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -281,14 +296,12 @@ sealed class PersistenceInsuranceWriteModel(
                 if (recipientId <= 0) recipientId = request.FinalOwnerId;
                 var savedShipId = Number(settled["shipID"]);
                 if (savedShipId <= 0) savedShipId = request.ShipId;
-                var amountCents = Number(settled["amountCents"]);
                 var wasDefaultPayout = settled["defaultPayout"] is JsonValue defaultNode &&
                     defaultNode.TryGetValue<bool>(out var savedDefaultPayout)
                         ? savedDefaultPayout
                         : Number(settled["contractID"]) <= 0;
                 await transaction.CommitAsync(cancellationToken);
-                await NotifyPayoutAsync(recipientId, savedShipId, amountCents, wasDefaultPayout, request.LossId, cancellationToken);
-                return result;
+                return new(result, recipientId, savedShipId, wasDefaultPayout);
             }
 
             var shipKey = ContractKey(request.ShipId);
@@ -297,10 +310,10 @@ sealed class PersistenceInsuranceWriteModel(
             // The loss job normally runs after the hull has been removed from inventory.
             var typeId = ship?.TypeId ?? (request.ShipTypeId > 0 ? request.ShipTypeId : contract?.TypeId ?? 0);
             if (typeId <= 0)
-                return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
+                return new(Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible));
             var prices = await readModel.GetInsurancePricesCentsAsync([typeId], cancellationToken);
             if (!prices.TryGetValue(typeId, out var fullPayoutCents) || fullPayoutCents <= 0)
-                return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
+                return new(Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible));
 
             if (contract is not null && ship is not null &&
                 (ship.OwnerId != contract.OwnerId ||
@@ -310,12 +323,12 @@ sealed class PersistenceInsuranceWriteModel(
                 fullPayoutCents, contract, request.LossDateFileTime, request.IsConcordDestruction);
             var defaultPayout = contract is null || request.IsConcordDestruction ||
                 !ActiveAt(contract, request.LossDateFileTime);
-            var ownerId = ship?.OwnerId ?? contract?.OwnerId ??
+            var ownerId = ship?.OwnerId ?? (defaultPayout ? null : contract?.OwnerId) ??
                 (request.FinalOwnerId > 0 ? request.FinalOwnerId : request.FinalOwnerCorporationId);
             var notificationCharacterId = request.FinalOwnerId > 0 ? request.FinalOwnerId :
                 contract?.OwnerKind == Eve.Services.Core.InsuranceOwnerKind.Character ? contract.OwnerId : 0;
             if (payoutCents > 0 && ownerId <= 0)
-                return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
+                return new(Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible));
 
             var account = new WalletAccount(ownerId, !defaultPayout && contract is { OwnerKind: InsuranceOwnerKind.Corporation }
                 ? WalletKey(Number(contractRow?["corpAccountKey"])) : 1000);
@@ -348,16 +361,9 @@ sealed class PersistenceInsuranceWriteModel(
                 [new RowUpsert(lossKey, receipt.ToJsonString())], [], ownerFence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             if (payoutCents > 0)
-            {
                 wallets.AnnounceCommitted(new WalletBalanceChange(ownerId, account.AccountKey, balance));
-                await NotifyPayoutAsync(notificationCharacterId, request.ShipId, payoutCents,
-                    defaultPayout, request.LossId, cancellationToken);
-            }
-            return Result(Eve.Services.Core.InsuranceMutationStatus.Applied, ownerId, payoutCents);
-        }
-        finally
-        {
-            _gate.Release();
+            return new(Result(Eve.Services.Core.InsuranceMutationStatus.Applied, ownerId, payoutCents),
+                notificationCharacterId, request.ShipId, defaultPayout);
         }
     }
 

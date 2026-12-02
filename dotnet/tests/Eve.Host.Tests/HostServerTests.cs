@@ -384,7 +384,7 @@ public partial class HostServerTests : IAsyncLifetime
             ValueTask.FromResult<IReadOnlyDictionary<long, long>>(new Dictionary<long, long>());
 
         public ValueTask<IReadOnlyList<Eve.Services.Core.InsuranceContractSnapshot>> GetContractsAsync(
-            long ownerId, Eve.Services.Core.InsuranceOwnerKind ownerKind, CancellationToken cancellationToken) =>
+            long ownerId, Eve.Services.Core.InsuranceOwnerKind ownerKind, long atFileTime, CancellationToken cancellationToken) =>
             ValueTask.FromResult<IReadOnlyList<Eve.Services.Core.InsuranceContractSnapshot>>([]);
 
         public ValueTask<Eve.Services.Core.InsuranceContractSnapshot?> GetContractForShipAsync(
@@ -2023,6 +2023,9 @@ public partial class HostServerTests : IAsyncLifetime
         public System.Threading.Tasks.Task<Eve.Calendar.CalendarEvent?> GetEventByIdAsync(
             long eventId, System.Threading.CancellationToken cancellationToken = default) =>
             System.Threading.Tasks.Task.FromResult<Eve.Calendar.CalendarEvent?>(null);
+
+        public Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
 
         public System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Eve.Calendar.CalendarResponse>> GetResponsesForCharacterAsync(
             long characterId, System.Threading.CancellationToken cancellationToken = default) =>

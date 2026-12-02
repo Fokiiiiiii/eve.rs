@@ -179,6 +179,15 @@ public sealed class CalendarStore : ICalendarStore
         return await ReadResponsesAsync(reader, cancellationToken);
     }
 
+    public async Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null,
+            Q("SELECT EXISTS (SELECT 1 FROM {schema}.responses WHERE event_id = $1 AND character_id = $2 AND status <> $3)"),
+            eventId, characterId, CalendarResponseStates.Uninvited);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     public async Task<IReadOnlyList<CalendarResponse>> GetResponsesToEventAsync(
         long eventId, long ownerId, CancellationToken cancellationToken = default)
     {

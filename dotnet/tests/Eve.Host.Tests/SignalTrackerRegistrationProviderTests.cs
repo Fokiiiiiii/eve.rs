@@ -51,13 +51,50 @@ public sealed class SignalTrackerRegistrationProviderTests
         stale.Set("solarsystemid2", new PyInt(systemId));
         var provider = new SignalTrackerRegistrationProvider(sessions);
 
-        await provider.RegisterAsync(RegisterCall(stale), new PyList([]));
-        await provider.RegisterAsync(RegisterCall(live), new PyList([]));
+        await provider.RegisterAsync(RegisterCall(stale), (_, _) => ValueTask.FromResult<PyValue>(new PyList([])));
+        await provider.RegisterAsync(RegisterCall(live), (_, _) => ValueTask.FromResult<PyValue>(new PyList([])));
         live.Set("solarsystemid2", new PyInt(systemId + 1));
         await provider.PublishFullStateAsync(systemId, new PyList([]));
 
         Assert.Empty(liveSink.Packets);
         Assert.Empty(staleSink.Packets);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Registration_after_a_refresh_sends_the_latest_snapshot_before_any_deltas(bool refreshDuringRead)
+    {
+        const long systemId = 30_000_142;
+        var sessions = new CharacterSessions();
+        var firstSink = new RecordingSink();
+        var secondSink = new RecordingSink();
+        var first = CreateSession(sessions, 42, systemId, firstSink);
+        var second = CreateSession(sessions, 43, systemId, secondSink);
+        PyValue expired = new PyList([
+            new PyDict([new(new PyInt(10), new PyInt(1))]), new PyDict([]), new PyDict([]), new PyDict([]),
+        ]);
+        PyValue current = new PyList([new PyDict([]), new PyDict([]), new PyDict([]), new PyDict([])]);
+        var provider = new SignalTrackerRegistrationProvider(sessions) { ReadFullState = (_, _) => ValueTask.FromResult(current) };
+        await provider.RegisterAsync(RegisterCall(first), (_, _) => ValueTask.FromResult(expired));
+        first.RunAfterResponse();
+
+        var read = new TaskCompletionSource<PyValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = provider.RegisterAsync(RegisterCall(second), (_, _) => new ValueTask<PyValue>(read.Task)).AsTask();
+        if (refreshDuringRead)
+            await provider.RefreshAsync();
+        read.SetResult(expired);
+        await pending;
+        if (!refreshDuringRead)
+            await provider.RefreshAsync();
+
+        Assert.Empty(secondSink.Packets);
+        Assert.Equal(2, firstSink.Packets.Count);
+        second.RunAfterResponse();
+        var state = AssertSignalTrackerNotification(Assert.Single(secondSink.Packets), systemId, shouldRemoveOldSites: true);
+        Assert.Empty(Assert.IsType<PyDict>(state.Items[0]).Entries);
+        await provider.RefreshAsync();
+        Assert.Single(secondSink.Packets);
     }
 
     private static ClientSession CreateSession(CharacterSessions sessions, long characterId, long systemId, RecordingSink sink)
@@ -75,7 +112,7 @@ public sealed class SignalTrackerRegistrationProviderTests
         Session = session,
     };
 
-    private static void AssertSignalTrackerNotification(PyValue packetValue, long systemId, bool? shouldRemoveOldSites)
+    private static PyList AssertSignalTrackerNotification(PyValue packetValue, long systemId, bool? shouldRemoveOldSites)
     {
         var packet = Assert.IsType<PyObject>(packetValue);
         Assert.Equal(ClientNotification.ClassName, Str(packet.Name));
@@ -91,7 +128,7 @@ public sealed class SignalTrackerRegistrationProviderTests
         var eventCall = Assert.IsType<PyTuple>(decoded.Items[1]);
         var args = Assert.IsType<PyTuple>(eventCall.Items[1]).Items;
         Assert.Equal(systemId, Assert.IsType<PyInt>(args[0]).Value);
-        Assert.IsType<PyList>(args[1]);
+        var state = Assert.IsType<PyList>(args[1]);
         if (shouldRemoveOldSites is { } removeOldSites)
         {
             Assert.Equal(3, args.Count);
@@ -101,6 +138,7 @@ public sealed class SignalTrackerRegistrationProviderTests
         {
             Assert.Equal(2, args.Count);
         }
+        return state;
     }
 
     private static string Str(PyValue value) => value switch

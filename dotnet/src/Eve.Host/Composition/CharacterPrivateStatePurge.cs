@@ -66,6 +66,7 @@ internal sealed class CharacterPrivateStatePurge(GameStoreCache cache, string ag
         ("missionRuntimeState", $"/charactersByID/{id}"),
         ("researchRuntimeState", $"/charactersByID/{id}"),
         ("probeRuntimeState", $"/charactersByID/{id}"),
+        ("mapTelemetry", MapTelemetryState.VisitPath(id)),
     ];
 
     public async Task PurgePostgresAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)
@@ -108,6 +109,9 @@ internal sealed class CharacterPrivateStatePurge(GameStoreCache cache, string ag
             tables.Add(table);
         }
         foreach (var table in tables)
-            await cache.FlushTableAsync(table, cancellationToken);
+            if (table == "mapTelemetry")
+                await cache.FlushTableAndWaitAsync(table, cancellationToken);
+            else
+                await cache.FlushTableAsync(table, cancellationToken);
     }
 }

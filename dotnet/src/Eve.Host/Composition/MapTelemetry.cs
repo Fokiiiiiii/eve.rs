@@ -13,6 +13,8 @@ public static class MapTelemetryState
     private const long FiletimeEpochTicks = 116_444_736_000_000_000;
     private const long JumpRetentionMs = 7 * 24 * 60 * 60 * 1000;
     private const long HourMs = 3_600_000;
+    internal static readonly string[] JumpStatePaths = Enumerable
+        .Range(0, (int)(JumpRetentionMs / HourMs + 1)).Select(slot => $"/{JumpSlot(slot)}").ToArray();
 
     public static JsonObject Empty() => new()
     {
@@ -25,7 +27,11 @@ public static class MapTelemetryState
         if (characterId <= 0 || solarSystemId <= 0)
             return;
 
-        var character = Character(state, characterId);
+        RecordCharacterLocation(ChildObject(ChildObject(state, "visitsByCharacterID"), CharacterKey(characterId)), solarSystemId, nowMs);
+    }
+
+    internal static void RecordCharacterLocation(JsonObject character, long solarSystemId, long nowMs)
+    {
         var previousSystemId = PositiveLong(character["lastSolarSystemID"]);
         var systems = ChildObject(character, "systems");
         var key = solarSystemId.ToString(CultureInfo.InvariantCulture);
@@ -41,13 +47,9 @@ public static class MapTelemetryState
         entry["lastDateTimeMs"] = nowMs;
     }
 
-    public static long LastSolarSystemId(JsonObject state, long characterId) =>
-        characterId > 0
-            ? PositiveLong((state["visitsByCharacterID"] as JsonObject)?
-                [characterId.ToString(CultureInfo.InvariantCulture)] is JsonObject character
-                    ? character["lastSolarSystemID"]
-                    : null)
-            : 0;
+    internal static string VisitPath(long characterId) => $"/visitsByCharacterID/{CharacterKey(characterId)}";
+
+    private static string CharacterKey(long characterId) => characterId.ToString(CultureInfo.InvariantCulture);
 
     public static void RecordJump(JsonObject state, long characterId, long fromSystemId, long toSystemId, long nowMs,
         Action<string, JsonNode>? persist = null)
@@ -93,12 +95,12 @@ public static class MapTelemetryState
     private static string JumpSlot(long hour) =>
         "jumpHour" + (hour % (JumpRetentionMs / HourMs + 1)).ToString(CultureInfo.InvariantCulture);
 
-    public static PyValue SolarSystemVisits(JsonObject state, long characterId)
+    public static PyValue SolarSystemVisits(JsonObject state, long characterId) =>
+        CharacterVisits((state["visitsByCharacterID"] as JsonObject)?[CharacterKey(characterId)] as JsonObject);
+
+    internal static PyValue CharacterVisits(JsonObject? character)
     {
-        var systems = (state["visitsByCharacterID"] as JsonObject)?
-            [characterId.ToString(CultureInfo.InvariantCulture)] is JsonObject character
-                ? character["systems"] as JsonObject
-                : null;
+        var systems = character?["systems"] as JsonObject;
         var rows = systems?.Select(pair => pair.Value as JsonObject)
             .Where(row => row is not null)
             .Select(row => (Row: row!, SystemId: PositiveLong(row!["solarSystemID"]), Visits: PositiveLong(row!["visits"])))
@@ -209,12 +211,6 @@ public static class MapTelemetryState
             ? number
             : 0;
 
-    private static JsonObject Character(JsonObject state, long characterId)
-    {
-        var characters = ChildObject(state, "visitsByCharacterID");
-        return ChildObject(characters, characterId.ToString(CultureInfo.InvariantCulture));
-    }
-
     private static JsonObject ChildObject(JsonObject parent, string key)
     {
         if (parent[key] is JsonObject child)
@@ -261,12 +257,22 @@ internal sealed class MapTelemetry : ICharacterEntryHook
         this.cache = cache;
         this.nowUnixMs = nowUnixMs;
         this.log = log;
-        _state = cache.Read("mapTelemetry", "/").Data as JsonObject ?? MapTelemetryState.Empty();
-        if (_state["jumpEvents"] is JsonArray)
+        if (cache.Read("mapTelemetry", "/jumpEvents").Data is JsonArray &&
+            cache.Read("mapTelemetry", "/").Data is JsonObject legacy)
         {
-            MapTelemetryState.MigrateJumpEvents(_state, nowUnixMs());
-            Persist("/", _state);
+            MapTelemetryState.MigrateJumpEvents(legacy, nowUnixMs());
+            Persist("/", legacy);
+            legacy.Remove("visitsByCharacterID");
+            _state = legacy;
+            return;
         }
+
+        _state = new JsonObject();
+        var jumpPaths = MapTelemetryState.JumpStatePaths;
+        var jumps = cache.ReadMany("mapTelemetry", jumpPaths);
+        for (var i = 0; i < jumpPaths.Length; i++)
+            if (jumps[i] is { } value)
+                _state[jumpPaths[i][1..]] = value;
     }
 
     public ValueTask OnCharacterEnteredAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
@@ -289,6 +295,9 @@ internal sealed class MapTelemetry : ICharacterEntryHook
         lock (_gate)
             return project(_state);
     }
+
+    public PyValue ReadVisits(long characterId) =>
+        MapTelemetryState.CharacterVisits(cache.Read("mapTelemetry", MapTelemetryState.VisitPath(characterId)).Data as JsonObject);
 
     public void RecordJump(long characterId, long fromSystemId, long toSystemId)
     {
@@ -326,14 +335,13 @@ internal sealed class MapTelemetry : ICharacterEntryHook
         if (!changed.Contains("solarsystemid2", StringComparer.Ordinal) &&
             !changed.Contains("solarsystemid", StringComparer.Ordinal))
             return;
-        long characterId;
+        var systemId = CurrentSystem(session);
         lock (_gate)
         {
             if (!_sessions.TryGetValue(session, out var tracking))
                 return;
-            characterId = tracking.CharacterId;
+            RecordLocation(tracking.CharacterId, systemId, recordJump: true);
         }
-        RecordLocation(characterId, CurrentSystem(session), recordJump: true);
     }
 
     private void RecordLocation(long characterId, long solarSystemId, bool recordJump)
@@ -342,13 +350,14 @@ internal sealed class MapTelemetry : ICharacterEntryHook
             return;
         lock (_gate)
         {
-            var previous = MapTelemetryState.LastSolarSystemId(_state, characterId);
+            var path = MapTelemetryState.VisitPath(characterId);
+            var character = cache.Read("mapTelemetry", path).Data as JsonObject ?? new JsonObject();
+            var previous = MapTelemetryState.PositiveLong(character["lastSolarSystemID"]);
             var now = nowUnixMs();
             if (recordJump && previous > 0 && previous != solarSystemId)
                 MapTelemetryState.RecordJump(_state, characterId, previous, solarSystemId, now, Persist);
-            MapTelemetryState.RecordLocation(_state, characterId, solarSystemId, now);
-            var key = characterId.ToString(CultureInfo.InvariantCulture);
-            Persist($"/visitsByCharacterID/{key}", _state["visitsByCharacterID"]![key]!);
+            MapTelemetryState.RecordCharacterLocation(character, solarSystemId, now);
+            Persist(path, character);
         }
     }
 

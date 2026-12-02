@@ -407,4 +407,41 @@ public sealed class IndustryMonitorNoticeTests
         Assert.NotEqual(first.Items[0], notice.Args[0]);
         Assert.Equal(new PyInt(9), Assert.IsType<PyDict>(notice.Args[1]).Entries.Single().Value);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_material_lookup_in_flight_cannot_restore_a_watch_after_leaving(bool disconnect)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var materials = new TaskCompletionSource<IReadOnlyDictionary<int, long>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var monitors = new IndustryMonitorRpcService(availableMaterials: (_, _) =>
+        {
+            reads++;
+            started.TrySetResult();
+            return new ValueTask<IReadOnlyDictionary<int, long>>(materials.Task);
+        });
+        var capture = new Capture();
+        var session = NewSession(20, 2001, capture);
+        var pending = monitors.CallAsync(new ServiceCall
+        {
+            Method = "ConnectJob", Args = [MonitorRequest(900)], Session = session,
+        }).AsTask();
+        await started.Task;
+        if (disconnect)
+            session.Close();
+        else
+        {
+            await monitors.OnCharacterLeavingAsync(session, 20, CancellationToken.None);
+            session.ChangeLocally(("charid", PyNone.Instance));
+            session.ChangeLocally(("charid", new PyInt(20)));
+        }
+        materials.SetResult(new Dictionary<int, long>());
+
+        Assert.Equal(PyNone.Instance, await pending);
+        await monitors.InventoryChangedAsync(session, CancellationToken.None);
+        Assert.Equal(1, reads);
+        Assert.Empty(capture.Packets);
+    }
 }

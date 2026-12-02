@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Eve.GameStore;
 using Eve.Inventory;
@@ -12,7 +13,7 @@ namespace Eve.Host;
 public sealed record IndustryMonitorLocation(long ItemId, int FlagId);
 public sealed record IndustryMonitorRequest(long BlueprintId, int BlueprintTypeId, int ActivityId, long FacilityId, IndustryMonitorLocation? InputLocation);
 
-public sealed class IndustryMonitorRpcService : IService
+public sealed class IndustryMonitorRpcService : IService, ICharacterEntryHook
 {
     private const long FirstMonitorId = 1;
     private const int BlueprintCategoryId = 9;
@@ -24,23 +25,27 @@ public sealed class IndustryMonitorRpcService : IService
         public SemaphoreSlim Gate { get; } = new(1, 1);
     }
 
+    private sealed class SessionMonitors
+    {
+        public MonitorWatch? Current;
+        public long CharacterGeneration;
+    }
+
     private readonly GameStoreCache? _store;
     private readonly PgItemStore? _items;
     private readonly ItemTypeCatalog? _itemTypes;
     private readonly Func<IndustryMonitorRequest, CancellationToken, ValueTask<IReadOnlyDictionary<int, long>>>? _materials;
     private readonly Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<IndustryMonitorLocation?>>? _authorizedInputLocation;
-    private readonly Func<long> _now;
     private readonly object _gate = new();
-    private readonly Dictionary<ClientSession, MonitorWatch> _watches = new();
+    private readonly ConditionalWeakTable<ClientSession, SessionMonitors> _sessions = new();
     private long _nextMonitorId = FirstMonitorId;
 
     public IndustryMonitorRpcService(GameStoreCache? store = null, PgItemStore? items = null,
         Func<IndustryMonitorRequest, CancellationToken, ValueTask<IReadOnlyDictionary<int, long>>>? availableMaterials = null,
-        Func<long>? nowUnixMs = null, ItemTypeCatalog? itemTypes = null,
+        ItemTypeCatalog? itemTypes = null,
         Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<IndustryMonitorLocation?>>? authorizedInputLocation = null)
-        => (_store, _items, _itemTypes, _materials, _authorizedInputLocation, _now) =
-            (store, items, itemTypes, availableMaterials, authorizedInputLocation,
-                nowUnixMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        => (_store, _items, _itemTypes, _materials, _authorizedInputLocation) =
+            (store, items, itemTypes, availableMaterials, authorizedInputLocation);
 
     public string Name => "industryMonitor";
     public bool HasMethod(string method) => method is "ConnectJob" or "DisconnectJob";
@@ -54,35 +59,35 @@ public sealed class IndustryMonitorRpcService : IService
             var id = Long(call.Arg(0));
             lock (_gate)
             {
-                if (!_watches.TryGetValue(call.Session, out var currentWatch) || currentWatch.MonitorId != id)
-                    return PyNone.Instance;
-                _watches.Remove(call.Session);
-                RemovePersistedMonitor(id);
+                if (_sessions.TryGetValue(call.Session, out var watches) && watches.Current?.MonitorId == id)
+                    watches.Current = null;
             }
             return PyNone.Instance;
         }
 
-        var request = Parse(call.Arg(0));
-        var materials = await ReadAvailableMaterialsAsync(call.Session, request, call.Cancellation);
-        var monitorId = AllocateId();
-        var row = new JsonObject
-        {
-            ["monitorID"] = monitorId,
-            ["activityID"] = request.ActivityId,
-            ["blueprintID"] = request.BlueprintId,
-            ["ownerID"] = call.Session.CharacterId ?? 0,
-            ["createdAt"] = _now(),
-        };
-        var write = _store?.Write("industryRuntime", $"/monitors/{monitorId}", row);
-        if (write is { Success: false }) throw new InvalidOperationException($"Could not save industry monitor: {write.ErrorMsg}");
-
-        var newWatch = new MonitorWatch(request, monitorId, materials);
+        var session = call.Session;
+        SessionMonitors monitors;
+        long generation;
+        long? characterId;
         lock (_gate)
         {
-            var hadWatch = _watches.ContainsKey(call.Session);
-            _watches[call.Session] = newWatch;
-            if (!hadWatch)
-                call.Session.Closed += () => CloseSession(call.Session);
+            if (session.IsClosed)
+                return PyNone.Instance;
+            monitors = _sessions.GetValue(session, Track);
+            generation = monitors.CharacterGeneration;
+            characterId = session.CharacterId;
+        }
+
+        var request = Parse(call.Arg(0));
+        var materials = await ReadAvailableMaterialsAsync(session, request, call.Cancellation);
+        long monitorId;
+        lock (_gate)
+        {
+            call.Cancellation.ThrowIfCancellationRequested();
+            if (session.IsClosed || monitors.CharacterGeneration != generation || session.CharacterId != characterId)
+                return PyNone.Instance;
+            monitorId = AllocateId();
+            monitors.Current = new MonitorWatch(request, monitorId, materials);
         }
 
         return Py.Tuple(new PyInt(monitorId), ToPyMaterials(materials));
@@ -90,20 +95,25 @@ public sealed class IndustryMonitorRpcService : IService
 
     public async ValueTask InventoryChangedAsync(ClientSession session, CancellationToken cancellationToken)
     {
+        SessionMonitors? monitors;
         MonitorWatch? watch;
-        lock (_gate) _watches.TryGetValue(session, out watch);
-        if (watch is null) return;
+        lock (_gate)
+        {
+            _sessions.TryGetValue(session, out monitors);
+            watch = monitors?.Current;
+        }
+        if (monitors is null || watch is null || session.IsClosed) return;
 
         await watch.Gate.WaitAsync(cancellationToken);
         try
         {
             lock (_gate)
-                if (!_watches.TryGetValue(session, out var current) || !ReferenceEquals(current, watch)) return;
+                if (!ReferenceEquals(monitors.Current, watch) || session.IsClosed) return;
 
             var materials = await ReadAvailableMaterialsAsync(session, watch.Request, cancellationToken);
             lock (_gate)
             {
-                if (!_watches.TryGetValue(session, out var current) || !ReferenceEquals(current, watch)
+                if (!ReferenceEquals(monitors.Current, watch) || session.IsClosed
                     || SameMaterials(watch.Materials, materials))
                     return;
                 watch.Materials = materials;
@@ -116,16 +126,40 @@ public sealed class IndustryMonitorRpcService : IService
         }
     }
 
-    private void CloseSession(ClientSession session)
+    private SessionMonitors Track(ClientSession session)
     {
-        lock (_gate) _watches.Remove(session);
+        var monitors = new SessionMonitors();
+        session.Closed += () => Clear(session);
+        return monitors;
     }
 
-    private void RemovePersistedMonitor(long id)
+    private void Clear(ClientSession session)
     {
-        if (_store?.Read("industryRuntime", $"/monitors/{id}").Data is not JsonObject) return;
-        var result = _store.Remove("industryRuntime", $"/monitors/{id}");
-        if (result is { Success: false }) throw new InvalidOperationException($"Could not remove industry monitor: {result.ErrorMsg}");
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(session, out var monitors))
+                return;
+            monitors.Current = null;
+            monitors.CharacterGeneration++;
+        }
+    }
+
+    public ValueTask OnCharacterEnteredAsync(ClientSession session, long characterId, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask OnCharacterLeavingAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
+    {
+        Clear(session);
+        return ValueTask.CompletedTask;
+    }
+
+    internal static async Task RemoveLegacyMonitorsAsync(GameStoreCache store)
+    {
+        var removed = store.Remove("industryRuntime", "/monitors");
+        if (removed.Success)
+            await store.FlushTableAndWaitAsync("industryRuntime");
+        else if (removed.ErrorMsg != "ENTRY_NOT_FOUND")
+            throw new InvalidOperationException($"Could not remove legacy industry monitors: {removed.ErrorMsg}");
     }
 
     private long AllocateId()

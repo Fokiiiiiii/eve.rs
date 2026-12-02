@@ -82,6 +82,7 @@ internal static class LegacyGameStoreComposition
         await mailCache.LoadAsync("shipLogoFittings");
         await mailCache.LoadAsync("planetRuntimeState");
         await mailCache.LoadAsync("industryRuntime");
+        await IndustryMonitorRpcService.RemoveLegacyMonitorsAsync(mailCache);
         await mailCache.LoadAsync("moonExtractions");
         await mailCache.LoadAsync("overviewSharedPresets");
         await mailCache.LoadAsync("killmails");

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Eve.Host.PublicGateway;
 using Eve.Marshal;
@@ -17,6 +18,32 @@ public sealed class LocalChatGatewayTests
     private const string BroadcastResponse = Prefix + "BroadcastMessageResponse";
     private const string MessageNotice = Prefix + "MessageBroadcastNotice";
     private const string MembershipNotice = Prefix + "MembershipListNotice";
+
+    [Fact]
+    public void Broadcast_resuming_after_disconnect_does_not_keep_the_session_alive()
+    {
+        var sessions = new ConnectedSessions();
+        var gateway = new LocalChatGateway(sessions, new NoticeHub());
+        var disconnected = ResumeAfterDisconnect(gateway, sessions);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(disconnected.IsAlive);
+        GC.KeepAlive(gateway);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference ResumeAfterDisconnect(LocalChatGateway gateway, ConnectedSessions sessions)
+    {
+        var session = Session(1001, 2001, 3001, 0);
+        sessions.Add(session);
+        session.Close();
+        sessions.Remove(session);
+        // This is the next step of a broadcast that already resolved the old session.
+        Assert.True(gateway.PermitMessage(session, DateTimeOffset.UtcNow));
+        return new WeakReference(session);
+    }
 
     [Fact]
     public void Notices_follow_stream_identity_changes_and_do_not_frame_payloads_for_absent_characters()

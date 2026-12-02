@@ -7,6 +7,33 @@ namespace Eve.Services.Space.Tests;
 
 public sealed class CombatLogoffRestoreTests
 {
+    [Fact]
+    public async Task Combat_logoff_gate_keeps_waiters_on_the_same_ship_and_releases_the_key()
+    {
+        var locks = new CombatLogoffLocks();
+        using var expiry = await locks.AcquireAsync(10, CancellationToken.None);
+        using var canceled = new CancellationTokenSource();
+        var canceledRestore = locks.AcquireAsync(10, canceled.Token).AsTask();
+        var login = locks.AcquireAsync(10, CancellationToken.None).AsTask();
+        Assert.False(login.IsCompleted);
+        using (await locks.AcquireAsync(11, CancellationToken.None))
+            Assert.Equal(2, locks.Count);
+
+        await canceled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceledRestore);
+        expiry.Dispose();
+        Task<CombatLogoffLocks.Lease> competingExpiry;
+        using (await login)
+        {
+            competingExpiry = locks.AcquireAsync(10, CancellationToken.None).AsTask();
+            Assert.False(competingExpiry.IsCompleted);
+            Assert.Equal(1, locks.Count);
+        }
+        using (await competingExpiry)
+            Assert.Equal(1, locks.Count);
+        Assert.Equal(0, locks.Count);
+    }
+
     [PgFact]
     public async Task A_resumed_CONCORD_response_resolves_an_offline_ship_after_the_host_restarts()
     {

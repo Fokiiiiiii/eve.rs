@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using Eve.Data;
 using Eve.GameStore;
 using Eve.Macho;
 using Eve.Marshal;
@@ -13,6 +14,51 @@ namespace Eve.Host.Tests;
 
 public sealed partial class CharacterHostTests
 {
+    [PgFact]
+    public async Task Visited_systems_survive_logoff_and_only_the_deleted_characters_history_is_purged()
+    {
+        var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(pgUrl));
+        var schema = "map_visits_" + Guid.NewGuid().ToString("N");
+        await using var store = new PersistenceStore(source, schema);
+        const long firstId = 90_001, secondId = 90_002, system = 30_000_142;
+        const long now = 1_790_646_377_000;
+        try
+        {
+            await store.EnsureSchemaAsync();
+            await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, "map-visits");
+            await using var cache = new GameStoreCache(store, owner,
+                new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World, FlushDelay = TimeSpan.FromHours(1) });
+            await cache.LoadAsync("mapTelemetry");
+            var telemetry = new MapTelemetry(cache, () => now);
+            var first = new ClientSession { CharacterId = firstId };
+            first.Set("solarsystemid2", new PyInt(system));
+            var second = new ClientSession { CharacterId = secondId };
+            second.Set("solarsystemid2", new PyInt(system + 1));
+            await telemetry.OnCharacterEnteredAsync(first, firstId, CancellationToken.None);
+            await telemetry.OnCharacterEnteredAsync(second, secondId, CancellationToken.None);
+            await telemetry.OnCharacterLeavingAsync(first, firstId, CancellationToken.None);
+            first.ChangeLocally(("solarsystemid2", new PyInt(system + 2)));
+            await cache.FlushTableAsync("mapTelemetry");
+
+            IReadOnlyList<PyValue> ReadRows(long id) => Assert.IsType<PyList>(Field(telemetry.ReadVisits(id), "lines")).Items;
+            Assert.Equal(new PyInt(system), Assert.IsType<PyTuple>(Assert.Single(ReadRows(firstId))).Items[1]);
+            var purge = new CharacterPrivateStatePurge(cache, "agents", "bookmarks", "space");
+            await purge.PurgeGameStoreAsync(firstId, CancellationToken.None);
+
+            Assert.Empty(ReadRows(firstId));
+            Assert.Equal(new PyInt(system + 1), Assert.IsType<PyTuple>(Assert.Single(ReadRows(secondId))).Items[1]);
+            var persisted = await store.LoadTableAsync("mapTelemetry");
+            Assert.Null(persisted["visitsByCharacterID"]!["90001"]);
+            Assert.NotNull(persisted["visitsByCharacterID"]!["90002"]);
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
     [PgFact]
     public async Task Map_npc_kill_is_visible_after_commit_and_after_restarting_the_host()
     {

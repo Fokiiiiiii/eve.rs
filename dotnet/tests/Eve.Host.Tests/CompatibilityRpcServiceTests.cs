@@ -237,7 +237,7 @@ public sealed class CompatibilityRpcServiceTests
             (rowHeader.Items[2], rowHeader.Items[3], rowHeader.Items[4]));
     }
 
-    [Fact]
+    [PgFact]
     public async Task Game_store_backed_calls_read_and_write_the_existing_runtime_tables()
     {
         var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL");
@@ -369,7 +369,7 @@ var energyFields = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(energy.Header).
                 await items.CreateAsync(materialsConnection, materialsTransaction, new NewItem(35, 20, 20, 4, 3));
                 await materialsTransaction.CommitAsync();
             }
-            var industry = new IndustryMonitorRpcService(cache, items, nowUnixMs: () => now, itemTypes: itemTypes,
+            var industry = new IndustryMonitorRpcService(cache, items, itemTypes: itemTypes,
                 authorizedInputLocation: (caller, request, blueprint, _) => ValueTask.FromResult<IndustryMonitorLocation?>(
                     caller.CharacterId == blueprint.OwnerId && request.FacilityId == request.InputLocation?.ItemId
                         ? request.InputLocation
@@ -381,9 +381,15 @@ var energyFields = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(energy.Header).
             Assert.Equal(2, availableMaterials.Entries.Count);
             Assert.Contains(availableMaterials.Entries, entry => entry.Key == new PyInt(34) && entry.Value == new PyInt(5));
             Assert.Contains(availableMaterials.Entries, entry => entry.Key == new PyInt(35) && entry.Value == new PyInt(3));
-            Assert.True(cache.Read("industryRuntime", "/monitors/1").Success);
+            Assert.False(cache.Read("industryRuntime", "/monitors/1").Success);
             await industry.CallAsync(Call("DisconnectJob", session, connected.Items[0]));
             Assert.False(cache.Read("industryRuntime", "/monitors/1").Success);
+            Assert.True(cache.Write("industryRuntime", "/monitors/1", new JsonObject { ["monitorID"] = 1 }).Success);
+            await cache.FlushTableAsync("industryRuntime");
+            await IndustryMonitorRpcService.RemoveLegacyMonitorsAsync(cache);
+            var persistedIndustry = await store.LoadTableAsync("industryRuntime");
+            Assert.Null(persistedIndustry["monitors"]);
+            Assert.Equal(2L, persistedIndustry["_meta"]!["nextMonitorID"]!.GetValue<long>());
         }
         finally
         {

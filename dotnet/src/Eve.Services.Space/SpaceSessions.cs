@@ -268,7 +268,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         long OwnerWarFactionId = 0,
         bool CombatLogoff = false);
     private readonly ConcurrentDictionary<long, EjectedShip> _ejectedShips = new();
-    private readonly ConcurrentDictionary<long, SemaphoreSlim> _combatLogoffGates = new();
+    private readonly CombatLogoffLocks _combatLogoffGates = new();
 
 private readonly TransitionRuntime _transitions;
 
@@ -1017,7 +1017,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
         finally
         {
-            combatLogoffGate?.Release();
+            combatLogoffGate?.Dispose();
         }
     }
 

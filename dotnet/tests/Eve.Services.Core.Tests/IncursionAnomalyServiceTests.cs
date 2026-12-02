@@ -249,7 +249,7 @@ public sealed class IncursionAnomalyServiceTests
         string name,
         IReadOnlyList<JsonObject>? incursions = null,
         IService? fallback = null,
-        Func<ServiceCall, PyValue, ValueTask<PyValue>>? signalTrackerRegister = null) =>
+        Func<ServiceCall, Func<long, CancellationToken, ValueTask<PyValue>>, ValueTask<PyValue>>? signalTrackerRegister = null) =>
         new(
             name,
             _ => ValueTask.FromResult<IReadOnlyList<JsonObject>>(incursions ?? Array.Empty<JsonObject>()),

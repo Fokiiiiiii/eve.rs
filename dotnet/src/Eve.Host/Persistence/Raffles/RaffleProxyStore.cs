@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Eve.Wallet;
 using Eve.Inventory;
@@ -36,8 +35,7 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
     private readonly string _identitySchema = Regex.IsMatch(identitySchema, "^[a-z_][a-z0-9_]{0,62}$")
         ? identitySchema : throw new ArgumentException("not a usable identity schema name", nameof(identitySchema));
 
-    private readonly ConcurrentDictionary<long, ClientSession> _ticketSubscribers = new();
-    private readonly ConcurrentDictionary<long, ConcurrentDictionary<long, ClientSession>> _raffleSubscribers = new();
+    private readonly RaffleSubscriptions _subscriptions = new();
 
 
     private const string ExpiryJobKind = "raffles.expire";
@@ -630,23 +628,21 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
         if (operation == "FilteredGrab") return await ReadBrowseAsync(call, true, now, cancellationToken);
         if (operation == "SubscribeToTickets")
         {
-            if (_ticketSubscribers.TryAdd(call.Session.SessionId, call.Session))
-                call.Session.Closed += () => ForgetSubscriber(call.Session);
+            _subscriptions.Subscribe(call.Session, raffleId: null);
             return PyNone.Instance;
         }
-        if (operation == "UnSubscribeFromTickets") { _ticketSubscribers.TryRemove(call.Session.SessionId, out _); return PyNone.Instance; }
+        if (operation == "UnSubscribeFromTickets") { _subscriptions.Unsubscribe(call.Session, raffleId: null); return PyNone.Instance; }
         if (operation == "SubscribeToRaffle")
         {
             var raffleId = Integer(call.Arg(0));
             _ = await ReadRaffleWireAsync(raffleId, cancellationToken);
-            if (_raffleSubscribers.GetOrAdd(raffleId, _ => new()).TryAdd(call.Session.SessionId, call.Session))
-                call.Session.Closed += () => ForgetSubscriber(call.Session);
+            _subscriptions.Subscribe(call.Session, raffleId);
             return PyNone.Instance;
         }
         if (operation == "UnsubscribeFromRaffle")
         {
             var raffleId = Integer(call.Arg(0));
-            if (_raffleSubscribers.TryGetValue(raffleId, out var subscribers)) subscribers.TryRemove(call.Session.SessionId, out _);
+            _subscriptions.Unsubscribe(call.Session, raffleId);
             return PyNone.Instance;
         }
         throw new InvalidOperationException($"raffleProxy.{operation} is not available");
@@ -690,21 +686,11 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
         return recipients.Values.ToArray();
     }
 
-    private void ForgetSubscriber(ClientSession session)
-    {
-        // Conditional removal protects a newer session if an ID was reused before this callback.
-        ((ICollection<KeyValuePair<long, ClientSession>>)_ticketSubscribers).Remove(new(session.SessionId, session));
-        foreach (var subscribers in _raffleSubscribers.Values)
-            ((ICollection<KeyValuePair<long, ClientSession>>)subscribers).Remove(new(session.SessionId, session));
-    }
-
     private async Task<IReadOnlyList<ClientSession>> InterestedAsync(long raffleId, ClientSession? include, CancellationToken cancellationToken)
     {
         var recipients = new Dictionary<long, ClientSession>();
         if (include is not null) recipients[include.SessionId] = include;
-        foreach (var pair in _ticketSubscribers) recipients[pair.Key] = pair.Value;
-        if (_raffleSubscribers.TryGetValue(raffleId, out var raffleSessions))
-            foreach (var pair in raffleSessions) recipients[pair.Key] = pair.Value;
+        _subscriptions.AddRecipients(raffleId, recipients);
         if (_characterSessions is { } sessions)
         {
             await using var connection = await source.OpenConnectionAsync(cancellationToken);

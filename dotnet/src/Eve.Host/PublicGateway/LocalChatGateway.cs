@@ -1,6 +1,6 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Eve.Services;
 
@@ -38,7 +38,7 @@ internal sealed class LocalChatGateway
 
     private readonly ConnectedSessions _sessions;
     private readonly NoticeHub _notices;
-    private readonly ConcurrentDictionary<ClientSession, Queue<DateTimeOffset>> _messageTimes = new(ReferenceEqualityComparer.Instance);
+    private readonly ConditionalWeakTable<ClientSession, Queue<DateTimeOffset>> _messageTimes = new();
     private readonly Dictionary<ChannelAddress, Queue<DateTimeOffset>> _channelMessageTimes = [];
     private readonly object _gate = new();
     private readonly Dictionary<long, HashSet<long>> _speakersBySystem = [];
@@ -139,7 +139,7 @@ internal sealed class LocalChatGateway
         session.AttributesChanged -= OnAttributesChanged;
         if (session.CharacterId is { } characterId)
             LeaveSystem(session, characterId);
-        _messageTimes.TryRemove(session, out _);
+        _messageTimes.Remove(session);
     }
 
     private void OnAttributesChanged(ClientSession session, IReadOnlyList<string> changed)
@@ -289,9 +289,10 @@ internal sealed class LocalChatGateway
         }
     }
 
-    private bool PermitMessage(ClientSession session, DateTimeOffset now)
+    internal bool PermitMessage(ClientSession session, DateTimeOffset now)
     {
-        var times = _messageTimes.GetOrAdd(session, _ => new Queue<DateTimeOffset>());
+        // A broadcast already in flight can reach this point after Untrack.
+        var times = _messageTimes.GetValue(session, static _ => new Queue<DateTimeOffset>());
         lock (times)
         {
             while (times.Count > 0 && now - times.Peek() >= FloodWindow)

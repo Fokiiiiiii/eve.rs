@@ -7,9 +7,6 @@ public sealed partial class SpaceSessions
 {
     private static string CombatLogoffTimerKey(long shipId) => $"space:combat-logoff:{shipId}";
 
-    private SemaphoreSlim CombatLogoffGate(long shipId) =>
-        _combatLogoffGates.GetOrAdd(shipId, _ => new SemaphoreSlim(1, 1));
-
     internal async Task<long?> CombatLogoffUntilAsync(long characterId)
     {
         if (CrimewatchStateOf is not { } readState)
@@ -27,21 +24,20 @@ public sealed partial class SpaceSessions
         }
     }
 
-    private async Task<SemaphoreSlim?> BeginCombatLogoffEntryAsync(
+    private async Task<CombatLogoffLocks.Lease?> BeginCombatLogoffEntryAsync(
         SpaceItem state,
         CancellationToken cancellationToken)
     {
         if (state.Kind != SpaceItemKind.CombatLogoffShip || _spaceItems is null)
             return null;
 
-        var gate = CombatLogoffGate(state.ItemId);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var gate = await _combatLogoffGates.AcquireAsync(state.ItemId, cancellationToken).ConfigureAwait(false);
         try
         {
             var current = await _spaceItems.GetAsync(state.ItemId, cancellationToken).ConfigureAwait(false);
             if (current is not { Kind: SpaceItemKind.CombatLogoffShip })
             {
-                gate.Release();
+                gate.Dispose();
                 return null;
             }
 
@@ -56,7 +52,7 @@ public sealed partial class SpaceSessions
         }
         catch
         {
-            gate.Release();
+            gate.Dispose();
             throw;
         }
     }
@@ -66,9 +62,7 @@ public sealed partial class SpaceSessions
         if (due.Kind != SpaceItemKind.CombatLogoffShip || _spaceItems is null)
             return;
 
-        var gate = CombatLogoffGate(due.ItemId);
-        await gate.WaitAsync().ConfigureAwait(false);
-        try
+        using (await _combatLogoffGates.AcquireAsync(due.ItemId, CancellationToken.None).ConfigureAwait(false))
         {
             var current = await _spaceItems.GetAsync(due.ItemId).ConfigureAwait(false);
             if (current is not { Kind: SpaceItemKind.CombatLogoffShip } || current.ExpiresAtMs > _nowUnixMs())
@@ -93,10 +87,6 @@ public sealed partial class SpaceSessions
             }).ConfigureAwait(false);
             _ejectedShips.TryRemove(current.ItemId, out _);
         }
-        finally
-        {
-            gate.Release();
-        }
     }
 
     internal async Task<bool> RestoreCombatLogoffShipAsync(SpaceItem state, CancellationToken cancellationToken)
@@ -104,9 +94,7 @@ public sealed partial class SpaceSessions
         if (state.Kind != SpaceItemKind.CombatLogoffShip || _spaceItems is null)
             return false;
 
-        var gate = CombatLogoffGate(state.ItemId);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using (await _combatLogoffGates.AcquireAsync(state.ItemId, cancellationToken).ConfigureAwait(false))
         {
             if (_pilots.Values.Any(pilot => pilot.ShipId == state.ItemId && pilot.SolarSystemId == state.SolarSystemId))
                 return true;
@@ -181,10 +169,6 @@ public sealed partial class SpaceSessions
             }
             return true;
         }
-        finally
-        {
-            gate.Release();
-        }
     }
 
     private static ulong CombatLogoffRestorationSessionId(long shipId)
@@ -193,5 +177,67 @@ public sealed partial class SpaceSessions
         if (shipId <= 0 || (ulong)shipId >= stagingRange)
             throw new ArgumentOutOfRangeException(nameof(shipId), "combat-logoff ship id is outside its reserved simulation session range");
         return SimUnpilotedSessionBase + stagingRange + (ulong)shipId;
+    }
+}
+
+internal sealed class CombatLogoffLocks
+{
+    internal sealed class Entry
+    {
+        public readonly SemaphoreSlim Semaphore = new(1, 1);
+        public int Users;
+    }
+
+    internal sealed class Lease(CombatLogoffLocks owner, long shipId, Entry entry) : IDisposable
+    {
+        private Entry? _entry = entry;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _entry, null) is not { } held)
+                return;
+            held.Semaphore.Release();
+            owner.DropUser(shipId, held);
+        }
+    }
+
+    private readonly object _gate = new();
+    private readonly Dictionary<long, Entry> _entries = new();
+
+    internal int Count
+    {
+        get { lock (_gate) return _entries.Count; }
+    }
+
+    public async ValueTask<Lease> AcquireAsync(long shipId, CancellationToken cancellationToken)
+    {
+        Entry entry;
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(shipId, out entry!))
+                _entries.Add(shipId, entry = new Entry());
+            entry.Users++;
+        }
+        try
+        {
+            await entry.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return new Lease(this, shipId, entry);
+        }
+        catch
+        {
+            DropUser(shipId, entry);
+            throw;
+        }
+    }
+
+    private void DropUser(long shipId, Entry entry)
+    {
+        lock (_gate)
+        {
+            if (--entry.Users != 0)
+                return;
+            _entries.Remove(shipId);
+            entry.Semaphore.Dispose();
+        }
     }
 }

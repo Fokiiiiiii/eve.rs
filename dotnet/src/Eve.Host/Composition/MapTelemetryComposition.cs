@@ -35,7 +35,7 @@ internal sealed partial class CharacterServicesComposition
                 return Py.Rowset(["fromID", "rank"], standings.Select(row => (PyValue)Py.Tuple(
                     new PyInt(row.Subject), new PyReal(row.Value / 10))).ToArray());
             case "GetSolarSystemVisits":
-                return ReadTelemetry(state => MapTelemetryState.SolarSystemVisits(state, call.Session.CharacterId ?? 0));
+                return mapTelemetry?.ReadVisits(call.Session.CharacterId ?? 0) ?? MapTelemetryState.CharacterVisits(null);
             case "GetHistory":
             {
                 var statId = PositiveMapRpcId(call.Arg(0));

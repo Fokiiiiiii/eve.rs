@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Eve.Marshal;
 using Eve.Services;
 
@@ -7,60 +6,99 @@ namespace Eve.Host;
 /// <summary>Tracks live scanMgr listeners and sends the state returned by the bound scan manager.</summary>
 public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions)
 {
-    private readonly ConcurrentDictionary<long, Registration> _byCharacter = new();
-    private readonly ConcurrentDictionary<long, PyValue> _lastFullStateBySystem = new();
+    private readonly object _gate = new();
+    private readonly Dictionary<long, SystemState> _systems = new();
+    private readonly Dictionary<long, (long Id, SystemState State)> _byCharacter = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     public Func<long, CancellationToken, ValueTask<PyValue>>? ReadFullState { get; set; }
 
-    public ValueTask<PyValue> RegisterAsync(ServiceCall call, PyValue fullState)
+    public async ValueTask<PyValue> RegisterAsync(
+        ServiceCall call, Func<long, CancellationToken, ValueTask<PyValue>> readFullState)
     {
         ArgumentNullException.ThrowIfNull(call);
         var characterId = call.Session.CharacterId ?? 0;
         var systemId = GetSystemId(call.Session);
-        if (characterId <= 0 || systemId <= 0 || fullState is PyNone ||
-            !ReferenceEquals(sessions.Of(characterId), call.Session))
-            return ValueTask.FromResult<PyValue>(PyNone.Instance);
+        if (characterId <= 0 || systemId <= 0)
+            return PyNone.Instance;
 
-        var registration = new Registration(systemId, call.Session);
-        _byCharacter[characterId] = registration;
-        _lastFullStateBySystem.TryAdd(systemId, fullState);
+        var registration = new Registration(call.Session);
+        if (!IsCurrent(characterId, systemId, registration))
+            return PyNone.Instance;
+
+        SystemState system;
+        long revision;
+        lock (_gate)
+        {
+            if (!_systems.TryGetValue(systemId, out system!))
+                _systems.Add(systemId, system = new SystemState());
+            system.Readers++;
+            revision = system.Revision;
+        }
+
+        PyValue initialState;
+        try
+        {
+            initialState = await readFullState(systemId, call.Cancellation);
+            lock (_gate)
+            {
+                if (initialState is PyNone || !IsCurrent(characterId, systemId, registration))
+                    return PyNone.Instance;
+                if (_byCharacter.TryGetValue(characterId, out var prior) && prior.Id != systemId)
+                {
+                    prior.State.Registrations.Remove(characterId);
+                    RemoveIfEmpty(prior.Id, prior.State);
+                }
+                _byCharacter[characterId] = (systemId, system);
+                system.Registrations[characterId] = registration;
+            }
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                system.Readers--;
+                RemoveIfEmpty(systemId, system);
+            }
+        }
+
         call.Session.AfterResponse(() =>
         {
-            if (IsCurrent(characterId, registration))
-                call.Session.SendNotification("OnSignalTrackerFullState", "charid", Py.Number(systemId), fullState);
+            lock (_gate)
+            {
+                if (!ReferenceEquals(system.Registrations.GetValueOrDefault(characterId), registration) ||
+                    !IsCurrent(characterId, systemId, registration))
+                    return;
+
+                // A refresh may have completed during the read or while the RPC reply was being sent.
+                var current = system.Revision != revision ? system.FullState ?? initialState : initialState;
+                var replace = system.Revision != revision ||
+                    (system.FullState is not null && !Equals(system.FullState, current));
+                SendFullState(registration, systemId, current, replace);
+                system.FullState ??= current;
+                registration.Ready = true;
+                registration.NeedsFullState = !Equals(system.FullState, current);
+            }
         });
-        return ValueTask.FromResult<PyValue>(PyNone.Instance);
+        return PyNone.Instance;
     }
 
     /// <summary>Publishes a real producer snapshot to registered characters still in that solar system.</summary>
-    public async ValueTask PublishFullStateAsync(
+    public ValueTask PublishFullStateAsync(
         long systemId,
         PyValue fullState,
         bool shouldRemoveOldSites = false,
         CancellationToken cancellationToken = default)
     {
         if (systemId <= 0 || fullState is PyNone)
-            return;
-
-        await Task.Yield();
-        foreach (var entry in _byCharacter.ToArray())
+            return ValueTask.CompletedTask;
+        lock (_gate)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var (characterId, registration) = entry;
-            if (registration.SystemId != systemId)
-                continue;
-            if (!IsCurrent(characterId, registration))
-            {
-                _byCharacter.TryRemove(entry);
-                continue;
-            }
-
-            if (shouldRemoveOldSites)
-                registration.Session.SendNotification("OnSignalTrackerFullState", "charid", Py.Number(systemId), fullState, PyBool.True);
-            else
-                registration.Session.SendNotification("OnSignalTrackerFullState", "charid", Py.Number(systemId), fullState);
+            if (_systems.TryGetValue(systemId, out var system))
+                UpdateSystem(systemId, system, fullState, publishFullState: true, shouldRemoveOldSites);
         }
+        return ValueTask.CompletedTask;
     }
 
     public async ValueTask RefreshAsync(CancellationToken cancellationToken = default)
@@ -71,30 +109,26 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
         await _refreshGate.WaitAsync(cancellationToken);
         try
         {
-            foreach (var entry in _byCharacter.ToArray())
+            KeyValuePair<long, SystemState>[] active;
+            lock (_gate)
             {
-                if (!IsCurrent(entry.Key, entry.Value))
-                    _byCharacter.TryRemove(entry);
+                foreach (var (systemId, system) in _systems.ToArray())
+                    Prune(systemId, system);
+                active = [.. _systems.Where(pair => pair.Value.Registrations.Count > 0)];
             }
 
-            foreach (var systemId in _byCharacter.Values.Select(registration => registration.SystemId).Distinct())
+            foreach (var (systemId, system) in active)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var fullState = await readFullState(systemId, cancellationToken);
                 if (fullState is PyNone)
                     continue;
 
-                if (_lastFullStateBySystem.TryGetValue(systemId, out var previous))
+                lock (_gate)
                 {
-                    if (Equals(previous, fullState))
-                        continue;
-                    await PublishStateChangesAsync(systemId, previous, fullState, cancellationToken);
+                    if (ReferenceEquals(_systems.GetValueOrDefault(systemId), system))
+                        UpdateSystem(systemId, system, fullState, publishFullState: false, shouldRemoveOldSites: true);
                 }
-                else
-                {
-                    await PublishFullStateAsync(systemId, fullState, shouldRemoveOldSites: true, cancellationToken: cancellationToken);
-                }
-                _lastFullStateBySystem[systemId] = fullState;
             }
         }
         finally
@@ -103,31 +137,44 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
         }
     }
 
-    private async ValueTask PublishStateChangesAsync(
-        long systemId,
-        PyValue previous,
-        PyValue current,
-        CancellationToken cancellationToken)
+    private void UpdateSystem(long systemId, SystemState system, PyValue current, bool publishFullState, bool shouldRemoveOldSites)
+    {
+        Prune(systemId, system);
+        var previous = system.FullState;
+        var changed = !Equals(previous, current);
+        var updates = !publishFullState && changed ? StateChanges(previous, current) : null;
+        foreach (var registration in system.Registrations.Values)
+        {
+            if (!registration.Ready)
+                continue;
+            if (registration.NeedsFullState || publishFullState || (changed && updates is null))
+                SendFullState(registration, systemId, current, registration.NeedsFullState || shouldRemoveOldSites);
+            else if (updates is not null)
+                foreach (var (name, added, removed) in updates)
+                    registration.Session.SendNotification(name, "charid", Py.Number(systemId), added, removed);
+            registration.NeedsFullState = false;
+        }
+        system.FullState = current;
+        system.Revision++;
+    }
+
+    private static void SendFullState(Registration registration, long systemId, PyValue state, bool replace)
+    {
+        if (replace)
+            registration.Session.SendNotification("OnSignalTrackerFullState", "charid", Py.Number(systemId), state, PyBool.True);
+        else
+            registration.Session.SendNotification("OnSignalTrackerFullState", "charid", Py.Number(systemId), state);
+    }
+
+    private static List<(string Name, PyDict Added, PyList Removed)>? StateChanges(PyValue? previous, PyValue current)
     {
         if (previous is not PyList oldState || current is not PyList newState ||
-            oldState.Items.Count != 4 || newState.Items.Count != 4)
-        {
-            await PublishFullStateAsync(systemId, current, shouldRemoveOldSites: true, cancellationToken: cancellationToken);
-            return;
-        }
+            oldState.Items.Count != 4 || newState.Items.Count != 4 ||
+            oldState.Items[2] is not PyDict oldStaticSites || newState.Items[2] is not PyDict newStaticSites ||
+            !Equals(oldStaticSites, newStaticSites))
+            return null;
 
-        if (oldState.Items[2] is not PyDict oldStaticSites || newState.Items[2] is not PyDict newStaticSites)
-        {
-            await PublishFullStateAsync(systemId, current, shouldRemoveOldSites: true, cancellationToken: cancellationToken);
-            return;
-        }
-
-        if (!Equals(oldStaticSites, newStaticSites))
-        {
-            await PublishFullStateAsync(systemId, current, shouldRemoveOldSites: true, cancellationToken: cancellationToken);
-            return;
-        }
-
+        List<(string, PyDict, PyList)> updates = [];
         foreach (var (index, notification) in new[]
         {
             (0, "OnSignalTrackerAnomalyUpdate"),
@@ -136,10 +183,7 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
         })
         {
             if (oldState.Items[index] is not PyDict oldSites || newState.Items[index] is not PyDict newSites)
-            {
-                await PublishFullStateAsync(systemId, current, shouldRemoveOldSites: true, cancellationToken: cancellationToken);
-                return;
-            }
+                return null;
 
             var oldById = oldSites.Entries.ToDictionary(entry => entry.Key, entry => entry.Value);
             var newById = newSites.Entries.ToDictionary(entry => entry.Key, entry => entry.Value);
@@ -153,31 +197,32 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
             if (added.Length == 0 && removed.Length == 0)
                 continue;
 
-            foreach (var entry in _byCharacter.ToArray())
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var (characterId, registration) = entry;
-                if (registration.SystemId != systemId)
-                    continue;
-                if (!IsCurrent(characterId, registration))
-                {
-                    _byCharacter.TryRemove(entry);
-                    continue;
-                }
-
-                registration.Session.SendNotification(
-                    notification,
-                    "charid",
-                    Py.Number(systemId),
-                    new PyDict(added),
-                    new PyList(removed));
-            }
+            updates.Add((notification, new PyDict(added), new PyList(removed)));
         }
+        return updates;
     }
 
-    private bool IsCurrent(long characterId, Registration registration) =>
+    private void Prune(long systemId, SystemState system)
+    {
+        foreach (var (characterId, registration) in system.Registrations)
+            if (!IsCurrent(characterId, systemId, registration))
+            {
+                system.Registrations.Remove(characterId);
+                _byCharacter.Remove(characterId);
+            }
+        RemoveIfEmpty(systemId, system);
+    }
+
+    private void RemoveIfEmpty(long systemId, SystemState system)
+    {
+        if (system.Readers == 0 && system.Registrations.Count == 0)
+            _systems.Remove(systemId);
+    }
+
+    private bool IsCurrent(long characterId, long systemId, Registration registration) =>
+        !registration.Session.IsClosed &&
         ReferenceEquals(sessions.Of(characterId), registration.Session) &&
-        GetSystemId(registration.Session) == registration.SystemId;
+        GetSystemId(registration.Session) == systemId;
 
     private static long GetSystemId(ClientSession session)
     {
@@ -188,5 +233,18 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
         return fallback.GetValueOrDefault() > 0 ? fallback.GetValueOrDefault() : 0;
     }
 
-    private sealed record Registration(long SystemId, ClientSession Session);
+    private sealed class SystemState
+    {
+        public Dictionary<long, Registration> Registrations { get; } = new();
+        public PyValue? FullState;
+        public int Readers;
+        public long Revision;
+    }
+
+    private sealed class Registration(ClientSession session)
+    {
+        public ClientSession Session { get; } = session;
+        public bool Ready;
+        public bool NeedsFullState;
+    }
 }

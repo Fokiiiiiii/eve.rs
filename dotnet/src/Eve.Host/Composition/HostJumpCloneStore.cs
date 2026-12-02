@@ -171,7 +171,8 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         // the pilot leaves its ship before the jump (the client does that first): only a capsule can jump
         if (character.ShipId is not { } shipId ||
             await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } capsule ||
-            capsule.OwnerId != characterId || capsule.TypeId != CharacterShips.CapsuleTypeId || !capsule.Singleton)
+            capsule.OwnerId != characterId || !capsule.Singleton ||
+            !await IsCapsuleAsync(capsule.TypeId, cancellationToken))
             return new CloneJumpResult("MUST_LEAVE_SHIP");
         var body = (await items.InLocationAsync(characterId, characterId, cancellationToken))
             .Where(item => item.Flag == PilotAugmentations.ImplantFlag).ToList();
@@ -283,7 +284,8 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
     {
         var character = await characters.GetAsync(characterId, cancellationToken);
         if (character?.ShipId is not { } currentShipId ||
-            await items.GetAsync(currentShipId, cancellationToken) is not { TypeId: CharacterShips.CapsuleTypeId } ||
+            await items.GetAsync(currentShipId, cancellationToken) is not { } currentShip ||
+            !await IsCapsuleAsync(currentShip.TypeId, cancellationToken) ||
             fee > 0 && await IskBalanceAsync(characterId, cancellationToken) < fee)
             return null;
 
@@ -311,6 +313,12 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
             return null;
 
         return await training.RebaseRunningAsync(characterId, character.AccountId, cancellationToken);
+    }
+
+    private async Task<bool> IsCapsuleAsync(int typeId, CancellationToken cancellationToken)
+    {
+        await statics.EnsureTypesAsync([typeId], cancellationToken);
+        return statics.Type(typeId) is { } type && type.GroupId == CharacterShips.CapsuleGroupId;
     }
 
     private bool FollowsJumpClones(Item item) =>

@@ -287,6 +287,59 @@ public sealed class HomeStationHostTests
     }
 
     [PgFact]
+    public async Task Registered_home_station_self_destruct_clone_moves_capsule_to_home_and_rejects_replay()
+    {
+        await using var rig = await HomeStationPgRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        long capsuleId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            capsuleId = await items.CreateAsync(connection, transaction,
+                new NewItem(CharacterShips.CapsuleTypeId, character.Id, rig.LocalOfficeStation.Id,
+                    ItemFlags.Hangar, 1, Singleton: true));
+            await rig.Characters.SetShipAsync(connection, transaction, character.Id, capsuleId);
+            await transaction.CommitAsync();
+        }
+
+        var sink = new RecordingPacketSink();
+        var session = new ClientSession(sink) { CharacterId = character.Id, SessionId = character.Id };
+        session.Set("stationid", new PyInt(rig.LocalOfficeStation.Id));
+        session.Set("stationid2", new PyInt(rig.LocalOfficeStation.Id));
+        session.Set("locationid", new PyInt(rig.LocalOfficeStation.Id));
+        session.Set("shipid", new PyLong(capsuleId));
+        session.Set("homeStationID", new PyInt(rig.InitialHomeStation.Id));
+        session.Set("cloneStationID", new PyInt(rig.InitialHomeStation.Id));
+
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("home_station"));
+        Assert.True(service.HasMethod("self_destruct_clone"));
+        Assert.IsType<PyNone>(await CallAsync(service, "self_destruct_clone", session));
+
+        var after = Assert.IsType<Character>(await rig.Characters.GetAsync(character.Id));
+        Assert.NotEqual(capsuleId, after.ShipId);
+        Assert.Equal(rig.InitialHomeStation.Id, after.StationId);
+        Assert.Null(await items.GetAsync(capsuleId));
+        var rookieShip = Assert.IsType<Item>(await items.GetAsync(after.ShipId!.Value));
+        Assert.Equal(character.Id, rookieShip.OwnerId);
+        Assert.Equal(rig.InitialHomeStation.Id, rookieShip.LocationId);
+        Assert.Equal(ItemFlags.Hangar, rookieShip.Flag);
+        Assert.True(rookieShip.Singleton);
+        var creation = await CreationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source), (long?)null);
+        var rookieShipTypeId = Assert.IsType<Race>(creation.Race(character.RaceId)).ShipTypeId;
+        Assert.Equal(rookieShipTypeId, rookieShip.TypeId);
+        Assert.Equal(rookieShip.Id, session.GetInt("shipid"));
+        Assert.Equal(rig.InitialHomeStation.Id, session.GetInt("stationid"));
+        Assert.Equal(rig.InitialHomeStation.Id, session.GetInt("stationid2"));
+        Assert.Equal(rig.InitialHomeStation.Id, session.GetInt("locationid"));
+
+        var notificationsAfterSuccess = Notifications(sink).Count;
+        await Assert.ThrowsAsync<MachoWrappedException>(() => CallAsync(service, "self_destruct_clone", session));
+        Assert.Equal(notificationsAfterSuccess, Notifications(sink).Count);
+        Assert.Equal(after.ShipId, (await rig.Characters.GetAsync(character.Id))!.ShipId);
+    }
+
+    [PgFact]
     public async Task Registered_skin_activation_sends_two_scalar_args_only_after_commit_and_none_on_failure()
     {
         // Reuse the isolated Host composition, packet capture and wire decoder below.

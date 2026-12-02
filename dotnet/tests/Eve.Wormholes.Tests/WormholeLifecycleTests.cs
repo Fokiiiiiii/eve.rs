@@ -94,7 +94,12 @@ public sealed class WormholeLifecycleTests
         Assert.Equal(1, await rig.Scheduler.RunDueAsync());
 
         Assert.True(callbackSawCommittedCollapse);
-        Assert.Equal(new WormholeChange(id, null), Assert.Single(changes));
+        var collapse = Assert.Single(changes);
+        Assert.Equal(id, collapse.ConnectionId);
+        Assert.Null(collapse.Opened);
+        Assert.Equal(id, collapse.Collapsed?.Id);
+        Assert.Equal(31000001, collapse.Collapsed?.SourceSystemId);
+        Assert.Equal(31000002, collapse.Collapsed?.DestinationSystemId);
     }
 
     [PgFact]

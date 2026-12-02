@@ -404,6 +404,7 @@ internal sealed partial class CharacterServicesComposition
         characterEntryHooks.Add(new FleetLoginHook(fleetLifecycle.RemoveDisconnectedMemberAsync));
         characterEntryHooks.Add(dogmaSync);
         var guests = new Eve.Services.Station.GuestLoginHook(characterSessions, stationGuestLedger);
+        jumpCloneSpace.DockedLocationChanged = guests.OnLocationChanged;
         characterEntryHooks.Add(guests);
         if (spaceSessions is not null)
             spaceSessions.DockedLocationChanged = guests.OnLocationChanged;

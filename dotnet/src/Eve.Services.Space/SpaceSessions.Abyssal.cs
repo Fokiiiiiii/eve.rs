@@ -1167,7 +1167,7 @@ public sealed partial class SpaceSessions
             _abyssalOfflineResidents.TryRemove(snapshot.Ship.Id, out _);
             await RefreshEnvironmentAsync(session, characterId, snapshot.Ship.Id).ConfigureAwait(false);
             TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
-            session.Closed += () => OnSessionClosed(session);
+            WatchPilotSession(session);
             if (_spaceItems is { } returnedItems) await returnedItems.RemoveAsync(snapshot.Ship.Id, cancellationToken).ConfigureAwait(false);
             await NotifyPilotEnteredAsync(session, characterId).ConfigureAwait(false);
             SystemEntered?.Invoke(returnedResident.Scene.LocationId);
@@ -1192,7 +1192,7 @@ public sealed partial class SpaceSessions
         _abyssalOfflineResidents.TryRemove(snapshot.Ship.Id, out _);
         await RefreshEnvironmentAsync(session, characterId, snapshot.Ship.Id).ConfigureAwait(false);
         TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
-        session.Closed += () => OnSessionClosed(session);
+        WatchPilotSession(session);
         if (_spaceItems is { } items) await items.RemoveAsync(snapshot.Ship.Id, cancellationToken).ConfigureAwait(false);
         await NotifyPilotEnteredAsync(session, characterId).ConfigureAwait(false);
         if (pilot.SimulationScene.InstanceId == 0)

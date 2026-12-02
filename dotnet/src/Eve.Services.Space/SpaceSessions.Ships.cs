@@ -84,7 +84,6 @@ public sealed partial class SpaceSessions
         {
             throw Notify(incomplete);
         }
-        await ApplyContrabandAsync(session, characterId, snapshot.Ship.Id, snapshot.Character.SolarSystemId, cancellationToken);
         await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
         // a ship comes out of its station with its shield and capacitor full; what it has lost of its armor and hull it keeps (the reference's)
         var spec = SimShips.Of(snapshot, _statics, await SecurityStatusAsync(characterId, cancellationToken));
@@ -115,7 +114,17 @@ public sealed partial class SpaceSessions
                 if (refusal is not null)
                 {
                     _log?.Invoke($"the simulation did not take the ship of character {characterId}: {refusal}");
-                    await _ships.RecoverFromSpaceAsync(characterId, CancellationToken.None);
+                    if (result.Moved is not { } moved)
+                        throw new InvalidOperationException("A refused undock had no committed ship move to recover.");
+                    if (moved.PreviousStructureId is not null)
+                    {
+                        if (!await _ships.RollbackUndockAsync(moved, CancellationToken.None))
+                            throw new InvalidOperationException("A refused structure undock could not be rolled back to its original location.");
+                    }
+                    else
+                    {
+                        await _ships.RecoverFromSpaceAsync(characterId, CancellationToken.None);
+                    }
                     throw Notify("Space is not available right now. Try again in a moment.");
                 }
                 TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
@@ -128,7 +137,7 @@ public sealed partial class SpaceSessions
                     systemId, now + UndockInvulnerabilityTicks, placeId);
                 _pilots[sessionId] = pilot;
                 SystemEntered?.Invoke(systemId);
-                session.Closed += () => OnSessionClosed(session);
+                WatchPilotSession(session);
                 ArmProtection(pilot, _protection);
                 return Task.FromResult(true);
             },
@@ -153,6 +162,14 @@ public sealed partial class SpaceSessions
                 DockedLocationChanged?.Invoke(session, previousStationId, previousStructureId);
                 session.SendNotification("OnInvulunOnUndockingUpdated", "shipid", InventoryWire.Id(pilot!.ShipId),
                     new PyLong(pilot.InvulnerableUntil), new PyLong(UndockInvulnerabilityTicks));
+                try
+                {
+                    await ApplyContrabandAsync(session, characterId, moved.Ship.Id, systemId, CancellationToken.None);
+                }
+                catch (Exception error)
+                {
+                    _log?.Invoke($"contraband penalty after undock of character {characterId} failed: {error}");
+                }
                 await ReplayProbesAsync(session);
             },
             cancellationToken,
@@ -162,7 +179,7 @@ public sealed partial class SpaceSessions
             _log?.Invoke($"undock of character {characterId} refused: {transition.Refusal}");
             throw MachoErrors.ThrowUserError("ShipNotInHangar");
         }
-            await NotifyPilotEnteredSystemAsync(characterId, (ulong)session.SessionId, systemId);
+        await NotifyPilotEnteredSystemAsync(characterId, (ulong)session.SessionId, systemId);
         await RefreshTetherPolicyAsync(session, cancellationToken);
         return None;
     }
@@ -566,6 +583,9 @@ public sealed partial class SpaceSessions
 
     private bool IsShipInventory(ClientSession session, string oid, long shipId) =>
         Registry?.Lookup(oid, session) is IShipInventoryBinding inventory && inventory.IsShipInventory(oid, session, shipId);
+
+    public Task ReleasePodBindingsAsync(ClientSession session, bool notify) =>
+        CompleteBoundObjectReleasesAsync(DetachBoundObjects(session, notify: notify), CancellationToken.None);
 
     private List<Func<CancellationToken, ValueTask>> DetachBoundObjects(ClientSession session, Func<string, bool>? shouldDetach = null, bool notify = true)
     {

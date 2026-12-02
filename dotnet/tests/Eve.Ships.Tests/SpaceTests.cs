@@ -87,6 +87,92 @@ public class SpaceTests
     }
 
     [PgFact]
+    public async Task Structure_undock_clears_the_dock_and_normal_recovery_returns_to_the_last_station()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        var character = (await rig.Characters.GetAsync(c.CharacterId))!;
+        const long structureId = 1_000_000_000_001;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetStructureAsync(connection, transaction, c.CharacterId, structureId);
+            await rig.Items.MoveAsync(connection, transaction, c.ShipId, structureId, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+
+        var undocked = Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
+        Assert.Equal(structureId, undocked.PreviousLocationId);
+        Assert.Null((await rig.Characters.GetAsync(c.CharacterId))!.StructureId);
+        const int destinationSystemId = 30_000_001;
+        Assert.True((await rig.Ships.JumpAsync(c.CharacterId, destinationSystemId,
+            character.ConstellationId, character.RegionId)).Moved is not null);
+        Assert.True(await rig.Ships.RecoverFromSpaceAsync(c.CharacterId, locationId =>
+            locationId == character.StationId
+                ? (character.SolarSystemId, character.ConstellationId, character.RegionId)
+                : null));
+
+        var recoveredCharacter = (await rig.Characters.GetAsync(c.CharacterId))!;
+        Assert.Equal((character.StationId, ItemFlags.Hangar),
+            ((await rig.Items.GetAsync(c.ShipId))!.LocationId, (await rig.Items.GetAsync(c.ShipId))!.Flag));
+        Assert.Equal((character.SolarSystemId, character.ConstellationId, character.RegionId),
+            (recoveredCharacter.SolarSystemId, recoveredCharacter.ConstellationId, recoveredCharacter.RegionId));
+        Assert.Null(recoveredCharacter.StructureId);
+
+        var retried = Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
+        Assert.Equal(character.StationId, retried.PreviousLocationId);
+    }
+
+    [PgFact]
+    public async Task A_refused_structure_undock_rolls_back_to_the_structure_and_can_be_retried()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        const long structureId = 1_000_000_000_003;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetStructureAsync(connection, transaction, c.CharacterId, structureId);
+            await rig.Items.MoveAsync(connection, transaction, c.ShipId, structureId, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+
+        var move = Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
+        Assert.Null((await rig.Characters.GetAsync(c.CharacterId))!.StructureId);
+        Assert.True(await rig.Ships.RollbackUndockAsync(move));
+
+        var restoredCharacter = (await rig.Characters.GetAsync(c.CharacterId))!;
+        var restoredShip = (await rig.Items.GetAsync(c.ShipId))!;
+        Assert.Equal(structureId, restoredCharacter.StructureId);
+        Assert.Equal((structureId, ItemFlags.Hangar), (restoredShip.LocationId, restoredShip.Flag));
+        Assert.Equal(structureId,
+            Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(c.CharacterId)).Moved).PreviousLocationId);
+    }
+
+    [PgFact]
+    public async Task Docked_ship_changes_in_a_structure_use_the_structure_location()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        const long structureId = 1_000_000_000_002;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetStructureAsync(connection, transaction, c.CharacterId, structureId);
+            await rig.Items.MoveAsync(connection, transaction, c.ShipId, structureId, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+        var nextShipId = await rig.GiveAsync(c.CharacterId, Rig.Cockroach, location: structureId);
+
+        Assert.True((await rig.Ships.BoardDockedAsync(c.CharacterId, structureId, c.ShipId, nextShipId, CancellationToken.None)).Changed);
+        Assert.Equal(nextShipId, (await rig.Characters.GetAsync(c.CharacterId))!.ShipId);
+
+        var capsule = Assert.IsType<Item>(await rig.Ships.LeaveShipAsync(c.CharacterId, structureId, nextShipId));
+        Assert.Equal((CharacterShips.CapsuleTypeId, structureId, ItemFlags.Hangar), (capsule.TypeId, capsule.LocationId, capsule.Flag));
+        Assert.Equal(capsule.Id, (await rig.Characters.GetAsync(c.CharacterId))!.ShipId);
+    }
+
+    [PgFact]
     public async Task A_host_that_starts_puts_back_every_ship_a_host_that_stopped_left_in_space()
     {
         await using var rig = await Rig.CreateAsync();

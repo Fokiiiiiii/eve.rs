@@ -407,6 +407,34 @@ public sealed partial class CharacterHostTests
     }
 
     [PgFact]
+    public async Task Genolution_capsule_group_can_activate_a_jump_clone()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var session = new ClientSession { CharacterId = character, Sink = new RecordingPacketSink() };
+        session.Set("stationid", new PyInt(rig.Station));
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
+        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var away = stations.All.OrderBy(station => station.Id).First(station => station.Id != rig.Station);
+        const int genolutionCapsuleTypeId = 33328;
+        var statics = await Eve.Dogma.DogmaStatic.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        await statics.EnsureTypesAsync([genolutionCapsuleTypeId]);
+        Assert.Equal(CharacterShips.CapsuleGroupId, statics.Type(genolutionCapsuleTypeId)!.GroupId);
+
+        var capsule = await GiveItemAsync(rig, character, genolutionCapsuleTypeId, rig.Station, ItemFlags.Hangar, singleton: true);
+        await SetShipAsync(rig, character, capsule);
+        session.Set("shipid", new PyLong(capsule));
+        await FundAsync(rig, character, 1_000_000m);
+        var target = await rig.AddCloneAsync(character, away.Id, "station", "Away body", []);
+
+        Assert.IsType<PyNone>(await BoundAsync(service, session, "CloneJump",
+            new PyLong(away.Id), new PyLong(target), new PyReal(900_000.0), PyBool.False));
+        Assert.Equal(new PyInt(away.Id), session.Get("stationid"));
+        var arrived = Assert.IsType<Item>(await new PgItemStore(rig.Source, rig.InventorySchema).GetAsync(capsule));
+        Assert.Equal((away.Id, ItemFlags.Hangar), (arrived.LocationId, arrived.Flag));
+    }
+
+    [PgFact]
     public async Task Clone_jump_moves_the_body_charges_the_fee_starts_the_cooldown_and_keeps_all_of_it_through_a_restart()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

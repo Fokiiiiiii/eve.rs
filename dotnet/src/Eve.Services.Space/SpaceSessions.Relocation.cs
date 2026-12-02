@@ -354,7 +354,7 @@ public sealed partial class SpaceSessions
         {
             TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
             _pilots[sessionId] = new Pilot(session, characterId, moved.Ship.Id, moved.Ship.TypeId, solarSystemId, FileTimeNow());
-            session.Closed += () => OnSessionClosed(session);
+            WatchPilotSession(session);
             entryReleases = AnnounceDockedRelocation(session, moved, place, previousStationId, previousStructureId);
         }
 
@@ -462,7 +462,7 @@ public sealed partial class SpaceSessions
                     pending.Enter.Position?.ToArray(), pending.Enter.Direction?.ToArray());
                 _pilots[id] = pilot;
                 pending.Attached = true;
-                session.Closed += () => OnSessionClosed(session);
+                WatchPilotSession(session);
                 TellEnteredBuffs(id, moved.Ship.Id, _nowUnixMs());
             }, cancellationToken);
         }

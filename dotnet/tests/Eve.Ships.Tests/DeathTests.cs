@@ -1,3 +1,5 @@
+using Eve.Characters;
+using Eve.Dogma;
 using Eve.Inventory;
 using Eve.Skills;
 
@@ -436,6 +438,56 @@ public class DeathTests
         Assert.Equal([implant], pod.Implants.Select(i => i.Id));
         Assert.Null(await rig.Items.GetAsync(left));
         Assert.Null(await rig.Items.GetAsync(implant));
+    }
+
+    [PgFact]
+    public async Task DestroyDockedCapsule_validates_origin_and_home_then_preserves_station_id_for_structure_home()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var created = await rig.NewCharacterAsync();
+        var character = (await rig.Characters.GetAsync(created.CharacterId))!;
+        var capsuleType = Assert.IsType<TypeDef>((await rig.Statics.TypesInGroupsAsync(["Capsule"]))
+            .FirstOrDefault(type => type.TypeId != CharacterShips.CapsuleTypeId));
+        var originStructureId = 9_000_000_000_000 + created.CharacterId;
+        var homeStructureId = originStructureId + 1;
+        var capsuleId = await rig.GiveAsync(created.CharacterId, capsuleType.TypeId, location: originStructureId);
+        var cargoId = await rig.GiveAsync(created.CharacterId, 34, singleton: false, quantity: 3,
+            location: capsuleId, flag: CharacterShips.CargoFlag);
+        await rig.Statics.EnsureTypesAsync([ValueImplant]);
+        var implantId = await rig.GiveAsync(created.CharacterId, ValueImplant, location: created.CharacterId,
+            flag: PilotAugmentations.ImplantFlag);
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetShipAsync(connection, transaction, created.CharacterId, capsuleId);
+            await rig.Characters.SetStructureAsync(connection, transaction, created.CharacterId, originStructureId);
+            await transaction.CommitAsync();
+        }
+        var changed = await rig.Characters.TryChangeHomeStationAsync(
+            created.CharacterId, homeStructureId, isRemote: true, nowFileTime: DateTimeOffset.UtcNow.ToFileTime());
+        Assert.Equal(HomeStationChangeResult.Changed, changed);
+        var home = new HomePlace(homeStructureId, character.SolarSystemId, character.ConstellationId, character.RegionId, IsStructure: true);
+
+        Assert.Null(await rig.Ships.DestroyDockedCapsuleAsync(created.CharacterId, capsuleId, originStructureId + 2,
+            Cockroach, home, homeStructureId));
+        Assert.Null(await rig.Ships.DestroyDockedCapsuleAsync(created.CharacterId, capsuleId, originStructureId,
+            Cockroach, home, homeStructureId + 1));
+        Assert.NotNull(await rig.Items.GetAsync(capsuleId));
+
+        var death = await rig.Ships.DestroyDockedCapsuleAsync(created.CharacterId, capsuleId, originStructureId,
+            Cockroach, home, homeStructureId);
+
+        Assert.NotNull(death);
+        Assert.Null(death.Corpse);
+        Assert.Equal([cargoId], death.Held.Select(item => item.Id));
+        Assert.Equal([implantId], death.Implants.Select(item => item.Id));
+        Assert.Null(await rig.Items.GetAsync(capsuleId));
+        Assert.Null(await rig.Items.GetAsync(cargoId));
+        Assert.Null(await rig.Items.GetAsync(implantId));
+        Assert.Equal((homeStructureId, ItemFlags.Hangar), (death.Ship.LocationId, death.Ship.Flag));
+        var woke = (await rig.Characters.GetAsync(created.CharacterId))!;
+        Assert.Equal((character.StationId, homeStructureId, death.Ship.Id), (woke.StationId, woke.StructureId, woke.ShipId));
     }
 
     [PgFact]

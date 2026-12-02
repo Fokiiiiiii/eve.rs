@@ -835,7 +835,7 @@ public sealed partial class SpaceSessions
             async (result, _) =>
             {
                 var death = result!;
-                await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session, notify: false), CancellationToken.None);
+                await ReleasePodBindingsAsync(session, notify: false);
                 CharacterSessionRelocation.Docked(session, home.StationId, home.SolarSystemId, home.ConstellationId, home.RegionId, death.Ship.Id,
                     isStructure: home.IsStructure);
                 return true;

@@ -127,6 +127,36 @@ public sealed class WormholeJumpServiceTests
     }
 
     [PgFact]
+    public async Task A_slow_first_load_does_not_block_a_prepared_system()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var world = await JWorld.CreateAsync(rig, Type(1001, 1e9, 1e8));
+        await rig.Space.PlaceWormholeEndsAsync(JSystem, CancellationToken.None);
+
+        await using var blocker = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await blocker.BeginTransactionAsync();
+        await using (var command = new NpgsqlCommand($"LOCK TABLE {world.Schema}.wormhole_connections IN ACCESS EXCLUSIVE MODE", blocker, transaction))
+            await command.ExecuteNonQueryAsync();
+
+        var slowLoad = rig.Space.PlaceWormholeEndsAsync(KSystem, CancellationToken.None);
+        using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND NOT granted)",
+                blocker);
+            command.Parameters.AddWithValue("relation", $"{world.Schema}.wormhole_connections");
+            if ((bool)(await command.ExecuteScalarAsync(wait.Token))!)
+                break;
+            await Task.Yield();
+        }
+        await rig.Space.PlaceWormholeEndsAsync(JSystem, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+
+        await transaction.RollbackAsync();
+        await slowLoad;
+    }
+
+    [PgFact]
     public async Task A_static_respawn_places_only_the_end_with_a_prepared_scene()
     {
         await using var rig = await Rig.CreateAsync();

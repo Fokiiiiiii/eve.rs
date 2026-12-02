@@ -1237,6 +1237,8 @@ public sealed record HomeStationStructure(HomeStationLocation? Location, bool Pe
 
 public sealed record HomeStationResolution(Character? Character, HomeStationLocation? Location);
 
+public enum SelfDestructCloneError { Unavailable = 0, NotDocked = 1, NotInCapsule = 2, AlreadyHome = 3 }
+
 public sealed class HomeStationResolver(
     Func<long, CancellationToken, Task<Character?>> readCharacter,
     StationCatalog stations,
@@ -1278,7 +1280,7 @@ public sealed class HomeStationResolver(
     public async ValueTask<IReadOnlyList<HomeStationCandidate>> ResolveCandidatesAsync(Character character, ServiceCall call)
     {
         var school = SchoolStation(character);
-        var currentId = CurrentLocationId(call.Session, character);
+        var currentId = CurrentLocationId(call.Session);
         var locations = new List<HomeStationLocation>();
         if (school is not null)
             locations.Add(FromStation(school, false));
@@ -1312,7 +1314,7 @@ public sealed class HomeStationResolver(
         return starter is null ? null : stations.Get(starter.StationId);
     }
 
-    private static long CurrentLocationId(ClientSession session, Character character)
+    internal static long CurrentLocationId(ClientSession session)
     {
         var stationId = session.GetInt("stationid");
         if (stationId is not > 0)
@@ -1331,7 +1333,7 @@ public sealed class HomeStationResolver(
             return structureId == shipId ? 0 : structureId.Value;
         }
 
-        return character.StationId;
+        return 0;
     }
 
     private static HomeStationLocation FromStation(Station station, bool isFallback) =>
@@ -1344,7 +1346,8 @@ public sealed partial class HomeStationService(
     HomeStationResolver homeStations,
     Func<long, long, bool, long, CancellationToken, Task<HomeStationChangeResult>>? tryChangeHomeStationAsync = null,
     Func<long, CancellationToken, Task<bool>>? resetRemoteChangeTimeAsync = null,
-    Func<long>? nowFileTime = null)
+    Func<long>? nowFileTime = null,
+    Func<ServiceCall, Character, HomeStationLocation, long, long, Task>? destroyDockedClone = null)
 {
     private const string ValidationErrorClass = "homestation.validation.ChangeHomeStationValidationError";
     private const string RemoteChangeNotExpectedErrorClass = "homestation.error.RemoteChangeNotExpectedError";
@@ -1354,6 +1357,28 @@ public sealed partial class HomeStationService(
     private const int RemoteCooldown = 3;
     private const int InvalidCandidate = 5;
     private readonly Func<long> _nowFileTime = nowFileTime ?? (() => DateTime.UtcNow.ToFileTimeUtc());
+
+    [Method("self_destruct_clone")]
+    public async ValueTask<PyValue> SelfDestructClone(ServiceCall call)
+    {
+        var session = call.Session;
+        var dock = HomeStationResolver.CurrentLocationId(session);
+        var ship = session.GetInt("shipid") ?? session.GetInt("shipID");
+        if (dock <= 0)
+            throw SelfDestructError(SelfDestructCloneError.NotDocked);
+        var (character, home) = await homeStations.ResolveAsync(call);
+        if (character is null || home is null || destroyDockedClone is null)
+            throw SelfDestructError(SelfDestructCloneError.Unavailable);
+        if (home.Id == dock)
+            throw SelfDestructError(SelfDestructCloneError.AlreadyHome);
+        if (ship is not > 0 || ship != character.ShipId)
+            throw SelfDestructError(SelfDestructCloneError.NotInCapsule);
+        await destroyDockedClone(call, character, home, dock, ship.Value);
+        return PyNone.Instance;
+    }
+
+    public static MachoWrappedException SelfDestructError(SelfDestructCloneError code) =>
+        WrappedValidationError("homestation.validation.SelfDestructCloneValidationError", [(int)code]);
 
     [Method("get_home_station")]
     public async ValueTask<PyValue> GetHomeStation(ServiceCall call)
@@ -1509,11 +1534,14 @@ public sealed partial class HomeStationService(
         session.Set("clonestationid", value);
     }
 
-    private static MachoWrappedException ValidationError(params int[] codes)
+    private static MachoWrappedException ValidationError(params int[] codes) =>
+        WrappedValidationError(ValidationErrorClass, codes);
+
+    private static MachoWrappedException WrappedValidationError(string errorClass, int[] codes)
     {
         var errors = new PyList(codes.Select(code => (PyValue)new PyInt(code)).ToArray());
         return new MachoWrappedException(MachoErrors.Wrapped(
-            ValidationErrorClass,
+            errorClass,
             [errors],
             [new KeyValuePair<PyValue, PyValue>(new PyStr("errors"), errors)]));
     }

@@ -147,10 +147,58 @@ internal sealed partial class CharacterServicesComposition
                 homeStations,
                 characters.TryChangeHomeStationAsync,
                 characters.ResetRemoteHomeStationChangeTimeAsync,
-                () => DateTimeOffset.FromUnixTimeMilliseconds(now()).ToFileTime()),
+                () => DateTimeOffset.FromUnixTimeMilliseconds(now()).ToFileTime(),
+                DestroyDockedCloneAsync),
             new Eve.Services.CharacterInfo.OnlineStatusService(characterSessions, ReadWatchlistAsync),
             new ClientStatLoggerRpcService(),
         ];
+    }
+
+    private async Task DestroyDockedCloneAsync(ServiceCall call, Character character, HomeStationLocation home,
+        long originId, long capsuleId)
+    {
+        var token = call.Cancellation;
+        var session = call.Session;
+        var oldStation = session.GetInt("stationid") ?? 0;
+        var oldStructure = session.GetInt("structureid") ?? 0;
+        var homeIsStructure = stations.Get(home.Id) is null;
+        if (catalog.Race(character.RaceId)?.ShipTypeId is not { } rookie ||
+            (homeIsStructure && !await StructureDockingAllowedAsync(character.Id, home.Id, token)))
+            throw HomeStationService.SelfDestructError(SelfDestructCloneError.Unavailable);
+
+        var capsule = await items.GetAsync(capsuleId, token);
+        if (capsule is null || capsule.OwnerId != character.Id || capsule.LocationId != originId ||
+            capsule.Flag != ItemFlags.Hangar)
+            throw HomeStationService.SelfDestructError(SelfDestructCloneError.NotDocked);
+        await dogma.EnsureTypesAsync([capsule.TypeId, rookie], token);
+        if (dogma.Type(capsule.TypeId)?.GroupId != CharacterShips.CapsuleGroupId)
+            throw HomeStationService.SelfDestructError(SelfDestructCloneError.NotInCapsule);
+
+        var death = await ships.DestroyDockedCapsuleAsync(character.Id, capsuleId, originId, rookie,
+            new HomePlace(home.Id, home.SolarSystemId, home.ConstellationId, home.RegionId, IsStructure: homeIsStructure),
+            character.HomeStationId, token);
+        if (death is null)
+            throw HomeStationService.SelfDestructError(SelfDestructCloneError.Unavailable);
+
+        // Detach the old bindings before the client can bind its new hangar and ship.
+        var releases = spaceSessions?.ReleasePodBindingsAsync(session, notify: true) ?? Task.CompletedTask;
+        void TellChange(ItemChanged change) =>
+            Eve.Services.Ships.ShipNotifications.SendItemChange(session, change,
+                item => Eve.Services.Dogma.DogmaInfo.RowOf(item, dogma.Type(item.TypeId)));
+        foreach (var lost in death.Held.Concat(death.Implants).Append(death.Capsule))
+            TellChange(new ItemChanged(lost with { LocationId = CharacterShips.JunkLocation }, lost.LocationId, lost.Flag, lost.Quantity));
+        CharacterSessionRelocation.Docked(session, home.Id, home.SolarSystemId, home.ConstellationId, home.RegionId,
+            death.Ship.Id, isStructure: homeIsStructure);
+        jumpCloneSpace.DockedLocationChanged?.Invoke(session, oldStation, oldStructure);
+        foreach (var item in death.Modules.Prepend(death.Ship))
+            TellChange(new ItemChanged(item, 0, item.Flag, 0));
+        if (death.Implants.Count > 0)
+        {
+            session.SendNotification("OnServerImplantsChanged", "clientID", new PyList([]));
+            session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
+            await announcer.AnnounceLearningChangedAsync(character.Id, death.Training);
+        }
+        await releases;
     }
 
     private async Task<Eve.Services.CharacterInfo.HomeStationStructure?> ReadHomeStationStructureAsync(

@@ -478,6 +478,77 @@ public class CharMgrTests
         Assert.Equal(new PyInt(Eve.Macho.MachoMessage.ProxyNodeId), nodeId);
     }
 
+    [Fact]
+    public async Task Last_station_is_not_a_current_home_station_candidate_after_undocking()
+    {
+        const long lastStationId = 101;
+        var station = new Station(lastStationId, 102, "Test Station", 103, "Test Owner", null, "", 0, 0,
+            104, "Test System", 105, "Test Constellation", 106, "Test Region", 0, 0, 0);
+        var office = new HomeStationLocation(station.Id, station.TypeId, station.Name, station.SolarSystemId,
+            station.ConstellationId, station.RegionId, station.OwnerId, false);
+        var character = new Character(1, 1, string.Empty, 0, 0, 0, 0, 0, 0, 0, null, null, lastStationId, 0,
+            0, 0, 0, null, DateTimeOffset.UnixEpoch, null, null);
+        var resolver = new HomeStationResolver(
+            (_, _) => Task.FromResult<Character?>(character), new StationCatalog([station]), new CreationCatalog([], [], []),
+            (_, _) => Task.FromResult<HomeStationStructure?>(null),
+            (_, _) => Task.FromResult<IReadOnlyList<HomeStationLocation>>([office]));
+        var (session, _) = Rig.Session(character.Id);
+
+        session.Set("solarsystemid", new PyInt(station.SolarSystemId));
+        var service = new HomeStationService(resolver);
+        var candidates = Assert.IsType<PyList>(await Rig.CallAsync(service, session, "get_home_station_candidates"));
+        var candidate = Assert.Single(candidates.Items);
+        var fields = ObjectFields(candidate);
+
+        Assert.Equal(new PyInt(lastStationId), fields["id"]);
+        Assert.Equal(PyBool.False, fields["is_current_station"]);
+        Assert.Equal(PyBool.False, fields["is_school_hq"]);
+        var remoteConfirmation = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Rig.CallAsync(service, session, "set_home_station", new PyInt(lastStationId), PyBool.False));
+        Assert.Equal("homestation.error.RemoteChangeNotExpectedError", remoteConfirmation.Error.ClassName);
+    }
+
+    [Theory]
+    [InlineData(0L, 200L, 1)]
+    [InlineData(101L, 200L, 3)]
+    [InlineData(102L, 201L, 2)]
+    [InlineData(102L, 200L, -1)]
+    public async Task Docked_clone_self_destruct_checks_location_and_active_ship(long dock, long ship, int errorCode)
+    {
+        const long homeId = 101;
+        var home = new Station(homeId, 102, "Home Station", 103, "Test Owner", null, "", 0, 0,
+            104, "Test System", 105, "Test Constellation", 106, "Test Region", 0, 0, 0);
+        var character = new Character(1, 1, string.Empty, 0, 0, 0, 0, 0, 0, 0, null, null, dock, homeId,
+            0, 0, 0, 200, DateTimeOffset.UnixEpoch, null, null);
+        var resolver = new HomeStationResolver(
+            (_, _) => Task.FromResult<Character?>(character), new StationCatalog([home]), new CreationCatalog([], [], []),
+            (_, _) => Task.FromResult<HomeStationStructure?>(null));
+        (long Character, long Home, long Dock, long Ship)? destroyed = null;
+        var service = new HomeStationService(resolver, destroyDockedClone: (_, actor, destination, origin, capsule) =>
+        {
+            destroyed = (actor.Id, destination.Id, origin, capsule);
+            return Task.CompletedTask;
+        });
+        var (session, _) = Rig.Session(character.Id);
+        if (dock > 0)
+            session.Set("stationid", new PyInt(dock));
+        session.Set("shipid", new PyLong(ship));
+
+        if (errorCode < 0)
+        {
+            Assert.IsType<PyNone>(await Rig.CallAsync(service, session, "self_destruct_clone"));
+            Assert.Equal((character.Id, homeId, dock, ship), destroyed);
+            return;
+        }
+        var failure = await Assert.ThrowsAsync<MachoWrappedException>(
+            () => Rig.CallAsync(service, session, "self_destruct_clone"));
+        Assert.Equal("homestation.validation.SelfDestructCloneValidationError", failure.Error.ClassName);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(failure.Error.Payload).Header);
+        var state = Assert.IsType<PyDict>(header.Items[2]);
+        Assert.Equal(new PyList([new PyInt(errorCode)]), Assert.Single(state.Entries).Value);
+        Assert.Null(destroyed);
+    }
+
     [PgFact]
     public async Task Without_a_character_or_a_known_station_there_is_no_home_station_row()
     {

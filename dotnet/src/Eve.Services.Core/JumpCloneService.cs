@@ -120,6 +120,9 @@ public sealed class JumpCloneSpaceLink
 {
     public IJumpCloneSpace? Space { get; set; }
 
+    /// <summary>Notifies observers after the pilot's docked location changes.</summary>
+    public Action<ClientSession, long, long>? DockedLocationChanged { get; set; }
+
     public Func<long, long, long, IReadOnlyList<int>, CancellationToken, Task>? CloneDeletedNotification { get; set; }
 
     /// <summary>Announces the skill-queue rebase after a clone jump changes the active implants.</summary>
@@ -516,23 +519,12 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             cooldownHours, now, call.Cancellation);
         if (result.Refusal is not null)
             await ThrowCloneJumpRefusal(result.Refusal, characterId, fee, call.Cancellation);
-        if (result.StructureId > 0)
-        {
-            call.Session.Change(
-                ("stationid", PyNone.Instance),
-                ("stationid2", PyNone.Instance),
-                ("structureid", new PyLong(result.StructureId)),
-                ("solarsystemid", new PyInt(result.SolarSystemId)),
-                ("solarsystemid2", new PyInt(result.SolarSystemId)),
-                ("constellationid", new PyInt(result.ConstellationId)),
-                ("regionid", new PyInt(result.RegionId)),
-                ("shipid", result.ShipId is { } shipId ? new PyLong(shipId) : PyNone.Instance),
-                ("locationid", new PyLong(result.StructureId)));
-        }
-        else
-        {
-            CharacterSessionRelocation.Docked(call.Session, result.StationId, result.SolarSystemId, result.ConstellationId, result.RegionId, result.ShipId);
-        }
+        var previousStationId = call.Session.GetInt("stationid") ?? call.Session.GetInt("stationID") ?? 0;
+        var previousStructureId = call.Session.GetInt("structureid") ?? call.Session.GetInt("structureID") ?? 0;
+        var isStructure = result.StructureId > 0;
+        CharacterSessionRelocation.Docked(call.Session, isStructure ? result.StructureId : result.StationId,
+            result.SolarSystemId, result.ConstellationId, result.RegionId, result.ShipId, isStructure);
+        spaceLink?.DockedLocationChanged?.Invoke(call.Session, previousStationId, previousStructureId);
         Invalidate(call.Session, current, characterId);
         if (target.LocationId != current)
             Invalidate(call.Session, target.LocationId, characterId);

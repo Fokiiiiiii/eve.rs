@@ -27,8 +27,10 @@ public sealed class StationGuestLedgerTests
         Assert.True(ledger.TryRecordGuestJoined(otherObserver, 60015249, 1001));
     }
 
-    [Fact]
-    public async Task Delayed_guest_snapshot_replays_interleaved_station_deltas()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Delayed_guest_snapshot_replays_interleaved_station_deltas(bool previouslyListed)
     {
         const long stationId = 60015249;
         const long observerId = 1001;
@@ -41,7 +43,8 @@ public sealed class StationGuestLedgerTests
         var observerSink = new RecordingSink();
         var observer = CreateSession(observerSink, observerId, stationId);
         sessions.Enter(observerId, observer);
-        ledger.SeedObserverGuestLedger(observer, stationId, new HashSet<long> { observerId, leavingId });
+        if (previouslyListed)
+            ledger.SeedObserverGuestLedger(observer, stationId, new HashSet<long> { observerId, leavingId });
         var leavingSession = CreateSession(new RecordingSink(), leavingId, stationId);
         sessions.Enter(leavingId, leavingSession);
 
@@ -79,9 +82,8 @@ public sealed class StationGuestLedgerTests
         leavingSession.Set("stationid", new Eve.Marshal.PyInt(0));
         hook.OnLocationChanged(leavingSession, stationId, 0);
         hook.OnLocationChanged(leavingSession, stationId, 0);
-        Assert.Equal(
-            ["OnCharNowInStation", "OnCharNoLongerInStation"],
-            observerSink.Sent.Select(NotificationName));
+        string[] notifications = previouslyListed ? ["OnCharNowInStation", "OnCharNoLongerInStation"] : ["OnCharNowInStation"];
+        Assert.Equal(notifications, observerSink.Sent.Select(NotificationName));
 
         snapshot.SetResult(
         [
@@ -90,14 +92,16 @@ public sealed class StationGuestLedgerTests
             new StationGuest(existingId, 3003, 0, 0),
         ]);
         var guests = Assert.IsType<Eve.Marshal.PyList>(await getGuests);
-        Assert.Equal(3, guests.Items.Count);
+        Assert.Equal(
+            [observerId, existingId],
+            guests.Items.Select(item => Assert.IsType<Eve.Marshal.PyInt>(
+                Assert.IsType<Eve.Marshal.PyTuple>(item).Items[0]).Value).ToArray());
 
         await hook.OnCharacterEnteredAsync(joiningSession, joiningId, CancellationToken.None);
         hook.OnLocationChanged(leavingSession, stationId, 0);
-        Assert.Equal(
-            ["OnCharNowInStation", "OnCharNoLongerInStation"],
-            observerSink.Sent.Select(NotificationName));
-        Assert.Equal([joiningId, leavingId], observerSink.Sent.Select(StationGuestCharacterId));
+        Assert.Equal(notifications, observerSink.Sent.Select(NotificationName));
+        long[] notifiedGuests = previouslyListed ? [joiningId, leavingId] : [joiningId];
+        Assert.Equal(notifiedGuests, observerSink.Sent.Select(StationGuestCharacterId));
 
         Assert.False(ledger.TryRecordGuestJoined(observer, stationId, observerId));
         Assert.False(ledger.TryRecordGuestJoined(observer, stationId, joiningId));
@@ -138,6 +142,9 @@ public sealed class StationGuestLedgerTests
         guest.Set("allianceid", new Eve.Marshal.PyInt(3001));
         guest.Set("warfactionid", new Eve.Marshal.PyInt(4001));
         sessions.Enter(guestId, guest);
+        hook.OnLocationChanged(guest, stationId, 0);
+        Assert.Empty(stationObserverSinks[0].Sent);
+        Assert.Empty(stationObserverSinks[1].Sent);
         await hook.OnCharacterEnteredAsync(guest, guestId, CancellationToken.None);
         await hook.OnCharacterEnteredAsync(guest, guestId, CancellationToken.None);
 

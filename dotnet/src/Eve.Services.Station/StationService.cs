@@ -103,18 +103,21 @@ public sealed partial class StationService(StationCatalog stations, PgCharacterS
             return new PyList([]);
 
         using var guestSeed = beginObserverGuestLedgerSeed?.Invoke(call.Session, stationId);
-        void SeedIfStillAtStation(IEnumerable<long> guestIds)
+        IReadOnlySet<long>? SeedIfStillAtStation(IEnumerable<long> guestIds)
         {
             if (guestSeed is not null &&
                 (call.Session.GetInt("stationid") ?? call.Session.GetInt("stationID") ?? 0) == stationId)
-                guestSeed.Complete(guestIds.Where(id => id > 0).ToHashSet());
+                return guestSeed.Complete(guestIds.Where(id => id > 0).ToHashSet());
+            return null;
         }
 
         if (getStationGuests is { } readGuests)
         {
             var snapshot = await readGuests(stationId, call.Cancellation);
-            SeedIfStillAtStation(snapshot.Select(guest => guest.CharacterId));
-            return new PyList([.. snapshot.Select(guest => (PyValue)Py.Tuple(
+            var snapshotGuestIds = SeedIfStillAtStation(snapshot.Select(guest => guest.CharacterId));
+            return new PyList([.. snapshot
+                .Where(guest => snapshotGuestIds is null || snapshotGuestIds.Contains(guest.CharacterId))
+                .Select(guest => (PyValue)Py.Tuple(
                 new PyInt(guest.CharacterId),
                 new PyInt(guest.CorporationId),
                 new PyInt(guest.AllianceId),
@@ -134,8 +137,9 @@ public sealed partial class StationService(StationCatalog stations, PgCharacterS
             .Where(character => character.StationId == stationId)
             .OrderBy(character => character.Id)
             .ToArray();
-        SeedIfStillAtStation(guests.Select(character => character.Id));
+        var currentGuestIds = SeedIfStillAtStation(guests.Select(character => character.Id));
         return new PyList([.. guests
+            .Where(character => currentGuestIds is null || currentGuestIds.Contains(character.Id))
             .Select(character => (PyValue)Py.Tuple(
                 new PyInt(character.Id),
                 new PyInt(character.CorporationId),

@@ -24,20 +24,21 @@ public sealed class StationGuestLedger
 
     public sealed class SnapshotSeed : IDisposable
     {
-        private readonly Action<IReadOnlySet<long>> _complete;
+        private readonly Func<IReadOnlySet<long>, IReadOnlySet<long>?> _complete;
         private readonly Action _cancel;
         private int _finished;
 
-        internal SnapshotSeed(Action<IReadOnlySet<long>> complete, Action cancel)
+        internal SnapshotSeed(Func<IReadOnlySet<long>, IReadOnlySet<long>?> complete, Action cancel)
         {
             _complete = complete;
             _cancel = cancel;
         }
 
-        public void Complete(IReadOnlySet<long> guestCharacterIds)
+        public IReadOnlySet<long>? Complete(IReadOnlySet<long> guestCharacterIds)
         {
-            if (Interlocked.Exchange(ref _finished, 1) == 0)
-                _complete(guestCharacterIds);
+            return Interlocked.Exchange(ref _finished, 1) == 0
+                ? _complete(guestCharacterIds)
+                : null;
         }
 
         public void Dispose()
@@ -105,15 +106,14 @@ public sealed class StationGuestLedger
         lock (entry)
         {
             ResetForLocation(entry, locationId);
-            if (!entry.GuestCharacterIds.Remove(guestCharacterId))
-                return false;
-
+            // A departure can race the first snapshot before this observer's ledger is seeded.
+            var wasListed = entry.GuestCharacterIds.Remove(guestCharacterId);
             RecordDelta(entry, guestCharacterId, joined: false);
-            return true;
+            return wasListed;
         }
     }
 
-    private static void CompleteSnapshot(
+    private static IReadOnlySet<long>? CompleteSnapshot(
         Entry entry,
         long locationId,
         long generation,
@@ -127,22 +127,23 @@ public sealed class StationGuestLedger
             if (entry.LocationId != locationId ||
                 entry.Generation != generation ||
                 !entry.PendingSeeds.Remove(seedId))
-                return;
+                return null;
 
-            entry.GuestCharacterIds.Clear();
-            entry.GuestCharacterIds.UnionWith(guests);
             // Replay transitions observed after this snapshot began over its older result.
             foreach (var (characterId, delta) in entry.Deltas)
             {
                 if (delta.Revision <= revision)
                     continue;
                 if (delta.Joined)
-                    entry.GuestCharacterIds.Add(characterId);
+                    guests.Add(characterId);
                 else
-                    entry.GuestCharacterIds.Remove(characterId);
+                    guests.Remove(characterId);
             }
 
+            entry.GuestCharacterIds.Clear();
+            entry.GuestCharacterIds.UnionWith(guests);
             ClearPendingDeltasWhenIdle(entry);
+            return guests;
         }
     }
 

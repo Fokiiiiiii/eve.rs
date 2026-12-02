@@ -83,6 +83,39 @@ public sealed class JumpCloneServiceTests
         Assert.Equal(1249.99m, store.Fee);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Clone_jump_notifies_location_observer_after_the_session_moves(bool toStructure)
+    {
+        var destination = toStructure ? 9_000_000_000_000L : 200L;
+        var store = new SettlingStore { TargetLocation = destination, TargetKind = toStructure ? "structure" : "station" };
+        (long StationId, long StructureId)? observedLocation = null;
+        var link = new JumpCloneSpaceLink
+        {
+            Space = new CloneSpace(),
+            DockedLocationChanged = (session, previousStationId, previousStructureId) =>
+            {
+                Assert.Equal(toStructure ? null : destination, session.GetInt("stationid"));
+                Assert.Equal(toStructure ? destination : null, session.GetInt("structureid"));
+                Assert.Equal(toStructure ? 300L : destination, session.GetInt("locationid"));
+                observedLocation = (previousStationId, previousStructureId);
+            },
+        };
+        var service = new JumpCloneService(() => 1_700_000_000_000, store, link);
+        var session = new ClientSession(new Sink()) { SessionId = 1, CharacterId = 42 };
+        session.Set("stationid", new PyLong(100));
+
+        await ((IService)service).CallAsync(new ServiceCall
+        {
+            Session = session,
+            Method = "CloneJump",
+            Args = [new PyLong(destination), new PyLong(900), new PyReal(900_000), PyBool.True],
+        });
+
+        Assert.Equal((100L, 0L), observedLocation!.Value);
+    }
+
     [Fact]
     public async Task Successful_ship_clone_jump_sends_one_empty_transition_notice_after_settlement()
     {
@@ -210,7 +243,8 @@ public sealed class JumpCloneServiceTests
         {
             (Fee, OwnerCorporationId, OriginLocationKind) = (fee, ownerCorporationId, originLocationKind);
             JumpCommitted = Refusal is null;
-            return ValueTask.FromResult(new CloneJumpResult(Refusal, 200, 300, 400, 500));
+            return ValueTask.FromResult(new CloneJumpResult(Refusal, 200, 300, 400, 500,
+                StructureId: TargetKind == "structure" ? TargetLocation : 0));
         }
     }
 

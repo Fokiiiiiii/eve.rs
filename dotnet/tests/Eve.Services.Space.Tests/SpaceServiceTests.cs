@@ -1413,6 +1413,34 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Disconnect_after_repeated_station_visits_checks_structure_control_once()
+    {
+        using var timers = CooldownElapsedTimers();
+        var (rig, _, session) = await DockedAsync(localTimers: timers);
+        await using var cleanup = rig;
+        for (var visit = 0; visit < 3; visit++)
+        {
+            await InSpaceAsync(rig, session);
+            rig.Space.Transitions.EndSessionChange((ulong)session.SessionId);
+            await rig.Space.DockAsync(session, Rig.Station, CancellationToken.None);
+            rig.Sim.Say(new SimDocked((ulong)session.SessionId, Rig.Station, SimCondition.Full));
+            await rig.Space.QuiesceAsync();
+            Assert.Equal(Rig.Station, session.GetInt("stationid"));
+            rig.Space.Transitions.EndSessionChange((ulong)session.SessionId);
+        }
+
+        var checks = 0;
+        rig.Space.StructureControlLeavingAsync = (_, disconnected, _) =>
+        {
+            if (disconnected) Interlocked.Increment(ref checks);
+            return ValueTask.CompletedTask;
+        };
+        session.Close();
+        await rig.Space.QuiesceAsync();
+        Assert.Equal(1, checks);
+    }
+
+    [PgFact]
     public async Task A_pilot_that_docks_is_reported_to_the_mission_runtime_with_the_station_it_docked_at()
     {
         using var timers = CooldownElapsedTimers();
@@ -1545,6 +1573,40 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task A_refused_structure_undock_restores_the_structure_and_can_be_retried()
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var _ = rig;
+        const long structureId = 1_000_000_000_004;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetStructureAsync(connection, transaction, character.CharacterId, structureId);
+            await rig.Items.MoveAsync(connection, transaction, character.ShipId, structureId, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+        session.Set("stationid", PyNone.Instance);
+        session.Set("structureid", new PyLong(structureId));
+        rig.Sim.EnterAnswer = "UNKNOWN_STRUCTURE";
+
+        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Space.UndockStructureAsync(session, structureId, character.ShipId, CancellationToken.None));
+
+        var restoredShip = (await rig.Items.GetAsync(character.ShipId))!;
+        Assert.Equal((structureId, ItemFlags.Hangar), (restoredShip.LocationId, restoredShip.Flag));
+        Assert.Equal(structureId, (await rig.Characters.GetAsync(character.CharacterId))!.StructureId);
+        Assert.Equal(structureId, session.GetInt("structureid"));
+        Assert.False(rig.Space.IsInSpace(session));
+
+        rig.Sim.EnterAnswer = null;
+        await rig.Space.UndockStructureAsync(session, structureId, character.ShipId, CancellationToken.None);
+
+        Assert.Null((await rig.Characters.GetAsync(character.CharacterId))!.StructureId);
+        Assert.Null(session.GetInt("structureid"));
+        Assert.True(rig.Space.IsInSpace(session));
+    }
+
+    [PgFact]
     public async Task A_ship_in_space_does_not_undock_again()
     {
         var (rig, _, session) = await DockedAsync();
@@ -1610,6 +1672,63 @@ public class SpaceServiceTests
         Assert.True(rig.Space.IsInSpace(session));
         Assert.Null(session.GetInt("stationid"));
         Assert.Equal(1, inspections);
+    }
+
+    [PgFact]
+    public async Task A_refused_undock_does_not_settle_contraband()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var binding = await rig.BindShipAsync(session);
+        long cargo;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            cargo = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(3721, character.CharacterId, character.ShipId, Eve.Inventory.ItemFlags.Cargo));
+            await transaction.CommitAsync();
+        }
+        var penalties = 0;
+        rig.Space.ApplyContrabandPenaltyAsync = (_, _, _, _) =>
+        {
+            penalties++;
+            return Task.FromResult<Eve.Services.Space.ContrabandPenalty?>(null);
+        };
+        rig.Sim.EnterAnswer = "test refusal";
+
+        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.ShipCallAsync(session, "Undock", binding, new PyLong(character.ShipId), PyBool.True));
+
+        Assert.Equal(0, penalties);
+        Assert.Equal(Rig.Station, session.GetInt("stationid"));
+        var ship = (await rig.Items.GetAsync(character.ShipId))!;
+        Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (ship.LocationId, ship.Flag));
+        Assert.NotNull(await rig.Items.GetAsync(cargo));
+    }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Contraband_penalty_failure_does_not_fail_a_committed_undock(bool cancelled)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var binding = await rig.BindShipAsync(session);
+        Exception failure = cancelled
+            ? new OperationCanceledException("settlement cancelled")
+            : new InvalidOperationException("settlement failed");
+        rig.Space.ApplyContrabandPenaltyAsync = (_, _, _, _) =>
+            Task.FromException<Eve.Services.Space.ContrabandPenalty?>(failure);
+
+        var answer = await rig.ShipCallAsync(session, "Undock", binding, new PyLong(character.ShipId), PyBool.True);
+
+        Assert.Equal(PyNone.Instance, answer);
+        Assert.True(rig.Space.IsInSpace(session));
+        Assert.Null(session.GetInt("stationid"));
+        var ship = (await rig.Items.GetAsync(character.ShipId))!;
+        Assert.Equal((session.GetInt("solarsystemid"), Eve.Inventory.ItemFlags.InSpace), (ship.LocationId, ship.Flag));
     }
 
     [PgFact]

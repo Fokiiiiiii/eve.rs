@@ -4,8 +4,8 @@ using Npgsql;
 
 namespace Eve.Wormholes;
 
-/// <summary>A connection that opened (<see cref="Opened"/> set) or collapsed (<see cref="Opened"/> null): the host places or removes its two ends.</summary>
-public sealed record WormholeChange(long ConnectionId, StoredConnection? Opened);
+/// <summary>A connection that opened or collapsed; the relevant stored row carries its two solar-system locations.</summary>
+public sealed record WormholeChange(long ConnectionId, StoredConnection? Opened, StoredConnection? Collapsed = null);
 
 /// <summary>The payload of a connection's expiry job: the connection and its seed (the seed decides the replacement of a static).</summary>
 public sealed record ExpireJob(long ConnectionId, ulong Seed);
@@ -221,7 +221,7 @@ public sealed class WormholeJobs
         await _store.UpdateAsync(connection, transaction, stored with { Active = false }, cancellationToken);
         foreach (var age in new[] { 1, 2, 3 })
             await _scheduler.CancelAsync(connection, transaction, SlimStateKind, SlimStateKey(stored.Id, age), cancellationToken);
-        await RaiseAsync(new WormholeChange(stored.Id, null), sink, cancellationToken);
+        await RaiseAsync(new WormholeChange(stored.Id, null, stored), sink, cancellationToken);
         if (!stored.IsStatic)
         {
             return;

@@ -54,6 +54,8 @@ public sealed partial class CharacterShips
     /// <summary>The type of the capsule (<c>Capsule</c>) a pilot is left in when the ship is destroyed.</summary>
     public const int CapsuleTypeId = 670;
 
+    public const int CapsuleGroupId = 29;
+
     /// <summary>
     /// The character's active ship, in space, is destroyed: what it held is dropped into a wreck or destroyed by the rules of the reference
     /// (<see cref="DeathOutcome"/>, decided by <paramref name="seed"/>), the ship is gone, and the character is in a capsule where the ship was.
@@ -337,7 +339,7 @@ public sealed partial class CharacterShips
     /// and what is left in space is the pilot's corpse (a space item of <paramref name="corpseTypeId"/> named <paramref name="corpseName"/>) where the capsule was.
     /// Null when the ship is not the character's capsule in space. A port of what <c>destroySessionCapsuleToHomeStation</c> of EVE.js does to the items.
     /// </summary>
-    public async Task<PodDeath?> DestroyCapsuleAsync(
+    public Task<PodDeath?> DestroyCapsuleAsync(
         long characterId,
         long capsuleId,
         int? corpseTypeId,
@@ -345,19 +347,60 @@ public sealed partial class CharacterShips
         int rookieShipTypeId,
         HomePlace home,
         CancellationToken cancellationToken = default,
+        RunSpaceItemScope? runSpaceScope = null) =>
+        DestroyCapsuleCoreAsync(characterId, capsuleId, rookieShipTypeId, home, cancellationToken,
+            corpseTypeId: corpseTypeId, corpseName: corpseName, runSpaceScope: runSpaceScope);
+
+    /// <summary>Destroys a docked capsule and wakes the character at the verified home station or structure.</summary>
+    public Task<PodDeath?> DestroyDockedCapsuleAsync(
+        long characterId,
+        long capsuleId,
+        long dockedLocationId,
+        int rookieShipTypeId,
+        HomePlace home,
+        long expectedHomeStationId,
+        CancellationToken cancellationToken = default) =>
+        DestroyCapsuleCoreAsync(characterId, capsuleId, rookieShipTypeId, home, cancellationToken,
+            dockedLocationId: dockedLocationId, expectedHomeStationId: expectedHomeStationId);
+
+    private async Task<PodDeath?> DestroyCapsuleCoreAsync(
+        long characterId,
+        long capsuleId,
+        int rookieShipTypeId,
+        HomePlace home,
+        CancellationToken cancellationToken,
+        long? dockedLocationId = null,
+        long? expectedHomeStationId = null,
+        int? corpseTypeId = null,
+        string corpseName = "",
         RunSpaceItemScope? runSpaceScope = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
-        var character = await characters.GetAsync(characterId, cancellationToken);
         if (training is not null)
             await CharacterTraining.LockAsync(connection, transaction, characterId, cancellationToken);
+        var character = dockedLocationId is null
+            ? await characters.GetAsync(characterId, cancellationToken)
+            : await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken);
         var capsule = await items.LockAndGetAsync(connection, transaction, capsuleId, cancellationToken);
-        if (character is null || character.ShipId != capsuleId
-            || capsule is null || capsule.OwnerId != characterId || capsule.TypeId != CapsuleTypeId
-            || capsule.LocationId != character.SolarSystemId || capsule.Flag != InSpaceFlag)
+        if (character is null || character.ShipId != capsuleId || capsule is null || capsule.OwnerId != characterId)
+        {
+            return null;
+        }
+        if (dockedLocationId is { } dockedId)
+        {
+            if (dockedId <= 0 || dockedId == home.StationId || HangarLocationOf(character) != dockedId
+                || character.HomeStationId != expectedHomeStationId
+                || capsule.LocationId != dockedId || capsule.Flag != ItemFlags.Hangar
+                || !capsule.Singleton || capsule.Quantity != 1)
+                return null;
+            await statics.EnsureTypesAsync([capsule.TypeId], cancellationToken);
+            if (statics.Type(capsule.TypeId)?.GroupId != CapsuleGroupId)
+                return null;
+        }
+        else if (capsule.TypeId != CapsuleTypeId || capsule.LocationId != character.SolarSystemId || capsule.Flag != InSpaceFlag)
         {
             return null;
         }
@@ -387,6 +430,7 @@ public sealed partial class CharacterShips
                 RunSpaceProvenance = provenance,
             };
         }
+
         var implantsInCharacter = await items.InContainerAsync(connection, transaction, characterId, cancellationToken);
         var implantCandidates = implantsInCharacter
             .Where(item => item.OwnerId == characterId && item.LocationId == characterId && item.Flag == PilotAugmentations.ImplantFlag)
@@ -417,7 +461,7 @@ public sealed partial class CharacterShips
         }
         // a pod holds nothing, and what somehow is in it is destroyed rather than left where it is about to vanish
         var held = new List<Item>();
-        foreach (var item in await items.InContainerAsync(capsule.Id, cancellationToken))
+        foreach (var item in await items.InContainerAsync(connection, transaction, capsule.Id, cancellationToken))
         {
             await items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
             await modules.SetAsync(connection, transaction, item.Id, ItemState.Offline, cancellationToken);
@@ -435,22 +479,24 @@ public sealed partial class CharacterShips
             fitted.Add(new Item(moduleId, module.TypeId, characterId, shipId, module.Flag, 1, true, null));
         }
         await characters.SetShipAsync(connection, transaction, characterId, shipId, cancellationToken);
-        await characters.SetStationAsync(connection, transaction, characterId, home.StationId, cancellationToken);
         if (home.IsStructure)
             await characters.SetStructureAsync(connection, transaction, characterId, home.StationId, cancellationToken);
+        else
+            await characters.SetStationAsync(connection, transaction, characterId, home.StationId, cancellationToken);
         if (home.SolarSystemId != character.SolarSystemId)
         {
             await characters.SetLocationAsync(connection, transaction, characterId, home.SolarSystemId, home.ConstellationId, home.RegionId, cancellationToken);
         }
+        await modules.SetShipConditionAsync(connection, transaction, capsule.Id, ShipCondition.Full, cancellationToken);
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("capsule-destroyed", characterId, capsule.Id, shipId,
-                capsule.LocationId, InSpaceFlag, home.StationId, ItemFlags.Hangar), cancellationToken);
+                capsule.LocationId, capsule.Flag, home.StationId, ItemFlags.Hangar), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        await modules.SetShipConditionAsync(capsule.Id, ShipCondition.Full, cancellationToken);
         var woke = character with
         {
-            ShipId = shipId, StationId = home.StationId, SolarSystemId = home.SolarSystemId, ConstellationId = home.ConstellationId, RegionId = home.RegionId,
+            ShipId = shipId, StationId = home.IsStructure ? character.StationId : home.StationId,
+            SolarSystemId = home.SolarSystemId, ConstellationId = home.ConstellationId, RegionId = home.RegionId,
             StructureId = home.IsStructure ? home.StationId : null,
         };
         return new PodDeath(capsule, corpse, woke, ship, fitted, held, destroyedImplants) { Training = trainingUpdate };

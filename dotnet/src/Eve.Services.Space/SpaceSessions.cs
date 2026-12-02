@@ -1010,7 +1010,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     _log?.Invoke($"space login for character {characterId}: the squadrons in space could not be taken up: {error.Message}");
                 }
             }
-            session.Closed += () => OnSessionClosed(session);
+            WatchPilotSession(session);
             await spaceItems.RemoveAsync(snapshot.Ship.Id, cancellationToken);
             if (combatLogoffGate is not null)
                 _ejectedShips.TryRemove(snapshot.Ship.Id, out _);
@@ -1733,7 +1733,13 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     private void StartShipSessionChange(ulong sessionId) => _transitions.StartSessionChange(sessionId);
 
-    private void OnSessionClosed(ClientSession session) => Background(() => OnSessionClosedAsync(session));
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, SpaceSessions> _watchedPilotSessions = new();
+
+    private void WatchPilotSession(ClientSession session)
+    {
+        if (_watchedPilotSessions.TryAdd(session, this))
+            session.Closed += () => Background(() => OnSessionClosedAsync(session));
+    }
 
     private async Task<bool> SaveSpaceStateAsync(
         Pilot pilot,

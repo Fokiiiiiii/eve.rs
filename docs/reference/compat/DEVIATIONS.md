@@ -5819,7 +5819,7 @@ The security review records caller and target scope, input bounds, and cost for 
 
 ## Insurance contract scan budget (2026-10-22)
 
-`insuranceSvc.GetContracts` reads the persisted insurance contract map before applying owner, activity, and ship filters, so it costs 10 weighted per-session RPC units. The result shape and complete owner contract set remain unchanged. `Insurance_contract_scans_use_the_named_per_session_budget` verifies a second call is refused before the provider runs.
+`insuranceSvc.GetContracts` filters contracts by owner ID and owner kind in PostgreSQL, then applies the existing activity and ship filters. Its dispatch cost remains 10 weighted per-session RPC units. `Insurance_contract_scans_use_the_named_per_session_budget` verifies a second call is refused before the provider runs.
 
 
 ## Corporation station bind budget (2026-10-22)

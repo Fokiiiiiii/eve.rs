@@ -47,6 +47,7 @@ internal sealed partial class CharacterServicesComposition
         corporationSchema = Env("EVE_CORPORATIONS_SCHEMA", Eve.Corporations.CorporationStore.DefaultSchema);
         await Eve.Corporations.CorporationStore.MigrateAsync(source, corporationSchema);
         await Eve.Corporations.CorporationOfficeStore.MigrateAsync(source, corporationSchema);
+        corporationOfficeStore = new Eve.Corporations.CorporationOfficeStore(source, corporationSchema);
     }
 
     async Task SetCorporationBlueprintLockAsync(
@@ -268,7 +269,6 @@ internal sealed partial class CharacterServicesComposition
 
     private async Task CorporationOffices()
     {
-        corporationOfficeStore = new Eve.Corporations.CorporationOfficeStore(source, corporationSchema);
         var structureOffices = new StructureOfficeSites(source, structureStore, structureDirectoryReadModel, structureAssetSafetyReadModel, foundations.Scheduler);
         officeManager = new Eve.Services.Corporations.OfficeManagerService(
             corporationOfficeStore, corporations, characters, items,

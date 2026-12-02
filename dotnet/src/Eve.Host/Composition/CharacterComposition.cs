@@ -238,13 +238,13 @@ internal sealed partial class CharacterServicesComposition
         lpStorePurchases = new Eve.Services.Wallet.LpStorePurchases(source, walletSchema, economyWallets, loyaltyPoints, items,
             (typeId, token) => itemTypes.GetAsync(typeId, token), lpStoreCache);
         loyaltyAnnouncer = new LoyaltyPointAnnouncer(loyaltyPoints, characterSessions);
-        insuranceReadModel = new PersistenceInsuranceReadModel(mailStore, itemTypes);
+        insuranceReadModel = new PersistenceInsuranceReadModel(source, mailStore, itemTypes);
         insuranceWriteModel = new PersistenceInsuranceWriteModel(
             source, items, mailStore, mailStoreOwner.Fence, economyWallets, insuranceReadModel,
             (recipientId, shipId, amount, defaultPayout, lossId, token) =>
                 mailSendWriter.WriteInsurancePayoutNotificationAsync(
                     recipientId, shipId, amount, defaultPayout, lossId, token),
-            now);
+            now, corporationOfficeStore);
         items.ShipInsuranceInvalidator = insuranceWriteModel;
         await insuranceWriteModel.MigrateLegacyRowsAsync();
         InsuranceSettlementJob.Register(foundations.Scheduler, insuranceWriteModel.SettleDurableLossAsync);

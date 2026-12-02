@@ -1,3 +1,5 @@
+using System.Reflection;
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
@@ -7,6 +9,39 @@ namespace Eve.Services.Core.Tests;
 public sealed class InsuranceServiceTests
 {
     private const long NowUnixMs = 1_800_000_000_000;
+
+    [Fact]
+    public async Task Released_insurance_monikers_do_not_accumulate_session_close_callbacks()
+    {
+        var service = Create(new FakeInsuranceReadModel());
+        var session = new ClientSession { SessionId = 17 };
+        var registry = new ServiceRegistry();
+        var closed = typeof(ClientSession).GetField(nameof(ClientSession.Closed),
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        int CallbackCount() => (closed.GetValue(session) as Action)?.GetInvocationList().Length ?? 0;
+
+        async Task<(string Oid, long RefId)> Bind()
+        {
+            var reply = Assert.IsType<PyTuple>(await service.CallAsync(Call(session, "MachoBindObject")));
+            var binding = Assert.IsType<PySubStruct>(reply.Items[0]);
+            Assert.True(BoundObjects.TryRegistration(binding, out var registration));
+            registry.RegisterBoundObjectForSession(registration.Oid, service, session, registration.RefId);
+            return (registration.Oid, Assert.IsType<PyLong>(registration.RefId).Value);
+        }
+
+        var live = await Bind();
+        for (var i = 0; i < 10; i++)
+        {
+            var released = await Bind();
+            Assert.True(await registry.UnregisterBoundObjectAsync(released.Oid, session, released.RefId));
+        }
+        Assert.Equal(1, CallbackCount());
+        var read = new ServiceCall { Session = session, Method = "GetContracts", Args = [], BoundObjectId = live.Oid };
+        Assert.IsType<PyList>(await service.CallAsync(read));
+        session.Close();
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(read).AsTask());
+        Assert.Equal("UnMachoDestination", error.Error.UserErrorMessage);
+    }
 
     [Fact]
     public async Task Service_exposes_read_and_write_reference_calls()

@@ -3,6 +3,8 @@ using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.Core;
+using Eve.Wallet;
 using Npgsql;
 using Xunit;
 
@@ -10,6 +12,75 @@ namespace Eve.Host.Tests;
 
 public sealed partial class CharacterHostTests
 {
+    [PgFact]
+    public async Task Corporate_insurance_accepts_local_office_hulls_and_uses_the_purchase_wallet_for_payout()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        const long corporation = CharacterHostRigCorporation;
+        const int walletKey = 1001;
+        const int hullType = 587;
+        const decimal openingBalance = 1_000_000m;
+        var character = await rig.CreateCharacterAsync();
+        await rig.AddCorporationMemberAsync(character);
+        var roles = CorporationRoles.Accountant | CorporationRoles.WalletTakeRole(walletKey);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var command = new NpgsqlCommand($"""
+            UPDATE {rig.CorporationsSchema}.members SET roles = @roles WHERE character_id = @character;
+            INSERT INTO {rig.WalletSchema}.balances (owner_id, account_key, isk, plex)
+            VALUES (@corporation, 1000, 0, 0), (@corporation, @walletKey, @openingBalance, 0)
+            ON CONFLICT (owner_id, account_key) DO UPDATE SET isk = EXCLUDED.isk;
+            """, connection))
+        {
+            command.Parameters.AddWithValue("character", character);
+            command.Parameters.AddWithValue("roles", roles);
+            command.Parameters.AddWithValue("corporation", corporation);
+            command.Parameters.AddWithValue("walletKey", walletKey);
+            command.Parameters.AddWithValue("openingBalance", openingBalance);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var folder = await rig.AddCorporationOfficeAsync(corporation);
+        var office = Assert.IsType<CorporationOffice>(await new CorporationOfficeStore(rig.Source, rig.CorporationsSchema)
+            .ActiveAtStationAsync(corporation, rig.Station));
+        var directHull = await GiveItemAsync(rig, corporation, hullType, rig.Station, ItemFlags.CorpSAG1, true);
+        var folderHull = await GiveItemAsync(rig, corporation, hullType, folder, ItemFlags.CorpSAG1, true);
+        var officeHull = await GiveItemAsync(rig, corporation, hullType, office.OfficeId, ItemFlags.CorpSAG1, true);
+        var nestedHull = await GiveItemAsync(rig, corporation, hullType, folderHull, ItemFlags.CorpSAG1, true);
+        var session = new ClientSession { SessionId = character, CharacterId = character };
+        session.Set("corpid", new PyLong(corporation));
+        session.Set("corprole", new PyLong(roles));
+        session.Set("stationid", new PyLong(rig.Station));
+        var registry = rig.Registry.Lookup("corpRegistry")!;
+        Task<PyValue> Call(IService service, string method, params PyValue[] args) =>
+            service.CallAsync(new ServiceCall { Session = session, Method = method, Args = args }).AsTask();
+        await Call(registry, "SetAccountKey", new PyInt(walletKey));
+        var insurance = Assert.IsType<InsuranceService>(rig.Registry.Lookup("insuranceSvc"));
+        var price = JsSemantics.ToNumber(await Call(insurance, "GetInsurancePrice", new PyInt(hullType)));
+        var quote = Assert.Single(InsuranceQuotes.ForFullPayoutValue(checked((long)Math.Round(price * 100))),
+            quote => quote.FractionPercent == 50);
+        Task<PyValue> Purchase(long hull) =>
+            Call(insurance, "InsureShip", new PyLong(hull), new PyReal(quote.PremiumCents / 100d), PyBool.True);
+
+        foreach (var hull in new[] { directHull, folderHull, officeHull })
+            Assert.Same(PyNone.Instance, await Purchase(hull));
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => Purchase(nestedHull));
+        Assert.Equal("InsCouldNotFindItem", error.Error.UserErrorMessage);
+        Assert.Equal(3, Assert.IsType<PyList>(await Call(insurance, "GetContracts", new PyInt(1))).Items.Count);
+        Assert.Same(PyNone.Instance, await Call(insurance, "UnInsureShip", new PyLong(officeHull)));
+
+        await Call(registry, "SetAccountKey", new PyInt(1000));
+        var wallets = new WalletTransactions(rig.Source, rig.WalletSchema);
+        var afterPremiums = openingBalance - 3 * quote.PremiumCents / 100m;
+        Assert.Equal(afterPremiums, await wallets.AccountBalanceAsync(new WalletAccount(corporation, walletKey)));
+        var settlement = await insurance.SettleShipLossAsync(
+            new(folderHull, folderHull, Py.FileTimeFromUnixMs(rig.NowUnixMs), false, character, corporation, hullType),
+            CancellationToken.None);
+        Assert.Equal((InsuranceMutationStatus.Applied, quote.PayoutCents), (settlement.Status, settlement.AmountCents));
+        Assert.Equal(afterPremiums + quote.PayoutCents / 100m,
+            await wallets.AccountBalanceAsync(new WalletAccount(corporation, walletKey)));
+        Assert.Equal(0m, await wallets.AccountBalanceAsync(new WalletAccount(corporation)));
+    }
+
     [PgFact]
     public async Task Npc_office_inventory_lists_and_moves_division_items_and_notifies_only_allowed_observers()
     {

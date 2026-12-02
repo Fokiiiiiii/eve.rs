@@ -115,7 +115,7 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, _prefix);
         await PgItemStore.MigrateAsync(source, Schema("EVE_INVENTORY_SCHEMA"));
         var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
-        var reads = new PersistenceInsuranceReadModel(store, new ItemTypeCatalog(new SdeReader(source)));
+        var reads = new PersistenceInsuranceReadModel(source, store, new ItemTypeCatalog(new SdeReader(source)));
         var writer = new PersistenceInsuranceWriteModel(source, items, store, owner.Fence,
             new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA")), reads, (_, _, _, _, _, _) => Task.CompletedTask, () => 1);
         items.ShipInsuranceInvalidator = writer;
@@ -145,6 +145,15 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         var contracts = await reads.GetContractsAsync(100, InsuranceOwnerKind.Character, CancellationToken.None);
         Assert.Equal(2, contracts.Count);
         Assert.All(contracts, contract => Assert.Equal("void", contract.Status));
+        Assert.Equal(first, (await reads.GetContractForShipAsync(first, CancellationToken.None))?.ShipId);
+        Assert.Null(await reads.GetContractForShipAsync(long.MaxValue, CancellationToken.None));
+        Assert.Empty(await reads.GetContractsAsync(100, InsuranceOwnerKind.Corporation, CancellationToken.None));
+        Assert.Empty(await reads.GetContractsAsync(101, InsuranceOwnerKind.Character, CancellationToken.None));
+        await using (var index = source.CreateCommand("SELECT to_regclass($1) IS NOT NULL"))
+        {
+            index.Parameters.AddWithValue($"{store.Schema}.insurance_contracts_owner");
+            Assert.Equal(true, await index.ExecuteScalarAsync());
+        }
         await writer.MigrateLegacyRowsAsync();
         var replay = await writer.SettleShipLossAsync(new(19, 19, 1, false, 100, 0), CancellationToken.None);
         Assert.Equal((InsuranceMutationStatus.AlreadyApplied, 12L), (replay.Status, replay.AmountCents));
@@ -169,7 +178,7 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, _prefix);
         var time = 100_000L;
         var loss = new ShipLoss(100, 200, 587, ShipLossCause.Npc, 300, 0);
-        var reads = new PersistenceInsuranceReadModel(store, new ItemTypeCatalog(new SdeReader(source)));
+        var reads = new PersistenceInsuranceReadModel(source, store, new ItemTypeCatalog(new SdeReader(source)));
         var notified = 0;
         var writer = new PersistenceInsuranceWriteModel(source, new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA")),
             store, owner.Fence, new WalletTransactions(source, walletSchema), reads, (_, _, _, _, _, _) =>
@@ -337,6 +346,11 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         Assert.Equal(InsuranceMutationStatus.Applied, settlement.Status);
         Assert.Equal(payoutQuote.PayoutCents, settlement.AmountCents);
         Assert.Equal(walletBeforeLoss + settlement.AmountCents / 100m, (await walletStore.GetAsync(characterId))!.Isk);
+        var journal = await new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA")).JournalAsync(characterId);
+        Assert.Contains(journal, entry => entry is { RefTypeId: 19, Reason: "Insurance premium" } &&
+            entry.Amount == -payoutQuote.PremiumCents / 100m);
+        Assert.Contains(journal, entry => entry is { RefTypeId: 19, Reason: "Insurance payout" } &&
+            entry.Amount == payoutQuote.PayoutCents / 100m);
 
         var notificationMgr = _host.Registry.Lookup("notificationMgr")
             ?? throw new InvalidOperationException("notificationMgr is not registered");

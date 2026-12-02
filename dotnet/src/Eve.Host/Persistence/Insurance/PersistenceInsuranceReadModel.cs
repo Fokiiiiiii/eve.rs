@@ -1,42 +1,18 @@
-using System.Net;
-using System.Net.Sockets;
-using Eve.Characters;
-using Eve.Data;
-using Eve.Host;
-using Eve.Identity;
-using Eve.Dogma;
-using Eve.Fitting;
-using Eve.GameStore;
-using System.Text.Json;
+using System.Globalization;
 using System.Text.Json.Nodes;
+using Eve.GameStore;
 using Eve.Inventory;
-using Eve.Ships;
-using Eve.Marshal;
-using Eve.Npc;
-using Eve.Sde;
-using Eve.Skills;
-using Eve.Universe;
-using Eve.Wallet;
-using Npgsql;
-using Sentry;
-using Eve.Services;
-using Eve.Services.CharacterSelect;
 using Eve.Services.Core;
-using Eve.Services.Dogma;
-using Eve.Services.Inventory;
-using Eve.Services.CharacterInfo;
-using Eve.Services.Skills;
-using Eve.Services.Slash;
-using Eve.Services.Space;
-using Eve.Space;
-using Eve.Services.Station;
-using Eve.Services.Wallet;
-using static Eve.Host.HostConfiguration;
+using Npgsql;
+using static Eve.Host.PersistenceInsuranceWriteModel;
 
 namespace Eve.Host;
 
-sealed class PersistenceInsuranceReadModel(PersistenceStore store, ItemTypeCatalog itemTypes) : Eve.Services.Core.IInsuranceReadModel
+sealed class PersistenceInsuranceReadModel(NpgsqlDataSource source, PersistenceStore store, ItemTypeCatalog itemTypes) : IInsuranceReadModel
 {
+    internal const string OwnerIdSql = "(doc->>'ownerID')";
+    internal const string CorporationOwnerSql = "(COALESCE(lower(doc->>'ownerKind') = 'corporation', false))";
+
     public async ValueTask<IReadOnlyDictionary<long, long>> GetInsurancePricesCentsAsync(
         IReadOnlyCollection<long> typeIds, CancellationToken cancellationToken)
     {
@@ -55,60 +31,62 @@ sealed class PersistenceInsuranceReadModel(PersistenceStore store, ItemTypeCatal
         return prices;
     }
 
-    public async ValueTask<IReadOnlyList<Eve.Services.Core.InsuranceContractSnapshot>> GetContractsAsync(
-        long ownerId, Eve.Services.Core.InsuranceOwnerKind ownerKind, CancellationToken cancellationToken)
+    public async ValueTask<IReadOnlyList<InsuranceContractSnapshot>> GetContractsAsync(
+        long ownerId, InsuranceOwnerKind ownerKind, CancellationToken cancellationToken)
     {
-        var state = await PersistenceReadHelpers.ReadOptionalTableAsync(store, "insuranceContracts", cancellationToken);
-        var rows = state["contractsByShipID"] as JsonObject;
-        if (rows is null)
-            return [];
-        var contracts = new List<Eve.Services.Core.InsuranceContractSnapshot>();
-        foreach (var (key, node) in rows)
+        await using var command = source.CreateCommand($"""
+            SELECT key, doc::text FROM "{store.Schema}"."{Table}"
+            WHERE {OwnerIdSql} = $1 AND {CorporationOwnerSql} = $2 AND starts_with(key, $3)
+            """);
+        command.Parameters.AddWithValue(ownerId.ToString(CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue(ownerKind == InsuranceOwnerKind.Corporation);
+        command.Parameters.AddWithValue(ContractPrefix);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var contracts = new List<InsuranceContractSnapshot>();
+        while (await reader.ReadAsync(cancellationToken))
         {
-            if (node is not JsonObject row)
-                continue;
-            var contract = Contract(row, LongKey(key));
-            if (contract is not null && contract.OwnerId == ownerId && contract.OwnerKind == ownerKind)
+            var key = reader.GetString(0);
+            long.TryParse(key.AsSpan(ContractPrefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var shipId);
+            if (JsonNode.Parse(reader.GetString(1)) is JsonObject row &&
+                Contract(row, shipId) is { } contract && contract.OwnerId == ownerId && contract.OwnerKind == ownerKind)
                 contracts.Add(contract);
         }
         return contracts;
     }
 
-    public async ValueTask<Eve.Services.Core.InsuranceContractSnapshot?> GetContractForShipAsync(
+    public async ValueTask<InsuranceContractSnapshot?> GetContractForShipAsync(
         long shipId, CancellationToken cancellationToken)
     {
-        var state = await PersistenceReadHelpers.ReadOptionalTableAsync(store, "insuranceContracts", cancellationToken);
-        return (state["contractsByShipID"] as JsonObject)?[shipId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is JsonObject row
+        await using var command = source.CreateCommand(
+            $"""SELECT doc::text FROM "{store.Schema}"."{Table}" WHERE key = $1""");
+        command.Parameters.AddWithValue(ContractKey(shipId));
+        return await command.ExecuteScalarAsync(cancellationToken) is string json && JsonNode.Parse(json) is JsonObject row
             ? Contract(row, shipId)
             : null;
     }
 
-    private static Eve.Services.Core.InsuranceContractSnapshot? Contract(JsonObject row, long fallbackShipId)
+    private static InsuranceContractSnapshot? Contract(JsonObject row, long fallbackShipId)
     {
         var shipId = Integer(row["shipID"]);
         if (shipId <= 0) shipId = fallbackShipId;
         var ownerKind = Text(row["ownerKind"]).Equals("corporation", StringComparison.OrdinalIgnoreCase)
-            ? Eve.Services.Core.InsuranceOwnerKind.Corporation
-            : Eve.Services.Core.InsuranceOwnerKind.Character;
+            ? InsuranceOwnerKind.Corporation
+            : InsuranceOwnerKind.Character;
         var ownerId = Integer(row["ownerID"]);
         var typeId = Integer(row["typeID"]);
         if (shipId <= 0 || ownerId <= 0 || typeId <= 0)
             return null;
-        return new Eve.Services.Core.InsuranceContractSnapshot(
+        return new InsuranceContractSnapshot(
             Integer(row["contractID"]), shipId, typeId, ownerId, ownerKind,
             Number(row["fraction"]), Integer(row["startDate"]), Integer(row["endDate"]),
             Text(row["status"]) is { Length: > 0 } status ? status : "active");
     }
 
     private static long Integer(JsonNode? value) =>
-        long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
-            System.Globalization.CultureInfo.InvariantCulture, out var integer) ? integer : 0;
-
-    private static long LongKey(string key) => Integer(JsonValue.Create(key));
+        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer) ? integer : 0;
 
     private static double Number(JsonNode? value) =>
-        double.TryParse(value?.ToString(), System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : 0;
+        double.TryParse(value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : 0;
 
     private static string Text(JsonNode? value) =>
         value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : "";

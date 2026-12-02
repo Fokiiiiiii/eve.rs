@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -34,7 +33,8 @@ public sealed record InsuranceActorSnapshot(
     long CorporationRoleMask,
     long StationId,
     long StructureId,
-    long SolarSystemId)
+    long SolarSystemId,
+    long CorporationWalletKey = 1000)
 {
     public bool IsDocked => StationId > 0 || StructureId > 0;
 }
@@ -275,7 +275,9 @@ private readonly IInsuranceWriteModel? _writeModel;
     private readonly IInsuranceReadModel _readModel;
     private readonly Func<long> _nowUnixMs;
     private readonly Func<long, long, CancellationToken, ValueTask<bool>>? _hasCorporationInsuranceRole;
-    private readonly ConcurrentDictionary<string, long> _boundSessions = new(StringComparer.Ordinal);
+    private readonly object _boundGate = new();
+    private readonly Dictionary<string, ClientSession> _boundSessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<ClientSession, HashSet<string>> _sessionBindings = [];
 
     public InsuranceService(
         IInsuranceReadModel readModel,
@@ -289,7 +291,47 @@ private readonly IInsuranceWriteModel? _writeModel;
         _hasCorporationInsuranceRole = hasCorporationInsuranceRole;
     }
 
-    public void OnBoundObjectReleased(string oid, ClientSession? session) => _boundSessions.TryRemove(oid, out _);
+    public void OnBoundObjectReleased(string oid, ClientSession? session)
+    {
+        lock (_boundGate)
+        {
+            if (_boundSessions.Remove(oid, out var owner))
+                _sessionBindings[owner].Remove(oid);
+        }
+    }
+
+    private void TrackBinding(ClientSession session, string oid)
+    {
+        lock (_boundGate)
+        {
+            if (session.IsClosed)
+                return;
+            if (!_sessionBindings.TryGetValue(session, out var bindings))
+            {
+                bindings = new HashSet<string>(StringComparer.Ordinal);
+                _sessionBindings.Add(session, bindings);
+                session.Closed += () => ReleaseSessionBindings(session);
+                // Close can run between checking IsClosed and subscribing.
+                if (session.IsClosed)
+                {
+                    _sessionBindings.Remove(session);
+                    return;
+                }
+            }
+            bindings.Add(oid);
+            _boundSessions.Add(oid, session);
+        }
+    }
+
+    private void ReleaseSessionBindings(ClientSession session)
+    {
+        lock (_boundGate)
+        {
+            if (_sessionBindings.Remove(session, out var bindings))
+                foreach (var oid in bindings)
+                    _boundSessions.Remove(oid);
+        }
+    }
 
     [Method("MachoResolveObject")]
     public PyValue MachoResolveObject(ServiceCall call) => new PyInt(Eve.Macho.MachoMessage.ProxyNodeId);
@@ -298,8 +340,7 @@ private readonly IInsuranceWriteModel? _writeModel;
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
         var oid = $"N={Eve.Macho.MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
-        _boundSessions[oid] = call.Session.SessionId;
-        call.Session.Closed += () => _boundSessions.TryRemove(oid, out _);
+        TrackBinding(call.Session, oid);
 
         var bound = new PySubStruct(new PySubStream(Py.Tuple(
             new PyStr(oid), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs())))));
@@ -333,7 +374,7 @@ private readonly IInsuranceWriteModel? _writeModel;
             }
             catch
             {
-                _boundSessions.TryRemove(oid, out _);
+                OnBoundObjectReleased(oid, call.Session);
                 throw;
             }
             finally
@@ -535,10 +576,12 @@ private readonly IInsuranceWriteModel? _writeModel;
 
     private void EnsureBoundObject(ServiceCall call)
     {
-        if (call.BoundObjectId is { } oid &&
-            (!_boundSessions.TryGetValue(oid, out var sessionId) || sessionId != call.Session.SessionId))
+        if (call.BoundObjectId is not { } oid)
+            return;
+        lock (_boundGate)
         {
-            throw Eve.Services.MachoErrors.ThrowUserError("UnMachoDestination");
+            if (!_boundSessions.TryGetValue(oid, out var session) || session.SessionId != call.Session.SessionId)
+                throw Eve.Services.MachoErrors.ThrowUserError("UnMachoDestination");
         }
     }
 
@@ -573,7 +616,8 @@ private readonly IInsuranceWriteModel? _writeModel;
             roleMask,
             PositiveSessionValue(session, "stationid"),
             PositiveSessionValue(session, "structureid"),
-            PositiveSessionValue(session, "solarsystemid2", "solarsystemid"));
+            PositiveSessionValue(session, "solarsystemid2", "solarsystemid"),
+            session.GetInt("corpAccountKey") ?? session.GetInt("corpaccountkey") ?? 1000);
     }
 
     private static bool TryBoolean(PyValue? value, out bool result)

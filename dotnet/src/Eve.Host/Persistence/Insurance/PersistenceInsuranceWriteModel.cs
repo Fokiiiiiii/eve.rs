@@ -43,16 +43,18 @@ sealed class PersistenceInsuranceWriteModel(
     WalletTransactions wallets,
     Eve.Services.Core.IInsuranceReadModel readModel,
     Func<long, long, decimal, bool, long, CancellationToken, Task> notifyInsurancePayout,
-    Func<long> nowUnixMs) : Eve.Services.Core.IInsuranceWriteModel, Eve.Inventory.IShipInsuranceInvalidator
+    Func<long> nowUnixMs,
+    Eve.Corporations.CorporationOfficeStore? offices = null) : Eve.Services.Core.IInsuranceWriteModel, Eve.Inventory.IShipInsuranceInvalidator
 {
-    private const string Table = "insuranceContracts";
+    internal const string Table = "insuranceContracts";
     private const string ContractsRow = "contractsByShipID";
+    internal static readonly string ContractPrefix = ContractsRow + GameStoreTables.RowKeySeparator;
     private const string LastContractRow = "lastContractID";
     private const string SettlementTable = "insuranceSettlements";
-    private const int InsuranceRefType = 0;
+    private const int InsuranceRefType = 19;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    private static string ContractKey(long shipId) => $"{ContractsRow}{GameStoreTables.RowKeySeparator}{Key(shipId)}";
+    internal static string ContractKey(long shipId) => ContractPrefix + Key(shipId);
 
     private async Task<JsonObject?> ReadObjectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         string table, string key, CancellationToken token) =>
@@ -71,7 +73,7 @@ sealed class PersistenceInsuranceWriteModel(
         foreach (var group in new[] { ContractsRow, "settlementsByLossID" })
         {
             var target = group == ContractsRow ? Table : SettlementTable;
-            var prefix = group == ContractsRow ? ContractsRow + GameStoreTables.RowKeySeparator : "";
+            var prefix = group == ContractsRow ? ContractPrefix : "";
             await using var split = new NpgsqlCommand($"""
                 INSERT INTO "{store.Schema}"."{target}" (key, doc)
                 SELECT $1 || entry.key, entry.value FROM "{store.Schema}"."{Table}" AS legacy,
@@ -91,7 +93,7 @@ sealed class PersistenceInsuranceWriteModel(
                 SELECT doc->>'contractID' FROM "{store.Schema}"."{Table}"
                 WHERE starts_with(key, $1) AND doc ? 'contractID'
                 """, connection, transaction);
-            ids.Parameters.AddWithValue(ContractsRow + GameStoreTables.RowKeySeparator);
+            ids.Parameters.AddWithValue(ContractPrefix);
             long highest = 0;
             await using var reader = await ids.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -101,6 +103,11 @@ sealed class PersistenceInsuranceWriteModel(
             initialCounter.Add(new RowUpsert(LastContractRow, Key(highest)));
         }
         await store.ApplyChangesAsync(connection, transaction, Table, initialCounter, [ContractsRow, "settlementsByLossID"], ownerFence);
+        await using var ownerIndex = new NpgsqlCommand($"""
+            CREATE INDEX IF NOT EXISTS insurance_contracts_owner ON "{store.Schema}"."{Table}"
+                ({PersistenceInsuranceReadModel.OwnerIdSql}, {PersistenceInsuranceReadModel.CorporationOwnerSql})
+            """, connection, transaction);
+        await ownerIndex.ExecuteNonQueryAsync();
         await transaction.CommitAsync();
     }
 
@@ -124,8 +131,8 @@ sealed class PersistenceInsuranceWriteModel(
                 ? Eve.Services.Core.InsuranceOwnerKind.Corporation
                 : Eve.Services.Core.InsuranceOwnerKind.Character;
             var ownerId = command.IsCorporation ? command.Actor.CorporationId : command.Actor.CharacterId;
-            if (ship is null || ship.OwnerId != ownerId || !AtActorLocation(ship.LocationId, command.Actor) ||
-                !CorrectHangar(command.IsCorporation, ship.Flag))
+            if (ship is null || ship.OwnerId != ownerId || !CorrectHangar(command.IsCorporation, ship.Flag) ||
+                !await AtInsuranceLocationAsync(connection, transaction, ship, command.Actor, cancellationToken))
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible, ownerId);
 
             await LockInsuranceContractsAsync(connection, transaction, cancellationToken);
@@ -146,6 +153,8 @@ sealed class PersistenceInsuranceWriteModel(
             if (lastId == long.MaxValue)
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible, ownerId);
             var contractId = lastId + 1;
+            var account = new WalletAccount(ownerId,
+                command.IsCorporation ? WalletKey(command.Actor.CorporationWalletKey) : 1000);
             var purchased = new JsonObject
             {
                 ["contractID"] = contractId,
@@ -158,17 +167,18 @@ sealed class PersistenceInsuranceWriteModel(
                 ["endDate"] = command.EndDateFileTime,
                 ["status"] = "active",
             };
+            if (command.IsCorporation)
+                purchased["corpAccountKey"] = account.AccountKey;
 
-            var balance = await wallets.AdjustAsync(
-                connection, transaction, ownerId, -command.PremiumCents / 100m, 0,
-                InsuranceRefType, "Insurance premium", nowUnixMs(),
+            var balance = await AdjustInsuranceWalletAsync(
+                connection, transaction, account, -command.PremiumCents / 100m, "Insurance premium",
                 $"insurance:premium:{command.ShipId}:{contractId}", cancellationToken);
             await store.ApplyChangesAsync(
                 connection, transaction, Table,
                 [new RowUpsert(shipKey, purchased.ToJsonString()), new RowUpsert(LastContractRow, Key(contractId))],
                 [], ownerFence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            wallets.AnnounceCommitted(new WalletBalanceChange(ownerId, 1000, balance));
+            wallets.AnnounceCommitted(new WalletBalanceChange(ownerId, account.AccountKey, balance));
             return Result(Eve.Services.Core.InsuranceMutationStatus.Applied, ownerId, command.PremiumCents);
         }
         catch (Eve.Wallet.InsufficientFundsException error)
@@ -203,7 +213,7 @@ sealed class PersistenceInsuranceWriteModel(
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             var ship = await items.LockAndGetAsync(connection, transaction, command.ShipId, cancellationToken);
-            if (ship is null || !AtActorLocation(ship.LocationId, command.Actor))
+            if (ship is null || !await AtInsuranceLocationAsync(connection, transaction, ship, command.Actor, cancellationToken))
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
 
             await LockInsuranceContractsAsync(connection, transaction, cancellationToken);
@@ -307,11 +317,12 @@ sealed class PersistenceInsuranceWriteModel(
             if (payoutCents > 0 && ownerId <= 0)
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible);
 
+            var account = new WalletAccount(ownerId, !defaultPayout && contract is { OwnerKind: InsuranceOwnerKind.Corporation }
+                ? WalletKey(Number(contractRow?["corpAccountKey"])) : 1000);
             decimal balance = 0;
             if (payoutCents > 0)
-                balance = await wallets.AdjustAsync(
-                    connection, transaction, ownerId, payoutCents / 100m, 0,
-                    InsuranceRefType, "Insurance payout", nowUnixMs(),
+                balance = await AdjustInsuranceWalletAsync(
+                    connection, transaction, account, payoutCents / 100m, "Insurance payout",
                     $"insurance:payout:{request.LossId}", cancellationToken);
 
             if (contractRow is not null)
@@ -338,7 +349,7 @@ sealed class PersistenceInsuranceWriteModel(
             await transaction.CommitAsync(cancellationToken);
             if (payoutCents > 0)
             {
-                wallets.AnnounceCommitted(new WalletBalanceChange(ownerId, 1000, balance));
+                wallets.AnnounceCommitted(new WalletBalanceChange(ownerId, account.AccountKey, balance));
                 await NotifyPayoutAsync(notificationCharacterId, request.ShipId, payoutCents,
                     defaultPayout, request.LossId, cancellationToken);
             }
@@ -475,9 +486,34 @@ sealed class PersistenceInsuranceWriteModel(
         (actor.CorporationRoleMask &
             (Eve.Corporations.CorporationRoles.Accountant | Eve.Corporations.CorporationRoles.JuniorAccountant)) != 0;
 
-    private static bool AtActorLocation(long locationId, Eve.Services.Core.InsuranceActorSnapshot actor) =>
-        locationId > 0 && (locationId == actor.StationId || locationId == actor.StructureId);
+    private async ValueTask<bool> AtInsuranceLocationAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Item ship, InsuranceActorSnapshot actor,
+        CancellationToken cancellationToken)
+    {
+        if (ship.LocationId <= 0)
+            return false;
+        if (ship.LocationId == actor.StationId || ship.LocationId == actor.StructureId)
+            return true;
+        return offices is not null && actor.StationId > 0 && actor.CorporationId > 0 &&
+            ship.OwnerId == actor.CorporationId && ItemFlags.IsCorporationHangar(ship.Flag) &&
+            await offices.GetAsync(connection, transaction, actor.CorporationId, actor.StationId,
+                cancellationToken: cancellationToken) is { } office &&
+            (ship.LocationId == office.OfficeId || ship.LocationId == office.OfficeFolderId);
+    }
 
+    private static int WalletKey(long key) => key is >= 1000 and <= 1006 ? (int)key : 1000;
+
+    private async Task<decimal> AdjustInsuranceWalletAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, WalletAccount account,
+        decimal amount, string reason, string operationKey, CancellationToken cancellationToken)
+    {
+        if (account.AccountKey == 1000)
+            return await wallets.AdjustAsync(connection, transaction, account.OwnerId, amount, 0,
+                InsuranceRefType, reason, nowUnixMs(), operationKey, cancellationToken);
+        var settlement = await wallets.AdjustAsync(connection, transaction, account, amount, 0,
+            InsuranceRefType, reason, nowUnixMs(), operationKey, "insurance", cancellationToken);
+        return settlement.Entries[0].Balance;
+    }
 
     private static bool CorrectHangar(bool corporationInsurance, int flag) =>
         Eve.Inventory.ItemFlags.IsCorporationHangar(flag) == corporationInsurance;

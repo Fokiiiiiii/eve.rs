@@ -95,15 +95,28 @@ public sealed class WormholeJobs
     public async Task<long> OpenAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, PlannedConnection planned, bool isStatic, long nowMs,
         CancellationToken cancellationToken = default, Action<WormholeChange>? sink = null)
     {
-        var type = _types[planned.TypeId];
-        var stored = new StoredConnection(0, planned.SourceSystemId, planned.DestinationSystemId, planned.TypeId, planned.Code, isStatic, planned.MassKg,
-            type.MaxStableMassKg, nowMs, WormholeLifecycle.ExpiresAt(nowMs, type), true, planned.Seed);
+        var stored = NewConnection(planned, isStatic, nowMs);
         var id = await _store.InsertAsync(connection, transaction, stored, cancellationToken);
-        await _scheduler.ScheduleAsync(connection, transaction,
-            new JobSpec(ExpireKind, stored.ExpiresMs) { Key = id.ToString(), Payload = new ExpireJob(id, planned.Seed) }, cancellationToken);
-        await ScheduleSlimStateAsync(connection, transaction, id, stored.ExpiresMs, nowMs, cancellationToken);
-        await RaiseAsync(new WormholeChange(id, stored with { Id = id }), sink, cancellationToken);
+        stored = stored with { Id = id };
+        foreach (var job in LifecycleJobs(stored))
+            await _scheduler.ScheduleAsync(connection, transaction, job, cancellationToken);
+        await RaiseAsync(new WormholeChange(id, stored), sink, cancellationToken);
         return id;
+    }
+
+    internal async Task OpenWorldAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IEnumerable<PlannedConnection> plans, long nowMs, CancellationToken cancellationToken)
+    {
+        var stored = await _store.InsertWorldAsync(connection, transaction,
+            plans.Select(plan => NewConnection(plan, isStatic: true, nowMs)).ToArray(), cancellationToken);
+        await _scheduler.EnsureOneShotsAsync(connection, transaction, stored.SelectMany(LifecycleJobs).ToArray(), cancellationToken);
+    }
+
+    private StoredConnection NewConnection(PlannedConnection planned, bool isStatic, long nowMs)
+    {
+        var type = _types[planned.TypeId];
+        return new StoredConnection(0, planned.SourceSystemId, planned.DestinationSystemId, planned.TypeId, planned.Code, isStatic, planned.MassKg,
+            type.MaxStableMassKg, nowMs, WormholeLifecycle.ExpiresAt(nowMs, type), true, planned.Seed);
     }
 
     /// <summary>
@@ -221,9 +234,10 @@ public sealed class WormholeJobs
             }, cancellationToken);
     }
 
-    private async Task ScheduleSlimStateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long connectionId, long expiresMs, long nowMs,
-        CancellationToken cancellationToken)
+    private static IEnumerable<JobSpec> LifecycleJobs(StoredConnection stored)
     {
+        var id = stored.Id;
+        yield return new JobSpec(ExpireKind, stored.ExpiresMs) { Key = id.ToString(), Payload = new ExpireJob(id, stored.Seed) };
         foreach (var (age, beforeExpiryMs) in new[]
         {
             (1, 24L * 60 * 60_000),
@@ -231,12 +245,10 @@ public sealed class WormholeJobs
             (3, 60L * 60_000),
         })
         {
-            var dueMs = expiresMs - beforeExpiryMs;
-            if (dueMs <= nowMs)
+            var dueMs = stored.ExpiresMs - beforeExpiryMs;
+            if (dueMs <= stored.CreatedMs)
                 continue;
-            await _scheduler.ScheduleAsync(connection, transaction,
-                new JobSpec(SlimStateKind, dueMs) { Key = SlimStateKey(connectionId, age), Payload = new WormholeSlimStateJob(connectionId) },
-                cancellationToken);
+            yield return new JobSpec(SlimStateKind, dueMs) { Key = SlimStateKey(id, age), Payload = new WormholeSlimStateJob(id) };
         }
     }
 

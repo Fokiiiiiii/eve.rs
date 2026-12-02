@@ -58,6 +58,30 @@ public sealed class PersistenceIncursionAnomalyReadModel(
     {
         if (solarSystemId <= 0)
             return [];
+        var read = await PrepareAnomalyReadAsync(cancellationToken);
+        return await read(solarSystemId, cancellationToken);
+    }
+
+    public async ValueTask<Func<long, CancellationToken, ValueTask<IReadOnlyList<JsonObject>>>> PrepareAnomalyReadAsync(
+        CancellationToken cancellationToken)
+    {
+        var dungeonState = await readGameStoreTable("dungeonRuntimeState", cancellationToken);
+        var instances = dungeonState["instancesByID"] as JsonObject;
+        var bySystem = (instances ?? new JsonObject())
+            .Where(entry => entry.Value is JsonObject node &&
+                ActiveDungeonStates.Contains(Text(node["lifecycleState"])) &&
+                string.Equals(Text(node["siteKind"]), "anomaly", StringComparison.OrdinalIgnoreCase))
+            .ToLookup(entry => Positive(Integer(entry.Value!["solarSystemID"])));
+        return (system, token) => ReadAnomaliesAsync(system, bySystem[system], token);
+    }
+
+    private async ValueTask<IReadOnlyList<JsonObject>> ReadAnomaliesAsync(
+        long solarSystemId,
+        IEnumerable<KeyValuePair<string, JsonNode?>> legacyAnomalies,
+        CancellationToken cancellationToken)
+    {
+        if (solarSystemId <= 0)
+            return [];
         var now = nowUnixMs();
         var result = new Dictionary<long, JsonObject>();
 
@@ -88,30 +112,19 @@ public sealed class PersistenceIncursionAnomalyReadModel(
             }
         }
 
-        var dungeonState = await readGameStoreTable("dungeonRuntimeState", cancellationToken);
-        var instancesById = dungeonState["instancesByID"] as JsonObject;
-        if (instancesById is not null)
+        foreach (var (key, node) in legacyAnomalies)
         {
-            foreach (var (key, node) in instancesById)
-            {
-                if (node is not JsonObject instance ||
-                    !ActiveDungeonStates.Contains(Text(instance["lifecycleState"])) ||
-                    !string.Equals(Text(instance["siteKind"]), "anomaly", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                var systemId = Positive(Integer(instance["solarSystemID"]));
-                if (systemId != solarSystemId)
-                    continue;
-                var siteId = Positive(Integer(instance["siteID"] ?? (instance["metadata"] as JsonObject)?["siteID"]));
-                var targetId = Text(instance["targetID"]);
-                if (siteId <= 0 || targetId.Length == 0)
-                    continue;
-                var copy = (JsonObject)instance.DeepClone();
-                copy["siteID"] = siteId;
-                copy["solarSystemID"] = solarSystemId;
-                if (copy["instanceID"] is null && long.TryParse(key, out var instanceId) && instanceId > 0)
-                    copy["instanceID"] = instanceId;
-                result.TryAdd(siteId, copy);
-            }
+            var instance = (JsonObject)node!;
+            var siteId = Positive(Integer(instance["siteID"] ?? (instance["metadata"] as JsonObject)?["siteID"]));
+            var targetId = Text(instance["targetID"]);
+            if (siteId <= 0 || targetId.Length == 0)
+                continue;
+            var copy = (JsonObject)instance.DeepClone();
+            copy["siteID"] = siteId;
+            copy["solarSystemID"] = solarSystemId;
+            if (copy["instanceID"] is null && long.TryParse(key, out var instanceId) && instanceId > 0)
+                copy["instanceID"] = instanceId;
+            result.TryAdd(siteId, copy);
         }
 
         return result.OrderBy(entry => entry.Key).Select(entry => entry.Value).ToArray();

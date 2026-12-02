@@ -41,8 +41,19 @@ public sealed class StructureTimerAnchoringDelayTests
 
         await rig.Restart();
         var scheduled = await rig.Commit((connection, transaction) => rig.Timers.EnsureScheduledAsync(connection, transaction));
-        Assert.Equal(1, scheduled);
+        Assert.Equal(0, scheduled);
         Assert.Equal(rig.Now + DeploymentAnchoringMs, (await rig.Job(StructureId))!.RunAtMs);
+
+        await rig.Scheduler.CancelAsync(StructureTimers.JobKind, $"structure:{StructureId}");
+        Assert.Equal(1, await rig.Commit((connection, transaction) => rig.Timers.EnsureScheduledAsync(connection, transaction)));
+        Assert.Equal(anchoring.StateEndsMs, (await rig.Job(StructureId))!.RunAtMs);
+
+        await rig.Scheduler.ScheduleAsync(new Eve.Scheduler.JobSpec(StructureTimers.JobKind, anchoring.StateEndsMs + 1)
+        {
+            Key = $"structure:{StructureId}",
+        });
+        Assert.Equal(1, await rig.Commit((connection, transaction) => rig.Timers.EnsureScheduledAsync(connection, transaction)));
+        Assert.Equal(anchoring.StateEndsMs, (await rig.Job(StructureId))!.RunAtMs);
 
         var eventsBeforeReplay = await rig.EventCount();
         await rig.Apply(StructureId, new TimerDue());

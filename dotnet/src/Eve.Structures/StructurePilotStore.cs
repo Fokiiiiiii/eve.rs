@@ -75,6 +75,21 @@ public sealed class StructurePilotStore
         return ReadAsync(connection, transaction, "WHERE session_id = $1" + (forUpdate ? " FOR UPDATE" : ""), cancellationToken, sessionId);
     }
 
+    public async Task<IReadOnlyList<StructurePilotRecord>> ForProfileAsync(NpgsqlConnection connection, long corporationId,
+        long profileId, bool isDefault, CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, null, Q("""
+            SELECT p.structure_id, p.character_id, p.session_id, p.original_ship_id, p.original_location_id, p.from_space, p.version
+            FROM {schema}.structure_pilots p JOIN {schema}.structures s USING (structure_id)
+            WHERE s.owner_corporation_id = $1 AND (s.profile_id = $2 OR ($3 AND s.profile_id = 0))
+            """), corporationId, profileId, isDefault);
+        var pilots = new List<StructurePilotRecord>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            pilots.Add(Read(reader));
+        return pilots;
+    }
+
     /// <summary>The caller must authorize control first. A permitted takeover returns the displaced pilot.</summary>
     public async Task<StructurePilotAcquireResult> AcquireAsync(
         NpgsqlConnection connection,

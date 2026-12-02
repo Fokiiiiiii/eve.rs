@@ -493,7 +493,36 @@ var fields = Assert.IsType<PyTuple>(header.Items[1]);
         // the scan reaches half (five minutes) after link completion: the second wave comes then, and not before
         await AdvanceAsync(rig, 290_000);
         Assert.Equal(4, rig.Sim.Heard.OfType<SimSpawn>().Count());
-        await AdvanceAsync(rig, 10_000);
+
+        // Link initiation takes this same row lock. It must remain available during another beacon's wave.
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await Eve.Data.Sql.ExecuteAsync(connection, null, $"""
+            INSERT INTO {rig.SpaceSchema}.analysis_beacons
+                (deployable_id, type_id, solar_system_id, owner_id, ship_id, deployed_ms, activate_at_ms, active)
+            VALUES ($1, $2, $3, $4, $5, $6, $6, true)
+            """, CancellationToken.None, beacon + 1, StandardCrab, (int)JitaSystem, session.CharacterId!.Value, shipId, rig.Now);
+        var spawnStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var spawnReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Sim.BeforeSpawnAsync = token =>
+        {
+            spawnStarted.TrySetResult();
+            return spawnReleased.Task.WaitAsync(token);
+        };
+        var tick = AdvanceAsync(rig, Step);
+        try
+        {
+            await spawnStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var locked = await Eve.Data.Sql.ScalarAsync(connection, null,
+                $"SELECT deployable_id FROM {rig.SpaceSchema}.analysis_beacons WHERE deployable_id = $1 FOR UPDATE NOWAIT",
+                CancellationToken.None, beacon + 1);
+            Assert.Equal(beacon + 1, Assert.IsType<long>(locked));
+        }
+        finally
+        {
+            rig.Sim.BeforeSpawnAsync = null;
+            spawnReleased.TrySetResult();
+            await tick;
+        }
         var second = rig.Sim.Heard.OfType<SimSpawn>().Select(spawn => spawn.Ship.ShipId).Except(first).ToList();
         Assert.Equal(4, second.Count);
 

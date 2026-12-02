@@ -139,7 +139,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         NotifyProfileSettingsChanged(corporationId, [profileId]);
     }
 
-    public async ValueTask SaveProfileSettingsAsync(
+    public async ValueTask<bool?> SaveProfileSettingsAsync(
         long corporationId,
         long profileId,
         PyValue rawSettings,
@@ -147,9 +147,10 @@ public sealed class PersistenceStructureProfilesRpcBackend(
     {
         var root = await ReadRootAsync(cancellationToken).ConfigureAwait(false);
         if (FindProfile(root, corporationId, profileId) is not { } profile)
-            return;
+            return null;
         var dockingKey = PersistenceStructureDirectoryReadModel.DockAccessSettingId.ToString(CultureInfo.InvariantCulture);
         var settings = NormalizeSettings(rawSettings);
+        var isDefault = Truthy(profile["isDefault"]);
         var dockingChanged = !JsonNode.DeepEquals((profile["settingsBySettingID"] as JsonObject)?[dockingKey], settings[dockingKey]);
         profile["settingsBySettingID"] = settings;
         profile["updatedAt"] = Now();
@@ -157,16 +158,16 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         NotifyProfileSettingsChanged(corporationId, [profileId]);
         if (dockingChanged && readProfileSystemsAsync is not null)
         {
-            var systems = (await readProfileSystemsAsync(corporationId, profileId, Truthy(profile["isDefault"]), cancellationToken)
+            var systems = (await readProfileSystemsAsync(corporationId, profileId, isDefault, cancellationToken)
                 .ConfigureAwait(false)).ToHashSet();
-            if (systems.Count == 0)
-                return;
-            foreach (var session in characterSessions.All())
-                if (session.CharacterId is not null &&
-                    (session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) is { } system && system is > 0 and <= int.MaxValue &&
-                    systems.Contains((int)system))
-                    session.SendNotification("OnDockingAccessChangedForCurrentSolarSystem", "*solarsystemid");
+            if (systems.Count > 0)
+                foreach (var session in characterSessions.All())
+                    if (session.CharacterId is not null &&
+                        (session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) is { } system && system is > 0 and <= int.MaxValue &&
+                        systems.Contains((int)system))
+                        session.SendNotification("OnDockingAccessChangedForCurrentSolarSystem", "*solarsystemid");
         }
+        return isDefault;
     }
 
     public async ValueTask SetDefaultProfileAsync(

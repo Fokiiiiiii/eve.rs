@@ -43,7 +43,11 @@ public sealed class WormholeWorldTests
     [PgFact]
     public async Task The_world_is_generated_once_and_a_captured_collapse_is_not_published_until_the_caller_takes_it()
     {
-        await using var rig = await Rig.CreateAsync(WormholePlannerTests.Types(), WormholePlannerTests.Classes());
+        var types = new Dictionary<int, WormholeType>(WormholePlannerTests.Types())
+        {
+            [1001] = WormholePlannerTests.HighSecType with { MaxStableMinutes = 300 },
+        };
+        await using var rig = await Rig.CreateAsync(types, WormholePlannerTests.Classes());
         var world = WorldOf(rig);
         var published = new List<WormholeChange>();
         world.Changed += (change, _) =>
@@ -57,6 +61,25 @@ public sealed class WormholeWorldTests
         var stored = await rig.ActiveFromAsync(31000001);
         Assert.Equal(2, stored.Count);
         Assert.Empty(published);
+        foreach (var opened in stored)
+        {
+            var expiry = Assert.IsType<Eve.Scheduler.JobInfo>(await rig.Scheduler.FindAsync(WormholeJobs.ExpireKind, opened.Id.ToString()));
+            Assert.Equal(opened.ExpiresMs, expiry.RunAtMs);
+            using var payload = System.Text.Json.JsonDocument.Parse(expiry.PayloadJson);
+            Assert.Equal(opened.Id, payload.RootElement.GetProperty("connectionId").GetInt64());
+            Assert.Equal(opened.Seed, payload.RootElement.GetProperty("seed").GetUInt64());
+            Assert.Null(await rig.Scheduler.FindAsync(WormholeJobs.SlimStateKind, $"{opened.Id}:1"));
+            var lastHour = await rig.Scheduler.FindAsync(WormholeJobs.SlimStateKind, $"{opened.Id}:3");
+            if (opened.TypeId == 1001)
+            {
+                var slimJob = Assert.IsType<Eve.Scheduler.JobInfo>(lastHour);
+                Assert.Equal(opened.ExpiresMs - 60 * 60_000, slimJob.RunAtMs);
+                using var slimPayload = System.Text.Json.JsonDocument.Parse(slimJob.PayloadJson);
+                Assert.Equal(opened.Id, slimPayload.RootElement.GetProperty("connectionId").GetInt64());
+            }
+            else
+                Assert.Null(lastHour);
+        }
 
         var connection = stored.Single(c => c.TypeId == 1001);
         var captured = new List<WormholeChange>();

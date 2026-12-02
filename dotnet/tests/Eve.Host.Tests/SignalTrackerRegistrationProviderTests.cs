@@ -97,6 +97,55 @@ public sealed class SignalTrackerRegistrationProviderTests
         Assert.Single(secondSink.Packets);
     }
 
+    [Fact]
+    public async Task Refresh_reads_legacy_dungeons_once_and_publishes_changes_only_to_their_system()
+    {
+        const long systemId = 30_000_142;
+        var sessions = new CharacterSessions();
+        var firstSink = new RecordingSink();
+        var secondSink = new RecordingSink();
+        var first = CreateSession(sessions, 42, systemId, firstSink);
+        var second = CreateSession(sessions, 43, systemId + 1, secondSink);
+        var reads = 0;
+        var instances = new JsonObject();
+        var model = new PersistenceIncursionAnomalyReadModel(
+            (_, _, _) => Task.FromResult<IReadOnlyList<Eve.Content.ContentInstance>>([]),
+            (_, _) =>
+            {
+                reads++;
+                return Task.FromResult(new JsonObject { ["instancesByID"] = instances.DeepClone() });
+            },
+            () => 0);
+        var provider = new SignalTrackerRegistrationProvider(sessions);
+        var service = new IncursionAnomalyService("scanMgr", model.ReadIncursionsAsync, model.ReadAnomaliesAsync,
+            signalTrackerRegister: provider.RegisterAsync);
+        provider.PrepareRefresh = async token =>
+        {
+            var read = await model.PrepareAnomalyReadAsync(token);
+            return (system, cancellation) => service.ReadFullStateForSystemAsync(system, read, cancellation);
+        };
+
+        await provider.RefreshAsync();
+        Assert.Equal(0, reads);
+        await service.CallAsync(RegisterCall(first));
+        await service.CallAsync(RegisterCall(second));
+        first.RunAfterResponse();
+        second.RunAfterResponse();
+
+        instances["101"] = new JsonObject
+        {
+            ["solarSystemID"] = systemId, ["siteID"] = 201, ["targetID"] = "ABC-123",
+            ["lifecycleState"] = "active", ["siteKind"] = "anomaly",
+        };
+        await provider.RefreshAsync();
+
+        Assert.Equal(3, reads);
+        Assert.Equal(2, firstSink.Packets.Count);
+        var notification = Assert.IsType<Eve.Macho.MachoPacket>(Eve.Macho.MachoPacket.Decode(firstSink.Packets[1]));
+        Assert.Equal("OnSignalTrackerAnomalyUpdate", notification.Dest.BroadcastId);
+        Assert.Single(secondSink.Packets);
+    }
+
     private static ClientSession CreateSession(CharacterSessions sessions, long characterId, long systemId, RecordingSink sink)
     {
         var session = new ClientSession(sink) { UserId = 7, CharacterId = characterId };

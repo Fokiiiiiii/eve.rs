@@ -90,7 +90,11 @@ internal sealed partial class CharacterServicesComposition
             readSignatures: (systemId, token) => spaceSessions?.ProbeScans is { } scans
                 ? scans.ReadSignalTrackerSignaturesAsync(systemId, token)
                 : ValueTask.FromResult(new PyDict([])));
-        signalTrackerRegistrationProvider.ReadFullState = service.ReadFullStateForSystemAsync;
+        signalTrackerRegistrationProvider.PrepareRefresh = async token =>
+        {
+            var read = await incursionAnomalyReadModel.PrepareAnomalyReadAsync(token);
+            return (system, cancellation) => service.ReadFullStateForSystemAsync(system, read, cancellation);
+        };
         return service;
     }
 }

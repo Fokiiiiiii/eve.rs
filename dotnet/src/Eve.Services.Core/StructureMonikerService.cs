@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
@@ -10,8 +9,6 @@ public sealed class StructureMonikerService(
     Func<ServiceCall, long, IReadOnlyList<long>, ValueTask>? jettisonStructureFuelAsync,
     Func<long> nowUnixMs) : IService
 {
-    private readonly ConcurrentDictionary<string, long> _boundStructures = new(StringComparer.Ordinal);
-
     public string Name => "structure";
 
     public bool HasMethod(string method) => method is "MachoResolveObject" or "MachoBindObject" or "JettisonStructureFuel";
@@ -27,14 +24,13 @@ public sealed class StructureMonikerService(
             if (structureId == 0)
                 throw Denied();
             var objectId = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
-            _boundStructures[objectId] = structureId;
             var bound = new PySubStruct(new PySubStream(Py.Tuple(
                 new PyStr(objectId), new PyLong(Py.FileTimeFromUnixMs(nowUnixMs())))));
             PyValue result = PyNone.Instance;
             if (call.Arg(1) is PyTuple { Items.Count: > 0 } nested &&
                 JsSemantics.StringValue(nested.Items[0]) is { } method)
             {
-                result = await CallBoundAsync(call, objectId, method,
+                result = await CallBoundAsync(call, objectId, structureId, method,
                     nested.Items.Count > 1 ? nested.Items[1] : PyNone.Instance,
                     nested.Items.Count > 2 ? nested.Items[2] : PyNone.Instance).ConfigureAwait(false);
             }
@@ -42,16 +38,17 @@ public sealed class StructureMonikerService(
         }
 
         if (call.Method == "JettisonStructureFuel")
-            return await CallBoundAsync(call, call.BoundObjectId, call.Method, new PyTuple(call.Args), call.Kwargs).ConfigureAwait(false);
+            return await CallBoundAsync(call, call.BoundObjectId, PositiveId(call.BoundObjectParameters),
+                call.Method, new PyTuple(call.Args), call.Kwargs).ConfigureAwait(false);
 
         return PyNone.Instance;
     }
 
-    private async ValueTask<PyValue> CallBoundAsync(ServiceCall call, string? objectId, string method, PyValue? args, PyValue? kwargs)
+    private async ValueTask<PyValue> CallBoundAsync(ServiceCall call, string? objectId, long structureId, string method, PyValue? args, PyValue? kwargs)
     {
         if (method != "JettisonStructureFuel")
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The structure method is unavailable.")));
-        if (objectId is null || !_boundStructures.TryGetValue(objectId, out var structureId) || jettisonStructureFuelAsync is null)
+        if (objectId is null || structureId == 0 || jettisonStructureFuelAsync is null)
             throw Denied();
         var itemIds = PositiveIds(args is PyTuple tuple ? tuple.Items.FirstOrDefault() : args);
         await jettisonStructureFuelAsync(new ServiceCall

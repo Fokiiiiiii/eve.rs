@@ -579,6 +579,34 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
+    public async Task Scan_updates_only_selected_live_probes_owned_by_the_pilot()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, _, launcher) = await LauncherInSpaceAsync(rig, probes: 4);
+        await rig.Space.LaunchAsync(session, launcher, 4, CancellationToken.None);
+        var placed = Placed(rig).ToArray();
+        var expired = (await rig.Probes.GetAsync(placed[2].ProbeId))! with { ExpiresAtMs = rig.Now };
+        var unselected = (await rig.Probes.GetAsync(placed[3].ProbeId))!;
+        var foreign = expired with { ProbeId = ProbeBase + 100, CharacterId = expired.CharacterId + 1, ExpiresAtMs = rig.Now + 60_000 };
+        await rig.Probes.SaveAsync(expired);
+        await rig.Probes.SaveAsync(foreign);
+
+        var own = await rig.Probes.LiveOwnedInSystemAsync(expired.CharacterId, expired.SolarSystemId, rig.Now);
+        Assert.Equal(placed.Where(probe => probe.ProbeId != expired.ProbeId).Select(probe => probe.ProbeId).Order(),
+            own.Select(probe => probe.ProbeId));
+
+        var request = placed.Take(3).Select(probe => (probe.ProbeId, probe.Position.ToArray(), 1))
+            .Append((foreign.ProbeId, foreign.Position, 1)).ToArray();
+        await rig.ProbeScans.RequestScansAsync(session, ScanRequest(request), CancellationToken.None);
+
+        foreach (var probe in placed.Take(2))
+            Assert.Equal(4, (await rig.Probes.GetAsync(probe.ProbeId))!.State);
+        Assert.Equal(expired.State, (await rig.Probes.GetAsync(expired.ProbeId))!.State);
+        Assert.Equal(unselected.State, (await rig.Probes.GetAsync(unselected.ProbeId))!.State);
+        Assert.Equal(foreign.State, (await rig.Probes.GetAsync(foreign.ProbeId))!.State);
+    }
+
+    [PgFact]
     public async Task Stationary_probe_scan_announces_start_after_the_rpc_response()
     {
         await using var rig = await Rig.CreateAsync();

@@ -46,5 +46,21 @@ public partial class HostServerTests
         Assert.Equal(PyNone.Instance, result.Items[1]);
         Assert.Equal(7001, observedStructure);
         Assert.Equal([801L, 802L], observedItems);
+
+        var oid = Assert.IsType<string>(BoundObjects.ExtractName(result.Items[0]));
+        Assert.Equal(PyNone.Instance, await HostBoundRpcAsync(
+            front, open, 2, oid, "JettisonStructureFuel", Py.Tuple(new PyList([new PyLong(803)])), kwargs));
+        Assert.Equal([803L], observedItems);
+
+        Assert.True(_testRegistry.UnregisterBoundObject(oid));
+        Assert.Null(_testRegistry.GetBoundObjectParams(oid));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(new ServiceCall
+        {
+            Method = "JettisonStructureFuel",
+            Session = new ClientSession(),
+            BoundObjectId = oid,
+            Args = [new PyList([new PyLong(804)])],
+        }).AsTask());
+        Assert.Equal([803L], observedItems);
     }
 }

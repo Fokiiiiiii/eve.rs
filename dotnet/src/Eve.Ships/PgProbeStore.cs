@@ -60,26 +60,43 @@ public sealed class PgProbeStore
     public Task SaveAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ScanProbeRecord record, CancellationToken cancellationToken = default) =>
         SaveCoreAsync(connection, transaction, record, cancellationToken);
 
-    private async Task SaveCoreAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, ScanProbeRecord record, CancellationToken cancellationToken)
-    {
-        await using var command = new NpgsqlCommand(
+    private string SaveSql =>
             $"""
             INSERT INTO {_schema}.scan_probes ({Columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
             ON CONFLICT (probe_id) DO UPDATE SET
                 state = EXCLUDED.state, x = EXCLUDED.x, y = EXCLUDED.y, z = EXCLUDED.z, dest_x = EXCLUDED.dest_x, dest_y = EXCLUDED.dest_y,
                 dest_z = EXCLUDED.dest_z, scan_range = EXCLUDED.scan_range, range_step = EXCLUDED.range_step, expires_at_ms = EXCLUDED.expires_at_ms
-            """,
-            connection, transaction);
-        foreach (var value in new object[]
-        {
+            """;
+
+    private static object[] SaveValues(ScanProbeRecord record) =>
+        [
             record.ProbeId, record.CharacterId, record.SolarSystemId, record.TypeId, record.GroupId, record.LauncherId, record.ShipId,
             record.Position[0], record.Position[1], record.Position[2], record.Destination[0], record.Destination[1], record.Destination[2],
             record.ScanRange, record.RangeStep, record.State, record.ExpiresAtMs,
-        })
-        {
+        ];
+
+    private async Task SaveCoreAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, ScanProbeRecord record, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(SaveSql, connection, transaction);
+        foreach (var value in SaveValues(record))
             command.Parameters.Add(new NpgsqlParameter { Value = value });
-        }
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task SaveManyAsync(IReadOnlyList<ScanProbeRecord> records, CancellationToken cancellationToken = default)
+    {
+        if (records.Count == 0) return;
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var batch = new NpgsqlBatch(connection);
+        var sql = SaveSql;
+        foreach (var record in records)
+        {
+            var command = new NpgsqlBatchCommand(sql);
+            foreach (var value in SaveValues(record))
+                command.Parameters.Add(new NpgsqlParameter { Value = value });
+            batch.BatchCommands.Add(command);
+        }
+        await batch.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<ScanProbeRecord?> GetAsync(long probeId, CancellationToken cancellationToken = default)
@@ -178,13 +195,22 @@ public sealed class PgProbeStore
     }
 
     /// <summary>The records for a character in a system, including probes whose expiry has passed but have not been swept.</summary>
-    public async Task<IReadOnlyList<ScanProbeRecord>> CharacterInSystemAsync(long characterId, int solarSystemId, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<ScanProbeRecord>> CharacterInSystemAsync(long characterId, int solarSystemId, CancellationToken cancellationToken = default) =>
+        ReadOwnedAsync(characterId, solarSystemId, null, cancellationToken);
+
+    public Task<IReadOnlyList<ScanProbeRecord>> LiveOwnedInSystemAsync(long characterId, int solarSystemId, long nowMs, CancellationToken cancellationToken = default) =>
+        ReadOwnedAsync(characterId, solarSystemId, nowMs, cancellationToken);
+
+    private async Task<IReadOnlyList<ScanProbeRecord>> ReadOwnedAsync(long characterId, int solarSystemId, long? nowMs, CancellationToken cancellationToken)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        var expiryFilter = nowMs.HasValue ? " AND expires_at_ms > $3" : "";
         await using var command = new NpgsqlCommand(
-            $"SELECT {Columns} FROM {_schema}.scan_probes WHERE character_id = $1 AND solar_system_id = $2 ORDER BY probe_id", connection);
+            $"SELECT {Columns} FROM {_schema}.scan_probes WHERE character_id = $1 AND solar_system_id = $2{expiryFilter} ORDER BY probe_id", connection);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         command.Parameters.Add(new NpgsqlParameter { Value = solarSystemId });
+        if (nowMs is { } now)
+            command.Parameters.Add(new NpgsqlParameter { Value = now });
         var list = new List<ScanProbeRecord>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

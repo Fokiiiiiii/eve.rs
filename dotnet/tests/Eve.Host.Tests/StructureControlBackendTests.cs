@@ -288,6 +288,28 @@ public sealed class StructureControlBackendTests
     }
 
     [PgFact]
+    public async Task Saving_a_profile_rechecks_its_default_users_without_revoking_unrelated_control()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var first = await f.SessionAsync(20);
+        var second = await f.FlyingSessionAsync(21);
+        await f.Backend.TakeControlAsync(f.Call(first), Structure);
+        await f.Backend.BoardStructureAsync(f.Call(second), Structure + 1);
+        await using (var connection = await f.Source.OpenConnectionAsync())
+            await Sql.ExecuteAsync(connection, null,
+                $"UPDATE {f.StructureSchema}.structures SET profile_id = 72 WHERE structure_id = $1",
+                CancellationToken.None, Structure + 1);
+
+        f.Allowed = false;
+        await f.Backend.ReconcileProfileAsync(98_000_001, 71, isDefault: true);
+
+        Assert.Null(await f.OwnerAsync());
+        Assert.False(f.Space.IsStructureObserver(first));
+        Assert.Equal(21, (await f.OwnerAsync(Structure + 1))!.CharacterId);
+        Assert.True(f.Space.IsStructureObserver(second));
+    }
+
+    [PgFact]
     public async Task Restart_clear_and_structure_removal_do_not_leave_a_session_pointing_at_a_structure_ship()
     {
         await using var f = await Fixture.CreateAsync();

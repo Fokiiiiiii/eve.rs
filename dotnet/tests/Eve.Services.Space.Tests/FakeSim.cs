@@ -194,14 +194,18 @@ internal sealed class FakeSim : ISimulation
     /// <summary>When set, a spawn fails as it does when the link to the simulation breaks.</summary>
     public bool SpawnUnavailable { get; set; }
 
-    public Task<SimSpawnReply> SpawnAsync(SimSpawn spawn, CancellationToken cancellationToken = default)
+    public Func<CancellationToken, Task>? BeforeSpawnAsync { get; set; }
+
+    public async Task<SimSpawnReply> SpawnAsync(SimSpawn spawn, CancellationToken cancellationToken = default)
     {
         if (SpawnUnavailable)
         {
             throw new SimUnavailableException("the simulation is not running");
         }
+        if (BeforeSpawnAsync is { } before)
+            await before(cancellationToken);
         Heard.Enqueue(spawn);
-        return Task.FromResult(SpawnAnswer is { } answer ? answer with { RequestId = spawn.RequestId } : new SimSpawnReply(spawn.RequestId, (ulong)Heard.Count + (1UL << 62), null));
+        return SpawnAnswer is { } answer ? answer with { RequestId = spawn.RequestId } : new SimSpawnReply(spawn.RequestId, (ulong)Heard.Count + (1UL << 62), null);
     }
 
     /// <summary>What a launched drone is answered with: the session it is known by, or a reason.</summary>

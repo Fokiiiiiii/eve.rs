@@ -81,15 +81,9 @@ public sealed class WormholeWorld
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (!await Store.AnyAsync(connection, transaction, cancellationToken))
         {
-            foreach (var planned in WormholePlanner.PlanStatics(_jSystems, _classes, _types, seed))
-            {
-                await Jobs.OpenAsync(connection, transaction, planned, isStatic: true, nowMs, cancellationToken, _ => { });
-            }
-
-            foreach (var planned in TheraConnections.Plan(_classes, _types, seed ^ 0x7E4A5A9EUL))
-            {
-                await Jobs.OpenAsync(connection, transaction, planned, isStatic: true, nowMs, cancellationToken, _ => { });
-            }
+            var plans = WormholePlanner.PlanStatics(_jSystems, _classes, _types, seed)
+                .Concat(TheraConnections.Plan(_classes, _types, seed ^ 0x7E4A5A9EUL));
+            await Jobs.OpenWorldAsync(connection, transaction, plans, nowMs, cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
     }

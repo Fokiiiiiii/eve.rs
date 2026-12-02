@@ -85,17 +85,22 @@ public sealed class AnalysisBeaconStore(NpgsqlDataSource source, string schema)
         return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
     }
 
-    /// <summary>The rows of the beacons that have not ended, locked for the scan tick.</summary>
-    public async Task<IReadOnlyList<BeaconRow>> RunningAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    /// <summary>Finds candidates without locking; the tick rechecks each candidate under its own row lock.</summary>
+    public async Task<IReadOnlyList<long>> ScanningIdsAsync(long now, CancellationToken cancellationToken)
     {
-        var rows = new List<BeaconRow>();
-        await using var command = Sql.Command(connection, transaction, Q($"SELECT {Columns} FROM {{schema}}.analysis_beacons WHERE outcome IS NULL ORDER BY deployable_id FOR UPDATE"));
+        var ids = new List<long>();
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Sql.Command(connection, null, Q("""
+            SELECT deployable_id FROM {schema}.analysis_beacons
+            WHERE outcome IS NULL AND active AND link_state = 3 AND scan_updated_ms > 0 AND scan_updated_ms < $1
+            ORDER BY deployable_id
+            """), now);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(Read(reader));
+            ids.Add(reader.GetInt64(0));
         }
-        return rows;
+        return ids;
     }
 
     /// <summary>Makes the row of a beacon put in space (given once: a row already there is left as it is).</summary>

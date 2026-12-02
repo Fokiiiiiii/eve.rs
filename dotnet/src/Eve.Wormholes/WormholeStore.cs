@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Eve.Data;
 using Npgsql;
 
@@ -46,6 +47,34 @@ public sealed class WormholeStore
             stored.SourceSystemId, stored.DestinationSystemId, stored.TypeId, stored.Code, stored.IsStatic, stored.MassKg, stored.MaxStableMassKg,
             stored.CreatedMs, stored.ExpiresMs, stored.Active, unchecked((long)stored.Seed));
         return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    internal async Task<IReadOnlyList<StoredConnection>> InsertWorldAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IReadOnlyList<StoredConnection> connections, CancellationToken cancellationToken)
+    {
+        if (connections.Count == 0) return [];
+        var data = JsonSerializer.Serialize(connections.Select(c => new
+        {
+            source_system_id = c.SourceSystemId, destination_system_id = c.DestinationSystemId,
+            type_id = c.TypeId, code = c.Code, is_static = c.IsStatic, mass_kg = c.MassKg,
+            max_stable_mass_kg = c.MaxStableMassKg, created_ms = c.CreatedMs, expires_ms = c.ExpiresMs,
+            active = c.Active, seed = unchecked((long)c.Seed),
+        }));
+        await using var command = Sql.Command(connection, transaction, Q($$"""
+            INSERT INTO {schema}.wormhole_connections (source_system_id, destination_system_id, type_id, code, is_static, mass_kg, max_stable_mass_kg,
+                created_ms, expires_ms, active, seed)
+            SELECT c.* FROM jsonb_array_elements($1::text::jsonb) WITH ORDINALITY AS input(doc, ordinal)
+            CROSS JOIN LATERAL jsonb_to_record(input.doc) AS c(source_system_id integer, destination_system_id integer,
+                type_id integer, code text, is_static boolean, mass_kg double precision, max_stable_mass_kg double precision,
+                created_ms bigint, expires_ms bigint, active boolean, seed bigint)
+            ORDER BY input.ordinal
+            RETURNING {{Columns}}
+            """), data);
+        var stored = new List<StoredConnection>(connections.Count);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            stored.Add(Read(reader));
+        return stored;
     }
 
     /// <summary>The connection, or null. With <paramref name="forUpdate"/> its row is locked until the transaction ends.</summary>

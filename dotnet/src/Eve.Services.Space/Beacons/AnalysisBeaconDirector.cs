@@ -386,48 +386,48 @@ public sealed class AnalysisBeaconDirector
     public async Task ScanTickAsync(CancellationToken cancellationToken = default)
     {
         var now = _nowUnixMs();
-        var completed = new List<(BeaconRow Row, IReadOnlyList<ItemChanged> Changes)>();
-        var failed = new List<BeaconRow>();
-        var failedDrones = new List<long>();
+        foreach (var id in await _store.ScanningIdsAsync(now, cancellationToken))
+            await AdvanceScanAsync(id, now, cancellationToken);
+    }
+
+    private async Task AdvanceScanAsync(long id, long now, CancellationToken cancellationToken)
+    {
+        BeaconRow row;
+        IReadOnlyList<long>? failedDrones = null;
+        List<ItemChanged>? changes = null;
         await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
         {
-            foreach (var row in await _store.RunningAsync(connection, transaction, cancellationToken))
+            if (await _store.GetAsync(connection, transaction, id, forUpdate: true, cancellationToken) is not
+                    { Active: true, LinkState: 3, Outcome: null, ScanUpdatedMs: > 0 } scanning || scanning.ScanUpdatedMs >= now)
+                return;
+            row = scanning;
+            var drones = await _store.DronesAliveAsync(connection, transaction, id, cancellationToken);
+            var duration = (long)AnalysisBeaconRules.ScanOf(row.TypeId).TotalMilliseconds;
+            var advance = drones == 0 ? now - row.ScanUpdatedMs : 0;
+            var progress = Math.Min(duration, row.ScanMs + advance);
+            await _store.SetScanAsync(connection, transaction, id, progress, now, cancellationToken);
+            // The next wave comes when the scan reaches its progress; its drones block the scan until they are dead.
+            var rule = _rules.For(row.TypeId)!;
+            if (row.WavesMade < rule.Waves.Count && progress >= rule.Waves[row.WavesMade].AtScanProgress * duration)
             {
-                if (!row.Active || row.LinkState != 3 || row.ScanUpdatedMs == 0)
+                var (failure, made) = await MakeWaveAsync(connection, transaction, row, rule.Waves[row.WavesMade], cancellationToken);
+                if (failure is not null)
                 {
-                    continue;
+                    await _store.EndAsync(connection, transaction, id, "failed", failure, cancellationToken);
+                    failedDrones = made;
                 }
-                var drones = await _store.DronesAliveAsync(connection, transaction, row.DeployableId, cancellationToken);
-                var duration = (long)AnalysisBeaconRules.ScanOf(row.TypeId).TotalMilliseconds;
-                var advance = drones == 0 && row.ScanUpdatedMs > 0 ? Math.Max(0, now - row.ScanUpdatedMs) : 0;
-                var progress = Math.Min(duration, row.ScanMs + advance);
-                await _store.SetScanAsync(connection, transaction, row.DeployableId, progress, now, cancellationToken);
-                // the next wave comes when the scan reaches its progress; its drones block the scan until they are dead
-                var rule = _rules.For(row.TypeId)!;
-                if (row.WavesMade < rule.Waves.Count && progress >= rule.Waves[row.WavesMade].AtScanProgress * duration)
-                {
-                    var (failure, made) = await MakeWaveAsync(connection, transaction, row, rule.Waves[row.WavesMade], cancellationToken);
-                    if (failure is not null)
-                    {
-                        await _store.EndAsync(connection, transaction, row.DeployableId, "failed", failure, cancellationToken);
-                        failed.Add(row with { Outcome = "failed" });
-                        failedDrones.AddRange(made);
-                    }
-                    continue;
-                }
-                if (progress < duration)
-                {
-                    continue;
-                }
+            }
+            else if (progress >= duration)
+            {
                 var rewards = rule.Rewards;
                 await _statics.EnsureTypesAsync(rewards.Select(reward => reward.TypeId).ToArray(), cancellationToken);
-                var changes = new List<ItemChanged>();
+                changes = new List<ItemChanged>();
                 foreach (var reward in rewards)
                 {
-                    var id = await _items.CreateAsync(connection, transaction,
+                    var itemId = await _items.CreateAsync(connection, transaction,
                         new NewItem(reward.TypeId, row.LinkedCharacterId, row.DeployableId, CharacterShips.ContainerFlag, reward.Quantity), cancellationToken);
-                    changes.Add(new ItemChanged(new Item(id, reward.TypeId, row.LinkedCharacterId, row.DeployableId, CharacterShips.ContainerFlag, reward.Quantity, false, null), 0, 0, reward.Quantity));
+                    changes.Add(new ItemChanged(new Item(itemId, reward.TypeId, row.LinkedCharacterId, row.DeployableId, CharacterShips.ContainerFlag, reward.Quantity, false, null), 0, 0, reward.Quantity));
                 }
                 await _store.MarkRewardedAsync(connection, transaction, row.DeployableId, cancellationToken);
                 await _items.SetCustomInfoAsync(connection, transaction, row.DeployableId,
@@ -437,23 +437,19 @@ public sealed class AnalysisBeaconDirector
                 {
                     Key = $"reward-wreck:{row.DeployableId}", Payload = new AnalysisBeaconDue(row.DeployableId), OnDuplicate = OnDuplicate.Replace,
                 }, cancellationToken);
-                completed.Add((row, changes));
             }
             await transaction.CommitAsync(cancellationToken);
         }
-        if (failedDrones.Count > 0)
+        if (failedDrones is not null)
         {
-            _spawner.Remove(failedDrones);
-        }
-        if (completed.Count > 0)
-            _scheduler.Wake();
-        foreach (var row in failed)
-        {
+            if (failedDrones.Count > 0)
+                _spawner.Remove(failedDrones);
             _log?.Invoke($"the beacon {row.DeployableId} failed in its scan: a wave was not made in full");
-            _sim.SetAnalysisBeaconState(row.DeployableId, StateOf(row));
+            _sim.SetAnalysisBeaconState(row.DeployableId, StateOf(row with { Outcome = "failed" }));
         }
-        foreach (var (row, changes) in completed)
+        if (changes is not null)
         {
+            _scheduler.Wake();
             if (_space.SessionOfShip(row.LinkedShipId) is { } session)
             {
                 foreach (var change in changes)

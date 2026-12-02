@@ -144,10 +144,15 @@ public sealed class IncursionAnomalyService : IService
     private ValueTask<PyValue> GetFullStateAsync(ServiceCall call) =>
         ReadFullStateForSystemAsync(ResolveSystemId(call.Session), call.Cancellation);
 
-    public async ValueTask<PyValue> ReadFullStateForSystemAsync(long systemId, CancellationToken cancellationToken)
+    public ValueTask<PyValue> ReadFullStateForSystemAsync(long systemId, CancellationToken cancellationToken) =>
+        ReadFullStateForSystemAsync(systemId, _readAnomalies, cancellationToken);
+
+    public async ValueTask<PyValue> ReadFullStateForSystemAsync(long systemId,
+        Func<long, CancellationToken, ValueTask<IReadOnlyList<JsonObject>>> readAnomalies,
+        CancellationToken cancellationToken)
     {
         var sites = systemId > 0
-            ? await _readAnomalies(systemId, cancellationToken)
+            ? await readAnomalies(systemId, cancellationToken)
             : Array.Empty<JsonObject>();
 
         var anomalies = new List<KeyValuePair<PyValue, PyValue>>();

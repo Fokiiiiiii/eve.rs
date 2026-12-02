@@ -145,6 +145,48 @@ public sealed class DurableScheduler : IAsyncDisposable
         return (long)id!;
     }
 
+    /// <summary>Reconciles distinct, keyed one-shot jobs in the caller's transaction, leaving matching pending jobs intact.</summary>
+    public async Task<int> EnsureOneShotsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IReadOnlyList<JobSpec> jobs, CancellationToken cancellationToken = default)
+    {
+        if (jobs.Count == 0) return 0;
+        var keys = new HashSet<(string Kind, string Key)>();
+        foreach (var job in jobs)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(job.Kind);
+            if (job.Key is null || job.EveryMs is not null || job.MaxAttempts < 1 ||
+                job.OnDuplicate != OnDuplicate.Replace || !keys.Add((job.Kind, job.Key)))
+                throw new ArgumentException("Expected distinct keyed one-shot jobs with the replacement policy.", nameof(jobs));
+        }
+        var data = JsonSerializer.Serialize(jobs.Select(job => new
+        {
+            kind = job.Kind, key = job.Key, payload = job.Payload ?? new { }, run_at_ms = job.RunAtMs, max_attempts = job.MaxAttempts,
+        }), Json);
+        return await Sql.ExecuteAsync(connection, transaction, Q("""
+            INSERT INTO {schema}.jobs (kind, key, payload, run_at_ms, max_attempts, created_ms, updated_ms)
+            SELECT d.kind, d.key, d.payload, d.run_at_ms, d.max_attempts, $2, $2
+            FROM jsonb_to_recordset($1::text::jsonb) AS d(kind text, key text, payload jsonb, run_at_ms bigint, max_attempts integer)
+            WHERE NOT EXISTS (
+                SELECT 1 FROM {schema}.jobs j
+                WHERE j.kind = d.kind AND j.key = d.key AND j.state = 'pending'
+                    AND (j.run_at_ms, j.payload, j.max_attempts) = (d.run_at_ms, d.payload, d.max_attempts)
+                    AND j.every_ms IS NULL
+            )
+            ON CONFLICT (kind, key) WHERE key IS NOT NULL AND state = 'pending' DO UPDATE SET
+                run_at_ms = EXCLUDED.run_at_ms, payload = EXCLUDED.payload, max_attempts = EXCLUDED.max_attempts,
+                every_ms = NULL, attempts = 0, updated_ms = EXCLUDED.updated_ms
+            WHERE (jobs.run_at_ms, jobs.payload, jobs.max_attempts) IS DISTINCT FROM
+                (EXCLUDED.run_at_ms, EXCLUDED.payload, EXCLUDED.max_attempts) OR jobs.every_ms IS NOT NULL
+            """), cancellationToken, data, _now());
+    }
+
+    /// <summary>Cancels pending jobs for the supplied keys in the caller's transaction.</summary>
+    public Task<int> CancelManyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string kind, string[] keys, CancellationToken cancellationToken = default) =>
+        keys.Length == 0 ? Task.FromResult(0) :
+            Sql.ExecuteAsync(connection, transaction,
+                Q("DELETE FROM {schema}.jobs WHERE kind = $1 AND key = ANY($2) AND state = 'pending'"), cancellationToken, kind, keys);
+
     /// <summary>Makes sure a recurring job exists (a no-op when it already does): call it at start-up for every periodic task.</summary>
     public Task<long> EnsureRecurringAsync(string kind, string key, TimeSpan every, object? payload = null, CancellationToken cancellationToken = default) =>
         ScheduleAsync(new JobSpec(kind, _now() + (long)every.TotalMilliseconds)

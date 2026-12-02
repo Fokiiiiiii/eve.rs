@@ -258,7 +258,7 @@ public sealed class SpaceProbeScans
         }
         var asked = ReadProbeRequests(asking);
         var now = _nowUnixMs();
-        var own = (await _store.InSystemAsync(system, now, cancellationToken)).Where(record => record.CharacterId == character).ToDictionary(record => record.ProbeId);
+        var own = (await _store.LiveOwnedInSystemAsync(character, system, now, cancellationToken)).ToDictionary(record => record.ProbeId);
         if (own.Values.Any(record => record.State == ScanningState))
         {
             return PyNone.Instance;
@@ -272,6 +272,7 @@ public sealed class SpaceProbeScans
         var launcher = await _ships.OnlineProbeLauncherAsync(character, shipId, cancellationToken);
         var terms = await ScanTermsAsync(character, launcher?.TypeId, cancellationToken);
         var probes = new List<ScanProbe>();
+        var updates = new List<ScanProbeRecord>(chosen.Count);
         var moved = new List<long>();
         var warps = new List<(long ProbeId, double[] From, double[] To)>();
         foreach (var id in chosen)
@@ -294,11 +295,14 @@ public sealed class SpaceProbeScans
             {
                 moved.Add(id);
                 warps.Add((id, record.Position, destination));
-                _probes.MoveBall(updated);
             }
-            await _store.SaveAsync(updated, cancellationToken);
+            updates.Add(updated);
             probes.Add(new ScanProbe(id, destination, scanRange, strength, deviation, combat));
         }
+        await _store.SaveManyAsync(updates, cancellationToken);
+        foreach (var update in updates)
+            if (!SamePlace(own[update.ProbeId].Position, update.Position))
+                _probes.MoveBall(update);
 
         var request = new ScanRequest(character, system, shipId, [.. probes], [.. moved], terms.DurationMs);
         if (moved.Count == 0)

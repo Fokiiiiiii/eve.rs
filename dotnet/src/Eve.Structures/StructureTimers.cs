@@ -307,12 +307,12 @@ public sealed class StructureTimers
     }
 
     /// <summary>
-    /// Makes sure every structure that has a deadline has its job (after an import, or after a database restore). The job of a structure that already has one is replaced by the same
-    /// time. Returns how many jobs it scheduled.
+    /// Restores missing or changed deadlines after startup or import. Returns how many jobs it scheduled or updated.
     /// </summary>
     public async Task<int> EnsureScheduledAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
     {
-        var scheduled = 0;
+        var jobs = new List<JobSpec>();
+        var cancellations = new List<string>();
         foreach (var record in await _store.ListAsync(connection, transaction, false, cancellationToken))
         {
             var rules = _rules.RulesOf(record.TypeId, record.SolarSystemId) with { AnchoringMs = record.Snapshot.AnchoringMs };
@@ -327,12 +327,14 @@ public sealed class StructureTimers
                 };
                 await _store.SaveAsync(connection, transaction, snapshot, cancellationToken);
             }
-            if (await ScheduleAsync(connection, transaction, snapshot, rules, cancellationToken))
-            {
-                scheduled++;
-            }
+            var due = StructureStateMachine.NextDue(snapshot, rules);
+            if (due > 0)
+                jobs.Add(Deadline(snapshot.StructureId, due));
+            else
+                cancellations.Add($"structure:{snapshot.StructureId}");
         }
-        return scheduled;
+        await _scheduler.CancelManyAsync(connection, transaction, JobKind, [.. cancellations], cancellationToken);
+        return await _scheduler.EnsureOneShotsAsync(connection, transaction, jobs, cancellationToken);
     }
 
     private async Task<bool> ScheduleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureSnapshot snapshot, StructureRules rules, CancellationToken cancellationToken)
@@ -344,7 +346,10 @@ public sealed class StructureTimers
             await _scheduler.CancelAsync(connection, transaction, JobKind, key, cancellationToken);
             return false;
         }
-        await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(JobKind, due) { Key = key, Payload = new TimerJob(snapshot.StructureId) }, cancellationToken);
+        await _scheduler.ScheduleAsync(connection, transaction, Deadline(snapshot.StructureId, due), cancellationToken);
         return true;
     }
+
+    private static JobSpec Deadline(long structureId, long due) =>
+        new(JobKind, due) { Key = $"structure:{structureId}", Payload = new TimerJob(structureId) };
 }

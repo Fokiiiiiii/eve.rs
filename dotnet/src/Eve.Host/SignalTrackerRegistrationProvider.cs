@@ -12,6 +12,7 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     public Func<long, CancellationToken, ValueTask<PyValue>>? ReadFullState { get; set; }
+    public Func<CancellationToken, ValueTask<Func<long, CancellationToken, ValueTask<PyValue>>>>? PrepareRefresh { get; set; }
 
     public async ValueTask<PyValue> RegisterAsync(
         ServiceCall call, Func<long, CancellationToken, ValueTask<PyValue>> readFullState)
@@ -103,7 +104,9 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
 
     public async ValueTask RefreshAsync(CancellationToken cancellationToken = default)
     {
-        if (ReadFullState is not { } readFullState)
+        var readFullState = ReadFullState;
+        var prepare = PrepareRefresh;
+        if (readFullState is null && prepare is null)
             return;
 
         await _refreshGate.WaitAsync(cancellationToken);
@@ -117,10 +120,15 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
                 active = [.. _systems.Where(pair => pair.Value.Registrations.Count > 0)];
             }
 
+            if (active.Length == 0)
+                return;
+            if (prepare is not null)
+                readFullState = await prepare(cancellationToken);
+
             foreach (var (systemId, system) in active)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var fullState = await readFullState(systemId, cancellationToken);
+                var fullState = await readFullState!(systemId, cancellationToken);
                 if (fullState is PyNone)
                     continue;
 

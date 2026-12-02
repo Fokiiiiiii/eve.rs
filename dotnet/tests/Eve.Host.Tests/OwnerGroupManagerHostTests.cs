@@ -80,8 +80,10 @@ public partial class HostServerTests
                 {
                     CreateProfileAsync = (call, corporation, name, description) =>
                         profileBackend.CreateProfileAsync(corporation, name, description, call.Cancellation),
-                    SaveProfileSettingsAsync = (call, corporation, profile, settings) =>
-                        profileBackend.SaveProfileSettingsAsync(corporation, profile, settings, call.Cancellation),
+                    SaveProfileSettingsAsync = async (call, corporation, profile, settings) =>
+                    {
+                        await profileBackend.SaveProfileSettingsAsync(corporation, profile, settings, call.Cancellation);
+                    },
                     ChangeProfilesAsync = (call, corporation, ids, profile) =>
                         profileBackend.ChangeProfilesAsync(corporation, ids, profile, call.Cancellation),
                 }));

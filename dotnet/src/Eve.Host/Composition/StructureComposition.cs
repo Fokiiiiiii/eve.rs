@@ -494,9 +494,10 @@ internal sealed partial class CharacterServicesComposition
                 structureProfilesRpcBackend.UpdateProfileAsync(corporationId, profileId, name, description, call.Cancellation),
             SaveProfileSettingsAsync = async (call, corporationId, profileId, settings) =>
             {
-                await structureProfilesRpcBackend.SaveProfileSettingsAsync(corporationId, profileId, settings, call.Cancellation);
+                var isDefault = await structureProfilesRpcBackend.SaveProfileSettingsAsync(corporationId, profileId, settings, call.Cancellation);
                 if (spaceSessions is not null) await spaceSessions.RefreshTetherPoliciesAsync(call.Cancellation);
-                if (structureControl is not null) await structureControl.ReconcileAsync(call.Cancellation);
+                if (structureControl is not null && isDefault is { } usesDefault)
+                    await structureControl.ReconcileProfileAsync(corporationId, profileId, usesDefault, call.Cancellation);
             },
             SetDefaultProfileAsync = async (call, corporationId, profileId) =>
             {

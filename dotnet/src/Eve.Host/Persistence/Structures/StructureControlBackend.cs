@@ -436,7 +436,43 @@ public sealed class StructureControlBackend
             _statics.Type(structure.TypeId)!, structure.SolarSystemId);
     }
 
-    /// <summary>Parent composition subscribes profile/ACL/structure lifecycle changes to this method. No second polling timer.</summary>
+    /// <summary>Rechecks live leases affected by a saved profile. Permission lookup does not hold the control lane.</summary>
+    public async Task ReconcileProfileAsync(long corporationId, long profileId, bool isDefault, CancellationToken token = default)
+    {
+        // Drain acquisitions that may have checked the old profile before it was saved.
+        await _gate.WaitAsync(token);
+        _gate.Release();
+
+        IReadOnlyList<StructurePilotRecord> owners;
+        await using (var connection = await _source.OpenConnectionAsync(token))
+            owners = await _pilots.ForProfileAsync(connection, corporationId, profileId, isDefault, token);
+        if (owners.Count == 0) return;
+        var sessions = _connected.Snapshot().ToLookup(session => session.SessionId);
+        foreach (var owner in owners)
+        {
+            var session = sessions[owner.SessionId].FirstOrDefault();
+            if (session is null || await StillAllowedAsync(session, owner, token))
+                continue;
+
+            await _gate.WaitAsync(token);
+            try
+            {
+                StructurePilotRecord? current;
+                await using (var connection = await _source.OpenConnectionAsync(token))
+                    current = await _pilots.GetBySessionAsync(connection, null, owner.SessionId, token);
+                if (current == owner && !await StillAllowedAsync(session, owner, token))
+                    await EndAsync(session, null, true, token);
+            }
+            finally { _gate.Release(); }
+        }
+    }
+
+    private async ValueTask<bool> StillAllowedAsync(ClientSession session, StructurePilotRecord owner, CancellationToken token) =>
+        owner.CharacterId == session.CharacterId &&
+        await _structures.GetAsync(owner.StructureId, token) is { Snapshot.DestroyedMs: 0 } &&
+        await _hasSetting(owner.CharacterId, owner.StructureId, DefenseCanControlStructure, token);
+
+    /// <summary>Rechecks all controllers after a structure lifecycle or broader profile change.</summary>
     public async Task ReconcileAsync(CancellationToken token = default)
     {
         await _gate.WaitAsync(token);
@@ -452,9 +488,7 @@ public sealed class StructureControlBackend
                     if (_space.IsStructureObserver(session)) await EndAsync(session, null, true, token);
                     continue;
                 }
-                var structure = await _structures.GetAsync(owner.StructureId, token);
-                if (owner.CharacterId != session.CharacterId || structure is null || structure.Snapshot.DestroyedMs != 0 ||
-                    !await _hasSetting(owner.CharacterId, owner.StructureId, DefenseCanControlStructure, token))
+                if (!await StillAllowedAsync(session, owner, token))
                     await EndAsync(session, null, true, token);
             }
         }

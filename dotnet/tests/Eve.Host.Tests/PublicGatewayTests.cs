@@ -436,6 +436,17 @@ public sealed class PublicGatewayTests
         Assert.Empty(answer.Payload);
     }
 
+    [Fact]
+    public async Task An_unrecorded_character_score_is_not_found_so_the_client_shows_no_progress()
+    {
+        const string requestType = "eve_public.achievement.showcase.api.GetCharacterScoreRequest";
+        var handler = ClientReadGateway.Handlers(3724492)[requestType];
+        var answer = await handler(new GatewayRequest([], requestType, [], null), CancellationToken.None);
+        Assert.Equal(404u, answer.StatusCode);
+        Assert.Equal("eve_public.achievement.showcase.api.GetCharacterScoreResponse", answer.ResponseTypeName);
+        Assert.Empty(answer.Payload);
+    }
+
     private sealed class AbortedBody : MemoryStream
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>

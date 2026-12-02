@@ -38,6 +38,9 @@ internal static class ClientReadGateway
             ["eve_public.pirate.corruption.api.GetStageThresholdsRequest"] = StageThresholds("eve_public.pirate.corruption.api.GetStageThresholdsResponse"),
             ["eve_public.sovereignty.mercenaryden.activity.api.GetAllRequest"] = CharacterEmpty("eve_public.sovereignty.mercenaryden.activity.api.GetAllResponse"),
             ["eve_public.stargate.lock.api.GetRestrictedSystemsRequest"] = CharacterEmpty("eve_public.stargate.lock.api.GetRestrictedSystemsResponse"),
+            // The client reads a missing character score as no progress, so an unrecorded score is 404 rather than an unregistered request.
+            ["eve_public.achievement.showcase.api.GetCharacterScoreRequest"] = (_, _) => Task.FromResult(
+                new GatewayAnswer(404, "character score not found", "eve_public.achievement.showcase.api.GetCharacterScoreResponse", [])),
             ["eve_public.user.license.api.GetRequest"] = (_, _) => Task.FromResult(
                 new GatewayAnswer(404, "license not found", "eve_public.user.license.api.GetResponse", [])),
         };

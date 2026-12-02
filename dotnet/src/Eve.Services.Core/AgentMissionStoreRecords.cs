@@ -64,9 +64,11 @@ public static class AgentMissionStoreRecords
         var content = record.Content;
         var json = new JsonObject
         {
+            ["agentID"] = record.AgentId,
             ["runtimeStatus"] = status,
             ["offeredAtFileTime"] = FileTime(record.OfferedAt),
             ["dungeonInstanceID"] = record.DungeonInstanceId,
+            ["objectiveCompleted"] = record.ObjectiveCompleted,
             ["missionID"] = content.MissionId,
             ["contentID"] = content.MissionId.ToString(CultureInfo.InvariantCulture),
             ["missionTypeLabel"] = content.MissionTypeLabel,
@@ -147,10 +149,16 @@ public sealed class AgentMissionAnnouncer : IDisposable
 
     private void Changed(AgentMissionChange change)
     {
-        var session = _sessions.Of(change.CharacterId);
-        session?.SendNotification("OnAgentMissionChange", "clientID", new PyStr(change.Action), new PyInt(change.AgentId));
+        if (_sessions.Of(change.CharacterId) is not { } session)
+            return;
+
+        var agentId = new PyInt(change.AgentId);
+        var objectiveCompleted = change.Action == "objective_completed";
+        session.SendNotification("OnAgentMissionChange", "clientID", new PyStr(objectiveCompleted ? "modified" : change.Action), agentId);
+        if (objectiveCompleted)
+            session.SendNotification("OnAgentMissionObjectivesCompleted", "charid", agentId);
         if (change.From != change.To && _isEpicStep?.Invoke(change.MissionId) == true)
-            session?.SendNotification("OnEpicJournalChange", "clientID");
+            session.SendNotification("OnEpicJournalChange", "clientID");
     }
 
     public void Dispose() => _store.Committed -= Changed;

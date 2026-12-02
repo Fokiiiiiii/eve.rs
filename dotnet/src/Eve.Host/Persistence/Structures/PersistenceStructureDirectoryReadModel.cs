@@ -70,7 +70,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
     private const int JumpBridgeServiceId = 15;
     private const int DockingServiceId = 1;
     private const int JumpBridgeAccessSettingId = 34;
-    private const int DockAccessSettingId = 19;
+    internal const int DockAccessSettingId = 19;
 
     public async ValueTask<long?> GetJbStructureDestinationAsync(long structureId, CancellationToken cancellationToken)
     {

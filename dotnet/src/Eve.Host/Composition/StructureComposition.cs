@@ -383,7 +383,7 @@ internal sealed partial class CharacterServicesComposition
         if (spaceSessions is not null)
             spaceSessions.CynoJammedAsync = CynoJammedAsync;
         structureProfilesRpcBackend = new Eve.Host.PersistenceStructureProfilesRpcBackend(
-            ReadGameStoreTableAsync, mailCache, characterSessions, SetStructureProfileAsync);
+            ReadGameStoreTableAsync, mailCache, characterSessions, SetStructureProfileAsync, structureStore.ActiveSystemsForProfileAsync);
         Eve.Host.StructureNotifications.Subscribe(foundations.Events, structureStore, characterSessions,
             structureProfilesRpcBackend.GetMyHangarViewStateAsync);
         // the corporation office source reads its rental and the corporation hangar access when a pilot compresses (the office store is set later in the start-up)
@@ -440,15 +440,7 @@ internal sealed partial class CharacterServicesComposition
                 dogma, moonRules, spaceContainers).Subscribe(foundations.Events);
             spaceContainers.SubscribeUnanchorDrops(foundations.Events);
         }
-        // ST-6a (c, d): an extraction that ended (fractured, decayed, offlined or cancelled) is announced to the corporation and to the pilots docked at the structure
-
-        foundations.Events.Subscribe("moon.session_notice", [Eve.Structures.MoonExtractions.EndedTopic], (context, cancellation) =>
-        {
-            var ended = context.Event.Payload<Eve.Structures.MoonExtractionEnded>()!;
-            foreach (var session in characterSessions.OfCorporation(ended.OwnerCorporationId).Concat(characterSessions.InStructure(ended.StructureId)).Distinct())
-                session.SendNotification("OnMoonExtractionUpdate", "clientID", PyNone.Instance);
-            return Task.CompletedTask;
-        });
+        StructureNotifications.SubscribeMoonExtractionEnded(foundations.Events, characterSessions);
         structureMoon = new StructureMoonAuthority(source, structureStore, items, moonExtractions, moonRules, structurePilots,
             (characterId, structureId, token) => structureDirectoryReadModel.CharacterHasSettingAsync(
                 characterId, structureId, StructureControlBackend.DefenseCanControlStructure, token),

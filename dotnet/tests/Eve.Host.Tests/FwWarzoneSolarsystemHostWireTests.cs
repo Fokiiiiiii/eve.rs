@@ -202,6 +202,61 @@ public partial class HostServerTests
         Assert.Same(PyNone.Instance, outsideWarzone.Items[1]);
     }
 
+    [Fact]
+    public async Task Bunker_capture_notifies_affected_systems_with_the_same_occupation_as_the_rpc()
+    {
+        const long captured = 30_000_001, neighbor = captured + 1, secondHop = captured + 2, distant = captured + 3;
+        var neighbors = new Dictionary<long, IReadOnlyCollection<long>>
+        {
+            [captured] = [neighbor], [neighbor] = [captured, secondHop],
+            [secondHop] = [neighbor, distant], [distant] = [secondHop],
+        };
+        var systems = new[] { captured, neighbor, secondHop, distant }.Select(system =>
+            new FwSystem(system, FwWarzones.AmarrMinmatar, FwFactions.MinmatarRepublic, 0, 0, FixedNowMs,
+                OccupiedSinceMs: system == captured ? FixedNowMs : null)).ToArray();
+        var snapshot = SovFwReadSnapshot.Empty with
+        {
+            FwOccupationStates = systems.Select(system =>
+                new FwOccupationRecord(system.WarzoneId, system.SolarSystemId, system.OccupierId, system.OccupiedSinceMs)).ToArray(),
+        };
+        var service = new FwWarzoneSolarsystemHostService(
+            _ => ValueTask.FromResult(snapshot),
+            _ => ValueTask.FromResult<IReadOnlyDictionary<long, IReadOnlyCollection<long>>>(neighbors),
+            _ => throw new InvalidOperationException());
+        var sessions = new CharacterSessions();
+        var observers = systems.Select(system =>
+        {
+            var sink = new OccupationNoticeSink();
+            var session = new ClientSession(sink) { CharacterId = system.SolarSystemId };
+            session.Set("solarsystemid2", new PyInt(system.SolarSystemId));
+            sessions.Enter(system.SolarSystemId, session);
+            return (SystemId: system.SolarSystemId, Session: session, Sink: sink);
+        }).ToArray();
+
+        CharacterServicesComposition.NotifyOccupationAfterCapture(sessions, captured, systems, neighbors);
+
+        foreach (var (systemId, session, sink) in observers.Where(observer => observer.SystemId != distant))
+        {
+            var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(Assert.Single(sink.Packets)));
+            Assert.Equal(MachoMessage.Notification, packet.Type);
+            Assert.Equal("OnWarzoneOccupationStateUpdated", packet.Dest.BroadcastId);
+            var envelope = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyTuple>(packet.Payload).Items));
+            var body = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(envelope.Items[1]).Value));
+            var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(body.Items[1]).Items[1]);
+            var local = await service.GetLocalOccupationState(new ServiceCall { Session = session, Method = "GetLocalOccupationState", Args = [] });
+            Assert.Equal(MarshalCodec.Decode(MarshalCodec.Encode(local)), args);
+            Assert.Equal(new PyInt(systemId), args.Items[0]);
+            Assert.Equal("BL", T(FwOccupationArgs(args.Items[1])[1]));
+        }
+        Assert.Empty(observers[^1].Sink.Packets);
+    }
+
+    private sealed class OccupationNoticeSink : IPacketSink
+    {
+        public List<PyValue> Packets { get; } = [];
+        public void Send(PyValue packet) => Packets.Add(packet);
+    }
+
     private static IReadOnlyList<PyValue> FwOccupationArgs(PyValue state)
     {
         var obj = Assert.IsType<PyObjectEx>(state);

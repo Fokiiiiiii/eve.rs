@@ -2003,7 +2003,11 @@ private static int MemberFieldInteger(PyValue value)
               FriendlyFireLegalAt(updated,nowFiletime),call.Cancellation);
           CorporationNotificationAdapter.CorporationChanged(characterSessions,call,corporation.Id,"friendlyFire",
               new PyInt(corporation.FriendlyFire ? 1 : 0),new PyInt(FriendlyFireLegalAt(updated,nowFiletime) ? 1 : 0));
-          return AggressionSettingsPayload(updated);
+          var payload = AggressionSettingsPayload(updated);
+          if (characterSessions is not null)
+              foreach (var session in characterSessions.OfCorporation(corporation.Id))
+                  session.SendNotification("OnCorpAggressionSettingsChange", "corpid", payload);
+          return payload;
       }
 
       [Method("CharGetAllyBaseCost")]

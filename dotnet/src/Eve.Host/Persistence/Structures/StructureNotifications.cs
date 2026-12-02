@@ -19,6 +19,19 @@ public static class StructureNotifications
     /// <summary>The subscriber's name: a name is a contract, so it is never renamed.</summary>
     public const string SubscriberName = "structure.notify";
 
+    internal static void SubscribeMoonExtractionEnded(EventBus events, CharacterSessions sessions)
+    {
+        events.Subscribe("moon.session_notice", [MoonExtractions.EndedTopic], (context, _) =>
+        {
+            var ended = context.Event.Payload<MoonExtractionEnded>()!;
+            // The client applies this unkeyed update to the structure it is controlling.
+            foreach (var session in sessions.InStructure(ended.StructureId))
+                if (session.GetInt("shipid") == ended.StructureId)
+                    session.SendNotification("OnMoonExtractionUpdate", "clientID", PyNone.Instance);
+            return Task.CompletedTask;
+        });
+    }
+
     public static void Subscribe(
         EventBus events,
         StructureStore store,
@@ -62,6 +75,13 @@ public static class StructureNotifications
                 {
                     session.SendNotification("OnCorporationStructuresUpdated", "*corpid&corprole");
                 }
+            }
+            if (change.Removal is not null)
+            {
+                var structureId = new PyLong(change.StructureId);
+                foreach (var session in sessions.All())
+                    if (session.CharacterId is not null)
+                        session.SendNotification("OnStructureRemovedFromSpace", "clientID", structureId);
             }
         });
         events.Subscribe("structure.service.notify", [StructureTimers.ServiceChangedTopic], (context, _) =>

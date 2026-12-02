@@ -759,8 +759,7 @@ public sealed partial class SpaceSessions
 
     /// <summary>
     /// The capsule of a pilot was destroyed (the simulation has told the clients that watched it): the pilot wakes in the clone at its home station in a rookie
-    /// ship, and its corpse is put in space where the capsule was. The client is told in the reference's order: the session change into the station, the corpse
-    /// and the capsule as items, the capsule's place.
+    /// ship, and its corpse is put in space where the capsule was. The death notices precede the session change into the station.
     /// </summary>
     private async Task<SelfDestruct?> FinishPodDeathAsync(Pilot pilot, SimDestroyed destroyed)
     {
@@ -798,6 +797,8 @@ public sealed partial class SpaceSessions
             (result, token) =>
             {
                 var death = result!;
+                session.SendNotification("OnPlayerPodDeath", "charid");
+                session.SendNotification("OnPodKilled", "clientID", new PyLong(death.Capsule.Id));
                 _pilots.TryRemove(id, out _);
                 _sim.Leave(id, LeaveWhy.Docked);
                 Background(() => ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None));

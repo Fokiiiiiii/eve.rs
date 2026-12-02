@@ -172,7 +172,7 @@ public sealed class StructureNotificationsTests
     }
 
     [PgFact]
-    public async Task The_owner_and_docked_pilots_receive_persisted_hangar_view_updates_in_order_and_unrelated_sessions_hear_nothing()
+    public async Task Hangar_updates_stay_local_but_removal_invalidates_remote_structure_caches()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL") ?? throw new InvalidOperationException("EVE_PG_URL is not set");
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -228,6 +228,7 @@ public sealed class StructureNotificationsTests
             var elsewhereSession = new ClientSession(elsewhere) { SessionId = 4, CharacterId = 4 };
             elsewhereSession.Set("corpid", new PyInt(OtherCorporation));
             elsewhereSession.Set("structureid", new PyLong(Structure + 1));
+            elsewhereSession.Set("solarsystemid2", new PyInt(Tanoo + 1));
             sessions.Enter(4, elsewhereSession);
 
             var controlSeat = new Sink();
@@ -326,7 +327,7 @@ public sealed class StructureNotificationsTests
                     "OnCurrentStructureStateChanged", "OnHangarViewStateUpdated",
                     "OnCurrentStructureStateChanged", "OnHangarViewStateUpdated",
                     "OnCurrentStructureStateChanged", "OnHangarViewStateUpdated",
-                    "OnHangarViewStateUpdated", "OnCurrentStructureStateChanged",
+                    "OnHangarViewStateUpdated", "OnCurrentStructureStateChanged", "OnStructureRemovedFromSpace",
                 },
                 afterRemoval.Select(notice => notice.Name));
             Assert.Equal(4, afterRemoval.Count(notice => notice.Name == "OnHangarViewStateUpdated"));
@@ -340,21 +341,24 @@ public sealed class StructureNotificationsTests
                     .Concat(new[]
                     {
                         "OnHangarViewStateUpdated", "OnStructureStateChanged",
-                        "OnCurrentStructureStateChanged", "OnCorporationStructuresUpdated",
+                        "OnCurrentStructureStateChanged", "OnCorporationStructuresUpdated", "OnStructureRemovedFromSpace",
                     }),
                 ClientNotices(member).Select(notice => notice.Name));
             Assert.Equal(4, hangarStateReads);
-            Assert.Empty(Notices(stranger));
-            Assert.Empty(Notices(elsewhere));
-            Assert.Equal(Enumerable.Repeat("OnCurrentStructureStateChanged", 4), Notices(controlSeat));
+            var removed = new ClientNotice("OnStructureRemovedFromSpace", "clientID", Py.Tuple(new PyLong(Structure)));
+            Assert.Equal(removed, Assert.Single(ClientNotices(stranger)));
+            Assert.Equal(removed, Assert.Single(ClientNotices(elsewhere)));
+            Assert.Equal(removed, afterRemoval[^1]);
+            Assert.Equal(Enumerable.Repeat("OnCurrentStructureStateChanged", 4).Append(removed.Name), Notices(controlSeat));
 
             // The subscriber cursor survives a bus restart; acknowledged events are not delivered twice.
             var replayScheduler = new DurableScheduler(source, () => clock, new SchedulerOptions { Concurrency = 1 }, schemas[0], _ => { });
             var replay = new EventBus(source, replayScheduler, new EventBusOptions { MaxAttempts = 3 }, schemas[1], _ => { });
             StructureNotifications.Subscribe(replay, store, sessions, GetHangarViewStateAsync);
             await replay.PumpAsync();
-            Assert.Equal(8, ClientNotices(docked).Count);
-            Assert.Equal(16, ClientNotices(member).Count);
+            Assert.Equal(9, ClientNotices(docked).Count);
+            Assert.Equal(17, ClientNotices(member).Count);
+            Assert.Equal(removed, Assert.Single(ClientNotices(elsewhere)));
             Assert.Equal(4, hangarStateReads);
         }
         finally
@@ -364,6 +368,50 @@ public sealed class StructureNotificationsTests
             {
                 await Sql.ExecuteAsync(connection, null, $"DROP SCHEMA IF EXISTS {schema} CASCADE", CancellationToken.None);
             }
+        }
+    }
+
+    [PgFact]
+    public async Task Ending_a_moon_extraction_clears_only_the_affected_structure_controller()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var id = Guid.NewGuid().ToString("N")[..12];
+        var eventSchema = $"moon_evt_{id}";
+        var schedulerSchema = $"moon_sch_{id}";
+        try
+        {
+            await EventBus.MigrateAsync(source, eventSchema);
+            await DurableScheduler.MigrateAsync(source, schedulerSchema);
+            await using var scheduler = new DurableScheduler(source, () => Now, schema: schedulerSchema);
+            var bus = new EventBus(source, scheduler, schema: eventSchema);
+            var sessions = new CharacterSessions();
+            Sink Observe(long characterId, long structureId, long shipId, long corporation)
+            {
+                var sink = new Sink();
+                var session = new ClientSession(sink) { CharacterId = characterId };
+                session.Set("structureid", new PyLong(structureId));
+                session.Set("shipid", new PyLong(shipId));
+                session.Set("corpid", new PyInt(corporation));
+                sessions.Enter(characterId, session);
+                return sink;
+            }
+            var target = Observe(1, Structure, Structure, OtherCorporation);
+            var otherRefinery = Observe(2, Structure + 1, Structure + 1, Corporation);
+            var docked = Observe(3, Structure, Structure + 2, Corporation);
+            StructureNotifications.SubscribeMoonExtractionEnded(bus, sessions);
+            await bus.PublishAsync(MoonExtractions.EndedTopic, new MoonExtractionEnded(1, Structure, Tanoo, Corporation, "cancelled", Now, 0));
+            await bus.PumpAsync();
+
+            Assert.Equal(new ClientNotice("OnMoonExtractionUpdate", "clientID", Py.Tuple(PyNone.Instance)),
+                Assert.Single(ClientNotices(target)));
+            Assert.Empty(ClientNotices(otherRefinery));
+            Assert.Empty(ClientNotices(docked));
+        }
+        finally
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            foreach (var schema in new[] { eventSchema, schedulerSchema })
+                await Sql.ExecuteAsync(connection, null, $"DROP SCHEMA IF EXISTS {schema} CASCADE", CancellationToken.None);
         }
     }
 

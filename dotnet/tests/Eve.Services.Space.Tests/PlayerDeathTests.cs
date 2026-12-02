@@ -459,7 +459,8 @@ public class PlayerDeathTests
             await Task.Delay(10);
         Assert.True(rig.Sim.Heard.OfType<SimPlaceWreck>().Any(), $"the pod corpse was not placed: {string.Join(Environment.NewLine, rig.Log.Skip(logStart))}");
 
-        Assert.Equal(["$sessionchange", "OnItemChange", "OnItemChange", "OnCfgDataChanged"], Sequence.Of(session, clear: false));
+        Assert.Equal(["OnPlayerPodDeath", "OnPodKilled", "$sessionchange", "OnItemChange", "OnItemChange", "OnCfgDataChanged"],
+            Sequence.Of(session, clear: false));
         var woke = (await rig.Characters.GetAsync(c.CharacterId))!;
         var ship = (await rig.Items.GetAsync(woke.ShipId!.Value))!;
         Assert.Equal((Rig.Cockroach, Rig.Station, ItemFlags.Hangar), (ship.TypeId, ship.LocationId, ship.Flag));
@@ -472,7 +473,10 @@ public class PlayerDeathTests
         var changes = Sequence.LastChange(session);
         Assert.Contains(changes, change => change.Name == "shipid" && Equals(change.New, new PyLong(ship.Id)) && Equals(change.Old, new PyLong(capsule)));
 
-        var events = Events.Of(session);
+        var notices = Events.Of(session);
+        Assert.Empty(notices[0].Args);
+        Assert.Equal(capsule, Events.Number(Assert.Single(notices[1].Args)));
+        var events = notices.Skip(2).ToArray();
         var corpseRow = (PyPackedRow)events[0].Args[0];
         Assert.Equal((25L, (long)c.CharacterId, (long)system, 0L, 14L, 2L), (Events.Number(corpseRow.Values[1]), Events.Number(corpseRow.Values[2]), Events.Number(corpseRow.Values[3]), Events.Number(corpseRow.Values[4]), Events.Number(corpseRow.Values[6]), Events.Number(corpseRow.Values[7])));
         Assert.Equal([(3L, 0L)], ((PyDict)events[0].Args[1]).Entries.Select(e => (Events.Number(e.Key), Events.Number(e.Value))));

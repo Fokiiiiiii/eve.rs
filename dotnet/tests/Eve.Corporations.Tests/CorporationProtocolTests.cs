@@ -4453,9 +4453,18 @@ public class CorporationProtocolTests
         var founder = await rig.CharacterAsync("Aggression Founder");
         var outsider = await rig.CharacterAsync("Aggression Outsider");
         var corp = await rig.Store.CreateAsync(founder,new("Aggression Works","AGGR","","",0.05m),"corp-aggression");
-        var session = new ClientSession();
-        session.CharacterId = founder;
-        var service = (IService)new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now);
+        var session = new ClientSession { CharacterId = founder };
+        session.Set("corpid", new PyInt(corp.Id));
+        var sessions = new CharacterSessions();
+        sessions.Enter(founder, session);
+        var member = new PacketSink();
+        var memberSession = new ClientSession(member) { CharacterId = outsider + 1 };
+        memberSession.Set("corpid", new PyInt(corp.Id));
+        sessions.Enter(outsider + 1, memberSession);
+        var other = new PacketSink();
+        var outsiderSession = new ClientSession(other) { CharacterId = outsider };
+        sessions.Enter(outsider, outsiderSession);
+        var service = (IService)new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now, characterSessions: sessions);
         ValueTask<PyValue> Rpc(ClientSession actor,string method,params PyValue[] args) =>
             service.CallAsync(Call(actor,method,args));
 
@@ -4470,10 +4479,12 @@ public class CorporationProtocolTests
         var reopened = (IService)new CorpRegistryService(rig.ReopenStore(),rig.Characters,() => rig.Now);
         Assert.Equal(MarshalCodec.Encode(scheduled),MarshalCodec.Encode(await reopened.CallAsync(Call(session,"GetAggressionSettings"))));
 
-        var outsiderSession = new ClientSession();
-        outsiderSession.CharacterId = outsider;
+        var notice = Assert.Single(member.Packets, packet => NotificationName(packet) == "OnCorpAggressionSettingsChange");
+        Assert.Equal(MarshalCodec.Encode(scheduled), MarshalCodec.Encode(Assert.Single(NotificationArgs(notice))));
         await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await Rpc(outsiderSession,"RegisterNewAggressionSettings",PyBool.True));
+        Assert.Empty(other.Packets);
+        Assert.Single(member.Packets, packet => NotificationName(packet) == "OnCorpAggressionSettingsChange");
     }
 
     [PgFact]

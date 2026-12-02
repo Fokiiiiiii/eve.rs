@@ -5,6 +5,7 @@ using Eve.Space;
 using Eve.Marshal;
 using Eve.Wallet;
 using Eve.Services;
+using Eve.Services.Core;
 using Eve.Host.Persistence.FactionWarfare;
 using Npgsql;
 using static Eve.Host.HostConfiguration;
@@ -207,10 +208,15 @@ internal sealed partial class CharacterServicesComposition
             fwControlBunkers = new FactionWarfareControlBunkers(source, factionWarfareStore, foundations.Scheduler, foundations.Events,
                 sim, spaceSessions, dogma, sde, message => Console.Error.WriteLine($"eve-host: factional warfare: {message}"));
         foundations.Events.Subscribe("factionwarfare.bunker-capture-notices", [FactionWarfareControlBunkers.CaptureCompletedTopic],
-            (context, _) =>
+            async (context, cancellationToken) =>
             {
-                NotifyControlBunkerCapture(context.Event.Payload<FwControlBunkerTransition>()!);
-                return Task.CompletedTask;
+                var transition = context.Event.Payload<FwControlBunkerTransition>()!;
+                if (!transition.Captured)
+                    return;
+                var neighbors = await ReadFwWarzoneNeighborsAsync(cancellationToken);
+                var systems = await factionWarfareStore.SystemsAsync(context.Connection, context.Transaction, cancellationToken);
+                NotifyControlBunkerCapture(transition);
+                NotifyOccupationAfterCapture(characterSessions, transition.Current.SolarSystemId, systems, neighbors);
             });
 
         if (dungeonWavesDirector is null)
@@ -392,12 +398,42 @@ internal sealed partial class CharacterServicesComposition
 
     private void NotifyControlBunkerCapture(FwControlBunkerTransition transition)
     {
-        if (transition.Captured)
+        var formerAttacker = FwFactions.OccupationEnemyOf(transition.Previous.OccupierId);
+        SendAtSystems([transition.Current.SolarSystemId], "OnVictoryPointStateUpdated", new PyInt(transition.Current.SolarSystemId),
+            FwVictoryPointMgrService.StatePayload(new FwVictoryPointState(transition.Current.AttackerPoints)));
+        SendAtSystems([transition.Current.SolarSystemId], "OnFacWarBunkerNonVulnerable", new PyInt(formerAttacker));
+    }
+
+    internal static void NotifyOccupationAfterCapture(CharacterSessions sessions, long capturedSystemId,
+        IReadOnlyList<FwSystem> occupied, IReadOnlyDictionary<long, IReadOnlyCollection<long>> neighbors)
+    {
+        var captured = occupied.FirstOrDefault(system => system.SolarSystemId == capturedSystemId);
+        if (captured is null)
+            return;
+        var warzone = captured.WarzoneId;
+        var factions = FwWarzones.FactionsOf(warzone);
+        var systems = occupied.Where(system => system.WarzoneId == warzone && factions.Contains(system.OccupierId))
+            .ToDictionary(system => system.SolarSystemId);
+        var adjacency = FwWarzones.AdjacencyStates(warzone, systems.ToDictionary(pair => pair.Key, pair => pair.Value.OccupierId), neighbors);
+
+        // A flip changes frontline status within one jump and second-line status within two.
+        // Send current state so clients can also converge when several capture jobs commit together.
+        var affected = new HashSet<long> { capturedSystemId };
+        foreach (var neighbor in neighbors.GetValueOrDefault(capturedSystemId) ?? [])
         {
-            var formerAttacker = FwFactions.OccupationEnemyOf(transition.Previous.OccupierId);
-            SendAtSystems([transition.Current.SolarSystemId], "OnVictoryPointStateUpdated", new PyInt(transition.Current.SolarSystemId),
-                Eve.Services.Core.FwVictoryPointMgrService.StatePayload(new Eve.Services.Core.FwVictoryPointState(transition.Current.AttackerPoints)));
-            SendAtSystems([transition.Current.SolarSystemId], "OnFacWarBunkerNonVulnerable", new PyInt(formerAttacker));
+            if (!systems.ContainsKey(neighbor))
+                continue;
+            affected.Add(neighbor);
+            affected.UnionWith(neighbors.GetValueOrDefault(neighbor) ?? []);
+        }
+        foreach (var session in sessions.All())
+        {
+            if (session.CharacterId is null || (session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) is not { } id ||
+                !affected.Contains(id) || !systems.TryGetValue(id, out var system))
+                continue;
+            session.SendNotification("OnWarzoneOccupationStateUpdated", "charid", new PyInt(id),
+                FwWarzoneSolarsystemService.OccupationPayload(
+                    new FwOccupationRecord(warzone, id, system.OccupierId, system.OccupiedSinceMs), adjacency[id]));
         }
     }
 }

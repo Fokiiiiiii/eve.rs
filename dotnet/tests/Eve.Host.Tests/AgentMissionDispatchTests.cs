@@ -1,12 +1,16 @@
 using Eve.Agents;
 using Eve.Data;
 using Eve.Events;
+using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Relations;
 using Eve.Scheduler;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Services.Wallet;
+using Eve.Sde;
+using Eve.Wallet;
 using Npgsql;
 
 namespace Eve.Host.Tests;
@@ -427,6 +431,115 @@ public sealed class AgentMissionDispatchTests
             await using (var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE"))
                 await drop.ExecuteNonQueryAsync();
             await source.DisposeAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Committed_mission_objective_notifies_its_owner_once_with_the_agent_id()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "agent_objective_notice_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await AgentMissionStore.MigrateAsync(source, schema);
+            var store = new AgentMissionStore(source, schema);
+            await store.OfferAsync(Pilot, Agent, new AgentMissionContent(5001, 9100, "Combat objective", "", false), Start, "offer");
+            await store.AcceptAsync(Pilot, Agent, Start, "accept");
+            var sessions = new CharacterSessions();
+            var owner = new Sink();
+            var outsider = new Sink();
+            var session = new ClientSession(owner) { CharacterId = Pilot };
+            sessions.Enter(Pilot, session);
+            sessions.Enter(Pilot + 1, new ClientSession(outsider) { CharacterId = Pilot + 1 });
+            using var announcer = new AgentMissionAnnouncer(store, sessions);
+            var tracker = new MissionTrackerMgrService(readAllMissionObjectives: async (characterId, agentId, _, ct) =>
+            {
+                var record = (await store.ReadAsync(characterId, agentId, ct))!;
+                var state = AgentMissionStoreRecords.Overlay(null, [record]);
+                var row = state["missionsByAgentID"]![agentId.ToString()]!.AsObject();
+                return MissionTrackerGameStoreProjection.ReadAllObjectives(row, agentId, inActiveDungeon: true);
+            });
+            async Task<IReadOnlyList<PyValue>> CurrentObjective() =>
+                Assert.IsType<PyList>(await tracker.CallAsync(new ServiceCall
+                {
+                    Session = session, Method = "GetMissionInfoItems", Args = [new PyInt(Agent)],
+                })).Items;
+
+            Assert.Equal("DestroyAll", NotificationText((await CurrentObjective())[0]));
+
+            Assert.NotNull(await store.MarkObjectiveCompletedAsync(Pilot, Agent, Start, "objective"));
+            Assert.Null(await store.MarkObjectiveCompletedAsync(Pilot, Agent, Start, "objective-retry"));
+
+            Assert.True((await store.ReadAsync(Pilot, Agent))!.ObjectiveCompleted);
+            Assert.Equal(["OnAgentMissionChange", "OnAgentMissionObjectivesCompleted"], owner.Packets.Select(NotificationName));
+            Assert.Equal("modified", NotificationText(NotificationArguments(owner.Packets[0]).Items[0]));
+            Assert.Equal(new PyInt(Agent), Assert.Single(NotificationArguments(owner.Packets[1]).Items));
+            Assert.Empty(outsider.Packets);
+            var completed = await CurrentObjective();
+            Assert.Equal("AllObjectivesComplete", NotificationText(completed[0]));
+            Assert.Equal(new PyInt(Agent), completed[1]);
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Datacore_purchase_notifies_the_buyer_of_the_new_balance_only_through_the_research_event()
+    {
+        const int datacore = 20410;
+        const long skill = 11433, station = 60000111;
+        const decimal openingIsk = 1_000_000m;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var researchSchema = "datacore_research_" + suffix;
+        var walletSchema = "datacore_wallet_" + suffix;
+        var itemSchema = "datacore_items_" + suffix;
+        try
+        {
+            await ResearchProjectStore.MigrateAsync(source, researchSchema);
+            await PgWalletStore.MigrateAsync(source, walletSchema);
+            await PgItemStore.MigrateAsync(source, itemSchema);
+            var projects = new ResearchProjectStore(source, researchSchema);
+            var balanceStore = new PgWalletStore(source, walletSchema);
+            var wallets = new WalletTransactions(source, walletSchema);
+            var items = new PgItemStore(source, itemSchema);
+            await projects.StartAsync(new ResearchProject(Pilot, Agent, skill, Start, 1, 2 * ResearchRules.DatacoreResearchPoints), 1);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await balanceStore.OpenAsync(connection, transaction, Pilot, openingIsk, 0);
+                await transaction.CommitAsync();
+            }
+
+            var sink = new Sink();
+            var sessions = new CharacterSessions();
+            sessions.Enter(Pilot, new ClientSession(sink) { CharacterId = Pilot });
+            using var walletAnnouncer = new WalletAnnouncer(wallets, sessions);
+            var research = new PersistenceAgentResearch(source, projects, wallets, items, new ItemTypeCatalog(new SdeReader(source)),
+                sessions, new Dictionary<long, IReadOnlyList<AgentResearchField>> { [Agent] = [new(skill, datacore, "Datacore")] },
+                Start.ToUnixTimeMilliseconds);
+            var purchase = await research.BuyDatacoresAsync(Pilot, Agent, skill, 1, station, default);
+
+            Assert.Equal(new AgentDatacorePurchase(AgentDatacoreRefusal.None, 1), purchase);
+            var expectedBalance = openingIsk - ResearchRules.DatacoreIsk;
+            Assert.Equal(expectedBalance, (await balanceStore.GetAsync(Pilot))!.Isk);
+            var delivered = Assert.Single(await items.InLocationAsync(station, Pilot));
+            Assert.Equal((datacore, 1L), (delivered.TypeId, delivered.Quantity));
+            Assert.Equal((double)ResearchRules.DatacoreResearchPoints, (await projects.ReadAsync(Pilot, Agent))!.RemainderPoints);
+            Assert.Equal(["OnItemChange", "OnDatacoreBought"], sink.Packets.Select(NotificationName));
+            Assert.Equal(Py.Tuple(new PyInt(Pilot), new PyInt(Agent), new PyReal((double)expectedBalance)),
+                NotificationArguments(sink.Packets[1]));
+        }
+        finally
+        {
+            foreach (var schema in new[] { researchSchema, walletSchema, itemSchema })
+            {
+                await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+                await drop.ExecuteNonQueryAsync();
+            }
         }
     }
 

@@ -474,7 +474,7 @@ public sealed class AgentMissionStore
         }
         await transaction.CommitAsync(cancellationToken);
         var change = new AgentMissionChange(characterId, agentId, AgentMissionState.Accepted,
-            AgentMissionState.Accepted, "modified", reference, current.Content.MissionId);
+            AgentMissionState.Accepted, "objective_completed", reference, current.Content.MissionId);
         Committed?.Invoke(change);
         return change;
     }

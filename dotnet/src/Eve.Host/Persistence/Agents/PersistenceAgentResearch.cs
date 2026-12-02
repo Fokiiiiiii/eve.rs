@@ -95,14 +95,12 @@ public sealed class PersistenceAgentResearch(
             project with { StartedAt = DateTimeOffset.FromUnixTimeMilliseconds(now), RemainderPoints = accrued - rpCost }, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        foreach (var entry in settlement.Entries)
-            wallets.AnnounceCommitted(new WalletBalanceChange(entry.OwnerId, entry.AccountKey, entry.Balance));
         var type = await types.GetAsync((int)field.DatacoreTypeId, cancellationToken);
         sessions.Of(characterId)?.SendNotification("OnItemChange", "clientID",
             InventoryWire.PackedRow(new ItemRow(itemId, (int)field.DatacoreTypeId, characterId, stationId, ItemFlags.Hangar, quantity,
                 type?.GroupId ?? 0, type?.CategoryId ?? 0)),
             new Eve.Marshal.PyDict([]), Eve.Marshal.PyNone.Instance);
-        // The client's agents.py OnDatacoreBought(characterID, agentID, balance): it refreshes the research view and the cash.
+        // OnDatacoreBought refreshes research and emits OnAccountChange locally.
         if (settlement.Entries.LastOrDefault(entry => entry.OwnerId == characterId && entry.AccountKey == 1000) is { } cash)
             sessions.Of(characterId)?.SendNotification("OnDatacoreBought", "clientID",
                 new Eve.Marshal.PyInt(characterId), new Eve.Marshal.PyInt(agentId), new Eve.Marshal.PyReal((double)cash.Balance));

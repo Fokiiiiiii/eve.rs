@@ -7,6 +7,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Structures;
 
 namespace Eve.Host.Tests;
 
@@ -21,6 +22,7 @@ public partial class HostServerTests
         await using var source = Npgsql.NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(url));
         var schema = $"dock_acl_{Guid.NewGuid():N}"[..21];
         var profilesSchema = schema + "_p";
+        var structuresSchema = schema + "_s";
         try
         {
             await AccessGroupStore.MigrateAsync(source, schema);
@@ -32,24 +34,41 @@ public partial class HostServerTests
                 new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World, FlushDelay = TimeSpan.FromHours(1) });
             await cache.RecoverAsync();
             await cache.LoadAsync("structureProfiles");
-            var structure = new JsonObject
+            const int system = 30_000_142;
+            await StructureStore.MigrateAsync(source, structuresSchema);
+            var structures = new StructureStore(source, structuresSchema);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
             {
-                ["structureID"] = structureId, ["typeID"] = 35832, ["solarSystemID"] = 30_000_142,
-                ["ownerCorpID"] = ownerCorp, ["state"] = 110,
-            };
-            Task<JsonObject> ReadTable(string name, CancellationToken _) => Task.FromResult(name switch
+                Assert.True(await structures.CreateAsync(connection, transaction,
+                    new NewStructure(structureId, 35832, system, 0, 0, 0, 0, ownerCorp, 0, "Test structure", "")));
+                Assert.True(await structures.CreateAsync(connection, transaction,
+                    new NewStructure(structureId + 1, 35832, system, 0, 0, 0, 0, ownerCorp, 0, "Test structure", "")));
+                Assert.True(await structures.CreateAsync(connection, transaction,
+                    new NewStructure(structureId + 2, 35832, system + 1, 0, 0, 0, 0, ownerCorp, 0, "Test structure", "")));
+                await transaction.CommitAsync();
+            }
+            var sessions = new CharacterSessions();
+            var local = Observe(guest, system);
+            var remote = Observe(stranger, system + 1);
+            List<PyValue> Observe(long characterId, int systemId)
             {
-                "structures" => new JsonObject { ["1990000001"] = structure.DeepClone() },
-                "structureProfiles" => cache.Read(name, "/").Data as JsonObject ?? new JsonObject(),
-                _ => new JsonObject(),
-            });
-            var profileBackend = new PersistenceStructureProfilesRpcBackend(ReadTable, cache, new CharacterSessions(),
-                (ids, profileId, _) =>
+                var sink = new DockingProfileSink();
+                var session = new ClientSession(sink) { CharacterId = characterId };
+                session.Set("corpid", new PyInt(guestCorp));
+                session.Set("solarsystemid2", new PyInt(systemId));
+                sessions.Enter(characterId, session);
+                return sink.Packets;
+            }
+            Task<JsonObject> ReadTable(string name, CancellationToken ct) => name == "structures"
+                ? structures.ReadLegacyTableAsync(ct)
+                : Task.FromResult(name == "structureProfiles" ? cache.Read(name, "/").Data as JsonObject ?? new JsonObject() : new JsonObject());
+            var profileBackend = new PersistenceStructureProfilesRpcBackend(ReadTable, cache, sessions,
+                async (ids, profileId, ct) =>
                 {
-                    Assert.Equal(structureId, Assert.Single(ids));
-                    structure["profileID"] = profileId;
-                    return Task.CompletedTask;
-                });
+                    await using var connection = await source.OpenConnectionAsync(ct);
+                    await structures.SetProfileAsync(connection, null, ids, profileId, ct);
+                }, structures.ActiveSystemsForProfileAsync);
             var directory = new PersistenceStructureDirectoryReadModel(ReadTable,
                 (character, _) => Task.FromResult(new Eve.Relations.Affiliation(character == owner ? ownerCorp : guestCorp, null, null)),
                 null!, null, dockingAccessGroups: groups);
@@ -98,7 +117,7 @@ public partial class HostServerTests
             Assert.IsType<PyNone>(await Call("structureProfiles", "SaveProfileSettings", profileId,
                 new PyList([new PyTuple([new PyInt(19), new PyInt(1), groupId])])));
             Assert.IsType<PyNone>(await Call("structureProfiles", "ChangeProfiles",
-                new PyList([InventoryWire.Id(structureId)]), profileId));
+                new PyList([InventoryWire.Id(structureId), InventoryWire.Id(structureId + 1)]), profileId));
             Assert.False(await Allowed(guest, guestCorp));
 
             Assert.Empty(Assert.IsType<PyList>(await Call("ownerGroupManager", "AddMembers", groupId,
@@ -109,6 +128,23 @@ public partial class HostServerTests
             Assert.True(await Allowed(guest, guestCorp));
             Assert.False(await Allowed(stranger, guestCorp));
 
+            Assert.IsType<PyNone>(await Call("structureProfiles", "SaveProfileSettings", profileId, new PyList([])));
+            Assert.False(await Allowed(guest, guestCorp));
+            Assert.IsType<PyNone>(await Call("structureProfiles", "SaveProfileSettings", profileId,
+                new PyList([new PyTuple([new PyInt(19), new PyInt(1), groupId])])));
+            Assert.True(await Allowed(guest, guestCorp));
+            Assert.Equal(2, local.Count);
+            Assert.All(local, packet =>
+            {
+                var notice = Assert.IsType<MachoPacket>(MachoPacket.Decode(packet));
+                Assert.Equal(MachoMessage.Notification, notice.Type);
+                Assert.Equal("OnDockingAccessChangedForCurrentSolarSystem", notice.Dest.BroadcastId);
+                var envelope = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyTuple>(notice.Payload).Items));
+                var body = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(envelope.Items[1]).Value));
+                Assert.Empty(Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(body.Items[1]).Items[1]).Items);
+            });
+            Assert.Empty(remote);
+
             Assert.Empty(Assert.IsType<PyList>(await Call("ownerGroupManager", "DeleteMembers", groupId,
                 new PyList([InventoryWire.Id(guest)]))).Items);
             Assert.False(await Allowed(guest, guestCorp));
@@ -116,10 +152,16 @@ public partial class HostServerTests
         finally
         {
             await using var connection = await source.OpenConnectionAsync();
-            foreach (var name in new[] { schema, profilesSchema })
+            foreach (var name in new[] { schema, profilesSchema, structuresSchema })
                 await using (var command = new Npgsql.NpgsqlCommand($"DROP SCHEMA IF EXISTS {name} CASCADE", connection))
                     await command.ExecuteNonQueryAsync();
         }
+    }
+
+    private sealed class DockingProfileSink : IPacketSink
+    {
+        public List<PyValue> Packets { get; } = [];
+        public void Send(PyValue packet) => Packets.Add(packet);
     }
 
     [PgFact]

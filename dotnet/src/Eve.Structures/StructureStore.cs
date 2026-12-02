@@ -156,6 +156,22 @@ public sealed partial class StructureStore
         return result;
     }
 
+    public async Task<IReadOnlyList<int>> ActiveSystemsForProfileAsync(
+        long corporationId, long profileId, bool isDefault, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Sql.Command(connection, null, Q("""
+            SELECT DISTINCT solar_system_id FROM {schema}.structures
+            WHERE owner_corporation_id = $1 AND destroyed_ms = 0
+              AND (profile_id = $2 OR ($3 AND profile_id = 0))
+            """), corporationId, profileId, isDefault);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var systems = new List<int>();
+        while (await reader.ReadAsync(cancellationToken))
+            systems.Add(reader.GetInt32(0));
+        return systems;
+    }
+
     public async Task<IReadOnlyList<StructureRecord>> ListInSystemAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int solarSystemId,
         CancellationToken cancellationToken = default)

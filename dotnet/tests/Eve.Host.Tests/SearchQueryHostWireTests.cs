@@ -115,7 +115,7 @@ public partial class HostServerTests
                 INSERT INTO {schema}.corporations
                   (id,name,ticker,ceo_id,creator_id,station_id,solar_system_id,tax_rate,lp_tax_rate,description,url,member_limit,created_ms,is_npc,deleted)
                 VALUES (98000001,'Orbital Supply','ORB',0,0,0,0,0,0,'','',1,0,FALSE,FALSE),
-                       (98000002,'Orbital NPC','ORB',0,0,0,0,0,0,'','',1,0,TRUE,FALSE),
+                       (98000002,'Orbital NPC','ORB',0,0,0,0,0,0,'','',-1,0,TRUE,FALSE),
                        (98000003,'Orbital Former','ORB',0,0,0,0,0,0,'','',1,0,FALSE,TRUE);
                 """))
                 await seed.ExecuteNonQueryAsync();

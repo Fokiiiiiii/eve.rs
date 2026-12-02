@@ -147,8 +147,15 @@ public partial class HostServerTests
     private static void AssertPinCoordinates(PyValue summary, double latitude, double longitude)
     {
         var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(summary).Args);
-        Assert.Contains(new KeyValuePair<PyValue, PyValue>(new PyStr("latitude"), new PyReal(latitude)), fields.Entries);
-        Assert.Contains(new KeyValuePair<PyValue, PyValue>(new PyStr("longitude"), new PyReal(longitude)), fields.Entries);
+        // The marshal decoder returns most field names as bytes and some as strings.
+        double Field(string name) => Assert.IsType<PyReal>(fields.Entries.Single(entry => entry.Key switch
+        {
+            PyStr text => text.Value == name,
+            PyBytes bytes => System.Text.Encoding.UTF8.GetString(bytes.Value.Span) == name,
+            _ => false
+        }).Value).Value;
+        Assert.Equal(latitude, Field("latitude"));
+        Assert.Equal(longitude, Field("longitude"));
     }
 
     private static long? PlanetReadIntegerOrNull(PyValue? value) => value switch

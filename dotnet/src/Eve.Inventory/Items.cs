@@ -788,13 +788,18 @@ public sealed class PgItemStore
     public async Task<IReadOnlyList<Item>> GetManyAsync(IEnumerable<long> ids, CancellationToken cancellationToken = default)
     {
         var requested = ids.Where(id => id > 0).Distinct().ToArray();
-        if (requested.Length == 0)
-        {
-            return [];
-        }
-        await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.items WHERE id = ANY($1) ORDER BY id");
-        command.Parameters.Add(new NpgsqlParameter { Value = requested });
-        var found = new List<Item>(requested.Length);
+        if (requested.Length == 0) return [];
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await GetManyAsync(connection, null, requested, false, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<Item>> GetManyAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        long[] ids, bool forUpdate, CancellationToken cancellationToken = default)
+    {
+        if (ids.Length == 0) return [];
+        await using var command = Sql.Command(connection, transaction,
+            $"SELECT {Columns} FROM {_schema}.items WHERE id = ANY($1) ORDER BY id{(forUpdate ? " FOR UPDATE" : "")}", ids);
+        var found = new List<Item>(ids.Length);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -861,18 +866,23 @@ public sealed class PgItemStore
         return result;
     }
 
-    /// <summary>Locks items in a flag range in deterministic order on the caller's transaction.</summary>
-    public async Task<IReadOnlyList<Item>> LockInLocationFlagRangeAsync(
+    public Task<IReadOnlyList<Item>> LockInLocationFlagRangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long locationId, long ownerId, int firstFlag, int lastFlag, CancellationToken cancellationToken = default) =>
+        InLocationFlagRangeAsync(connection, transaction, locationId, ownerId, firstFlag, lastFlag, true, cancellationToken);
+
+    /// <summary>Reads items in a flag range, locking them in id order when the caller needs to commit a change.</summary>
+    public async Task<IReadOnlyList<Item>> InLocationFlagRangeAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         long locationId,
         long ownerId,
         int firstFlag,
         int lastFlag,
+        bool forUpdate,
         CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand(
-            $"SELECT {Columns} FROM {_schema}.items WHERE location_id=$1 AND owner_id=$2 AND flag >= $3 AND flag <= $4 ORDER BY id FOR UPDATE",
+            $"SELECT {Columns} FROM {_schema}.items WHERE location_id=$1 AND owner_id=$2 AND flag >= $3 AND flag <= $4 ORDER BY id{(forUpdate ? " FOR UPDATE" : "")}",
             connection, transaction)
         {
             Parameters =
@@ -938,17 +948,21 @@ public sealed class PgItemStore
     }
 
     /// <summary>Locks every item inside a container for an atomic custody change.</summary>
-    public async Task<IReadOnlyList<Item>> LockContainerAsync(
+    public Task<IReadOnlyList<Item>> LockContainerAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         long locationId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        LockContentsAsync(connection, transaction, [locationId], cancellationToken);
+
+    public async Task<IReadOnlyList<Item>> LockContentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long[] locationIds, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
-            $"SELECT {Columns} FROM {_schema}.items WHERE location_id=$1 ORDER BY id FOR UPDATE",
+            $"SELECT {Columns} FROM {_schema}.items WHERE location_id=ANY($1) ORDER BY id FOR UPDATE",
             connection, transaction)
         {
-            Parameters = { new() { Value = locationId } },
+            Parameters = { new() { Value = locationIds } },
         };
         var contents = new List<Item>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

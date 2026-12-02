@@ -27,9 +27,11 @@ internal sealed class FixedReprocessingData : IReprocessingData
     public const int Veldspar = 1230;
     public const int Tritanium = 34;
 
+    public ReprocessingTypeInfo? ExtraType { get; set; }
+
     public Task<IReadOnlyDictionary<int, ReprocessingTypeInfo>> TypesAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyDictionary<int, ReprocessingTypeInfo>>(typeIds.Where(id => id == Veldspar)
-            .ToDictionary(id => id, id => new ReprocessingTypeInfo(id, 100, 0, [new ReprocessingRules.Material(Tritanium, 415)])));
+        Task.FromResult<IReadOnlyDictionary<int, ReprocessingTypeInfo>>(typeIds.Where(id => id == Veldspar || id == ExtraType?.TypeId)
+            .ToDictionary(id => id, id => id == Veldspar ? new ReprocessingTypeInfo(id, 100, 0, [new ReprocessingRules.Material(Tritanium, 415)]) : ExtraType!));
 
     public Task<IReadOnlyDictionary<int, double>> PercentagePerLevelAsync(IReadOnlyCollection<int> skillTypeIds, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyDictionary<int, double>>(new Dictionary<int, double>());
@@ -120,11 +122,11 @@ internal sealed class ReprocessingRig : IAsyncDisposable
 
     public async Task<decimal> IskAsync(long owner) => (await Wallets.GetAsync(owner))!.Isk;
 
-    public async Task<long> CreateAsync(long owner, long location, int flag, int typeId, long quantity)
+    public async Task<long> CreateAsync(long owner, long location, int flag, int typeId, long quantity, bool singleton = false)
     {
         await using var connection = await Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        var id = await Items.CreateAsync(connection, transaction, new NewItem(typeId, owner, location, flag, quantity));
+        var id = await Items.CreateAsync(connection, transaction, new NewItem(typeId, owner, location, flag, quantity, singleton));
         await transaction.CommitAsync();
         return id;
     }
@@ -175,6 +177,83 @@ public sealed class ReprocessingServiceTests
     }
 
     private static PyList Ids1(params long[] ids) => new(ids.Select(id => (PyValue)new PyLong(id)).ToList());
+
+    [Fact]
+    public void Consumed_singleton_has_zero_quantity_in_the_inventory_change_row()
+    {
+        var ship = new Item(1, 587, Character, ReprocessingRig.Station, ItemFlags.Hangar, 1, true, null);
+        var type = new ItemType(ship.TypeId, 25, 6);
+        var before = Assert.IsType<PyPackedRow>(ReprocessingService.ChangeRow(ship, type));
+        var after = Assert.IsType<PyPackedRow>(ReprocessingService.ChangeRow(ship with { Quantity = 0 }, type));
+        Assert.Equal(new PyInt(-1), before.Values[5]);
+        Assert.Equal(new PyInt(0), after.Values[5]);
+    }
+
+    [ReprocessingPgFact]
+    public async Task Consuming_a_ship_removes_its_nested_cargo_without_reprocessing_the_cargo()
+    {
+        await using var rig = await ReprocessingRig.CreateAsync();
+        await rig.OpenWalletAsync(Character, 1000m);
+        const long station = ReprocessingRig.Station;
+        rig.Data.ExtraType = new(587, 1, 0, [new(FixedReprocessingData.Tritanium, 12)]);
+        var ship = await rig.CreateAsync(Character, station, ItemFlags.Hangar, 587, 1, singleton: true);
+        var container = await rig.CreateAsync(Character, ship, ItemFlags.Cargo, 3465, 1, singleton: true);
+        var cargo = await rig.CreateAsync(Character, container, ItemFlags.Cargo, FixedReprocessingData.Veldspar, 100);
+        var other = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 100);
+
+        await CallPlant(rig.Service(), Session(Character, station), station, "Reprocess", Ids1(ship),
+            new PyInt(station), new PyInt(0), PyNone.Instance, PyNone.Instance);
+
+        Assert.Empty(await rig.Items.GetManyAsync([ship, container, cargo]));
+        Assert.NotNull(await rig.Items.GetAsync(other));
+        Assert.Equal(6, await rig.TritaniumAsync(Character, station, ItemFlags.Hangar));
+    }
+
+    [ReprocessingPgFact]
+    public async Task Quote_reads_a_batch_during_a_move_and_execution_rechecks_the_committed_location()
+    {
+        await using var rig = await ReprocessingRig.CreateAsync();
+        await rig.OpenWalletAsync(Character, 1000m);
+        const long station = ReprocessingRig.Station;
+        var session = Session(Character, station);
+        var first = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 100);
+        var second = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 100);
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var moving = await connection.BeginTransactionAsync();
+        await rig.Items.MoveAsync(connection, moving, first, ReprocessingRig.OtherStation, ItemFlags.Hangar);
+        var service = rig.Service();
+        var quote = (PyList)await CallPlant(service, session, station, "GetQuotes", Ids1(second, first), new PyInt(0))
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, ((PyDict)quote.Items[2]).Entries.Count);
+        await moving.CommitAsync();
+
+        var result = (PyList)await CallPlant(service, session, station, "Reprocess", Ids1(second, first),
+            new PyInt(station), new PyInt(0), PyNone.Instance, PyNone.Instance);
+        Assert.Equal(new PyLong(second), Assert.Single(((PyList)result.Items[0]).Items));
+        Assert.Equal(100, (await rig.Items.GetAsync(first))!.Quantity);
+    }
+
+    [ReprocessingPgFact]
+    public async Task Random_quantity_input_charges_the_quote_keeps_leftovers_and_grants_the_roll()
+    {
+        await using var rig = await ReprocessingRig.CreateAsync();
+        await rig.OpenWalletAsync(Character, 1000m);
+        const long station = ReprocessingRig.Station;
+        rig.Data.ExtraType = new(90283, 100, 0, []) { RangedOutput = new(FixedReprocessingData.Tritanium, 10, 14) };
+        var stack = await rig.CreateAsync(Character, station, ItemFlags.Hangar, 90283, 250);
+        var service = rig.Service();
+        var session = Session(Character, station);
+        var reply = (PyList)await CallPlant(service, session, station, "GetQuotes", Ids1(stack), new PyInt(0));
+        var quote = Assert.Single(((PyDict)reply.Items[2]).Entries).Value;
+        var fields = ((PyDict)((PyObject)quote).Args).Entries;
+        Assert.Empty(((PyList)fields.Single(e => e.Key == new PyStr("recoverables")).Value).Items);
+        Assert.Equal(new PyReal(3), fields.Single(e => e.Key == new PyStr("totalISKCost")).Value);
+
+        await CallPlant(service, session, station, "Reprocess", Ids1(stack), new PyInt(station), new PyInt(0), PyNone.Instance, PyNone.Instance);
+        Assert.Equal(50, (await rig.Items.GetAsync(stack))!.Quantity);
+        Assert.Equal(997m, await rig.IskAsync(Character));
+        Assert.InRange(await rig.TritaniumAsync(Character, station, ItemFlags.Hangar), 10L, 14L);
+    }
 
     private static async Task<double> TaxAsync(ReprocessingRig rig, long character, long item)
     {

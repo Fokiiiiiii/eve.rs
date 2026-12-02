@@ -3533,7 +3533,9 @@ Remaining differences and cuts:
    are aligned too; each chunk is reprocessed. A yield above the limit is held as several stacks. `GetQuotes` answers the sum of the chunks
    for such a stack, not the per-chunk quotes of the reference.
 6. The active ship is refused on the server: the character's `ShipId` is checked (the reference checks it in `reprocessItems`).
-7. Randomized outputs (`typeHasRandomizedMaterials`) are not produced; an item with only randomized materials yields nothing here. Not built.
+7. For a single randomized output, the quote charges tax on its expected value and hides the yield until execution.
+   Execution rolls the SDE quantity range once per portion. Multiple possible outputs are not quoted: the pinned SDE's
+   `typeMaterials.randomizedMaterials` omits the relative probabilities used by the client (`typematerials/data.py`).
 8. Adjusted prices: from ESI (DEVIATIONS "Reprocessing", item 7). A type with no stored price has a tax of zero on its materials.
 9. Tax uses the higher of the effective eligible personal standing and raw player-corporation standing toward the NPC station owner. The
    station owner's faction comes from its SDE record; the trained social skill level comes from `PgSkillStore`, and `AgentAccessRule`

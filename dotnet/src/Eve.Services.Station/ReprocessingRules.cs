@@ -24,12 +24,31 @@ public static class ReprocessingRules
     /// <summary>The materials of a type, for one portion (the SDE's <c>typeMaterials</c>).</summary>
     public sealed record Material(int TypeId, long Quantity);
 
+    public sealed record RangedMaterial(int TypeId, int Minimum, int Maximum)
+    {
+        // The client's Python 2 calculation divides the integer range endpoints before applying probability.
+        private long MeanQuantity => ((long)Minimum + Maximum) / 2;
+
+        public double ExpectedValue(double price) => MeanQuantity * price;
+
+        public long Yield(long portions, double efficiency, Random random)
+        {
+            long quantity = 0;
+            for (long i = 0; i < portions; i++)
+                quantity += random.NextInt64(Minimum, (long)Maximum + 1);
+            return FloorUnits(quantity * efficiency);
+        }
+    }
+
     /// <summary>One material as the client's quote shows it: what the client receives, what is lost, and the tax the station takes on it.</summary>
     public sealed record Recoverable(int TypeId, long Client, long Unrecoverable, double IskCost);
 
     /// <summary>The quote of one stack: the part that is processed, the leftovers, the efficiency and the recoverables.</summary>
     public sealed record Quote(long ItemId, int TypeId, long QuantityToProcess, long LeftOvers, long Portions, double Efficiency,
-        IReadOnlyList<Recoverable> Recoverables, double TotalIskCost);
+        IReadOnlyList<Recoverable> Recoverables, double TotalIskCost)
+    {
+        public RangedMaterial? RangedOutput { get; init; }
+    }
 
     public static bool MatchesSourceLocation(long requestedLocationId, long actualLocationId) =>
         requestedLocationId <= 0 || requestedLocationId == actualLocationId;
@@ -106,7 +125,7 @@ public static class ReprocessingRules
     /// efficiency, rounded down; the station's tax is charged on what is yielded, at the material's adjusted price.
     /// </summary>
     public static Quote Build(long itemId, int typeId, long stackQuantity, int portionSize, double efficiency, double taxRate,
-        IReadOnlyList<Material> materials, IReadOnlyDictionary<int, double> prices)
+        IReadOnlyList<Material> materials, IReadOnlyDictionary<int, double> prices, RangedMaterial? rangedOutput = null)
     {
         var portion = Math.Max(1, portionSize);
         var portions = stackQuantity / portion;
@@ -114,6 +133,12 @@ public static class ReprocessingRules
         var toProcess = portions * portion;
         var recoverables = new List<Recoverable>(materials.Count);
         var total = 0.0;
+        if (materials.Count == 0 && rangedOutput is not null)
+        {
+            var expectedValue = rangedOutput.ExpectedValue(prices.GetValueOrDefault(rangedOutput.TypeId));
+            return new Quote(itemId, typeId, toProcess, leftOvers, portions, efficiency, [],
+                Round2(portions * expectedValue * taxRate * efficiency)) { RangedOutput = rangedOutput };
+        }
         if (portions > 0)
         {
             foreach (var material in materials)

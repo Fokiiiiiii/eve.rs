@@ -4,6 +4,22 @@ namespace Eve.Services.Station.Tests;
 
 public sealed class ReprocessingRulesTests
 {
+    [Fact]
+    public void Random_quantity_quote_uses_expected_value_and_rolls_each_portion_only_for_delivery()
+    {
+        using var row = System.Text.Json.JsonDocument.Parse("""
+            {"randomizedMaterials":[{"materialTypeID":2,"quantityMin":7,"quantityMax":12}]}
+            """);
+        var output = Assert.IsType<ReprocessingRules.RangedMaterial>(SdeReprocessingData.ReadRangedOutput(row.RootElement));
+        var quote = ReprocessingRules.Build(1, 1, 350, 100, 0.5, 0.1, [], new Dictionary<int, double> { [2] = 10 }, output);
+        Assert.Empty(quote.Recoverables);
+        Assert.Equal(50, quote.LeftOvers);
+        Assert.Equal(13.5, quote.TotalIskCost);
+        var expected = new Random(42);
+        var total = Enumerable.Range(0, 3).Sum(_ => expected.NextInt64(7, 13));
+        Assert.Equal(total / 2, quote.RangedOutput!.Yield(quote.Portions, quote.Efficiency, new Random(42)));
+    }
+
     [Theory]
     [InlineData(0.0, 0.05)]
     // the reference rounds the reduced rate to two decimals (round2 in reprocessingRuntime.js): 2.5% becomes 3%

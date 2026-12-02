@@ -18,7 +18,10 @@ using Npgsql;
 namespace Eve.Services.Station;
 
 /// <summary>The static data a reprocessing quote reads, as the SDE holds it.</summary>
-public sealed record ReprocessingTypeInfo(int TypeId, int PortionSize, int ReprocessingSkillType, IReadOnlyList<ReprocessingRules.Material> Materials);
+public sealed record ReprocessingTypeInfo(int TypeId, int PortionSize, int ReprocessingSkillType, IReadOnlyList<ReprocessingRules.Material> Materials)
+{
+    public ReprocessingRules.RangedMaterial? RangedOutput { get; init; }
+}
 
 public interface IReprocessingData
 {
@@ -37,10 +40,8 @@ public sealed class SdeReprocessingData(SdeReader sde, Eve.Market.AdjustedPriceC
     public async Task<IReadOnlyDictionary<int, ReprocessingTypeInfo>> TypesAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken)
     {
         var keys = typeIds.Distinct().Select(id => (long)id).ToList();
-        var materials = (await sde.ReadAsync("typeMaterials", keys, cancellationToken))
-            .ToDictionary(row => (int)row.Key, row => row.Doc.TryGetProperty("materials", out var list)
-                ? list.EnumerateArray().Select(m => new ReprocessingRules.Material(m.GetProperty("materialTypeID").GetInt32(), m.GetProperty("quantity").GetInt64())).ToList()
-                : new List<ReprocessingRules.Material>());
+        var materialRows = await sde.ReadAsync("typeMaterials", keys, cancellationToken);
+        var materials = materialRows.ToDictionary(row => (int)row.Key);
         var portions = (await sde.ReadAsync("types", keys, cancellationToken))
             .ToDictionary(row => (int)row.Key, row => row.Doc.TryGetProperty("portionSize", out var size) && size.ValueKind == System.Text.Json.JsonValueKind.Number ? size.GetInt32() : 1);
         var skills = await DogmaValuesAsync(keys, ReprocessingRules.ReprocessingSkillTypeAttribute, cancellationToken);
@@ -48,9 +49,21 @@ public sealed class SdeReprocessingData(SdeReader sde, Eve.Market.AdjustedPriceC
         foreach (var id in typeIds.Distinct())
         {
             var skill = skills.TryGetValue(id, out var value) ? (int)value : 0;
-            result[id] = new ReprocessingTypeInfo(id, portions.GetValueOrDefault(id, 1), skill, materials.GetValueOrDefault(id, new List<ReprocessingRules.Material>()));
+            var row = materials.GetValueOrDefault(id);
+            result[id] = new ReprocessingTypeInfo(id, portions.GetValueOrDefault(id, 1), skill,
+                row is not null && row.Doc.TryGetProperty("materials", out var list)
+                    ? list.EnumerateArray().Select(m => new ReprocessingRules.Material(m.GetProperty("materialTypeID").GetInt32(), m.GetProperty("quantity").GetInt64())).ToList()
+                    : []) { RangedOutput = row is null ? null : ReadRangedOutput(row.Doc) };
         }
         return result;
+    }
+
+    internal static ReprocessingRules.RangedMaterial? ReadRangedOutput(System.Text.Json.JsonElement row)
+    {
+        // The SDE omits the relative probabilities required to choose between multiple outputs.
+        if (!row.TryGetProperty("randomizedMaterials", out var list) || list.GetArrayLength() != 1) return null;
+        var output = list[0];
+        return new(output.GetProperty("materialTypeID").GetInt32(), output.GetProperty("quantityMin").GetInt32(), output.GetProperty("quantityMax").GetInt32());
     }
 
     public async Task<IReadOnlyDictionary<int, double>> PercentagePerLevelAsync(IReadOnlyCollection<int> skillTypeIds, CancellationToken cancellationToken) =>
@@ -208,7 +221,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         await using var connection = await source.OpenConnectionAsync(call.Cancellation).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation).ConfigureAwait(false);
         // The client sends a dictionary of DBRows keyed by item ID. Plan from the stored items.
-        var plan = await PlanAsync(connection, transaction, call.Session, facility, QuoteItemIdsOf(call.Arg(0)), call.Cancellation).ConfigureAwait(false);
+        var plan = await PlanAsync(connection, transaction, call.Session, facility, QuoteItemIdsOf(call.Arg(0)), call.Cancellation, forUpdate: false).ConfigureAwait(false);
         var efficiencies = new List<KeyValuePair<PyValue, PyValue>> { new(PyNone.Instance, new PyReal(plan.DefaultEfficiency)) };
         foreach (var typeId in plan.Lines.Select(l => l.Quote.TypeId).Distinct())
             efficiencies.Add(new(new PyInt(typeId), new PyReal(plan.Efficiencies.GetValueOrDefault(typeId, plan.DefaultEfficiency))));
@@ -315,6 +328,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
 
         var processed = new List<long>();
         var notices = new List<(Item Before, Item After)>();
+        var consumed = new List<long>();
         foreach (var (item, quote) in plan.Lines)
         {
             processed.Add(item.Id);
@@ -326,14 +340,37 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             else
             {
                 await items.DeleteAsync(connection, transaction, item.Id, call.Cancellation).ConfigureAwait(false);
+                consumed.Add(item.Id);
                 notices.Add((item, item with { Quantity = 0 }));
+            }
+        }
+
+        // A consumed inventory is no longer a valid location. Remove its whole cargo tree in this transaction.
+        while (consumed.Count > 0)
+        {
+            if (consumed.Contains(outputLocation)) throw Notify("Choose an output place that is not being reprocessed.");
+            var contents = await items.LockContentsAsync(connection, transaction, consumed.ToArray(), call.Cancellation).ConfigureAwait(false);
+            consumed.Clear();
+            foreach (var child in contents)
+            {
+                await items.DeleteAsync(connection, transaction, child.Id, call.Cancellation).ConfigureAwait(false);
+                if (child.OwnerId == character || child.OwnerId == sample.OwnerId)
+                    notices.Add((child, child with { Quantity = 0 }));
+                consumed.Add(child.Id);
             }
         }
 
         var outputs = new SortedDictionary<int, long>();
         foreach (var (_, quote) in plan.Lines)
+        {
+            if (quote.RangedOutput is { } ranged)
+            {
+                var quantity = ranged.Yield(quote.Portions, quote.Efficiency, Random.Shared);
+                if (quantity > 0) outputs[ranged.TypeId] = outputs.GetValueOrDefault(ranged.TypeId) + quantity;
+            }
             foreach (var recoverable in quote.Recoverables.Where(r => r.Client > 0))
                 outputs[recoverable.TypeId] = outputs.GetValueOrDefault(recoverable.TypeId) + recoverable.Client;
+        }
         var yielded = new List<Item>();
         foreach (var (typeId, quantity) in outputs)
         {
@@ -377,11 +414,10 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
 
     /// <summary>
     /// The quotes of items the caller may take and which are rooted at this facility (personal hangars, corporation offices, containers,
-    /// and ship cargo), not the ship the caller flies. Read under locks in the caller's transaction, so a quote and the
-    /// reprocess that follows see the same stacks.
+    /// and ship cargo), not the ship the caller flies. Only execution locks the inputs and their locations.
     /// </summary>
     private async Task<Plan> PlanAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ClientSession session, BoundFacility facility, IReadOnlyList<long> itemIds,
-        CancellationToken cancellationToken, IEnumerable<long>? extraIds = null, long sourceLocationId = 0)
+        CancellationToken cancellationToken, IEnumerable<long>? extraIds = null, long sourceLocationId = 0, bool forUpdate = true)
     {
         var character = CharacterOf(session);
         if (character <= 0) throw Notify("Only a character can reprocess.");
@@ -392,7 +428,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             ? await offices.GetAsync(connection, transaction, corporationId, facility.Id, cancellationToken: cancellationToken).ConfigureAwait(false)
             : null;
         var structure = facility.IsStructure
-            ? await structures!.GetAsync(connection, transaction, facility.Id, true, cancellationToken).ConfigureAwait(false)
+            ? await structures!.GetAsync(connection, transaction, facility.Id, forUpdate, cancellationToken).ConfigureAwait(false)
             : null;
         if (facility.IsStructure && (structure is null || !structure.Snapshot.CoreInstalled || structure.Snapshot.DestroyedMs != 0))
             throw Notify("Reprocessing is unavailable in this structure.");
@@ -404,20 +440,25 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         if (!facility.IsStructure && station is null)
             throw Notify("Reprocessing is available in the station you are docked in.");
 
-        var locked = new List<Item>();
+        var eligible = new List<Item>();
         var corporationTakeAccess = new Dictionary<int, bool>();
-        foreach (var id in itemIds.Concat(extraIds ?? []).Distinct())
+        var requested = itemIds.Concat(extraIds ?? []).Distinct().ToArray();
+        if (activeShip > 0 && requested.Contains(activeShip)) throw Notify("You cannot reprocess the ship you are flying.");
+        var rows = (await items.GetManyAsync(connection, transaction, requested, forUpdate, cancellationToken).ConfigureAwait(false)).ToDictionary(i => i.Id);
+        var parents = new Dictionary<long, Item?>();
+        // Read/lock in id order but preserve the selection order for the default output location and the reply.
+        foreach (var id in requested)
         {
-            if (activeShip > 0 && id == activeShip) throw Notify("You cannot reprocess the ship you are flying.");
-            if (await items.LockAndGetAsync(connection, transaction, id, cancellationToken).ConfigureAwait(false) is { } item
+            if (rows.TryGetValue(id, out var item)
                 && ReprocessingRules.MatchesSourceLocation(sourceLocationId, item.LocationId)
-                && await RootAtFacilityAsync(connection, transaction, item, facility.Id, character, corporationId, office, corporationTakeAccess, cancellationToken).ConfigureAwait(false))
-                locked.Add(item);
+                && await RootAtFacilityAsync(connection, transaction, item, facility.Id, character, corporationId, office, corporationTakeAccess, cancellationToken, forUpdate, parents).ConfigureAwait(false))
+                eligible.Add(item);
         }
 
-        var typeIds = locked.Select(i => i.TypeId).Distinct().ToList();
+        var typeIds = eligible.Select(i => i.TypeId).Distinct().ToList();
         var typeInfo = await data.TypesAsync(typeIds, cancellationToken).ConfigureAwait(false);
-        var materialTypes = typeInfo.Values.SelectMany(t => t.Materials.Select(m => m.TypeId)).Distinct().ToList();
+        var materialTypes = typeInfo.Values.SelectMany(t => t.Materials.Select(m => m.TypeId))
+            .Concat(typeInfo.Values.Select(t => t.RangedOutput).OfType<ReprocessingRules.RangedMaterial>().Select(m => m.TypeId)).Distinct().ToList();
         var skillIds = new HashSet<int> { ReprocessingRules.ReprocessingSkill, ReprocessingRules.ReprocessingEfficiencySkill, ReprocessingRules.ScrapmetalProcessingSkill };
         foreach (var info in typeInfo.Values.Where(t => t.ReprocessingSkillType > 0)) skillIds.Add(info.ReprocessingSkillType);
         var percentages = await data.PercentagePerLevelAsync(skillIds.ToList(), cancellationToken).ConfigureAwait(false);
@@ -436,8 +477,8 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         IReadOnlyList<Item> structureRigs = [];
         if (facility.IsStructure)
         {
-            structureRigs = await items.LockInLocationFlagRangeAsync(connection, transaction, facility.Id, structure!.OwnerCorporationId,
-                StructureRigFirstFlag, StructureRigLastFlag, cancellationToken).ConfigureAwait(false);
+            structureRigs = await items.InLocationFlagRangeAsync(connection, transaction, facility.Id, structure!.OwnerCorporationId,
+                StructureRigFirstFlag, StructureRigLastFlag, forUpdate, cancellationToken).ConfigureAwait(false);
             await statics.EnsureTypesAsync([structure.TypeId, .. structureRigs.Select(rig => rig.TypeId)], cancellationToken).ConfigureAwait(false);
         }
         var prices = await data.AdjustedPricesAsync(materialTypes, cancellationToken).ConfigureAwait(false);
@@ -445,9 +486,9 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         var lines = new List<(Item, ReprocessingRules.Quote)>();
         var efficiencies = new Dictionary<int, double>();
         var oversized = new List<(Item, IReadOnlyList<long>)>();
-        foreach (var item in locked)
+        foreach (var item in eligible)
         {
-            if (!typeInfo.TryGetValue(item.TypeId, out var info) || info.Materials.Count == 0) continue;
+            if (!typeInfo.TryGetValue(item.TypeId, out var info) || (info.Materials.Count == 0 && info.RangedOutput is null)) continue;
             var facilityEfficiency = facility.IsStructure
                 ? await StructureEfficiencyAsync(structure!, structureRigs, info, cancellationToken).ConfigureAwait(false)
                 : defaultEfficiency;
@@ -456,7 +497,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
                 ? Multiplier(ReprocessingRules.ReprocessingSkill) * Multiplier(ReprocessingRules.ReprocessingEfficiencySkill) * Multiplier(info.ReprocessingSkillType) * implantBonus
                 : Multiplier(ReprocessingRules.ScrapmetalProcessingSkill);
             var efficiency = ReprocessingRules.Efficiency(facilityEfficiency, characterMultiplier);
-            var quote = ReprocessingRules.Build(item.Id, item.TypeId, item.Quantity, info.PortionSize, efficiency, taxRate, info.Materials, prices);
+            var quote = ReprocessingRules.Build(item.Id, item.TypeId, item.Quantity, info.PortionSize, efficiency, taxRate, info.Materials, prices, info.RangedOutput);
             if (quote.Portions <= 0) continue;
             if (ReprocessingRules.IsClientSafe(quote))
             {
@@ -491,7 +532,8 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
 
     /// <summary>True when a personal item is rooted at the facility, or a corporation item is rooted in an office the caller may take from.</summary>
     private async Task<bool> RootAtFacilityAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item item, long facility, long character,
-        long corporationId, CorporationOffice? office, Dictionary<int, bool>? corporationTakeAccess, CancellationToken cancellationToken)
+        long corporationId, CorporationOffice? office, Dictionary<int, bool>? corporationTakeAccess, CancellationToken cancellationToken,
+        bool forUpdate = true, Dictionary<long, Item?>? parents = null)
     {
         var root = facility;
         if (item.OwnerId != character)
@@ -519,7 +561,12 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         for (var depth = 0; depth < MaxLocationDepth; depth++)
         {
             if (current.LocationId == root) return true;
-            var parent = await items.LockAndGetAsync(connection, transaction, current.LocationId, cancellationToken);
+            if (parents is null || !parents.TryGetValue(current.LocationId, out var parent))
+            {
+                parent = forUpdate ? await items.LockAndGetAsync(connection, transaction, current.LocationId, cancellationToken)
+                    : (await items.GetManyAsync(connection, transaction, [current.LocationId], false, cancellationToken)).SingleOrDefault();
+                parents?.Add(current.LocationId, parent);
+            }
             if (parent is null) return false;
             current = parent;
         }
@@ -627,13 +674,17 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
     private async Task NotifyItemAsync(ClientSession session, Item before, Item after, CancellationToken cancellationToken)
     {
         var type = await types.GetAsync(after.TypeId, cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"type {after.TypeId} is not in the static data");
-        var row = new ItemRow(after.Id, after.TypeId, after.OwnerId, after.LocationId, after.Flag, after.Singleton ? -1 : after.Quantity, type.GroupId, type.CategoryId);
+        var row = ChangeRow(after, type);
         var differences = new List<KeyValuePair<PyValue, PyValue>>();
         if (after.LocationId != before.LocationId) differences.Add(new(new PyInt(3), InventoryWire.Id(before.LocationId)));
         if (after.Flag != before.Flag) differences.Add(new(new PyInt(4), new PyInt(before.Flag)));
         if (after.Quantity != before.Quantity) differences.Add(new(new PyInt(9), InventoryWire.Id(before.Quantity)));
-        session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(row), new PyDict(differences), PyNone.Instance);
+        session.SendNotification("OnItemChange", "clientID", row, new PyDict(differences), PyNone.Instance);
     }
+
+    internal static PyValue ChangeRow(Item item, ItemType type) => InventoryWire.PackedRow(new ItemRow(
+        item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton && item.Quantity > 0 ? -1 : item.Quantity,
+        type.GroupId, type.CategoryId));
 
     private static long CharacterOf(ClientSession session) => session.CharacterId ?? session.GetInt("charID") ?? session.GetInt("characterID") ?? 0;
 

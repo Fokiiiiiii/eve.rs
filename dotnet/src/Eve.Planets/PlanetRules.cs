@@ -21,6 +21,8 @@ public static class PlanetRules
     public const double MaxResourceValue = 1.21;
     /// <summary>A command center's launch cycle (spaceportPin.py:28: 60 SEC).</summary>
     public const long LaunchCooldown = 60 * Sec;
+    /// <summary>The command center launch tax rate (spaceportPin.py GetExportTax default).</summary>
+    public const double LaunchTaxRate = 0.05;
     /// <summary>PROGRAM_INSTALLATION_COOLDOWN (ecuPin.py:14): an installed program cannot be changed or stopped before it.</summary>
     public const long ProgramInstallCooldown = 1 * Min;
     public const long ExpeditedMinTime = 5 * Min;

@@ -12,6 +12,61 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
+    public async Task Planet_program_preview_completes_with_one_database_connection()
+    {
+        const long planetId = 40_486_618;
+        const long owner = 90_081;
+        const long ecuId = 800_081;
+        const int resource = 2_268;
+        const double headRadius = 0.01;
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        var connectionString = new NpgsqlConnectionStringBuilder(PgConnection.ForTest(url)) { MaxPoolSize = 1 };
+        await using var source = NpgsqlDataSource.Create(connectionString.ConnectionString);
+        var schema = "prip" + Guid.NewGuid().ToString("N")[..10];
+        await PlanetStore.MigrateAsync(source, schema);
+        try
+        {
+            var catalog = await PlanetCatalogLoader.LoadAsync(source);
+            var body = Assert.IsType<PlanetBody>(await PlanetCatalogLoader.PlanetAsync(source, planetId));
+            var store = new PlanetStore(source, schema);
+            var field = new DeterministicResourceField();
+            var colony = new Colony(catalog, field, planetId, body.TypeId, body.Radius, owner)
+            {
+                CurrentSimTime = Py.FileTimeFromUnixMs(FixedNowMs),
+            };
+            colony.Pins[ecuId] = new Pin { Id = ecuId, TypeId = 2_848, Kind = PinKind.Ecu, OwnerId = owner };
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await store.SaveAsync(connection, transaction, owner, planetId, ColonyDocument.From(colony), FixedNowMs);
+                await transaction.CommitAsync();
+            }
+
+            var service = new PlanetMgrService(source, store, catalog, field, null!, null!, null!,
+                () => FixedNowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, "unused");
+            var head = new Head(0, 1.0, 0.5);
+            var preview = colony.ProgramResult(ecuId, resource, [head], headRadius);
+            var nested = Py.Tuple(new PyStr("GetProgramResultInfo"), Py.Tuple(new PyLong(ecuId), new PyInt(resource),
+                new PyList([Py.Tuple(new PyInt(head.Id), new PyReal(head.Latitude), new PyReal(head.Longitude))]),
+                new PyReal(headRadius)), PyNone.Instance);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var reply = Assert.IsType<PyTuple>(await service.MachoBindObject(new ServiceCall
+            {
+                Method = "MachoBindObject",
+                Args = [new PyLong(planetId), nested],
+                Session = new ClientSession { CharacterId = owner },
+                Cancellation = timeout.Token,
+            }));
+            Assert.Equal(Py.Tuple(new PyInt(preview.MaxValue), new PyLong(preview.CycleTime), new PyInt(preview.NumCycles)), reply.Items[1]);
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Planet_resource_info_returns_the_client_resource_set_through_the_registered_bound_host_wire()
     {
         const long planetId = 40_486_618;

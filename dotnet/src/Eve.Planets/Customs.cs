@@ -82,13 +82,18 @@ public static class Customs
     public static (double Import, double Export) Taxes(PlanetCatalog catalog, int launchpadType, IReadOnlyDictionary<int, long> imports,
         IReadOnlyDictionary<int, long> exports, double rate)
     {
-        var pad = catalog.Type(launchpadType);
-        var importRate = pad.Attr(PlanetAttr.ImportTax);
-        var exportRate = pad.Attr(PlanetAttr.ExportTax);
-        double import = 0;
-        foreach (var (type, qty) in imports) import += qty * importRate * catalog.Type(type).Attr(PlanetAttr.ImportTaxMultiplier, 1.0);
-        double export = 0;
-        foreach (var (type, qty) in exports) export += qty * exportRate * catalog.Type(type).Attr(PlanetAttr.ImportTaxMultiplier, 1.0);
-        return (import * rate, export * rate);
+        var importRate = catalog.Type(launchpadType).Attr(PlanetAttr.ImportTax);
+        return (CommodityTax(catalog, imports, importRate) * rate, ExportTax(catalog, launchpadType, exports, rate));
+    }
+
+    public static double ExportTax(PlanetCatalog catalog, int pinType, IReadOnlyDictionary<int, long> commodities, double rate) =>
+        CommodityTax(catalog, commodities, catalog.Type(pinType).Attr(PlanetAttr.ExportTax)) * rate;
+
+    private static double CommodityTax(PlanetCatalog catalog, IReadOnlyDictionary<int, long> commodities, double pinRate)
+    {
+        double total = 0;
+        foreach (var (type, qty) in commodities)
+            total += qty * pinRate * catalog.Type(type).Attr(PlanetAttr.ImportTaxMultiplier, 1.0);
+        return total;
     }
 }

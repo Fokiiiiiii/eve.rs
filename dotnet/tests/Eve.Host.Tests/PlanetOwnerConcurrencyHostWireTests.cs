@@ -1,10 +1,12 @@
 using Eve.Data;
+using Eve.Dogma;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Planets;
 using Eve.Services;
 using Eve.Services.Planets;
+using Eve.Sde;
 using Eve.Skills;
 using Npgsql;
 
@@ -33,6 +35,7 @@ public partial class HostServerTests
             var items = new PgItemStore(source, inventorySchema);
             var skills = new PgSkillStore(source, skillSchema);
             var catalog = await PlanetCatalogLoader.LoadAsync(source);
+            var dogma = await DogmaStatic.LoadAsync(new SdeReader(source));
             var bodies = new List<PlanetBody>();
             await using (var connection = await source.OpenConnectionAsync())
             await using (var command = new NpgsqlCommand(
@@ -60,7 +63,7 @@ public partial class HostServerTests
                 await command.ExecuteNonQueryAsync();
 
             var service = new PlanetMgrService(source, planets, catalog, new DeterministicResourceField(), items, null!, skills,
-                () => FixedNowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, inventorySchema);
+                () => FixedNowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, inventorySchema, dogma: dogma);
             Start(
                 configure: registry => registry.Register(service),
                 sessionOpened: session => session.Set("charid", new PyLong(owner)));
@@ -76,7 +79,14 @@ public partial class HostServerTests
                 await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.BoundCall(
                     open, 2, objectId, "UserUpdateNetwork", new PyTuple([new PyList([createCommand])]), kwargs))));
                 var response = Assert.IsType<Send>(await front.ReceiveAsync());
-                return Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(response.Payload))).Type;
+                var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(response.Payload)));
+                if (packet.Type == MachoMessage.Notification)
+                {
+                    Assert.Equal("OnItemChange", packet.Dest.BroadcastId);
+                    response = Assert.IsType<Send>(await front.ReceiveAsync());
+                    packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(response.Payload)));
+                }
+                return packet.Type;
             }
 
             var outcomes = await Task.WhenAll(

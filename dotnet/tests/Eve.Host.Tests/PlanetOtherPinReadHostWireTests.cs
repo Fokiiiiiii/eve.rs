@@ -35,8 +35,8 @@ public partial class HostServerTests
                 {
                     CurrentSimTime = Py.FileTimeFromUnixMs(FixedNowMs),
                 };
-                colony.Pins[commandId] = new Pin { Id = commandId, TypeId = 2_524, Kind = PinKind.CommandCenter, OwnerId = owner };
-                colony.Pins[ecuId] = new Pin { Id = ecuId, TypeId = 2_848, Kind = PinKind.Ecu, OwnerId = owner };
+                colony.Pins[commandId] = new Pin { Id = commandId, TypeId = 2_524, Kind = PinKind.CommandCenter, OwnerId = owner, Latitude = 0.5, Longitude = 1.25 };
+                colony.Pins[ecuId] = new Pin { Id = ecuId, TypeId = 2_848, Kind = PinKind.Ecu, OwnerId = owner, Latitude = 0.75, Longitude = 1.5 };
                 return colony;
             }
 
@@ -56,8 +56,10 @@ public partial class HostServerTests
                 await transaction.CommitAsync();
             }
 
+            var simulationClockReads = 0;
             var service = new PlanetMgrService(source, store, catalog, new DeterministicResourceField(), null!, null!, null!,
-                () => FixedNowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, "unused");
+                () => { Interlocked.Increment(ref simulationClockReads); return FixedNowMs; },
+                (_, _) => Task.CompletedTask, _ => Task.CompletedTask, "unused");
             Start(
                 configure: registry => registry.Register(service),
                 sessionOpened: session => session.Set("charid", new PyLong(firstOwner)));
@@ -89,6 +91,8 @@ public partial class HostServerTests
                 if (!owners.SequenceEqual(new long?[] { firstOwner, secondOwner })) failures.Add("command center owner keys were incomplete");
                 if (PlanetReadOwnerPinField(commands, firstOwner, "pinID") != firstCommandId) failures.Add("first command summary omitted pinID");
                 if (PlanetReadOwnerPinField(commands, secondOwner, "pinID") != secondCommandId) failures.Add("second command summary omitted pinID");
+                var firstSummary = commands.Entries.Single(e => PlanetReadIntegerOrNull(e.Key) == firstOwner).Value;
+                AssertPinCoordinates(firstSummary, 0.5, 1.25);
             }
 
             var extractorsValue = await Call(2, "GetExtractorsForPlanet", Py.Tuple(new PyLong(planetId)));
@@ -103,7 +107,9 @@ public partial class HostServerTests
                 if (!pinIds.SequenceEqual(new long?[] { firstEcuId, secondEcuId })) failures.Add("extractor summaries omitted pinID or another owner's ECU");
                 var owners = extractors.Items.Select(p => PlanetReadFieldOrNull(p, "ownerID")).Order().ToArray();
                 if (!owners.SequenceEqual(new long?[] { firstOwner, secondOwner })) failures.Add("extractor summaries omitted ownerID or another owner");
+                Assert.All(extractors.Items, pin => AssertPinCoordinates(pin, 0.75, 1.5));
             }
+            Assert.Equal(0, Volatile.Read(ref simulationClockReads));
 
             var networkValue = await Call(3, "GetFullNetworkForOwner", Py.Tuple(new PyLong(planetId), new PyLong(firstOwner)));
             if (networkValue is not PyTuple { Items.Count: 2 } network)
@@ -136,6 +142,13 @@ public partial class HostServerTests
             await cleanup.ExecuteNonQueryAsync();
         }
 
+    }
+
+    private static void AssertPinCoordinates(PyValue summary, double latitude, double longitude)
+    {
+        var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(summary).Args);
+        Assert.Contains(new KeyValuePair<PyValue, PyValue>(new PyStr("latitude"), new PyReal(latitude)), fields.Entries);
+        Assert.Contains(new KeyValuePair<PyValue, PyValue>(new PyStr("longitude"), new PyReal(longitude)), fields.Entries);
     }
 
     private static long? PlanetReadIntegerOrNull(PyValue? value) => value switch

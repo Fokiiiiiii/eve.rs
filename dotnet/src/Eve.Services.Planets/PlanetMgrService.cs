@@ -31,7 +31,6 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     : Eve.Services.Inventory.ICustomsOffices
 {
     private const long UnboundPlanetKey = -1;
-    private readonly Dictionary<string, long> _boundPlanets = [];
     private readonly ConcurrentDictionary<long, PlanetBody> _bodies = new();
     private DurableScheduler? _scheduler;
 
@@ -57,9 +56,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     [Method("MachoBindObject")]
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
-        var planetId = Integral(call.Arg(0)) ?? 0;
         var oid = $"N={MachoMessage.ProxyNodeId}:{BoundObjectIds.Next()}";
-        lock (_boundPlanets) _boundPlanets[oid] = planetId;
         var bound = new PySubStruct(new PySubStream(Py.Tuple(new PyStr(oid), new PyLong(Py.FileTimeFromUnixMs(nowMs())))));
         PyValue result = PyNone.Instance;
         if (call.Arg(1) is PyTuple { Items.Count: > 0 } nested && JsSemantics.StringValue(nested.Items[0]) is { } method)
@@ -72,6 +69,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 Session = call.Session,
                 CallId = call.CallId,
                 BoundObjectId = oid,
+                BoundObjectParameters = call.Arg(0),
                 Cancellation = call.Cancellation,
             });
         }
@@ -163,15 +161,9 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     public async ValueTask<PyValue> GetCommandPinsForPlanet(ServiceCall call)
     {
         var planetId = PlanetOf(call);
-        var entries = new List<KeyValuePair<PyValue, PyValue>>();
-        foreach (var document in await store.ColoniesOnAsync(planetId, call.Cancellation))
-        {
-            var colony = document.ToColony(catalog, field);
-            colony.RunTo(Ticks());
-            if (colony.CommandCenter is { } pin)
-                entries.Add(new(new PyLong(document.OwnerId), PinSummary(pin)));
-        }
-        return new PyDict(entries);
+        var pins = await store.MapPinsOnAsync(planetId, PinKind.CommandCenter, call.Cancellation);
+        return new PyDict([.. pins.DistinctBy(pin => pin.ColonyOwnerId)
+            .Select(pin => new KeyValuePair<PyValue, PyValue>(new PyLong(pin.ColonyOwnerId), PinSummary(pin)))]);
     }
 
     /// <summary>GetExtractorsForPlanet(planetID): the extraction control units on the planet (planetSvc.py:126).</summary>
@@ -179,14 +171,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     public async ValueTask<PyValue> GetExtractorsForPlanet(ServiceCall call)
     {
         var planetId = PlanetOf(call);
-        var rows = new List<PyValue>();
-        foreach (var document in await store.ColoniesOnAsync(planetId, call.Cancellation))
-        {
-            var colony = document.ToColony(catalog, field);
-            colony.RunTo(Ticks());
-            rows.AddRange(colony.Pins.Values.Where(pin => pin.Kind == PinKind.Ecu).OrderBy(pin => pin.Id).Select(PinSummary));
-        }
-        return new PyList(rows);
+        var pins = await store.MapPinsOnAsync(planetId, PinKind.Ecu, call.Cancellation);
+        return new PyList([.. pins.Select(PinSummary)]);
     }
 
     /// <summary>GetProgramResultInfo(pinID, typeID, heads, headRadius): what a program would distribute (clientPlanet.InstallProgram).</summary>
@@ -195,7 +181,6 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     {
         var planetId = PlanetOf(call);
         var owner = call.Session.CharacterId ?? 0;
-        await using var connection = await source.OpenConnectionAsync(call.Cancellation);
         var doc = await store.ReadAsync(owner, planetId, call.Cancellation)
             ?? throw MachoErrors.ThrowUserError("CannotManagePlanetWithoutCommandCenter");
         var colony = doc.ToColony(catalog, field);
@@ -348,12 +333,29 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var commodities = Commodities(call.Arg(1));
         var body = await BodyAsync(planetId, call.Cancellation);
         long launchTime = 0;
+        decimal exportTax = 0;
         await ChangeAsync(owner, planetId, (colony, _) =>
         {
             launchTime = colony.Launch(pinId, commodities);
+            exportTax = Math.Round((decimal)Customs.ExportTax(catalog, colony.Pins[pinId].TypeId, commodities, PlanetRules.LaunchTaxRate),
+                2, MidpointRounding.AwayFromZero);
             return Task.FromResult<List<ColonyCommand>>([]);
-        }, call.Cancellation, extra: async (connection, transaction) =>
+        }, call.Cancellation, extra: async (connection, transaction, nowUnixMs) =>
         {
+            decimal? balance = null;
+            if (exportTax > 0)
+            {
+                try
+                {
+                    balance = await wallets.AdjustAsync(connection, transaction, owner, -exportTax, planetId, RefPlanetaryExportTax,
+                        "Planetary export tax", nowUnixMs, $"pi-launch:{owner}:{planetId}:{launchTime}:{Guid.NewGuid():N}", call.Cancellation, planetId);
+                }
+                catch (InsufficientFundsException error)
+                {
+                    throw MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal((double)exportTax)),
+                        ("balance", new PyReal((double)(error.AvailableBalance ?? 0m))));
+                }
+            }
             var container = await items.CreateAsync(connection, transaction, new NewItem(LaunchContainerType, owner, body.SolarSystemId, ContainerFlag, 1, Singleton: true), call.Cancellation);
             foreach (var (type, quantity) in commodities)
                 await items.CreateAsync(connection, transaction, new NewItem(type, owner, container, ContainerFlag, quantity), call.Cancellation);
@@ -367,6 +369,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 Key = $"launch:{launchId}",
                 Payload = new LaunchPlacementPayload(owner, launch with { LaunchId = launchId }),
             }, call.Cancellation);
+            return balance;
         });
         // The scheduler may run the job immediately; start it only after the client's RPC response is on the wire.
         call.Session.AfterResponse(scheduler.Wake);
@@ -453,7 +456,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     /// One change of a colony: locks it, runs the colony to now, lets <paramref name="build"/> make the commands (and the direct
     /// </summary>
     private async Task<ChangeResult> ChangeAsync(long owner, long planetId, Func<Colony, ChangeContext, Task<List<ColonyCommand>>> build,
-        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, Task>? extra = null, ClientSession? session = null)
+        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, long, Task<decimal?>>? extra = null, ClientSession? session = null)
     {
         try
         {
@@ -466,7 +469,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     }
 
     private async Task<ChangeResult> ChangeCoreAsync(long owner, long planetId, Func<Colony, ChangeContext, Task<List<ColonyCommand>>> build,
-        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, Task>? extra = null, ClientSession? session = null)
+        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, long, Task<decimal?>>? extra = null, ClientSession? session = null)
     {
         var nowUnixMs = nowMs();
         var now = Py.FileTimeFromUnixMs(nowUnixMs);
@@ -484,11 +487,10 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             await SkillLevelAsync(connection, transaction, owner, TypeInterplanetaryConsolidation, cancellationToken),
             await SkillLevelAsync(connection, transaction, owner, TypeCommandCenterUpgrade, cancellationToken), long.MaxValue);
         var outcome = colony.ApplyCommands(commands, ctx);
-        if (extra is not null) await extra(connection, transaction);
+        var balance = extra is null ? null : await extra(connection, transaction, nowUnixMs);
         foreach (var removed in before.Where(id => !colony.Pins.ContainsKey(id)))
             if (await items.GetAsync(removed, cancellationToken) is { } item && item.OwnerId == owner && item.LocationId == planetId)
                 await items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
-        decimal? balance = null;
         if (outcome.IskCost > 0)
         {
             balance = await wallets.AdjustAsync(connection, transaction, owner, -outcome.IskCost, 0, PlanetaryConstructionRef, "planetary interaction",
@@ -615,7 +617,12 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                             c.InventoryChanges.Add(new ItemChanged(after, hold.LocationId, hold.Flag, hold.Quantity));
                         }
                         else
+                        {
                             await items.DeleteAsync(c.Connection, c.Transaction, pinId, cancellationToken);
+                            // Clear the hold flag as well so flag-filtered client lists cannot show the consumed item.
+                            c.InventoryChanges.Add(new ItemChanged(hold with { LocationId = CharacterShips.JunkLocation, Flag = ItemFlags.InSpace },
+                                hold.LocationId, hold.Flag, hold.Quantity));
+                        }
                     }
                 }
                 return new CreatePinCommand(pinId, typeId, Number(At(2)), Number(At(3)));
@@ -724,7 +731,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     }
 
     /// <summary>The compact pin summary used by planetSvc's other-owner views.</summary>
-    private static PyValue PinSummary(Pin pin) => Py.KeyVal(
+    private static PyValue PinSummary(MapPin pin) => Py.KeyVal(
         ("pinID", new PyLong(pin.Id)),
         ("id", new PyLong(pin.Id)),
         ("typeID", new PyInt(pin.TypeId)),
@@ -741,12 +748,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         return body;
     }
 
-    private long PlanetOf(ServiceCall call)
-    {
-        if (call.BoundObjectId is { } oid)
-            lock (_boundPlanets) if (_boundPlanets.TryGetValue(oid, out var bound)) return bound;
-        return Integral(call.Arg(0)) ?? UnboundPlanetKey;
-    }
+    private static long PlanetOf(ServiceCall call) =>
+        call.BoundObjectParameters is { } parameters ? Integral(parameters) ?? 0 : Integral(call.Arg(0)) ?? UnboundPlanetKey;
 
     private static long RequireOwner(ServiceCall call) =>
         call.Session.CharacterId is { } owner ? owner : throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("No character selected")));

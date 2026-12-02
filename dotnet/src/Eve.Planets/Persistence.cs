@@ -34,6 +34,8 @@ public sealed record ColonyDocument(long PlanetId, long OwnerId, int PlanetTypeI
 /// <summary>One orbital's durable anchor, online, or unanchor transition.</summary>
 public sealed record OrbitalStateRecord(long ItemId, int SolarSystemId, int State, long? StartedAtMs, long? EndsAtMs);
 
+public sealed record MapPin(long ColonyOwnerId, long Id, int TypeId, long OwnerId, double Latitude, double Longitude);
+
 /// <summary>The PostgreSQL side of PI: the colony documents and the launches. Writes run in the caller's transaction.</summary>
 public sealed class PlanetStore(NpgsqlDataSource source, string schema = PlanetStore.DefaultSchema)
 {
@@ -170,17 +172,26 @@ public sealed class PlanetStore(NpgsqlDataSource source, string schema = PlanetS
         return found;
     }
 
-    /// <summary>The colonies on one planet, including every owner (the client's other-player pin and network views).</summary>
-    public async Task<IReadOnlyList<ColonyDocument>> ColoniesOnAsync(long planetId, CancellationToken cancellationToken = default)
+    /// <summary>Reads only the stored pin fields used to draw the planet map.</summary>
+    public async Task<IReadOnlyList<MapPin>> MapPinsOnAsync(long planetId, PinKind kind, CancellationToken cancellationToken = default)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var command = new NpgsqlCommand($"SELECT doc::text FROM {schema}.colonies WHERE planet_id = $1 ORDER BY owner_id", connection)
+        await using var command = new NpgsqlCommand($"""
+            SELECT c.owner_id, p."Id", p."TypeId", p."OwnerId", p."Latitude", p."Longitude"
+            FROM {schema}.colonies c
+            CROSS JOIN LATERAL jsonb_to_recordset(c.doc->'Pins') AS p(
+                "Kind" integer, "Id" bigint, "TypeId" integer, "OwnerId" bigint,
+                "Latitude" double precision, "Longitude" double precision)
+            WHERE c.planet_id = $1 AND p."Kind" = $2
+            ORDER BY c.owner_id, p."Id"
+            """, connection)
         {
-            Parameters = { new() { Value = planetId } },
+            Parameters = { new() { Value = planetId }, new() { Value = (int)kind } },
         };
-        var found = new List<ColonyDocument>();
+        var found = new List<MapPin>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) found.Add(ColonyDocument.FromJson(reader.GetString(0)));
+        while (await reader.ReadAsync(cancellationToken))
+            found.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetInt64(3), reader.GetDouble(4), reader.GetDouble(5)));
         return found;
     }
 

@@ -5,6 +5,7 @@ using Eve.Marshal;
 using Eve.Planets;
 using Eve.Services;
 using Eve.Services.Planets;
+using Eve.Ships;
 using Eve.Skills;
 using Npgsql;
 
@@ -13,7 +14,14 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
-    public async Task Registered_planet_update_consumes_one_command_center_from_a_stack_and_keeps_the_remainder()
+    public Task Registered_planet_update_consumes_one_command_center_from_a_stack_and_keeps_the_remainder() =>
+        AssertCommandCenterConsumption(4);
+
+    [PgFact]
+    public Task Registered_planet_update_notifies_the_ship_when_its_last_command_center_is_consumed() =>
+        AssertCommandCenterConsumption(1);
+
+    private async Task AssertCommandCenterConsumption(long initialQuantity)
     {
         const long owner = 90_091;
         const long shipId = 90_092;
@@ -44,7 +52,7 @@ public partial class HostServerTests
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 stackItemId = await items.CreateAsync(connection, transaction,
-                    new NewItem(commandCenterTypeId, owner, shipId, ItemFlags.Cargo, Quantity: 4));
+                    new NewItem(commandCenterTypeId, owner, shipId, ItemFlags.Cargo, Quantity: initialQuantity));
                 duplicateItemId = await items.CreateAsync(connection, transaction,
                     new NewItem(commandCenterTypeId, owner, shipId, ItemFlags.Cargo, Quantity: 2));
                 await transaction.CommitAsync();
@@ -109,10 +117,20 @@ public partial class HostServerTests
             var changedStackFields = changedStackRow.Fields();
             Assert.Equal(InventoryWire.Columns, changedStackFields.Select(field => field.Key));
             Assert.Equal(InventoryWire.Id(stackItemId), changedStackFields[0].Value);
-            Assert.Equal(InventoryWire.Id(3), changedStackFields[5].Value);
-            Assert.Equal(
-                [new KeyValuePair<PyValue, PyValue>(new PyInt(9), InventoryWire.Id(4))],
-                Assert.IsType<PyDict>(itemChangeArgs.Items[1]).Entries);
+            var previous = Assert.IsType<PyDict>(itemChangeArgs.Items[1]);
+            if (initialQuantity == 1)
+            {
+                Assert.Equal(InventoryWire.Id(CharacterShips.JunkLocation), changedStackFields[3].Value);
+                Assert.Equal(new PyInt(ItemFlags.InSpace), changedStackFields[4].Value);
+                Assert.Equal(
+                    [new(new PyInt(3), InventoryWire.Id(shipId)), new(new PyInt(4), new PyInt(ItemFlags.Cargo))],
+                    previous.Entries);
+            }
+            else
+            {
+                Assert.Equal(InventoryWire.Id(initialQuantity - 1), changedStackFields[5].Value);
+                Assert.Equal([new(new PyInt(9), InventoryWire.Id(initialQuantity))], previous.Entries);
+            }
             Assert.IsType<PyNone>(itemChangeArgs.Items[2]);
 
             var planetNotice = Assert.IsType<Send>(await front.ReceiveAsync());
@@ -127,13 +145,17 @@ public partial class HostServerTests
             Assert.Equal(MachoMessage.CallRsp, updatePacket.Type);
             Assert.IsType<PyObject>(Result(updateWire));
 
-            var remainingStack = Assert.IsType<Item>(await items.GetAsync(stackItemId));
-            Assert.Equal((owner, shipId, ItemFlags.Cargo, 3L, false),
-                (remainingStack.OwnerId, remainingStack.LocationId, remainingStack.Flag, remainingStack.Quantity, remainingStack.Singleton));
+            long? remainingQuantity = initialQuantity == 1 ? null : initialQuantity - 1;
+            var remainingStack = await items.GetAsync(stackItemId);
+            if (remainingQuantity is null)
+                Assert.Null(remainingStack);
+            else
+                Assert.Equal((owner, shipId, ItemFlags.Cargo, remainingQuantity.Value, false),
+                    (remainingStack!.OwnerId, remainingStack.LocationId, remainingStack.Flag, remainingStack.Quantity, remainingStack.Singleton));
             var persisted = Assert.IsType<ColonyDocument>(await new PlanetStore(source, planetSchema).ReadAsync(owner, planetId));
             var placedPin = Assert.Single(persisted.Pins);
             Assert.Equal((stackItemId, commandCenterTypeId), (placedPin.Id, placedPin.TypeId));
-            Assert.Equal(((long?)3, 1), Assert.Single(stateAtPlanetNotification));
+            Assert.Equal((remainingQuantity, 1), Assert.Single(stateAtPlanetNotification));
 
             var duplicateCreate = Py.Tuple(new PyInt(1), Py.Tuple(
                 new PyLong(duplicateItemId), new PyInt(commandCenterTypeId), new PyReal(0.75), new PyReal(0.75)));
@@ -143,7 +165,7 @@ public partial class HostServerTests
             var duplicatePacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(duplicateReply.Payload)));
             Assert.Equal(MachoMessage.ErrorResponse, duplicatePacket.Type);
             Assert.Equal(2L, Assert.IsType<Item>(await items.GetAsync(duplicateItemId)).Quantity);
-            Assert.Equal(3L, Assert.IsType<Item>(await items.GetAsync(stackItemId)).Quantity);
+            Assert.Equal(remainingQuantity, (await items.GetAsync(stackItemId))?.Quantity);
             Assert.Single((await new PlanetStore(source, planetSchema).ReadAsync(owner, planetId))!.Pins);
             Assert.Single(stateAtPlanetNotification);
         }

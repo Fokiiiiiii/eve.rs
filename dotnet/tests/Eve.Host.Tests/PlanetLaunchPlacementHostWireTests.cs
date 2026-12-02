@@ -12,6 +12,7 @@ using Eve.Ships;
 using Eve.Skills;
 using Eve.Space;
 using Eve.Sde;
+using Eve.Wallet;
 using Npgsql;
 
 namespace Eve.Host.Tests;
@@ -33,11 +34,13 @@ public partial class HostServerTests
         var skillsSchema = "plp_s" + suffix;
         var spaceSchema = "plp_x" + suffix;
         var schedulerSchema = "plp_j" + suffix;
+        var walletSchema = "plp_w" + suffix;
         await PlanetStore.MigrateAsync(source, planetSchema);
         await PgItemStore.MigrateAsync(source, inventorySchema);
         await PgSkillStore.MigrateAsync(source, skillsSchema);
         await PgSpaceItemStore.MigrateAsync(source, spaceSchema);
         await DurableScheduler.MigrateAsync(source, schedulerSchema);
+        await PgWalletStore.MigrateAsync(source, walletSchema);
         try
         {
             var catalog = await PlanetCatalogLoader.LoadAsync(source);
@@ -46,6 +49,7 @@ public partial class HostServerTests
             var items = new PgItemStore(source, inventorySchema);
             var spaceItems = new PgSpaceItemStore(source, spaceSchema);
             var skills = new PgSkillStore(source, skillsSchema);
+            var wallets = new WalletTransactions(source, walletSchema);
             var colony = new Colony(catalog, new DeterministicResourceField(), planetId, body.TypeId, body.Radius, owner)
             {
                 CurrentSimTime = Py.FileTimeFromUnixMs(FixedNowMs),
@@ -62,6 +66,7 @@ public partial class HostServerTests
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 await planets.SaveAsync(connection, transaction, owner, planetId, ColonyDocument.From(colony), FixedNowMs);
+                await new PgWalletStore(source, walletSchema).OpenAsync(connection, transaction, owner, 1000m, 0);
                 await transaction.CommitAsync();
             }
 
@@ -75,7 +80,7 @@ public partial class HostServerTests
             var planetNotificationAttempts = 0;
             PlanetMgrService CreateService(DurableScheduler target)
             {
-                var created = new PlanetMgrService(source, planets, catalog, new DeterministicResourceField(), items, null!, skills,
+                var created = new PlanetMgrService(source, planets, catalog, new DeterministicResourceField(), items, wallets, skills,
                     () => nowMs, (_, _) =>
                     {
                         if (Interlocked.Increment(ref planetNotificationAttempts) == 1)
@@ -158,7 +163,7 @@ public partial class HostServerTests
         }
         finally
         {
-            foreach (var schema in new[] { planetSchema, inventorySchema, skillsSchema, spaceSchema, schedulerSchema })
+            foreach (var schema in new[] { planetSchema, inventorySchema, skillsSchema, spaceSchema, schedulerSchema, walletSchema })
             {
                 await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
                 await cleanup.ExecuteNonQueryAsync();

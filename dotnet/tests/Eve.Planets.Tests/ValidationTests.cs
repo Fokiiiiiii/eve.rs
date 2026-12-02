@@ -96,6 +96,23 @@ public class ValidationTests
     }
 
     [Fact]
+    public void Ecu_routes_can_use_the_remaining_maximum_output_of_a_long_cycle()
+    {
+        var colony = Fixtures.Chain();
+        colony.Pins[3].QtyPerCycle = 1000;
+        colony.Pins[3].CycleTime = PlanetRules.Hour;
+
+        // At 0.8 noise, the one-hour cycle can route 1800 units per 15 minutes.
+        colony.CreateRoute(50, [3, 2], TestCatalog.AqueousLiquids, 600);
+        colony.CreateRoute(51, [3, 2], TestCatalog.AqueousLiquids, 6600);
+
+        Assert.Equal(600, colony.Routes[50].Quantity);
+        Assert.Equal(6600, colony.Routes[51].Quantity);
+        Assert.Equal("CreateRouteCommodityProductionTooSmall",
+            Refusal(() => colony.CreateRoute(52, [3, 2], TestCatalog.AqueousLiquids, 1)));
+    }
+
+    [Fact]
     public void A_storage_route_that_needs_more_bandwidth_than_its_link_is_refused()
     {
         var colony = Fixtures.Chain();

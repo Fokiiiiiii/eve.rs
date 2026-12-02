@@ -249,8 +249,7 @@ public sealed partial class Colony
         if (IsProducer(source))
         {
             var used = Routes.Values.Where(r => r.Source == source.Id).Sum(r => r.TypeId == typeId ? r.Quantity : 0);
-            var products = ProductsOf(source);
-            if (!products.TryGetValue(typeId, out var made)) throw new PlanetRefusal("CreateRouteCommodityNotProduced");
+            var made = MaximumRouteOutput(source, typeId) ?? throw new PlanetRefusal("CreateRouteCommodityNotProduced");
             if (used + quantity > made) throw new PlanetRefusal("CreateRouteCommodityProductionTooSmall");
         }
         if (IsConsumer(dest) && !dest.Demands.ContainsKey(typeId))
@@ -273,10 +272,13 @@ public sealed partial class Colony
         }
     }
 
-    private Dictionary<int, long> ProductsOf(Pin p)
+    private long? MaximumRouteOutput(Pin pin, int typeId)
     {
-        if (p.Kind == PinKind.Ecu) return p.ProgramType is { } t ? new() { [t] = p.QtyPerCycle } : [];
-        return new Dictionary<int, long>(p.Products);
+        if (pin.Kind == PinKind.Ecu)
+            return pin.ProgramType == typeId
+                ? (long)PlanetRules.EcuMaxOutput(pin.QtyPerCycle, pin.CycleTime, Catalog.Type(pin.TypeId).Attr(PlanetAttr.EcuNoiseFactor))
+                : null;
+        return pin.Products.TryGetValue(typeId, out var quantity) ? quantity : null;
     }
 
     /// <summary>RemoveRoute</summary>

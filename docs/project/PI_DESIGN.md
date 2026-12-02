@@ -87,6 +87,10 @@ All numbers are per the file named. Time is in milliseconds (the client's `const
 
 Built in this track: colony read (planet info, colony snapshot, command pins, extractor lists), command stream validation and application, the simulation (extractors / ECU programs and heads, processors with schematics, storage, launchpads, links, routes, expedited transfer, command center levels), the launch record, planets-per-skill and upgrade-skill checks, persistence in one transaction per write, notifications after commit, the planetMgr RPC.
 
+ECU routes are limited by the program's maximum output per cycle, as in the client's `BaseColony.ValidateCreateRoute`. Command center launches settle the export tax (wallet reference 97) in the same transaction as consuming the commodities and recording the launch. Consuming the last command center in a hold sends an inventory removal after commit.
+
+The command center and extractor map lists read saved pin summaries without advancing production. Program previews use the colony store's single read connection. The planet bound object uses the MachoNet registry's bind parameters, which expire with the object.
+
 Built in slice 2 and 3: customs offices (type 2233, an orbital of the planet in space: the simulation's ball with the planet in its slim item, so the client's launchpad window reaches it; `GetTaxRate` and `ImportExportWithPlanet`), launches as real cans in space (a wreck-kind ball of group 12 at the launch's place, a space row for the owner's rights and the five days), `GetPlanetResourceInfo` (resource IDs from the V24.01 client distribution; quality values remain approximated as in D1).
 
 Cut (documented, not built):

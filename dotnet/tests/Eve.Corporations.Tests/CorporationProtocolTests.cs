@@ -488,7 +488,7 @@ public class CorporationProtocolTests
         Assert.Equal("OnCorporationChanged",NotificationName(notice));
         var field = Assert.Single(Assert.IsType<PyDict>(NotificationArgs(notice)[1]).Entries);
         Assert.Equal(new PyBytes(System.Text.Encoding.UTF8.GetBytes("division1")),field.Key);
-        Assert.Equal(new PyValue[] { new PyStr("Division 1"),new PyStr("Assembly") },Assert.IsType<PyList>(field.Value).Items);
+        Assert.Equal(new PyValue[] { new PyBytes(System.Text.Encoding.UTF8.GetBytes("Division 1")),new PyBytes(System.Text.Encoding.UTF8.GetBytes("Assembly")) },Assert.IsType<PyList>(field.Value).Items);
         await registry.UpdateDivisionNames(rename);
         editor.RunAfterResponse();
         Assert.Single(sink.Packets);

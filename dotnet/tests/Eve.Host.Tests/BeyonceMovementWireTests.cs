@@ -413,6 +413,67 @@ public partial class HostServerTests
     }
 
     [Fact]
+    public async Task Audit_movement_bookmark_approach_dispatches_item_and_coordinate_bookmarks()
+    {
+        const int systemId = 31_000_005;
+        const long characterId = 90_000_011;
+        const long shipId = 80_000_011;
+        const long targetId = 50_000_122;
+        var simulation = DispatchProxy.Create<ISimulation, MovementSimulation>();
+        var recorder = (MovementSimulation)(object)simulation;
+        var space = new SpaceSessions(simulation, null!, null!, new StationCatalog([]),
+            new SolarSystemCatalog([new SolarSystemInfo(systemId, "Test", 20_000_001, 10_000_001, 0.5)]), () => FixedNowMs);
+        var service = new BeyonceService(space, () => FixedNowMs)
+        {
+            BookmarkTargetForCharacter = (call, id, _) =>
+            {
+                Assert.Equal(characterId, call.Session.CharacterId);
+                Assert.Equal("CmdGotoBookmark", call.Method);
+                return Task.FromResult<BookmarkWarpTarget?>(id switch
+                {
+                    1 => new(systemId, targetId, null, null, null),
+                    2 => new(systemId, null, 100, 200, 300),
+                    3 => new(systemId, targetId, 100, 200, 300),
+                    _ => null,
+                });
+            },
+        };
+        Start(
+            configure: registry => registry.Register(service),
+            sessionOpened: session =>
+            {
+                session.CharacterId = characterId;
+                session.Set("charid", new PyLong(characterId));
+                session.Set("solarsystemid", new PyLong(systemId));
+                session.Set("solarsystemid2", new PyLong(systemId));
+                session.Set("locationid", new PyInt(systemId));
+                space.EnterPilotForTest(session, characterId, shipId, 587, systemId);
+            });
+
+        var front = await Handshaken(await ConnectAsync());
+        var open = Open();
+        await front.SendAsync(open);
+        _ = await front.ReceiveAsync();
+        var kwargs = new PyDict([new(new PyStr("machoVersion"), new PyInt(1))]);
+        for (var bookmarkId = 1; bookmarkId <= 3; bookmarkId++)
+        {
+            var nested = Py.Tuple(new PyStr("CmdGotoBookmark"), Py.Tuple(new PyLong(bookmarkId)), new PyDict([]));
+            var args = Py.Tuple(Py.Tuple(new PyLong(systemId), new PyInt(6)), nested);
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
+                Packets.CallWithKwargs(open, bookmarkId, "beyonce", "MachoBindObject", args, kwargs))));
+            var response = Assert.IsType<PyTuple>(Result(MarshalCodec.Decode(
+                Assert.IsType<Send>(await front.ReceiveAsync()).Payload)));
+            Assert.Same(PyNone.Instance, response.Items[1]);
+        }
+
+        Assert.Equal(3, recorder.Commands.Count);
+        Assert.Equal(new double[] { targetId }, recorder.Commands[0].Args);
+        Assert.Equal(new double[] { 100, 200, 300 }, recorder.Commands[1].Args);
+        Assert.Equal(new double[] { targetId, 100, 200, 300 }, recorder.Commands[2].Args);
+        Assert.All(recorder.Commands, command => Assert.Equal(SimCommands.ApproachBookmark, command.Command));
+    }
+
+    [Fact]
     public async Task Beyonce_warp_to_bookmark_without_a_space_pilot_returns_bound_pair_through_host_wire()
     {
         const long characterId = 90_000_012;

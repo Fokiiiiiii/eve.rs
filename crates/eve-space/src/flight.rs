@@ -45,6 +45,8 @@ pub enum Milestone {
     Dropout { at: i64 },
     /// The ship has left warp; it is coasting, and the client can issue a new movement order.
     Dropped { at: i64 },
+    /// Alignment was cancelled before the ship could enter warp.
+    Disrupted { at: i64, position: Vec3, velocity: Vec3 },
     /// The ship has slowed to a stop.
     Rest { at: i64, position: Vec3, velocity: Vec3 },
 }
@@ -138,6 +140,10 @@ impl Flight {
         matches!(self.phase, Phase::Aligning { .. })
     }
 
+    pub(crate) fn alignment_check_due(&self, now: i64) -> bool {
+        matches!(self.phase, Phase::Aligning { next_check } if next_check <= now)
+    }
+
     /// Whether the Destiny ball is still in WARP mode. The client enters that mode when WarpTo applies,
     /// including while it aligns, and leaves it at dropout while the ship coasts.
     pub fn is_in_warp_mode(&self) -> bool {
@@ -147,6 +153,13 @@ impl Flight {
     /// Whether the ship has dropped out of warp and is decelerating.
     pub fn is_coasting(&self) -> bool {
         matches!(self.phase, Phase::Coasting { .. })
+    }
+
+    /// Keep the settled motion as the starting point for the new inertia.
+    pub(crate) fn rebase_coast(&mut self, ship: &Ship, at: i64) {
+        if self.is_coasting() {
+            self.phase = Phase::Coasting { since: at, position: ship.position, velocity: ship.velocity };
+        }
     }
 
     /// The ship keeps flying at its top speed towards the destination while it lines up.
@@ -169,6 +182,16 @@ impl Flight {
 
     /// Moves the ship on from `from` to `to`: it stands where the warp puts it at `to` (unless the warp ended: then at the moment it ended).
     pub fn advance(&mut self, ship: &mut Ship, from: i64, to: i64) -> Advance {
+        self.advance_checking_entry(ship, from, to, |_| false)
+    }
+
+    pub(crate) fn advance_checking_entry(
+        &mut self,
+        ship: &mut Ship,
+        from: i64,
+        to: i64,
+        disrupted: impl Fn(Vec3) -> bool,
+    ) -> Advance {
         let mut milestones = Vec::new();
         let mut at = from;
         loop {
@@ -185,6 +208,14 @@ impl Flight {
                     this.fly(ship, check - at);
                     at = check;
                     if this.lined_up(ship) {
+                        if disrupted(ship.position) {
+                            milestones.push(Milestone::Disrupted {
+                                at: check,
+                                position: ship.position,
+                                velocity: ship.velocity,
+                            });
+                            return Advance { milestones, finished_at: Some(check) };
+                        }
                         self.start_warp(ship, check);
                     } else if let Phase::Aligning { next_check } = &mut self.phase {
                         *next_check += TICKS_PER_SECOND;

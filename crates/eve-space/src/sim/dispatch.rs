@@ -10,6 +10,19 @@ pub(super) fn command_of(code: u8, args: &[f64]) -> Option<Command> {
         (2, [x, y, z]) if x.is_finite() && y.is_finite() && z.is_finite() => {
             Some(Command::GotoDirection(Vec3::new(*x, *y, *z)))
         }
+        (crate::link::COMMAND_APPROACH_BOOKMARK, args) => {
+            let (target_id, coords) = match args {
+                [target] | [target, _, _, _] if is_id(*target) => (Some(*target as i64), &args[1..]),
+                [_, _, _] => (None, args),
+                _ => return None,
+            };
+            let point = match coords {
+                [] => None,
+                [x, y, z] if x.is_finite() && y.is_finite() && z.is_finite() => Some(Vec3::new(*x, *y, *z)),
+                _ => return None,
+            };
+            Some(Command::ApproachBookmark { target_id, point })
+        }
         (3, []) => Some(Command::Stop),
         (4, [station]) if is_id(*station) => Some(Command::Dock { station_id: *station as i64 }),
         (DOCKING_DECISION_COMMAND, [station, allowed])

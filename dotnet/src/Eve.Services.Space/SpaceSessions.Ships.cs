@@ -672,7 +672,8 @@ public sealed partial class SpaceSessions
     private static bool IsMovementOrder(byte code, double[] args) => code switch
     {
         SimCommands.SetSpeedFraction => args.Length > 0 && args[0] > 0,
-        SimCommands.GotoDirection or SimCommands.FollowBall or SimCommands.Orbit or SimCommands.AlignTo => true,
+        SimCommands.GotoDirection or SimCommands.FollowBall or SimCommands.Orbit
+            or SimCommands.AlignTo or SimCommands.ApproachBookmark => true,
         _ => false,
     };
 

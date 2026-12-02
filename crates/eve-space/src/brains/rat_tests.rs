@@ -164,6 +164,31 @@ fn field<'a>(message: &'a Value, key: &str) -> &'a Value {
 }
 
 #[test]
+fn audit_movement_an_idle_npc_tree_does_not_repeat_the_collision_pass() {
+    let mut expected = scene_with_a_player();
+    let mut actual = scene_with_a_player();
+    let centre = Vec3::new(3_950_000.0, 3_950_000.0, 3_950_000.0);
+    for scene in [&mut expected, &mut actual] {
+        for index in 0..3 {
+            let mut ship = rat_spec();
+            ship.ship_id += index;
+            scene.spawn_npc(ship, NpcIdentity::default(), NpcPlace::at_rest(centre), LATER);
+        }
+        let ship = &mut scene.pilots.get_mut(&PLAYER).unwrap().ship;
+        ship.position = centre;
+        ship.velocity = Vec3::ZERO;
+    }
+    let rat = actual.session_of(RAT_SHIP).unwrap();
+    actual.give_behavior(rat, BELT_RAT).unwrap();
+    actual.brains.as_mut().unwrap().next_tick = LATER + SECOND;
+    expected.poll(LATER);
+    actual.poll(LATER);
+    for (session, pilot) in &expected.pilots {
+        assert_eq!(actual.pilots[session].ship.position, pilot.ship.position);
+    }
+}
+
+#[test]
 fn a_rat_that_was_given_its_tree_runs_it_without_raising_anything_and_has_a_sensor_that_reaches_further_than_it_attacks()
  {
     let mut scene = scene_with_a_player();

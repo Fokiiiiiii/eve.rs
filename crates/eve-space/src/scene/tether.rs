@@ -45,12 +45,9 @@ impl Scene {
         mut candidates: Vec<TetherCandidate>,
         now: i64,
     ) -> Vec<Out> {
-        if !self.pilots.contains_key(&session) {
-            return Vec::new();
-        }
-        self.settle_all(now);
-        let unacknowledged_offense = blocked_for_ms == 0 && self.ongoing_offense(session);
-        let pilot = self.pilots.get_mut(&session).expect("policy belongs to a pilot");
+        let Some(pilot) = self.pilots.get(&session) else { return Vec::new() };
+        let unacknowledged_offense =
+            blocked_for_ms == 0 && !candidates.is_empty() && self.ongoing_offense(session);
         if unacknowledged_offense
             || candidates.iter().any(|candidate| {
                 candidate.structure_id <= 0 || !candidate.range.is_finite() || candidate.range <= 0.0
@@ -58,22 +55,47 @@ impl Scene {
         {
             candidates.clear();
         }
-        pilot.tether.policy = Some(Policy {
-            blocked_until: deadline(now, blocked_for_ms),
-            expires_at: deadline(now, lease_ms),
-            candidates,
-        });
+        let blocked_until = deadline(now, blocked_for_ms);
+        let expires_at = deadline(now, lease_ms);
+        let unavailable = candidates.is_empty() || blocked_until > now || expires_at <= now;
+        let renewal = !unavailable
+            && pilot.tether.policy.as_ref().is_some_and(|previous| {
+                previous.blocked_until <= now
+                    && previous.expires_at > now
+                    && previous.candidates == candidates
+            });
+        if !unavailable && !renewal {
+            self.settle_all(now);
+        }
+        self.pilots.get_mut(&session).expect("policy belongs to a pilot").tether.policy = (expires_at > now
+            && !candidates.is_empty())
+        .then_some(Policy { blocked_until, expires_at, candidates });
+        if unavailable {
+            let out = self.break_tether(session, now);
+            return self.with_backlog(out);
+        }
+        if renewal {
+            // Range for unchanged permissions is checked once per scene by tick_tethers after motion.
+            return self.with_backlog(Vec::new());
+        }
         let (targeted, companions) = self.tether_blockers();
         let out = self.refresh_tether(session, now, &targeted, &companions);
         self.with_backlog(out)
     }
 
     fn ongoing_offense(&self, session: SessionId) -> bool {
-        self.pilots.iter().any(|(actor, pilot)| {
-            (*actor == session || self.controller_of_drone(*actor) == Some(session))
-                && (pilot.modules.active_or_pending_effects().any(|effect| effect.offensive())
-                    || self.drone_is_attacking(*actor))
-        })
+        let offensive = |actor| {
+            self.pilots.get(&actor).is_some_and(|pilot| {
+                pilot.modules.active_or_pending_effects().any(|effect| effect.offensive())
+                    || self.drone_is_attacking(actor)
+            })
+        };
+        offensive(session)
+            || self
+                .drones
+                .keys()
+                .copied()
+                .any(|actor| self.controller_of_drone(actor) == Some(session) && offensive(actor))
     }
 
     fn tether_blockers(&self) -> (BTreeSet<i64>, BTreeSet<SessionId>) {

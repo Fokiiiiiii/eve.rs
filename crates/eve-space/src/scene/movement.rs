@@ -46,13 +46,25 @@ impl Scene {
             // client-visible deployables (including a control tower hull) are stationary targets.
             ship_target = Some(Target::at_rest(deployable.position, deployable.spec.radius));
         }
-        let Some(pilot) = self.pilots.get_mut(&session) else { return };
+        let Some(pilot) = self.pilots.get(&session) else { return };
+        let bubbles: Vec<_> = if pilot.settled_at < now
+            && pilot.flight.as_ref().is_some_and(|flight| flight.alignment_check_due(now))
+            && !self.warp_immune(session)
+        {
+            self.active_warp_bubbles(now).collect()
+        } else {
+            Vec::new()
+        };
+        let pilot = self.pilots.get_mut(&session).expect("the pilot was checked");
         let from = pilot.settled_at;
         let was_warping = pilot.flight.is_some();
         let before = pilot.ship.position;
-        let milestones = settle(pilot, &system, ship_target, now);
-        let warp_completed =
-            was_warping && self.pilots.get(&session).is_some_and(|pilot| pilot.flight.is_none());
+        let milestones = settle(pilot, &system, ship_target, now, |position| {
+            bubbles.iter().any(|(centre, range)| crate::deployable::distance(position, *centre) <= *range)
+        });
+        let warp_completed = was_warping
+            && pilot.flight.is_none()
+            && !milestones.iter().any(|milestone| matches!(milestone, Milestone::Disrupted { .. }));
         // the force field of a tower stops a ship it does not admit at its boundary, and the clients that see the ship are told what it did (protocol 104)
         let harmonic_before =
             self.force_field_harmonics.get(&session).copied().unwrap_or(super::force_field::NO_HARMONIC);
@@ -71,6 +83,21 @@ impl Scene {
         let starts = self.settle_all_motion(now);
         self.resolve_collisions(now, None, Some(&starts));
         self.release_orphaned_pulls(now);
+    }
+
+    pub(crate) fn rebase_coast_for_mass_change(&mut self, session: SessionId, mass: f64, at: i64) {
+        let Some(pilot) = self.pilots.get(&session) else { return };
+        if pilot.ship.spec.mass == mass || !pilot.flight.as_ref().is_some_and(Flight::is_coasting) {
+            return;
+        }
+        if pilot.settled_at < at {
+            self.settle_pilot_after(session, at, 0);
+        }
+        let pilot = self.pilots.get_mut(&session).expect("the pilot was checked");
+        if let Some(flight) = &mut pilot.flight {
+            // A cycle can be processed after motion for this tick. Keep the pose already settled.
+            flight.rebase_coast(&pilot.ship, pilot.settled_at);
+        }
     }
 
     pub(super) fn settle_all_motion(&mut self, now: i64) -> BTreeMap<SessionId, (i64, Vec3, bool)> {
@@ -173,6 +200,9 @@ impl Scene {
     pub(super) fn steer_pilot(&mut self, session: SessionId, command: Command, now: i64) -> Vec<Out> {
         let code = command.code();
         let target = match command {
+            Command::ApproachBookmark { target_id: Some(target_id), .. } => {
+                self.target_of(target_id, session)
+            }
             Command::FollowBall { target_id, .. }
             | Command::Orbit { target_id, .. }
             | Command::AlignTo { target_id } => self.target_of(target_id, session),
@@ -248,6 +278,7 @@ pub(super) fn settle(
     system: &SolarSystem,
     ship_target: Option<Target>,
     now: i64,
+    disrupted: impl Fn(Vec3) -> bool,
 ) -> Vec<Milestone> {
     let from = pilot.settled_at;
     if now <= from {
@@ -256,7 +287,7 @@ pub(super) fn settle(
     pilot.settled_at = now;
     let seconds = (now - from) as f64 / TICKS_PER_SECOND as f64;
     if let Some(flight) = pilot.flight.as_mut() {
-        let advance = flight.advance(&mut pilot.ship, from, now);
+        let advance = flight.advance_checking_entry(&mut pilot.ship, from, now, disrupted);
         if advance.milestones.iter().any(|milestone| matches!(milestone, Milestone::Dropped { .. })) {
             // The flight remains attached while the ship slows down, but the client has exited warp.
             pilot.ship.course = Course::Stop;
@@ -266,6 +297,9 @@ pub(super) fn settle(
             pilot.flight = None;
             pilot.ship.course = Course::Stop;
             pilot.ship.speed_fraction = 0.0;
+            if advance.milestones.iter().any(|milestone| matches!(milestone, Milestone::Disrupted { .. })) {
+                pilot.warp_target = None;
+            }
             motion::advance(&mut pilot.ship, (now - rested) as f64 / TICKS_PER_SECOND as f64, None);
         }
         return advance.milestones;
@@ -375,6 +409,25 @@ pub(super) fn steer(ship: &mut Ship, target: Option<Target>, command: Command) -
             Steering::Actions(actions)
         }
         Command::Stop => stop(ship),
+        Command::ApproachBookmark { target_id, point } => {
+            if let Some(target_id) = target_id.filter(|_| target.is_some()) {
+                return steer(ship, target, Command::FollowBall { target_id, range: 0.0 });
+            }
+            let Some(point) = point else { return Steering::Refused("UNKNOWN_TARGET") };
+            if !finite_vector(point) {
+                return Steering::Refused("BAD_POINT");
+            }
+            let (speed, changed) = resumed_speed(ship, 1.0);
+            if ship.course == (Course::GotoPoint { point }) && !changed {
+                return Steering::Nothing;
+            }
+            ship.direction = motion::unit(vector_sub(point, ship.position)).unwrap_or(ship.direction);
+            ship.course = Course::GotoPoint { point };
+            ship.speed_fraction = speed;
+            let mut actions = vec![("GotoPoint", vector(point.x, point.y, point.z).to_vec())];
+            speed_action(ship, changed, &mut actions);
+            Steering::Actions(actions)
+        }
         Command::Dock { .. }
         | Command::DockingDecision { .. }
         | Command::WarpTo { .. }

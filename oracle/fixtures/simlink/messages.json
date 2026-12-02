@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 114,
-   "hex": "03000000017200"
+   "version": 115,
+   "hex": "03000000017300"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 114,
+   "version": 115,
    "pollHz": 4,
-   "hex": "0700000002720004000000"
+   "hex": "0700000002730004000000"
   },
   {
    "name": "read visible ships in a private scene",
@@ -1644,6 +1644,19 @@
    "command": 3,
    "args": [],
    "hex": "0b000000074f2c3859955c06000300"
+  },
+  {
+   "name": "approach a bookmark with a saved point fallback",
+   "kind": "Command",
+   "sessionId": "1790646377000015",
+   "command": 36,
+   "args": [
+    60015249.0,
+    -1000.0,
+    2000.0,
+    3000.0
+   ],
+   "hex": "2b000000074f2c3859955c0600240400000088149e8c410000000000408fc00000000000409f40000000000070a740"
   },
   {
    "name": "prime login ballpark visuals",

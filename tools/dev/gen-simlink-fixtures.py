@@ -956,8 +956,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
             condition={"damage": 0.0, "armorDamage": 0.0, "shieldCharge": 1.0, "charge": 1.0})
 
 valid = [
-    {"name": "hello", "kind": "Hello", "version": 114},
-    {"name": "hello ack", "kind": "HelloAck", "version": 114, "pollHz": 4},
+    {"name": "hello", "kind": "Hello", "version": 115},
+    {"name": "hello ack", "kind": "HelloAck", "version": 115, "pollHz": 4},
     {"name": "read visible ships in a private scene", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
      "scene": {"locationId": 30000142, "instanceId": "171", "roomIndex": 2}, "shipId": "400000001"},
     {"name": "read ships on the same grid", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
@@ -1157,6 +1157,8 @@ valid = [
     {"name": "command with three arguments", "kind": "Command", "sessionId": "1790646377000015", "command": 2,
      "args": [-0.8191520442889917, 0.0, 0.5735764363510462]},
     {"name": "command with none", "kind": "Command", "sessionId": "1790646377000015", "command": 3, "args": []},
+    {"name": "approach a bookmark with a saved point fallback", "kind": "Command", "sessionId": "1790646377000015",
+     "command": 36, "args": [60015249.0, -1000.0, 2000.0, 3000.0]},
     {"name": "prime login ballpark visuals", "kind": "Command", "sessionId": "1790646377000015", "command": 24, "args": []},
     {"name": "dock command", "kind": "Command", "sessionId": "1790646377000015", "command": 4, "args": [60015249.0]},
     {"name": "follow command", "kind": "Command", "sessionId": "1790646377000015", "command": 5,

@@ -325,6 +325,8 @@ public static class SimCommands
     public const byte ConduitJump = 32;
     /// <summary>Jump through a persisted Ansiblex structure to its reciprocal structure (protocol 35).</summary>
     public const byte StructureJump = 35;
+    /// <summary>Approach a live bookmark item, a coordinate, or the item with a coordinate fallback.</summary>
+    public const byte ApproachBookmark = 36;
 
     /// <summary>Walks the ship through an acceleration gate of a dungeon room to a point of the other room (protocol 75): args are the gate, then x, y, z.</summary>
     public const byte AccelerationGateTransit = 34;

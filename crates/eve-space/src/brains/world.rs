@@ -25,7 +25,7 @@ pub struct SceneWorld<'a> {
 }
 
 impl<'a> SceneWorld<'a> {
-    /// The scene's ships are brought to `now`, so what the tasks read of them is current.
+    #[cfg(test)]
     pub(crate) fn new(
         scene: &'a mut Scene,
         now: i64,
@@ -33,6 +33,16 @@ impl<'a> SceneWorld<'a> {
         state: &'a mut WorldState,
     ) -> Self {
         scene.settle_all(now);
+        Self::from_settled(scene, now, out, state)
+    }
+
+    /// The poll has already moved the ships to `now`.
+    pub(super) fn from_settled(
+        scene: &'a mut Scene,
+        now: i64,
+        out: &'a mut Vec<Out>,
+        state: &'a mut WorldState,
+    ) -> Self {
         Self { scene, now, out, state, proximity: RefCell::new(None) }
     }
 

@@ -40,6 +40,7 @@ impl Scene {
                     && pilot.flight.is_none()
                     && pilot.docking.is_none()
                     && pilot.jump.is_none()
+                    && !pilot.jump_cloaked
             })
             .map(|(session, pilot)| {
                 (*session, (pilot.protected_until, pilot.leaving_station), pilot.ship.clone())
@@ -137,7 +138,7 @@ impl Scene {
             }
         }
         for session in bumped {
-            let Some((ship_id, position, velocity, direction, speed_fraction, stopped)) =
+            let Some((ship_id, position, velocity, direction, speed_fraction, course)) =
                 self.pilots.get(&session).map(|pilot| {
                     let ship = &pilot.ship;
                     (
@@ -146,7 +147,7 @@ impl Scene {
                         ship.velocity,
                         ship.direction,
                         ship.speed_fraction,
-                        matches!(ship.course, Course::Stop),
+                        ship.course,
                     )
                 })
             else {
@@ -169,16 +170,22 @@ impl Scene {
                     "SetBallVelocity",
                     with_id(&ship_id, vector(velocity.x, velocity.y, velocity.z)),
                 ),
-                payload::action(stamp, "SetSpeedFraction", [ship_id.clone(), real(speed_fraction)]),
             ];
-            if stopped {
-                actions.push(payload::action(stamp, "Stop", [ship_id]));
-            } else {
+            if !keeps_course_after_bump(course) {
                 actions.push(payload::action(
                     stamp,
-                    "GotoDirection",
-                    [ship_id, real(direction.x), real(direction.y), real(direction.z)],
+                    "SetSpeedFraction",
+                    [ship_id.clone(), real(speed_fraction)],
                 ));
+                if matches!(course, Course::Stop) {
+                    actions.push(payload::action(stamp, "Stop", [ship_id]));
+                } else {
+                    actions.push(payload::action(
+                        stamp,
+                        "GotoDirection",
+                        [ship_id, real(direction.x), real(direction.y), real(direction.z)],
+                    ));
+                }
             }
             let own = if self.pilots.get(&session).is_some_and(|pilot| pilot.bound) {
                 actions.clone()
@@ -577,11 +584,18 @@ pub(super) fn resolve_swept_collisions(
     }
 }
 
+fn keeps_course_after_bump(course: Course) -> bool {
+    matches!(course, Course::Follow { .. } | Course::Orbit { .. } | Course::GotoPoint { .. })
+}
+
 pub(super) fn settle_bumped_ship(ship: &mut Ship) {
     if !finite_vector(ship.velocity) {
         ship.velocity = Vec3::ZERO;
     }
     let speed = ship.velocity.x.hypot(ship.velocity.y).hypot(ship.velocity.z);
+    if keeps_course_after_bump(ship.course) {
+        return;
+    }
     if !speed.is_finite() {
         ship.velocity = Vec3::ZERO;
     }

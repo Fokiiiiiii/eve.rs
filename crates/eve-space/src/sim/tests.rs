@@ -3744,6 +3744,58 @@ fn an_undock_rejects_bad_locations_and_in_space_login_restores_the_saved_pose() 
 }
 
 #[test]
+fn audit_movement_bookmark_approach_prefers_live_items_and_moves_to_saved_points() {
+    let mut simulation = undocked();
+    let scene = simulation.scenes.get_mut(&SceneKey::solar_system(SYSTEM)).unwrap();
+    scene.bind(SESSION, NOON);
+    let ship = &scene.pilots[&SESSION].ship;
+    let start = ship.position;
+    let point = Vec3::new(start.x + 1_000.0, start.y + 300.0, start.z);
+    let send = |simulation: &mut Sim, args| {
+        simulation
+            .handle(
+                Message::Command {
+                    session_id: SESSION,
+                    command: crate::link::COMMAND_APPROACH_BOOKMARK,
+                    args,
+                },
+                NOON,
+            )
+            .unwrap()
+    };
+    let has_action = |out: &[Message], wanted: &str| {
+        out.iter()
+            .filter(|message| matches!(message, Message::Notify { name, .. } if name == "DoDestinyUpdate"))
+            .flat_map(destiny_actions)
+            .any(|(name, _)| name == wanted)
+    };
+    let scene_key = SceneKey::solar_system(SYSTEM);
+    let live = send(&mut simulation, vec![STATION as f64, point.x, point.y, point.z]);
+    assert!(has_action(&live, "FollowBall"), "{live:?}");
+    assert_eq!(
+        simulation.scenes[&scene_key].pilots[&SESSION].ship.course,
+        crate::ship::Course::Follow { target: STATION, range: 0.0 }
+    );
+    let unknown = STATION + 990;
+    let missing = send(&mut simulation, vec![unknown as f64]);
+    assert!(
+        missing
+            .iter()
+            .any(|message| matches!(message, Message::Refused { reason, .. } if reason == "UNKNOWN_TARGET"))
+    );
+    for args in [vec![point.x, point.y, point.z], vec![unknown as f64, point.x, point.y, point.z]] {
+        // Reset the course so both wire shapes have to emit a fresh order.
+        simulation.scenes.get_mut(&scene_key).unwrap().pilots.get_mut(&SESSION).unwrap().ship.course =
+            crate::ship::Course::Stop;
+        let out = send(&mut simulation, args);
+        assert!(has_action(&out, "GotoPoint"), "{out:?}");
+    }
+    let pilot = simulation.scenes.get_mut(&scene_key).unwrap().ship(SESSION, NOON + 60 * SECOND).unwrap();
+    assert!((pilot.position.x - point.x).hypot(pilot.position.y - point.y) < 5.0);
+    assert!(pilot.velocity.x.hypot(pilot.velocity.y).hypot(pilot.velocity.z) < 1.0);
+}
+
+#[test]
 fn commands_are_read_from_their_codes_and_arguments() {
     assert_eq!(command_of(1, &[0.5]), Some(Command::SetSpeedFraction(0.5)));
     assert_eq!(command_of(2, &[1.0, 0.0, 0.0]), Some(Command::GotoDirection(Vec3::new(1.0, 0.0, 0.0))));
@@ -5967,5 +6019,5 @@ fn tether_host_policy_dispatches_to_the_real_scene_and_transitions_return_to_the
         .unwrap_err();
     assert!(wrong_direction.0.contains("kind 81"));
     // The Host and simulation carry Abyssal FOLLOW pose state in SimLink v100.
-    assert_eq!(crate::link::PROTOCOL_VERSION, 114);
+    assert_eq!(crate::link::PROTOCOL_VERSION, 115);
 }

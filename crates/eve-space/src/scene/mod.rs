@@ -144,6 +144,10 @@ pub const BELT_LANDING_RADIUS: f64 = 250_000.0;
 pub enum Command {
     SetSpeedFraction(f64),
     GotoDirection(Vec3),
+    ApproachBookmark {
+        target_id: Option<i64>,
+        point: Option<Vec3>,
+    },
     Stop,
     Dock {
         station_id: i64,
@@ -257,6 +261,7 @@ impl Command {
         match self {
             Self::SetSpeedFraction(_) => 1,
             Self::GotoDirection(_) => 2,
+            Self::ApproachBookmark { .. } => crate::link::COMMAND_APPROACH_BOOKMARK,
             Self::Stop => 3,
             Self::Dock { .. } => 4,
             Self::DockingDecision { .. } => DOCKING_DECISION_COMMAND,
@@ -1358,7 +1363,7 @@ impl Scene {
                 out
             }
             Milestone::Dropped { .. } => vec![Out::WarpExited { session }],
-            Milestone::Rest { at, position, velocity } => {
+            Milestone::Disrupted { at, position, velocity } | Milestone::Rest { at, position, velocity } => {
                 let stamp = self.next_stamp(at);
                 let actions = vec![
                     payload::action(
@@ -1375,7 +1380,9 @@ impl Scene {
                     payload::action(stamp, "Stop", [ship_id]),
                 ];
                 let mut out = self.tell_all(session, actions);
-                if !crate::npc::is_npc_session(session)
+                if matches!(milestone, Milestone::Disrupted { .. }) {
+                    out.push(Out::WarpExited { session });
+                } else if !crate::npc::is_npc_session(session)
                     && let Some((belt_id, position)) = self.belt_arrived_at(session, position)
                 {
                     out.push(Out::Arrived { session, belt_id, position });

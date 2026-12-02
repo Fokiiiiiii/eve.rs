@@ -174,7 +174,7 @@ fn ticks(milliseconds: f64) -> i64 {
     (milliseconds * (TICKS_PER_SECOND as f64) / 1000.0).round() as i64
 }
 
-fn distance(a: Vec3, b: Vec3) -> f64 {
+pub(crate) fn distance(a: Vec3, b: Vec3) -> f64 {
     ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)).sqrt()
 }
 
@@ -1557,7 +1557,7 @@ impl Scene {
         out
     }
 
-    fn active_warp_bubbles(&self, now: i64) -> impl Iterator<Item = (Vec3, f64)> + '_ {
+    pub(crate) fn active_warp_bubbles(&self, now: i64) -> impl Iterator<Item = (Vec3, f64)> + '_ {
         self.pilots
             .values()
             .flat_map(|pilot| {
@@ -1677,6 +1677,7 @@ impl Scene {
         let status_until = link.link_complete_at.saturating_add(ticks(60_000.0));
         match command {
             Command::GotoDirection(_)
+            | Command::ApproachBookmark { .. }
             | Command::AlignTo { .. }
             | Command::FollowBall { .. }
             | Command::Orbit { .. } => now < link.link_complete_at,

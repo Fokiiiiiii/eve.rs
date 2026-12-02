@@ -129,6 +129,18 @@ public partial class HostServerTests
             Assert.Equal(SimCommands.AlignTo, recorder.Commands[1].Command);
             Assert.Equal((double)targetItemId, Assert.Single(recorder.Commands[1].Args));
 
+            var point = await store.CreateBookmarkAsync(characterId, folder.Folder.FolderId,
+                new BookmarkTarget(null, 5, systemId, 100, 200, 300), "Saved point", "", BookmarkRules.ExpiryNone, null);
+            var approach = Py.Tuple(new PyStr("CmdGotoBookmark"), Py.Tuple(new PyLong(point.BookmarkId)), new PyDict([]));
+            var approachArgs = Py.Tuple(Py.Tuple(new PyLong(systemId), new PyInt(6)), approach);
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
+                Packets.CallWithKwargs(open, 4, "beyonce", "MachoBindObject", approachArgs, transportKwargs))));
+            var approachResponse = Assert.IsType<PyTuple>(Result(MarshalCodec.Decode(
+                Assert.IsType<Send>(await front.ReceiveAsync()).Payload)));
+            Assert.Same(PyNone.Instance, approachResponse.Items[1]);
+            Assert.Equal(3, recorder.Commands.Count);
+            Assert.Equal(SimCommands.ApproachBookmark, recorder.Commands[2].Command);
+            Assert.Equal(new double[] { 100, 200, 300 }, recorder.Commands[2].Args);
         }
         finally
         {

@@ -142,6 +142,7 @@ impl Scene {
         at: i64,
         stamp: u32,
     ) -> Vec<Value> {
+        self.rebase_coast_for_mass_change(session, numbers.mass, at);
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         // what other ships' modules do to this ship is worked on the numbers its own effects give it
         let held = pilot.incoming.base.map(|mut base| {

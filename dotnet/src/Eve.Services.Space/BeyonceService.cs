@@ -28,7 +28,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         _ => null,
     };
 
-    /// <summary>Resolves a bookmark only when the caller may warp to it. The host supplies the persisted/access-checked lookup.</summary>
+    /// <summary>Resolves an active bookmark the caller may use. The host supplies the access-checked lookup.</summary>
     public Func<ServiceCall, long, CancellationToken, Task<BookmarkWarpTarget?>>? BookmarkTargetForCharacter { get; set; }
 
     /// <summary>The persisted, owner-scoped launch point. The caller system is passed so the owner can reject remote launches.</summary>
@@ -358,6 +358,45 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         {
             await space.QueueCommandAsync(call.Session, SimCommands.FollowBall, call.Cancellation, target, Number(call.Arg(1)) ?? 0);
         }
+        return None;
+    }
+
+    /// <summary><c>CmdGotoBookmark(bookmarkID)</c>: approach its live item or saved point.</summary>
+    [Method("CmdGotoBookmark")]
+    public async ValueTask<PyValue> CmdGotoBookmark(ServiceCall call)
+    {
+        if (!_binding.Owns(call))
+            return None;
+
+        var bookmarkId = call.Arg(0) switch
+        {
+            PyInt value => value.Value,
+            PyLong value => value.Value,
+            _ => 0L,
+        };
+        if (bookmarkId <= 0 || BookmarkTargetForCharacter is not { } resolve
+            || await resolve(call, bookmarkId, call.Cancellation) is not { } bookmark
+            || bookmark.SolarSystemId != space.SolarSystemOf(call.Session))
+        {
+            throw Eve.Services.MachoErrors.ThrowUserError("BookmarkNotAvailable");
+        }
+
+        var itemId = bookmark.ItemId.GetValueOrDefault();
+        double[] args;
+        if (bookmark is { X: double x, Y: double y, Z: double z }
+            && double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z))
+        {
+            args = itemId > 0 ? [itemId, x, y, z] : [x, y, z];
+        }
+        else if (itemId > 0)
+        {
+            args = [itemId];
+        }
+        else
+        {
+            throw Eve.Services.MachoErrors.ThrowUserError("BookmarkNotAvailable");
+        }
+        await space.QueueCommandAsync(call.Session, SimCommands.ApproachBookmark, call.Cancellation, args);
         return None;
     }
 

@@ -616,6 +616,11 @@ impl Scene {
         let shift_attributes = self.shift_attributes(session);
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let armor_before = pilot.ship.health.armor_resonance();
+        if (spec.mass != pilot.ship.spec.mass || spec.agility != pilot.ship.spec.agility)
+            && let Some(flight) = &mut pilot.flight
+        {
+            flight.rebase_coast(&pilot.ship, pilot.settled_at);
+        }
         let mut changes = Vec::new();
         if let Some(previous_base) = pilot.incoming.base {
             let base = crate::ewar::Base::of(&spec);
@@ -749,6 +754,7 @@ impl Scene {
         self.settle_all(now);
         self.prune_pending_crime_events(now);
         laps.mark("settle");
+        let entries = self.entries;
         let mut told = self.populate_empire_sentries(now);
         told.extend(self.populate_pochven(now));
         laps.mark("populate");
@@ -801,6 +807,10 @@ impl Scene {
         laps.mark("docking");
         told.extend(self.note_drone_threats(now));
         laps.mark("drone threats");
+        if self.entries != entries && self.brains.as_ref().is_some_and(|brains| !brains.is_empty()) {
+            // New NPCs were not part of the original collision pass.
+            self.settle_all(now);
+        }
         told.extend(self.tick_brains(now));
         laps.mark("brains");
         told.extend(self.settle_targets(now));

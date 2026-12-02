@@ -339,7 +339,7 @@ impl Brains {
         let mut out = Vec::new();
         let Brains { shared, brains, trees, next_tick, state, .. } = self;
         shared.now = now;
-        let mut world = SceneWorld::new(scene, now, &mut out, state);
+        let mut world = SceneWorld::from_settled(scene, now, &mut out, state);
         shared.fire_due_calls();
         shared.fire_due_timers();
         for notification in world.take_due_notifications() {

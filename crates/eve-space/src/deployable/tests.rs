@@ -127,6 +127,41 @@ fn an_immune_ship_is_not_held_by_a_bubble() {
 }
 
 #[test]
+fn audit_movement_a_new_probe_cancels_alignment_but_not_immune_or_active_warps() {
+    for (immune, already_warping) in [(false, false), (true, false), (false, true)] {
+        let (mut scene, t) = crowd();
+        place(&mut scene, A, Vec3::new(0.0, 2_000.0, 0.0));
+        place(&mut scene, B, Vec3::ZERO);
+        scene.pilots.get_mut(&B).unwrap().ship.spec.warp_bubble_immune = immune;
+        assert!(accepted(&warp(&mut scene, B, t)));
+        let deploy_at = t + if already_warping { 8 * SECOND } else { SECOND / 2 };
+        scene.poll(deploy_at);
+        let flight = scene.pilots[&B].flight.as_ref().unwrap();
+        assert_eq!(flight.is_warping(), already_warping);
+        let centre = scene.pilots[&B].ship.position;
+        place(&mut scene, A, Vec3::new(centre.x, centre.y + 2_000.0, centre.z));
+        let probe = module(
+            MODULE,
+            Action::WarpProbe { ball: PROBE_SPEC(), range: 20_000.0, lifetime_ms: 120_000.0 },
+            1_000.0,
+        );
+        assert!(accepted(&scene.activate(A, probe, deploy_at)));
+        assert!(scene.warp_disrupted_at(centre, deploy_at));
+
+        let out = scene.poll(t + 9 * SECOND);
+        let pilot = &scene.pilots[&B];
+        if immune || already_warping {
+            assert!(pilot.flight.as_ref().is_some_and(crate::flight::Flight::is_warping));
+        } else {
+            assert!(pilot.flight.is_none());
+            assert_eq!(pilot.ship.course, crate::ship::Course::Stop);
+            assert!(pilot.warp_target.is_none());
+            assert!(out.contains(&Out::WarpExited { session: B }));
+        }
+    }
+}
+
+#[test]
 fn warp_regression_a_destination_bubble_stops_or_drags_only_near_the_landing() {
     for (aim, intercepted) in [(2_000_000.0, true), (1_900_000.0, true), (3_000_000.0, false)] {
         let (mut scene, t) = crowd();

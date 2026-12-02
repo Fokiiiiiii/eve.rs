@@ -623,6 +623,76 @@ fn add_other_ship(scene: &mut Scene) -> SessionId {
 }
 
 #[test]
+fn audit_movement_collision_preserves_orbit_and_follow() {
+    for course in
+        [Course::Follow { target: STATION, range: 500.0 }, Course::Orbit { target: STATION, distance: 800.0 }]
+    {
+        let mut scene = scene();
+        let other = add_other_ship(&mut scene);
+        scene.bind(SESSION, NOON);
+        let pilot = scene.pilots.get_mut(&SESSION).unwrap();
+        pilot.ship.position = Vec3::ZERO;
+        pilot.ship.velocity = Vec3::new(10.0, 3.0, 0.0);
+        pilot.ship.speed_fraction = 0.6;
+        pilot.ship.course = course;
+        let other_ship = &mut scene.pilots.get_mut(&other).unwrap().ship;
+        other_ship.position = Vec3::new(50.0, 0.0, 0.0);
+        other_ship.velocity = Vec3::ZERO;
+
+        scene.settle_all(NOON);
+
+        let ship = &scene.pilots[&SESSION].ship;
+        assert_ne!(ship.position, Vec3::ZERO);
+        assert_ne!(ship.velocity, Vec3::new(10.0, 3.0, 0.0));
+        assert_eq!(ship.course, course);
+        assert_eq!(ship.speed_fraction, 0.6);
+        assert!(
+            scene.backlog.iter().any(|out| {
+                out.session() == SESSION && action_names(out) == ["SetBallPosition", "SetBallVelocity"]
+            }),
+            "{:?}",
+            scene.backlog
+        );
+    }
+}
+
+#[test]
+fn audit_movement_jump_cloak_excludes_both_overlap_and_swept_collisions() {
+    for (start, velocity, span) in [(-50.0, 0.0, 0), (-1_000.0, 20_000.0, seconds(1))] {
+        let mut scene = scene();
+        let other = add_other_ship(&mut scene);
+        let pilot = scene.pilots.get_mut(&other).unwrap();
+        pilot.jump_cloaked = true;
+        pilot.ship.position = Vec3::ZERO;
+        pilot.ship.velocity = Vec3::ZERO;
+        pilot.ship.course = Course::Stop;
+        let pilot = scene.pilots.get_mut(&SESSION).unwrap();
+        pilot.ship.position = Vec3::new(start, 0.0, 0.0);
+        pilot.ship.velocity = Vec3::new(velocity, 0.0, 0.0);
+        pilot.ship.course = Course::Stop;
+        let mut free = pilot.ship.clone();
+        motion::advance(&mut free, span as f64 / SECOND as f64, None);
+
+        scene.settle_all(NOON + span);
+
+        assert_eq!(scene.pilots[&SESSION].ship.position, free.position);
+        assert_eq!(scene.pilots[&SESSION].ship.velocity, free.velocity);
+        assert_eq!(scene.pilots[&other].ship.position, Vec3::ZERO);
+        assert_eq!(scene.pilots[&other].ship.velocity, Vec3::ZERO);
+        scene.cancel_stargate_jump_cloak(other, NOON + span);
+        let pilot = scene.pilots.get_mut(&SESSION).unwrap();
+        pilot.ship.position = Vec3::new(start, 0.0, 0.0);
+        pilot.ship.velocity = Vec3::new(velocity, 0.0, 0.0);
+        pilot.ship.course = Course::Stop;
+
+        scene.settle_all(NOON + 2 * span);
+
+        assert_ne!(scene.pilots[&SESSION].ship.position, free.position);
+        assert_ne!(scene.pilots[&other].ship.position, Vec3::ZERO);
+    }
+}
+
+#[test]
 fn a_station_bump_deflects_heading_used_by_a_micro_jump() {
     let mut scene = scene();
     let station = scene.system.body(STATION).unwrap().clone();
@@ -1816,6 +1886,48 @@ fn warp_until_drop(scene: &mut Scene, destination: i64) -> (Vec<Out>, i64) {
         "warp did not drop out by {now}"
     );
     (told, now)
+}
+
+#[test]
+fn audit_movement_afterburner_coast_changes_keep_position_and_velocity_continuous() {
+    let mut scene = scene_with_a_planet();
+    let (_, drop) = warp_until_drop(&mut scene, PLANET);
+    let start = drop + seconds(1);
+    let mut effect = crate::modules::tests::afterburner();
+    effect.repeat = 1;
+    effect.duration_ms = 1_000.0;
+    let end = start + seconds(1);
+    let step = SECOND / 4;
+    let before = scene.ship(SESSION, start).unwrap().clone();
+    let started = scene.activate(SESSION, effect, start);
+    assert!(started.iter().any(|out| matches!(out, Out::Accepted { .. })));
+    let boosted = scene.pilots[&SESSION].ship.spec.mass;
+    assert!(boosted > before.spec.mass);
+    let check = |after: &Ship, before: &Ship, elapsed| {
+        let expected = eve_destiny::integrate_carbon_motion(
+            before.position,
+            before.velocity,
+            Vec3::ZERO,
+            before.spec.mass * before.spec.agility,
+            eve_destiny::DESTINY_SPACE_FRICTION,
+            elapsed,
+        );
+        assert!((after.position.x - expected.position.x).abs() < 0.001);
+        assert!((after.velocity.x - expected.velocity.x).abs() < 1e-6);
+    };
+    check(
+        scene.ship(SESSION, start + step).unwrap(),
+        &Ship { spec: ShipSpec { mass: boosted, ..before.spec.clone() }, ..before.clone() },
+        0.25,
+    );
+
+    let before_end = scene.ship(SESSION, end).unwrap().clone();
+    scene.poll(end);
+    let after_end = scene.pilots[&SESSION].ship.clone();
+    assert_eq!(after_end.position, before_end.position);
+    assert_eq!(after_end.velocity, before_end.velocity);
+    assert_eq!(after_end.spec.mass, before.spec.mass);
+    check(scene.ship(SESSION, end + step).unwrap(), &after_end, 0.25);
 }
 
 #[test]
@@ -4516,6 +4628,25 @@ fn tether_test_ball() -> crate::deployable::Spec {
         name: "Test field".to_string(),
         radius: 1.0,
     }
+}
+
+#[test]
+fn audit_movement_tether_lease_refresh_leaves_movement_to_the_scene_poll() {
+    let mut scene = tether_scene();
+    let other = tether_other(&mut scene, 2_000.0).0;
+    assert_eq!(tether_changes(&grant_tether(&mut scene, NOON)), [(SESSION, 0, STRUCTURE, false)]);
+    let now = NOON + SECOND;
+    assert!(scene.set_tether_policy(other, 0, 60_000, Vec::new(), now).is_empty());
+    assert!(grant_tether(&mut scene, now).is_empty());
+    assert_eq!(scene.pilots[&SESSION].settled_at, NOON);
+    assert_eq!(scene.pilots[&other].settled_at, NOON);
+    assert!(scene.is_tethered(spec().ship_id, now));
+    let revoked = scene.set_tether_policy(SESSION, 0, 60_000, Vec::new(), now);
+    assert_eq!(tether_changes(&revoked), [(SESSION, STRUCTURE, 0, false)]);
+    assert_eq!(scene.pilots[&SESSION].settled_at, NOON);
+    scene.poll(now);
+    assert_eq!(scene.pilots[&SESSION].settled_at, now);
+    assert_eq!(scene.pilots[&other].settled_at, now);
 }
 
 #[test]

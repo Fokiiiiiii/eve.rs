@@ -360,6 +360,38 @@ public class DeathTests
     }
 
     [PgFact]
+    public async Task DestroyCapsule_runs_the_loss_callback_in_the_death_transaction_and_a_failure_keeps_the_capsule()
+    {
+        var (rig, character, capsuleId, home) = await InCapsuleAsync();
+        await using var _ = rig;
+        PodDeath? seen = null;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Ships.DestroyCapsuleAsync(
+            character.CharacterId, capsuleId, CorpseMale, "Ship Tester", Cockroach, home,
+            inTransaction: (connection, transaction, death, _) =>
+            {
+                Assert.Same(connection, transaction.Connection);
+                seen = death;
+                throw new InvalidOperationException("the kill report could not be written");
+            }));
+
+        // the pod and the clone are as they were: nothing of the death was committed without its kill report
+        Assert.NotNull(seen);
+        Assert.Equal(capsuleId, (await rig.Items.GetAsync(capsuleId))!.Id);
+        Assert.Equal(capsuleId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
+        Assert.Null(await rig.Items.GetAsync(seen.Ship.Id));
+
+        var pod = await rig.Ships.DestroyCapsuleAsync(
+            character.CharacterId, capsuleId, CorpseMale, "Ship Tester", Cockroach, home,
+            inTransaction: (_, _, death, _) =>
+            {
+                seen = death;
+                return Task.CompletedTask;
+            });
+        Assert.Same(pod, seen);
+        Assert.Null(await rig.Items.GetAsync(capsuleId));
+    }
+
+    [PgFact]
     public async Task Run_space_corpse_provenance_is_exact_even_with_the_normal_zero_flag()
     {
         var (rig, character, capsuleId, home) = await InCapsuleAsync();

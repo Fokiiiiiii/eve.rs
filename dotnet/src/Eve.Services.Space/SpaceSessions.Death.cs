@@ -305,6 +305,9 @@ public sealed partial class SpaceSessions
                 {
                     if (persistOfflineDeath is not null)
                         await persistOfflineDeath(connection, transaction, lost, token);
+                    if (lost.Wreck is { } leftWreck && destroyed.WreckKind is not null)
+                        await KeepWreckInTransactionAsync(connection, transaction, leftWreck.Id, abandoned.SolarSystemId, destroyed.ShipId, destroyed,
+                            new SimCredit(abandoned.OwnerCharacterId, abandoned.OwnerCorporationId, abandoned.OwnerAllianceId, abandoned.OwnerWarFactionId), token);
                     if (lost.Ship.TypeId != CharacterShips.CapsuleTypeId)
                     {
                         committedLoss = ShipLossOf(abandoned.OwnerCharacterId, abandoned.SolarSystemId,
@@ -375,6 +378,22 @@ public sealed partial class SpaceSessions
                 _ejectedShips.TryAdd(destroyed.ShipId, abandoned);
             _log?.Invoke($"the loss of unpiloted ship {destroyed.ShipId} of character {abandoned.OwnerCharacterId} could not be processed: {error}");
         }
+    }
+
+    /// <summary>
+    /// Keeps where the wreck of a destroyed ship lies in the death's own transaction, as the NPC wrecks do: a wreck that the simulation was never given
+    /// (it refused the survivor) or that a restart overtook is then still restored with its loot and expires, instead of being an item nobody can reach.
+    /// </summary>
+    private async Task KeepWreckInTransactionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long wreckId, int solarSystemId, long launcherId,
+        SimDestroyed destroyed, SimCredit credit, CancellationToken cancellationToken)
+    {
+        if (_spaceItems is null)
+            return;
+        await _spaceItems.SaveAsync(connection, transaction, new SpaceItem(
+            wreckId, solarSystemId, destroyed.Position, destroyed.Direction, destroyed.Radius, WreckGroup, launcherId,
+            credit.CharacterId, credit.CorporationId, credit.AllianceId, credit.WarFactionId,
+            _nowUnixMs() + (long)SpaceContainers.CanLifetime.TotalMilliseconds), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Settles a combat-logoff hull destroyed after its in-memory owner map was lost on Host restart.</summary>
@@ -544,6 +563,9 @@ public sealed partial class SpaceSessions
                       {
                           var loss = committedLoss = ShipLossOf(pilot.CharacterId, pilot.SolarSystemId,
                               lost.Ship, lost.Changes, destroyed, _deaths.ContainsKey(pilot.ShipId));
+                          if (lost.Wreck is { } leftWreck && destroyed.WreckKind is not null)
+                              await KeepWreckInTransactionAsync(connection, transaction, leftWreck.Id, pilot.SolarSystemId, pilot.ShipId, destroyed,
+                                  new SimCredit(lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0, lost.Character.FactionId ?? 0), innerToken);
                           if (QueueInsuranceSettlementAsync is { } queue)
                               await queue(connection, transaction, loss, innerToken);
                           if (RecordDynamicBountyLossInTransactionAsync is { } recordLoss &&
@@ -792,7 +814,22 @@ public sealed partial class SpaceSessions
                 character.Name,
                 rookie,
                 home,
-                token),
+                token,
+                inTransaction: async (connection, transaction, lost, innerToken) =>
+                {
+                    // the kill report is written with the pod's death, so a stop between the two cannot lose it (as for a ship)
+                    if (Events is { } events)
+                        await events.PublishOnceInTransactionAsync(connection, transaction, ShipKillmailEvent.Topic,
+                            new ShipKillmailEvent(
+                                lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0,
+                                lost.Character.FactionId ?? 0, lost.Capsule.Id, lost.Capsule.TypeId,
+                                pilot.SolarSystemId, _nowUnixMs(), damageTaken, destroyed.KillerShipId,
+                                killmailAttackers,
+                                lost.Implants.Select(implant => new ShipDeathItem(
+                                    implant.TypeId, PilotAugmentations.ImplantFlag, true, 0, 1, [])).ToArray(),
+                                BountySharers: bountySharers),
+                            $"ship:{lost.Capsule.Id}", innerToken);
+                }),
             result => result is not null,
             (result, token) =>
             {
@@ -803,16 +840,6 @@ public sealed partial class SpaceSessions
                 _sim.Leave(id, LeaveWhy.Docked);
                 Background(() => ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None));
                 RaisePodLost(pilot, death.Capsule, destroyed, death.Implants);
-                AnnounceOnce(ShipKillmailEvent.Topic,
-                    new ShipKillmailEvent(
-                        death.Character.Id, death.Character.CorporationId, death.Character.AllianceId ?? 0,
-                        death.Character.FactionId ?? 0, death.Capsule.Id, death.Capsule.TypeId,
-                        pilot.SolarSystemId, _nowUnixMs(), damageTaken, destroyed.KillerShipId,
-                        killmailAttackers,
-                        death.Implants.Select(implant => new ShipDeathItem(
-                            implant.TypeId, PilotAugmentations.ImplantFlag, true, 0, 1, [])).ToArray(),
-                        BountySharers: bountySharers),
-                    $"ship:{death.Capsule.Id}");
                 if (death.Corpse is { } corpse)
                 {
                     var type = _statics.Type(corpse.TypeId);

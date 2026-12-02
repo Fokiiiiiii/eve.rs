@@ -347,9 +347,10 @@ public sealed partial class CharacterShips
         int rookieShipTypeId,
         HomePlace home,
         CancellationToken cancellationToken = default,
-        RunSpaceItemScope? runSpaceScope = null) =>
+        RunSpaceItemScope? runSpaceScope = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, PodDeath, CancellationToken, Task>? inTransaction = null) =>
         DestroyCapsuleCoreAsync(characterId, capsuleId, rookieShipTypeId, home, cancellationToken,
-            corpseTypeId: corpseTypeId, corpseName: corpseName, runSpaceScope: runSpaceScope);
+            corpseTypeId: corpseTypeId, corpseName: corpseName, runSpaceScope: runSpaceScope, inTransaction: inTransaction);
 
     /// <summary>Destroys a docked capsule and wakes the character at the verified home station or structure.</summary>
     public Task<PodDeath?> DestroyDockedCapsuleAsync(
@@ -373,7 +374,8 @@ public sealed partial class CharacterShips
         long? expectedHomeStationId = null,
         int? corpseTypeId = null,
         string corpseName = "",
-        RunSpaceItemScope? runSpaceScope = null)
+        RunSpaceItemScope? runSpaceScope = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, PodDeath, CancellationToken, Task>? inTransaction = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -492,15 +494,17 @@ public sealed partial class CharacterShips
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("capsule-destroyed", characterId, capsule.Id, shipId,
                 capsule.LocationId, capsule.Flag, home.StationId, ItemFlags.Hangar), cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-
         var woke = character with
         {
             ShipId = shipId, StationId = home.IsStructure ? character.StationId : home.StationId,
             SolarSystemId = home.SolarSystemId, ConstellationId = home.ConstellationId, RegionId = home.RegionId,
             StructureId = home.IsStructure ? home.StationId : null,
         };
-        return new PodDeath(capsule, corpse, woke, ship, fitted, held, destroyedImplants) { Training = trainingUpdate };
+        var death = new PodDeath(capsule, corpse, woke, ship, fitted, held, destroyedImplants) { Training = trainingUpdate };
+        if (inTransaction is not null)
+            await inTransaction(connection, transaction, death, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return death;
     }
 }
 

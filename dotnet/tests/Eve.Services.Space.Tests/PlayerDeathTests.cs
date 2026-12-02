@@ -255,6 +255,29 @@ public class PlayerDeathTests
     }
 
     [PgFact]
+    public async Task The_wreck_of_a_destroyed_ship_is_kept_in_space_with_the_death_even_when_the_simulation_refuses_the_capsule()
+    {
+        var (rig, c, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var system = session.GetInt("solarsystemid")!.Value;
+        rig.Sim.RespawnAnswer = "NOT_DESTROYED 1";
+        rig.Sim.Say(Destroyed(session, c.ShipId, FrigateWreck));
+        await rig.Space.QuiesceAsync();
+        await Rig.UntilAsync(() => session.GetInt("shipid") != c.ShipId);
+        await Task.Delay(300);
+
+        Assert.Empty(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        var wreck = Assert.Single(await rig.Items.InLocationAsync(system, c.CharacterId), item => item.TypeId == FrigateWreck.TypeId);
+        // the wreck and what it holds are items of the death; its place is kept by the same commit so that a scene restores it
+        var kept = await rig.SpaceItems.GetAsync(wreck.Id);
+        Assert.NotNull(kept);
+        Assert.Equal((system, 186, c.ShipId, Rig.ClockMs + (long)SpaceContainers.CanLifetime.TotalMilliseconds),
+            (kept!.SolarSystemId, kept.GroupId, kept.LauncherId, kept.ExpiresAtMs));
+        Assert.Equal(Place, kept.Position);
+        Assert.Equal(c.CharacterId, kept.CharacterId);
+    }
+
+    [PgFact]
     public async Task A_session_that_closes_between_the_death_and_the_capsule_is_taken_out_of_the_ballpark()
     {
         var (rig, c, session) = await InSpaceAsync();
@@ -564,6 +587,24 @@ public class PlayerDeathTests
         Assert.Contains(rig.Log, line => line.Contains("no rookie ship"));
         Assert.Contains(rig.Sim.Heard.OfType<SimLeave>(), leave => leave.SessionId == (ulong)session.SessionId);
         Assert.Empty(rig.Sim.Heard.OfType<SimPlaceWreck>());
+    }
+
+    [PgFact]
+    public async Task A_destroyed_capsule_has_its_kill_report_event_published_with_its_death()
+    {
+        var (rig, c, session, capsule) = await InCapsuleAsync();
+        await using var _ = rig;
+        await rig.UseBusAsync();
+
+        rig.Sim.Say(new SimDestroyed((ulong)session.SessionId, capsule, 0, Place, Facing, 47, 0, null));
+        await rig.Space.QuiesceAsync();
+        await Rig.UntilAsync(() => !rig.Space.IsInSpace(session));
+        await rig.Bus!.PumpAsync();
+
+        var announced = Assert.Single(rig.Announced, e => e.Topic == ShipKillmailEvent.Topic);
+        var kill = System.Text.Json.JsonSerializer.Deserialize<ShipKillmailEvent>(announced.Json,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        Assert.Equal((c.CharacterId, capsule, 670), (kill.CharacterId, kill.ShipId, kill.ShipTypeId));
     }
 
     [PgFact]

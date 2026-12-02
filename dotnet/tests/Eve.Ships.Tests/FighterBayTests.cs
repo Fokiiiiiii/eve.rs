@@ -125,15 +125,23 @@ public class FighterBayTests
         var carrier = await CarrierAsync(rig);
         await rig.Statics.EnsureTypesAsync([Templar]);
         var unitVolume = rig.Statics.Type(Templar)!.Attributes[rig.Statics.AttributeId("volume")!.Value];
-        var tooMany = (long)Math.Ceiling(Rig.FighterCarrierBayM3 / unitVolume) + 1;
-        var squadron = await SquadronInBayAsync(rig, carrier, Templar, quantity: tooMany);
-        Assert.True((await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, squadron, 159)).Accepted);
+        const long squadronSize = 2;
+        var squadron = await SquadronInBayAsync(rig, carrier, Templar, quantity: squadronSize);
+        var loaded = await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, squadron, 159);
+        Assert.True(loaded.Accepted);
+        Assert.Equal((squadron, squadronSize), (loaded.Change!.After.Id, loaded.Change.After.Quantity));
+
+        // Fill the bay without overfilling it, leaving room for fewer fighters than the tube holds.
+        var bayQuantity = (long)Math.Floor(Rig.FighterCarrierBayM3 / unitVolume) - 1;
+        await SquadronInBayAsync(rig, carrier, Templar, quantity: bayQuantity);
 
         var refused = await rig.Ships.UnloadTubeToBayAsync(carrier.CharacterId, carrier.ShipId, 159);
 
         Assert.Equal(FighterMoveRefusal.BayFull, refused.Refusal);
-        Assert.Equal((Rig.FighterCarrierBayM3, true), (refused.Available, refused.Volume > Rig.FighterCarrierBayM3));
-        Assert.Equal(159, (await rig.Items.GetAsync(squadron))!.Flag);
+        Assert.Equal((Rig.FighterCarrierBayM3 - bayQuantity * unitVolume, squadronSize * unitVolume),
+            (refused.Available, refused.Volume));
+        var stored = (await rig.Items.GetAsync(squadron))!;
+        Assert.Equal((carrier.ShipId, 159, squadronSize), (stored.LocationId, stored.Flag, stored.Quantity));
     }
 
     [PgFact]

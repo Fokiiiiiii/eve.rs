@@ -104,6 +104,10 @@ public sealed class SpaceFightersRemainderTests
     [PgFact]
     public async Task Landing_blocks_relaunch_until_the_notified_refuelling_deadline()
     {
+        static bool IsTubeStatus(Events.Event notice, string state) =>
+            notice.Name == "OnFighterTubeTaskStatus" && Events.Number(notice.Args[0]) == 159
+            && JsSemantics.PlainText(notice.Args[1]) == state;
+
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync();
         var session = await rig.SessionAsync(pilot);
@@ -113,16 +117,18 @@ public sealed class SpaceFightersRemainderTests
         using var fighters = Host(sim, rig);
         await fighters.RebuildAsync(session, pilot.CharacterId);
         sim.Say(new SimFighterLanded((ulong)session.SessionId, fighter));
-        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => e.Name == "OnFighterTubeTaskStatus" && e.Args[1] == new PyStr("REFUELLING")));
+        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => IsTubeStatus(e, "REFUELLING")));
         var call = Call("LaunchFightersFromTubes", session, new PyList([new PyInt(159)]));
         var blocked = Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(call));
         Assert.Equal("That squadron is still refuelling.", UserMessage(Assert.Single(blocked.Entries).Value));
-        var status = Assert.Single(Events.Of(session), e => e.Name == "OnFighterTubeTaskStatus" && e.Args[1] == new PyStr("REFUELLING"));
+        Assert.Single(sim.Heard.OfType<SimLaunchFighter>());
+        var status = Assert.Single(Events.Of(session, clear: false), e => IsTubeStatus(e, "REFUELLING"));
         var elapsed = Events.Number(status.Args[3]) - Events.Number(status.Args[2]);
         Assert.Equal(5000 * TimeSpan.TicksPerMillisecond, elapsed);
-        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => e.Name == "OnFighterTubeTaskStatus" && e.Args[1] == new PyStr("READY")));
+        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => IsTubeStatus(e, "READY")));
         var ready = Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(call));
         Assert.Empty(ready.Entries);
+        Assert.Equal(2, sim.Heard.OfType<SimLaunchFighter>().Count());
     }
 
     [PgFact]

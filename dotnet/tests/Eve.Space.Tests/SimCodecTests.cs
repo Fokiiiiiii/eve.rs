@@ -782,8 +782,6 @@ public class SimCodecTests
     [Fact]
     public void The_shared_handshake_fixtures_use_the_current_protocol_version()
     {
-        Assert.Equal((ushort)115, SimCodec.ProtocolVersion);
-
         var hello = Assert.IsType<SimHello>(SimCodec.Decode(Hex((string)Case("valid", "hello")["hex"]!).AsMemory(4)));
         var ack = Assert.IsType<SimHelloAck>(SimCodec.Decode(Hex((string)Case("valid", "hello ack")["hex"]!).AsMemory(4)));
 

@@ -29,6 +29,23 @@ fn hex(text: &str) -> Vec<u8> {
 }
 
 #[test]
+fn shared_handshake_frames_use_the_current_protocol_version() {
+    let fixture = fixtures();
+    let cases = fixture["valid"].as_array().unwrap();
+    for kind in ["Hello", "HelloAck"] {
+        let case = cases.iter().find(|case| case["kind"] == kind).unwrap();
+        let frame = hex(case["hex"].as_str().unwrap());
+        let version = match (kind, Message::decode(&frame[4..]).unwrap()) {
+            ("Hello", Message::Hello { version }) | ("HelloAck", Message::HelloAck { version, .. }) => {
+                version
+            }
+            (_, other) => panic!("expected {kind}, got {other:?}"),
+        };
+        assert_eq!(version, eve_space::link::PROTOCOL_VERSION, "{kind}");
+    }
+}
+
+#[test]
 fn encode_into_appends_multiple_complete_frames() {
     let messages = [Message::Hello { version: 75 }, Message::HelloAck { version: 75, poll_hz: 10 }];
     let mut output = vec![0xaa];

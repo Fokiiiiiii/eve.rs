@@ -116,7 +116,7 @@ public class MutatedDroneHostTests
         rig.Sim.Say(new SimDroneReleased((ulong)flying.Session.SessionId, flying.Drone, [0, 0, 0]));
         Events.Of(flying.Session);
 
-        await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity);
+        await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity, new PyList([new PyLong(flying.Drone)]));
 
         var prime = Assert.Single(Events.Of(flying.Session), e => e.Name == "OnGodmaPrimeItem");
         Assert.Equal(MaxVelocity, PrimedAttribute(prime, 37), 6);

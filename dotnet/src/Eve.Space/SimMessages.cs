@@ -1068,6 +1068,8 @@ public static class SimDroneCommands
     public const byte Scoop = 10;
     /// <summary>Resolves a pending scoop: target 1 removes the committed drone, 0 leaves it in space.</summary>
     public const byte FinishScoop = 11;
+    /// <summary>Sets automatic retaliation: target 0 is passive, 1 is aggressive, and the drone list is empty.</summary>
+    public const byte SetAggression = 12;
 
     public static byte Key(byte command) => (byte)(0xE0 + command);
 }

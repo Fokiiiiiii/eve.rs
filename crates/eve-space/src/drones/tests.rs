@@ -855,7 +855,7 @@ fn a_drone_is_released_when_its_controller_ship_is_destroyed() {
 }
 
 #[test]
-fn a_pilot_cannot_reconnect_a_drone_from_a_different_ship() {
+fn a_pilot_can_reconnect_an_owned_drone_from_a_replacement_ship() {
     let (mut scene, _, _) = launched();
     scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Abandon, LATER);
     let drone_session = scene.session_of(DRONE_SHIP).unwrap();
@@ -867,7 +867,7 @@ fn a_pilot_cannot_reconnect_a_drone_from_a_different_ship() {
         result.iter().any(|out| matches!(
             out,
             Out::DroneResults { session, command: 9, results }
-                if *session == PLAYER && results == &[(DRONE_SHIP, Some("NOT_CONTROLLED"))]
+                if *session == PLAYER && results == &[(DRONE_SHIP, None)]
         )),
         "{result:?}"
     );
@@ -883,8 +883,8 @@ fn a_pilot_cannot_reconnect_a_drone_from_a_different_ship() {
             .drone
             .as_ref()
             .unwrap()
-            .controller,
-        0
+            .controller_ship_id,
+        launched_from + 1
     );
 }
 
@@ -960,6 +960,81 @@ fn a_drone_is_released_when_its_controller_session_returns_in_a_different_ship()
     let drone = scene.session_of(DRONE_SHIP).expect("the released drone remains in the scene");
     assert_eq!(scene.controller_of_drone(drone), Some(0));
     assert!(scene.drones_of(PLAYER).is_empty());
+}
+
+#[test]
+fn a_drone_loses_control_only_after_its_controller_leaves_the_grid() {
+    for (travel, releases) in [(300_000.0, 0), (2.0 * crate::visibility::GRID_BOX, 1)] {
+        let (mut scene, drone, _) = launched();
+        let start = Vec3::new(1e6, 1e6, 1e6);
+        scene.pilots.get_mut(&drone).unwrap().ship.position = start;
+        scene.pilots.get_mut(&PLAYER).unwrap().ship.position = start;
+        let destination = Vec3::new(start.x + travel, start.y, start.z);
+        let order = crate::scene::Command::WarpToPoint { destination, range: 0.0 };
+        assert!(scene.command(PLAYER, order, LATER).iter().any(|out| matches!(out, Out::Accepted { .. })));
+        assert_eq!(scene.controller_of_drone(drone), Some(PLAYER));
+        let mut released = 0;
+        for tick in 1..=120 {
+            released += scene
+                .poll(LATER + tick * SECOND)
+                .iter()
+                .filter(|out| matches!(out, Out::DroneReleased { .. }))
+                .count();
+            if scene.pilots[&PLAYER].flight.is_none() {
+                break;
+            }
+        }
+        assert!(scene.pilots[&PLAYER].flight.is_none());
+        assert_eq!(released, releases);
+        assert_eq!(scene.controller_of_drone(drone), Some(if releases == 0 { PLAYER } else { 0 }));
+    }
+}
+
+#[test]
+fn an_idle_repair_drone_does_not_engage_an_attacker() {
+    let mut scene = scene_with_a_player();
+    let drone = launched_with(&mut scene, armor_bot());
+    spawn_rat_at(&mut scene, RAT_SHIP, 1500.0);
+    scene.aggressions.push(crate::weapons::Aggression {
+        attacker_ship: RAT_SHIP,
+        target_ship: scene.ship_id_of(PLAYER),
+        module_type_id: 1,
+        source_owner_id: 0,
+        target_type_id: 0,
+    });
+    scene.note_drone_threats(LATER);
+    assert_eq!(scene.drones[&drone].task, Task::Idle);
+}
+
+#[test]
+fn switching_to_passive_suppresses_retaliation_but_not_an_explicit_attack() {
+    let (mut scene, drone, _) = launched();
+    spawn_rat_at(&mut scene, RAT_SHIP, 1500.0);
+    scene.pilots.get_mut(&PLAYER).unwrap().drones_aggressive = false;
+    scene.aggressions.push(crate::weapons::Aggression {
+        attacker_ship: RAT_SHIP,
+        target_ship: scene.ship_id_of(PLAYER),
+        module_type_id: 1,
+        source_owner_id: 0,
+        target_type_id: 0,
+    });
+    scene.note_drone_threats(LATER);
+    assert_eq!(scene.drones[&drone].task, Task::Idle);
+    scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Engage { target: RAT_SHIP }, LATER);
+    assert_eq!(scene.drones[&drone].task, Task::Engage { target: RAT_SHIP });
+}
+
+#[test]
+fn returning_to_orbit_becomes_idle_once_without_scooping() {
+    let (mut scene, drone, _) = launched();
+    scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnHome, LATER);
+    let p = scene.pilots[&PLAYER].ship.position;
+    scene.pilots.get_mut(&drone).unwrap().ship.position = p;
+    let arrived = scene.advance_drones(LATER);
+    assert_eq!(states(&arrived), [i64::from(IDLE)]);
+    assert_eq!(target_of_the_state(&arrived), Some(Value::None));
+    assert_eq!(scene.drones[&drone].task, Task::Idle);
+    assert!(scene.advance_drones(LATER).is_empty());
 }
 
 #[test]

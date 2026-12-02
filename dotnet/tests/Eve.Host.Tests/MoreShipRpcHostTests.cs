@@ -42,7 +42,7 @@ public partial class HostServerTests
                 new KeyValuePair<PyValue, PyValue>(new PyLong(request.ItemId), new PyList([new PyLong(9501)]))).ToArray()));
         }
         public Task<PyValue> CommandAsync(ClientSession session, byte command, long targetId, IReadOnlyList<long> droneIds, CancellationToken cancellationToken) => Task.FromResult<PyValue>(new PyDict([]));
-        public Task<PyValue> ReconnectAsync(ClientSession session, CancellationToken cancellationToken) => Task.FromResult<PyValue>(new PyDict([]));
+        public Task<PyValue> ReconnectAsync(ClientSession session, IReadOnlyList<long> droneIds, CancellationToken cancellationToken) => Task.FromResult<PyValue>(new PyDict([]));
         public Task<PyValue> ScoopAsync(ClientSession session, IReadOnlyList<long> droneIds, CancellationToken cancellationToken) => Task.FromResult<PyValue>(new PyDict([]));
     }
 

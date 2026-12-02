@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Eve.Inventory;
 using Eve.Macho;
@@ -53,6 +54,108 @@ public sealed class SpaceFightersRemainderTests
         {
             await Task.Delay(50);
         }
+    }
+
+    [PgFact]
+    public async Task Reload_uses_the_controlling_ship_tubes_and_restored_charge_state()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(pilot);
+        var first = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 2);
+        var second = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, first, StateOf(pilot.ShipId, (2, 1, 0)));
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, second,
+            JsonSerializer.Serialize(new { Ship = pilot.ShipId, Tube = 160, Slots = new Dictionary<string, object>() }));
+        using var fighters = Host(new FakeSim(), rig);
+        await fighters.RebuildAsync(session, pilot.CharacterId);
+        var result = Events.Items(await fighters.GetFightersForShipAsync(Call("GetFightersForShip", session)));
+        var rows = Assert.IsType<PyList>(result[1]).Items.Select(row => Events.Items(row).Select(Events.Number).ToArray()).ToArray();
+        Assert.Equal(new long[] { 159, first, Templar, 2 }, rows[0]);
+        Assert.Equal(new long[] { 160, second, Templar, 3 }, rows[1]);
+        var states = Assert.IsType<PyDict>(result[2]).Entries.Single(e => Events.Number(e.Key) == first).Value;
+        Assert.Equal(1, Events.Number(Assert.Single(Assert.IsType<PyDict>(Events.Items(states)[0]).Entries).Value));
+        session.Set("shipid", new PyLong(pilot.ShipId + 1));
+        var changed = Events.Items(await fighters.GetFightersForShipAsync(Call("GetFightersForShip", session)));
+        Assert.Empty(Assert.IsType<PyList>(changed[1]).Items);
+        Assert.Empty(Assert.IsType<PyDict>(changed[2]).Entries);
+    }
+
+    [Fact]
+    public void Charge_rearm_preserves_partial_intervals_and_caps_at_the_magazine_size()
+    {
+        var charges = new Effects.FighterCharges(3, 5);
+        var full = new SpaceFighters.AbilitySlot();
+        Assert.Null(full.Begin(1000, charges));
+        full.Started(1000, 2000, null);
+        Assert.Equal(2, full.Snapshot(7999, charges).Charges);
+        Assert.Equal(3, full.Snapshot(8000, charges).Charges);
+        var slot = SpaceFighters.AbilitySlot.Resumed(0, 0, 6000);
+        Assert.Equal("NO_CHARGES", slot.Begin(5999, charges));
+        Assert.Null(slot.Begin(6000, charges));
+        slot.Started(6000, 100, null);
+        slot.Stop();
+        Assert.Equal(0, slot.Snapshot(10999, charges).Charges);
+        Assert.Equal(2, slot.Snapshot(16000, charges).Charges);
+        Assert.Equal(3, slot.Snapshot(30000, charges).Charges);
+        Assert.Equal(0, slot.Snapshot(30000, charges).NextChargeMs);
+    }
+
+    [PgFact]
+    public async Task Landing_blocks_relaunch_until_the_notified_refuelling_deadline()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(pilot);
+        var fighter = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 2);
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, fighter, StateOf(pilot.ShipId));
+        var sim = new FakeSim();
+        using var fighters = Host(sim, rig);
+        await fighters.RebuildAsync(session, pilot.CharacterId);
+        sim.Say(new SimFighterLanded((ulong)session.SessionId, fighter));
+        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => e.Name == "OnFighterTubeTaskStatus" && e.Args[1] == new PyStr("REFUELLING")));
+        var call = Call("LaunchFightersFromTubes", session, new PyList([new PyInt(159)]));
+        var blocked = Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(call));
+        Assert.Equal("That squadron is still refuelling.", UserMessage(Assert.Single(blocked.Entries).Value));
+        var status = Assert.Single(Events.Of(session), e => e.Name == "OnFighterTubeTaskStatus" && e.Args[1] == new PyStr("REFUELLING"));
+        var elapsed = Events.Number(status.Args[3]) - Events.Number(status.Args[2]);
+        Assert.Equal(5000 * TimeSpan.TicksPerMillisecond, elapsed);
+        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => e.Name == "OnFighterTubeTaskStatus" && e.Args[1] == new PyStr("READY")));
+        var ready = Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(call));
+        Assert.Empty(ready.Entries);
+    }
+
+    [PgFact]
+    public async Task Recall_batches_only_local_owned_fighters_and_answers_each_id()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(pilot);
+        var first = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 2);
+        var second = await SquadronInSpaceAsync(rig, pilot.CharacterId, Shadow, 1);
+        var otherType = await SquadronInSpaceAsync(rig, pilot.CharacterId, 34, 1);
+        var sim = new FakeSim();
+        using var fighters = Host(sim, rig);
+        var ids = new PyList([new PyInt(second), new PyInt(otherType), new PyInt(first)]);
+        using var recall = new Activity("recall squadrons").Start();
+        var inventoryReads = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentId == recall.Id && activity.GetTagItem("db.query.text") is string query &&
+                    query.Contains(".items ", StringComparison.OrdinalIgnoreCase))
+                    Interlocked.Increment(ref inventoryReads);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var result = Assert.IsType<PyDict>(await fighters.RecallFightersToTubesAsync(Call("RecallFightersToTubes", session, ids)));
+        Assert.Equal(1, inventoryReads);
+        Assert.Equal(3, result.Entries.Count);
+        Assert.Equal("That fighter is not in space.", UserMessage(result.Entries.Single(e => Events.Number(e.Key) == otherType).Value));
+        Assert.Equal(new[] { second, first }, Assert.Single(sim.Heard.OfType<SimFighterOrder>()).FighterIds);
     }
 
     [PgFact]

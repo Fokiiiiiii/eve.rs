@@ -177,6 +177,23 @@ public class DroneHostTests
     }
 
     [PgFact]
+    public async Task Launch_reads_saved_aggression_and_a_change_reaches_drones_already_in_space()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig);
+        var attribute = rig.Statics.AttributeId("droneIsAgressive")!.Value;
+        using var drones = new SpaceDrones(rig.Sim, rig.Ships, rig.Statics, rig.Space, () => rig.Now, readSettings: rig.Characters.DroneSettingsAsync);
+        await rig.Characters.UpdateDroneSettingsAsync(flying.Character, new Dictionary<int, bool> { [attribute] = false });
+        await drones.LaunchAsync(flying.Session, [new DroneRequest(flying.Drone, 1)], CancellationToken.None);
+        var messages = rig.Sim.Heard.Where(m => m is SimDroneCommand { Command: SimDroneCommands.SetAggression } or SimLaunchDrone).ToArray();
+        Assert.Equal(0, Assert.IsType<SimDroneCommand>(messages[0]).TargetId);
+        Assert.IsType<SimLaunchDrone>(messages[1]);
+        await rig.Characters.UpdateDroneSettingsAsync(flying.Character, new Dictionary<int, bool> { [attribute] = true });
+        await drones.SyncAggressionAsync(flying.Session, flying.Character, CancellationToken.None);
+        Assert.Equal(1, rig.Sim.Heard.OfType<SimDroneCommand>().Last().TargetId);
+    }
+
+    [PgFact]
     public async Task A_pilot_reconnects_to_a_nearby_abandoned_drone()
     {
         await using var rig = await Rig.CreateAsync();
@@ -188,9 +205,21 @@ public class DroneHostTests
         var item = (await rig.Items.GetAsync(flying.Drone))!;
         Assert.Equal((flying.System, CharacterShips.InSpaceFlag), (item.LocationId, item.Flag));
 
-        var result = Assert.IsType<PyDict>(await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity));
+        await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity, new PyList([]));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimDroneCommand>(), command => command.Command == SimDroneCommands.Reconnect);
+        var selected = new PyList([InventoryWire.Id(flying.Drone)]);
+        rig.Sim.DroneAnswer = (_, _, _, ids) =>
+            new CommandReply(true, 0, null) { Drones = [new SimDroneResult(Assert.Single(ids), "OUT_OF_RANGE")] };
+        var refused = Assert.IsType<PyDict>(await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity, selected));
+        var error = Assert.Single(refused.Entries);
+        Assert.Equal(new PyStr("CustomNotify"), error.Key);
+        var details = Assert.Single(Assert.IsType<PyDict>(error.Value).Entries);
+        Assert.Equal(new PyStr("notify"), details.Key);
+        Assert.Equal(new PyStr("That drone is too far away to reconnect."), details.Value);
+        rig.Sim.DroneAnswer = null;
+        var result = Assert.IsType<PyDict>(await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity, selected));
         Assert.Empty(result.Entries);
-        var reconnect = Assert.Single(rig.Sim.Heard.OfType<SimDroneCommand>(), command => command.Command == SimDroneCommands.Reconnect);
+        var reconnect = rig.Sim.Heard.OfType<SimDroneCommand>().Last(command => command.Command == SimDroneCommands.Reconnect);
         Assert.Equal((ulong)flying.Session.SessionId, reconnect.SessionId);
         Assert.Equal([flying.Drone], reconnect.DroneIds);
 
@@ -233,7 +262,7 @@ public class DroneHostTests
         Assert.Same(PyNone.Instance, state[6]);
         Assert.Equal([InventoryWire.Id(flying.Drone), PyNone.Instance, PyNone.Instance], notices[1].Args);
 
-        var reconnect = Assert.IsType<PyDict>(await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity));
+        var reconnect = Assert.IsType<PyDict>(await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity, new PyList([InventoryWire.Id(flying.Drone)])));
         Assert.Empty(reconnect.Entries);
         var reconnectOrder = Assert.Single(rig.Sim.Heard.OfType<SimDroneCommand>(), command => command.Command == SimDroneCommands.Reconnect);
         Assert.Equal(((ulong)flying.Session.SessionId, 0L, flying.Drone),

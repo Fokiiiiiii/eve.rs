@@ -744,6 +744,7 @@ struct PendingDock {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Pilot {
+    pub(crate) drones_aggressive: bool,
     pub(crate) ship: Ship,
     /// The moment the ship's position and velocity are those of.
     settled_at: i64,
@@ -826,6 +827,7 @@ impl Pilot {
             login_visuals_sent: false,
             entered,
             sees: BTreeSet::new(),
+            drones_aggressive: true,
             sees_wrecks: BTreeSet::new(),
             sees_abyssal_traces: BTreeSet::new(),
             sees_asteroids: BTreeSet::new(),

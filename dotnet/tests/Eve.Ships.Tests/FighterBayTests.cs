@@ -24,6 +24,19 @@ public class FighterBayTests
         rig.GiveAsync(carrier.CharacterId, type, singleton: false, quantity: quantity, location: carrier.ShipId, flag: CharacterShips.FighterBayFlag);
 
     [PgFact]
+    public async Task An_oversized_stack_leaves_the_spare_fighters_available_for_another_tube()
+    {
+        await using var rig = await Rig.CreateAsync(staticFixtures: Rig.WithShipFixtures);
+        var carrier = await CarrierAsync(rig);
+        var stack = await SquadronInBayAsync(rig, carrier, Templar, 8);
+        var loaded = await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, stack, 159);
+        Assert.Equal(6, loaded.Change!.After.Quantity);
+        var spare = Assert.Single(await rig.Ships.FightersOfShipAsync(carrier.ShipId), i => i.Flag == CharacterShips.FighterBayFlag);
+        Assert.Equal(2, spare.Quantity);
+        Assert.True((await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, spare.Id, 160)).Accepted);
+    }
+
+    [PgFact]
     public async Task A_squadron_goes_into_a_tube_and_a_second_one_is_refused_for_the_same_tube()
     {
         await using var rig = await Rig.CreateAsync(staticFixtures: Rig.WithShipFixtures);

@@ -116,7 +116,13 @@ internal sealed partial class CharacterServicesComposition
                 augmentations: new PilotAugmentationRpc(pilotImplants, skillHandler.UseBoosterAsync, announcer, dogma),
                 prepareSpaceDogma: spaceSessions is null ? null : spaceSessions.PrepareSpaceDogmaAsync,
                 structureServiceModuleToggle: structureServiceModuleAuthority.ToggleAsync,
-                updateDroneSettings: characters.UpdateDroneSettingsAsync,
+                updateDroneSettings: async (character, changes, token) =>
+                {
+                    await characters.UpdateDroneSettingsAsync(character, changes, token);
+                    if (spaceDrones is { } drones && dogma.AttributeId("droneIsAgressive") is { } attribute && changes.ContainsKey(attribute)
+                        && characterSessions.Of(character) is { } pilot && spaceSessions?.IsInSpace(pilot) == true)
+                        await drones.SyncAggressionAsync(pilot, character, token);
+                },
                 createNewbieShip: CreateNewbieShipAsync,
                 unloadAmmoToContainer: UnloadAmmoToContainerAsync,
                 ammoContainerSourceOwner: AmmoContainerSourceOwnerAsync,

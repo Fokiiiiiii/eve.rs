@@ -308,14 +308,13 @@ impl Scene {
     pub(super) fn can_reconnect(&self, controller: SessionId, drone_session: SessionId) -> bool {
         let Some(controller_pilot) = self.pilots.get(&controller) else { return false };
         let owner = controller_pilot.ship.spec.character_id;
-        let controller_ship_id = controller_pilot.ship.spec.ship_id;
         let Some(drone) = self.pilots.get(&drone_session) else { return false };
         let is_abandoned = drone.ship.npc.as_ref().and_then(|npc| npc.drone.as_ref()).is_some_and(|link| {
-            link.controller == 0
-                && link.owner_character_id == owner
-                && link.launched_from_ship_id == controller_ship_id
+            link.kind == CompanionKind::Drone && link.controller == 0 && link.owner_character_id == owner
         });
         is_abandoned
+            && crate::visibility::grid_of(controller_pilot.ship.position)
+                == crate::visibility::grid_of(drone.ship.position)
             && self.apart(controller, drone_session).is_some_and(|distance| distance <= DRONE_RECONNECT_RANGE)
     }
 
@@ -437,7 +436,7 @@ impl Scene {
                         continue;
                     }
                     // a drone that only mends is sent at a friendly ship (the reference's repair task) and at nothing else
-                    if self.only_repairs(session) && !self.is_friendly_to(controller, target_session) {
+                    if !self.valid_drone_target(session, controller, target_session) {
                         results.push((drone_id, Some("NO_TARGET")));
                         continue;
                     }

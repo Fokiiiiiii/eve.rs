@@ -70,10 +70,10 @@ private static long NumberOf(PyValue value) => value switch
     public ValueTask<PyValue> CmdSalvage(ServiceCall call) =>
         OrderAsync(call, SimDroneCommands.Salvage, NumberOf(call.Arg(1)), call.Arg(0));
 
-    /// <summary><c>CmdReconnectToDrones(droneIDs)</c>: drones that were let go and are still in space are taken up again; none are (a drone that is let go leaves the scene), so nothing is refused or done.</summary>
+    /// <summary>Reconnect to the owned, abandoned drones selected by the client.</summary>
     [Method("CmdReconnectToDrones")]
     public async ValueTask<PyValue> CmdReconnectToDrones(ServiceCall call) =>
-        _binding.Owns(call) ? await drones.ReconnectAsync(call.Session, call.Cancellation) : None;
+        _binding.Owns(call) ? await drones.ReconnectAsync(call.Session, SpaceDrones.IdsOf(call.Arg(0)), call.Cancellation) : None;
 
     /// <summary><c>CmdAbandonDrone(droneIDs)</c>: the drones are let go.</summary>
     [Method("CmdAbandonDrone")]

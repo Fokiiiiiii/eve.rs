@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 115,
-   "hex": "03000000017300"
+   "version": 116,
+   "hex": "03000000017400"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 115,
+   "version": 116,
    "pollHz": 4,
-   "hex": "0700000002730004000000"
+   "hex": "0700000002740004000000"
   },
   {
    "name": "read visible ships in a private scene",
@@ -4826,6 +4826,24 @@
    ],
    "controlRange": 0.0,
    "hex": "26000000254f2c3859955c06000b01000000000000000100000084ba089b150900000000000000000000"
+  },
+  {
+   "name": "set drone aggression to passive",
+   "kind": "DroneCommand",
+   "sessionId": "1790646377000015",
+   "command": 12,
+   "targetId": "0",
+   "droneIds": [],
+   "controlRange": 0.0,
+   "hex": "1e000000254f2c3859955c06000c0000000000000000000000000000000000000000"
+  },
+  {
+   "name": "acknowledge a drone aggression change",
+   "kind": "DroneResults",
+   "sessionId": "1790646377000015",
+   "command": 12,
+   "results": [],
+   "hex": "0e000000264f2c3859955c06000c00000000"
   },
   {
    "name": "what the drones did with an order",

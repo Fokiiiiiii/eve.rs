@@ -25,10 +25,10 @@ public interface ISpaceDrones
     /// <summary>Gives drones an order (<see cref="SimDroneCommands"/>); answers a dictionary of the drones that refused it, each with why.</summary>
     Task<PyValue> CommandAsync(ClientSession session, byte command, long targetId, IReadOnlyList<long> droneIds, CancellationToken cancellationToken);
 
-    /// <summary>Takes drones that have nobody to command them into the bay (<c>ship.ScoopDrone</c>); answers a dictionary of the drones that could not be.</summary>
-/// <summary>Reconnects the character's nearby abandoned drones in the current solar system.</summary>
-    Task<PyValue> ReconnectAsync(ClientSession session, CancellationToken cancellationToken);
+    /// <summary>Reconnects the selected nearby abandoned drones owned by the character.</summary>
+    Task<PyValue> ReconnectAsync(ClientSession session, IReadOnlyList<long> droneIds, CancellationToken cancellationToken);
 
+    /// <summary>Takes abandoned drones into the bay (<c>ship.ScoopDrone</c>); returns the drones that could not be scooped.</summary>
     Task<PyValue> ScoopAsync(ClientSession session, IReadOnlyList<long> droneIds, CancellationToken cancellationToken);
 }
 
@@ -101,8 +101,14 @@ private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
     private readonly ConcurrentDictionary<long, byte> _letGo = new();
     private long _requests;
 
-    public SpaceDrones(ISimulation sim, CharacterShips ships, DogmaStatic statics, SpaceSessions space, Func<long> nowUnixMs, Action<string>? log = null)
+    private readonly Func<long, CancellationToken, Task<IReadOnlyDictionary<int, bool>>>? _readSettings;
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, SemaphoreSlim> _settingsLocks = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, SemaphoreSlim> _controlLocks = new();
+
+    public SpaceDrones(ISimulation sim, CharacterShips ships, DogmaStatic statics, SpaceSessions space, Func<long> nowUnixMs, Action<string>? log = null,
+        Func<long, CancellationToken, Task<IReadOnlyDictionary<int, bool>>>? readSettings = null)
     {
+        _readSettings = readSettings;
         _sim = sim;
         _ships = ships;
         ReturnToBay = ships.ScoopDroneAsync;
@@ -190,7 +196,32 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
 
     // ── launching ────────────────────────────────────────────────────────────
 
-    public async Task<PyValue> LaunchAsync(ClientSession session, IReadOnlyList<DroneRequest> requests, CancellationToken cancellationToken)
+    public async Task SyncAggressionAsync(ClientSession session, long characterId, CancellationToken token)
+    {
+        if (_readSettings is null || _statics.AttributeId("droneIsAgressive") is not { } attribute) return;
+        var gate = _settingsLocks.GetValue(session, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(token);
+        try
+        {
+            var settings = await _readSettings(characterId, token);
+            var enabled = settings.GetValueOrDefault(attribute, _statics.Attribute(attribute)?.DefaultValue != 0);
+            await _sim.DroneCommandAsync((ulong)session.SessionId, SimDroneCommands.SetAggression, enabled ? 1 : 0, [], 0, token);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<PyValue> AllocateControlAsync(ClientSession session, Func<Task<PyValue>> allocate, CancellationToken token)
+    {
+        var gate = _controlLocks.GetValue(session, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(token);
+        try { return await allocate(); }
+        finally { gate.Release(); }
+    }
+
+    public Task<PyValue> LaunchAsync(ClientSession session, IReadOnlyList<DroneRequest> requests, CancellationToken cancellationToken) =>
+        AllocateControlAsync(session, () => LaunchCoreAsync(session, requests, cancellationToken), cancellationToken);
+
+    private async Task<PyValue> LaunchCoreAsync(ClientSession session, IReadOnlyList<DroneRequest> requests, CancellationToken cancellationToken)
     {
         if (session.CharacterId is not { } characterId || session.GetInt("shipid") is not { } shipId || _space.SolarSystemOf(session) is not { } system
             || await _ships.LoadAsync(characterId, cancellationToken).ConfigureAwait(false) is not { } snapshot || snapshot.Ship.Id != shipId)
@@ -206,6 +237,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         var maxActive = Math.Max(0, (int)Math.Max(snapshot.World.Get(shipId, MaxActiveDronesAttribute), snapshot.World.Get(snapshot.Character.Id, MaxActiveDronesAttribute)));
         var bandwidth = Math.Max(0, snapshot.World.Get(shipId, DroneBandwidthAttribute));
         var alreadyOut = _launched.Values.Where(d => d.Controller == controller).ToList();
+        var syncAggression = !alreadyOut.Any(d => d.ShipId == shipId);
         var active = alreadyOut.Count;
         var used = alreadyOut.Sum(d => BandwidthOf(d.Attributes));
 
@@ -251,6 +283,20 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 {
                     results.Add(Refusal("That drone has no supported operation profile."));
                     break;
+                }
+                if (syncAggression)
+                {
+                    try
+                    {
+                        await SyncAggressionAsync(session, characterId, cancellationToken);
+                        syncAggression = false;
+                    }
+                    catch (SimUnavailableException error)
+                    {
+                        _log?.Invoke($"drones: {error.Message}");
+                        results.Add(Refusal("Unable to materialize drone in space."));
+                        break;
+                    }
                 }
                 var launch = await _ships.LaunchDroneAsync(characterId, shipId, source.Id, system, cancellationToken).ConfigureAwait(false);
                 if (launch is null)
@@ -468,7 +514,12 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         _ => "The drone cannot do that.",
     };
 
-public async Task<PyValue> ReconnectAsync(ClientSession session, CancellationToken cancellationToken)
+    public Task<PyValue> ReconnectAsync(ClientSession session, IReadOnlyList<long> droneIds, CancellationToken cancellationToken) =>
+        droneIds.Count == 0
+            ? Task.FromResult<PyValue>(Dict([]))
+            : AllocateControlAsync(session, () => ReconnectCoreAsync(session, droneIds, cancellationToken), cancellationToken);
+
+    private async Task<PyValue> ReconnectCoreAsync(ClientSession session, IReadOnlyList<long> droneIds, CancellationToken cancellationToken)
     {
         if (!_space.IsInSpace(session) || session.CharacterId is not { } characterId || session.GetInt("shipid") is not { } shipId
             || _space.SolarSystemOf(session) is not { } system
@@ -484,58 +535,73 @@ public async Task<PyValue> ReconnectAsync(ClientSession session, CancellationTok
             snapshot.World.Get(snapshot.Character.Id, MaxActiveDronesAttribute)));
         var controlled = _launched.Values.Where(drone => drone.Controller == controller).ToList();
         var controlSlots = Math.Max(0, maxActive - controlled.Count);
-        if (controlSlots == 0) return Dict([]);
 
         var bandwidth = Math.Max(0, snapshot.World.Get(shipId, DroneBandwidthAttribute));
         var usedBandwidth = controlled.Sum(drone => BandwidthOf(drone.Attributes));
-        var candidates = new List<Launched>(controlSlots);
-        foreach (var drone in _abandoned.Values
-                     .Where(drone => drone.CharacterId == characterId && drone.SolarSystemId == system && drone.ShipId == shipId)
-                     .OrderBy(drone => drone.ItemId))
-        {
-            if (candidates.Count >= controlSlots) break;
-            var droneBandwidth = BandwidthOf(drone.Attributes);
-            if (droneBandwidth > 0 && (bandwidth <= 0 || usedBandwidth + droneBandwidth > bandwidth)) continue;
-            candidates.Add(drone);
-            usedBandwidth += droneBandwidth;
-        }
-        if (candidates.Count == 0) return Dict([]);
-
-        foreach (var drone in candidates)
-        {
-            var item = new Item(drone.ItemId, drone.TypeId, characterId, system, CharacterShips.InSpaceFlag, 1, true, null);
-            SendPrime(session, InventoryWire.Id(shipId), item with { LocationId = shipId, Flag = CharacterShips.DroneBayFlag }, drone.Attributes);
-        }
-
         var controlRange = snapshot.World.Get(characterId, DroneControlDistanceAttribute);
         if (!double.IsFinite(controlRange) || controlRange <= 0)
             controlRange = DefaultDroneControlRange;
 
-        CommandReply reply;
-        try
+        string? refusal = null;
+        var pending = droneIds.Distinct().Where(id =>
+            _abandoned.TryGetValue(id, out var drone) && drone.CharacterId == characterId && drone.SolarSystemId == system).ToList();
+        var synced = false;
+        while (controlSlots > 0 && pending.Count > 0)
         {
-            reply = await _sim.DroneCommandAsync(controller, SimDroneCommands.Reconnect, 0,
-                candidates.Select(drone => drone.ItemId).ToArray(), controlRange, cancellationToken).ConfigureAwait(false);
-        }
-        catch (SimUnavailableException error)
-        {
-            _log?.Invoke($"drones: {error.Message}");
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
-        }
-
-        var refused = new List<KeyValuePair<PyValue, PyValue>>();
-        foreach (var result in reply.Drones)
-        {
-            if (result.Reason.Length == 0 && _abandoned.TryRemove(result.DroneId, out var drone))
+            var batch = new List<long>();
+            var deferred = new List<long>();
+            var reserved = usedBandwidth;
+            foreach (var id in pending)
             {
-                _launched[result.DroneId] = drone with { ShipId = shipId, Controller = controller, Pilot = session };
+                if (!_abandoned.TryGetValue(id, out var drone) || drone.CharacterId != characterId || drone.SolarSystemId != system) continue;
+                var load = BandwidthOf(drone.Attributes);
+                if (batch.Count == controlSlots || (load > 0 && reserved + load > bandwidth))
+                {
+                    deferred.Add(id);
+                    continue;
+                }
+                reserved += load;
+                batch.Add(id);
+                var item = new Item(id, drone.TypeId, characterId, shipId, CharacterShips.DroneBayFlag, 1, true, null);
+                SendPrime(session, InventoryWire.Id(shipId), item, drone.Attributes);
             }
-            else
+            if (batch.Count == 0)
             {
-                refused.Add(new(InventoryWire.Id(result.DroneId), Refusal(Describe(result.Reason.Length == 0 ? "NOT_RECONNECTABLE" : result.Reason, SimDroneCommands.Reconnect))));
+                pending = deferred;
+                break;
             }
+            CommandReply reply;
+            try
+            {
+                if (!synced) await SyncAggressionAsync(session, characterId, cancellationToken);
+                synced = true;
+                reply = await _sim.DroneCommandAsync(controller, SimDroneCommands.Reconnect, 0, batch, controlRange, cancellationToken);
+            }
+            catch (SimUnavailableException error)
+            {
+                _log?.Invoke($"drones: {error.Message}");
+                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
+            }
+            foreach (var result in reply.Drones)
+            {
+                if (result.Reason.Length == 0 && _abandoned.TryRemove(result.DroneId, out var drone))
+                {
+                    _launched[result.DroneId] = drone with { ShipId = shipId, Controller = controller, Pilot = session };
+                    usedBandwidth += BandwidthOf(drone.Attributes);
+                    controlSlots--;
+                }
+                else
+                    refusal ??= Describe(result.Reason.Length == 0 ? "NOT_RECONNECTABLE" : result.Reason, SimDroneCommands.Reconnect);
+            }
+            pending = deferred;
         }
-        return Dict(refused);
+        if (pending.Count > 0)
+        {
+            refusal ??= controlSlots == 0
+                ? "Maximum active drones already in space."
+                : "Not enough drone bandwidth to reconnect to those drones.";
+        }
+        return refusal is null ? Dict([]) : Dict([new(new PyStr("CustomNotify"), new PyDict([new(new PyStr("notify"), new PyStr(refusal))]))]);
     }
 
     public async Task<PyValue> ScoopAsync(ClientSession session, IReadOnlyList<long> droneIds, CancellationToken cancellationToken)

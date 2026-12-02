@@ -58,12 +58,17 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private readonly ConcurrentDictionary<long, Launched> _launched = new();
     /// <summary>The squadrons let go in space: their items stay there until they are scooped back or destroyed (the simulation keeps them).</summary>
     private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
+    private sealed record Refuel(long Fighter, long Start, long End);
+    private readonly ConcurrentDictionary<(long Ship, int Tube), Refuel> _refuels = new();
+    private readonly CancellationTokenSource _timers = new();
+    private readonly CancellationToken _timerToken;
     private long _requests;
 
     public SpaceFighters(ISimulation? sim, CharacterShips ships, DogmaStatic statics, Func<ClientSession, int?> solarSystemOf, Action<string>? log = null,
         Func<int, double?>? securityOf = null, Action<ClientSession>? requireMoveSettled = null)
     {
         _sim = sim;
+        _timerToken = _timers.Token;
         _ships = ships;
         _statics = statics;
         _solarSystemOf = solarSystemOf;
@@ -84,6 +89,10 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
 
     public void Dispose()
     {
+        if (_timerToken.IsCancellationRequested) return;
+        _timers.Cancel();
+        _timers.Dispose();
+        _refuels.Clear();
         if (_sim is not null)
         {
             _sim.Received -= OnReceived;
@@ -101,13 +110,31 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             .Where(i => FighterTubes.IsTube(i.Flag))
             .OrderBy(i => i.Flag)
             .ToList();
-        var inSpace = _solarSystemOf(call.Session) is { } system
-            ? await _ships.FightersInSpaceAsync(characterId, system, call.Cancellation)
-            : [];
+        var system = _solarSystemOf(call.Session);
+        var inSpace = new List<PyValue>();
+        var slotStates = new List<KeyValuePair<PyValue, PyValue>>();
+        foreach (var flight in _launched.Values.Where(s => s.CharacterId == characterId && s.ShipId == shipId && s.SolarSystemId == system)
+                     .OrderBy(s => s.TubeFlag))
+        {
+            if (!FighterTubes.IsTube(flight.TubeFlag) || !_sizes.TryGetValue(flight.FighterId, out var members)) continue;
+            var id = InventoryWire.Id(flight.FighterId);
+            inSpace.Add(Py.Tuple(new PyInt(flight.TubeFlag), id, new PyInt(flight.TypeId), new PyInt(members)));
+            slotStates.Add(new(id, SlotStates(flight)));
+        }
+        foreach (var item in inTubes)
+        {
+            if (_refuels.TryGetValue((shipId, item.Flag), out var window) && window.Fighter == item.Id && window.Start > 0)
+                call.Session.AfterResponse(() =>
+                {
+                    if (_refuels.GetValueOrDefault((shipId, item.Flag)) == window && ShipOf(call.Session) == shipId
+                        && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < window.End)
+                        NotifyRefuel(call.Session, item.Flag, window);
+                });
+        }
         return new PyTuple([
             new PyList([.. inTubes.Select(i => FighterRow(i.Flag, i))]),
-            new PyList([.. inSpace.Select(i => FighterRow(i.Flag, i))]),
-            new PyDict([]),
+            new PyList(inSpace),
+            new PyDict(slotStates),
         ]);
     }
 
@@ -125,6 +152,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             throw MachoErrors.ThrowUserError(MessageOf(move));
         }
         var squadron = move.Change!.After;
+        if (move.Remainder is { } remainder)
+            ShipNotifications.SendItemChange(session, remainder, RowOf);
         ShipNotifications.SendItemChange(session, move.Change!, RowOf);
         session.SendNotification("OnFighterTubeContentUpdate", "clientID",
             new PyInt(tubeFlag), InventoryWire.Id(squadron.Id), new PyInt(squadron.TypeId),
@@ -144,6 +173,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         }
         ShipNotifications.SendItemChange(session, move.Change!, RowOf);
         session.SendNotification("OnFighterTubeContentEmpty", "clientID", new PyInt(tubeFlag));
+        if (_refuels.TryGetValue((shipId, tubeFlag), out var window) && window.Fighter == move.Change!.After.Id)
+            _refuels.TryRemove(new KeyValuePair<(long, int), Refuel>((shipId, tubeFlag), window));
         NotifyTubeState(session, tubeFlag, "EMPTY");
         return PyNone.Instance;
     }
@@ -171,9 +202,12 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var (session, characterId, _) = Pilot(call);
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         var sent = new List<long>();
-        foreach (var id in IdsOf(call.Arg(0)))
+        var ids = IdsOf(call.Arg(0));
+        HashSet<long> local = _solarSystemOf(session) is { } system
+            ? await _ships.FightersInSpaceByIdAsync(characterId, system, ids, call.Cancellation) : [];
+        foreach (var id in ids)
         {
-            if (await SquadronInSpaceAsync(session, characterId, id, call.Cancellation) is null)
+            if (!local.Contains(id))
             {
                 entries.Add(new(InventoryWire.Id(id), MachoErrors.UserErrorPayload(NotInSpaceText)));
             }
@@ -270,7 +304,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var bomb = bombTypeId > 0 ? _statics.Type(bombTypeId) : null;
         var state = _slots.GetOrAdd((fighterId, slot), _ => new AbilitySlot());
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (state.Begin(now, entry.Charges is { } charges ? charges.ChargeCount : null) is { } refused)
+        if (state.Begin(now, entry.Charges) is { } refused)
         {
             return Describe(refused);
         }
@@ -299,6 +333,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             return Describe(reply.Reason ?? UnsupportedEffectCode);
         }
         state.Started(now, effect.DurationMs, entry.CooldownSeconds);
+        ScheduleChargeUpdate(squadron, entry, state);
         Keep(squadron);
         var pilot = squadron.Pilot;
         session.AfterResponse(() => pilot.SendNotification("OnFighterAbilitySlotActivated", "clientID",
@@ -414,7 +449,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private static readonly TimeSpan AfterAnswer = TimeSpan.FromMilliseconds(50);
 
     /// <summary>The state of one ability slot of a squadron: whether it runs, when it may run again, and the charges it has left.</summary>
-    private sealed class AbilitySlot
+    internal sealed class AbilitySlot
     {
         private readonly object _lock = new();
         private bool _active;
@@ -423,20 +458,53 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         private long _cooldownUntil;
         private long _cooldownStart;
         private int? _charges;
+        private long _nextChargeMs;
+        private long _rearmMs;
+        private long _scheduledMs;
 
         public bool IsActive { get { lock (_lock) { return _active; } } }
 
         /// <summary>The charges left, or null for a slot without charges.</summary>
         public int? ChargesLeftValue { get { lock (_lock) { return _charges; } } }
 
+        public long ScheduleDeadline()
+        {
+            lock (_lock)
+            {
+                if (_nextChargeMs == _scheduledMs) return 0;
+                return _scheduledMs = _nextChargeMs;
+            }
+        }
+
         /// <summary>The charges left and the cooldown's end (Unix milliseconds, 0 for none), as the squadron's item keeps them.</summary>
-        public (int? Charges, long CooldownUntilMs) Persisted { get { lock (_lock) { return (_charges, _cooldownUntil); } } }
+        public (int? Charges, long CooldownUntilMs, long NextChargeMs) Snapshot(long now, FighterCharges? charges)
+        {
+            lock (_lock)
+            {
+                Refresh(now, charges);
+                return (_charges, _cooldownUntil, _nextChargeMs);
+            }
+        }
+
+        private void Refresh(long now, FighterCharges? magazine)
+        {
+            if (magazine is null) return;
+            _charges ??= magazine.ChargeCount;
+            _rearmMs = (long)Math.Round(magazine.RearmTimeSeconds * 1000);
+            if (_rearmMs <= 0 || _charges >= magazine.ChargeCount) return;
+            if (_nextChargeMs == 0) _nextChargeMs = now + _rearmMs;
+            if (now < _nextChargeMs) return;
+            var restored = 1 + (now - _nextChargeMs) / _rearmMs;
+            _charges = (int)Math.Min(magazine.ChargeCount, _charges.Value + restored);
+            _nextChargeMs = _charges == magazine.ChargeCount ? 0 : _nextChargeMs + restored * _rearmMs;
+        }
 
         /// <summary>A slot resumed from what its item kept: its charges, and a cooldown that may still run.</summary>
-        public static AbilitySlot Resumed(int? charges, long cooldownUntilMs) => new() { _charges = charges, _cooldownUntil = cooldownUntilMs };
+        public static AbilitySlot Resumed(int? charges, long cooldownUntilMs, long nextChargeMs) =>
+            new() { _charges = charges, _cooldownUntil = cooldownUntilMs, _nextChargeMs = nextChargeMs };
 
         /// <summary>Checks the slot may start now, and holds it (returns the refusal when it may not).</summary>
-        public string? Begin(long now, int? charges)
+        public string? Begin(long now, FighterCharges? charges)
         {
             lock (_lock)
             {
@@ -450,7 +518,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                 }
                 if (charges is not null)
                 {
-                    _charges ??= charges;
+                    Refresh(now, charges);
                     if (_charges <= 0)
                     {
                         return "NO_CHARGES";
@@ -471,6 +539,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                 if (_charges is { } left)
                 {
                     _charges = left - 1;
+                    if (_nextChargeMs == 0 && _rearmMs > 0) _nextChargeMs = now + (long)Math.Ceiling(durationMs) + _rearmMs;
                 }
                 if (cooldownSeconds is > 0)
                 {
@@ -668,9 +737,14 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             return "That is not a fighter launch tube.";
         }
-        if (!(await _ships.FightersOfShipAsync(shipId, cancellationToken)).Any(i => i.Flag == tubeFlag))
+        if ((await _ships.FightersOfShipAsync(shipId, cancellationToken)).FirstOrDefault(i => i.Flag == tubeFlag) is not { } inTube)
         {
             return EmptyTubeText;
+        }
+        if (_refuels.TryGetValue((shipId, tubeFlag), out var refuel) && refuel.Fighter == inTube.Id)
+        {
+            if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < refuel.End) return "That squadron is still refuelling.";
+            _refuels.TryRemove(new KeyValuePair<(long, int), Refuel>((shipId, tubeFlag), refuel));
         }
         if (_solarSystemOf(session) is not { } system)
         {
@@ -693,7 +767,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var character = snapshot.Character;
         // the squadron's health is that of all its members together: each member is as tough as one ship of the type (the simulation loses a member as
         // its points run out, and tells the size)
-        var members = (int)Math.Clamp(FighterTubes.InventorySize(squadron.Singleton, squadron.Quantity), 1, 64);
+        var members = SquadronMembers(squadron, type);
         var hull = SimShips.OfType(squadron.Id, type) with
         {
             OwnerId = character.Id,
@@ -742,7 +816,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         session.SendNotification("OnFighterTubeContentEmpty", "clientID", new PyInt(tubeFlag));
         session.SendNotification("OnFighterAddedToController", "clientID",
             InventoryWire.Id(squadron.Id), new PyInt(squadron.TypeId), new PyInt(tubeFlag),
-            new PyInt((int)FighterTubes.InventorySize(squadron.Singleton, squadron.Quantity)), slotStates);
+            new PyInt(members), slotStates);
         NotifyTubeState(session, tubeFlag, "INSPACE");
         return null;
     }
@@ -789,6 +863,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     /// <summary>The simulation lost: the squadrons out in space are no longer its (their items stay in space, as the drones' do).</summary>
     private void OnLost()
     {
+        _refuels.Clear();
         _launched.Clear();
         _abandoned.Clear();
         _sizes.Clear();
@@ -799,7 +874,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private sealed record StoredState(long Ship, int Tube, Dictionary<string, StoredSlot> Slots);
 
     /// <summary>One ability slot as it is kept: the charges left (null for none) and the cooldown's end (Unix milliseconds, 0 for none).</summary>
-    private sealed record StoredSlot(int? Charges, long CooldownUntilMs);
+    private sealed record StoredSlot(int? Charges, long CooldownUntilMs, long NextChargeMs = 0);
 
 public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, long AllianceId, long WarFactionId)? DamageOwnerOf(long fighterId)
     {
@@ -832,10 +907,12 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     private string StateText(Launched squadron)
     {
         var slots = new Dictionary<string, StoredSlot>();
-        foreach (var (key, state) in _slots.Where(entry => entry.Key.Fighter == squadron.FighterId))
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        foreach (var entry in FighterAbilityCatalogue.Default.SlotsOf(squadron.TypeId))
         {
-            var (charges, cooldownUntil) = state.Persisted;
-            slots[key.Slot.ToString()] = new StoredSlot(charges, cooldownUntil);
+            if (!_slots.TryGetValue((squadron.FighterId, entry.SlotId), out var state)) continue;
+            var snapshot = state.Snapshot(now, entry.Charges);
+            slots[entry.SlotId.ToString()] = new StoredSlot(snapshot.Charges, snapshot.CooldownUntilMs, snapshot.NextChargeMs);
         }
         return JsonSerializer.Serialize(new StoredState(squadron.ShipId, squadron.TubeFlag, slots));
     }
@@ -847,24 +924,54 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     /// <summary>The ability slots of a squadron as its item kept them (a cooldown that still runs is still running).</summary>
     private PyTuple Resume(Launched squadron, StoredState? state)
     {
+        foreach (var (slot, stored) in state?.Slots ?? [])
+            if (int.TryParse(slot, out var number))
+                _slots[(squadron.FighterId, number)] = AbilitySlot.Resumed(stored.Charges, stored.CooldownUntilMs, stored.NextChargeMs);
+        var states = SlotStates(squadron);
+        foreach (var entry in FighterAbilityCatalogue.Default.SlotsOf(squadron.TypeId))
+            if (_slots.TryGetValue((squadron.FighterId, entry.SlotId), out var slot))
+                ScheduleChargeUpdate(squadron, entry, slot);
+        return states;
+    }
+
+    private void ScheduleChargeUpdate(Launched squadron, FighterAbilitySlot entry, AbilitySlot slot)
+    {
+        var deadline = slot.ScheduleDeadline();
+        if (deadline == 0) return;
+        Background(async () =>
+        {
+            await WaitForDeadlineAsync(deadline);
+            if (_launched.GetValueOrDefault(squadron.FighterId) != squadron ||
+                _slots.GetValueOrDefault((squadron.FighterId, entry.SlotId)) != slot) return;
+            var states = SlotStates(squadron);
+            squadron.Pilot.SendNotification("OnFighterAddedToController", "clientID", InventoryWire.Id(squadron.FighterId),
+                new PyInt(squadron.TypeId), new PyInt(squadron.TubeFlag), new PyInt(_sizes.GetValueOrDefault(squadron.FighterId, 1)), states);
+            ScheduleChargeUpdate(squadron, entry, slot);
+        }, "charge refresh");
+    }
+
+    private PyTuple SlotStates(Launched squadron)
+    {
         var charges = new List<KeyValuePair<PyValue, PyValue>>();
         var cooldowns = new List<KeyValuePair<PyValue, PyValue>>();
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        foreach (var (slot, stored) in state?.Slots ?? [])
+        foreach (var entry in FighterAbilityCatalogue.Default.SlotsOf(squadron.TypeId))
         {
-            if (int.TryParse(slot, out var number))
+            if (_slots.TryGetValue((squadron.FighterId, entry.SlotId), out var slot))
             {
-                _slots[(squadron.FighterId, number)] = AbilitySlot.Resumed(stored.Charges, stored.CooldownUntilMs);
-                var key = new PyInt(number);
+                var stored = slot.Snapshot(now, entry.Charges);
+                var key = new PyInt(entry.SlotId);
                 if (stored.Charges is { } count)
                     charges.Add(new(key, new PyInt(count)));
                 if (stored.CooldownUntilMs > now)
                 {
-                    var seconds = FighterAbilityCatalogue.Default.Slot(squadron.TypeId, number)?.CooldownSeconds;
+                    var seconds = entry.CooldownSeconds;
                     var start = seconds is > 0 ? stored.CooldownUntilMs - (long)Math.Round(seconds.Value * 1000) : now;
                     cooldowns.Add(new(key, Py.Tuple(FileTimeOf(start), FileTimeOf(stored.CooldownUntilMs))));
                 }
             }
+            else if (entry.Charges is { } magazine)
+                charges.Add(new(new PyInt(entry.SlotId), new PyInt(magazine.ChargeCount)));
         }
         return Py.Tuple(new PyDict(charges), new PyDict(cooldowns));
     }
@@ -896,7 +1003,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         {
             return;
         }
-        var members = (int)Math.Clamp(FighterTubes.InventorySize(squadron.Singleton, squadron.Quantity), 1, 64);
+        var members = SquadronMembers(squadron, type);
         var hull = SimShips.OfType(squadron.Id, type) with
         {
             OwnerId = characterId,
@@ -990,9 +1097,37 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
     }
 
-    /// <summary>A squadron came back and lands in its tube: it is moved in, and its tube is told READY as the reference does.</summary>
+    private int SquadronMembers(Item squadron, TypeDef type)
+    {
+        var limit = FighterTubes.MaxSquadronSize(name => _statics.AttributeId(name) is { } id ? type.Attributes.GetValueOrDefault(id) : 0);
+        return (int)Math.Clamp(FighterTubes.InventorySize(squadron.Singleton, squadron.Quantity), 1, limit > 0 ? limit : 64);
+    }
+
+    private static void NotifyRefuel(ClientSession pilot, int tube, Refuel window) =>
+        pilot.SendNotification("OnFighterTubeTaskStatus", "clientID", new PyInt(tube), new PyStr("REFUELLING"),
+            FileTimeOf(window.Start), FileTimeOf(window.End), PyNone.Instance);
+
+    /// <summary>A landed squadron can launch again when its type's refuelling interval expires.</summary>
     private async Task LandAsync(Launched squadron)
     {
+        var key = (squadron.ShipId, squadron.TubeFlag);
+        var duration = _statics.AttributeId("fighterRefuelingTime") is { } id
+            ? (long)(_statics.Type(squadron.TypeId)?.Attributes.GetValueOrDefault(id) ?? 0) : 0;
+        var pending = new Refuel(squadron.FighterId, 0, long.MaxValue);
+        if (duration > 0) _refuels[key] = pending;
+        try
+        {
+            await LandAndRefuelAsync(squadron, pending, duration);
+        }
+        finally
+        {
+            if (duration > 0) _refuels.TryRemove(new KeyValuePair<(long, int), Refuel>(key, pending));
+        }
+    }
+
+    private async Task LandAndRefuelAsync(Launched squadron, Refuel pending, long duration)
+    {
+        var key = (squadron.ShipId, squadron.TubeFlag);
         var move = await _ships.TakeFighterIntoTubeAsync(squadron.CharacterId, squadron.ShipId, squadron.FighterId, squadron.TubeFlag, squadron.SolarSystemId, CancellationToken.None);
         if (!move.Accepted)
         {
@@ -1009,7 +1144,18 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         pilot.SendNotification("OnFighterTubeContentUpdate", "clientID",
             new PyInt(squadron.TubeFlag), InventoryWire.Id(landed.Id), new PyInt(landed.TypeId),
             new PyInt((int)FighterTubes.InventorySize(landed.Singleton, landed.Quantity)));
-        NotifyTubeState(pilot, squadron.TubeFlag, "READY");
+        if (duration <= 0)
+        {
+            NotifyTubeState(pilot, squadron.TubeFlag, "READY");
+            return;
+        }
+        var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var window = new Refuel(squadron.FighterId, start, start + duration);
+        if (!_refuels.TryUpdate(key, window, pending)) return;
+        NotifyRefuel(pilot, squadron.TubeFlag, window);
+        await WaitForDeadlineAsync(window.End);
+        if (_refuels.TryRemove(new KeyValuePair<(long, int), Refuel>(key, window)) && ShipOf(pilot) == squadron.ShipId)
+            NotifyTubeState(pilot, squadron.TubeFlag, "READY");
     }
 
     /// <summary>A squadron that was let go is no longer the pilot's: its tube is empty and the pilot is told it is removed from its controller.</summary>
@@ -1028,11 +1174,20 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         {
             await work().ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (_timerToken.IsCancellationRequested) { }
         catch (Exception error)
         {
             _log?.Invoke($"fighters: {what} failed: {error.Message}");
         }
     });
+
+    private async Task WaitForDeadlineAsync(long deadline)
+    {
+        long remaining;
+        while ((remaining = deadline - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) > 0)
+            await Task.Delay(TimeSpan.FromMilliseconds(remaining), _timerToken);
+        _timerToken.ThrowIfCancellationRequested();
+    }
 
     /// <summary>
     /// Gives the squadrons of the pilot an order and answers what the simulation said of it: null when there is no simulation to ask (or it cannot be reached),

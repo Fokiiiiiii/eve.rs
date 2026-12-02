@@ -26,6 +26,7 @@ public enum FighterMoveRefusal
 /// </summary>
 public sealed record FighterMove(FighterMoveRefusal? Refusal, ItemChanged? Change = null, double Available = 0, double Volume = 0)
 {
+    public ItemChanged? Remainder { get; init; }
     public bool Accepted => Refusal is null;
 }
 
@@ -77,6 +78,16 @@ public sealed partial class CharacterShips
             return new(FighterMoveRefusalOf(tubeRefusal));
         }
 
+        var capacity = FighterTubes.MaxSquadronSize(SquadronAttribute);
+        if (!fighter.Singleton && capacity > 0 && fighter.Quantity > capacity)
+        {
+            var moved = await items.MoveStackAsync(connection, transaction, fighter, capacity, characterId, shipId, tubeFlag, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return new(null, new ItemChanged(moved, 0, 0, 0))
+            {
+                Remainder = new ItemChanged(fighter with { Quantity = fighter.Quantity - capacity }, shipId, FighterBayFlag, fighter.Quantity),
+            };
+        }
         await items.MoveAsync(connection, transaction, fighterId, shipId, tubeFlag, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new(null, new ItemChanged(fighter with { Flag = tubeFlag }, shipId, FighterBayFlag, fighter.Quantity));
@@ -341,6 +352,14 @@ public sealed partial class CharacterShips
     {
         await statics.EnsureTypesAsync([typeId], cancellationToken);
         return statics.Type(typeId) is { CategoryId: FighterCategory } type ? type : null;
+    }
+
+    public async Task<HashSet<long>> FightersInSpaceByIdAsync(long characterId, int system, IReadOnlyList<long> ids, CancellationToken cancellationToken)
+    {
+        var local = (await items.GetManyAsync(ids, cancellationToken))
+            .Where(i => i.OwnerId == characterId && i.LocationId == system && i.Flag == InSpaceFlag).ToArray();
+        await statics.EnsureTypesAsync(local.Select(i => i.TypeId), cancellationToken);
+        return local.Where(i => statics.Type(i.TypeId)?.CategoryId == FighterCategory).Select(i => i.Id).ToHashSet();
     }
 
     private async Task<List<FighterBroadClass>> BroadClassesAsync(IReadOnlyCollection<Item> squadrons, CancellationToken cancellationToken)

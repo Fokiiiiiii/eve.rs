@@ -902,6 +902,26 @@ fn enter(session: SessionId, station_id: i64, system: i32) -> Message {
 }
 
 #[test]
+fn aggression_settings_update_the_current_controller_and_acknowledge_without_drone_ids() {
+    let mut sim = sim();
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    for enabled in [false, true] {
+        let message = Message::DroneCommand {
+            session_id: SESSION,
+            command: 12,
+            target_id: i64::from(enabled),
+            drone_ids: Vec::new(),
+            control_range: 0.0,
+        };
+        assert_eq!(
+            sim.handle(message, NOON).unwrap(),
+            [Message::DroneResults { session_id: SESSION, command: 12, results: Vec::new() }]
+        );
+        assert_eq!(sim.scene_of(SESSION).unwrap().pilots[&SESSION].drones_aggressive, enabled);
+    }
+}
+
+#[test]
 fn visible_ship_query_uses_the_bound_ballpark_and_checks_the_observer() {
     let mut sim = sim();
     let scene = SceneKey::solar_system(SYSTEM);
@@ -6019,5 +6039,5 @@ fn tether_host_policy_dispatches_to_the_real_scene_and_transitions_return_to_the
         .unwrap_err();
     assert!(wrong_direction.0.contains("kind 81"));
     // The Host and simulation carry Abyssal FOLLOW pose state in SimLink v100.
-    assert_eq!(crate::link::PROTOCOL_VERSION, 115);
+    assert_eq!(crate::link::PROTOCOL_VERSION, 116);
 }

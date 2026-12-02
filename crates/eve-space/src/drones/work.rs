@@ -25,22 +25,35 @@ impl Scene {
             if matches!(task, Task::AwaitingScoop { .. }) {
                 continue;
             }
-            let controller_lost =
-                self.pilots
-                    .get(&session)
-                    .and_then(|pilot| pilot.ship.npc.as_ref())
-                    .and_then(|npc| npc.drone.as_ref())
-                    .is_some_and(|link| {
-                        link.controller != 0
-                            && self.pilots.get(&link.controller).is_none_or(|controller| {
-                                controller.ship.spec.ship_id != link.controller_ship_id
-                            })
+            let ship = &self.pilots[&session].ship;
+            let Some(link) = ship.npc.as_ref().and_then(|npc| npc.drone.as_ref()) else { continue };
+            if link.controller != 0 {
+                let controller = self.pilots.get(&link.controller);
+                let separated = link.kind == CompanionKind::Drone
+                    && controller.is_some_and(|pilot| {
+                        crate::visibility::grid_of(pilot.ship.position)
+                            != crate::visibility::grid_of(ship.position)
                     });
-            if controller_lost {
-                out.extend(self.abandon(session, now));
-                continue;
+                if separated
+                    || controller.is_none_or(|pilot| pilot.ship.spec.ship_id != link.controller_ship_id)
+                {
+                    if separated {
+                        out.extend(self.halt(session, now));
+                    }
+                    out.extend(self.abandon(session, now));
+                    continue;
+                }
             }
             match task {
+                Task::Home
+                    if link.kind == CompanionKind::Drone
+                        && self
+                            .apart(session, link.controller)
+                            .is_some_and(|gap| gap <= link.orbit_distance + 1.0) =>
+                {
+                    self.drones.get_mut(&session).unwrap().task = Task::Idle;
+                    out.extend(self.fly_home(session, IDLE, now));
+                }
                 Task::Idle | Task::Home | Task::AwaitingScoop { .. } => {}
                 Task::MineRepeatedly { target } => {
                     out.extend(self.advance_drone_work(session, target, 7, now))

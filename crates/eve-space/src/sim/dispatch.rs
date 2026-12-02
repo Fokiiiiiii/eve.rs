@@ -1796,6 +1796,14 @@ impl Sim {
                 }
                 out
             }
+            Message::DroneCommand { session_id, command: 12, target_id, .. } => {
+                if let Some(pilot) =
+                    self.scene_of(session_id).and_then(|scene| scene.pilots.get_mut(&session_id))
+                {
+                    pilot.drones_aggressive = target_id != 0;
+                }
+                vec![Out::DroneResults { session: session_id, command: 12, results: Vec::new() }]
+            }
             Message::DroneCommand { session_id, command, target_id, drone_ids, control_range } => {
                 let command = match command {
                     1 => DroneCommand::Engage { target: target_id },

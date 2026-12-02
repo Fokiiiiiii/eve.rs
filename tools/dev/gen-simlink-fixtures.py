@@ -956,8 +956,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
             condition={"damage": 0.0, "armorDamage": 0.0, "shieldCharge": 1.0, "charge": 1.0})
 
 valid = [
-    {"name": "hello", "kind": "Hello", "version": 115},
-    {"name": "hello ack", "kind": "HelloAck", "version": 115, "pollHz": 4},
+    {"name": "hello", "kind": "Hello", "version": 116},
+    {"name": "hello ack", "kind": "HelloAck", "version": 116, "pollHz": 4},
     {"name": "read visible ships in a private scene", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
      "scene": {"locationId": 30000142, "instanceId": "171", "roomIndex": 2}, "shipId": "400000001"},
     {"name": "read ships on the same grid", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
@@ -1602,6 +1602,8 @@ valid = [
      "droneIds": ["9988400003716", "9988400003717"], "controlRange": 40_000.0},
     {"name": "order to go home", "kind": "DroneCommand", "sessionId": "1790646377000015", "command": 2, "targetId": "0", "droneIds": ["9988400003716"], "controlRange": 20_000.0},
     {"name": "confirm a committed scoop", "kind": "DroneCommand", "sessionId": "1790646377000015", "command": 11, "targetId": "1", "droneIds": ["9988400003716"], "controlRange": 0.0},
+    {"name": "set drone aggression to passive", "kind": "DroneCommand", "sessionId": "1790646377000015", "command": 12, "targetId": "0", "droneIds": [], "controlRange": 0.0},
+    {"name": "acknowledge a drone aggression change", "kind": "DroneResults", "sessionId": "1790646377000015", "command": 12, "results": []},
     {"name": "what the drones did with an order", "kind": "DroneResults", "sessionId": "1790646377000015", "command": 1,
      "results": [{"droneId": "9988400003716", "reason": ""}, {"droneId": "9988400003717", "reason": "NOT_CONTROLLED"}]},
     {"name": "what a directional scan can see in the cone", "kind": "DirectionalTargets", "sessionId": "1790646377000015", "command": 28, "targets": [{"id": "9988400003716", "kind": 1, "typeId": 586, "position": [1200.5, -300.0, 45000.25], "radius": 38.0, "cloaked": False, "warping": False}, {"id": "9988400003717", "kind": 7, "typeId": 3802, "position": [-5000.0, 0.0, 9000.0], "radius": 6000.0, "cloaked": False, "warping": True}]},

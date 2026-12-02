@@ -85,6 +85,7 @@ impl Scene {
                     let target_session = self.session_of(target_ship)?;
                     if target_session == controller
                         || self.controller_of_drone(target_session) == Some(controller)
+                        || !self.valid_drone_target(*drone, controller, target_session)
                     {
                         return None;
                     }
@@ -112,13 +113,18 @@ impl Scene {
             let threats = self.drone_threats.entry(controller).or_default();
             threats.retain(|(ship, at)| *ship != attacker && now - at <= THREAT_MEMORY);
             threats.push((attacker, now));
+            if !self.pilots[&controller].drones_aggressive {
+                continue;
+            }
             let idle: Vec<SessionId> = self
                 .drones
                 .iter()
                 .filter(|(session, ai)| {
                     ai.task == Task::Idle
+                        && ai.can_combat
                         && ai.follow.is_none()
                         && self.controller_of_drone(**session) == Some(controller)
+                        && !self.only_repairs(**session)
                 })
                 .map(|(session, _)| *session)
                 .collect();
@@ -152,7 +158,16 @@ impl Scene {
                 .is_some_and(|npc| npc.combat.weapons.is_empty())
     }
 
-    pub(super) fn is_friendly_to(&self, controller: SessionId, target: SessionId) -> bool {
+    pub(super) fn valid_drone_target(
+        &self,
+        drone: SessionId,
+        controller: SessionId,
+        target: SessionId,
+    ) -> bool {
+        !self.only_repairs(drone) || self.is_friendly_to(controller, target)
+    }
+
+    fn is_friendly_to(&self, controller: SessionId, target: SessionId) -> bool {
         let (Some(controller), Some(target)) = (self.pilots.get(&controller), self.pilots.get(&target))
         else {
             return false;

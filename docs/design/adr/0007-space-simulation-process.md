@@ -109,13 +109,15 @@ not exist is the scene: which balls a system has, who is where, how commands cha
 - **A library called through FFI**: fastest, but couples lifetimes and memory (ADR 0002 rejected the same for
   the front).
 
-## Current SimLink kinds (protocol 115)
+## Current SimLink kinds (protocol 116)
 
-The current protocol version is 115 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
+The current protocol version is 116 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
 
 Protocol 114 extends `Destroyed` with a u32 count and i64 character IDs from the NPC's grid at death, followed by the i32 solar-system ID, i64 FILETIME of the death and u8 flag for a ship registered by the simulation. The Host uses the snapshot for NPC bounty sharing and the system and time to identify a resident NPC's wreck across scene reloads.
 
 Protocol 115 adds movement command 36 for `CmdGotoBookmark` (`movementFunctions.py:406`). The Host resolves an accessible bookmark in the pilot's own system and sends `[itemID]`, `[x, y, z]`, or `[itemID, x, y, z]`. The simulation follows a live item at zero range or uses the saved point when the item is unavailable, as in EveJS's `Handle_CmdGotoBookmark`.
+
+Protocol 116 adds drone command 12. The Host sends the controller session, the aggression setting in the target field (0 for passive or 1 for aggressive), and an empty drone list. The simulation acknowledges it with empty drone results. The setting controls automatic retaliation; explicit orders are unaffected.
 
 | Kinds | Messages | Introduced in protocol |
 |---|---|---|

@@ -293,7 +293,7 @@ impl Scene {
     }
 
     /// The squadron stops where it is.
-    fn halt(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+    pub(crate) fn halt(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         pilot.ship.course = Course::Stop;
         pilot.ship.speed_fraction = 0.0;

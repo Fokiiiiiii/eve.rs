@@ -85,11 +85,14 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             return SpaceTransition.Refused(ship.LocationId == character.SolarSystemId ? "ALREADY_IN_SPACE" : "NOT_DOCKED");
         }
         await items.MoveAsync(connection, transaction, ship.Id, character.SolarSystemId, InSpaceFlag, cancellationToken);
+        if (character.StructureId is not null)
+            await characters.SetStructureAsync(connection, transaction, characterId, null, cancellationToken);
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("undock", characterId, ship.Id, null, ship.LocationId, ship.Flag,
                 character.SolarSystemId, InSpaceFlag), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return SpaceTransition.Done(new SpaceMove(ship with { LocationId = character.SolarSystemId, Flag = InSpaceFlag }, ship.LocationId, ship.Flag, character));
+        return SpaceTransition.Done(new SpaceMove(ship with { LocationId = character.SolarSystemId, Flag = InSpaceFlag }, ship.LocationId, ship.Flag,
+            character with { StructureId = null }));
     }
 
     /// <summary>The character's active ship, in space, is put in the hangar of a station of the solar system it is in, and the character is there.</summary>

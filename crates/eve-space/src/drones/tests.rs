@@ -1120,6 +1120,20 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
     let (mut scene, drone, _) = work_drone();
     let target = 90_004;
     let pilot_position = scene.ship(PLAYER, LATER).unwrap().position;
+    let watcher = PLAYER + 200;
+    let mut observer = crate::scene::tests::spec();
+    observer.ship_id += 200;
+    observer.character_id += 200;
+    scene
+        .enter_in_space(
+            watcher,
+            observer,
+            [pilot_position.x + 100.0, pilot_position.y, pilot_position.z],
+            [0.0, 0.0, 1.0],
+            LATER,
+        )
+        .unwrap();
+    scene.bind(watcher, LATER);
     scene.place_asteroid(ore_asteroid(target, pilot_position, 100), LATER);
     let order = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::MineRepeatedly { target }, LATER);
     assert!(
@@ -1168,7 +1182,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
     assert_eq!(scene.asteroids[&target].units_remaining, 100);
     assert!(scene.drones[&drone].awaiting_work);
 
-    let _ = scene.drone_work_result(
+    let mined = scene.drone_work_result(
         PLAYER,
         DRONE_SHIP,
         DroneWorkAnswer {
@@ -1182,6 +1196,17 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
     );
     assert_eq!(scene.asteroids[&target].units_remaining, 40);
     assert_eq!(scene.drones[&drone].task, Task::MineRepeatedly { target });
+    let notices: Vec<_> = mined
+        .iter()
+        .filter_map(|out| match out {
+            Out::Notify { session, name: "OnOreMinedByOther", id_type: "charid", args } => {
+                Some((*session, args.as_ref()))
+            }
+            _ => None,
+        })
+        .collect();
+    let args = [crate::wire::id(target), crate::wire::int(60)];
+    assert_eq!(notices, [(PLAYER, args.as_slice()), (watcher, args.as_slice())]);
     assert!(
         scene
             .drone_work_result(
@@ -1205,7 +1230,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
         ai.awaiting_work = true;
         ai.work_cycle_id = 2;
     }
-    let _ = scene.drone_work_result(
+    let stale = scene.drone_work_result(
         PLAYER,
         DRONE_SHIP,
         DroneWorkAnswer {
@@ -1218,6 +1243,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
         LATER + 2 * SECOND,
     );
     assert_eq!(scene.asteroids[&target].units_remaining, 40);
+    assert!(!stale.iter().any(|out| matches!(out, Out::Notify { name: "OnOreMinedByOther", .. })));
 
     {
         let ai = scene.drones.get_mut(&drone).expect("launched drone");

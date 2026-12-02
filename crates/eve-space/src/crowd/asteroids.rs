@@ -54,6 +54,46 @@ impl Scene {
             .collect()
     }
 
+    /// Mirror the committed stock and tell each viewer how much was removed. A module's pilot
+    /// gets a separate yield notice from the host; a drone's pilot uses the same delta as other viewers.
+    pub(crate) fn apply_mined_asteroid(
+        &mut self,
+        asteroid_id: i64,
+        units_remaining: i64,
+        already_notified: Option<SessionId>,
+        now: i64,
+    ) -> Vec<Out> {
+        let Some(stock) = self.asteroids.get(&asteroid_id).map(|asteroid| asteroid.units_remaining) else {
+            return Vec::new();
+        };
+        if units_remaining >= stock {
+            return Vec::new();
+        }
+        let updates = self.change_asteroid(asteroid_id, units_remaining, now);
+        if updates.is_empty() {
+            return updates;
+        }
+        let args = crate::scene::NotifyArgs::shared(vec![
+            crate::wire::id(asteroid_id),
+            crate::wire::int(stock - units_remaining),
+        ]);
+        let mut out: Vec<_> = updates
+            .iter()
+            .map(Out::session)
+            .filter(|session| {
+                already_notified.is_none_or(|miner| *session != miner && self.pilots.contains_key(session))
+            })
+            .map(|session| Out::Notify {
+                session,
+                name: "OnOreMinedByOther",
+                id_type: "charid",
+                args: args.clone(),
+            })
+            .collect();
+        out.extend(updates);
+        out
+    }
+
     /// A mining cycle changed a rock's authoritative stock.
     pub fn change_asteroid(&mut self, asteroid_id: i64, units_remaining: i64, now: i64) -> Vec<Out> {
         if units_remaining <= 0 {

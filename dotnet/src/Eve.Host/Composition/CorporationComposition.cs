@@ -141,6 +141,7 @@ internal sealed partial class CharacterServicesComposition
         marketTopology = await Eve.Market.MarketTopology.LoadAsync(sde);
         marketTrading = new Eve.Market.MarketTrading(source, market, characters, corporations, skills, items, economyWallets, stations, marketTopology, now, new Eve.Services.Market.DurableExpiryJobs(foundations.Scheduler))
         {
+            OfficeStore = corporationOfficeStore,
             FactionWarfareUpgradeLevel = FactionWarfareUpgradeLevelAsync,
             WarFactionId = async (characterId, cancellationToken) => await WarFactionOfAsync(characterId, cancellationToken),
             StandingToward = (character, owner, token) => foundations.Relations.StandingTowardAsync(character, owner, token),

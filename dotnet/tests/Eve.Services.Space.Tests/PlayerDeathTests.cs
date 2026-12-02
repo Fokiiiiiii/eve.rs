@@ -497,6 +497,37 @@ public class PlayerDeathTests
     }
 
     [PgFact]
+    public async Task A_destroyed_capsule_wakes_in_its_upwell_home_and_can_undock_again()
+    {
+        var (rig, c, session, capsule) = await InCapsuleAsync();
+        await using var _ = rig;
+        const long structure = 1_000_000_000_123;
+        var character = (await rig.Characters.GetAsync(c.CharacterId))!;
+        var home = new HomePlace(structure, character.SolarSystemId, character.ConstellationId, character.RegionId, IsStructure: true);
+        Assert.Equal(Eve.Characters.HomeStationChangeResult.Changed,
+            await rig.Characters.TryChangeHomeStationAsync(c.CharacterId, structure, false, DateTime.UtcNow.ToFileTimeUtc()));
+        rig.Space.ResolvePodHomeAsync = (pilot, _) => ValueTask.FromResult<HomePlace?>(pilot.HomeStationId == structure ? home : null);
+
+        rig.Sim.Say(Destroyed(session, capsule, null));
+        await rig.Space.QuiesceAsync();
+
+        var woke = (await rig.Characters.GetAsync(c.CharacterId))!;
+        var ship = (await rig.Items.GetAsync(woke.ShipId!.Value))!;
+        Assert.Equal((structure, (long?)structure, structure), (woke.StationId, woke.StructureId, ship.LocationId));
+        Assert.Equal(ItemFlags.Hangar, ship.Flag);
+        Assert.Null(await rig.Items.GetAsync(capsule));
+        Assert.Null(session.GetInt("stationid"));
+        Assert.Null(session.GetInt("stationid2"));
+        Assert.Equal(structure, session.GetInt("structureid"));
+        Assert.Equal(home.SolarSystemId, session.GetInt("locationid"));
+        Assert.Equal(ship.Id, session.GetInt("shipid"));
+        await rig.Space.UndockStructureAsync(session, structure, ship.Id, CancellationToken.None);
+        Assert.True(rig.Space.IsInSpace(session));
+        Assert.Null(session.GetInt("structureid"));
+        Assert.Null((await rig.Characters.GetAsync(c.CharacterId))!.StructureId);
+    }
+
+    [PgFact]
     public async Task Self_destruction_in_a_capsule_answers_with_the_corpse_and_the_new_ship()
     {
         var (rig, c, session, capsule) = await InCapsuleAsync();

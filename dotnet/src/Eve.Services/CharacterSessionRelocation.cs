@@ -10,15 +10,16 @@ namespace Eve.Services;
 /// </summary>
 public static class CharacterSessionRelocation
 {
-    public static IReadOnlyList<SessionChange> Docked(ClientSession session, long stationId, int solarSystemId, int constellationId, int regionId, long? shipId) =>
+    public static IReadOnlyList<SessionChange> Docked(ClientSession session, long stationId, int solarSystemId, int constellationId, int regionId,
+        long? shipId, bool isStructure = false) =>
         session.Change(
-            ("stationid", new PyInt(stationId)),
-            ("stationid2", new PyInt(stationId)),
-            ("structureid", PyNone.Instance),
-            ("solarsystemid", PyNone.Instance),
+            ("stationid", isStructure ? PyNone.Instance : new PyInt(stationId)),
+            ("stationid2", isStructure ? PyNone.Instance : new PyInt(stationId)),
+            ("structureid", isStructure ? new PyLong(stationId) : PyNone.Instance),
+            ("solarsystemid", isStructure ? new PyInt(solarSystemId) : PyNone.Instance),
             ("solarsystemid2", new PyInt(solarSystemId)),
             ("constellationid", new PyInt(constellationId)),
             ("regionid", new PyInt(regionId)),
             ("shipid", shipId is { } ship ? new PyLong(ship) : PyNone.Instance),
-            ("locationid", new PyInt(stationId)));
+            ("locationid", new PyInt(isStructure ? solarSystemId : stationId)));
 }

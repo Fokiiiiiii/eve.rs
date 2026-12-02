@@ -224,7 +224,7 @@ impl Scene {
                 ai.task = Task::Idle;
                 ai.follow = None;
             }
-            let mut out = self.remove_asteroid(target_id, true, now);
+            let mut out = self.apply_mined_asteroid(target_id, 0, None, now);
             out.extend(self.go_home(session, IDLE, now));
             return out;
         }
@@ -236,8 +236,7 @@ impl Scene {
                 }
                 return self.go_home(session, IDLE, now);
             }
-            let remaining = self.asteroids[&target_id].units_remaining.min(units_remaining);
-            let mut out = self.change_asteroid(target_id, remaining, now);
+            let mut out = self.apply_mined_asteroid(target_id, units_remaining, None, now);
             if let Some(ai) = self.drones.get_mut(&session) {
                 ai.work_phase = DroneWorkPhase::ToTarget;
                 ai.work_ready_at = 0;

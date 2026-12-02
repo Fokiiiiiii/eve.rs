@@ -1292,28 +1292,10 @@ impl Scene {
                     && run.pending_work.is_some_and(|pending| pending.cycle_id == cycle_id && !pending.fuel)
             })
         });
-        let Some(stock) = self.asteroids.get(&target_id).map(|asteroid| asteroid.units_remaining) else {
-            return Vec::new();
-        };
-        if !parked || units_remaining >= stock {
+        if !parked {
             return Vec::new();
         }
-        let taken = stock - units_remaining;
-        let mut out: Vec<Out> = self
-            .in_entry_order()
-            .into_iter()
-            .filter(|s| {
-                *s != session && self.pilots[s].bound && self.pilots[s].sees_asteroids.contains(&target_id)
-            })
-            .map(|watcher| Out::Notify {
-                session: watcher,
-                name: "OnOreMinedByOther",
-                id_type: "charid",
-                args: vec![crate::wire::id(target_id), crate::wire::int(taken)].into(),
-            })
-            .collect();
-        out.extend(self.change_asteroid(target_id, units_remaining, now));
-        out
+        self.apply_mined_asteroid(target_id, units_remaining, Some(session), now)
     }
 }
 

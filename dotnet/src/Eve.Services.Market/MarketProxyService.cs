@@ -592,11 +592,10 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         try
         {
             var receipts = await trading.PlaceBuyOrdersAsync(requests, call.Cancellation);
+            await notifier.PublishPurchasesAsync(receipts);
             var immediateOrders = new List<MarketOwnedOrder>(receipts.Count);
-            for (var i = 0; i < receipts.Count; i++)
+            foreach (var receipt in receipts)
             {
-                var receipt = receipts[i];
-                await Publish(receipt);
                 if (receipt.ImmediateOrder is { } immediateOrder)
                     immediateOrders.Add(immediateOrder);
             }

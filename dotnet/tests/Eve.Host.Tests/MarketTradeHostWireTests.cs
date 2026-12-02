@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using Eve.Characters;
 using Eve.Corporations;
@@ -281,7 +282,8 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         (host.CharacterSessions ?? throw new InvalidOperationException("character sessions are not registered")).Enter(actor, session);
         var location = new MarketLocation(station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId);
         await new MarketStore(source, Schema("EVE_MARKET_SCHEMA")).SeedNpcAsync([
-            new("market-multi-buy-asks", 34, false, 10m, 5, 32767, location, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
+            new("market-multi-buy-first-ask", 34, false, 9.5m, 1, 32767, location, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
+            new("market-multi-buy-second-ask", 34, false, 10m, 4, 32767, location, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
         ]);
         var requests = new PyList([
             MultiBuyEntry(2, 10),
@@ -289,15 +291,33 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
             MultiBuyEntry(4, 9),
         ]);
 
+        var itemTable = Schema("EVE_INVENTORY_SCHEMA") + ".items";
+        var deliveryReads = 0;
+        using var purchase = new Activity("multi-buy delivery").Start();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = activitySource => activitySource.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.TraceId == purchase.TraceId && activity.GetTagItem("db.query.text") is string sql &&
+                    (sql.EndsWith($"FROM {itemTable} WHERE id = $1", StringComparison.Ordinal) ||
+                     sql.EndsWith($"FROM {itemTable} WHERE id = ANY($1) ORDER BY id", StringComparison.Ordinal)))
+                    Interlocked.Increment(ref deliveryReads);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
         var response = MarshalCodec.Decode(MarshalCodec.Encode(await market.CallAsync(Call(session, "BuyMultipleItems", 1,
             new PyLong(station.Id), requests, PyBool.False))));
+        purchase.Stop();
+        Assert.Equal(1, deliveryReads);
 
         var returnedRows = ImmediateOrderRows(response);
         Assert.Equal(3, returnedRows.Count);
         Assert.Equal(3, returnedRows.Select(row => row.Id).Distinct().Count());
         Assert.Equal(new long[] { 2, 5, 4 }, returnedRows.Select(row => row.Entered));
         Assert.Equal(new long[] { 0, 2, 4 }, returnedRows.Select(row => row.Remaining));
-        Assert.Equal(9950m, (await new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA")).GetAsync(actor))!.Isk);
+        Assert.Equal(9950.5m, (await new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA")).GetAsync(actor))!.Isk);
         Assert.Empty(await new MarketStore(source, Schema("EVE_MARKET_SCHEMA")).OwnOrdersAsync(actor, actor, false));
 
         var notice = Assert.Single(NamedNotifications(sink, "OnOwnOrdersChanged"));
@@ -307,6 +327,23 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         Assert.Equal(new PyInt(0), args.Items[2]);
         var notifiedRows = Assert.IsType<PyList>(args.Items[0]).Items.Select(ImmediateOrderRow).ToArray();
         Assert.Equal(returnedRows, notifiedRows);
+        var inventory = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+        var delivered = NamedNotifications(sink, "OnMarketItemReceived");
+        Assert.Equal(3, delivered.Count);
+        var deliveredIds = delivered.Select(packet => IntegerValue(NotificationArguments(packet).Items[0])).ToArray();
+        var quantities = new List<long>();
+        foreach (var id in deliveredIds)
+        {
+            var item = (await inventory.GetAsync(id))!;
+            Assert.Equal((actor, station.Id, ItemFlags.Hangar), (item.OwnerId, item.LocationId, item.Flag));
+            quantities.Add(item.Quantity);
+        }
+        Assert.Equal(new long[] { 1, 1, 3 }, quantities);
+        Assert.All(delivered, packet => Assert.True(sink.Packets.IndexOf(packet) < sink.Packets.IndexOf(notice)));
+        var announced = NamedNotifications(sink, "OnItemsChanged")
+            .SelectMany(packet => Assert.IsType<PyList>(NotificationArguments(packet).Items[0]).Items)
+            .Select(row => IntegerValue(Assert.IsType<PyPackedRow>(row).Values[0]));
+        Assert.Equal(deliveredIds, announced);
     }
 
     [PgFact]
@@ -395,7 +432,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
     }
 
     [PgFact]
-    public async Task Registered_corporation_sell_notifies_only_authorized_bound_hangar_viewers()
+    public async Task Registered_corporation_office_sell_notifies_authorized_viewers_and_cancel_restores_the_division()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -432,13 +469,14 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         }
         var itemStore = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        CorporationOffice office;
         await using (var connection = await source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             var officeFolder = await itemStore.CreateAsync(connection, transaction,
                 new NewItem(CorporationOfficeStore.OfficeFolderTypeId, corporationId, station.Id, ItemFlags.Hangar, Singleton: true));
             var offices = new CorporationOfficeStore(source, Schema("EVE_CORPORATIONS_SCHEMA"));
-            await offices.RentAsync(connection, transaction, corporationId, officeFolder,
+            office = await offices.RentAsync(connection, transaction, corporationId, officeFolder,
                 new CorporationOfficeStation(station.Id, station.TypeId, station.OwnerId, station.SolarSystemId, station.Security),
                 CorporationOfficeStore.MinimumRentIsk, now);
             await transaction.CommitAsync();
@@ -448,7 +486,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             corporationStackId = await itemStore.CreateAsync(connection, transaction,
-                new NewItem(34, corporationId, station.Id, ItemFlags.CorpSAG1, 5));
+                new NewItem(34, corporationId, office.OfficeFolderId, ItemFlags.CorpSAG1, 5));
             await transaction.CommitAsync();
         }
 
@@ -465,7 +503,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
 
         var boundHangarValue = await inventoryBroker.CallAsync(new ServiceCall
         {
-            Session = observerSession, Method = "GetInventoryFromId", Args = [new PyLong(station.Id)],
+            Session = observerSession, Method = "GetInventoryFromId", Args = [new PyLong(office.OfficeId)],
         });
         var boundHangar = JsSemantics.StringValue(((PyTuple)((PySubStream)((PySubStruct)boundHangarValue).Value).Decoded!).Items[0])!;
         var initialList = await inventoryBroker.CallAsync(new ServiceCall
@@ -477,7 +515,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
             .OfType<PyPackedRow>().Select(row => IntegerValue(row.Values[0])));
         var wrongDivisionBoundValue=await inventoryBroker.CallAsync(new ServiceCall
         {
-            Session=outsiderSession,Method="GetInventoryFromId",Args=[new PyLong(station.Id)],
+            Session=outsiderSession,Method="GetInventoryFromId",Args=[new PyLong(office.OfficeId)],
         });
         var wrongDivisionBound=JsSemantics.StringValue(((PyTuple)((PySubStream)((PySubStruct)wrongDivisionBoundValue).Value).Decoded!).Items[0])!;
         var wrongDivisionList=await inventoryBroker.CallAsync(new ServiceCall
@@ -487,7 +525,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         Assert.Equal(InventoryWire.EmptySet(),wrongDivisionList);
 
         await market.CallAsync(Call(sellerSession, "PlaceMultiSellOrder", 1,
-            new PyList([SellEntry(corporationStackId, station, 5, 10m)]), PyBool.True, new PyInt(30), PyNone.Instance));
+            new PyList([SellEntry(corporationStackId, station, 5, 10m, office.OfficeId)]), PyBool.True, new PyInt(30), PyNone.Instance));
 
         var sellerChange = Assert.Single(NamedNotifications(sellerSink, "OnItemChange"));
         var observerChange = Assert.Single(NamedNotifications(observerSink, "OnItemChange"));
@@ -495,8 +533,29 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         Assert.Equal(corporationStackId, IntegerValue(Assert.IsType<PyPackedRow>(NotificationArguments(observerChange).Items[0]).Values[0]));
         Assert.Equal(CharacterShips.JunkLocation,
             IntegerValue(Assert.IsType<PyPackedRow>(NotificationArguments(observerChange).Items[0]).Values[3]));
-        Assert.NotEqual(CharacterShips.JunkLocation,
-            IntegerValue(Assert.IsType<PyPackedRow>(NotificationArguments(sellerChange).Items[0]).Values[3]));
+        var sellerArgs = NotificationArguments(sellerChange).Items;
+        Assert.NotEqual(CharacterShips.JunkLocation, IntegerValue(Assert.IsType<PyPackedRow>(sellerArgs[0]).Values[3]));
+        Assert.Equal(office.OfficeId, IntegerValue(Assert.IsType<PyDict>(sellerArgs[1]).Entries
+            .Single(entry => IntegerValue(entry.Key) == 3).Value));
+
+        var order = Assert.Single(await new MarketStore(source, Schema("EVE_MARKET_SCHEMA")).OwnOrdersAsync(seller, corporationId, true)).Order;
+        sellerSink.Packets.Clear();
+        await market.CallAsync(Call(sellerSession, "CancelCharOrder", 2, new PyLong(order.Id), new PyInt(station.RegionId)));
+        var returned = (await itemStore.GetAsync(corporationStackId))!;
+        Assert.Equal((corporationId, office.OfficeFolderId, ItemFlags.CorpSAG1, 5L),
+            (returned.OwnerId, returned.LocationId, returned.Flag, returned.Quantity));
+        var returnArgs = NotificationArguments(Assert.Single(NamedNotifications(sellerSink, "OnItemChange"))).Items;
+        Assert.Equal(office.OfficeId, IntegerValue(Assert.IsType<PyPackedRow>(returnArgs[0]).Values[3]));
+
+        await market.CallAsync(Call(sellerSession, "PlaceMultiSellOrder", 3,
+            new PyList([SellEntry(corporationStackId, station, 5, 10m, office.OfficeId)]), PyBool.True, new PyInt(30), PyNone.Instance));
+        var active = Assert.Single(await new MarketStore(source, Schema("EVE_MARKET_SCHEMA")).OwnOrdersAsync(seller, corporationId, false)).Order;
+        var officeStore = new CorporationOfficeStore(source, Schema("EVE_CORPORATIONS_SCHEMA"));
+        await officeStore.WriteAsync((connection, transaction) => officeStore.UnrentAsync(connection, transaction, office, now));
+        await market.CallAsync(Call(sellerSession, "CancelCharOrder", 4, new PyLong(active.Id), new PyInt(station.RegionId)));
+        var impounded = (await itemStore.GetAsync(corporationStackId))!;
+        Assert.Equal((corporationId, station.Id, CorporationOfficeStore.ImpoundedFlag, 5L),
+            (impounded.OwnerId, impounded.LocationId, impounded.Flag, impounded.Quantity));
     }
 
     private static PyValue MultiBuyEntry(long quantity, double price) => Py.KeyVal(
@@ -514,9 +573,10 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
             IntegerValue(Field(fields, "volRemaining")));
     }
 
-    private static PyValue SellEntry(long itemId, Station station, long quantity, decimal price) => Py.KeyVal(
+    private static PyValue SellEntry(long itemId, Station station, long quantity, decimal price, long? officeId = null) => Py.KeyVal(
         ("typeID", new PyInt(34)), ("itemID", new PyLong(itemId)), ("price", new PyReal((double)price)),
-        ("quantity", new PyInt(quantity)), ("stationID", new PyInt(station.Id)));
+        ("quantity", new PyInt(quantity)), ("stationID", new PyInt(station.Id)),
+        ("officeID", officeId is { } id ? new PyLong(id) : PyNone.Instance));
 
     private static async Task<IReadOnlyList<long>> AssertBuyerDeliveryAsync(
         Sink buyerSink, PgItemStore inventory, ItemTypeCatalog itemTypes, long buyerId, long locationId, int expectedCount)

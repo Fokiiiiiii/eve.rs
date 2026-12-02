@@ -17,9 +17,20 @@ public sealed class MarketNotifier(WalletTransactions wallets, CharacterSessions
 
     private sealed record BuyerDelivery(Item Item, ItemRow Row);
 
-    public async Task PublishAsync(MarketReceipt receipt, MarketRequest? immediateFill = null, ClientSession? actorSession = null)
+    public async Task PublishAsync(MarketReceipt receipt, MarketRequest? immediateFill = null, ClientSession? actorSession = null) =>
+        await PublishReceiptAsync(receipt, await ReadDeliveryItemsAsync(receipt.DeliveredItemIds), immediateFill, actorSession);
+
+    public async Task PublishPurchasesAsync(IReadOnlyList<MarketReceipt> receipts)
     {
-        var deliveries = await ResolveDeliveriesAsync(receipt.DeliveredItemIds);
+        var deliveredItems = await ReadDeliveryItemsAsync(receipts.SelectMany(receipt => receipt.DeliveredItemIds));
+        foreach (var receipt in receipts)
+            await PublishReceiptAsync(receipt, deliveredItems);
+    }
+
+    private async Task PublishReceiptAsync(MarketReceipt receipt, IReadOnlyDictionary<long, Item> deliveredItems,
+        MarketRequest? immediateFill = null, ClientSession? actorSession = null)
+    {
+        var deliveries = await ResolveDeliveriesAsync(receipt.DeliveredItemIds, deliveredItems);
 
         // A successful replay announces the current balance, not the original receipt's historical balance.
         foreach (var account in receipt.ChangedWallets)
@@ -69,6 +80,13 @@ public sealed class MarketNotifier(WalletTransactions wallets, CharacterSessions
             var session=actorSession?.CharacterId==change.First.CharacterId ? actorSession : sessions?.Of(change.First.CharacterId);
             if (session is null) continue;
             var itemChange=change.Second;
+            if (change.First.OfficeId is { } officeId)
+                itemChange=itemChange with
+                {
+                    After=change.First.After is not null && ItemFlags.IsCorporationHangar(itemChange.After.Flag)
+                        ? itemChange.After with { LocationId=officeId } : itemChange.After,
+                    PreviousLocationId=ItemFlags.IsCorporationHangar(itemChange.PreviousFlag) ? officeId : itemChange.PreviousLocationId,
+                };
             if (!types.TryGetValue(itemChange.After.TypeId,out var type))
                 throw new InvalidOperationException($"Committed market inventory type {itemChange.After.TypeId} is missing from the SDE.");
             ShipNotifications.SendItemChange(session,itemChange,item => new ItemRow(item.Id,item.TypeId,item.OwnerId,item.LocationId,
@@ -97,13 +115,16 @@ public sealed class MarketNotifier(WalletTransactions wallets, CharacterSessions
             Py.List([.. orders.Select(MarketProxyService.OrderNotificationEntry)]),new PyStr("Expiry"),new PyInt(isCorp ? 1 : 0));
     }
 
-    private async Task<IReadOnlyList<BuyerDelivery>> ResolveDeliveriesAsync(IReadOnlyList<long> itemIds)
+    private async Task<IReadOnlyDictionary<long, Item>> ReadDeliveryItemsAsync(IEnumerable<long> itemIds) =>
+        (await items.GetManyAsync(itemIds)).ToDictionary(item => item.Id);
+
+    private async Task<IReadOnlyList<BuyerDelivery>> ResolveDeliveriesAsync(IReadOnlyList<long> itemIds, IReadOnlyDictionary<long, Item> itemsById)
     {
         if (itemIds.Count == 0) return [];
 
         var deliveredItems = new List<Item>(itemIds.Count);
         foreach (var itemId in itemIds)
-            deliveredItems.Add(await items.GetAsync(itemId) ??
+            deliveredItems.Add(itemsById.TryGetValue(itemId, out var item) ? item :
                 throw new InvalidOperationException($"Committed market delivery item {itemId} is missing from inventory."));
 
         var types = await itemTypes.GetAsync(deliveredItems.Select(item => item.TypeId));

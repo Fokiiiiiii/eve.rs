@@ -46,6 +46,12 @@ internal sealed partial class CharacterServicesComposition
             catalog,
             ReadHomeStationStructureAsync,
             ReadHomeStationOfficeLocationsAsync);
+        if (spaceSessions is { } space)
+            space.ResolvePodHomeAsync = async (character, token) =>
+                await homeStations.ResolveHomeAsync(character, token) is { } location
+                    ? new HomePlace(location.Id, location.SolarSystemId, location.ConstellationId, location.RegionId,
+                        IsStructure: stations.Get(location.Id) is null)
+                    : null;
         var globalAssetsInventory = HostInventoryServiceFactory.CreateInvBroker(
             items,
             itemTypes,

@@ -430,6 +430,8 @@ public sealed partial class CharacterShips
         }
         await characters.SetShipAsync(connection, transaction, characterId, shipId, cancellationToken);
         await characters.SetStationAsync(connection, transaction, characterId, home.StationId, cancellationToken);
+        if (home.IsStructure)
+            await characters.SetStructureAsync(connection, transaction, characterId, home.StationId, cancellationToken);
         if (home.SolarSystemId != character.SolarSystemId)
         {
             await characters.SetLocationAsync(connection, transaction, characterId, home.SolarSystemId, home.ConstellationId, home.RegionId, cancellationToken);
@@ -443,13 +445,14 @@ public sealed partial class CharacterShips
         var woke = character with
         {
             ShipId = shipId, StationId = home.StationId, SolarSystemId = home.SolarSystemId, ConstellationId = home.ConstellationId, RegionId = home.RegionId,
+            StructureId = home.IsStructure ? home.StationId : null,
         };
         return new PodDeath(capsule, corpse, woke, ship, fitted, held, destroyedImplants);
     }
 }
 
 /// <summary>Where a pilot wakes up: the station of its clone and where that is.</summary>
-public sealed record HomePlace(long StationId, int SolarSystemId, int ConstellationId, int RegionId);
+public sealed record HomePlace(long StationId, int SolarSystemId, int ConstellationId, int RegionId, bool IsStructure = false);
 
 /// <summary>What became of a capsule that was destroyed: the corpse it left in space, and the character in a rookie ship at the home station.</summary>
 /// <param name="Capsule">The capsule as it was, in space; it is gone.</param>

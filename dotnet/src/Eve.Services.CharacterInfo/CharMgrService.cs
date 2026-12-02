@@ -1254,20 +1254,25 @@ public sealed class HomeStationResolver(
         if (await ReadCharacterAsync(call) is not { } character)
             return new(null, null);
 
-        if (stations.Get(character.HomeStationId) is { } home)
-            return new(character, FromStation(home, false));
+        return new(character, await ResolveHomeAsync(character, call.Cancellation));
+    }
 
-        var structure = await readStructure(character.HomeStationId, call.Cancellation);
+    public async ValueTask<HomeStationLocation?> ResolveHomeAsync(Character character, CancellationToken cancellationToken = default)
+    {
+        if (stations.Get(character.HomeStationId) is { } home)
+            return FromStation(home, false);
+
+        var structure = await readStructure(character.HomeStationId, cancellationToken);
         if (structure is { PersistentlyDeployed: true, Location: { } location })
-            return new(character, location with { IsFallback = false });
+            return location with { IsFallback = false };
 
         if (character.HomeStationId > 0 && (structure is null || structure.IsLost) &&
             SchoolStation(character) is { } schoolStation)
-            return new(character, FromStation(schoolStation, true));
+            return FromStation(schoolStation, true);
 
-        return new(character, stations.Get(character.StationId) is { } current
+        return stations.Get(character.StationId) is { } current
             ? FromStation(current, true)
-            : null);
+            : null;
     }
 
     public async ValueTask<IReadOnlyList<HomeStationCandidate>> ResolveCandidatesAsync(Character character, ServiceCall call)

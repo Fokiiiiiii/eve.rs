@@ -10,6 +10,8 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceContainers
 {
+    private readonly Dictionary<long, Task> _miningReplies = [];
+
     /// <summary>What the host answers a work cycle: accepted or refused with the reason, and what it delivered (the fields of <see cref="SimDroneWorkResult"/>).</summary>
     /// <summary>
     /// The answer of a settled work cycle. <see cref="Fact"/> is announced on the bus in the transaction that records the answer; <see cref="Notice"/> is the
@@ -45,7 +47,37 @@ public sealed partial class SpaceContainers
     /// <summary>
     /// a cycle the simulation re-sends (its answer was lost, or the host restarted) is not granted twice.
     /// </summary>
-    private async Task HandleWorkCycleAsync(WorkCycle cycle)
+    private Task HandleWorkCycleAsync(WorkCycle cycle) => cycle.Command == SimDroneCommands.MineRepeatedly
+        ? HandleMiningCycleInOrderAsync(cycle)
+        : HandleWorkCycleCoreAsync(cycle);
+
+    private async Task HandleMiningCycleInOrderAsync(WorkCycle cycle)
+    {
+        // The sim derives each removal from the preceding stock, so replies for one rock must follow commit order.
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task previous;
+        lock (_miningReplies)
+        {
+            previous = _miningReplies.GetValueOrDefault(cycle.TargetId, Task.CompletedTask);
+            _miningReplies[cycle.TargetId] = finished.Task;
+        }
+        try
+        {
+            await previous;
+            await HandleWorkCycleCoreAsync(cycle);
+        }
+        finally
+        {
+            lock (_miningReplies)
+            {
+                finished.SetResult();
+                if (_miningReplies.GetValueOrDefault(cycle.TargetId) == finished.Task)
+                    _miningReplies.Remove(cycle.TargetId);
+            }
+        }
+    }
+
+    private async Task HandleWorkCycleCoreAsync(WorkCycle cycle)
     {
         try
         {

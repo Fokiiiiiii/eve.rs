@@ -755,6 +755,7 @@ public sealed partial class SpaceSessions
     public Func<long, long, CancellationToken, Task<bool?>>? MayPullAsync { get; set; }
 
     public Func<int, int?>? RookieShipOfRace { get; set; }
+    public Func<Eve.Characters.Character, CancellationToken, ValueTask<HomePlace?>>? ResolvePodHomeAsync { get; set; }
 
     /// <summary>
     /// The capsule of a pilot was destroyed (the simulation has told the clients that watched it): the pilot wakes in the clone at its home station in a rookie
@@ -773,12 +774,12 @@ public sealed partial class SpaceSessions
             _log?.Invoke($"the capsule of character {pilot.CharacterId} was destroyed but there is no rookie ship to wake the pilot in");
             return null;
         }
-        var stationId = character.HomeStationId > 0 && _stations.Get(character.HomeStationId) is not null
-            ? character.HomeStationId
-            : character.StationId;
-        if (_stations.Get(stationId) is not { } station)
+        var home = ResolvePodHomeAsync is { } resolve ? await resolve(character, CancellationToken.None) : null;
+        if (home is null && (_stations.Get(character.HomeStationId) ?? _stations.Get(character.StationId)) is { } station)
+            home = new HomePlace(station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId);
+        if (home is null)
         {
-            _log?.Invoke($"the capsule of character {pilot.CharacterId} was destroyed but its clone's station {stationId} is not known");
+            _log?.Invoke($"the capsule of character {pilot.CharacterId} was destroyed but its clone's station {character.HomeStationId} is not known");
             return null;
         }
         var corpseType = character.Gender == 0 ? CorpseTypeFemale : CorpseTypeMale;
@@ -791,7 +792,7 @@ public sealed partial class SpaceSessions
                 corpseType,
                 character.Name,
                 rookie,
-                new HomePlace(station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId),
+                home,
                 token),
             result => result is not null,
             (result, token) =>
@@ -834,7 +835,8 @@ public sealed partial class SpaceSessions
             {
                 var death = result!;
                 await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session, notify: false), CancellationToken.None);
-                CharacterSessionRelocation.Docked(session, station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId, death.Ship.Id);
+                CharacterSessionRelocation.Docked(session, home.StationId, home.SolarSystemId, home.ConstellationId, home.RegionId, death.Ship.Id,
+                    isStructure: home.IsStructure);
                 return true;
             },
             (result, _) =>

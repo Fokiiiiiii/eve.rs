@@ -934,7 +934,10 @@ fn visible_ship_query_uses_the_bound_ballpark_and_checks_the_observer() {
     sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
     assert_eq!(sim.handle(query(scene, own, false), NOON).unwrap(), answer(vec![own, own + 1]));
     assert_eq!(sim.handle(query(scene, own + 1, true), NOON).unwrap(), answer(vec![]));
-    assert_eq!(sim.handle(query(SceneKey::solar_system(SYSTEM + 1), own, true), NOON).unwrap(), answer(vec![]));
+    assert_eq!(
+        sim.handle(query(SceneKey::solar_system(SYSTEM + 1), own, true), NOON).unwrap(),
+        answer(vec![])
+    );
 }
 
 #[test]

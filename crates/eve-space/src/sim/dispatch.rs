@@ -1180,15 +1180,13 @@ impl Sim {
             }
             Message::GetVisibleShips { request_id, session_id, scene, ship_id, same_grid } => {
                 let ship_ids = if self.sessions.get(&session_id) == Some(&scene) {
-                    self.scenes
-                        .get(&scene)
-                        .map_or_else(Vec::new, |scene| {
-                            if same_grid {
-                                scene.same_grid_ship_ids(session_id, ship_id)
-                            } else {
-                                scene.visible_ship_ids(session_id, ship_id)
-                            }
-                        })
+                    self.scenes.get(&scene).map_or_else(Vec::new, |scene| {
+                        if same_grid {
+                            scene.same_grid_ship_ids(session_id, ship_id)
+                        } else {
+                            scene.visible_ship_ids(session_id, ship_id)
+                        }
+                    })
                 } else {
                     Vec::new()
                 };

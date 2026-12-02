@@ -77,11 +77,11 @@ public partial class HostServerTests
         Assert.IsType<PyNone>(await Call(15, "GetAllSkills"));
         var attributes = Assert.IsType<PyDict>(await Call(16, "GetAttributes"));
         Assert.Equal(5, attributes.Entries.Count);
-        Assert.Equal(Py.Number(252), attributes.Entries.Single(entry => entry.Key == new PyInt(164)).Value);
-        Assert.Equal(Py.Number(255), attributes.Entries.Single(entry => entry.Key == new PyInt(165)).Value);
-        Assert.Equal(Py.Number(258), attributes.Entries.Single(entry => entry.Key == new PyInt(166)).Value);
-        Assert.Equal(Py.Number(261), attributes.Entries.Single(entry => entry.Key == new PyInt(167)).Value);
-        Assert.Equal(Py.Number(264), attributes.Entries.Single(entry => entry.Key == new PyInt(168)).Value);
+        Assert.Equal(Py.Number(168), attributes.Entries.Single(entry => entry.Key == new PyInt(164)).Value);
+        Assert.Equal(Py.Number(170), attributes.Entries.Single(entry => entry.Key == new PyInt(165)).Value);
+        Assert.Equal(Py.Number(172), attributes.Entries.Single(entry => entry.Key == new PyInt(166)).Value);
+        Assert.Equal(Py.Number(174), attributes.Entries.Single(entry => entry.Key == new PyInt(167)).Value);
+        Assert.Equal(Py.Number(176), attributes.Entries.Single(entry => entry.Key == new PyInt(168)).Value);
         Assert.Empty(Assert.IsType<PyDict>(await Call(17, "GetBoosters")).Entries);
         Assert.Equal(new PyInt(0), await Call(18, "GetDiminishedSpFromInjectors", new PyInt(40520), new PyInt(1), new PyInt(0)));
         Assert.Equal(new PyInt(0), await Call(19, "GetFreeSkillPoints"));

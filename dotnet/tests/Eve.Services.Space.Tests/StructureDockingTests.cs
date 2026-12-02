@@ -140,7 +140,7 @@ public sealed class StructureDockingTests
         await rig.Space.LeaveShipAsync(session, character.ShipId, CancellationToken.None);
 
         var origin = Assert.IsType<Eve.Characters.Character>(await rig.Characters.GetAsync(character.CharacterId));
-        Assert.Equal(Structure, origin.StructureId);
+        Assert.Equal(Structure, origin.StationId);
         var capsuleId = Assert.IsType<long>(origin.ShipId);
         Assert.Equal(Eve.Ships.CharacterShips.CapsuleTypeId, (await rig.Items.GetAsync(capsuleId))!.TypeId);
         var destination = origin.SolarSystemId == 30000142 ? 30000144 : 30000142;

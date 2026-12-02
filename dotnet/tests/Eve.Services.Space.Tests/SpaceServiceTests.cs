@@ -5626,7 +5626,8 @@ public class SpaceServiceTests
         var leaving = new ClientSession(new Sink()) { CharacterId = 102 };
         var joining = new ClientSession(new Sink()) { CharacterId = 103 };
         var fleets = new FleetObjectService(store, () => Rig.ClockMs,
-            sessionForCharacter: id => id == 101 ? boss : null);
+            sessionForCharacter: id => id == 101 ? boss : null,
+            memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([0, 0, 0]));
         Assert.True(await store.InviteAsync(fleetId, 101, 102, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
         Assert.NotNull(await store.JoinAsync(fleetId, 102));
         Assert.True(await store.InviteAsync(fleetId, 101, 103, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));

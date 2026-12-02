@@ -470,11 +470,7 @@ public sealed partial class SpaceSessions
         {
             throw Notify(refusal);
         }
-        if (GateRules is null)
-        {
-            return;
-        }
-        if (!GateRules.ShipAllowed(gateId, group))
+        if (GateRules is not null && !GateRules.ShipAllowed(gateId, group))
         {
             throw Notify("Capital ships cannot use this stargate.");
         }

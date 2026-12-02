@@ -1398,7 +1398,9 @@ public class ControlTowerHostTests
         rig.Now += AnchoringMs;
         await rig.Scheduler.RunDueAsync();
 
-        var posMgr = new PosMgrService(operation: rig.Containers.PosMgrControlTowerOperationAsync);
+        var posMgr = new PosMgrService(
+            anchorControlTower: (pilot, itemId, position, token) => new ValueTask(rig.Containers.AnchorControlTowerAsync(pilot, itemId, position, token)),
+            operation: rig.Containers.PosMgrControlTowerOperationAsync);
         await using var host = await PosMgrHostWire.StartAsync(posMgr, session, () => rig.Now, rig.Inventory);
         Assert.Equal(array, await rig.Containers.LaunchFromShipAsync(session, array, CancellationToken.None));
         var towerRecord = (await rig.Deployed.GetAsync(tower))!;

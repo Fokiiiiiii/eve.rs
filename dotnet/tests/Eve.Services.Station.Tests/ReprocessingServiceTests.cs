@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using Eve.Characters;
 using Eve.Data;
 using Eve.Dogma;
 using Eve.Events;
 using Eve.Inventory;
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Relations;
 using Eve.Scheduler;
@@ -157,11 +159,17 @@ internal sealed class ReprocessingRig : IAsyncDisposable
 public sealed class ReprocessingServiceTests
 {
     private const long Character = 9301;
-    private static ClientSession Session(long character, long station)
+    private static ClientSession Session(long character, long station, IPacketSink? sink = null)
     {
-        var session = new ClientSession { CharacterId = character };
+        var session = new ClientSession(sink) { CharacterId = character };
         session.Set("stationid", new PyInt(station));
         return session;
+    }
+
+    private sealed class Capture : IPacketSink
+    {
+        public List<PyValue> Packets { get; } = [];
+        public void Send(PyValue packet) => Packets.Add(packet);
     }
 
     /// <summary>A call of the bound plant: <c>MachoBindObject(stationID, (method, args, kwargs))</c>, as the client's moniker sends it. The nested answer is returned.</summary>
@@ -178,15 +186,17 @@ public sealed class ReprocessingServiceTests
 
     private static PyList Ids1(params long[] ids) => new(ids.Select(id => (PyValue)new PyLong(id)).ToList());
 
-    [Fact]
-    public void Consumed_singleton_has_zero_quantity_in_the_inventory_change_row()
+    [Theory]
+    [InlineData(true, 0, 0)]
+    [InlineData(true, 1, -1)]
+    [InlineData(false, 50, 50)]
+    public void Inventory_change_row_distinguishes_consumed_items_from_live_singletons_and_stacks(
+        bool singleton, long quantity, long expected)
     {
-        var ship = new Item(1, 587, Character, ReprocessingRig.Station, ItemFlags.Hangar, 1, true, null);
+        var ship = new Item(1, 587, Character, ReprocessingRig.Station, ItemFlags.Hangar, quantity, singleton, null);
         var type = new ItemType(ship.TypeId, 25, 6);
-        var before = Assert.IsType<PyPackedRow>(ReprocessingService.ChangeRow(ship, type));
-        var after = Assert.IsType<PyPackedRow>(ReprocessingService.ChangeRow(ship with { Quantity = 0 }, type));
-        Assert.Equal(new PyInt(-1), before.Values[5]);
-        Assert.Equal(new PyInt(0), after.Values[5]);
+        var row = Assert.IsType<PyPackedRow>(ReprocessingService.ChangeRow(ship, type));
+        Assert.Equal(new PyInt(expected), row.Values[Array.IndexOf(InventoryWire.Columns, "quantity")]);
     }
 
     [ReprocessingPgFact]
@@ -197,6 +207,7 @@ public sealed class ReprocessingServiceTests
         const long station = ReprocessingRig.Station;
         rig.Data.ExtraType = new(587, 1, 0, [new(FixedReprocessingData.Tritanium, 12)]);
         var ship = await rig.CreateAsync(Character, station, ItemFlags.Hangar, 587, 1, singleton: true);
+        var module = await rig.CreateAsync(Character, ship, ItemFlags.HiSlot0, 519, 1, singleton: true);
         var container = await rig.CreateAsync(Character, ship, ItemFlags.Cargo, 3465, 1, singleton: true);
         var cargo = await rig.CreateAsync(Character, container, ItemFlags.Cargo, FixedReprocessingData.Veldspar, 100);
         var other = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 100);
@@ -204,33 +215,101 @@ public sealed class ReprocessingServiceTests
         await CallPlant(rig.Service(), Session(Character, station), station, "Reprocess", Ids1(ship),
             new PyInt(station), new PyInt(0), PyNone.Instance, PyNone.Instance);
 
-        Assert.Empty(await rig.Items.GetManyAsync([ship, container, cargo]));
+        Assert.Empty(await rig.Items.GetManyAsync([ship, module, container, cargo]));
         Assert.NotNull(await rig.Items.GetAsync(other));
         Assert.Equal(6, await rig.TritaniumAsync(Character, station, ItemFlags.Hangar));
     }
 
     [ReprocessingPgFact]
-    public async Task Quote_reads_a_batch_during_a_move_and_execution_rechecks_the_committed_location()
+    public async Task Cargo_selected_with_its_ship_sends_one_removal_from_the_original_quantity()
+    {
+        await using var rig = await ReprocessingRig.CreateAsync();
+        await rig.OpenWalletAsync(Character, 1000m);
+        const long station = ReprocessingRig.Station;
+        rig.Data.ExtraType = new(587, 1, 0, [new(FixedReprocessingData.Tritanium, 12)]);
+        var ship = await rig.CreateAsync(Character, station, ItemFlags.Hangar, 587, 1, singleton: true);
+        var container = await rig.CreateAsync(Character, ship, ItemFlags.Cargo, 3465, 1, singleton: true);
+        var stack = await rig.CreateAsync(Character, container, ItemFlags.Cargo, FixedReprocessingData.Veldspar, 150);
+        var sink = new Capture();
+
+        var result = Assert.IsType<PyList>(await CallPlant(rig.Service(), Session(Character, station, sink), station, "Reprocess",
+            Ids1(ship, stack), new PyInt(0), new PyInt(Character), new PyInt(station), new PyInt(ItemFlags.Hangar)));
+
+        Assert.Equal(new PyValue[] { new PyLong(ship), new PyLong(stack) }, Assert.IsType<PyList>(result.Items[0]).Items);
+        Assert.Empty(await rig.Items.GetManyAsync([ship, container, stack]));
+        Assert.Equal(213, await rig.TritaniumAsync(Character, station, ItemFlags.Hangar));
+
+        var notices = sink.Packets.Select(MachoPacket.Decode).OfType<MachoPacket>()
+            .Where(packet => packet.Dest.BroadcastId == "OnItemChange")
+            .Select(ItemChangeArguments);
+        var removal = Assert.Single(notices, args => Assert.IsType<PyPackedRow>(args.Items[0]).Values[0] switch
+        {
+            PyInt id => id.Value == stack,
+            PyLong id => id.Value == stack,
+            _ => false,
+        });
+        Assert.Equal(new PyInt(0), Assert.IsType<PyPackedRow>(removal.Items[0]).Values[5]);
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyInt(9), new PyInt(150)),
+            Assert.Single(Assert.IsType<PyDict>(removal.Items[1]).Entries));
+    }
+
+    private static PyTuple ItemChangeArguments(MachoPacket packet)
+    {
+        var outer = Assert.IsType<PyTuple>(packet.Payload);
+        var notification = Assert.IsType<PyTuple>(Assert.Single(outer.Items));
+        var body = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(notification.Items[1]).Value));
+        return Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(body.Items[1]).Items[1]);
+    }
+
+    [ReprocessingPgFact]
+    public async Task Quote_reads_one_batch_without_waiting_and_execution_rechecks_location_and_quantity()
     {
         await using var rig = await ReprocessingRig.CreateAsync();
         await rig.OpenWalletAsync(Character, 1000m);
         const long station = ReprocessingRig.Station;
         var session = Session(Character, station);
-        var first = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 100);
+        var first = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 200);
         var second = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 100);
+        var third = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 150);
+        var selection = Ids1(third, first, second, first);
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var moving = await connection.BeginTransactionAsync();
         await rig.Items.MoveAsync(connection, moving, first, ReprocessingRig.OtherStation, ItemFlags.Hangar);
+        await rig.Items.SetQuantityAsync(connection, moving, second, 50);
         var service = rig.Service();
-        var quote = (PyList)await CallPlant(service, session, station, "GetQuotes", Ids1(second, first), new PyInt(0))
-            .WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(2, ((PyDict)quote.Items[2]).Entries.Count);
+        using (var activity = new Activity("reprocessing quote").Start())
+        {
+            var inputReads = 0;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = read =>
+                {
+                    if (read.ParentId == activity.Id && read.GetTagItem("db.query.text") is string sql
+                        && sql.Contains(".items WHERE id", StringComparison.Ordinal))
+                        Interlocked.Increment(ref inputReads);
+                },
+            };
+            ActivitySource.AddActivityListener(listener);
+            var quote = Assert.IsType<PyList>(await CallPlant(service, session, station, "GetQuotes", selection, new PyInt(0))
+                .WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal(1, inputReads);
+            var rows = Assert.IsType<PyDict>(quote.Items[2]).Entries;
+            Assert.Equal(new[] { third, first, second }.Select(InventoryWire.Id), rows.Select(row => row.Key));
+            Assert.Equal(new long[] { 100, 200, 100 }, rows.Select(row => FieldLong(row.Value, "quantityToProcess")));
+        }
         await moving.CommitAsync();
 
-        var result = (PyList)await CallPlant(service, session, station, "Reprocess", Ids1(second, first),
+        var result = (PyList)await CallPlant(service, session, station, "Reprocess", selection,
             new PyInt(station), new PyInt(0), PyNone.Instance, PyNone.Instance);
-        Assert.Equal(new PyLong(second), Assert.Single(((PyList)result.Items[0]).Items));
-        Assert.Equal(100, (await rig.Items.GetAsync(first))!.Quantity);
+        Assert.Equal(new PyLong(third), Assert.Single(((PyList)result.Items[0]).Items));
+        var moved = (await rig.Items.GetAsync(first))!;
+        Assert.Equal(ReprocessingRig.OtherStation, moved.LocationId);
+        Assert.Equal(200, moved.Quantity);
+        Assert.Equal(50, (await rig.Items.GetAsync(second))!.Quantity);
+        Assert.Equal(50, (await rig.Items.GetAsync(third))!.Quantity);
+        Assert.Equal(207, await rig.TritaniumAsync(Character, station, ItemFlags.Hangar));
     }
 
     [ReprocessingPgFact]

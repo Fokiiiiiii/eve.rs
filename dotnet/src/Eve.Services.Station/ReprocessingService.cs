@@ -305,6 +305,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
                 throw Notify("Choose an output place in this station.");
         }
 
+        var contents = await LockConsumedContentsAsync(connection, transaction, plan, outputLocation, call.Cancellation).ConfigureAwait(false);
         var now = nowUnixMs();
         var operation = $"reprocess:{Guid.NewGuid():N}";
         if (plan.TotalCost > 0)
@@ -328,11 +329,11 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
 
         var processed = new List<long>();
         var notices = new List<(Item Before, Item After)>();
-        var consumed = new List<long>();
         foreach (var (item, quote) in plan.Lines)
         {
             processed.Add(item.Id);
-            if (quote.LeftOvers > 0)
+            var consumedWithParent = contents.Remove(item.Id);
+            if (quote.LeftOvers > 0 && !consumedWithParent)
             {
                 await items.SetQuantityAsync(connection, transaction, item.Id, quote.LeftOvers, call.Cancellation).ConfigureAwait(false);
                 notices.Add((item, item with { Quantity = quote.LeftOvers }));
@@ -340,24 +341,15 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             else
             {
                 await items.DeleteAsync(connection, transaction, item.Id, call.Cancellation).ConfigureAwait(false);
-                consumed.Add(item.Id);
                 notices.Add((item, item with { Quantity = 0 }));
             }
         }
 
-        // A consumed inventory is no longer a valid location. Remove its whole cargo tree in this transaction.
-        while (consumed.Count > 0)
+        foreach (var child in contents.Values)
         {
-            if (consumed.Contains(outputLocation)) throw Notify("Choose an output place that is not being reprocessed.");
-            var contents = await items.LockContentsAsync(connection, transaction, consumed.ToArray(), call.Cancellation).ConfigureAwait(false);
-            consumed.Clear();
-            foreach (var child in contents)
-            {
-                await items.DeleteAsync(connection, transaction, child.Id, call.Cancellation).ConfigureAwait(false);
-                if (child.OwnerId == character || child.OwnerId == sample.OwnerId)
-                    notices.Add((child, child with { Quantity = 0 }));
-                consumed.Add(child.Id);
-            }
+            await items.DeleteAsync(connection, transaction, child.Id, call.Cancellation).ConfigureAwait(false);
+            if (child.OwnerId == character || child.OwnerId == sample.OwnerId)
+                notices.Add((child, child with { Quantity = 0 }));
         }
 
         var outputs = new SortedDictionary<int, long>();
@@ -410,6 +402,29 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         IReadOnlyList<(Item Item, IReadOnlyList<long> Chunks)> Oversized)
     {
         public double TotalCost => Lines.Sum(l => l.Quote.TotalIskCost);
+    }
+
+    private async Task<Dictionary<long, Item>> LockConsumedContentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Plan plan, long outputLocation, CancellationToken cancellationToken)
+    {
+        // Read each level under locks before changing quantities, so selected cargo is only changed once.
+        var seen = plan.Lines.Where(line => line.Quote.LeftOvers == 0).Select(line => line.Item.Id).ToHashSet();
+        var parents = seen.ToArray();
+        var contents = new Dictionary<long, Item>();
+        while (parents.Length > 0)
+        {
+            if (seen.Contains(outputLocation)) throw Notify("Choose an output place that is not being reprocessed.");
+            var children = await items.LockContentsAsync(connection, transaction, parents, cancellationToken).ConfigureAwait(false);
+            var next = new List<long>();
+            foreach (var child in children)
+            {
+                if (!seen.Add(child.Id)) continue;
+                contents.Add(child.Id, child);
+                next.Add(child.Id);
+            }
+            parents = next.ToArray();
+        }
+        return contents;
     }
 
     /// <summary>

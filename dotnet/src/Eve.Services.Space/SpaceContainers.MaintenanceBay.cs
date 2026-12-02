@@ -344,9 +344,14 @@ public sealed partial class SpaceContainers
         return await _space.ApplyStoredShipBoardingAsync(session, storedBoarding, position, direction, cancellationToken);
     }
 
-    private async Task<bool> MayUseMaintenanceBayAsync(
+    private Task<bool> MayUseMaintenanceBayAsync(
         long characterId, Item source, CancellationToken cancellationToken,
-        NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null)
+        NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null) =>
+        MayUseShipBayAsync(characterId, source, cancellationToken, connection, transaction);
+
+    private async Task<bool> MayUseShipBayAsync(
+        long characterId, Item source, CancellationToken cancellationToken,
+        NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null, bool fleetHangar = false)
     {
         if (source.OwnerId == characterId)
             return true;
@@ -366,8 +371,8 @@ public sealed partial class SpaceContainers
         var configuration = connection is not null && transaction is not null
             ? await _shipConfigurations.GetAsync(connection, transaction, source.Id, cancellationToken)
             : await _shipConfigurations.GetAsync(source.Id, cancellationToken);
-        return (sameCorporation && configuration.SmbCorpAccess) ||
-               (sameFleet && configuration.SmbFleetAccess);
+        return (sameCorporation && (fleetHangar ? configuration.FleetHangarCorpAccess : configuration.SmbCorpAccess)) ||
+               (sameFleet && (fleetHangar ? configuration.FleetHangarFleetAccess : configuration.SmbFleetAccess));
     }
 
     private async Task<string?> PosMaintenanceArrayErrorAsync(

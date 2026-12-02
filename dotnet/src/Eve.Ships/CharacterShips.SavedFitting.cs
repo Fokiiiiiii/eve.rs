@@ -56,24 +56,33 @@ public sealed partial class CharacterShips
 
         public IEnumerable<Item> SlottedItems => _fitted.Concat(_charges).OrderBy(item => item.Id);
 
-        public async Task<ShipOutcome> MoveAsync(long itemId, long from, long to, int flag, long? quantity, long? typeId = null)
+        public async Task<ShipOutcome> MoveAsync(long itemId, long from, long to, int flag, long? quantity, long typeId,
+            bool replaceOccupiedSlot)
         {
             if (await _items.LockAndGetAsync(_connection, _transaction, itemId, _ct) is not { } item || item.OwnerId != _snapshot.Character.Id
-                || item.LocationId != from || typeId is { } expectedType && item.TypeId != expectedType
+                || item.LocationId != from || item.TypeId != typeId
                 || item.Id == _snapshot.Character.ShipId || item.Flag == ItemFlags.StructureDeed)
                 return new NothingHappened();
 
             var ship = _snapshot.Ship;
-            var original = _snapshot.World.Item(item.Id);
+            var world = _snapshot.World;
+            var original = world.Item(item.Id);
+            var occupants = replaceOccupiedSlot
+                ? _fitted.Concat(_charges).Where(row => row.Flag == flag && row.Id != item.Id).Select(row => world.Item(row.Id)).ToArray()
+                : [];
             var result = await _ships.MoveWithSnapshotAsync(_connection, _transaction, _snapshot, item,
                 _snapshot.Character.Id, from, to, flag, quantity, ship.LocationId, ship.LocationId, _ct,
-                reuseSnapshot: true);
+                reuseSnapshot: true, replacementTypeId: replaceOccupiedSlot ? item.TypeId : null);
             if (result is not ShipChanged changed)
             {
+                // The next candidate must see the fitting as it was before this attempt.
                 if (original is not null)
-                    _snapshot.World.Add(original);
+                    world.Add(original);
                 else
-                    _snapshot.World.Remove(item.Id);
+                    world.Remove(item.Id);
+                foreach (var occupant in occupants)
+                    if (occupant is not null && world.Item(occupant.Id) is null)
+                        world.Add(occupant);
                 return result;
             }
 

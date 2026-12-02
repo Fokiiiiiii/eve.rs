@@ -74,6 +74,11 @@ public class CargoCapacityInventoryTests
             $"That cannot be removed while the cargo hold is this full. The hold carries {cargoVolume.ToString("F2", CultureInfo.InvariantCulture)} m3 and the ship would be left with room for {capacityAfterBoth.ToString("F2", CultureInfo.InvariantCulture)} m3. Move some cargo out first.",
             JsSemantics.StringValue(notify.Entries.Single(entry => JsSemantics.StringValue(entry.Key) == "notify").Value));
 
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(shipId)));
+        var stripRefusal = await Assert.ThrowsAsync<MachoWrappedException>(
+            () => rig.CallAsync(session, "StripFitting", inventory));
+        Assert.Equal(refusal.Error.UserErrorMessage, stripRefusal.Error.UserErrorMessage);
+
         foreach (var module in modules)
         {
             var item = await rig.Items.GetAsync(module);

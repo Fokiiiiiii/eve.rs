@@ -142,7 +142,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         (await OpenContainerAsync(session, containerId, "NotCloseEnoughToOpen", cancellationToken))?.Item;
 
     private async Task<(Item Item, bool IsSite)?> OpenContainerAsync(
-        ClientSession session, long containerId, string siteRangeError, CancellationToken cancellationToken)
+        ClientSession session, long containerId, string siteRangeError, CancellationToken cancellationToken, bool abandoning = false)
     {
         var inSpace = _space.IsInSpace(session);
         var system = _space.SolarSystemOf(session);
@@ -179,7 +179,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         var args = type.GroupId == Customs.OfficeGroupId
             ? new[] { (double)containerId, (double)session.GetInt("shipid")!.Value }
             : [(double)containerId];
-        if (await MeasureContainerAsync(session, args, cancellationToken) > OpenRange)
+        if (await MeasureContainerAsync(session, args, cancellationToken) > OpenRange
+            && !(abandoning && type.GroupId is CanGroup or WreckGroup))
             throw MachoErrors.ThrowUserError("TargetTooFar");
         return (item, false);
     }
@@ -314,7 +315,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         var targets = new List<(Item Container, SpaceItem? Rights)>();
         foreach (var containerId in containerIds.Distinct())
         {
-            if (await OpenAsync(session, containerId, cancellationToken) is not { } container)
+            if (await OpenContainerAsync(session, containerId, "NotCloseEnoughToOpen", cancellationToken, abandoning: true)
+                is not { Item: var container })
             {
                 continue;
             }
@@ -382,7 +384,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (toShip == (sourceId == shipId)) return null;
         var containerId = toShip ? sourceId : destinationId;
         if (await OpenContainerAsync(session, containerId, toShip ? "NotCloseEnoughToLoot" : "NotCloseEnoughToAdd", cancellationToken) is not { } opened)
-            return null;
+            return await MoveSharedFleetHangarAsync(session, characterId, shipId, containerId, !toShip,
+                [itemId], quantity, destinationFlag ?? CargoFlag, cancellationToken);
         var (container, site) = opened;
         var customs = container.TypeId == Customs.OfficeTypeId;
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
@@ -462,10 +465,29 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         int? destinationFlag, long? quantity, CancellationToken cancellationToken)
     {
         if (session.CharacterId is not { } characterId || session.GetInt("shipid") is not { } shipId || !_space.IsInSpace(session)
-            || destinationId != shipId || sourceId == shipId)
+            || destinationId != shipId && sourceId != shipId)
             return null;
+        var flag = destinationFlag ?? CargoFlag;
+        if (destinationId != shipId)
+            return await MoveSharedFleetHangarAsync(session, characterId, shipId, destinationId, true,
+                itemIds, quantity, flag, cancellationToken) is not null ? true : null;
+        if (sourceId == shipId)
+        {
+            switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity, betweenHolds: true))
+            {
+                case ShipRefused refused:
+                    throw ShipErrors.Of(refused, _statics);
+                case ShipChanged { Stacks: { } stacks }:
+                    foreach (var stack in stacks)
+                        ShipNotifications.SendItemChange(session, stack, RowOf);
+                    return true;
+                default:
+                    return null;
+            }
+        }
         if (await OpenContainerAsync(session, sourceId, "NotCloseEnoughToLoot", cancellationToken) is not { } opened)
-            return null;
+            return await MoveSharedFleetHangarAsync(session, characterId, shipId, sourceId, false,
+                itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         var (container, site) = opened;
         var customs = container.TypeId == Customs.OfficeTypeId;
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
@@ -479,7 +501,6 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             else if (!site)
                 theft = await WreckTheftAsync(session, characterId, container, cancellationToken);
         }
-        var flag = destinationFlag ?? CargoFlag;
         switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity,
             personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: theft))
         {

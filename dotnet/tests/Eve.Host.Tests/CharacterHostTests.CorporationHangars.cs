@@ -132,14 +132,15 @@ public sealed partial class CharacterHostTests
         long callId = 0;
 
         async Task<(long Type, PyValue Payload)> Call(
-            (ClientSession Session, RecordingPacketSink Sink) client, string method, string? oid, PyValue[] args, int? flag = null)
+            (ClientSession Session, RecordingPacketSink Sink) client, string method, string? oid, PyValue[] args, int? flag = null,
+            string service = "invbroker")
         {
             var source = new MachoAddress(AddressKind.Client,
                 CallId: new PyLong(++callId), ClientId: InventoryWire.Id(client.Session.ClientId));
             var body = Py.Tuple(oid is null ? PyNone.Instance : new PyStr(oid), new PyStr(method), Py.Tuple(args),
                 new PyDict(flag is { } value ? [new(new PyStr("flag"), new PyInt(value))] : []));
             var request = new PyObject(new PyStr("carbon.common.script.net.machoNetPacket.CallReq"), Py.Tuple(
-                new PyInt(MachoMessage.CallReq), source.Encode(), MachoAddress.Any(oid is null ? "invbroker" : "").Encode(),
+                new PyInt(MachoMessage.CallReq), source.Encode(), MachoAddress.Any(oid is null ? service : "").Encode(),
                 new PyInt(7), Py.Tuple(Py.Tuple(PyBool.True, new PySubStream(body))), new PyDict([]),
                 PyNone.Instance, PyNone.Instance, PyNone.Instance, PyNone.Instance,
                 PyNone.Instance, PyNone.Instance, PyNone.Instance, PyNone.Instance));
@@ -215,8 +216,33 @@ public sealed partial class CharacterHostTests
         Assert.Contains(Notifications(actor.Sink), evt => evt.Name == "OnItemChange"
             && evt.Args[0] is PyPackedRow moved && Number(moved.Values[0]) == personal && Number(moved.Values[3]) == office.OfficeId);
 
+        var assembled = await PutItemAsync(rig, corporation, 21857, rig.Station, division, 1, singleton: true);
+        var repackage = new PyDict([new(InventoryWire.Id(rig.Station),
+            new PyList([Py.Tuple(InventoryWire.Id(assembled), InventoryWire.Id(office.OfficeId))]))]);
+        Assert.Equal(PyNone.Instance, Result(await Call(observer, "RepackageItems", null, [repackage], service: "repackagingSvc")));
+        Assert.True((await store.GetAsync(assembled))!.Singleton);
         observer.Sink.Sent.Clear();
-        var takeItems = new PyList([InventoryWire.Id(shared), InventoryWire.Id(personal)]);
+        Assert.Equal(PyNone.Instance, Result(await Call(actor, "RepackageItems", null, [repackage], service: "repackagingSvc")));
+        Assert.False((await store.GetAsync(assembled))!.Singleton);
+        Assert.Equal(rig.Station, (await store.GetAsync(assembled))!.LocationId);
+        Assert.Contains(Notifications(observer.Sink), evt => evt.Name == "OnItemChange"
+            && evt.Args[0] is PyPackedRow packaged && Number(packaged.Values[0]) == assembled && Number(packaged.Values[3]) == office.OfficeId);
+
+        var splitSource = await PutItemAsync(rig, corporation, 35, rig.Station, division, 7, singleton: false);
+        observer.Sink.Sent.Clear();
+        Assert.Equal(PyNone.Instance, Result(await Call(actor, "SplitStack", null,
+            [InventoryWire.Id(rig.Station), InventoryWire.Id(splitSource), new PyInt(2), InventoryWire.Id(corporation)])));
+        var splitRows = Notifications(observer.Sink).Where(evt => evt.Name == "OnItemChange")
+            .Select(evt => Assert.IsType<PyPackedRow>(evt.Args[0])).ToArray();
+        Assert.Equal(2, splitRows.Length);
+        Assert.All(splitRows, splitRow => Assert.Equal(office.OfficeId, Number(splitRow.Values[3])));
+        Assert.Equal(5, (await store.GetAsync(splitSource))!.Quantity);
+        var splitId = Number(Assert.Single(splitRows, splitRow => Number(splitRow.Values[0]) != splitSource).Values[0]);
+        Assert.Equal(2, (await store.GetAsync(splitId))!.Quantity);
+
+        observer.Sink.Sent.Clear();
+        var takeItems = new PyList([InventoryWire.Id(shared), InventoryWire.Id(personal), InventoryWire.Id(assembled),
+            InventoryWire.Id(splitSource), InventoryWire.Id(splitId)]);
         Assert.Same(PyBool.True, Result(await Call(actor, "MultiAdd", personalOid,
             [takeItems, InventoryWire.Id(office.OfficeId)], ItemFlags.Hangar)));
         foreach (var id in new[] { shared, personal })

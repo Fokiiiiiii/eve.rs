@@ -694,6 +694,8 @@ public class InventoryRpcFixTests
     private sealed class RouteSpace : Eve.Services.Ships.ISpaceContainers
     {
         public long? Quantity { get; private set; }
+        public int? DestinationFlag { get; private set; }
+        public bool BatchAccepted { get; init; }
         public Func<ClientSession, long, Task>? Renamed { get; set; }
         public bool IsInSpace(ClientSession session) => true;
         public int? SolarSystemOf(ClientSession session) => Rig.Stations.Get(Rig.Station)!.SolarSystemId;
@@ -706,7 +708,8 @@ public class InventoryRpcFixTests
             int? flag, long? quantity, CancellationToken cancellationToken)
         {
             Quantity = quantity;
-            return Task.FromResult<bool?>(false);
+            DestinationFlag = flag;
+            return Task.FromResult<bool?>(BatchAccepted);
         }
         public Task RefreshShipNameAsync(ClientSession session, long id, CancellationToken cancellationToken) =>
             Renamed?.Invoke(session, id) ?? Task.CompletedTask;
@@ -717,6 +720,32 @@ public class InventoryRpcFixTests
     private static IService Service(Rig rig, RouteSpace space) =>
         new InvBrokerService(rig.Items, new ItemTypeCatalog(new Eve.Sde.SdeReader(rig.Source)), Rig.Stations,
             rig.Ships, rig.Statics, () => Rig.ClockMs, space);
+
+    [Fact]
+    public async Task MultiAdd_forwards_a_move_between_holds_of_the_active_ship()
+    {
+        const long ship = 70_000_001;
+        var session = Rig.Session(station: null);
+        session.Set("shipid", InventoryWire.Id(ship));
+        var space = new RouteSpace { BatchAccepted = true };
+        IService service = new InvBrokerService(null!, null!, Rig.Stations, null!, null!, () => Rig.ClockMs, space);
+        var bound = Rig.OidOf(await service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "GetInventoryFromId", Args = [InventoryWire.Id(ship)],
+        }));
+
+        ValueTask<PyValue> Move(long from) => service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "MultiAdd", BoundObjectId = bound,
+            Args = [new PyList([InventoryWire.Id(ship + 2), InventoryWire.Id(ship + 3)]), InventoryWire.Id(from)],
+            Kwargs = Py.Dict(("flag", new PyInt(CharacterShips.DroneBayFlag))),
+        });
+
+        Assert.Equal(PyNone.Instance, await Move(ship + 1));
+        Assert.Null(space.DestinationFlag);
+        Assert.Equal(PyBool.True, await Move(ship));
+        Assert.Equal(CharacterShips.DroneBayFlag, space.DestinationFlag);
+    }
 
     [PgFact]
     public async Task MultiAdd_forwards_quantity_to_the_space_batch_callback_and_preserves_its_refusal()

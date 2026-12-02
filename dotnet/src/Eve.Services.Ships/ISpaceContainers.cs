@@ -25,6 +25,9 @@ public interface ISpaceContainers
     /// </summary>
     Task<Item?> OpenAsync(ClientSession session, long containerId, CancellationToken cancellationToken);
 
+    Task<Item?> OpenFleetHangarAsync(ClientSession session, long shipId, CancellationToken cancellationToken) =>
+        Task.FromResult<Item?>(null);
+
     /// <summary>Whether the pilot may view this space inventory (taking is not required for POS view-and-deposit access).</summary>
     Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken) =>
         MayTakeFromAsync(session, container, cancellationToken);

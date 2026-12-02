@@ -194,7 +194,8 @@ public sealed partial class CharacterShips(
         long characterId, long itemId, long sourceLocationId, long destinationLocationId, int? flag, long? quantity,
         CancellationToken cancellationToken = default, long? sourceOwnerId = null, long? destinationOwnerId = null,
         Item? structureHull = null, int? structureSourceFlag = null, (long StationId, int Flag)? officeSource = null,
-        Func<ShipSnapshot, Item, CancellationToken, ValueTask<ShipSnapshot?>>? structureFitting = null)
+        Func<ShipSnapshot, Item, CancellationToken, ValueTask<ShipSnapshot?>>? structureFitting = null,
+        int? replacementTypeId = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -273,7 +274,8 @@ public sealed partial class CharacterShips(
 
         var outcome = await MoveWithSnapshotAsync(connection, transaction, snapshot, item, characterId,
             sourceLocationId, destinationLocationId, flag, quantity, station, dockedAt, cancellationToken,
-            sourceOwnerId, destinationOwnerId, structureHull, officeSource, fittingStructure, unfittingStructure);
+            sourceOwnerId, destinationOwnerId, structureHull, officeSource, fittingStructure, unfittingStructure,
+            replacementTypeId: replacementTypeId);
         if (outcome is ShipChanged)
             await transaction.CommitAsync(cancellationToken);
         return outcome;
@@ -284,7 +286,8 @@ public sealed partial class CharacterShips(
         long sourceLocationId, long destinationLocationId, int? flag, long? quantity, long station, long? dockedAt,
         CancellationToken cancellationToken, long? sourceOwnerId = null, long? destinationOwnerId = null,
         Item? structureHull = null, (long StationId, int Flag)? officeSource = null,
-        bool fittingStructure = false, bool unfittingStructure = false, bool reuseSnapshot = false)
+        bool fittingStructure = false, bool unfittingStructure = false, bool reuseSnapshot = false,
+        int? replacementTypeId = null)
     {
         var ship = snapshot.Ship;
         if (item.Id == ship.Id)
@@ -331,6 +334,23 @@ public sealed partial class CharacterShips(
         var moduleBefore = wasInSlot ? world.Get(item.Id, IsOnline) : 0d;
         var cargoCapacityAttribute = CapacityAttributeOf(CargoFlag);
         var cargoCapacityBefore = cargoCapacityAttribute is { } cargoAttribute ? world.Get(ship.Id, cargoAttribute) : 0d;
+
+        Item[] replaced = [];
+        List<DogmaEvent>? replacementEvents = null;
+        if (replacementTypeId is { } expectedType)
+        {
+            if (item.TypeId != expectedType || item.OwnerId != characterId || !toShip || dockedAt != station
+                || ship.Flag != ItemFlags.Hangar || flag is not { } replacementSlot
+                || Slots.FamilyOfFlag(replacementSlot) is not (SlotFamily.High or SlotFamily.Medium or SlotFamily.Low)
+                || snapshot.Fitted.Any(row => row.Flag == replacementSlot && row.TypeId == expectedType))
+                return new NothingHappened();
+            replaced = snapshot.Fitted.Concat(snapshot.Charges).Where(row => row.Flag == replacementSlot).ToArray();
+            foreach (var occupant in replaced)
+                if (await statics.TypeListNamesAsync(CannotBeUnfittedTypeList, occupant.TypeId, cancellationToken))
+                    return new NothingHappened();
+            foreach (var occupant in replaced)
+                RemoveFittingFromWorld(world, occupant, replacementEvents ??= []);
+        }
 
         // the item is held in the hangar, out of any slot, while it is worked out where it goes
         world.Remove(item.Id);
@@ -441,7 +461,7 @@ public sealed partial class CharacterShips(
         {
             world.Add(ItemDogma.Of(fittingCandidate, characterId, ship.Id, destinationFlag, newState, provenance));
         }
-        if (wasInSlot && cargoCapacityAttribute is { } cargoAttributeAfter)
+        if ((wasInSlot || replaced.Length != 0) && cargoCapacityAttribute is { } cargoAttributeAfter)
         {
             var addedCargoVolume = landsInSlot && destinationFlag == CargoFlag
                 ? await VolumeOfAsync([item], cancellationToken)
@@ -462,6 +482,10 @@ public sealed partial class CharacterShips(
         {
             await items.MakeSingletonAsync(connection, transaction, ship.Id, cancellationToken);
         }
+
+        List<ItemMoved>? replacementMoves = null;
+        foreach (var occupant in replaced)
+            (replacementMoves ??= []).Add(await MoveFittingToHangarAsync(connection, transaction, ship, occupant, cancellationToken));
 
         // A module slot holds one assembled item. Split one unit out of a hangar stack and assemble that unit there.
         // For non-slot destinations, a partial move remains a stack as before.
@@ -498,6 +522,8 @@ public sealed partial class CharacterShips(
         }
 
         var events = new List<DogmaEvent>(ShipChanges(ship.Id, shipBefore, shipAfter));
+        if (replacementEvents is not null)
+            events.AddRange(replacementEvents);
         if (wasInSlot)
         {
             var moduleAfter = landsInSlot ? (newState >= ItemState.Online ? 1d : 0d) : 0d;
@@ -534,7 +560,9 @@ public sealed partial class CharacterShips(
         {
             stacksChanged.Add(new(item with { Quantity = item.Quantity - slotSplit.Quantity }, item.LocationId, item.Flag, item.Quantity));
         }
-        return new ShipChanged(movedItem.Id, ship.Id, [moved], events, stacksChanged.Count == 0 ? null : stacksChanged);
+        replacementMoves?.Add(moved);
+        return new ShipChanged(movedItem.Id, ship.Id, replacementMoves is not null ? replacementMoves : [moved],
+            events, stacksChanged.Count == 0 ? null : stacksChanged);
     }
 
     /// <summary>Destroys a fitted rig after the client confirms its permanent removal.</summary>

@@ -255,8 +255,25 @@ public sealed partial class InvBrokerService
         _ => 2,
     };
 
-    /// <summary>
-        /// </summary>
+    [Method("StripFitting")]
+    public async ValueTask<PyValue> StripFitting(ServiceCall call)
+    {
+        RequireMutableInventory(call);
+        if (ContextOf(call) is not { Kind: Kind.Ship } context || call.Session.CharacterId is not { } character
+            || StationOf(call.Session) is not { } station)
+            return None;
+
+        switch (await ships.StripFittingAsync(character, context.ItemId, station, call.Cancellation))
+        {
+            case ShipChanged changed:
+                ShipNotifications.SendBatch(call.Session, character, [changed], DogmaRow, Py.FileTimeFromUnixMs(nowUnixMs()));
+                break;
+            case ShipRefused refused:
+                throw ShipErrors.Of(refused, statics);
+        }
+        return None;
+    }
+
     [Method("FitFitting")]
     public async ValueTask<PyValue> FitFitting(ServiceCall call)
     {
@@ -354,30 +371,42 @@ public sealed partial class InvBrokerService
                 missing[typeId] = missing.GetValueOrDefault(typeId) + quantity;
             }
         }
-        async Task<(long Quantity, long ItemId)> PlaceAsync(long itemId, long typeId, long flag, long want, Func<ItemType, bool>? allowed)
+        Dictionary<(long Flag, long TypeId), long>? holdCounts = null;
+        async Task<(long Quantity, long ItemId)> PlaceAsync(long itemId, long typeId, long flag, long want,
+            Func<ItemType, bool>? allowed, bool replaceOccupiedSlot = false)
         {
             if (await items.GetAsync(itemId, ct) is not { } item || item.TypeId != typeId || item.LocationId != source || item.OwnerId != character)
             {
                 return (0, 0);
             }
+            if (item.LocationId == ship.Id && item.Flag == flag && CharacterShips.IsShipHoldFlag(item.Flag))
+                return (0, 0);
             if (allowed is not null && (await types.GetAsync((int)typeId, ct) is not { } itemType || !allowed(itemType)))
             {
                 return (0, 0);
             }
             var quantity = item.Singleton ? 1 : Math.Min(want, item.Quantity);
-            var outcome = await ships.MoveAsync(character, itemId, source, context.ItemId, (int)flag, item.Singleton ? null : quantity, ct);
+            var outcome = await ships.MoveAsync(character, itemId, source, context.ItemId, (int)flag, item.Singleton ? null : quantity, ct,
+                replacementTypeId: replaceOccupiedSlot ? item.TypeId : null);
             if (outcome is not ShipChanged changed)
             {
                 return (0, 0);
             }
             outcomes.Add(changed);
+            if (holdCounts is not null)
+            {
+                if (item.LocationId == ship.Id && CharacterShips.IsShipHoldFlag(item.Flag))
+                    holdCounts[(item.Flag, typeId)] = holdCounts.GetValueOrDefault((item.Flag, typeId)) - quantity;
+                if (CharacterShips.IsShipHoldFlag((int)flag))
+                    holdCounts[(flag, typeId)] = holdCounts.GetValueOrDefault((flag, typeId)) + quantity;
+            }
             return (quantity, changed.ItemId);
         }
 
         async Task ApplyModulesAsync(CharacterShips.DockedFitting? fitting)
         {
-            var fittedItems = (fitting?.SlottedItems ?? await items.InLocationAsync(ship.Id, character, ct)).ToDictionary(i => i.Id);
-            var fitted = fittedItems.Values.Select(i => ((long)i.Flag, (long)i.TypeId)).ToHashSet();
+            var fitted = (fitting?.SlottedItems ?? await items.InLocationAsync(ship.Id, character, ct))
+                .Select(i => ((long)i.Flag, (long)i.TypeId)).ToHashSet();
             foreach (var (flag, typeId) in modules)
             {
                 if (!fitRigs && Slots.FamilyOfFlag((int)flag) == SlotFamily.Rig)
@@ -389,24 +418,7 @@ public sealed partial class InvBrokerService
                     continue;
                 }
 
-                // A saved fit replaces an occupied high, mid, or low slot. Move the old item
-                // through the same ship mutation path so dogma and item notifications stay in sync.
-                if (Slots.FamilyOfFlag((int)flag) is SlotFamily.High or SlotFamily.Medium or SlotFamily.Low)
-                {
-                    foreach (var occupant in fittedItems.Values.Where(i => i.Flag == flag).ToList())
-                    {
-                        var removal = fitting is null
-                            ? await ships.MoveAsync(character, occupant.Id, ship.Id, station, ItemFlags.Hangar, null, ct)
-                            : await fitting.MoveAsync(occupant.Id, ship.Id, station, ItemFlags.Hangar, null);
-                        if (removal is ShipChanged removed)
-                        {
-                            outcomes.Add(removed);
-                            fittedItems.Remove(occupant.Id);
-                            fitted.Remove((flag, occupant.TypeId));
-                        }
-                    }
-                }
-
+                var replaceOccupiedSlot = Slots.FamilyOfFlag((int)flag) is SlotFamily.High or SlotFamily.Medium or SlotFamily.Low;
                 var placed = false;
                 if (candidates.TryGetValue(typeId, out var list))
                 {
@@ -415,7 +427,7 @@ public sealed partial class InvBrokerService
                         long placedItemId;
                         if (fitting is null)
                         {
-                            var placement = await PlaceAsync(itemId, typeId, flag, 1, null);
+                            var placement = await PlaceAsync(itemId, typeId, flag, 1, null, replaceOccupiedSlot);
                             if (placement.Quantity != 1)
                                 continue;
                             placedItemId = placement.ItemId;
@@ -426,13 +438,15 @@ public sealed partial class InvBrokerService
                         }
                         else
                         {
-                            if (await fitting.MoveAsync(itemId, source, ship.Id, (int)flag, 1, typeId) is not ShipChanged changed)
+                            if (await fitting.MoveAsync(itemId, source, ship.Id, (int)flag, 1, typeId, replaceOccupiedSlot) is not ShipChanged changed)
                                 continue;
                             outcomes.Add(changed);
                             placedItemId = changed.ItemId;
                             if (placedItemId == itemId)
                                 list.Remove(itemId);
                         }
+                        if (replaceOccupiedSlot)
+                            fitted.RemoveWhere(entry => entry.Item1 == flag);
                         fitted.Add((flag, typeId));
                         placedModules.Add((placedItemId, flag, typeId));
                         placed = true;
@@ -475,8 +489,18 @@ public sealed partial class InvBrokerService
         {
             foreach (var (typeId, quantity) in wanted)
             {
-                var existing = (await items.InLocationAsync(ship.Id, character, ct))
-                    .Where(i => i.Flag == flag && i.TypeId == typeId).Sum(i => (long)i.Quantity);
+                if (holdCounts is null)
+                {
+                    holdCounts = new();
+                    foreach (var aboard in await items.InLocationAsync(ship.Id, character, ct))
+                    {
+                        if (!CharacterShips.IsShipHoldFlag(aboard.Flag))
+                            continue;
+                        var key = ((long)aboard.Flag, (long)aboard.TypeId);
+                        holdCounts[key] = holdCounts.GetValueOrDefault(key) + aboard.Quantity;
+                    }
+                }
+                var existing = holdCounts.GetValueOrDefault((flag, typeId));
                 var remaining = Math.Max(0, quantity - existing);
                 if (candidates.TryGetValue(typeId, out var list))
                 {

@@ -12,6 +12,7 @@ public sealed class IndustryInventoryChangePublisher(IService inner, IndustryMon
         "MultiAdd",
         "MultiMerge",
         "StackAll",
+        "StripFitting",
         "RepackageItems",
     };
 

@@ -652,7 +652,10 @@ internal sealed class FakeSim : ISimulation
         }
         if (code == SimCommands.Measure)
         {
-            return Task.FromResult(new CommandReply(true, 0, null) { Distance = MeasureAnswer });
+            return Task.FromResult(new CommandReply(true, 0, null)
+            {
+                Distance = MeasureForItem is { } byItem && args.Length > 0 ? byItem((long)args[0]) : MeasureAnswer,
+            });
         }
         if (code == SimCommands.ResolveWarpTarget)
         {
@@ -710,6 +713,7 @@ internal sealed class FakeSim : ISimulation
 
     /// <summary>How far a wreck or can is said to be (null: there is none).</summary>
     public double? MeasureAnswer { get; set; } = 100;
+    public Func<long, double?>? MeasureForItem { get; set; }
 
     public IReadOnlyList<double> WarpDestinationAnswer { get; set; } = [1_000_000, 0, 0];
 

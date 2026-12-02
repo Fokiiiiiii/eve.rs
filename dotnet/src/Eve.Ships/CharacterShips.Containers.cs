@@ -422,24 +422,41 @@ public sealed partial class CharacterShips
     /// </summary>
     public async Task<ShipOutcome> MoveAllInSpaceAsync(long characterId, IReadOnlyList<long> itemIds, long containerId, int? requestedFlag = null,
         CancellationToken cancellationToken = default, long? quantity = null, int? personalSourceFlag = null,
-        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null)
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool betweenHolds = false)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
-        if (quantity is <= 0 || await LoadAsync(characterId, cancellationToken) is not { } snapshot || snapshot.Ship.Flag != InSpaceFlag
-            || await items.LockAndGetAsync(connection, transaction, containerId, cancellationToken) is not { } container || container.LocationId != snapshot.Ship.LocationId || container.Id == snapshot.Ship.Id)
+        if (quantity is <= 0 || await LoadAsync(characterId, cancellationToken) is not { } snapshot || snapshot.Ship.Flag != InSpaceFlag)
             return new NothingHappened();
         var ship = snapshot.Ship;
+        if (betweenHolds != (containerId == ship.Id) || !betweenHolds
+            && (await items.LockAndGetAsync(connection, transaction, containerId, cancellationToken) is not { } container
+                || container.LocationId != ship.LocationId))
+            return new NothingHappened();
         var destinationFlag = requestedFlag ?? CargoFlag;
         if (!IsShipHoldFlag(destinationFlag)) return new NothingHappened();
+        return await MoveSpaceHoldBatchAsync(connection, transaction, snapshot, itemIds, containerId,
+            ship.OwnerId, destinationFlag, quantity,
+            item => (!betweenHolds || item.OwnerId == characterId && IsShipHoldFlag(item.Flag) && item.Flag != destinationFlag)
+                && (personalSourceFlag is null || item.OwnerId == characterId && item.Flag == personalSourceFlag),
+            cancellationToken, beforeCommit);
+    }
+
+    private async Task<ShipOutcome> MoveSpaceHoldBatchAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, ShipSnapshot destination,
+        IReadOnlyList<long> itemIds, long fromId, long owner, int destinationFlag, long? quantity, Func<Item, bool> mayMove,
+        CancellationToken cancellationToken,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null)
+    {
+        var ship = destination.Ship;
         var batch = new List<Item>();
         foreach (var id in itemIds.Distinct())
         {
-            if (id != ship.Id && id != containerId && await items.LockAndGetAsync(connection, transaction, id, cancellationToken) is { } item
-                && item.LocationId == containerId && (item.Singleton || quantity is null || quantity <= item.Quantity)
-                && (personalSourceFlag is null || item.OwnerId == characterId && item.Flag == personalSourceFlag))
+            if (id != ship.Id && id != fromId && await items.LockAndGetAsync(connection, transaction, id, cancellationToken) is { } item
+                && item.LocationId == fromId && (item.Singleton || quantity is null || quantity <= item.Quantity)
+                && mayMove(item))
                 batch.Add(item);
         }
         if (batch.Count == 0) return new NothingHappened();
@@ -451,12 +468,12 @@ public sealed partial class CharacterShips
                 return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
             if (statics.Type(item.TypeId) is { } itemType
                 && (!CanAddToShipHold(destinationFlag, itemType, item.Singleton, MovingQuantity(item))
-                    || !await ShipContentsAllowedInBayAsync(item, destinationFlag, snapshot.World, characterId, cancellationToken)))
+                    || !await ShipContentsAllowedInBayAsync(item, destinationFlag, destination.World, owner, cancellationToken)))
                 return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
         }
         // Capacity is checked once for the units that will actually move, before any stack is changed.
         var movingBatch = batch.Select(item => item with { Quantity = MovingQuantity(item) }).ToArray();
-        if (await RefuseWhatDoesNotFitTogetherAsync(snapshot, movingBatch, destinationFlag, cancellationToken) is { } full)
+        if (await RefuseWhatDoesNotFitTogetherAsync(destination, movingBatch, destinationFlag, cancellationToken) is { } full)
             return full;
         var stacks = new List<ItemChanged>();
         long? firstMovedId = null;
@@ -466,14 +483,14 @@ public sealed partial class CharacterShips
             Item moved;
             if (!item.Singleton && amount < item.Quantity)
             {
-                moved = await items.MoveStackAsync(connection, transaction, item, amount, characterId, ship.Id, destinationFlag, cancellationToken);
+                moved = await items.MoveStackAsync(connection, transaction, item, amount, owner, ship.Id, destinationFlag, cancellationToken);
                 stacks.Add(new ItemChanged(item with { Quantity = item.Quantity - amount }, item.LocationId, item.Flag, item.Quantity));
                 stacks.Add(new ItemChanged(moved, 0, moved.Flag, 0));
             }
             else
             {
-                await items.MoveToOwnerAsync(connection, transaction, item.Id, characterId, ship.Id, destinationFlag, cancellationToken);
-                moved = item with { OwnerId = characterId, LocationId = ship.Id, Flag = destinationFlag };
+                await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, ship.Id, destinationFlag, cancellationToken);
+                moved = item with { OwnerId = owner, LocationId = ship.Id, Flag = destinationFlag };
                 stacks.Add(new ItemChanged(moved, item.LocationId, item.Flag, item.Quantity, item.OwnerId));
             }
             firstMovedId ??= moved.Id;

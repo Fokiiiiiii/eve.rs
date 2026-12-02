@@ -313,6 +313,67 @@ public class FitFittingTests
 
     private const int Antimatter = 230, SmallRig = 26929;
 
+    [PgFact]
+    public async Task A_saved_fit_keeps_the_occupied_slot_when_no_replacement_can_be_fitted()
+    {
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var ship = await rig.AddAsync(Ibis, Rig.Character, Rig.Station, singleton: true);
+        var oldModule = await rig.AddAsync(Afterburner, Rig.Character, Rig.Station, singleton: true);
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(Rig.Character, oldModule, Rig.Station, ship, MediumSlot, null));
+        var miner = await rig.AddAsync(CivilianMiner, Rig.Character, Rig.Station, singleton: true);
+        var session = Rig.Session();
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
+        var modules = Map((new PyInt(MediumSlot), new PyInt(CivilianMiner)));
+
+        foreach (var candidates in new[] { Map(), Map((new PyInt(CivilianMiner), Set(new PyLong(miner)))) })
+        {
+            var reply = Assert.IsType<PyList>(await FitAsync(rig, session, ship, inventory, candidates, modules, Map(), Map(), true));
+            Assert.Equal([new PyInt(CivilianMiner), new PyInt(1)], Assert.IsType<PyTuple>(Assert.Single(reply.Items)).Items);
+            var fitted = (await rig.Items.GetAsync(oldModule))!;
+            Assert.Equal((ship, MediumSlot), (fitted.LocationId, fitted.Flag));
+            Assert.Equal(Rig.Station, (await rig.Items.GetAsync(miner))!.LocationId);
+        }
+    }
+
+    [PgFact]
+    public async Task Strip_fitting_moves_docked_modules_and_loaded_charges_to_the_hangar()
+    {
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var ship = await rig.AddAsync(Ibis, Rig.Character, Rig.Station, singleton: true);
+        var module = await rig.AddAsync(CivilianMiner, Rig.Character, ship, flag: HighSlot, singleton: true);
+        var charge = await rig.AddAsync(Antimatter, Rig.Character, ship, flag: HighSlot, quantity: 8);
+        var cargo = await rig.AddAsync(Antimatter, Rig.Character, ship, flag: CharacterShips.CargoFlag, quantity: 2);
+        var session = Rig.Session();
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
+
+        Assert.Equal(PyNone.Instance, await rig.CallAsync(session, "StripFitting", inventory));
+        foreach (var id in new[] { module, charge })
+        {
+            var item = (await rig.Items.GetAsync(id))!;
+            Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (item.LocationId, item.Flag));
+        }
+        Assert.Equal(ship, (await rig.Items.GetAsync(cargo))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task Fitting_counts_stacks_already_aboard_and_cargo_committed_by_an_earlier_leg()
+    {
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var ship = await rig.AddAsync(Ibis, Rig.Character, Rig.Station, singleton: true);
+        var aboard = await rig.AddAsync(Antimatter, Rig.Character, ship, flag: CharacterShips.CargoFlag, quantity: 3);
+        var source = await rig.AddAsync(Antimatter, Rig.Character, Rig.Station, quantity: 20);
+        var session = Rig.Session();
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
+        var wanted = Map((new PyInt(Antimatter), new PyInt(10)));
+
+        var reply = Assert.IsType<PyList>(await FitAsync(rig, session, ship, inventory,
+            Map((new PyInt(Antimatter), Set(new PyLong(source)))), Map(), wanted, wanted, true));
+
+        Assert.Empty(reply.Items);
+        Assert.Equal(3, (await rig.Items.GetAsync(aboard))!.Quantity);
+        Assert.Equal(13, (await rig.Items.GetAsync(source))!.Quantity);
+    }
+
     private static async Task<PyValue> FitAsync(Rig rig, ClientSession session, long ship, string inventory, PyDict itemsByType, PyDict modules, PyDict bays, PyDict cargo, bool fitRigs, PyDict? fighters = null)
     {
         var hull = (await rig.Items.GetAsync(ship))!.TypeId;

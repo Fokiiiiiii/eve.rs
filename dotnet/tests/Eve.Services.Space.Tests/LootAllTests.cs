@@ -47,6 +47,40 @@ public class LootAllTests
         f.Rig.Containers.MoveAllAsync(f.Session, ids, f.Can, f.Character.ShipId, CancellationToken.None);
 
     [PgFact]
+    public async Task MultiAdd_moves_multiple_stacks_from_the_ammunition_hold_to_cargo_in_space()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var first = (await rig.Ships.GrantAsync(character.CharacterId, 230, 10, singleton: false))!.Single().After;
+        var second = (await rig.Ships.GrantAsync(character.CharacterId, 231, 20, singleton: false))!.Single().After;
+        const int ammunitionHold = 143;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            foreach (var stack in new[] { first, second })
+                await rig.Items.MoveAsync(connection, transaction, stack.Id, character.ShipId, ammunitionHold);
+            await transaction.CommitAsync();
+        }
+        var session = await rig.SessionAsync(character);
+        var ship = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", ship, InventoryWire.Id(character.ShipId), PyBool.False);
+        await rig.BindBeyonceAsync(session);
+        var inventory = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [InventoryWire.Id(character.ShipId)]));
+        Events.Of(session);
+
+        Assert.Equal(PyBool.True, await rig.InventoryCallAsync(session, "MultiAdd", inventory,
+            [new PyList([InventoryWire.Id(first.Id), InventoryWire.Id(second.Id)]), InventoryWire.Id(character.ShipId)],
+            Py.Dict(("flag", new PyInt(ItemFlags.Cargo)))));
+
+        foreach (var stack in new[] { first, second })
+        {
+            var item = (await rig.Items.GetAsync(stack.Id))!;
+            Assert.Equal((character.ShipId, ItemFlags.Cargo, stack.Quantity), (item.LocationId, item.Flag, item.Quantity));
+        }
+        Assert.Equal(2, Events.Of(session).Count(e => e.Name == "OnItemChange"));
+    }
+
+    [PgFact]
     public async Task Loot_all_of_one_stack_uses_Add_on_the_same_ship_inventory_after_undocking()
     {
         await using var rig = await Rig.CreateAsync();
@@ -292,6 +326,36 @@ public class LootAllTests
         Assert.True(await MoveAll(f.Second));
         Assert.Equal(f.Character.ShipId, (await rig.Items.GetAsync(f.Second))!.LocationId);
         Assert.Equal(new[] { character, character }, synced);
+    }
+
+    [PgFact]
+    public async Task Abandon_all_releases_near_and_far_loot_without_extending_the_range_for_taking_it()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var f = await WithACanAsync(rig);
+        var near = (await rig.Items.GetAsync(f.Can))!;
+        var rights = (await rig.SpaceItems.GetAsync(near.Id))!;
+        long far;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            far = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(near.TypeId, near.OwnerId, near.LocationId, near.Flag, 1, true));
+            await transaction.CommitAsync();
+        }
+        await rig.SpaceItems.SaveAsync(rights with { ItemId = far });
+        rig.Sim.MeasureForItem = id => id == far ? 10_000 : 1000;
+
+        await rig.Containers.AbandonLootAsync(f.Session, [near.Id, far], CancellationToken.None);
+
+        foreach (var id in new[] { near.Id, far })
+        {
+            var abandoned = (await rig.SpaceItems.GetAsync(id))!;
+            Assert.Equal((0L, 0L), (abandoned.CharacterId, abandoned.CorporationId));
+        }
+        Assert.Equal("TargetTooFar", UserError(await Assert.ThrowsAsync<MachoWrappedException>(
+            () => rig.Containers.OpenAsync(f.Session, far, CancellationToken.None))).Name);
+        Assert.Equal(near.Id, (await rig.Items.GetAsync(f.First))!.LocationId);
     }
 
     [PgFact]

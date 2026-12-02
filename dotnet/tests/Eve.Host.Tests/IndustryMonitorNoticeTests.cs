@@ -20,10 +20,10 @@ public sealed class IndustryMonitorNoticeTests
     private sealed class InventoryMutationService(Action<long> mutate) : IService
     {
         public string Name => "invbroker";
-        public bool HasMethod(string method) => method == "Add";
+        public bool HasMethod(string method) => method is "Add" or "StripFitting";
         public ValueTask<PyValue> CallAsync(ServiceCall call)
         {
-            var quantity = Assert.IsType<PyInt>(call.Arg(0)).Value;
+            var quantity = call.Method == "StripFitting" ? 8 : Assert.IsType<PyInt>(call.Arg(0)).Value;
             mutate(quantity);
             call.Session.SendNotification("OnItemChange", "clientID", new PyInt(44), new PyDict([]), PyNone.Instance);
             return ValueTask.FromResult<PyValue>(new PyInt(44));
@@ -324,8 +324,10 @@ public sealed class IndustryMonitorNoticeTests
         Assert.Empty(Assert.IsType<PyDict>(revokedNotice.Args[1]).Entries);
     }
 
-    [Fact]
-    public async Task Host_inventory_dispatch_publishes_changed_materials_once_after_item_change_and_isolates_sessions()
+    [Theory]
+    [InlineData("Add")]
+    [InlineData("StripFitting")]
+    public async Task Host_inventory_dispatch_publishes_changed_materials_once_after_item_change_and_isolates_sessions(string method)
     {
         var quantities = new Dictionary<long, long> { [900] = 5, [901] = 7 };
         var monitors = new IndustryMonitorRpcService(availableMaterials: (request, _) =>
@@ -348,7 +350,8 @@ public sealed class IndustryMonitorNoticeTests
         capture1.Clear();
         capture2.Clear();
 
-        Assert.True(await dispatcher.DispatchAsync(Request(3, "invbroker", "Add", new PyInt(8)), session1));
+        PyValue[] args = method == "Add" ? [new PyInt(8)] : [];
+        Assert.True(await dispatcher.DispatchAsync(Request(3, "invbroker", method, args), session1));
 
         var notices = capture1.Packets.Where(IsNotification).Select(Notification).ToArray();
         Assert.Equal(["OnItemChange", "OnIndustryMaterials"], notices.Select(notice => notice.Name));
@@ -361,7 +364,7 @@ public sealed class IndustryMonitorNoticeTests
         Assert.DoesNotContain(capture2.Packets, IsNotification);
 
         capture1.Clear();
-        await dispatcher.DispatchAsync(Request(4, "invbroker", "Add", new PyInt(8)), session1);
+        await dispatcher.DispatchAsync(Request(4, "invbroker", method, args), session1);
         Assert.Equal(["OnItemChange"], capture1.Packets.Where(IsNotification).Select(packet => Notification(packet).Name));
         Assert.DoesNotContain(capture2.Packets, IsNotification);
     }

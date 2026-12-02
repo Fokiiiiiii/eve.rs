@@ -1908,6 +1908,20 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
 
         if (space is not null && space.IsInSpace(call.Session))
         {
+            if (context.Kind == Kind.Ship && flag == CharacterShips.ShipMaintenanceBayFlag && source == context.ItemId
+                && call.Session.GetInt("shipid") == context.ItemId && call.Session.CharacterId is { } pilot)
+            {
+                switch (await ships.MoveAllInSpaceAsync(pilot, ids, source, (int)flag, call.Cancellation, quantity, betweenHolds: true))
+                {
+                    case ShipChanged changed:
+                        ShipNotifications.Send(call.Session, pilot, changed, DogmaRow, Py.FileTimeFromUnixMs(nowUnixMs()));
+                        return PyBool.True;
+                    case ShipRefused refused:
+                        throw ShipErrors.Of(refused, statics);
+                    default:
+                        throw MachoErrors.ThrowUserError("FakeItemNotFound");
+                }
+            }
             if (context.Kind == Kind.FleetHangar)
             {
                 if (source != call.Session.GetInt("shipid") || flag != CharacterShips.FleetHangarFlag) return None;

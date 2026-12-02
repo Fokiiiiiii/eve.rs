@@ -415,7 +415,7 @@ public sealed class RepairServiceTests
     }
 
     [RepairPgFact]
-    public async Task An_item_with_no_price_is_refused_rather_than_repaired_for_nothing()
+    public async Task An_item_with_no_market_price_is_charged_at_its_base_price_rather_than_repaired_for_nothing()
     {
         await using var rig = await RepairRig.CreateAsync();
         await rig.OpenWalletAsync(RepairRig.Character, 1000m);
@@ -425,7 +425,7 @@ public sealed class RepairServiceTests
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             CallShop(rig.Service(), Session(RepairRig.Character, RepairRig.Station), RepairRig.Station, "RepairItemsInStation", Ids(ship), PyNone.Instance));
 
-        Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
+        Assert.Equal("NotEnoughMoney", refused.Error.UserErrorMessage);
         Assert.Equal(Damaged, await rig.Modules.ShipConditionAsync(ship));
     }
 }

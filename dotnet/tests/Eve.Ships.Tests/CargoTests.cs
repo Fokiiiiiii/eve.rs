@@ -15,6 +15,35 @@ public class CargoTests
     private static Task<ShipOutcome> IntoHoldAsync(Rig rig, Created c, long stack, long? quantity) =>
         rig.Ships.MoveAsync(c.CharacterId, stack, Rig.Station, c.ShipId, CharacterShips.CargoFlag, quantity);
 
+    [Fact]
+    public void A_packaged_stack_uses_the_sde_volume_but_an_assembled_item_uses_its_full_volume()
+    {
+        var item = new Item(1, 100001, 2, 3, ItemFlags.Hangar, 2, false, null);
+
+        Assert.Equal(2_000d, ItemVolumes.Of(item, 800, 4_000, packagedVolume: 1_000));
+        Assert.Equal(4_000d, ItemVolumes.Of(item with { Singleton = true }, 800, 4_000, packagedVolume: 1_000));
+    }
+
+    [PgFact]
+    public async Task A_packaged_module_fits_when_only_its_packaged_volume_fits()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync(shipTypeId: 648);
+        var room = Assert.NotNull(await rig.Ships.RoomAsync(c.CharacterId, c.ShipId, CharacterShips.CargoFlag));
+        var fill = await StackAsync(rig, c, Tritanium, checked((long)Math.Round((room.Capacity - room.Used - 2_000) * 100)));
+        Assert.IsType<ShipChanged>(await IntoHoldAsync(rig, c, fill, null));
+        const int moduleType = 97710;
+        var packaged = await StackAsync(rig, c, moduleType, 1);
+        var assembled = await rig.GiveAsync(c.CharacterId, moduleType);
+
+        Assert.IsType<ShipChanged>(await IntoHoldAsync(rig, c, packaged, null));
+        var refused = Assert.IsType<ShipRefused>(await IntoHoldAsync(rig, c, assembled, null));
+
+        Assert.Equal(ShipRefusal.NotEnoughCargoSpace, refused.Reason);
+        Assert.Equal(4_000d, refused.Volume);
+        Assert.Equal(1_000d, Math.Round(refused.Available, 6));
+    }
+
     [PgFact]
     public async Task A_whole_stack_goes_into_the_hold_as_it_is_and_the_client_is_told_where_it_came_from()
     {

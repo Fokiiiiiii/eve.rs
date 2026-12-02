@@ -43,7 +43,7 @@ internal sealed partial class CharacterServicesComposition
         itemMutations = new Eve.Inventory.Mutation.ItemMutationService(
             source, items, items.Mutations, await Eve.Inventory.Mutation.MutatorCatalog.LoadAsync(sde), dogma, new BusItemMutationEvents(foundations.Events), now);
         learningBonus = new PilotLearningBonus(dogma, characters, items, skills, now);
-        expertSystems = new ExpertSystems(ExpertSystemCatalog.LoadEmbedded(), new PgExpertSystemStore(source, skillsSchema), now);
+        expertSystems = new ExpertSystems(await ExpertSystemCatalog.LoadAsync(sde), new PgExpertSystemStore(source, skillsSchema), now);
         training = new CharacterTraining(
             source, skillCatalog, skills, new PgTrainingStore(source, skillsSchema),
             new TrainingSettings

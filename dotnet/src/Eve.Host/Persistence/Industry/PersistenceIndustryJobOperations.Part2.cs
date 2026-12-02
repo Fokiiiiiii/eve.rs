@@ -63,7 +63,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         IReadOnlyList<Material> Materials,
         IReadOnlyList<Product> Products,
         IReadOnlyList<SkillRequirement> Skills,
-        int MaxProductionLimit);
+        int MaxProductionLimit,
+        JsonElement Blueprint);
 
     private sealed record PreparedInstall(
         ActivityRecipe Recipe,
@@ -475,25 +476,26 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         ActivityRecipe recipe,
         CancellationToken cancellationToken)
     {
-        async Task<double> Value(int typeId, int activityId) =>
-            await ReadEstimatedValueAsync(typeId, activityId, new HashSet<int>(), cancellationToken);
+        Task<double> Value(int typeId, int activityId, JsonElement? loadedBlueprint) =>
+            ReadEstimatedValueAsync(typeId, activityId, loadedBlueprint,
+                (ids, token) => _sde.ReadAsync("blueprints", ids, token), _adjustedPrices.GetAsync, cancellationToken);
         switch (job.ActivityId)
         {
             case ManufacturingActivity:
-                return await Value(job.BlueprintTypeId, ManufacturingActivity) * job.Runs;
+                return await Value(job.BlueprintTypeId, ManufacturingActivity, recipe.Blueprint) * job.Runs;
             case TimeResearchActivity:
             case MaterialResearchActivity:
                 var level = job.ActivityId == MaterialResearchActivity
                     ? blueprint.MaterialEfficiency
                     : blueprint.TimeEfficiency / IR.StepTimeEfficiency;
                 var ratio = IR.ResearchJobSeconds(recipe.TimeSeconds, level, job.Runs) / recipe.TimeSeconds;
-                return await Value(job.BlueprintTypeId, ManufacturingActivity) * IR.CostPercentage * ratio;
+                return await Value(job.BlueprintTypeId, ManufacturingActivity, recipe.Blueprint) * IR.CostPercentage * ratio;
             case CopyingActivity:
-                return await Value(job.BlueprintTypeId, ManufacturingActivity) * IR.CostPercentage * job.LicensedRuns * job.Runs;
+                return await Value(job.BlueprintTypeId, ManufacturingActivity, recipe.Blueprint) * IR.CostPercentage * job.LicensedRuns * job.Runs;
             case InventionActivity:
-                return await Value(products[0].TypeId, ManufacturingActivity) * IR.CostPercentage * job.Runs;
+                return await Value(products[0].TypeId, ManufacturingActivity, null) * IR.CostPercentage * job.Runs;
             case ReactionActivity:
-                return await Value(job.BlueprintTypeId, ReactionActivity) * job.Runs;
+                return await Value(job.BlueprintTypeId, ReactionActivity, recipe.Blueprint) * job.Runs;
             default:
                 throw InvalidJob();
         }

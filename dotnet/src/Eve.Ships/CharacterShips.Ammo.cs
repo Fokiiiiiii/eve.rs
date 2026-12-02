@@ -598,7 +598,7 @@ public sealed partial class CharacterShips
             {
                 var units = quantity is > 0 ? Math.Min(quantity.Value, charge.Quantity) : charge.Quantity;
                 return statics.Type(charge.TypeId) is { } type
-                    ? ItemVolumes.Of(charge with { Quantity = charge.Singleton ? charge.Quantity : units }, type.GroupId, ItemVolumeOf(type))
+                    ? ItemVolumes.Of(charge with { Quantity = charge.Singleton ? charge.Quantity : units }, type.GroupId, ItemVolumeOf(type), type.PackagedVolume)
                     : 0;
             });
             if (required > Math.Max(0, capacity - used) + RoomTolerance)

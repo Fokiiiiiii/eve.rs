@@ -110,7 +110,7 @@ public sealed partial class CharacterShips
 
         var room = await RoomAsync(characterId, shipId, FighterBayFlag, cancellationToken);
         var free = room?.Free ?? 0;
-        var required = ItemVolumes.Of(fighter, squadron.GroupId, ItemVolumeOf(squadron));
+        var required = ItemVolumes.Of(fighter, squadron.GroupId, ItemVolumeOf(squadron), squadron.PackagedVolume);
         if (required > free + RoomTolerance)
         {
             return new(FighterMoveRefusal.BayFull, null, Math.Round(free, 6), Math.Round(required, 6));
@@ -237,7 +237,7 @@ public sealed partial class CharacterShips
         {
             var room = await RoomAsync(characterId, shipId, FighterBayFlag, cancellationToken);
             var free = room?.Free ?? 0;
-            var required = ItemVolumes.Of(fighter, squadron.GroupId, ItemVolumeOf(squadron));
+            var required = ItemVolumes.Of(fighter, squadron.GroupId, ItemVolumeOf(squadron), squadron.PackagedVolume);
             if (required > free + RoomTolerance)
             {
                 return new(FighterMoveRefusal.BayFull, null, Math.Round(free, 6), Math.Round(required, 6));

@@ -1,6 +1,7 @@
 //! Usage: eve-sde ensure|info|load|verify ...
 //! `EVE_SDE_CACHE` sets the default cache; `EVE_SDE_BASE_URL` overrides the SDE host.
 //! `--missions` loads the mission subset into `sde_mission`.
+//! `--with-missions` prepares both schemas for a server start and prints the simulation's SDE directory.
 //! `--reference` uses the recording's build in a separate cache and, with PostgreSQL, in `sde_reference`.
 
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ type Failure = Box<dyn std::error::Error>;
 fn usage() -> ExitCode {
     eprintln!(
         "usage: eve-sde ensure [--build N|latest] [--cache DIR] [--pg URL] [--source URL]... [--archive FILE] \
-         [--sha256 HEX|skip] [--keep-archive] [--missions|--reference]\n       \
+         [--sha256 HEX|skip] [--keep-archive] [--missions|--with-missions|--reference]\n       \
          eve-sde info <dir> | load <dir> --pg <url> | verify <dir> --pg <url>"
     );
     ExitCode::from(2)
@@ -36,7 +37,11 @@ fn values<'a>(args: &'a [String], flag: &str) -> Vec<&'a String> {
 
 fn ensure_command(args: &[String]) -> Result<ExitCode, Failure> {
     let missions = args.iter().any(|arg| arg == "--missions");
+    let with_missions = args.iter().any(|arg| arg == "--with-missions");
     let reference = args.iter().any(|arg| arg == "--reference");
+    if with_missions && (missions || reference) {
+        return Err("--with-missions cannot be combined with --missions or --reference".into());
+    }
     if reference && (missions || value(args, "--build").is_some()) {
         return Err("--reference cannot be combined with --missions or --build".into());
     }
@@ -95,6 +100,9 @@ fn ensure_command(args: &[String]) -> Result<ExitCode, Failure> {
             "--missions needs --pg: the mission tables are loaded and the build is then discarded".into()
         );
     }
+    if with_missions && url.is_none() {
+        return Err("--with-missions needs --pg or EVE_PG_URL".into());
+    }
     let dir = match url {
         Some(url) => {
             let mut client = Client::connect(&url, NoTls)?;
@@ -104,20 +112,30 @@ fn ensure_command(args: &[String]) -> Result<ExitCode, Failure> {
                 let schema = if reference { "sde_reference" } else { load::DEFAULT_SCHEMA };
                 (ensure::ensure_loaded_into(&mut client, &options, schema)?, schema)
             };
-            match outcome {
-                Outcome::AlreadyLoaded => {
-                    eprintln!("SDE build {build} is already loaded in {schema}");
-                    if !missions {
-                        // PostgreSQL and the simulator's on-disk cache can be reset independently.
-                        fetch::ensure_extracted(&options)?;
+            if outcome == Outcome::AlreadyLoaded && !missions {
+                // PostgreSQL and the simulator's on-disk cache can be reset independently.
+                fetch::ensure_extracted(&options)?;
+            }
+            report(outcome, build, schema);
+            if with_missions {
+                let mission = fetch::mission_pinned()?;
+                let mission_options = if mission.build == build {
+                    options.clone()
+                } else {
+                    FetchOptions {
+                        build: mission.build,
+                        cache_dir: options.cache_dir.clone(),
+                        sources: match &base {
+                            Some(base) => vec![fetch::official_url(base, mission.build)],
+                            None => mission.sources,
+                        },
+                        expect: mission.sha256.map_or(Expect::Unchecked, Expect::Sha256),
+                        archive: None,
+                        keep_archive: options.keep_archive,
                     }
-                }
-                Outcome::Loaded { origin, tables, records } => {
-                    eprintln!(
-                        "loaded SDE build {build} into {schema} ({}): {tables} tables, {records} records",
-                        describe(&origin)
-                    );
-                }
+                };
+                let outcome = ensure::ensure_missions(&mut client, &mission_options)?;
+                report(outcome, mission_options.build, ensure::MISSION_SCHEMA);
             }
             options.cache_dir.join(fetch::archive_name(build))
         }
@@ -131,6 +149,16 @@ fn ensure_command(args: &[String]) -> Result<ExitCode, Failure> {
         println!("{}", dir.display());
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn report(outcome: Outcome, build: u64, schema: &str) {
+    match outcome {
+        Outcome::AlreadyLoaded => eprintln!("SDE build {build} is already loaded in {schema}"),
+        Outcome::Loaded { origin, tables, records } => eprintln!(
+            "loaded SDE build {build} into {schema} ({}): {tables} tables, {records} records",
+            describe(&origin)
+        ),
+    }
 }
 
 fn describe(origin: &Origin) -> String {

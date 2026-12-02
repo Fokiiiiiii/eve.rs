@@ -232,15 +232,12 @@ try {
         $sde = Join-Path $releaseDir ('eve-sde' + $exeSuffix)
         if ($ReferenceSde) {
             $pin = (Get-Content -Raw -LiteralPath 'sde/lock.json' | ConvertFrom-Json).referencePinned
-            $referenceDir = & $sde ensure --build $pin --cache '.cache/sde-reference' --pg $env:EVE_PG_URL
-            if ($LASTEXITCODE -ne 0 -or -not $referenceDir) { throw 'Reference SDE loading failed.' }
-            $env:EVE_SDE_DIR = (Resolve-Path -LiteralPath $referenceDir).Path
-            & $sde ensure --missions --pg $env:EVE_PG_URL
-            if ($LASTEXITCODE -ne 0) { throw 'Mission data loading failed.' }
+            $sdeDir = & $sde ensure --with-missions --build $pin --cache '.cache/sde-reference' --pg $env:EVE_PG_URL
         } else {
-            & $sde ensure --pg $env:EVE_PG_URL
-            if ($LASTEXITCODE -ne 0) { throw 'eve-sde ensure failed' }
+            $sdeDir = & $sde ensure --with-missions --pg $env:EVE_PG_URL
         }
+        if ($LASTEXITCODE -ne 0 -or -not $sdeDir) { throw 'eve-sde ensure failed' }
+        $env:EVE_SDE_DIR = (Resolve-Path -LiteralPath $sdeDir).Path
     }
     finally { Pop-Location }
 

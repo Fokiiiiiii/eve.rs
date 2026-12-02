@@ -1,5 +1,8 @@
 using Eve.Dogma;
+using Eve.Data;
+using Eve.Sde;
 using Eve.Services.Slash;
+using Npgsql;
 
 namespace Eve.Services.Dogma.Tests;
 
@@ -50,6 +53,58 @@ public class DogmaUpdateCommandTests
 
         Assert.Equal("Dogma reloaded from the SDE: 12 attributes, 3 effects.", reply);
         Assert.Equal(1001, refreshedCharacter);
+    }
+
+    [PgFact]
+    public async Task Dogma_update_changes_the_buff_definition_and_launcher_groups_used_after_reload()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Rig.Url!));
+        var schema = $"dogma_reload_{Guid.NewGuid():N}";
+        await using var create = source.CreateCommand($"CREATE SCHEMA {schema}");
+        await create.ExecuteNonQueryAsync();
+        try
+        {
+            foreach (var table in new[] { "dogmaAttributes", "dogmaEffects", "groups", "categories", "factions",
+                "types", "typeDogma", "dbuffCollections", "typeLists" })
+            {
+                await using var setup = source.CreateCommand($"""CREATE TABLE {schema}."{table}" (ord bigint GENERATED ALWAYS AS IDENTITY, key text, doc jsonb)""");
+                await setup.ExecuteNonQueryAsync();
+            }
+            await using var insert = source.CreateCommand($$"""
+                INSERT INTO {{schema}}."dbuffCollections" (key, doc) VALUES
+                    ('1', '{"operationName":"PostPercent","itemModifiers":[{"dogmaAttributeID":4}]}');
+                INSERT INTO {{schema}}."dogmaEffects" (key, doc) VALUES
+                    ('9001', '{"name":"useMissiles"}'), ('9002', '{"name":"missileLaunching"}');
+                INSERT INTO {{schema}}."groups" (key, doc) VALUES
+                    ('11', '{"categoryID":7}'), ('12', '{"categoryID":8}');
+                INSERT INTO {{schema}}."types" (key, doc) VALUES
+                    ('101', '{"groupID":11}'), ('102', '{"groupID":12}');
+                INSERT INTO {{schema}}."typeDogma" (key, doc) VALUES
+                    ('101', '{"dogmaEffects":[{"effectID":9001}],"dogmaAttributes":[{"attributeID":604,"value":12}]}'),
+                    ('102', '{"dogmaEffects":[{"effectID":9002,"isDefault":true}]}');
+                """);
+            await insert.ExecuteNonQueryAsync();
+            var statics = await DogmaStatic.LoadAsync(new SdeReader(source, schema));
+            Assert.Equal(4, Assert.Single(statics.BuffCollections[1].ModifiersFor(10)).ModifiedAttributeId);
+            Assert.Contains(11, statics.MissileLauncherGroups);
+
+            await using var update = source.CreateCommand($$"""
+                UPDATE {{schema}}."dbuffCollections" SET doc =
+                    '{"operationName":"PostPercent","itemModifiers":[{"dogmaAttributeID":38}]}' WHERE key = '1';
+                DELETE FROM {{schema}}."typeDogma" WHERE key = '101';
+                """);
+            await update.ExecuteNonQueryAsync();
+            var reply = await new DogmaUpdateCommands(statics).RunAsync(Rig.Session(null), CancellationToken.None);
+
+            Assert.StartsWith("Dogma reloaded from the SDE:", reply);
+            Assert.Equal(38, Assert.Single(statics.BuffCollections[1].ModifiersFor(10)).ModifiedAttributeId);
+            Assert.Empty(statics.MissileLauncherGroups);
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
     }
 
     [Fact]

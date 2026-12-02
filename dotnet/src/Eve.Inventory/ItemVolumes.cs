@@ -2,7 +2,7 @@ namespace Eve.Inventory;
 
 /// <summary>
 /// How much room an item takes in a hold. An assembled item (a ship, a fitted module) takes the volume of its type; a packaged one (a stack of goods) takes what the
-/// client's <c>inventorycommon.const</c> says for its group or type, and the type's own volume where it says nothing. A port, as it is, of
+/// client's <c>inventorycommon.const</c> says for its group or type, then the SDE's packaged or assembled volume. A port of
 /// <c>getInventoryItemUnitVolume</c> of EVE.js (ADR 0009), which mirrors those tables.
 /// </summary>
 public static class ItemVolumes
@@ -291,14 +291,16 @@ public static class ItemVolumes
     };
 
     /// <summary>The volume of one unit of a type once it is packaged.</summary>
-    public static double Packaged(int typeId, int groupId, double volume) =>
-        PackagedByType.TryGetValue(typeId, out var byType) ? byType : PackagedByGroup.TryGetValue(groupId, out var byGroup) ? byGroup : volume;
+    public static double Packaged(int typeId, int groupId, double volume, double? packagedVolume = null) =>
+        PackagedByType.TryGetValue(typeId, out var byType) ? byType :
+        PackagedByGroup.TryGetValue(groupId, out var byGroup) ? byGroup : packagedVolume ?? volume;
 
     /// <summary>The volume of one unit of an item: of its type when it is assembled (a singleton), packaged otherwise.</summary>
-    public static double Unit(int typeId, int groupId, bool singleton, double volume) => singleton ? volume : Packaged(typeId, groupId, volume);
+    public static double Unit(int typeId, int groupId, bool singleton, double volume, double? packagedVolume = null) =>
+        singleton ? volume : Packaged(typeId, groupId, volume, packagedVolume);
 
     /// <summary>The volume of an inventory item, including a plastic wrap's encoded contents volume.</summary>
-    public static double Of(Item item, int groupId, double typeVolume)
+    public static double Of(Item item, int groupId, double typeVolume, double? packagedVolume = null)
     {
         if (item.Singleton && item.TypeId == PlasticWrapTypeId)
         {
@@ -309,6 +311,6 @@ public static class ItemVolumes
             }
             return encodedVolume;
         }
-        return Unit(item.TypeId, groupId, item.Singleton, typeVolume) * (item.Singleton ? 1 : Math.Max(0, item.Quantity));
+        return Unit(item.TypeId, groupId, item.Singleton, typeVolume, packagedVolume) * (item.Singleton ? 1 : Math.Max(0, item.Quantity));
     }
 }

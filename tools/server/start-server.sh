@@ -160,7 +160,10 @@ if [ "$(psql "$ADMIN_URL" -tAc "select 1 from pg_database where datname = '$DB_N
 fi
 
 echo "==> loading the static data (eve-sde ensure; the pinned build is downloaded on the first start)"
-(cd "$HERE" && "$RELEASE/eve-sde" ensure --pg "$EVE_PG_URL")
+sde_dir="$(cd "$HERE" && "$RELEASE/eve-sde" ensure --with-missions --pg "$EVE_PG_URL")"
+[[ -n "$sde_dir" ]] || { echo 'error: eve-sde did not return the active build directory' >&2; exit 1; }
+EVE_SDE_DIR="$(cd "$HERE" && cd "$sde_dir" && pwd -P)"
+export EVE_SDE_DIR
 
 # Start order: simulation, host (it runs the migrations), front. Each is waited for before the next.
 mkdir -p "$LOG"

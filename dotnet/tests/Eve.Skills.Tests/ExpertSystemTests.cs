@@ -33,6 +33,32 @@ public class ExpertSystemTests
     }
 
     [Fact]
+    public void The_sde_catalogue_enables_new_systems_and_uses_updated_grants()
+    {
+        const int newSystem = 10001, existingSystem = 10002, retiredSystem = 10003;
+        using var fresh = System.Text.Json.JsonDocument.Parse("""
+            {"durationDays":7,"hidden":false,"retired":false,"skillsGranted":[{"typeID":3450,"level":3}]}
+            """);
+        using var updated = System.Text.Json.JsonDocument.Parse("""
+            {"durationDays":3,"hidden":false,"retired":false,"skillsGranted":[{"typeID":13278,"level":4}]}
+            """);
+        using var retired = System.Text.Json.JsonDocument.Parse("""
+            {"durationDays":1,"hidden":false,"retired":true,"skillsGranted":[]}
+            """);
+        var catalog = ExpertSystemCatalog.FromSdeRows(
+            [new(newSystem, fresh.RootElement), new(existingSystem, updated.RootElement), new(retiredSystem, retired.RootElement)],
+            new Dictionary<long, string> { [newSystem] = "New System" });
+
+        var system = Assert.IsType<ExpertSystemType>(catalog.Get(newSystem));
+        Assert.Equal(("New System", 7), (system.Name, system.DurationDays));
+        Assert.Null(ExpertSystemRules.RefusalOf(catalog, system, [], Now));
+        Assert.NotNull(ExpertSystemRules.RefusalOf(catalog, catalog.Get(retiredSystem), [], Now));
+        var grants = ExpertSystemRules.GrantsOf(catalog, [Installed(newSystem, Now + Day), Installed(existingSystem, Now + Day)], Now);
+        Assert.Equal((3, 4), (grants[Afterburner], grants[Archaeology]));
+        Assert.Equal((3, 30), (catalog.MaxInstallations, catalog.TopUpWindowDays));
+    }
+
+    [Fact]
     public void Systems_granting_one_skill_give_its_highest_level_and_a_lapsed_system_gives_nothing()
     {
         var grants = ExpertSystemRules.GrantsOf(Catalog,

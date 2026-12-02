@@ -221,7 +221,8 @@ impl World {
             .keys()
             .filter_map(|type_id| i32::try_from(*type_id).ok().map(|type_id| (type_id, false)))
             .collect();
-        let capital_attribute_needle = format!(r#""attributeID": {ATTRIBUTE_IS_CAPITAL_SIZE}"#);
+        // Filter on the integer token's digits only; the JSON check below verifies the field and value.
+        let capital_attribute_needle = ATTRIBUTE_IS_CAPITAL_SIZE.to_string();
         sde.scan("typeDogma", Some(&capital_attribute_needle), |key, record| {
             let is_capital_size =
                 record.get("dogmaAttributes").and_then(Value::as_array).is_some_and(|attributes| {
@@ -469,12 +470,12 @@ impl WorldIndex {
 mod tests {
     use super::*;
 
-    fn load_fixture(label: &str, types: &str, groups: &str) -> (World, Sde) {
+    fn load_fixture(label: &str, types: &str, groups: &str, dogma: &str) -> (World, Sde) {
         let directory = std::env::temp_dir().join(format!("eve-space-world-{label}-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let tables = [
             ("types", types),
-            ("typeDogma", ""),
+            ("typeDogma", dogma),
             ("groups", groups),
             ("mapConstellations", ""),
             ("mapRegions", ""),
@@ -507,7 +508,7 @@ mod tests {
 
     #[test]
     fn systems_can_be_opened_after_the_static_body_files_are_removed() {
-        let (world, _) = load_fixture("index", "", "");
+        let (world, _) = load_fixture("index", "", "", "");
         for (system_id, star_id, radius) in [(30_000_001, 11, 10.0), (30_000_002, 22, 20.0)] {
             let system = world.system(system_id).unwrap();
             assert_eq!(system.bodies.len(), 1);
@@ -528,6 +529,7 @@ mod tests {
 {"_key":20,"groupID":2,"name":{"en":" Sample Wreck "},"graphicID":5}"#,
             r#"{"_key":1,"categoryID":7}
 {"_key":2,"name":{"en":"Wreck"}}"#,
+            "",
         );
         assert_eq!((sde.read_count("types"), sde.read_count("groups")), (1, 1));
         let system = world.system(30_000_001).unwrap();
@@ -536,6 +538,22 @@ mod tests {
         assert_eq!(world.field_capital_size_by_type.get(&15), Some(&false));
         let wreck = world.wreck_catalog().resolve_ship_wreck_type(10).unwrap();
         assert_eq!((wreck.type_id, wreck.name.as_str(), wreck.graphic_id), (20, "Sample Wreck", Some(5)));
+    }
+
+    #[test]
+    fn field_capital_size_is_independent_of_json_spacing() {
+        let (world, _) = load_fixture(
+            "capital",
+            r#"{"_key":10,"groupID":1}
+{"_key":11,"groupID":1}
+{"_key":12,"groupID":1}"#,
+            r#"{"_key":1,"categoryID":6}"#,
+            r#"{"_key":10,"dogmaAttributes":[{"attributeID": 1785,"value": 1}]}
+{"_key":11,"dogmaAttributes":[{"attributeID":1785,"value":1}]}
+{"_key":12,"dogmaAttributes":[{"attributeID":17850,"value":1},{"attributeID":1785,"value":0}]}"#,
+        );
+        let sizes = world.field_capital_size_by_type();
+        assert_eq!((sizes[&10], sizes[&11], sizes[&12]), (true, true, false));
     }
 
     fn world_with(systems: &[(i64, &str)]) -> World {

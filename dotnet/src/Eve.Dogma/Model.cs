@@ -112,6 +112,9 @@ public sealed record AttributeDef(int Id, string Name, double DefaultValue, bool
 /// <summary>A type as dogma sees it: its attributes and the effects it has.</summary>
 public sealed record TypeDef(int TypeId, int GroupId, int CategoryId, IReadOnlyDictionary<int, double> Attributes, IReadOnlyList<int> EffectIds, string Name = "", int GraphicId = 0, int RaceId = 0)
 {
+    /// <summary>The SDE's volume for one packaged unit, when supplied.</summary>
+    public double? PackagedVolume { get; init; }
+
     /// <summary>Whether the SDE publishes this type to ordinary clients.</summary>
     public bool Published { get; init; } = true;
 

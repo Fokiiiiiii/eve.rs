@@ -169,6 +169,41 @@ public sealed partial class SdeReader
         return build;
     }
 
+    /// <summary>Whether an export includes this table (some tables were added in later builds).</summary>
+    public async Task<bool> HasTableAsync(string table, CancellationToken cancellationToken = default)
+    {
+        if (!TableName().IsMatch(table))
+            throw new ArgumentException($"not a usable table name: {table}", nameof(table));
+        await using var command = _source.CreateCommand("SELECT to_regclass($1) IS NOT NULL");
+        command.Parameters.Add(new NpgsqlParameter { Value = $"{_schema}.\"{table}\"" });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    /// <summary>Type and group IDs for a set of groups and explicitly requested types.</summary>
+    public async Task<IReadOnlyDictionary<int, int>> ReadTypeGroupsAsync(
+        IEnumerable<int> groupIds, IEnumerable<int> typeIds, CancellationToken cancellationToken = default)
+    {
+        var groups = new Dictionary<int, int>();
+        await using var command = _source.CreateCommand($"""
+            SELECT key, COALESCE(doc->>'groupID', doc->>'groupId')
+            FROM {_schema}."types"
+            WHERE COALESCE(doc->>'groupID', doc->>'groupId') = ANY($1) OR key = ANY($2)
+            ORDER BY ord
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = groupIds.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { Value = typeIds.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray() });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (int.TryParse(reader.GetString(0), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var type) &&
+                type > 0 && !reader.IsDBNull(1) &&
+                int.TryParse(reader.GetString(1), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var group) &&
+                group > 0)
+                groups[type] = group;
+        }
+        return groups;
+    }
+
     /// <summary>
     /// The records of <paramref name="table"/> in file order, all of them or only those whose key is in
     /// <paramref name="keys"/>. Records whose key is not a number are skipped.

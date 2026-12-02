@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Eve.Sde;
 using Npgsql;
 
 namespace Eve.Skills;
@@ -14,10 +15,14 @@ public sealed record ExpertSystemEntry(long CharacterId, int TypeId, long Instal
 
 /// <summary>
 /// (<c>tools/DatabaseCreator/staticTables/expertSystems/data.json</c>, the client's expertsystems.jsonl), embedded as <c>expert-systems.v1.json</c>
-/// by <c>tools/dev/gen-expert-system-catalog.py</c>: the pinned SDE has no expert system table.
+/// by <c>tools/dev/gen-expert-system-catalog.py</c> for builds without the expert system table.
 /// </summary>
 public sealed class ExpertSystemCatalog(int maxInstallations, int topUpWindowDays, IEnumerable<ExpertSystemType> types)
 {
+    // Client rules in expertSystems/const.py; they do not depend on the SDE build.
+    private const int ClientMaxInstallations = 3;
+    private const int ClientTopUpWindowDays = 30;
+
     private readonly Dictionary<int, ExpertSystemType> _types = types.ToDictionary(type => type.TypeId);
 
     /// <summary>How many different expert systems a character may have installed at once.</summary>
@@ -29,6 +34,29 @@ public sealed class ExpertSystemCatalog(int maxInstallations, int topUpWindowDay
     public IReadOnlyCollection<ExpertSystemType> Types => _types.Values;
 
     public ExpertSystemType? Get(int typeId) => _types.GetValueOrDefault(typeId);
+
+    public static async Task<ExpertSystemCatalog> LoadAsync(SdeReader sde, CancellationToken cancellationToken = default)
+    {
+        if (!await sde.HasTableAsync("expertSystems", cancellationToken))
+            return LoadEmbedded();
+
+        var rows = await sde.ReadAsync("expertSystems", cancellationToken: cancellationToken);
+        var names = (await sde.ReadAsync("types", rows.Select(row => row.Key), cancellationToken))
+            .Where(row => row.Doc.TryGetProperty("name", out _))
+            .ToDictionary(row => row.Key, row => SdeReader.English(row.Doc.GetProperty("name")));
+        return FromSdeRows(rows, names);
+    }
+
+    internal static ExpertSystemCatalog FromSdeRows(IEnumerable<SdeRow> rows, IReadOnlyDictionary<long, string> names) =>
+        new(ClientMaxInstallations, ClientTopUpWindowDays, rows.Select(row => new ExpertSystemType(
+            checked((int)row.Key),
+            names.GetValueOrDefault(row.Key, ""),
+            row.Doc.GetProperty("durationDays").GetInt32(),
+            row.Doc.GetProperty("hidden").GetBoolean(),
+            row.Doc.GetProperty("retired").GetBoolean(),
+            row.Doc.GetProperty("skillsGranted").EnumerateArray()
+                .Select(grant => new SkillGrant(grant.GetProperty("typeID").GetInt32(), grant.GetProperty("level").GetInt32()))
+                .ToArray())));
 
     public static ExpertSystemCatalog LoadEmbedded()
     {

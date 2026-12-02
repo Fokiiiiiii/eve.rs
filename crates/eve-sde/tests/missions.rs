@@ -130,6 +130,33 @@ fn only_the_named_tables_are_loaded_and_the_build_records_them() {
 
 #[test]
 #[ignore = "requires EVE_PG_URL"]
+fn full_and_mission_schemas_can_be_prepared_from_one_archive() {
+    let mut client = common::connect();
+    let full_schema = scratch_schema("full_once");
+    let mission_schema = scratch_schema("mission_once");
+    drop_schema(&mut client, &full_schema);
+    drop_schema(&mut client, &mission_schema);
+    let scratch = Scratch::new("shared-build");
+    let archive = scratch.path("mission.zip");
+    let hash = mission_archive(&archive, MISSION_BUILD);
+    let mut wanted = options(&scratch, MISSION_BUILD, vec![], Expect::Sha256(hash));
+    wanted.archive = Some(archive.clone());
+
+    ensure::ensure_loaded_into(&mut client, &wanted, &full_schema).unwrap();
+    std::fs::remove_file(archive).unwrap();
+    wanted.archive = None;
+    let outcome = ensure::ensure_tables_into(&mut client, &wanted, &mission_schema, MISSION_TABLES).unwrap();
+
+    assert!(matches!(outcome, Outcome::Loaded { origin: Origin::Cached, .. }));
+    assert_eq!(ensure::loaded_build(&mut client, &full_schema).unwrap(), Some(MISSION_BUILD as i64));
+    assert_eq!(count(&mut client, &mission_schema, "missions"), 2);
+    assert!(table_exists(&mut client, &mission_schema, "skinrSlotConfigurations"));
+    drop_schema(&mut client, &mission_schema);
+    drop_schema(&mut client, &full_schema);
+}
+
+#[test]
+#[ignore = "requires EVE_PG_URL"]
 fn a_named_table_the_archive_lacks_is_an_error_and_nothing_is_loaded() {
     let mut client = common::connect();
     let schema = scratch_schema("missing");

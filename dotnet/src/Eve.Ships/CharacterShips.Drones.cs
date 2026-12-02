@@ -120,7 +120,7 @@ public sealed partial class CharacterShips
                     reserved.Add(other);
             }
         }
-        var required = ItemVolumes.Of(drone, type.GroupId, ItemVolumeOf(type));
+        var required = ItemVolumes.Of(drone, type.GroupId, ItemVolumeOf(type), type.PackagedVolume);
         var room = new Room(CapacityAttributeOf(DroneBayFlag) is { } capacityAttribute ? snapshot.World.Get(shipId, capacityAttribute) : 0,
             await VolumeOfAsync([.. bay, .. reserved], cancellationToken));
         if (required > room.Free + RoomTolerance)
@@ -214,7 +214,7 @@ public sealed partial class CharacterShips
         foreach (var drone in drones)
         {
             var type = statics.Type(drone.TypeId)!;
-            var required = ItemVolumes.Of(drone, type.GroupId, ItemVolumeOf(type));
+            var required = ItemVolumes.Of(drone, type.GroupId, ItemVolumeOf(type), type.PackagedVolume);
             if (required > room.Free + RoomTolerance)
                 continue;
 

@@ -253,7 +253,7 @@ private sealed record ShipHoldRule(
         {
             if (statics.Type(item.TypeId) is { } type)
             {
-                used += ItemVolumes.Of(item, type.GroupId, ItemVolumeOf(type));
+                used += ItemVolumes.Of(item, type.GroupId, ItemVolumeOf(type), type.PackagedVolume);
             }
         }
         return used;
@@ -688,7 +688,7 @@ private sealed record ShipHoldRule(
                 Available: Math.Max(0, room.Free), Volume: requiredShips);
         }
         var moved = item.Singleton ? item : item with { Quantity = Math.Max(1, quantity) };
-        var required = ItemVolumes.Of(moved, type.GroupId, ItemVolumeOf(type));
+        var required = ItemVolumes.Of(moved, type.GroupId, ItemVolumeOf(type), type.PackagedVolume);
         var cargoRoom = new Room(capacity, await VolumeOfAsync(contents, cancellationToken));
         if (required <= 0 || required <= cargoRoom.Free + RoomTolerance)
         {

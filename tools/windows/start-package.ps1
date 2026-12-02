@@ -194,12 +194,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "could not create database $dbName" }
     }
 
-    # The static data: a no-op when the database already holds the pinned build (the simulation reads .cache\sde here)
+    # Load both schemas and use the same full build in the simulation.
     Write-Step 'loading the static data (eve-sde ensure; the pinned build is downloaded on the first start)'
     Push-Location $root
     try {
-        & (Join-Path $binDir 'eve-sde.exe') ensure --pg $env:EVE_PG_URL
-        if ($LASTEXITCODE -ne 0) { throw 'eve-sde ensure failed' }
+        $sdeDir = & (Join-Path $binDir 'eve-sde.exe') ensure --with-missions --pg $env:EVE_PG_URL
+        if ($LASTEXITCODE -ne 0 -or -not $sdeDir) { throw 'eve-sde ensure failed' }
+        $env:EVE_SDE_DIR = (Resolve-Path -LiteralPath $sdeDir).Path
     }
     finally { Pop-Location }
 

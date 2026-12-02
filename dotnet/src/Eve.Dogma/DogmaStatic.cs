@@ -31,12 +31,14 @@ public sealed class DogmaStatic
         Dictionary<int, string> FactionNames,
         Dictionary<string, int> AttributeIdsByName,
         FrozenSet<int> AcademyTypeIds,
-        IReadOnlySet<int> CapitalShipGroups);
+        IReadOnlySet<int> CapitalShipGroups,
+        IReadOnlySet<int> MissileLauncherGroups,
+        IReadOnlyDictionary<int, BuffCollection> BuffCollections);
 
     private volatile DogmaTables _tables;
 
     public DogmaStatic(IEnumerable<AttributeDef> attributes, IEnumerable<EffectDef> effects, IEnumerable<TypeDef> types, SdeReader? sde = null, IReadOnlyDictionary<int, int>? categoryOfGroup = null, IReadOnlyDictionary<int, string>? groupNames = null, IReadOnlyDictionary<int, string>? categoryNames = null, IReadOnlyDictionary<int, string>? factionNames = null, IReadOnlySet<int>? missileLauncherGroups = null, IReadOnlySet<int>? academyTypeIds = null,
-        IReadOnlySet<int>? capitalShipGroups = null)
+        IReadOnlySet<int>? capitalShipGroups = null, IReadOnlyDictionary<int, BuffCollection>? buffCollections = null)
     {
         var typeTable = new ConcurrentDictionary<int, TypeDef>();
         foreach (var type in types)
@@ -57,9 +59,10 @@ public sealed class DogmaStatic
                 .GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase),
             academyTypeIds?.ToFrozenSet() ?? FrozenSet<int>.Empty,
-            capitalShipGroups ?? new HashSet<int>());
+            capitalShipGroups ?? new HashSet<int>(),
+            missileLauncherGroups ?? new HashSet<int>(),
+            buffCollections ?? new Dictionary<int, BuffCollection>());
         _sde = sde;
-        MissileLauncherGroups = missileLauncherGroups ?? new HashSet<int>();
     }
 
     /// <summary>
@@ -82,36 +85,38 @@ public sealed class DogmaStatic
         IReadOnlyDictionary<int, int>? categoryOfGroup = null,
         IReadOnlyDictionary<int, string>? groupNames = null)
     {
-        var categories = new Dictionary<int, int>(_tables.CategoryOfGroup);
+        var tables = _tables;
+        var categories = new Dictionary<int, int>(tables.CategoryOfGroup);
         if (categoryOfGroup is not null)
             foreach (var (groupId, categoryId) in categoryOfGroup)
                 categories[groupId] = categoryId;
-        var names = new Dictionary<int, string>(_tables.GroupNames);
+        var names = new Dictionary<int, string>(tables.GroupNames);
         if (groupNames is not null)
             foreach (var (groupId, name) in groupNames)
                 names[groupId] = name;
         return new DogmaStatic(
-            _tables.Attributes.Values,
-            _tables.Effects.Values,
-            _tables.Types.Values.Concat(types),
+            tables.Attributes.Values,
+            tables.Effects.Values,
+            tables.Types.Values.Concat(types),
             _sde,
             categories,
             names,
-            _tables.CategoryNames,
-            _tables.FactionNames,
-            MissileLauncherGroups,
-            _tables.AcademyTypeIds,
-            _tables.CapitalShipGroups);
+            tables.CategoryNames,
+            tables.FactionNames,
+            tables.MissileLauncherGroups,
+            tables.AcademyTypeIds,
+            tables.CapitalShipGroups,
+            tables.BuffCollections);
     }
 
     /// <summary>
     /// The launcher groups of the missile family (<see cref="LauncherFamilies"/>), derived from the static data when it is loaded from the SDE. Empty for a catalog
     /// built in memory without them.
     /// </summary>
-    public IReadOnlySet<int> MissileLauncherGroups { get; }
+    public IReadOnlySet<int> MissileLauncherGroups => _tables.MissileLauncherGroups;
 
     /// <summary>The timed buff collections of the static data (<c>dbuffCollections</c>), by id. Empty when the static data has none.</summary>
-    public IReadOnlyDictionary<int, BuffCollection> BuffCollections { get; init; } = new Dictionary<int, BuffCollection>();
+    public IReadOnlyDictionary<int, BuffCollection> BuffCollections => _tables.BuffCollections;
 
     public AttributeDef? Attribute(int id) => _tables.Attributes.GetValueOrDefault(id);
 
@@ -198,6 +203,9 @@ public sealed class DogmaStatic
         _tables.Types[(int)row.Key] = new TypeDef((int)row.Key, group, _tables.CategoryOfGroup.GetValueOrDefault(group), attributes, effects, name, graphic, race)
         {
             Published = IsPublished(row.Doc),
+            PackagedVolume = row.Doc.TryGetProperty("packagedVolume", out var packagedVolume) &&
+                packagedVolume.ValueKind == JsonValueKind.Number && packagedVolume.TryGetDouble(out var packaged) &&
+                double.IsFinite(packaged) && packaged >= 0 ? packaged : null,
         };
     }
 }
@@ -425,10 +433,7 @@ public sealed class DogmaStatic
             .SelectMany(row => row.Doc.TryGetProperty("includedGroupIDs", out var ids) ? ids.EnumerateArray().Select(id => id.GetInt32()) : [])
             .ToHashSet();
         return new DogmaStatic(attributes, BuiltInEffects.Merge(effects), [], sde, groups, groupNames, categoryNames, factionNames,
-            missileLaunchers, academyTypes, capitalShipGroups)
-        {
-            BuffCollections = buffs,
-        };
+            missileLaunchers, academyTypes, capitalShipGroups, buffs);
     }
 
     /// <summary>

@@ -57,7 +57,7 @@ public sealed partial class CharacterShips
                 || CapacityAttributeOf(CargoFlag) is not { } capacityAttribute)
                 return null;
             var volume = ItemVolumeOf(shipType);
-            var extraVolume = volume - ItemVolumes.Packaged(ship.TypeId, shipType.GroupId, volume);
+            var extraVolume = volume - ItemVolumes.Packaged(ship.TypeId, shipType.GroupId, volume, shipType.PackagedVolume);
             var cargo = (await items.InContainerAsync(locationId, cancellationToken)).Where(item => item.Flag == CargoFlag);
             if (await VolumeOfAsync(cargo, cancellationToken) + extraVolume > carrier.World.Get(locationId, capacityAttribute) + RoomTolerance)
                 return null;

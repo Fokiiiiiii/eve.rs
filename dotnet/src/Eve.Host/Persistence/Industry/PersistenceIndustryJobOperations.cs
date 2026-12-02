@@ -243,7 +243,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         if (materials.Length == 0 && products.Length == 0 &&
             activityId is ManufacturingActivity or InventionActivity or ReactionActivity)
             throw InvalidJob();
-        return new ActivityRecipe(time, materials, products, skills, maxProductionLimit);
+        return new ActivityRecipe(time, materials, products, skills, maxProductionLimit, rows[0].Doc);
     }
 
     private static IEnumerable<System.Text.Json.JsonElement> ReadArray(System.Text.Json.JsonElement parent, string field) =>
@@ -256,47 +256,74 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     /// has that activity is priced from its base materials (recursively); any other type takes its ESI adjusted
     /// price, and a type with neither is worth zero, as the client does.
     /// </summary>
-    private async Task<double> ReadEstimatedValueAsync(
+    internal static async Task<double> ReadEstimatedValueAsync(
         int typeId,
         int activityId,
-        HashSet<int> visiting,
+        JsonElement? loadedBlueprint,
+        Func<IReadOnlyCollection<long>, CancellationToken, Task<IReadOnlyList<SdeRow>>> readBlueprints,
+        Func<IReadOnlyCollection<int>, CancellationToken, Task<IReadOnlyDictionary<int, double>>> readPrices,
         CancellationToken cancellationToken)
     {
         if (typeId <= 0)
             return 0;
-        if (!visiting.Add(typeId))
-            return await ReadAdjustedPriceAsync(typeId, cancellationToken);
-        try
-        {
-            var pricing = IR.PricingActivity(activityId);
-            var rows = await _sde.ReadAsync("blueprints", [(long)typeId], cancellationToken);
-            if (rows.Count > 0 && rows[0].Doc.TryGetProperty("activities", out var activities) &&
-                activities.TryGetProperty(IR.ActivityKey(pricing), out var activity))
-            {
-                double total = 0;
-                foreach (var material in ReadArray(activity, "materials"))
-                {
-                    var quantity = Long(material, "quantity");
-                    total += quantity * await ReadEstimatedValueAsync(
-                        Int(material, "typeID"), pricing, visiting, cancellationToken);
-                }
-                return total;
-            }
-            return await ReadAdjustedPriceAsync(typeId, cancellationToken);
-        }
-        finally
-        {
-            visiting.Remove(typeId);
-        }
-    }
 
-    /// <summary>The ESI adjusted price of one type (the market schema); zero when none is loaded.</summary>
-    private async Task<double> ReadAdjustedPriceAsync(int typeId, CancellationToken cancellationToken)
-    {
-        foreach (var (id, price) in await _adjustedPrices.GetAsync([typeId], cancellationToken))
-            if (id == typeId && price > 0)
-                return price;
-        return 0;
+        var activityKey = IR.ActivityKey(IR.PricingActivity(activityId));
+        var recipes = new Dictionary<int, Material[]?>();
+        var seen = new HashSet<int> { typeId };
+        var pending = new List<int>();
+
+        void AddRecipe(int id, JsonElement doc)
+        {
+            if (!doc.TryGetProperty("activities", out var activities) ||
+                !activities.TryGetProperty(activityKey, out var activity))
+            {
+                recipes[id] = null;
+                return;
+            }
+
+            var materials = ReadArray(activity, "materials")
+                .Select(material => new Material(Int(material, "typeID"), Long(material, "quantity")))
+                .ToArray();
+            recipes[id] = materials;
+            foreach (var material in materials)
+                if (material.TypeId > 0 && seen.Add(material.TypeId))
+                    pending.Add(material.TypeId);
+        }
+
+        if (loadedBlueprint is { } blueprint)
+            AddRecipe(typeId, blueprint);
+        else
+            pending.Add(typeId);
+
+        // Fetch each level together. Record missing recipes too so shared materials are queried only once.
+        while (pending.Count > 0)
+        {
+            var batch = pending;
+            pending = [];
+            foreach (var id in batch)
+                recipes[id] = null;
+            foreach (var row in await readBlueprints(batch.Select(id => (long)id).ToArray(), cancellationToken))
+                AddRecipe((int)row.Key, row.Doc);
+        }
+
+        // A cycle uses the price of the type where the active path loops back, even when that type has a recipe.
+        var prices = await readPrices(seen, cancellationToken);
+        var visiting = new HashSet<int>();
+        double Value(int id)
+        {
+            if (id <= 0)
+                return 0;
+            if (recipes[id] is not { } materials || !visiting.Add(id))
+                return prices.TryGetValue(id, out var price) && price > 0 ? price : 0;
+
+            double total = 0;
+            foreach (var material in materials)
+                total += material.Quantity * Value(material.TypeId);
+            visiting.Remove(id);
+            return total;
+        }
+
+        return Value(typeId);
     }
 
     /// <summary>An attribute value of a type from the SDE typeDogma rows; null when the type does not carry it.</summary>

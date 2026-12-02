@@ -499,7 +499,7 @@ public sealed partial class CharacterShips
                 Available: Math.Max(0, room.Free), Volume: requiredShips);
         }
         var required = batch.Sum(item => statics.Type(item.TypeId) is { } type
-            ? ItemVolumes.Of(item, type.GroupId, ItemVolumeOf(type))
+            ? ItemVolumes.Of(item, type.GroupId, ItemVolumeOf(type), type.PackagedVolume)
             : 0);
         var roomByVolume = new Room(snapshot.World.Get(snapshot.Ship.Id, attribute), await VolumeOfAsync(contents, cancellationToken));
         if (required <= 0 || required <= roomByVolume.Free + RoomTolerance)
@@ -517,7 +517,7 @@ public sealed partial class CharacterShips
             return null;
         }
         var moved = item.Singleton ? item : item with { Quantity = Math.Max(1, quantity) };
-        var required = ItemVolumes.Of(moved, type.GroupId, ItemVolumeOf(type));
+        var required = ItemVolumes.Of(moved, type.GroupId, ItemVolumeOf(type), type.PackagedVolume);
         if (required <= 0 || required <= room.Free + RoomTolerance)
         {
             return null;

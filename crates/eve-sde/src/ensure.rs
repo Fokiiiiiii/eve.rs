@@ -122,7 +122,8 @@ pub fn ensure_missions(client: &mut Client, options: &FetchOptions) -> Result<Ou
 
 /// Load `tables` of the build into `schema` and remove the temporary subset extract.
 ///
-/// The archive is fetched (or read from `options.archive`), only the `_sde.jsonl` and the named tables are extracted to a
+/// A complete extract of this build is reused when present. Otherwise, the archive is fetched (or read from
+/// `options.archive`), and only the `_sde.jsonl` and the named tables are extracted to a
 /// scratch directory, those tables are loaded in one transaction, and then the scratch directory and the downloaded
 /// archive are removed, whatever the outcome. The full extract is shared with the simulator and is left intact.
 /// A local archive given by `options.archive` is never removed. `keep_archive` keeps the downloaded archive.
@@ -142,6 +143,12 @@ pub fn ensure_tables_into(
         }
     }
     let name = fetch::archive_name(options.build);
+    let complete = options.cache_dir.join(&name);
+    if complete.join(".complete").is_file() {
+        let outcome = load_subset(client, options, schema, tables, &complete, Origin::Cached)?;
+        load::ensure_lookup_indexes(client, schema)?;
+        return Ok(outcome);
+    }
     let scratch = options.cache_dir.join(format!("{name}.tables"));
     let result = load_from_archive(client, options, schema, tables, &scratch);
     discard(options, &name, &scratch);
@@ -160,7 +167,18 @@ fn load_from_archive(
 ) -> Result<Outcome, EnsureError> {
     let (archive, origin) = fetch::fetch_archive(options)?;
     fetch::extract_tables(&archive, scratch, tables)?;
-    let manifest = SdeManifest::read(scratch)?;
+    load_subset(client, options, schema, tables, scratch, origin)
+}
+
+fn load_subset(
+    client: &mut Client,
+    options: &FetchOptions,
+    schema: &str,
+    tables: &[&str],
+    dir: &std::path::Path,
+    origin: Origin,
+) -> Result<Outcome, EnsureError> {
+    let manifest = SdeManifest::read(dir)?;
     if manifest.build_number != i64::try_from(options.build).ok() {
         return Err(EnsureError::BuildMismatch { wanted: options.build, found: manifest.build_number });
     }

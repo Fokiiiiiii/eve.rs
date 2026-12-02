@@ -41,6 +41,25 @@ namespace Eve.Host;
 
 internal static class HostComposition
 {
+    internal static async Task VerifySimulationSdeBuildAsync(long databaseBuild, TextReader metadata)
+    {
+        while (await metadata.ReadLineAsync() is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            using var row = JsonDocument.Parse(line);
+            if (row.RootElement.ValueKind == JsonValueKind.Object &&
+                row.RootElement.TryGetProperty("_key", out var key) && key.ValueKind == JsonValueKind.String &&
+                key.GetString() == "sde" && row.RootElement.TryGetProperty("buildNumber", out var value) &&
+                value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var simulationBuild))
+            {
+                if (simulationBuild != databaseBuild)
+                    throw new InvalidOperationException($"The simulation SDE build {simulationBuild} does not match the database build {databaseBuild}.");
+                return;
+            }
+        }
+        throw new InvalidOperationException("The simulation SDE metadata has no build number.");
+    }
+
     /// <summary>The ids of the SDE's character titles (characterTitles, keyed by uuid text).</summary>
     private static async Task<IReadOnlySet<Guid>> LoadCharacterTitleIdsAsync(NpgsqlDataSource source, string sdeSchema)
     {
@@ -202,6 +221,11 @@ internal static class HostComposition
             var sde = new Eve.Sde.SdeReader(source);
             var clientBuild = await sde.BuildAsync()
                 ?? throw new InvalidOperationException("The public gateway needs the loaded client SDE build.");
+            if (Env("EVE_SDE_DIR", "") is { Length: > 0 } simulationSdeDirectory)
+            {
+                using var metadata = File.OpenText(Path.Combine(simulationSdeDirectory, "_sde.jsonl"));
+                await VerifySimulationSdeBuildAsync(clientBuild, metadata);
+            }
             foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild))
                 gateway[name] = handler;
             var warfare = factionWarfare ?? throw new InvalidOperationException("The public gateway needs the faction warfare service.");

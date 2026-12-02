@@ -110,14 +110,6 @@ var usesByType = ReadLicenseUsesByType(Property(row.Doc, "associatedTypeIDs", "a
             if (groupId > 0 && categoryId > 0) categoryByGroup[groupId] = categoryId;
         }
 
-        var groupByShipType = new Dictionary<int, int>();
-        foreach (var type in await sde.ReadAsync("types", cancellationToken: cancellationToken))
-        {
-            if (type.Key is > 0 and <= int.MaxValue &&
-                TryInt(Property(type.Doc, "groupID", "groupId"), out var groupId) && groupId > 0)
-                groupByShipType[(int)type.Key] = groupId;
-        }
-
         var shipCategoryIds = (await sde.ReadAsync("categories", cancellationToken: cancellationToken))
             .Where(row => SdeReader.English(Property(row.Doc, "name")) == "Ship")
             .Where(row => row.Key is > 0 and <= int.MaxValue)
@@ -126,11 +118,15 @@ var usesByType = ReadLicenseUsesByType(Property(row.Doc, "associatedTypeIDs", "a
             .ToArray();
         if (shipCategoryIds.Length != 1)
             throw new InvalidOperationException("the mission SDE must identify exactly one Ship category");
-        var slotsByShipType = BuildSlotsByShipType(
-            await sde.ReadAsync("skinrSlotConfigurations", cancellationToken: cancellationToken),
-            groupByShipType,
-            categoryByGroup,
-            shipCategoryIds[0]);
+        var configurations = await sde.ReadAsync("skinrSlotConfigurations", cancellationToken: cancellationToken);
+        // Explicit ship overrides and the inventory notices for license and binder consumption also need type metadata.
+        var explicitTypes = configurations.SelectMany(ExplicitShipTypes)
+            .Concat(components.Values.SelectMany(component => component.LicenseUsesByTypeId.Keys.Append(component.BinderTypeId)))
+            .Where(typeId => typeId > 0)
+            .Distinct();
+        var shipGroups = categoryByGroup.Where(pair => pair.Value == shipCategoryIds[0]).Select(pair => pair.Key);
+        var groupByShipType = await sde.ReadTypeGroupsAsync(shipGroups, explicitTypes, cancellationToken);
+        var slotsByShipType = BuildSlotsByShipType(configurations, groupByShipType, categoryByGroup, shipCategoryIds[0]);
 
         var thresholdsByGroup = new Dictionary<int, IReadOnlyDictionary<int, int>>();
         foreach (var row in await sde.ReadAsync("skinrTierThresholds", cancellationToken: cancellationToken))
@@ -203,8 +199,7 @@ var usesByType = ReadLicenseUsesByType(Property(row.Doc, "associatedTypeIDs", "a
         {
             var slotIds = Array(Property(row.Doc, "config", "slotIDs", "slotIds", "slots"))
                 .Select(Int).Where(id => id > 0).ToHashSet();
-            var ships = Array(Property(row.Doc, "ships")).Select(Int).Where(id => id > 0);
-            foreach (var shipTypeId in ships)
+            foreach (var shipTypeId in ExplicitShipTypes(row))
             {
                 if (resolvedTypes.Add(shipTypeId) && slotIds.Count > 0)
                     slotsByShipType[shipTypeId] = slotIds;
@@ -220,6 +215,9 @@ var usesByType = ReadLicenseUsesByType(Property(row.Doc, "associatedTypeIDs", "a
         }
         return slotsByShipType;
     }
+
+    private static IEnumerable<int> ExplicitShipTypes(SdeRow row) =>
+        Array(Property(row.Doc, "ships")).Select(Int).Where(id => id > 0);
 
     public bool TryValidateLayout(ReadOnlyMemory<byte> layoutBytes, out int shipTypeId, out int tier, out string error)
     {

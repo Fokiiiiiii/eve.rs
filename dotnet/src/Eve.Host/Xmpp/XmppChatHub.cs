@@ -59,6 +59,7 @@ public sealed partial class XmppChatHub
         new Dictionary<long, IReadOnlyList<long>>();
     private readonly Func<long, CancellationToken, ValueTask<CharMgrChatUserData?>>? _readChatUserData;
     private readonly XmppMotdStore? _motdStore;
+    private readonly Eve.Scheduler.LocalTimers? _localTimers;
     private readonly object _gate = new();
     private readonly Dictionary<long, XmppLink> _linkByCharacter = [];
     private readonly HashSet<ClientSession> _trackedSessions = new(ReferenceEqualityComparer.Instance);
@@ -79,7 +80,8 @@ public sealed partial class XmppChatHub
         Func<long, CancellationToken, ValueTask<IReadOnlyList<long>>>? readBlockedOwners = null,
         XmppPlayerChannelStore? playerChannelStore = null,
         Func<long, CancellationToken, ValueTask<CharMgrChatUserData?>>? readChatUserData = null,
-        Func<IReadOnlyList<long>, CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyList<long>>>>? readRoomBlocks = null)
+        Func<IReadOnlyList<long>, CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyList<long>>>>? readRoomBlocks = null,
+        Eve.Scheduler.LocalTimers? localTimers = null)
     {
         _sessions = sessions;
         Settings = settings;
@@ -87,6 +89,7 @@ public sealed partial class XmppChatHub
         _readRoomBlocks = readRoomBlocks;
         _readChatUserData = readChatUserData;
         _motdStore = motdStore;
+        _localTimers = localTimers;
         PlayerChannels = playerChannelStore;
         _sessions.Added += TrackSession;
         _sessions.Removed += UntrackSession;
@@ -97,6 +100,7 @@ public sealed partial class XmppChatHub
             foreach (var (room, motd) in motdStore.RoomMotds)
                 _roomMotd[room] = motd;
         }
+        SchedulePlayerRestrictionExpiry();
     }
 
     public XmppChatSettings Settings { get; }
@@ -350,11 +354,9 @@ public sealed partial class XmppChatHub
             var visibleRecipients = (occupant.Link.AccountRole & GameMasterRoles.ChtInvisible) != 0
                 ? recipients.Where(recipient => ReferenceEquals(recipient.Link, occupant.Link)).ToArray()
                 : recipients;
+            // A self-unavailable presence closes the client's private and player room windows.
             foreach (var recipient in visibleRecipients)
-            {
-                recipient.Link.Send(Presence(room, occupant, recipient.Link.Jid, ReferenceEquals(occupant.Link, recipient.Link), available: false));
                 recipient.Link.Send(Presence(room, occupant, recipient.Link.Jid, ReferenceEquals(occupant.Link, recipient.Link)));
-            }
         }
     }
 

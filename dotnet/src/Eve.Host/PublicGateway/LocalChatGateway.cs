@@ -408,7 +408,8 @@ internal sealed class LocalChatGateway
     }
 
     private static long CurrentSystem(ClientSession session) => session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0;
-    private static bool IsDelayed(long systemId) => systemId is >= 31_000_000 and <= 31_999_999;
+    private const long ZarzakhSystemId = 30_100_000;
+    private static bool IsDelayed(long systemId) => systemId is ZarzakhSystemId or (>= 31_000_000 and <= 31_999_999);
 
       internal static string LocalChannelName(long systemId) =>
           $"{(IsDelayed(systemId) ? "wormhole" : "local")}_{systemId}";

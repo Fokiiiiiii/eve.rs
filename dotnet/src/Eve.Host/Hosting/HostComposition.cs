@@ -651,7 +651,8 @@ internal static class HostComposition
             readChatUserData: readChatUserData,
             readRoomBlocks: mailCache is { } chatCache
                 ? (ids, cancellationToken) => PersistenceCharMgrReadModel.ReadChatBlocksAsync(chatCache, ids, cancellationToken)
-                : null);
+                : null,
+            localTimers: foundations?.LocalTimers);
         registry.Register(new Eve.Host.Xmpp.XmppChatMgrService(xmppHub));
         if (xmppSettings.Enabled)
         {

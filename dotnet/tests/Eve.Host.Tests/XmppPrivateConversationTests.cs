@@ -141,6 +141,41 @@ public sealed class XmppPrivateConversationTests
         Assert.Single(output, item => item.Contains($"<body>{body}</body>", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void Corporation_change_refreshes_private_presence_without_closing_the_conversation()
+    {
+        var sessions = new ConnectedSessions();
+        var session = Character(42, "first-token");
+        session.Set("corpid", new PyLong(100));
+        session.Set("characterName", new PyStr("42"));
+        sessions.Add(session);
+        sessions.Add(Character(77, "second-token"));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var firstOutput = new List<string>();
+        var secondOutput = new List<string>();
+        var first = Connect(hub, 42, "first-token", firstOutput);
+        var second = Connect(hub, 77, "second-token", secondOutput);
+        const string room = "private_42_77@conference.chat.example";
+
+        first.OnStanza(Parse("<presence/>"));
+        first.OnStanza(Parse($"<presence to='{room}/42'/>"));
+        second.OnStanza(Parse($"<presence to='{room}/77'/>"));
+        firstOutput.Clear();
+        secondOutput.Clear();
+        session.Change(("corpid", new PyLong(101)));
+
+        foreach (var output in new[] { firstOutput, secondOutput })
+        {
+            var presence = Parse(Assert.Single(output, stanza => stanza.Contains($"from='{room}/42'", StringComparison.Ordinal)));
+            Assert.Null(presence.Attribute("type"));
+            Assert.Equal("101", presence.Child("eve_user_data")?.Attribute("corpid"));
+        }
+        Assert.Contains(firstOutput, stanza => stanza.Contains("from='corp_100@conference.chat.example/42'", StringComparison.Ordinal)
+            && stanza.Contains("type='unavailable'", StringComparison.Ordinal));
+        second.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>Still here</body></message>"));
+        Assert.Contains(firstOutput, stanza => stanza.Contains("<body>Still here</body>", StringComparison.Ordinal));
+    }
+
     private static ClientSession Character(long characterId, string token)
     {
         var session = new ClientSession { CharacterId = characterId };

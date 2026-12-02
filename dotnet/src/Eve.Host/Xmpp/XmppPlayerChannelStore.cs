@@ -63,16 +63,20 @@ internal sealed class XmppPlayerChannelStore
     private readonly string _schema;
     private readonly object _gate = new();
     private readonly Dictionary<string, XmppPlayerChannel> _channels;
-    private readonly Dictionary<(long ChannelId, long CharacterId, string Category), XmppPlayerChannelRestriction> _restrictions = [];
+    private readonly Dictionary<long, Dictionary<(long CharacterId, string Category), XmppPlayerChannelRestriction>> _restrictions = [];
+    private readonly SortedSet<(long ExpiresAtMs, long ChannelId, long CharacterId, string Category)> _restrictionExpiries = [];
+    private readonly Func<long> _nowMs;
 
-    private XmppPlayerChannelStore(NpgsqlDataSource source, string schema, Dictionary<string, XmppPlayerChannel> channels)
+    private XmppPlayerChannelStore(NpgsqlDataSource source, string schema, Dictionary<string, XmppPlayerChannel> channels, Func<long> nowMs)
     {
         _source = source;
         _schema = schema;
         _channels = channels;
+        _nowMs = nowMs;
     }
 
-    public static async Task<XmppPlayerChannelStore> OpenAsync(NpgsqlDataSource source, string schema, CancellationToken cancellationToken = default)
+    public static async Task<XmppPlayerChannelStore> OpenAsync(NpgsqlDataSource source, string schema,
+        CancellationToken cancellationToken = default, Func<long>? nowMs = null)
     {
         if (!Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$"))
             throw new ArgumentException($"not a usable schema name: {schema}", nameof(schema));
@@ -92,6 +96,8 @@ internal sealed class XmppPlayerChannelStore
             await invitePolicy.ExecuteNonQueryAsync(cancellationToken);
         await using (var createRestrictions = source.CreateCommand($"CREATE TABLE IF NOT EXISTS {schema}.player_channel_restrictions (channel_id bigint NOT NULL REFERENCES {schema}.player_channels(channel_id) ON DELETE CASCADE, character_id bigint NOT NULL CHECK (character_id > 0), category text NOT NULL CHECK (category IN ('ban','mute')), expires_at_ms bigint, reason text NOT NULL DEFAULT '', by_character_id bigint NOT NULL DEFAULT 0, created_at_ms bigint NOT NULL, PRIMARY KEY (channel_id, character_id, category))"))
             await createRestrictions.ExecuteNonQueryAsync(cancellationToken);
+        await using (var clearAffiliation = source.CreateCommand($"ALTER TABLE {schema}.player_channel_restrictions ADD COLUMN IF NOT EXISTS pending_affiliation_clear boolean NOT NULL DEFAULT false"))
+            await clearAffiliation.ExecuteNonQueryAsync(cancellationToken);
 
         var channels = new Dictionary<string, XmppPlayerChannel>(StringComparer.Ordinal);
         await using (var command = source.CreateCommand($"SELECT {ChannelColumns} FROM {schema}.player_channels ORDER BY channel_id"))
@@ -105,16 +111,17 @@ internal sealed class XmppPlayerChannelStore
                 channels.Add(roomName, channel);
             }
         }
-        var store = new XmppPlayerChannelStore(source, schema, channels);
-        await using (var command = source.CreateCommand($"SELECT channel_id,character_id,category,expires_at_ms,reason,by_character_id,created_at_ms FROM {schema}.player_channel_restrictions"))
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        var store = new XmppPlayerChannelStore(source, schema, channels, nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        await using (var command = source.CreateCommand($"SELECT channel_id,character_id,category,expires_at_ms,reason,by_character_id,created_at_ms FROM {schema}.player_channel_restrictions WHERE expires_at_ms IS NULL OR expires_at_ms>$1"))
         {
+            command.Parameters.AddWithValue(store._nowMs());
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
                 var restriction = new XmppPlayerChannelRestriction(
                     reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2),
                     reader.IsDBNull(3) ? null : reader.GetInt64(3), reader.GetString(4), reader.GetInt64(5), reader.GetInt64(6));
-                store._restrictions[(restriction.ChannelId, restriction.CharacterId, restriction.Category)] = restriction;
+                store.CacheRestriction(restriction.ChannelId, restriction.CharacterId, restriction.Category, restriction);
             }
         }
         return store;
@@ -215,7 +222,11 @@ internal sealed class XmppPlayerChannelStore
                     ELSE admin_character_ids END,
                 invited_character_ids = CASE
                     WHEN $3='member' AND ( $2<>owner_character_id OR cardinality(owner_character_ids)>0 ) AND NOT ($2=ANY(invited_character_ids)) THEN array_append(invited_character_ids,$2)
-                    WHEN $3 IN ('owner','admin','outcast','none') THEN array_remove(invited_character_ids,$2)
+                    WHEN $3 IN ('owner','admin') OR ($3='none' AND NOT EXISTS (
+                        SELECT 1 FROM __SCHEMA__.player_channel_restrictions
+                        WHERE channel_id=$1 AND character_id=$2 AND category='ban'
+                            AND (expires_at_ms>$4 OR pending_affiliation_clear)
+                    )) THEN array_remove(invited_character_ids,$2)
                     ELSE invited_character_ids END,
                 denied_character_ids = CASE
                     WHEN $3='outcast' AND ( $2<>owner_character_id OR cardinality(owner_character_ids)>0 ) AND NOT ($2=ANY(denied_character_ids)) THEN array_append(denied_character_ids,$2)
@@ -226,6 +237,7 @@ internal sealed class XmppPlayerChannelStore
             """;
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var nowUnixMs = _nowMs();
         XmppPlayerChannel channel;
         await using (var command = connection.CreateCommand())
         {
@@ -234,11 +246,12 @@ internal sealed class XmppPlayerChannelStore
             command.Parameters.AddWithValue(id);
             command.Parameters.AddWithValue(characterId);
             command.Parameters.AddWithValue(affiliation);
+            command.Parameters.AddWithValue(nowUnixMs);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return null;
             channel = ReadChannel(reader);
         }
-        var nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        // An outcast masks the invitation until the client either converts the ban or clears the affiliation.
         if (affiliation == "outcast")
             await UpsertPermanentRestrictionAsync(connection, transaction, id, characterId, "ban", reason,
                 byCharacterId, nowUnixMs, cancellationToken).ConfigureAwait(false);
@@ -251,8 +264,7 @@ internal sealed class XmppPlayerChannelStore
         lock (_gate)
         {
             CacheAffiliationChange(roomName, channel);
-            if (restriction is not null) _restrictions[(id, characterId, "ban")] = restriction;
-            else _restrictions.Remove((id, characterId, "ban"));
+            CacheRestriction(id, characterId, "ban", restriction);
         }
         return channel;
     }
@@ -320,7 +332,7 @@ internal sealed class XmppPlayerChannelStore
             if (!await reader.ReadAsync(cancellationToken)) return null;
             channel = ReadChannel(reader);
         }
-        var nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var nowUnixMs = _nowMs();
         if (role == "visitor")
             await UpsertPermanentRestrictionAsync(connection, transaction, id, characterId, "mute", reason,
                 byCharacterId, nowUnixMs, cancellationToken).ConfigureAwait(false);
@@ -332,8 +344,7 @@ internal sealed class XmppPlayerChannelStore
         lock (_gate)
         {
             CacheAffiliationChange(roomName, channel);
-            if (restriction is not null) _restrictions[(id, characterId, "mute")] = restriction;
-            else _restrictions.Remove((id, characterId, "mute"));
+            CacheRestriction(id, characterId, "mute", restriction);
         }
         return channel;
     }
@@ -352,10 +363,9 @@ internal sealed class XmppPlayerChannelStore
             || reason.Length > 256 || reason.Any(character => char.IsControl(character) && character is not '\n' and not '\t'))
             return null;
 
-        var nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var nowUnixMs = _nowMs();
         var expiresAtMs = checked(nowUnixMs + durationSeconds * 1000);
-        XmppPlayerChannelRestriction? previous;
-        lock (_gate) _restrictions.TryGetValue((id, characterId, category), out previous);
+        var previous = ActiveRestriction(id, characterId, category);
         if (reason.Length == 0 && previous is { Reason.Length: > 0 }) reason = previous.Reason;
         var restriction = new XmppPlayerChannelRestriction(id, characterId, category, expiresAtMs, reason,
             byCharacterId, nowUnixMs);
@@ -377,9 +387,9 @@ internal sealed class XmppPlayerChannelStore
 
         lock (_gate)
         {
-            _restrictions[(id, characterId, category)] = restriction;
             if (_channels.TryGetValue(roomName, out var channel))
             {
+                CacheRestriction(id, characterId, category, restriction);
                 if (category == "ban")
                 {
                     var denied = channel.DeniedCharacterIds.ToHashSet();
@@ -411,7 +421,7 @@ internal sealed class XmppPlayerChannelStore
         command.Parameters.AddWithValue(characterId);
         command.Parameters.AddWithValue(category);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        lock (_gate) _restrictions.Remove((id, characterId, category));
+        lock (_gate) CacheRestriction(id, characterId, category, null);
     }
 
     public async Task<IReadOnlyList<XmppPlayerChannelRestriction>> ListTemporaryRestrictionsAsync(
@@ -420,7 +430,7 @@ internal sealed class XmppPlayerChannelStore
         CancellationToken cancellationToken = default)
     {
         if (!TryId(roomName, out var id) || category is not ("ban" or "mute")) return [];
-        var nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var nowUnixMs = _nowMs();
         var result = new List<XmppPlayerChannelRestriction>();
         await using var command = _source.CreateCommand($"SELECT channel_id,character_id,category,expires_at_ms,reason,by_character_id,created_at_ms FROM {_schema}.player_channel_restrictions WHERE channel_id=$1 AND category=$2 AND expires_at_ms>$3 ORDER BY expires_at_ms,character_id");
         command.Parameters.AddWithValue(id);
@@ -446,7 +456,17 @@ internal sealed class XmppPlayerChannelStore
         CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = $"INSERT INTO {_schema}.player_channel_restrictions (channel_id,character_id,category,expires_at_ms,reason,by_character_id,created_at_ms) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (channel_id,character_id,category) DO UPDATE SET expires_at_ms=EXCLUDED.expires_at_ms,reason=EXCLUDED.reason,by_character_id=EXCLUDED.by_character_id,created_at_ms=EXCLUDED.created_at_ms";
+        // The client follows a converted ban with affiliation 'none', even if the deadline has passed.
+        command.CommandText = $"""
+            INSERT INTO {_schema}.player_channel_restrictions AS current_restriction
+                (channel_id,character_id,category,expires_at_ms,reason,by_character_id,created_at_ms)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+            ON CONFLICT (channel_id,character_id,category) DO UPDATE SET
+                expires_at_ms=EXCLUDED.expires_at_ms,reason=EXCLUDED.reason,
+                by_character_id=EXCLUDED.by_character_id,created_at_ms=EXCLUDED.created_at_ms,
+                pending_affiliation_clear=EXCLUDED.category='ban'
+                    AND (current_restriction.expires_at_ms IS NULL OR current_restriction.pending_affiliation_clear)
+            """;
         command.Transaction = transaction;
         command.Parameters.AddWithValue(channelId);
         command.Parameters.AddWithValue(characterId);
@@ -474,7 +494,7 @@ internal sealed class XmppPlayerChannelStore
         CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = $"INSERT INTO {_schema}.player_channel_restrictions (channel_id,character_id,category,expires_at_ms,reason,by_character_id,created_at_ms) VALUES ($1,$2,$3,NULL,$4,$5,$6) ON CONFLICT (channel_id,character_id,category) DO UPDATE SET expires_at_ms=NULL,reason=EXCLUDED.reason,by_character_id=EXCLUDED.by_character_id,created_at_ms=EXCLUDED.created_at_ms WHERE {_schema}.player_channel_restrictions.expires_at_ms IS NULL OR {_schema}.player_channel_restrictions.expires_at_ms <= $7";
+        command.CommandText = $"INSERT INTO {_schema}.player_channel_restrictions (channel_id,character_id,category,expires_at_ms,reason,by_character_id,created_at_ms) VALUES ($1,$2,$3,NULL,$4,$5,$6) ON CONFLICT (channel_id,character_id,category) DO UPDATE SET expires_at_ms=NULL,reason=EXCLUDED.reason,by_character_id=EXCLUDED.by_character_id,created_at_ms=EXCLUDED.created_at_ms,pending_affiliation_clear=false WHERE {_schema}.player_channel_restrictions.expires_at_ms IS NULL OR {_schema}.player_channel_restrictions.expires_at_ms <= $7";
         command.Transaction = transaction;
         command.Parameters.AddWithValue(channelId);
         command.Parameters.AddWithValue(characterId);
@@ -496,7 +516,15 @@ internal sealed class XmppPlayerChannelStore
         CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = $"DELETE FROM {_schema}.player_channel_restrictions WHERE channel_id=$1 AND character_id=$2 AND category=$3 AND (expires_at_ms IS NULL OR expires_at_ms <= $4)";
+        command.CommandText = $"""
+            WITH cleared AS (
+                UPDATE {_schema}.player_channel_restrictions SET pending_affiliation_clear=false
+                WHERE channel_id=$1 AND character_id=$2 AND category=$3
+                    AND expires_at_ms>$4 AND pending_affiliation_clear
+            )
+            DELETE FROM {_schema}.player_channel_restrictions
+            WHERE channel_id=$1 AND character_id=$2 AND category=$3 AND (expires_at_ms IS NULL OR expires_at_ms <= $4)
+            """;
         command.Transaction = transaction;
         command.Parameters.AddWithValue(channelId);
         command.Parameters.AddWithValue(characterId);
@@ -623,12 +651,19 @@ internal sealed class XmppPlayerChannelStore
         await using var command = _source.CreateCommand($"DELETE FROM {_schema}.player_channels WHERE channel_id=$1");
         command.Parameters.AddWithValue(id);
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1) return false;
-        lock (_gate) return _channels.Remove(roomName);
+        lock (_gate)
+        {
+            if (_restrictions.Remove(id, out var restrictions))
+                foreach (var restriction in restrictions.Values)
+                    if (restriction.ExpiresAtMs is { } expiry)
+                        _restrictionExpiries.Remove((expiry, id, restriction.CharacterId, restriction.Category));
+            return _channels.Remove(roomName);
+        }
     }
 
     public XmppPlayerChannel? Get(string roomName)
     {
-        lock (_gate) return _channels.TryGetValue(roomName, out var channel) ? WithActiveRestrictions(channel) : null;
+        lock (_gate) return _channels.TryGetValue(roomName, out var channel) ? WithActiveRestrictions(channel, _nowMs()) : null;
     }
 
     public bool CanJoin(string roomName, long characterId, long corporationId = 0, long allianceId = 0) =>
@@ -646,10 +681,14 @@ internal sealed class XmppPlayerChannelStore
 
     public IReadOnlyList<XmppPlayerChannel> AvailableTo(long characterId, long corporationId = 0, long allianceId = 0)
     {
-        lock (_gate) return _channels.Values.Select(WithActiveRestrictions)
-            .Where(channel => !channel.IsBanned(characterId, corporationId, allianceId)
-                && (!channel.MembersOnly || channel.Allows(characterId, corporationId, allianceId)))
-            .OrderBy(channel => channel.Id).ToArray();
+        lock (_gate)
+        {
+            var now = _nowMs();
+            return _channels.Values.Select(channel => WithActiveRestrictions(channel, now))
+                .Where(channel => !channel.IsBanned(characterId, corporationId, allianceId)
+                    && (!channel.MembersOnly || channel.Allows(characterId, corporationId, allianceId)))
+                .OrderBy(channel => channel.Id).ToArray();
+        }
     }
 
     // A role update that committed earlier can finish after a newer subject change.
@@ -659,18 +698,82 @@ internal sealed class XmppPlayerChannelStore
             _channels[roomName] = changed with { Subject = current.Subject };
     }
 
-    private XmppPlayerChannel WithActiveRestrictions(XmppPlayerChannel channel)
+    private XmppPlayerChannel WithActiveRestrictions(XmppPlayerChannel channel, long now)
     {
-        var nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var active = _restrictions.Values.Where(restriction => restriction.ChannelId == channel.Id
-            && restriction.ExpiresAtMs is { } expiresAtMs && expiresAtMs > nowUnixMs).ToArray();
+        if (!_restrictions.TryGetValue(channel.Id, out var restrictions))
+            return channel;
+        HashSet<long>? bans = null;
+        HashSet<long>? mutes = null;
+        foreach (var restriction in restrictions.Values)
+        {
+            if (restriction.ExpiresAtMs is not { } expiry || expiry <= now)
+                continue;
+            if (restriction.Category == "ban")
+                (bans ??= []).Add(restriction.CharacterId);
+            else
+                (mutes ??= []).Add(restriction.CharacterId);
+        }
+        if (bans is null && mutes is null)
+            return channel;
         return channel with
         {
-            TemporaryBannedCharacterIds = active.Where(restriction => restriction.Category == "ban")
-                .Select(restriction => restriction.CharacterId).ToHashSet(),
-            TemporaryMutedCharacterIds = active.Where(restriction => restriction.Category == "mute")
-                .Select(restriction => restriction.CharacterId).ToHashSet(),
+            TemporaryBannedCharacterIds = bans ?? channel.TemporaryBannedCharacterIds,
+            TemporaryMutedCharacterIds = mutes ?? channel.TemporaryMutedCharacterIds,
         };
+    }
+
+    internal XmppPlayerChannelRestriction? ActiveRestriction(string roomName, long characterId, string category) =>
+        TryId(roomName, out var id) ? ActiveRestriction(id, characterId, category) : null;
+
+    private XmppPlayerChannelRestriction? ActiveRestriction(long id, long characterId, string category)
+    {
+        lock (_gate)
+            return _restrictions.TryGetValue(id, out var restrictions)
+                && restrictions.TryGetValue((characterId, category), out var restriction)
+                && (restriction.ExpiresAtMs is not { } expiry || expiry > _nowMs()) ? restriction : null;
+    }
+
+    internal TimeSpan? TimeUntilRestrictionExpiry()
+    {
+        lock (_gate)
+            return _restrictionExpiries.Count == 0 ? null
+                : TimeSpan.FromMilliseconds(System.Math.Clamp(_restrictionExpiries.Min.ExpiresAtMs - _nowMs(), 0L, 86_400_000L));
+    }
+
+    internal IReadOnlyList<XmppPlayerChannelRestriction> TakeExpiredRestrictions()
+    {
+        lock (_gate)
+        {
+            var now = _nowMs();
+            List<XmppPlayerChannelRestriction>? expired = null;
+            while (_restrictionExpiries.Count > 0 && _restrictionExpiries.Min.ExpiresAtMs <= now)
+            {
+                var (_, id, characterId, category) = _restrictionExpiries.Min;
+                (expired ??= []).Add(_restrictions[id][(characterId, category)]);
+                CacheRestriction(id, characterId, category, null);
+            }
+            return expired is null ? [] : expired;
+        }
+    }
+
+    // Call under _gate, or before the store is published on startup.
+    private void CacheRestriction(long id, long characterId, string category, XmppPlayerChannelRestriction? restriction)
+    {
+        var key = (characterId, category);
+        if (_restrictions.TryGetValue(id, out var restrictions) && restrictions.Remove(key, out var old)
+            && old.ExpiresAtMs is { } previousExpiry)
+            _restrictionExpiries.Remove((previousExpiry, id, characterId, category));
+
+        if (restriction is not null)
+        {
+            if (restrictions is null)
+                _restrictions[id] = restrictions = [];
+            restrictions[key] = restriction;
+            if (restriction.ExpiresAtMs is { } expiry)
+                _restrictionExpiries.Add((expiry, id, characterId, category));
+        }
+        else if (restrictions is { Count: 0 })
+            _restrictions.Remove(id);
     }
 
     private static XmppPlayerChannel ReadChannel(NpgsqlDataReader reader) => new(

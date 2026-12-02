@@ -140,10 +140,11 @@ public sealed class LocalChatGatewayTests
         Assert.Contains(GatewayEnvelope.TypeUrlPrefix + MessageNotice, frameText);
     }
 
-    [Fact]
-    public void Wormhole_silent_departure_does_not_publish_a_leave_notice()
+    [Theory]
+    [InlineData(31_000_123L)]
+    [InlineData(30_100_000L)]
+    public void Delayed_local_silent_departure_does_not_publish_a_leave_notice(long systemId)
     {
-        const long systemId = 31_000_123;
         var sessions = new ConnectedSessions();
         var observer = Session(1001, 2001, systemId, 0);
         var silent = Session(1002, 2002, systemId, 0);
@@ -160,10 +161,11 @@ public sealed class LocalChatGatewayTests
         Assert.False(subscriber.Frames.Reader.TryRead(out _));
     }
 
-    [Fact]
-    public async Task Wormhole_local_lists_only_speakers_and_leaving_removes_membership()
+    [Theory]
+    [InlineData(31_000_123L)]
+    [InlineData(30_100_000L)]
+    public async Task Delayed_local_lists_only_speakers_and_leaving_removes_membership(long systemId)
     {
-        const long systemId = 31_000_123;
         var sessions = new ConnectedSessions();
         var first = Session(1001, 2001, systemId, 0);
         var second = Session(1002, 2002, systemId, 0);

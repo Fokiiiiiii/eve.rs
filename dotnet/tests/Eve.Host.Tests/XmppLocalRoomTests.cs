@@ -284,10 +284,11 @@ public sealed class XmppLocalRoomTests
         Assert.Contains(secondOutput, item => item.Contains("after reconnect", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void Wormhole_local_hides_silent_occupants_until_they_speak()
+    [Theory]
+    [InlineData(31_000_142L)]
+    [InlineData(30_100_000L)]
+    public void Delayed_local_hides_silent_occupants_until_they_speak(long systemId)
     {
-        const long systemId = 31_000_142;
         var sessions = new ConnectedSessions();
         sessions.Add(Character(42, "first-token", systemId));
         sessions.Add(Character(43, "second-token", systemId));
@@ -297,12 +298,15 @@ public sealed class XmppLocalRoomTests
         var first = Connect(hub, 42, "first-token", firstOutput);
         var second = Connect(hub, 43, "second-token", secondOutput);
 
-        first.OnStanza(Parse("<presence to='wormhole_31000142@conference.chat.example/Alpha'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        second.OnStanza(Parse("<presence to='wormhole_31000142@conference.chat.example/Beta'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-        Assert.DoesNotContain(secondOutput, item => item.Contains("wormhole_31000142@conference.chat.example/42", StringComparison.Ordinal));
+        Assert.Contains($"wormhole_{systemId}", hub.ResyncChannels(sessions.Snapshot().First()));
+        var room = $"wormhole_{systemId}@conference.chat.example";
+        first.OnStanza(Parse($"<presence to='{room}/42'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        second.OnStanza(Parse($"<presence to='{room}/43'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        Assert.Contains(firstOutput, item => item.Contains($"from='{room}/42'", StringComparison.Ordinal));
+        Assert.DoesNotContain(secondOutput, item => item.Contains($"from='{room}/42'", StringComparison.Ordinal));
 
-        first.OnStanza(Parse("<message type='groupchat' to='wormhole_31000142@conference.chat.example'><body>Present</body></message>"));
-        Assert.Contains(secondOutput, item => item.Contains("wormhole_31000142@conference.chat.example/42", StringComparison.Ordinal)
+        first.OnStanza(Parse($"<message type='groupchat' to='{room}'><body>Present</body></message>"));
+        Assert.Contains(secondOutput, item => item.Contains($"from='{room}/42'", StringComparison.Ordinal)
             && item.Contains("<presence", StringComparison.Ordinal));
         Assert.Contains(secondOutput, item => item.Contains("<body>Present</body>", StringComparison.Ordinal));
     }

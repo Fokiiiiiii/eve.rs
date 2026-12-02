@@ -62,24 +62,24 @@ public sealed class PgJumpCloneStore
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
-    /// <summary>Removes a clone the character owns and returns it. Null when the character has no such clone.</summary>
-    public async Task<InstalledJumpClone?> DestroyAsync(long characterId, long jumpCloneId, CancellationToken cancellationToken = default)
+    /// <summary>Removes the caller's clone or a passenger's clone aboard the caller's active ship.</summary>
+    public async Task<(long OwnerId, InstalledJumpClone Clone)?> DestroyAsync(long characterId, long activeShipId, long jumpCloneId,
+        CancellationToken cancellationToken = default)
     {
-        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var clone = (await ReadClonesAsync(connection, transaction, characterId, cancellationToken, jumpCloneId)).SingleOrDefault();
-        if (clone is null)
-        {
-            return null;
-        }
-        await using var delete = new NpgsqlCommand(
-            $"DELETE FROM {_schema}.character_jump_clones WHERE jump_clone_id = $1 AND character_id = $2", connection, transaction)
-        {
-            Parameters = { new() { Value = jumpCloneId }, new() { Value = characterId } },
-        };
-        await delete.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return clone;
+        await using var command = _source.CreateCommand($"""
+            DELETE FROM {_schema}.character_jump_clones WHERE jump_clone_id = $1
+              AND (character_id = $2 OR (location_kind = 'ship' AND location_id = $3 AND $3 > 0))
+            RETURNING character_id, location_id, location_kind, clone_name,
+                ARRAY(SELECT type_id FROM {_schema}.character_jump_clone_implants WHERE jump_clone_id = $1 ORDER BY slot)
+            """);
+        command.Parameters.AddWithValue(jumpCloneId);
+        command.Parameters.AddWithValue(characterId);
+        command.Parameters.AddWithValue(activeShipId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? (reader.GetInt64(0), new InstalledJumpClone(jumpCloneId, reader.GetInt64(1), reader.GetString(2), reader.GetString(3),
+                reader.GetFieldValue<int[]>(4)))
+            : null;
     }
 
     public async Task<long> InsertAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long locationId, string locationKind, CancellationToken cancellationToken = default)
@@ -103,7 +103,7 @@ public sealed class PgJumpCloneStore
     }
 
     /// <summary>Counts all characters' clones in one physical location inside the caller's transaction.</summary>
-    public async Task<int> CountAtAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long locationId, string locationKind,
+    public async Task<int> CountAtAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long locationId, string locationKind,
         CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand(

@@ -568,6 +568,7 @@ public sealed class PersistenceMailSendHostAdapter(
 
     public Task WriteJumpCloneDeletedNotificationAsync(
         long characterId,
+        long destroyerId,
         long cloneId,
         IReadOnlyList<int> implantTypeIds,
         CancellationToken cancellationToken)
@@ -580,13 +581,13 @@ public sealed class PersistenceMailSendHostAdapter(
         var data = new JsonObject
         {
             ["locationOwnerID"] = characterId,
-            ["destroyerID"] = characterId,
+            ["destroyerID"] = destroyerId,
             ["typeIDs"] = new JsonArray(implantTypeIds.Select(typeId => (JsonNode?)JsonValue.Create(typeId)).ToArray()),
         };
         return WriteNotificationAsync(
             characterId,
-            characterId,
-            typeId: 56,
+            destroyerId,
+            typeId: characterId == destroyerId ? 56 : 57,
             groupId: 4,
             data,
             $"jump-clone-deleted:{characterId}:{cloneId}",

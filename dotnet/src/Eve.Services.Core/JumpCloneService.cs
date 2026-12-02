@@ -65,7 +65,9 @@ public interface IJumpCloneStore
     Task<IReadOnlyList<(long JumpCloneId, long OwnerId)>> ReadShipClonesAsync(long shipId, CancellationToken cancellationToken);
     ValueTask<JumpCloneSnapshot> ReadAsync(long characterId, CancellationToken cancellationToken);
     ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken);
-    ValueTask<JumpCloneRecord?> DestroyAsync(long characterId, long jumpCloneId, CancellationToken cancellationToken);
+    ValueTask<(long OwnerId, JumpCloneRecord Clone)?> DestroyAsync(long characterId, long activeShipId, long jumpCloneId, CancellationToken cancellationToken);
+    ValueTask<int> CountAtStructureAsync(long structureId, CancellationToken cancellationToken);
+    ValueTask<int> CloneLimitAsync(long characterId, CancellationToken cancellationToken);
     ValueTask ResetLastJumpAsync(long characterId, CancellationToken cancellationToken);
     ValueTask<int> SkillLevelAsync(long characterId, int typeId, CancellationToken cancellationToken);
 
@@ -92,11 +94,12 @@ public interface IJumpCloneSpace
     /// <summary>The pilot's active ship and its clone bay; null when the pilot has no active ship.</summary>
     ValueTask<ShipCloneBay?> ActiveShipAsync(ClientSession session, CancellationToken cancellationToken);
 
-    /// <summary>The centre-to-centre distance in metres of two ships that are both in space in one solar system; null otherwise.</summary>
+    /// <summary>The surface distance in metres of two ships that are both in space in one solar system; null otherwise.</summary>
     ValueTask<double?> DistanceAsync(ClientSession first, long firstShipId, ClientSession second, long secondShipId, CancellationToken cancellationToken);
 
     /// <summary>The session of an online character; null when none.</summary>
     ClientSession? SessionOf(long characterId);
+    ClientSession? PilotOf(long shipId);
 
     /// <summary>The clone bay of a structure for the character (a medical or jump clone service it has, and the docking right); null when none.</summary>
     ValueTask<StructureCloneBay?> StructureBayAsync(long characterId, long structureId, CancellationToken cancellationToken);
@@ -117,7 +120,7 @@ public sealed class JumpCloneSpaceLink
 {
     public IJumpCloneSpace? Space { get; set; }
 
-    public Func<long, long, IReadOnlyList<int>, CancellationToken, Task>? CloneDeletedNotification { get; set; }
+    public Func<long, long, long, IReadOnlyList<int>, CancellationToken, Task>? CloneDeletedNotification { get; set; }
 
     /// <summary>Announces the skill-queue rebase after a clone jump changes the active implants.</summary>
     public Func<long, TrainingUpdate?, Task>? LearningChanged { get; set; }
@@ -211,10 +214,14 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
     [Method("GetNumClonesInPilotsStructure")]
     public async ValueTask<PyValue> GetNumClonesInPilotsStructure(ServiceCall call)
     {
-        var snapshot = await Snapshot(call);
-        var location = (long?)call.Session.GetInt("structureid") ?? (long?)call.Session.GetInt("shipid");
-        if (location is not > 0)
+        var structureId = call.Session.GetInt("structureid");
+        var shipId = call.Session.GetInt("shipid");
+        var location = structureId ?? shipId;
+        if (location is not > 0 || call.Session.CharacterId is null)
             return new PyInt(0);
+        if (structureId == shipId)
+            return new PyInt(await Store().CountAtStructureAsync(location.Value, call.Cancellation));
+        var snapshot = await Snapshot(call);
         return new PyInt(snapshot.Clones.Count(clone => clone.LocationId == location));
     }
 
@@ -234,7 +241,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         }
 
         var snapshot = await Snapshot(call);
-        var limit = await CloneLimit(characterId, call.Cancellation);
+        var limit = await Store().CloneLimitAsync(characterId, call.Cancellation);
         if (limit <= 0)
             errors.Add(new PyStr("UI/Medical/JumpCloneSkillReqNotMet"));
         if (snapshot.Clones.Count >= limit)
@@ -272,11 +279,21 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
     {
         var characterId = call.Session.CharacterId ?? 0;
         var cloneId = Number(call.Arg(0)) ?? 0;
-        if (characterId == 0 || cloneId == 0 || await Store().DestroyAsync(characterId, cloneId, call.Cancellation) is not { } removed)
+        var shipId = call.Session.GetInt("shipid") ?? 0;
+        if (characterId == 0 || cloneId == 0 || await Store().DestroyAsync(characterId, shipId, cloneId, call.Cancellation) is not { } removed)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Jump clone not found")));
         if (spaceLink?.CloneDeletedNotification is { } notifyDeleted)
-            await notifyDeleted(characterId, cloneId, removed.ImplantTypeIds, call.Cancellation);
-        Invalidate(call.Session, removed.LocationId, characterId);
+            await notifyDeleted(removed.OwnerId, characterId, cloneId, removed.Clone.ImplantTypeIds, call.Cancellation);
+        var space = spaceLink?.Space;
+        var owner = removed.OwnerId == characterId ? call.Session : space?.SessionOf(removed.OwnerId);
+        if (owner is not null)
+            Invalidate(owner, removed.Clone.LocationId, removed.OwnerId);
+        if (removed.Clone.LocationKind == "ship")
+        {
+            var pilot = call.Session.GetInt("shipid") == removed.Clone.LocationId ? call.Session : space?.PilotOf(removed.Clone.LocationId);
+            if (pilot is not null && !ReferenceEquals(pilot, owner))
+                InvalidateShip(pilot, removed.Clone.LocationId, removed.OwnerId);
+        }
         return PyNone.Instance;
     }
 
@@ -362,14 +379,14 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         var snapshot = await Snapshot(call);
         if (snapshot.Clones.Count(clone => clone.LocationKind == "ship" && clone.LocationId == offer.ShipId) >= offeringShip.Capacity)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Clone bay is full")));
-        if (snapshot.Clones.Count >= await CloneLimit(target, call.Cancellation))
+        if (snapshot.Clones.Count >= await Store().CloneLimitAsync(target, call.Cancellation))
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("UI/Medical/JumpCloneSkillReqNotMet")));
 
         var install = new JumpCloneInstall(offer.ShipId, "ship", JumpCloneInstallFee, 0, offer.OfferingCharacterId, offeringShip.Capacity);
         try
         {
             if (await Store().InstallAsync(target, install, call.Cancellation) is null)
-                throw await NotEnoughMoney(target, call.Cancellation);
+                throw await NotEnoughMoney(target, install.Fee, call.Cancellation);
         }
         catch (JumpCloneInstallRefusedException refused)
         {
@@ -447,6 +464,15 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         }
 
         var (fee, ownerCorporationId) = await CloneJumpFee(call);
+        var approved = call.Arg(2) switch
+        {
+            PyReal real => real.Value,
+            PyLong integer => integer.Value,
+            PyInt integer => integer.Value,
+            _ => double.NaN,
+        };
+        if (!double.IsFinite(approved) || approved < (double)fee)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The clone jump fee has changed. Start the jump again to review the current fee.")));
         var originLocationKind = IsStationDock(call.Session) ? "station" : "structure";
         if (target.LocationKind == "ship")
         {
@@ -548,7 +574,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         try
         {
             if (await Store().InstallAsync(characterId, install, call.Cancellation) is null)
-                throw await NotEnoughMoney(characterId, call.Cancellation);
+                throw await NotEnoughMoney(characterId, install.Fee, call.Cancellation);
         }
         catch (JumpCloneInstallRefusedException refused)
         {
@@ -559,10 +585,10 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
     }
 
     /// <summary>The not-enough-money refusal with the fee and the character's balance (the client's NotEnoughMoney).</summary>
-    private async ValueTask<MachoWrappedException> NotEnoughMoney(long characterId, CancellationToken cancellationToken)
+    private async ValueTask<MachoWrappedException> NotEnoughMoney(long characterId, decimal fee, CancellationToken cancellationToken)
     {
         var balance = await Store().IskBalanceAsync(characterId, cancellationToken);
-        return MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal((double)JumpCloneInstallFee)), ("balance", new PyReal((double)balance)));
+        return MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal((double)fee)), ("balance", new PyReal((double)balance)));
     }
 
     private async ValueTask<(decimal Fee, long OwnerCorporationId)> CloneJumpFee(ServiceCall call)
@@ -595,8 +621,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             case "MUST_LEAVE_SHIP":
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You must leave your ship before jumping clones")));
             case "INSUFFICIENT_FUNDS":
-                var balance = await Store().IskBalanceAsync(characterId, cancellationToken);
-                throw MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal((double)fee)), ("balance", new PyReal((double)balance)));
+                throw await NotEnoughMoney(characterId, fee, cancellationToken);
             case "COOLDOWN_ACTIVE":
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("UI/CharacterSheet/CharacterSheetWindow/JumpCloneScroll/JumpCooldownError")));
             default:
@@ -623,14 +648,6 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         call.Session.CharacterId is { } characterId
             ? await Store().ReadAsync(characterId, call.Cancellation)
             : new JumpCloneSnapshot([], 0);
-
-    private async ValueTask<int> CloneLimit(long characterId, CancellationToken cancellationToken)
-    {
-        var total = 0;
-        foreach (var skill in CloneJumpRules.CloneLimitSkillIds)
-            total += await Store().SkillLevelAsync(characterId, skill, cancellationToken);
-        return total;
-    }
 
     private async ValueTask<long> LocationOf(long characterId, long cloneId, ServiceCall call) =>
         (await Store().ReadAsync(characterId, call.Cancellation)).Clones.FirstOrDefault(clone => clone.JumpCloneId == cloneId)?.LocationId

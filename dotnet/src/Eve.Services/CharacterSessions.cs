@@ -72,6 +72,10 @@ public sealed class CharacterSessions
     public ClientSession? Of(long characterId) =>
         _byCharacter.TryGetValue(characterId, out var session) && !session.IsClosed && session.CharacterId == characterId ? session : null;
 
+    public ClientSession? PilotOf(long shipId) =>
+        _byCharacter.FirstOrDefault(pair => !pair.Value.IsClosed && pair.Value.CharacterId == pair.Key &&
+            pair.Value.GetInt("shipid") == shipId).Value;
+
     /// <summary>The sessions of an account that have a character in the game.</summary>
     public IReadOnlyList<ClientSession> OfUser(long userId) =>
         [.. _byCharacter.Values.Where(s => s.UserId == userId).Distinct()];

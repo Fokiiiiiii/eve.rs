@@ -381,6 +381,17 @@ public sealed class PgSkillStore
         return await command.ExecuteScalarAsync(cancellationToken) is short level ? level : 0;
     }
 
+    public async Task<int> SumLevelsAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long characterId,
+        IReadOnlyList<int> typeIds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"SELECT COALESCE(SUM(level), 0)::integer FROM {_schema}.character_skills WHERE character_id = $1 AND type_id = ANY($2)",
+            connection, transaction);
+        command.Parameters.AddWithValue(characterId);
+        command.Parameters.AddWithValue(typeIds.ToArray());
+        return (int)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     /// <summary>The skill map in a caller-owned snapshot, used for fees and eligibility without eleven separate reads.</summary>
     public async Task<IReadOnlyList<CharacterSkill>> ForCharacterAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,long characterId,CancellationToken cancellationToken = default)
     {

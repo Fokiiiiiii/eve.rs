@@ -42,22 +42,24 @@ internal sealed class HostJumpCloneSpace(SpaceSessions? space, CharacterShips sh
             attributes.GetValueOrDefault(MaxOperationalDistanceAttribute));
     }
 
-    /// <summary>
-    /// The centre-to-centre distance of two ships in one system. shortcut: the hulls' radii are not taken off (EVE.js
-    /// <c>calculateSurfaceDistanceMeters</c> does), so the range is measured centre to centre; upgrade with the ship radii of the scene.
-    /// </summary>
     public async ValueTask<double?> DistanceAsync(ClientSession first, long firstShipId, ClientSession second, long secondShipId, CancellationToken cancellationToken)
     {
         // no space scene on this server: no ship is in space
         if (space is null || await space.PositionOfAsync(first, firstShipId, cancellationToken) is not { } at)
             return null;
-        if (await space.PositionOfAsync(second, secondShipId, cancellationToken) is not { } other || at.SolarSystemId != other.SolarSystemId)
+        return await space.PositionOfAsync(second, secondShipId, cancellationToken) is { } other ? SurfaceDistance(at, other) : null;
+    }
+
+    internal static double? SurfaceDistance(WarpCoordinates at, WarpCoordinates other)
+    {
+        if (at.SolarSystemId != other.SolarSystemId)
             return null;
         var (dx, dy, dz) = (at.X - other.X, at.Y - other.Y, at.Z - other.Z);
-        return Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
+        return Math.Max(0, Math.Sqrt(dx * dx + dy * dy + dz * dz) - Math.Max(0, at.Radius ?? 0) - Math.Max(0, other.Radius ?? 0));
     }
 
     public ClientSession? SessionOf(long characterId) => sessions.Of(characterId);
+    public ClientSession? PilotOf(long shipId) => sessions.PilotOf(shipId);
 
     public async ValueTask<ShipCloneDestination?> ShipDestinationAsync(long shipId, CancellationToken cancellationToken)
     {

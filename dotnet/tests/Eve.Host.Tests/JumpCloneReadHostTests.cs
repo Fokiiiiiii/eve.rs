@@ -3,11 +3,24 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Services.Space;
 
 namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [Theory]
+    [InlineData(10500, 10000)]
+    [InlineData(10501, 10001)]
+    [InlineData(100, 0)]
+    public void Clone_bay_range_measures_between_both_ship_surfaces(double separation, double expected)
+    {
+        var first = new WarpCoordinates(1, 0, 0, 0) { Radius = 400 };
+        var second = new WarpCoordinates(1, 0, separation, 0) { Radius = 100 };
+        Assert.Equal(expected, HostJumpCloneSpace.SurfaceDistance(first, second));
+        Assert.Null(HostJumpCloneSpace.SurfaceDistance(first, second with { SolarSystemId = 2 }));
+    }
+
     [Fact]
     public async Task Jump_clone_reads_return_count_and_install_validation_labels_through_host()
     {

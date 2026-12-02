@@ -68,15 +68,33 @@ public sealed class JumpCloneStoreTests
         var clone = await AddCloneAsync(s, owner, 60000610, "station", "Doomed", [24242]);
         var store = new PgJumpCloneStore(s.Source, s.CharactersSchema);
 
-        Assert.Null(await store.DestroyAsync(other, clone));
+        Assert.Null(await store.DestroyAsync(other, 60000610, clone));
         Assert.Single((await store.ReadAsync(owner)).Clones);
 
-        var removed = await store.DestroyAsync(owner, clone);
+        var removed = await store.DestroyAsync(owner, 0, clone);
 
         Assert.NotNull(removed);
-        Assert.Equal(new[] { 24242 }, removed!.ImplantTypeIds);
+        Assert.Equal(new[] { 24242 }, removed.Value.Clone.ImplantTypeIds);
         Assert.Empty((await store.ReadAsync(owner)).Clones);
         Assert.Equal(0L, await CountImplantsAsync(s, clone));
+    }
+
+    [PgFact]
+    public async Task A_captain_can_remove_only_its_own_ships_passenger_clone()
+    {
+        await using var s = await PgSchemas.CreateAsync();
+        var owner = await Insert(s, Pilot(Guid.NewGuid().ToString("N")[..16]));
+        var captain = await Insert(s, Pilot(Guid.NewGuid().ToString("N")[..16]));
+        var store = new PgJumpCloneStore(s.Source, s.CharactersSchema);
+        const long ship = 3001;
+        var id = await AddCloneAsync(s, owner, ship, "ship", "", [24242, 33399]);
+        Assert.Null(await store.DestroyAsync(captain, ship + 1, id));
+        var removed = await store.DestroyAsync(captain, ship, id);
+        Assert.NotNull(removed);
+        Assert.Equal(owner, removed.Value.OwnerId);
+        Assert.Equal(new[] { 24242, 33399 }, removed.Value.Clone.ImplantTypeIds);
+        Assert.Null(await store.DestroyAsync(captain, ship, id));
+        Assert.Empty(await store.ReadShipClonesAsync(ship, default));
     }
 
     [PgFact]

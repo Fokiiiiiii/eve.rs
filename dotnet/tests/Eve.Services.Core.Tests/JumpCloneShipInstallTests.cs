@@ -118,6 +118,68 @@ public sealed class JumpCloneShipInstallTests
         Assert.Equal(Py.Rowset(columns, []), await rig.Call(passenger, "GetShipCloneState"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Removing_a_ship_clone_updates_the_owner_and_the_current_captain(bool captainRemoves)
+    {
+        var rig = new Rig();
+        var (captain, owner) = rig.Pilots();
+        await rig.Call(captain, "OfferShipCloneInstallation", new PyLong(Target));
+        await rig.Call(owner, "AcceptShipCloneInstallation");
+        var id = Assert.Single(rig.Store.Installs).Id;
+        rig.OfferingSink.Packets.Clear();
+        rig.TargetSink.Packets.Clear();
+
+        await rig.Call(captainRemoves ? captain : owner, "DestroyInstalledClone", new PyLong(id));
+
+        Assert.Equal((Target, captainRemoves ? Offering : Target, id), Assert.Single(rig.Deletions));
+        Assert.Empty(rig.Store.Installs);
+        Assert.Contains(Notifications(rig.TargetSink), n => n.Name == "OnJumpCloneCacheInvalidated");
+        var ship = Assert.Single(Notifications(rig.OfferingSink));
+        Assert.Equal("OnShipJumpCloneCacheInvalidated", ship.Name);
+        Assert.Equal(new PyValue[] { new PyLong(Ship), new PyLong(Target) }, ship.Args);
+    }
+
+    [Fact]
+    public async Task Offlining_a_piloted_structure_counts_other_owners_only_at_that_structure()
+    {
+        var rig = new Rig();
+        rig.OfferingSession.Set("structureid", new PyLong(Ship));
+        await rig.Store.InstallAsync(Target, new JumpCloneInstall(Ship, "structure", 0), default);
+        await rig.Store.InstallAsync(Target + 1, new JumpCloneInstall(Ship, "structure", 0), default);
+        await rig.Store.InstallAsync(Target, new JumpCloneInstall(Ship + 1, "structure", 0), default);
+        Assert.Equal(new PyInt(2), await rig.Call(rig.OfferingSession, "GetNumClonesInPilotsStructure"));
+    }
+
+    [Fact]
+    public async Task An_unaffordable_structure_install_reports_the_actual_fee_and_balance()
+    {
+        var rig = new Rig { StructureFee = 2_000_000m };
+        rig.Store.Balance = 1_000_000m;
+        rig.TargetSession.Set("structureid", new PyLong(4001));
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Call(rig.TargetSession, "InstallCloneInStructure"));
+        Assert.Equal("NotEnoughMoney", error.Error.UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(error.Error.Payload).Header);
+        var args = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(header.Items[1]).Items[1]);
+        Assert.Equal(new PyReal(2_000_000), Assert.Single(args.Entries, pair => pair.Key == new PyStr("amount")).Value);
+        Assert.Equal(new PyReal(1_000_000), Assert.Single(args.Entries, pair => pair.Key == new PyStr("balance")).Value);
+        Assert.Empty(rig.Store.Installs);
+    }
+
+    [Fact]
+    public async Task Docked_validation_reads_the_clone_limit_once_and_reports_used_capacity()
+    {
+        var rig = new Rig();
+        rig.TargetSession.Set("stationid", new PyLong(4001));
+        await rig.Store.InstallAsync(Target, new JumpCloneInstall(4002, "station", 0), default);
+        await rig.Store.InstallAsync(Target, new JumpCloneInstall(4003, "station", 0), default);
+        var errors = Assert.IsType<PyList>(await rig.Call(rig.TargetSession, "ValidateInstallJumpClone"));
+        Assert.Equal(Py.Tuple(new PyStr("UI/Medical/JumpCloneUsageAndCapacity"),
+            Py.Dict(("count", new PyInt(2)), ("limit", new PyInt(2)))), Assert.Single(errors.Items));
+        Assert.Equal(Target, Assert.Single(rig.Store.LimitReads));
+    }
+
     private static string Notify(MachoWrappedException error)
     {
         Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
@@ -175,12 +237,27 @@ public sealed class JumpCloneShipInstallTests
                 .Select(i => new JumpCloneRecord(i.Id, i.Install.LocationId, i.Install.LocationKind, "", [])).ToArray(), 0));
 
         public ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public ValueTask<JumpCloneRecord?> DestroyAsync(long characterId, long jumpCloneId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<(long OwnerId, JumpCloneRecord Clone)?> DestroyAsync(long characterId, long activeShipId, long jumpCloneId, CancellationToken cancellationToken)
+        {
+            var row = Installs.SingleOrDefault(i => i.Id == jumpCloneId && (i.Character == characterId ||
+                (i.Install.LocationKind == "ship" && i.Install.LocationId == activeShipId)));
+            (long, JumpCloneRecord)? removed = null;
+            if (row is not null && Installs.Remove(row))
+                removed = (row.Character, new(row.Id, row.Install.LocationId, row.Install.LocationKind, "", []));
+            return ValueTask.FromResult(removed);
+        }
+        public ValueTask<int> CountAtStructureAsync(long structureId, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Installs.Count(i => i.Install.LocationKind == "structure" && i.Install.LocationId == structureId));
         public ValueTask ResetLastJumpAsync(long characterId, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        /// <summary>The two skills of the clone limit: Infomorph Psychology (24242) and Advanced (33407) at one, so a limit of two.</summary>
+        public List<long> LimitReads { get; } = [];
+        public ValueTask<int> CloneLimitAsync(long characterId, CancellationToken cancellationToken)
+        {
+            LimitReads.Add(characterId);
+            return ValueTask.FromResult(2);
+        }
         public ValueTask<int> SkillLevelAsync(long characterId, int typeId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(typeId is 24242 or 33407 ? 1 : 0);
+            throw new NotSupportedException();
 
         public ValueTask<JumpCloneRecord?> InstallAsync(long characterId, JumpCloneInstall install, CancellationToken cancellationToken)
         {
@@ -217,8 +294,11 @@ public sealed class JumpCloneShipInstallTests
             _ => null,
         };
 
+        public ClientSession? PilotOf(long shipId) => new[] { rig.OfferingSession, rig.TargetSession }
+            .FirstOrDefault(session => session.GetInt("shipid") == shipId);
+
         public ValueTask<StructureCloneBay?> StructureBayAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<StructureCloneBay?>(null);
+            ValueTask.FromResult<StructureCloneBay?>(rig.StructureFee is { } fee ? new StructureCloneBay(structureId, 99, fee) : null);
     }
 
     private sealed class Rig
@@ -227,7 +307,15 @@ public sealed class JumpCloneShipInstallTests
         {
             Store = new FakeStore();
             Space = new FakeSpace(this);
-            Service = new JumpCloneService(() => 0, Store, new JumpCloneSpaceLink { Space = Space });
+            Service = new JumpCloneService(() => 0, Store, new JumpCloneSpaceLink
+            {
+                Space = Space,
+                CloneDeletedNotification = (owner, actor, id, _, _) =>
+                {
+                    Deletions.Add((owner, actor, id));
+                    return Task.CompletedTask;
+                },
+            });
             OfferingSession = new ClientSession(OfferingSink) { CharacterId = Offering };
             TargetSession = new ClientSession(TargetSink) { CharacterId = Target };
             OfferingSession.Set("shipid", new PyLong(Ship));
@@ -235,6 +323,8 @@ public sealed class JumpCloneShipInstallTests
         }
 
         public bool OfferingHasBay { get; init; } = true;
+        public decimal? StructureFee { get; init; }
+        public List<(long Owner, long Actor, long Clone)> Deletions { get; } = [];
         public int Capacity { get; init; } = 2;
         public double Distance { get; init; } = 5000;
         public FakeStore Store { get; }

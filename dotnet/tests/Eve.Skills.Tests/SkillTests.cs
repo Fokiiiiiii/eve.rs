@@ -29,6 +29,21 @@ public class SkillPointsTests
 public class SkillStoreTests
 {
     [PgFact]
+    public async Task Level_sum_uses_only_the_requested_skills_and_character_in_the_install_transaction()
+    {
+        await using var s = await PgSchema.CreateAsync();
+        await s.GrantAsync(2, [new(24242, 4, 45255)]);
+        await using var connection = await s.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        int[] types = [24242, 33407, 73910];
+        Assert.Equal(0, await s.Store.SumLevelsAsync(connection, transaction, 1, types, default));
+        await s.Store.GrantAsync(connection, transaction, 1, [new(33407, 2, 1415), new(73910, 1, 250), new(33399, 4, 45255)]);
+        Assert.Equal(3, await s.Store.SumLevelsAsync(connection, transaction, 1, types, default));
+        await transaction.RollbackAsync();
+        Assert.Equal(0, await s.Store.SumLevelsAsync(connection, null, 1, types, default));
+    }
+
+    [PgFact]
     public async Task Skills_are_granted_read_back_and_replaced()
     {
         await using var s = await PgSchema.CreateAsync();

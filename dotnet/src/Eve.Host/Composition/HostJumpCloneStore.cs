@@ -39,8 +39,20 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
     public async ValueTask<bool> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken) =>
         await clones.RenameAsync(characterId, jumpCloneId, name, cancellationToken);
 
-    public async ValueTask<JumpCloneRecord?> DestroyAsync(long characterId, long jumpCloneId, CancellationToken cancellationToken) =>
-        await clones.DestroyAsync(characterId, jumpCloneId, cancellationToken) is { } removed ? Map(removed) : null;
+    public async ValueTask<(long OwnerId, JumpCloneRecord Clone)?> DestroyAsync(long characterId, long activeShipId, long jumpCloneId, CancellationToken cancellationToken) =>
+        await clones.DestroyAsync(characterId, activeShipId, jumpCloneId, cancellationToken) is { } removed ? (removed.OwnerId, Map(removed.Clone)) : null;
+
+    public async ValueTask<int> CountAtStructureAsync(long structureId, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        return await clones.CountAtAsync(connection, null, structureId, "structure", cancellationToken);
+    }
+
+    public async ValueTask<int> CloneLimitAsync(long characterId, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        return await skills.SumLevelsAsync(connection, null, characterId, CloneJumpRules.CloneLimitSkillIds, cancellationToken);
+    }
 
     public async ValueTask ResetLastJumpAsync(long characterId, CancellationToken cancellationToken) =>
         await clones.ResetLastJumpAsync(characterId, cancellationToken);
@@ -73,9 +85,7 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         if (install.LocationKind == "ship")
             await LockShipCloneBayAsync(connection, transaction, install.LocationId, cancellationToken);
 
-        var cloneLimit = 0;
-        foreach (var skillId in CloneJumpRules.CloneLimitSkillIds)
-            cloneLimit += await skills.LevelAsync(connection, transaction, characterId, skillId, cancellationToken);
+        var cloneLimit = await skills.SumLevelsAsync(connection, transaction, characterId, CloneJumpRules.CloneLimitSkillIds, cancellationToken);
         if (cloneLimit <= 0)
             throw new JumpCloneInstallRefusedException("SKILL_REQUIRED");
 

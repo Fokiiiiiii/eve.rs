@@ -1071,6 +1071,17 @@ public sealed class ContractReadModelTests
             var corpExpired = await store.GetMyExpiredContractListAsync(100, 200, true, now, CancellationToken.None);
             Assert.Equal(3, Assert.Single(corpExpired.Contracts).ContractId);
 
+            await using (var makePrivate = source.CreateCommand($"""
+                UPDATE "{schema}".contract_records SET availability = 1, issuer_id = 106 WHERE contract_id = 7
+                """))
+                await makePrivate.ExecuteNonQueryAsync();
+            var externalOwner = await store.GetContractListForOwnerAsync(100, 200, 106, 0, 2, false, 10, null, now, CancellationToken.None);
+            var publicContract = Assert.Single(externalOwner.Contracts);
+            Assert.Equal(6, publicContract.ContractId);
+            Assert.Equal(9006, Assert.Single(publicContract.Items).ItemId);
+            var noVisibleContracts = await store.GetContractListForOwnerAsync(100, 200, 300, 0, 2, true, 10, null, now, CancellationToken.None);
+            Assert.Empty(noVisibleContracts.Contracts);
+
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => store.GetMyBidsAsync(100, 0, true, now, CancellationToken.None).AsTask());
         }
         finally

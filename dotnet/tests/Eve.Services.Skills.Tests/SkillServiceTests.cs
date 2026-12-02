@@ -665,6 +665,12 @@ public class SkillHandlerTests
         var remaining = (await rig.Store.ForCharacterAsync(characterId)).Single(skill => skill.TypeId == target.TypeId);
         Assert.Equal(targetPoints - 500_000, remaining.SkillPoints);
         Assert.Equal(Eve.Skills.SkillPoints.LevelAt(target.Rank, targetPoints - 500_000), remaining.Level);
+        var history = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "GetSkillHistory"));
+        var extraction = Notes.Fields(Assert.Single(history.Items));
+        Assert.Equal(431L, Notes.Number(extraction["eventTypeID"]));
+        Assert.Equal(target.TypeId, Notes.Number(extraction["skillTypeID"]));
+        Assert.Equal(500_000L, Notes.Number(extraction["relativePoints"]));
+        Assert.Equal(remaining.SkillPoints, Notes.Number(extraction["absolutePoints"]));
         var stationItems = await rig.ItemStore.InLocationAsync(station, characterId);
         Assert.Contains(stationItems, item => item.TypeId == injectorType.Value);
     }

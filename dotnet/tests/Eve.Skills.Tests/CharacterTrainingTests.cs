@@ -132,7 +132,7 @@ public class CharacterTrainingTests
     }
 
     [PgFact]
-    public async Task Starting_a_skill_runs_the_next_level_without_adding_a_history_row()
+    public async Task Starting_a_stopped_queue_records_the_current_skill_points()
     {
         await using var rig = await TrainingRig.CreateAsync();
         var saved = await rig.SavedAsync(await rig.StartAsync(3301));
@@ -145,7 +145,8 @@ public class CharacterTrainingTests
         var stored = await rig.Store.LoadAsync(TrainingRig.Character);
         Assert.True(stored.Active);
         Assert.Equal([new QueueEntry(3301, 2)], stored.Entries);
-        Assert.Empty(await rig.Training.HistoryAsync(TrainingRig.Character));
+        Assert.Equal(new HistoryEntry(line.Start!.Value, SkillEvents.TrainingStarted, 3301, 250, 1),
+            Assert.Single(await rig.Training.HistoryAsync(TrainingRig.Character)));
     }
 
     [PgFact]
@@ -216,7 +217,11 @@ public class CharacterTrainingTests
         var update = Assert.Single(rig.Settlements);
         Assert.Equal([new CharacterSkill(3301, 2, 1415)], update.Finished);
         Assert.Equal(new CharacterSkill(3301, 1, 250), update.SkillsBefore.Single(s => s.TypeId == 3301));
-        Assert.Equal([new HistoryEntry(line.End!.Value, SkillEvents.TrainingComplete, 3301, 1415, 2, 1165)], await rig.Training.HistoryAsync(TrainingRig.Character));
+        Assert.Equal(
+        [
+            new HistoryEntry(line.End!.Value, SkillEvents.TrainingComplete, 3301, 1415, 2, 1165),
+            new HistoryEntry(line.Start!.Value, SkillEvents.TrainingStarted, 3301, 250, 1),
+        ], await rig.Training.HistoryAsync(TrainingRig.Character));
 
         await rig.Training.ViewAsync(TrainingRig.Character, TrainingRig.Account); // settled already: nothing more to tell
         Assert.Single(rig.Settlements);
@@ -235,7 +240,11 @@ public class CharacterTrainingTests
         Assert.Equal((3301, 3, first.End), (line.TypeId, line.ToLevel, line.Start));
         var live = view.Skills.Single(s => s.TypeId == 3301);
         Assert.Equal((2, 1415 + (long)Math.Floor((100 * 600_000_000d - 23_300_000_000d) / 600_000_000d * 30)), (live.Level, live.SkillPoints)); // level II done, and level III gaining
-        Assert.Equal([new HistoryEntry(first.End!.Value, SkillEvents.QueueTrainingCompleted, 3301, 1415, 2, 1165)], await rig.Training.HistoryAsync(TrainingRig.Character));
+        Assert.Equal(
+        [
+            new HistoryEntry(first.End!.Value, SkillEvents.QueueTrainingCompleted, 3301, 1415, 2, 1165),
+            new HistoryEntry(first.Start!.Value, SkillEvents.TrainingStarted, 3301, 250, 1),
+        ], await rig.Training.HistoryAsync(TrainingRig.Character));
     }
 
     [PgFact]
@@ -245,7 +254,8 @@ public class CharacterTrainingTests
         var saved = await rig.SavedAsync(await rig.SaveAsync(true, (3301, 2), (3301, 3)));
         var first = saved.Update.View.Queue[0];
         var second = saved.Update.View.Queue[1];
-        Assert.Empty(await rig.Training.HistoryAsync(TrainingRig.Character));
+        var start = new HistoryEntry(first.Start!.Value, SkillEvents.TrainingStarted, 3301, 250, 1);
+        Assert.Equal(start, Assert.Single(await rig.Training.HistoryAsync(TrainingRig.Character)));
 
         rig.Wait(10_000 * Minute);
         await rig.Training.ViewAsync(TrainingRig.Character, TrainingRig.Account);
@@ -254,6 +264,7 @@ public class CharacterTrainingTests
         [
             new HistoryEntry(second.End!.Value, SkillEvents.TrainingComplete, 3301, 8000, 3, 6585),
             new HistoryEntry(first.End!.Value, SkillEvents.QueueTrainingCompleted, 3301, 1415, 2, 1165),
+            start,
         ], await rig.Training.HistoryAsync(TrainingRig.Character));
     }
 
@@ -291,7 +302,7 @@ public class CharacterTrainingTests
         Assert.Equal(3327, saved.Update.View.InTraining);
         Assert.Equal(rig.Training.Now, saved.Update.View.State.ActiveStart);
         Assert.Equal(550L, saved.Update.View.Queue[1].StartPoints); // the skill that gave way starts again from what it has
-        Assert.Empty(await rig.Training.HistoryAsync(TrainingRig.Character));
+        Assert.Equal(3301, Assert.Single(await rig.Training.HistoryAsync(TrainingRig.Character)).TypeId);
     }
 
     [PgFact]
@@ -303,7 +314,8 @@ public class CharacterTrainingTests
         var again = await rig.SavedAsync(await rig.SaveAsync(true, (3301, 2), (3301, 3)));
         Assert.Equal(first.Update.View.State.ActiveStart, again.Update.View.State.ActiveStart);
         Assert.Null(again.Update.Rebased);
-        Assert.Empty(await rig.Training.HistoryAsync(TrainingRig.Character));
+        Assert.Equal(first.Update.View.State.ActiveStart,
+            Assert.Single(await rig.Training.HistoryAsync(TrainingRig.Character)).LogDate);
         Assert.Equal(2, again.Update.View.Queue.Count);
     }
 
@@ -318,7 +330,9 @@ public class CharacterTrainingTests
         rig.Wait(5 * Minute);
         var running = await rig.SavedAsync(await rig.SaveAsync(true, (3301, 2), (3301, 3)));
         Assert.Equal(rig.Training.Now, running.Update.View.State.ActiveStart);
-        Assert.Empty(await rig.Training.HistoryAsync(TrainingRig.Character));
+        var history = await rig.Training.HistoryAsync(TrainingRig.Character);
+        Assert.Equal([SkillEvents.TrainingStarted, SkillEvents.TrainingStarted], history.Select(row => row.EventType));
+        Assert.Equal(rig.Training.Now, history[0].LogDate);
         var empty = await rig.SavedAsync(await rig.SaveAsync(true));
         Assert.True(empty.Paused);
         Assert.Empty(empty.Update.View.Queue);
@@ -474,7 +488,8 @@ public class CharacterTrainingTests
             return Task.CompletedTask;
         };
         var started = await rig.SavedAsync(await rig.StartAsync(3301));
-        var scheduledEnd = started.Update.View.Queue.Single().End!.Value;
+        var line = Assert.Single(started.Update.View.Queue);
+        var scheduledEnd = line.End!.Value;
         rig.Wait(TimeSpan.FromMinutes(60));
         Volatile.Write(ref holdFirstRefresh, 1);
 
@@ -496,7 +511,11 @@ public class CharacterTrainingTests
             Assert.Equal(0, overlappingRefreshes);
             Assert.True(settledUnderGate);
             Assert.Single(rig.Settlements);
-            Assert.Equal([new HistoryEntry(scheduledEnd, SkillEvents.TrainingComplete, 3301, 1415, 2, 1165)], await rig.Training.HistoryAsync(TrainingRig.Character));
+            Assert.Equal(
+            [
+                new HistoryEntry(scheduledEnd, SkillEvents.TrainingComplete, 3301, 1415, 2, 1165),
+                new HistoryEntry(line.Start!.Value, SkillEvents.TrainingStarted, 3301, 250, 1),
+            ], await rig.Training.HistoryAsync(TrainingRig.Character));
         }
         finally
         {
@@ -543,7 +562,7 @@ public class CharacterTrainingTests
         var state = await rig.Store.LoadAsync(TrainingRig.Character);
         Assert.Single(state.Entries); // whichever came last: never a mixture
         Assert.True(state.Active);
-        Assert.Empty(await rig.Training.HistoryAsync(TrainingRig.Character));
+        Assert.Equal(SkillEvents.TrainingStarted, Assert.Single(await rig.Training.HistoryAsync(TrainingRig.Character)).EventType);
     }
 
     [PgFact]

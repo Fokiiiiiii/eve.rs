@@ -150,20 +150,26 @@ public interface IIndustryJobOperations
     ValueTask CancelJobAsync(IndustryJobAction request, CancellationToken cancellationToken);
 }
 
+public enum IndustryJobReadKind { ById, ByOwner, ByInstaller }
+
+public readonly record struct IndustryJobQuery(IndustryJobReadKind Kind, long Id, bool IncludeCompleted = true)
+{
+    public const int CompletedStatus = 100;
+}
+
 public sealed class IndustryJobsService : IService
 {
-    private const long FactoryManagerRole = Eve.Corporations.CorporationRoles.FactoryManager;
     private const long Installed = 1;
     private const long Paused = 2;
     private const long Ready = 3;
-    private const long Completed = 100;
+    private const long Completed = IndustryJobQuery.CompletedStatus;
     private const long FileTimeEpochOffset = 116444736000000000;
     private const long FileTimeTicksPerMillisecond = 10000;
     private const long LegacyUnixMillisecondsMax = 9999999999999;
     private static readonly int[] Activities = [1, 3, 4, 5, 8, 9];
     private static readonly int[] ScienceActivities = [3, 4, 5, 8];
 
-    private readonly Func<CancellationToken, ValueTask<JsonObject?>> readJobs;
+    private readonly Func<IndustryJobQuery, CancellationToken, ValueTask<JsonObject?>> readJobs;
     private readonly Func<long> currentFileTime;
     private readonly Func<ServiceCall, JsonObject, bool>? canViewStarbaseJob;
     private readonly Func<long, bool>? isStarbaseFacilityOnline;
@@ -176,7 +182,7 @@ public sealed class IndustryJobsService : IService
 private readonly IIndustryJobOperations operations;
 
     public IndustryJobsService(
-        Func<CancellationToken, ValueTask<JsonObject?>> readJobs,
+        Func<IndustryJobQuery, CancellationToken, ValueTask<JsonObject?>> readJobs,
         IIndustryJobOperations operations,
         Func<long>? currentFileTime = null,
         Func<ServiceCall, JsonObject, bool>? canViewStarbaseJob = null,
@@ -218,13 +224,14 @@ private readonly IIndustryJobOperations operations;
             var characterId = SessionId(call, "charid");
             var installerId = call.Args.Count == 0 ? characterId : Positive(call.Arg(0));
             if (characterId == 0 || installerId != characterId) return new PyDict([]);
-            return await CountsAsync(await readJobs(call.Cancellation), characterId, call.Cancellation);
+            var query = new IndustryJobQuery(IndustryJobReadKind.ByInstaller, characterId, IncludeCompleted: false);
+            return await CountsAsync(await readJobs(query, call.Cancellation), characterId, call.Cancellation);
         }
 
         var jobId = Positive(call.Arg(0));
         if (call.Method == "GetJob")
         {
-            var table = await readJobs(call.Cancellation);
+            var table = await readJobs(new IndustryJobQuery(IndustryJobReadKind.ById, jobId), call.Cancellation);
             var job = Jobs(table)?[Key(jobId)] as JsonObject;
             var visible = job is not null && !Pending(job) && await CanViewAsync(call, job) &&
                 await CanAccessOwnerAsync(call, Integer(job["ownerID"]));
@@ -233,8 +240,8 @@ private readonly IIndustryJobOperations operations;
 
         var ownerId = jobId;
         if (ownerId == 0 || !await CanAccessOwnerAsync(call, ownerId)) return new PyList([]);
-        var jobs = Jobs(await readJobs(call.Cancellation));
         var includeCompleted = JsSemantics.Truthy(call.Arg(1));
+        var jobs = Jobs(await readJobs(new IndustryJobQuery(IndustryJobReadKind.ByOwner, ownerId, includeCompleted), call.Cancellation));
         var rows = new List<(long Id, PyValue Value)>();
         if (jobs is not null)
             foreach (var (_, node) in jobs)
@@ -551,7 +558,7 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
         if (SessionId(call, "charid") == ownerId) return true;
         var characterId = SessionId(call, "charid");
         if (characterId <= 0 || SessionId(call, "corpid") != ownerId
-            || (RoleValue(call.Session.Get("corprole")) & FactoryManagerRole) != FactoryManagerRole
+            || (RoleValue(call.Session.Get("corprole")) & Eve.Corporations.CorporationRoles.IndustryReadRoles) == 0
             || canAccessCorporationJobs is null)
             return false;
         return await canAccessCorporationJobs(characterId, ownerId, call.Cancellation);

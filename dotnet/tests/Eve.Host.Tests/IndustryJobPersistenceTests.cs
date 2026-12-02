@@ -27,6 +27,43 @@ public sealed class IndustryJobPersistenceTests
     private const int ManufacturingTimeSeconds = 600;
 
     [Fact]
+    public async Task Job_reads_filter_owner_installer_and_completed_rows_in_storage()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner(10_000_000m);
+        var other = await rig.Owner();
+        var corporation = await rig.Corporation(owner);
+        await rig.Fund(corporation, 1_000_000m);
+        var completed = await InstallPersonalJob(owner);
+        var unrelated = await InstallPersonalJob(other);
+        rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
+        await rig.Complete(owner, completed);
+        var blueprint = await rig.Give(corporation, Blueprint, 1, blueprint: true);
+        await rig.Give(corporation, Material, 86);
+        var active = await rig.InstallForCorporation(owner, corporation, blueprint, IndustryRules.Manufacturing);
+
+        await Check(new(IndustryJobReadKind.ByOwner, owner, false), []);
+        await Check(new(IndustryJobReadKind.ByOwner, owner), [completed]);
+        await Check(new(IndustryJobReadKind.ByOwner, other), [unrelated]);
+        await Check(new(IndustryJobReadKind.ByOwner, corporation, false), [active]);
+        await Check(new(IndustryJobReadKind.ByInstaller, owner, false), [active]);
+        await Check(new(IndustryJobReadKind.ById, completed), [completed]);
+
+        async Task<long> InstallPersonalJob(long pilot)
+        {
+            var personalBlueprint = await rig.Give(pilot, Blueprint, 1, blueprint: true);
+            await rig.Give(pilot, Material, 86);
+            return await rig.Install(pilot, personalBlueprint, IndustryRules.Manufacturing);
+        }
+
+        async Task Check(IndustryJobQuery query, long[] expected)
+        {
+            var actual = await rig.ReadJobIds(query);
+            Assert.Equal(expected, actual);
+        }
+    }
+
+    [Fact]
     public async Task A_stale_tax_quote_leaves_the_wallet_materials_and_blueprint_untouched()
     {
         await using var rig = await IndustryRig.CreateAsync();
@@ -595,6 +632,12 @@ internal sealed class IndustryRig : IAsyncDisposable
         var jobs = (await _operations.ReadJobsAsync(default))!["jobs"]!;
         var job = jobs[jobId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!;
         return (job["blueprintID"]!.GetValue<long>(), job["successfulRuns"]!.GetValue<long>());
+    }
+
+    public async Task<long[]> ReadJobIds(IndustryJobQuery query)
+    {
+        var table = (await _operations.ReadJobsAsync(query, default))!;
+        return table["jobs"]!.AsObject().Select(entry => entry.Value!["jobID"]!.GetValue<long>()).ToArray();
     }
 
     public async Task DeleteItem(long itemId)

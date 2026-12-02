@@ -221,6 +221,8 @@ public sealed class AccountWalletHostRpcTests
             Assert.Equal(new PyReal(-40.25), Field(personalJournal.Items[0], "amount"));
             Assert.Equal(new PyReal(4_834), Field(personalJournal.Items[0], "balance"));
             Assert.Equal(new PyReal(-125.75), Field(personalJournal.Items[1], "amount"));
+            Assert.Equal(new PyLong(sender), Field(personalJournal.Items[1], "ownerID1"));
+            Assert.Equal(new PyLong(recipient), Field(personalJournal.Items[1], "ownerID2"));
             Assert.Equal(new PyReal(-(double)CorporationStore.CorporationFoundingCost),
                 Field(personalJournal.Items[2], "amount"));
             Assert.Equal(new PyReal(5_000), Field(personalJournal.Items[2], "balance"));
@@ -231,6 +233,20 @@ public sealed class AccountWalletHostRpcTests
             Assert.Equal(new PyReal(-12.25), Field(corporationJournal.Items[0], "amount"));
             Assert.Equal(new PyReal(28), Field(corporationJournal.Items[0], "balance"));
             Assert.Equal(new PyReal(40.25), Field(corporationJournal.Items[1], "amount"));
+            Assert.Equal(new PyLong(sender), Field(corporationJournal.Items[1], "ownerID1"));
+            Assert.Equal(new PyLong(corporation.Id), Field(corporationJournal.Items[1], "ownerID2"));
+
+            var recipientSession = new ClientSession { CharacterId = recipient };
+            var recipientRows = Assert.IsType<PyList>(await new AccountService(
+                new PgWalletStore(source, walletSchema), corporations, new WalletTransactions(source, walletSchema))
+                .GetTransactions(new ServiceCall
+                {
+                    Method = "GetTransactions", Session = recipientSession,
+                    Args = [new PyInt(1000), PyNone.Instance, PyNone.Instance, PyBool.False],
+                }));
+            var received = Assert.Single(recipientRows.Items, row => Field(row, "amount") is PyReal { Value: 125.75 });
+            Assert.Equal(new PyLong(sender), Field(received, "ownerID1"));
+            Assert.Equal(new PyLong(recipient), Field(received, "ownerID2"));
 
             var month = now.UtcDateTime;
             var monthJournal = Assert.IsType<PyList>(await Call(12, "GetTransactions", new PyInt(1000),

@@ -473,7 +473,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         long nowFileTime,
         CancellationToken cancellationToken)
     {
-        if (characterId <= 0 || corporationId < 0 || ownerId != characterId && ownerId != corporationId ||
+        if (characterId <= 0 || corporationId < 0 || ownerId <= 0 ||
             pageSize is < 1 or > 100 || startContractId is <= 0 || nowFileTime <= 0 ||
             status is not (-1 or 0 or 1 or 4) || contractType is < 0 or > 3)
             throw new ArgumentOutOfRangeException(nameof(ownerId));
@@ -488,10 +488,13 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                    c.price_isk, c.reward_isk, c.collateral_isk, c.title, c.description
             FROM {_schema}.contract_records AS c
             WHERE (
-                    ($4 IS NOT TRUE AND c.is_corporation_issued = $2
-                     AND CASE WHEN $2 THEN c.issuer_corporation_id ELSE c.issuer_id END = $1)
+                    ($4 IS NOT TRUE AND (
+                        (NOT $2 AND NOT c.is_corporation_issued AND c.issuer_id = $1)
+                        OR (($2 OR $11) AND c.is_corporation_issued AND c.issuer_corporation_id = $1)
+                    ))
                  OR ($4 IS NOT FALSE AND (c.acceptor_id = $1 OR c.assignee_id = $1))
               )
+              AND (NOT $11 OR c.availability = 0)
               AND ($3 = 0 OR c.contract_type = $3)
               AND ($5 = 0 OR c.contract_id < $5)
               AND (
@@ -503,7 +506,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
               AND ($6 <> -1 OR NOT EXISTS (
                   SELECT 1 FROM {_schema}.contract_notice_dismissals AS d
                   WHERE d.character_id = $9 AND d.corporation_id = $10
-                    AND d.contract_id = c.contract_id AND d.for_corporation = $11
+                    AND d.contract_id = c.contract_id AND d.for_corporation = $2
               ))
             ORDER BY c.contract_id DESC
             LIMIT $7
@@ -519,7 +522,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             command.Parameters.AddWithValue(nowFileTime);
             command.Parameters.AddWithValue(characterId);
             command.Parameters.AddWithValue(corporationId);
-            command.Parameters.AddWithValue(ownerId == corporationId && corporationId > 0);
+            command.Parameters.AddWithValue(ownerId != characterId && ownerId != corporationId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {

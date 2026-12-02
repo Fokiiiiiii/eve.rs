@@ -211,7 +211,7 @@ public sealed class IndustryJobsHostWireTests
     private static (PacketDispatcher Dispatcher, Capture Capture, ClientSession Session) CapturedInstallDispatcher(JobOperations operations)
     {
         var registry = new ServiceRegistry();
-        registry.Register(new IndustryJobsService(_ => ValueTask.FromResult<JsonObject?>(null), operations, () => Now));
+        registry.Register(new IndustryJobsService((_, _) => ValueTask.FromResult<JsonObject?>(null), operations, () => Now));
         var capture = new Capture();
         var session = new ClientSession(capture) { SessionId = 42, UserId = 7, CharacterId = FixtureCharacter };
         session.Set("charid", new PyInt(FixtureCharacter));
@@ -225,7 +225,7 @@ public sealed class IndustryJobsHostWireTests
         var table = Table();
         var operations = new JobOperations(table);
         var service = new IndustryJobsService(
-            _ => ValueTask.FromResult<JsonObject?>(table),
+            (_, _) => ValueTask.FromResult<JsonObject?>(table),
             operations,
             () => Now);
         var registry = new ServiceRegistry();

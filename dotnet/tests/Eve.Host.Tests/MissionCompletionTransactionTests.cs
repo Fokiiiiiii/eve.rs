@@ -208,7 +208,7 @@ public class MissionCompletionTransactionTests
         Assert.Equal(10, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Agent, Pilot, 0), 10);
         Assert.Equal(1, notifications);
         Assert.Equal("Mission at the cap", Assert.IsType<PyWString>(KeyValField(transaction, "msg")).Value);
-        Assert.Equal(new PyReal(0.028), KeyValField(transaction, "modification"));
+        Assert.Equal(new PyInt(0), KeyValField(transaction, "modification"));
     }
 
     [PgFact]
@@ -224,7 +224,7 @@ public class MissionCompletionTransactionTests
         var transaction = Assert.Single((await StandingTransactionsAsync(fixture)).Items);
         Assert.Equal(new PyInt(73), KeyValField(transaction, "eventTypeID"));
         Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(eventTime.ToUnixTimeMilliseconds())), KeyValField(transaction, "eventDateTime"));
-        Assert.Equal(new PyReal(0.028), KeyValField(transaction, "modification"));
+        Assert.Equal(0.028, Assert.IsType<PyReal>(KeyValField(transaction, "modification")).Value, 10);
         Assert.Equal(new PyInt(Agent), KeyValField(transaction, "fromID"));
         Assert.Equal(new PyInt(Pilot), KeyValField(transaction, "toID"));
         Assert.Equal(message, Assert.IsType<PyWString>(KeyValField(transaction, "msg")).Value);

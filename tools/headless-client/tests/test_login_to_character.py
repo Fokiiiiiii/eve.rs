@@ -1408,7 +1408,12 @@ def _history_problems(expected: list, actual: list, where: str) -> list[str]:
                 raise AssertionError(f"unexpected skill history row in {where}: {entry!r}")
             rows.append({key: value for key, value in values.items() if key != "logDate"})
         return rows
-    return [] if form(expected) == form(actual) else [f"{where}: history {form(actual)} instead of {form(expected)}"]
+    expected_rows, actual_rows = form(expected), form(actual)
+    # The reference training capture does not record starts. Native PostgreSQL tests
+    # assert those rows separately, including that resaving an active queue adds none.
+    if not REFERENCE and not any(row["eventTypeID"] == 36 for row in expected_rows):
+        actual_rows = [row for row in actual_rows if row["eventTypeID"] != 36]
+    return [] if expected_rows == actual_rows else [f"{where}: history {actual_rows} instead of {expected_rows}"]
 
 def _training_notification_payload(event: dict) -> list:
     return event["args"]["$tuple"][1]["$tuple"][1]["$tuple"]

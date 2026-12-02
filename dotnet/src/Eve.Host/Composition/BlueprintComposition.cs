@@ -8,7 +8,6 @@ internal sealed partial class CharacterServicesComposition
 {
     // the SDE category "Blueprint" (categories key 9): blueprint items have a group of their own per kind, so the group does not identify them
     private const int BlueprintCategoryId = 9;
-    private const int IndustryJobCompleted = 100;
     private const int MaxLocationDepth = 8;
 
     /// <summary>The blueprint item with that id, or null when it is not a blueprint.</summary>
@@ -43,13 +42,12 @@ internal sealed partial class CharacterServicesComposition
     private async ValueTask<IReadOnlyDictionary<long, long>> ReadActiveJobsAsync(long ownerId, CancellationToken cancellationToken)
     {
         var result = new Dictionary<long, long>();
-        var table = await industryJobOperations.ReadJobsAsync(cancellationToken);
+        var table = await industryJobOperations.ReadJobsAsync(
+            new IndustryJobQuery(IndustryJobReadKind.ByOwner, ownerId, IncludeCompleted: false), cancellationToken);
         if (table?["jobs"] is not JsonObject jobs) return result;
         foreach (var (key, node) in jobs)
         {
             if (node is not JsonObject job || !long.TryParse(key, out var jobId)) continue;
-            if (!long.TryParse(job["ownerID"]?.ToString(), out var jobOwner) || jobOwner != ownerId) continue;
-            if (!long.TryParse(job["status"]?.ToString(), out var status) || status >= IndustryJobCompleted) continue;
             if (long.TryParse(job["blueprintID"]?.ToString(), out var blueprintId) && blueprintId > 0)
                 result[blueprintId] = jobId;
         }

@@ -1913,7 +1913,7 @@ public partial class HostServerTests : IAsyncLifetime
         var storeOffers = new Eve.Services.Core.StoreOffersService(
             _ => ValueTask.FromResult<System.Text.Json.Nodes.JsonObject?>(null));
         var industryJobs = new Eve.Services.Core.IndustryJobsService(
-            _ => ValueTask.FromResult<System.Text.Json.Nodes.JsonObject?>(null),
+            (_, _) => ValueTask.FromResult<System.Text.Json.Nodes.JsonObject?>(null),
             new EmptyIndustryJobOperations());
         // the ledger queries are only registered here (the registry test does not run them): the source is never opened
         var ledgerReads = Eve.Services.Core.MiningLedgerQueries.Register(new Eve.ReadSide.ReadSide(

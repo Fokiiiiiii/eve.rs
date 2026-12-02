@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -119,6 +121,31 @@ public sealed partial class ContractProxyService(
     Func<long, long, CancellationToken, ValueTask<bool>>? isCharacterInCurrentCorporation = null,
     Func<long, long, int, CancellationToken, ValueTask<bool>>? canTakeCorporateWalletDivision = null)
 {
+    private readonly ConditionalWeakTable<ClientSession, OwnerContractPagination> _ownerContractPages = new();
+
+    private readonly record struct OwnerContractQuery(
+        long CharacterId, long CorporationId, long OwnerId, int Status, int Type, bool? IssuedTo, int PageSize);
+
+    private sealed class OwnerContractPagination
+    {
+        private readonly object _gate = new();
+        private OwnerContractQuery _query;
+        private ConcurrentDictionary<long, long> _pageStarts = new();
+
+        public ConcurrentDictionary<long, long> PagesFor(OwnerContractQuery query, bool refresh)
+        {
+            lock (_gate)
+            {
+                if (refresh || _query != query)
+                {
+                    _query = query;
+                    _pageStarts = new();
+                }
+                return _pageStarts;
+            }
+        }
+    }
+
     public IContractInventoryReader? Inventory { get; set; }
 
     [Method("GetItemsInContainer")]
@@ -705,7 +732,7 @@ public sealed partial class ContractProxyService(
             ?? throw new InvalidOperationException("contract list reads require a character session");
         var (corporationId, _) = await ReadCurrentOrganizationIdsAsync(call);
         var ownerId = ContractLong(call.Arg(0));
-        if (ownerId != characterId && ownerId != corporationId)
+        if (ownerId <= 0)
             throw MachoErrors.ThrowUserError("ConContractNotFound");
         if (ownerId == corporationId && !await HasContractManagerRoleAsync(call, characterId, corporationId))
             throw MachoErrors.ThrowUserError("ConNotContractManager");
@@ -726,9 +753,18 @@ public sealed partial class ContractProxyService(
             pageSize is < 1 or > 100 || startContractId is <= 0)
             throw MachoErrors.ThrowUserError("ConContractNotAvailable");
 
+        // The client sends a page's last ID when moving forward and its first ID when going back.
+        var pages = _ownerContractPages.GetOrCreateValue(call.Session).PagesFor(
+            new OwnerContractQuery(characterId, corporationId, ownerId, status, contractType, issuedTo, pageSize),
+            refresh: startContractId is null);
+        if (startContractId is { } cursor && pages.TryGetValue(cursor, out var originalStart))
+            startContractId = originalStart == 0 ? null : originalStart;
+
         var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var bundle = await store.GetContractListForOwnerAsync(characterId, corporationId, ownerId,
             status, contractType, issuedTo, pageSize, startContractId, nowFileTime, call.Cancellation);
+        if (bundle.Contracts.Count >= 2)
+            pages[bundle.Contracts[0].ContractId] = startContractId ?? 0;
         return BuildContractBundle(bundle);
     }
 

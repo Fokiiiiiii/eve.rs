@@ -126,15 +126,18 @@ public sealed class IndustryJobsServiceTests
         Assert.Equal(1, resolverCalls);
     }
 
-    [Fact]
-    public async Task Corporation_jobs_require_factory_manager_role_and_job_owner_is_not_leaked()
+    [Theory]
+    [InlineData(1024L)]
+    [InlineData(1L << 50)]
+    [InlineData(1L << 51)]
+    public async Task Corporation_jobs_require_an_industry_role_and_job_owner_is_not_leaked(long role)
     {
         var service = Service(Table((42001, Job(42001, ownerId: 2002))));
         var pendingService = Service(Table((42002, Job(42002, ownerId: 2002, installationPending: true))));
 
         var denied = await service.CallAsync(Call("GetJob", [new PyInt(42001)], corporationId: 2002));
-        var allowed = await service.CallAsync(Call("GetJob", [new PyInt(42001)], corporationId: 2002, corporationRole: 1024));
-        var pending = await pendingService.CallAsync(Call("GetJob", [new PyInt(42002)], corporationId: 2002, corporationRole: 1024));
+        var allowed = await service.CallAsync(Call("GetJob", [new PyInt(42001)], corporationId: 2002, corporationRole: role));
+        var pending = await pendingService.CallAsync(Call("GetJob", [new PyInt(42002)], corporationId: 2002, corporationRole: role));
 
         Assert.Equal(new PyInt(0), Field(denied, "jobID"));
         Assert.Equal(new PyInt(0), Field(denied, "ownerID"));
@@ -143,7 +146,7 @@ public sealed class IndustryJobsServiceTests
         Assert.Equal(new PyInt(0), Field(pending, "jobID"));
         Assert.Equal(new PyInt(0), Field(pending, "ownerID"));
         Assert.Equal(new PyInt(0), Field(pending, "status"));
-        Assert.Equal([42001L], JobIds(await service.CallAsync(Call("GetJobsByOwner", [new PyInt(2002)], corporationId: 2002, corporationRole: 1024))));
+        Assert.Equal([42001L], JobIds(await service.CallAsync(Call("GetJobsByOwner", [new PyInt(2002)], corporationId: 2002, corporationRole: role))));
     }
 
     [Fact]
@@ -204,11 +207,36 @@ public sealed class IndustryJobsServiceTests
     }
 
     [Fact]
+    public async Task Industry_reads_request_only_the_relevant_owner_job_or_active_installer()
+    {
+        var queries = new List<IndustryJobQuery>();
+        var service = new IndustryJobsService((query, _) =>
+        {
+            queries.Add(query);
+            return ValueTask.FromResult<JsonObject?>(null);
+        }, new RecordingIndustryJobOperations(), () => Now);
+
+        await service.CallAsync(Call("GetJobsByOwner", [new PyInt(1001)]));
+        await service.CallAsync(Call("GetJobsByOwner", [new PyInt(1001), PyBool.True]));
+        await service.CallAsync(Call("GetJob", [new PyInt(42001)]));
+        await service.CallAsync(Call("GetJobCounts", [new PyInt(1001)]));
+        await service.CallAsync(Call("GetJobsByOwner", [new PyInt(2002)]));
+
+        Assert.Equal(
+        [
+            new IndustryJobQuery(IndustryJobReadKind.ByOwner, 1001, false),
+            new IndustryJobQuery(IndustryJobReadKind.ByOwner, 1001, true),
+            new IndustryJobQuery(IndustryJobReadKind.ById, 42001),
+            new IndustryJobQuery(IndustryJobReadKind.ByInstaller, 1001, false),
+        ], queries);
+    }
+
+    [Fact]
     public async Task Each_call_reads_current_persisted_snapshot_without_mutating_it()
     {
         var table = Table();
         var reads = 0;
-        var service = new IndustryJobsService(_ =>
+        var service = new IndustryJobsService((_, _) =>
         {
             reads++;
             return ValueTask.FromResult<JsonObject?>(table);
@@ -229,7 +257,7 @@ public sealed class IndustryJobsServiceTests
     public async Task Reads_propagate_cancellation_and_storage_failures()
     {
         var reads = 0;
-        var service = new IndustryJobsService(_ =>
+        var service = new IndustryJobsService((_, _) =>
         {
             reads++;
             return ValueTask.FromException<JsonObject?>(new InvalidOperationException("storage failed"));
@@ -433,7 +461,7 @@ public sealed class IndustryJobsServiceTests
         IIndustryJobOperations? operations = null,
         Func<PyValue?, bool>? isAlphaClone = null,
         Func<long, long, CancellationToken, ValueTask<bool>>? canAccessCorporationJobs = null) =>
-        new(_ => ValueTask.FromResult(table), operations ?? new RecordingIndustryJobOperations(), () => now, canViewStarbaseJob,
+        new((_, _) => ValueTask.FromResult(table), operations ?? new RecordingIndustryJobOperations(), () => now, canViewStarbaseJob,
             isStarbaseFacilityOnline, resolveBlueprintLocationFlagID, isAlphaClone,
             canAccessCorporationJobs ?? ((_, _, _) => ValueTask.FromResult(true)));
 

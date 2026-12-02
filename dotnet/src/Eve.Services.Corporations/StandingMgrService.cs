@@ -272,7 +272,8 @@ public sealed partial class StandingMgrService
             }
             var oldNumber = oldValue is null ? 0d : Convert.ToDouble(oldValue);
             var newNumber = newValue is null ? 0d : Convert.ToDouble(newValue);
-            var modification = JsonNumber(root, "modification") ?? newNumber - oldNumber;
+            // The history client multiplies this value by ten to reconstruct the standing delta.
+            var modification = (newNumber - oldNumber) / 10d;
             var eventDateTime = JsonLong(root, "eventDateTime") ?? Py.FileTimeFromUnixMs(atMs);
             var message = root.TryGetProperty("msg", out var msg) && msg.ValueKind == System.Text.Json.JsonValueKind.String
                 ? msg.GetString() ?? ""
@@ -294,14 +295,6 @@ public sealed partial class StandingMgrService
             return false;
         }
     }
-
-    private static double? JsonNumber(System.Text.Json.JsonElement root, string name) =>
-        root.TryGetProperty(name, out var value) &&
-        value.ValueKind == System.Text.Json.JsonValueKind.Number &&
-        value.TryGetDouble(out var number) &&
-        double.IsFinite(number)
-            ? number
-            : null;
 
     private static long? JsonLong(System.Text.Json.JsonElement root, string name)
     {

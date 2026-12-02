@@ -366,6 +366,8 @@ private long DiminishedInjectorSp(long totalSp, int typeId, long quantity, long 
                 changed.Add(current with { SkillPoints = newPoints, Level = SkillPoints.LevelAt(skillType.Rank, newPoints) });
             }
             await store.GrantAsync(connection, transaction, character, changed, token);
+            await training.RecordExtractionAsync(connection, transaction, character,
+                changed.Select(skill => (skill, deductions[skill.TypeId])), token);
             Eve.Inventory.Item? extractorAfter = null;
             if (locked.Singleton || locked.Quantity == 1)
                 await items.DeleteAsync(connection, transaction, locked.Id, token);

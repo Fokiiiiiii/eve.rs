@@ -13,14 +13,17 @@ public partial class HostServerTests
     public void Combat_log_cursor_selects_older_matching_kill_ids_without_repeating_the_boundary()
     {
         var table = System.Text.Json.Nodes.JsonNode.Parse("""
-            {"records":{"3000000001":{"victimCharacterID":4},"98":{"finalCharacterID":4},
-                        "333":{"victimCharacterID":5},"23":{"victimCharacterID":4}}}
+            {"pending":{"23":{"victimCharacterID":4}},
+             "records":{"3000000001":{"victimCharacterID":4},"99":{"victimCharacterID":4},
+                        "98":{"finalCharacterID":4},"333":{"victimCharacterID":5},
+                        "23":{"finalCharacterID":4},"12":{"finalCharacterID":4}}}
             """)!.AsObject();
         long[] Page(long before) => CharacterServicesComposition.RecentShipKillmailPage(table, 4, 2, before)
             .Cast<PyPackedRow>().Select(row => (long)JsSemantics.NumberValue(row.Fields().Single(field => field.Key == "killID").Value)).ToArray();
-        Assert.Equal([3000000001L, 98L], Page(0));
-        Assert.Equal([23L], Page(98));
-        Assert.Empty(Page(23));
+        Assert.Equal([3000000001L, 99L, 98L, 23L], Page(0));
+        Assert.Equal([23L, 12L], Page(98));
+        Assert.Equal([12L], Page(23));
+        Assert.Empty(Page(12));
     }
 
     [Fact]

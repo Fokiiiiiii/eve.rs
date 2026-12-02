@@ -219,6 +219,59 @@ public sealed class ContractProxyServiceTests
     }
 
     [Fact]
+    public async Task Looking_up_another_owner_can_return_an_empty_contract_bundle()
+    {
+        var readModel = new RecordingReadModel { OwnerContracts = [] };
+        var service = new ContractProxyService(readModel);
+        var response = Assert.IsType<PyObject>(await service.GetContractListForOwner(new ServiceCall
+        {
+            Method = "GetContractListForOwner",
+            Args = [new PyInt(43), new PyInt(0)],
+            Session = new ClientSession { CharacterId = 42 },
+        }));
+        Assert.Equal(42, readModel.CharacterId);
+        Assert.Equal(43, readModel.OwnerId);
+        Assert.Empty(Assert.IsType<PyList>(Value(response, "contracts")).Items);
+        Assert.Empty(Assert.IsType<PyDict>(Value(response, "items")).Entries);
+    }
+
+    [Fact]
+    public async Task Contract_navigation_replays_the_original_cursor_when_the_client_sends_a_page_head()
+    {
+        var readModel = new RecordingReadModel { OwnerContracts = [7, 6, 5, 4, 3, 2, 1] };
+        var service = new ContractProxyService(readModel);
+        var session = new ClientSession { CharacterId = 42 };
+
+        async Task<long[]> Page(long? cursor, bool? issuedTo = null)
+        {
+            var response = Assert.IsType<PyObject>(await service.GetContractListForOwner(new ServiceCall
+            {
+                Method = "GetContractListForOwner",
+                Args = [new PyInt(42), new PyInt(0), new PyInt(0), issuedTo is { } flag ? PyValue.Of(flag) : PyNone.Instance],
+                Kwargs = Eve.Services.Py.Dict(("num", new PyInt(3)),
+                    ("startContractID", cursor is { } id ? new PyInt(id) : PyNone.Instance)),
+                Session = session,
+            }));
+            return Assert.IsType<PyList>(Value(response, "contracts")).Items.Select(row =>
+                Assert.IsType<PyInt>(Value(Assert.IsType<PyObject>(row), "contractID")).Value).ToArray();
+        }
+
+        async Task CheckPage(long? cursor, long[] expected, bool? issuedTo = null)
+        {
+            var actual = await Page(cursor, issuedTo);
+            Assert.Equal(expected, actual);
+        }
+
+        await CheckPage(null, [7, 6, 5]);
+        await CheckPage(5, [4, 3, 2]);
+        await CheckPage(2, [1]);
+        await CheckPage(4, [4, 3, 2]);
+        await CheckPage(7, [7, 6, 5]);
+        await CheckPage(5, [4, 3, 2]);
+        await CheckPage(7, [6, 5, 4], true);
+    }
+
+    [Fact]
     public async Task Place_bid_uses_client_argument_order_and_returns_boolean_success()
     {
         var writer = new RecordingWriteModel();
@@ -628,6 +681,7 @@ public sealed class ContractProxyServiceTests
         public bool? IssuedTo { get; private set; }
         public int OwnerPageSize { get; private set; }
         public long? OwnerStartContractId { get; private set; }
+        public long[]? OwnerContracts { get; init; }
         public ContractSearchQuery? SearchQuery { get; private set; }
 
         public ValueTask<ContractDetailRead?> GetContractAsync(long contractId, CancellationToken cancellationToken)
@@ -681,6 +735,10 @@ public sealed class ContractProxyServiceTests
             IssuedTo = issuedTo;
             OwnerPageSize = pageSize;
             OwnerStartContractId = startContractId;
+            if (OwnerContracts is { } ids)
+                return ValueTask.FromResult(new ContractReadBundle(ids
+                    .Where(id => startContractId is null || id < startContractId)
+                    .Take(pageSize).Select(id => Contract() with { ContractId = id }).ToArray()));
             return ValueTask.FromResult(new ContractReadBundle([Contract()]));
         }
 

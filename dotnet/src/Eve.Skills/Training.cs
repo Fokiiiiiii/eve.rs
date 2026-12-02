@@ -63,6 +63,7 @@ public static class SkillEvents
     public const int TrainingComplete = 37;
     public const int TrainingCancelled = 38;
     public const int FreeSkillPointsUsed = 307;
+    public const int SkillExtracted = 431;
 
     /// <summary>A level finished with more lines waiting behind it.</summary>
     public const int QueueTrainingCompleted = 53;

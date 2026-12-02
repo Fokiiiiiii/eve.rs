@@ -133,18 +133,29 @@ internal sealed partial class CharacterServicesComposition
         }
         Add(table["pending"]);
         Add(table["records"]);
-        var page = records
-            .OrderByDescending(entry => entry.Key)
-            .Take(Math.Min(num, 1000))
-            .Select(entry =>
+        // Both tabs call this RPC and limit their pages after filtering by victim or final blow.
+        var limit = Math.Min(num, 1000);
+        var kills = 0;
+        var losses = 0;
+        var page = new List<JsonObject>();
+        foreach (var (id, record) in records.OrderByDescending(entry => entry.Key))
+        {
+            if (kills >= limit && losses >= limit)
+                break;
+            var isKill = CharMgrJsonLong(record["finalCharacterID"]) == characterId;
+            var isLoss = CharMgrJsonLong(record["victimCharacterID"]) == characterId;
+            if (!(isKill && kills < limit) && !(isLoss && losses < limit))
+                continue;
+            if (isKill) kills++;
+            if (isLoss) losses++;
+            var row = record;
+            if (row["killID"] is null)
             {
-                if (entry.Value["killID"] is not null)
-                    return entry.Value;
-                var row = (JsonObject)entry.Value.DeepClone();
-                row["killID"] = entry.Key;
-                return row;
-            })
-            .ToArray();
+                row = (JsonObject)record.DeepClone();
+                row["killID"] = id;
+            }
+            page.Add(row);
+        }
         return PersistenceCharMgrReadModel.PackKillmailRows(page, CharMgrJsonToPy);
     }
 

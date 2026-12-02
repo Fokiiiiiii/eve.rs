@@ -114,7 +114,7 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
         var transactionDate = DateTimeOffset.FromUnixTimeMilliseconds(entry.TimeMs).UtcDateTime.ToFileTimeUtc();
         var ownerId1 = entry.OwnerId;
         var ownerId2 = entry.CounterpartyId;
-        if (isCorpWallet && (entry.RefTypeId is 96 or 97) && ownerId2 > 0)
+        if ((entry.RefTypeId == 10 && entry.Amount > 0 || isCorpWallet && entry.RefTypeId is 96 or 97) && ownerId2 > 0)
         {
             ownerId1 = entry.CounterpartyId;
             ownerId2 = entry.OwnerId;

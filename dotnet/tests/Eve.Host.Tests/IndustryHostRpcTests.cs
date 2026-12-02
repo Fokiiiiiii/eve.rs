@@ -34,7 +34,7 @@ public sealed class IndustryHostRpcTests
         };
         var registry = new ServiceRegistry();
         registry.Register(new IndustryJobsService(
-            _ => ValueTask.FromResult<JsonObject?>((JsonObject)jobs.DeepClone()),
+            (_, _) => ValueTask.FromResult<JsonObject?>((JsonObject)jobs.DeepClone()),
             operations,
             currentFileTime: () => 133000000000000000L));
         var capture = new Capture();

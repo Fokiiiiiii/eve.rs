@@ -58,6 +58,9 @@ public static class CorporationRoles
     public const long RentOffice = 1L << 49;
     public const long PersonnelManager = 128;
     public const long FactoryManager = 1024;
+    public const long RentFactorySlot = 1L << 50;
+    public const long RentResearchSlot = 1L << 51;
+    public const long IndustryReadRoles = FactoryManager | RentFactorySlot | RentResearchSlot;
     public const long Accountant = 256;
     public const long JuniorAccountant = 4503599627370496;
     public const long Trader = 18014398509481984;

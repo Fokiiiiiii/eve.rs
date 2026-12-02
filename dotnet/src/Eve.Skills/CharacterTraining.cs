@@ -192,6 +192,15 @@ public sealed class CharacterTraining(
     public Task<QueueState> LoadQueueAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
         CancellationToken cancellationToken = default) => store.LoadAsync(connection, transaction, characterId, cancellationToken);
 
+    public Task RecordExtractionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        IEnumerable<(CharacterSkill Skill, long PointsRemoved)> changes, CancellationToken cancellationToken = default)
+    {
+        var now = Now;
+        return store.AppendHistoryAsync(connection, transaction, characterId, changes.Select(change =>
+            new HistoryEntry(now, SkillEvents.SkillExtracted, change.Skill.TypeId, change.Skill.SkillPoints,
+                change.Skill.Level, change.PointsRemoved)), cancellationToken);
+    }
+
     /// <summary>Previews free points for the saved queue (null) or the supplied skill targets.</summary>
     public async Task<IReadOnlyDictionary<int, long>> FreeSkillPointsAppliedAsync(
         long characterId,
@@ -734,6 +743,12 @@ public sealed class CharacterTraining(
         var keepsStart = previous.Running && requestedActive && Same(previous.Entries[0], entries[0]) && state.ActiveStart is not null;
         var next = new QueueState(entries, requestedActive, requestedActive ? (keepsStart ? state.ActiveStart : now) : null);
         await store.SaveAsync(connection, transaction, characterId, next, cancellationToken);
+        if (requestedActive && !previous.Running)
+        {
+            var skill = owned[entries[0].TypeId];
+            await store.AppendHistoryAsync(connection, transaction, characterId,
+                [new HistoryEntry(now, SkillEvents.TrainingStarted, skill.TypeId, skill.SkillPoints, skill.Level)], cancellationToken);
+        }
         await transaction.CommitAsync(cancellationToken);
 
         var update = new TrainingUpdate(characterId, accountId, before, [], rebased, rebaseChanged, BuildView(characterId, accountId, next, owned, now));

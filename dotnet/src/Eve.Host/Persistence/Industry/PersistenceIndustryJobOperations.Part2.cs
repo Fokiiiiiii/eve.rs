@@ -78,9 +78,25 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
 
     private sealed record WalletNotice(long OwnerId, int AccountKey, decimal Balance);
 
-    public async ValueTask<System.Text.Json.Nodes.JsonObject?> ReadJobsAsync(CancellationToken cancellationToken)
+    public ValueTask<JsonObject?> ReadJobsAsync(CancellationToken cancellationToken) =>
+        ReadJobsAsync(null, cancellationToken);
+
+    public ValueTask<JsonObject?> ReadJobsAsync(IndustryJobQuery query, CancellationToken cancellationToken) =>
+        ReadJobsAsync((IndustryJobQuery?)query, cancellationToken);
+
+    private async ValueTask<JsonObject?> ReadJobsAsync(IndustryJobQuery? query, CancellationToken cancellationToken)
     {
-        var jobs = new System.Text.Json.Nodes.JsonObject();
+        var filter = query?.Kind switch
+        {
+            IndustryJobReadKind.ById => "WHERE job_id = $1",
+            IndustryJobReadKind.ByOwner => "WHERE owner_id = $1",
+            IndustryJobReadKind.ByInstaller => "WHERE installer_id = $1",
+            null => "",
+            _ => throw new ArgumentOutOfRangeException(nameof(query)),
+        };
+        if (query is { IncludeCompleted: false })
+            filter += $" AND status < {IndustryJobQuery.CompletedStatus}";
+        var jobs = new JsonObject();
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new Npgsql.NpgsqlCommand($"""
             SELECT job_id, activity_id, blueprint_item_id, blueprint_type_id, blueprint_copy,
@@ -91,12 +107,15 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                    optional_type_id, optional_type_id2, output_location_id, output_flag_id,
                    payment_owner_id, payment_account_key, activity_snapshot, output_item_ids
               FROM {_schema}.jobs
+              {filter}
              ORDER BY job_id
             """, connection);
+        if (query is { } scoped)
+            command.Parameters.AddWithValue(scoped.Id);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
             jobs[Key(reader.GetInt64(0))] = ReadWireJob(reader);
-        return new System.Text.Json.Nodes.JsonObject { ["jobs"] = jobs };
+        return new JsonObject { ["jobs"] = jobs };
     }
 
     public async ValueTask<long> InstallJobAsync(

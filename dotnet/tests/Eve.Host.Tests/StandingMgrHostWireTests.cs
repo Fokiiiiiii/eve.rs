@@ -1,5 +1,6 @@
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services;
 using Eve.Services.Corporations;
 using Eve.ReadSide;
 using Npgsql;
@@ -42,6 +43,21 @@ public partial class HostServerTests
     }
 
     [Fact]
+    public async Task Standing_history_uses_the_stored_delta_over_the_event_coefficient()
+    {
+        const long fromId = 500001;
+        const long characterId = 900001;
+        var service = new StandingMgrService(new TestReadSide(characterId), null!, () => FixedNowMs);
+        var history = Assert.IsType<PyList>(await service.GetStandingTransactions(new ServiceCall
+        {
+            Method = "GetStandingTransactions",
+            Args = [new PyInt(fromId), new PyInt(characterId)],
+            Session = new ClientSession { CharacterId = characterId },
+        }));
+        Assert.Equal(0.005, Assert.IsType<PyReal>(WireField(Assert.Single(history.Items), "modification")).Value, 10);
+    }
+
+    [Fact]
     public async Task Standing_rowsets_and_history_use_client_consumed_wire_shapes_through_host_dispatch()
     {
         const long fromId = 500001;
@@ -74,7 +90,7 @@ public partial class HostServerTests
         var transaction = Assert.Single(transactions.Items);
         Assert.Equal(new PyInt(12), WireField(transaction, "eventTypeID"));
         Assert.Equal(new PyLong(Eve.Services.Py.FileTimeFromUnixMs(FixedNowMs)), WireField(transaction, "eventDateTime"));
-        Assert.Equal(new PyReal(0.75), WireField(transaction, "modification"));
+        Assert.Equal(0.005, Assert.IsType<PyReal>(WireField(transaction, "modification")).Value, 10);
         Assert.Equal(new PyInt(fromId), WireField(transaction, "fromID"));
         Assert.Equal(new PyInt(characterId), WireField(transaction, "toID"));
         Assert.Equal("Standing adjusted", Assert.IsType<PyWString>(WireField(transaction, "msg")).Value);
@@ -182,8 +198,8 @@ public partial class HostServerTests
                 "standing.transactions" => Enumerable.Range(0, transactionRows)
                     .Select(offset => new object?[]
                     {
-                        FixedNowMs - offset, 1.5d, 2.25d,
-                        "{\"eventTypeID\":12,\"modification\":0.75,\"msg\":\"Standing adjusted\"}",
+                        FixedNowMs - offset, 5.0d, 5.05d,
+                        "{\"eventTypeID\":12,\"modification\":0.01,\"msg\":\"Standing adjusted\"}",
                     }).ToArray(),
                 _ => throw new KeyNotFoundException(name),
             };

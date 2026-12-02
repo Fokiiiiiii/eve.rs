@@ -83,13 +83,16 @@ public sealed class BlueprintManagerServiceTests
         Assert.Empty(Assert.IsType<PyList>(other.Items[0]).Items);
     }
 
-    [Fact]
-    public async Task Corporation_blueprint_reads_require_factory_manager_and_query_access_to_the_hangar()
+    [Theory]
+    [InlineData(1024L)]
+    [InlineData(1L << 50)]
+    [InlineData(1L << 51)]
+    public async Task Corporation_blueprint_reads_require_an_industry_role_and_query_access_to_the_hangar(long role)
     {
         var service = Service();
         var session = Session(Owner);
         session.Set("corpid", new PyInt(Corporation));
-        session.Set("corprole", new PyLong(Eve.Corporations.CorporationRoles.FactoryManager));
+        session.Set("corprole", new PyLong(role));
         session.Set("rolesAtOther", new PyLong(1L << 21));
 
         var noRole = Assert.IsType<PyTuple>(await service.CallAsync(Call("GetBlueprintDataByOwner", session, new PyLong(Corporation), PyNone.Instance)));
@@ -97,13 +100,13 @@ public sealed class BlueprintManagerServiceTests
         await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await service.CallAsync(Call("GetBlueprintData", session, new PyLong(CorpOwned.ItemId))));
 
-        var noHangarService = Service(corporationRoles: CorporationRoles(0));
+        var noHangarService = Service(corporationRoles: CorporationRoles(0) with { CorpRole = role });
         var noHangarAccess = Assert.IsType<PyTuple>(await noHangarService.CallAsync(Call("GetBlueprintDataByOwner", session, new PyLong(Corporation), PyNone.Instance)));
         Assert.Empty(Assert.IsType<PyList>(noHangarAccess.Items[0]).Items);
         await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await noHangarService.CallAsync(Call("GetBlueprintData", session, new PyLong(CorpOwned.ItemId))));
 
-        var accessibleService = Service(corporationRoles: CorporationRoles(1L << 21));
+        var accessibleService = Service(corporationRoles: CorporationRoles(1L << 21) with { CorpRole = role });
         var accessible = Assert.IsType<PyTuple>(await accessibleService.CallAsync(Call("GetBlueprintDataByOwner", session, new PyLong(Corporation), PyNone.Instance)));
         Assert.Single(Assert.IsType<PyList>(accessible.Items[0]).Items);
         Assert.IsType<PyObject>(await accessibleService.CallAsync(Call("GetBlueprintData", session, new PyLong(CorpOwned.ItemId))));

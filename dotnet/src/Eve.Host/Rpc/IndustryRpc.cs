@@ -50,12 +50,11 @@ internal sealed partial class CharacterServicesComposition
                 {
                     var member = await corporations.MemberAsync(characterId, cancellationToken);
                     if (member is null || member.CorporationId != corporationId ||
-                        await corporations.GetAsync(corporationId, cancellationToken) is not { } corporation)
+                        await corporations.GetAsync(corporationId, cancellationToken) is not { IsNpc: false } corporation)
                         return false;
                     var roles = Eve.Corporations.CorporationRoles.Session(
                         corporation, member, null, await corporations.TitlesAsync(corporationId, cancellationToken));
-                    return (roles.AtAll & Eve.Corporations.CorporationRoles.FactoryManager) ==
-                        Eve.Corporations.CorporationRoles.FactoryManager;
+                    return (roles.AtAll & Eve.Corporations.CorporationRoles.IndustryReadRoles) != 0;
                 },
                 canViewStarbaseJobAsync: async (call, job, cancellationToken) =>
                 {
@@ -80,7 +79,7 @@ internal sealed partial class CharacterServicesComposition
                 {
                     var member = await corporations.MemberAsync(characterId, token);
                     if (member is null || member.CorporationId != corporationId ||
-                        await corporations.GetAsync(corporationId, token) is not { } corporation)
+                        await corporations.GetAsync(corporationId, token) is not { IsNpc: false } corporation)
                         return null;
                     return Eve.Corporations.CorporationRoles.Session(
                         corporation, member, stationId, await corporations.TitlesAsync(corporationId, token));

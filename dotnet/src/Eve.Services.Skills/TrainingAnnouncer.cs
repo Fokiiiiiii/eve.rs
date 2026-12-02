@@ -132,8 +132,8 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         }
     }
 
-    /// <summary>The consumed injector's committed item change precedes the new free-SP balance.</summary>
-    public void AnnounceInjectedPoints(ClientSession session, ItemRow before, ItemRow after, long remaining)
+    /// <summary>Tells the client the committed item change, consumed uses and new free SP balance in that order.</summary>
+    public void AnnounceInjectedPoints(ClientSession session, ItemRow before, ItemRow after, long remaining, long nonDiminishingUses)
     {
         var differences = new List<KeyValuePair<PyValue, PyValue>>();
         if (after.LocationId != before.LocationId)
@@ -143,6 +143,8 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         if (differences.Count == 0) return;
         session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(after),
             new PyDict(differences), PyNone.Instance);
+        if (nonDiminishingUses > 0)
+            session.SendNotification("OnNonDiminishingInjectionsUsed", "charid", new PyInt(nonDiminishingUses));
         session.SendNotification("OnFreeSkillPointsChanged", "charid", new PyInt(remaining));
     }
 

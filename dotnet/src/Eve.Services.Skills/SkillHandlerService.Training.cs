@@ -8,6 +8,9 @@ namespace Eve.Services.Skills;
 
 public sealed partial class SkillHandlerService
 {
+    private sealed record QueueRead(long CharacterId, QueueEditSnapshot Edit);
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, QueueRead> _queueReads = new();
+
     /// <summary>
     /// <c>SaveNewQueue(queue, activate=True)</c>: replaces the queue. It is a dict of position to <c>(skill, level)</c>. The client is told
     /// the queue as it was kept; a queue the rules refuse is answered with the message the client shows.
@@ -21,8 +24,9 @@ public sealed partial class SkillHandlerService
         }
         var activate = call.Kwarg("activate") is { } given ? JsSemantics.Truthy(given) : true;
         var character = await characters.GetAsync(id, call.Cancellation);
+        var edit = _queueReads.TryGetValue(call.Session, out var read) && read.CharacterId == id ? read.Edit : null;
         var outcome = await training.SaveQueueAsync(id, AccountOf(call), QueueInput(call.Arg(0)), activate, await AccountCharacters(call), call.Cancellation,
-            isAlphaClone?.Invoke(AccountOf(call)) == true, character?.RaceId ?? 0);
+            isAlphaClone?.Invoke(AccountOf(call)) == true, character?.RaceId ?? 0, edit);
         return await Answer(call, outcome);
     }
 

@@ -2,6 +2,7 @@ using Eve.Characters;
 using Eve.Dogma;
 using Eve.Fitting;
 using Eve.Inventory;
+using Eve.Skills;
 using Npgsql;
 
 namespace Eve.Ships;
@@ -351,6 +352,8 @@ public sealed partial class CharacterShips
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
         var character = await characters.GetAsync(characterId, cancellationToken);
+        if (training is not null)
+            await CharacterTraining.LockAsync(connection, transaction, characterId, cancellationToken);
         var capsule = await items.LockAndGetAsync(connection, transaction, capsuleId, cancellationToken);
         if (character is null || character.ShipId != capsuleId
             || capsule is null || capsule.OwnerId != characterId || capsule.TypeId != CapsuleTypeId
@@ -389,6 +392,7 @@ public sealed partial class CharacterShips
             .Where(item => item.OwnerId == characterId && item.LocationId == characterId && item.Flag == PilotAugmentations.ImplantFlag)
             .ToArray();
         var destroyedImplants = new List<Item>();
+        TrainingUpdate? trainingUpdate = null;
         if (implantCandidates.Length > 0)
         {
             var nonDestructibleAttribute = statics.AttributeId("nonDestructible")
@@ -404,6 +408,8 @@ public sealed partial class CharacterShips
                     ?? throw new InvalidOperationException($"SDE type {implant.TypeId} is missing");
                 if (!PilotAugmentations.IsImplantType(implantType) || implantType.Attributes.GetValueOrDefault(nonDestructibleAttribute) > 0)
                     continue;
+                if (destroyedImplants.Count == 0 && training is not null)
+                    trainingUpdate = await training.RebaseBeforeLearningChangeAsync(connection, transaction, characterId, character.AccountId, cancellationToken);
                 await items.DeleteAsync(connection, transaction, implant.Id, cancellationToken);
                 await modules.SetAsync(connection, transaction, implant.Id, ItemState.Offline, cancellationToken);
                 destroyedImplants.Add(implant);
@@ -447,7 +453,7 @@ public sealed partial class CharacterShips
             ShipId = shipId, StationId = home.StationId, SolarSystemId = home.SolarSystemId, ConstellationId = home.ConstellationId, RegionId = home.RegionId,
             StructureId = home.IsStructure ? home.StationId : null,
         };
-        return new PodDeath(capsule, corpse, woke, ship, fitted, held, destroyedImplants);
+        return new PodDeath(capsule, corpse, woke, ship, fitted, held, destroyedImplants) { Training = trainingUpdate };
     }
 }
 
@@ -462,5 +468,8 @@ public sealed record HomePlace(long StationId, int SolarSystemId, int Constellat
 /// <param name="Modules">The modules fitted to the rookie ship.</param>
 /// <param name="Held">What was in the capsule, which is destroyed with it.</param>
 /// <param name="Implants">The active implants destroyed with the capsule; implants marked non-destructible survive.</param>
-public sealed record PodDeath(Item Capsule, Item? Corpse, Character Character, Item Ship, IReadOnlyList<Item> Modules, IReadOnlyList<Item> Held, IReadOnlyList<Item> Implants);
+public sealed record PodDeath(Item Capsule, Item? Corpse, Character Character, Item Ship, IReadOnlyList<Item> Modules, IReadOnlyList<Item> Held, IReadOnlyList<Item> Implants)
+{
+    public TrainingUpdate? Training { get; init; }
+}
 

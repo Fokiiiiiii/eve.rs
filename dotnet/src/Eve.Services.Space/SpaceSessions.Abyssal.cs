@@ -719,6 +719,7 @@ public sealed partial class SpaceSessions
                 RaiseShipLost(ShipLossOf(pilot.CharacterId, pilot.SolarSystemId, shipDeath.Ship,
                     shipDeath.Changes, destroyed, _deaths.ContainsKey(pilot.ShipId)));
             NotifyAbyssalCapsuleDeath(client, capsuleDeath);
+            await NotifyPodImplantLossAsync(client, capsuleDeath).ConfigureAwait(false);
             sessionUpdated = true;
         }
         else

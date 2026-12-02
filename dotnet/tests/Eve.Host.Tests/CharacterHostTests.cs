@@ -4108,6 +4108,53 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         return args.Entries.Single(entry => ((PyStr)entry.Key).Value == name).Value;
     }
 
+    [PgFact]
+    public async Task Injectors_use_the_persisted_non_diminishing_balance_and_notify_only_for_uses_consumed()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var catalog = await SkillCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var type = catalog.ItemTypeId("Large Skill Injector")!.Value;
+        var skills = new PgSkillStore(rig.Source, rig.SkillsSchema);
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        long injector;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await using var seed = new NpgsqlCommand(
+                $"INSERT INTO {rig.GameStoreSchema}.\"skillTradingState\" (key, doc) " +
+                "VALUES ($1::text, '{\"nonDiminishingInjectionsRemaining\":1,\"otherField\":true}'::jsonb)",
+                connection, transaction);
+            seed.Parameters.Add(new NpgsqlParameter { Value = character });
+            await seed.ExecuteNonQueryAsync();
+            await skills.GrantFreeSkillPointsAsync(connection, transaction, character, 80_000_000);
+            injector = await items.CreateAsync(connection, transaction, new NewItem(type, character, rig.Station, 4, 2, false));
+            await transaction.CommitAsync();
+        }
+
+        var sink = new RecordingPacketSink();
+        var session = new ClientSession(sink) { CharacterId = character, UserId = 1, ClientId = 1, SessionId = 1 };
+        session.Set("stationid", new PyLong(rig.Station));
+        var handler = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("skillHandler"));
+        var manager = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("nonDiminishingInjectionMgr"));
+        Assert.Equal(new PyInt(1), await CallAsync(manager, "GetAvailableNonDiminishingInjections", session));
+        Assert.Equal(new PyInt(650_000), await CallAsync(handler, "GetDiminishedSpFromInjectors", session, new PyInt(type), new PyInt(2), new PyInt(0)));
+
+        Assert.Equal(new PyInt(650_000), await CallAsync(handler, "InjectSkillpoints", session, new PyLong(injector), new PyInt(2)));
+
+        Assert.Equal(80_650_000, await skills.FreeSkillPointsAsync(character));
+        Assert.Null(await items.GetAsync(injector));
+        var notifications = Notifications(sink);
+        Assert.Equal(["OnItemChange", "OnNonDiminishingInjectionsUsed", "OnFreeSkillPointsChanged"],
+            notifications.Select(notice => notice.Name));
+        Assert.Equal(new PyInt(1), Assert.Single(notifications[1].Args));
+        Assert.Equal(new PyInt(0), await CallAsync(manager, "GetAvailableNonDiminishingInjections", session));
+        Assert.Equal(new PyInt(150_000), await CallAsync(handler, "GetDiminishedSpFromInjectors", session, new PyInt(type), new PyInt(1), new PyInt(1)));
+        await using var store = new PersistenceStore(rig.Source, rig.GameStoreSchema);
+        var state = await store.LoadTableAsync("skillTradingState");
+        Assert.True(state[character.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["otherField"]!.GetValue<bool>());
+    }
+
     private static async Task<PyValue> CallAsync(IService service, string method, ClientSession session, params PyValue[] args) =>
         await service.CallAsync(new ServiceCall { Method = method, Args = args, Session = session });
 

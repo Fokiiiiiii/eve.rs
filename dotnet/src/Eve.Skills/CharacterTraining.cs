@@ -152,7 +152,7 @@ public sealed class CharacterTraining(
     private async Task<Dictionary<int, CharacterSkill>> SkillsOfAsync(long characterId, CancellationToken cancellationToken) =>
         (await skills.ForCharacterAsync(characterId, cancellationToken)).ToDictionary(s => s.TypeId);
 
-    private static async Task LockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)
+    public static async Task LockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('skills:' || $1::text, 0))", connection, transaction) { Parameters = { new() { Value = characterId } } };
         await command.ExecuteNonQueryAsync(cancellationToken);
@@ -199,6 +199,22 @@ public sealed class CharacterTraining(
         return store.AppendHistoryAsync(connection, transaction, characterId, changes.Select(change =>
             new HistoryEntry(now, SkillEvents.SkillExtracted, change.Skill.TypeId, change.Skill.SkillPoints,
                 change.Skill.Level, change.PointsRemoved)), cancellationToken);
+    }
+
+    /// <summary>Projects trained points at the current time while the caller holds the character's skill lock.</summary>
+    public async Task<long> ProjectedTotalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        long accountId, CancellationToken cancellationToken)
+    {
+        var state = await store.LoadAsync(connection, transaction, characterId, cancellationToken);
+        if (!state.Running)
+            return await skills.TotalPointsAsync(connection, transaction, characterId, cancellationToken);
+
+        var now = Now;
+        var rates = await ReadLockedRatesAsync(connection, transaction, characterId, accountId, now, cancellationToken);
+        var owned = (await skills.ForCharacterAsync(connection, transaction, characterId, cancellationToken))
+            .ToDictionary(skill => skill.TypeId);
+        var settled = Training.Settle(state, owned, catalog, rates, now);
+        return BuildView(characterId, accountId, settled.State, settled.Skills, now).TotalPoints;
     }
 
     /// <summary>Previews free points for the saved queue (null) or the supplied skill targets.</summary>
@@ -531,10 +547,7 @@ public sealed class CharacterTraining(
     private async Task<TrainingUpdate?> SettleCoreAsync(long characterId, long accountId, int maxFinished, long atFileTime, long bonusAtFileTime, CancellationToken cancellationToken)
     {
         await skills.NeuralRemapAsync(characterId, cancellationToken);
-        if (settings.RefreshLearningBonusAt is { } refreshAt)
-            await refreshAt(characterId, bonusAtFileTime, cancellationToken);
-        else
-            await settings.RefreshLearningBonus(characterId, cancellationToken);
+        await RefreshLearningBonusAsync(characterId, bonusAtFileTime, cancellationToken);
         var probeRates = RatesOf(characterId, accountId);
         var probe = await store.LoadAsync(characterId, cancellationToken);
         var at = atFileTime;
@@ -548,9 +561,7 @@ public sealed class CharacterTraining(
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
         {
             await LockAsync(connection, transaction, characterId, cancellationToken);
-            var remap = await skills.ReadNeuralRemapAsync(connection, transaction, characterId, forUpdate: true, cancellationToken);
-            skills.CacheNeuralRemap(characterId, remap);
-            var rates = RatesOf(characterId, accountId);
+            var rates = await ReadLockedRatesAsync(connection, transaction, characterId, accountId, bonusAtFileTime, cancellationToken);
             var now = at;
             var state = await store.LoadAsync(connection, transaction, characterId, cancellationToken);
             var before = (await skills.ForCharacterAsync(connection, transaction, characterId, cancellationToken))
@@ -560,13 +571,33 @@ public sealed class CharacterTraining(
             {
                 return null; // another call settled it while this one waited
             }
-            await skills.GrantAsync(connection, transaction, characterId, settled.Finished, cancellationToken, trackRecentChanges: true);
-            await store.SaveAsync(connection, transaction, characterId, settled.State, cancellationToken);
-            await store.AppendHistoryAsync(connection, transaction, characterId, settled.History, cancellationToken);
+            await PersistSettlementAsync(connection, transaction, characterId, state, settled, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             update = new TrainingUpdate(characterId, accountId, [.. before.Values.OrderBy(s => s.TypeId)], settled.Finished, null, false, BuildView(characterId, accountId, settled.State, settled.Skills, now));
         }
         return update;
+    }
+
+    private Task RefreshLearningBonusAsync(long characterId, long atFileTime, CancellationToken cancellationToken) =>
+        settings.RefreshLearningBonusAt is { } refreshAt ? refreshAt(characterId, atFileTime, cancellationToken)
+            : settings.RefreshLearningBonus(characterId, cancellationToken);
+
+    private async Task<TrainingRateSchedule> ReadLockedRatesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long accountId, long bonusAtFileTime, CancellationToken cancellationToken)
+    {
+        var remap = await skills.ReadNeuralRemapAsync(connection, transaction, characterId, forUpdate: true, cancellationToken);
+        skills.CacheNeuralRemap(characterId, remap);
+        await RefreshLearningBonusAsync(characterId, bonusAtFileTime, cancellationToken);
+        return RatesOf(characterId, accountId);
+    }
+
+    private async Task PersistSettlementAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        QueueState previous, Settlement settled, CancellationToken cancellationToken)
+    {
+        await skills.GrantAsync(connection, transaction, characterId, settled.Finished, cancellationToken, trackRecentChanges: true);
+        await store.RemoveHeadAsync(connection, transaction, characterId, previous.Entries.Count - settled.State.Entries.Count, cancellationToken);
+        await store.SaveStateAsync(connection, transaction, characterId, settled.State, cancellationToken);
+        await store.AppendHistoryAsync(connection, transaction, characterId, settled.History, cancellationToken);
     }
 
     private async Task RaiseSettledAsync(TrainingUpdate update)
@@ -685,20 +716,63 @@ public sealed class CharacterTraining(
     /// already running keeps its start. A running skill that gives way (or is paused) keeps the points it had gained.
     /// </summary>
     public async Task<SaveOutcome> SaveQueueAsync(
-        long characterId, long accountId, IReadOnlyList<QueueEntry> entries, bool activate, IReadOnlyList<long> accountCharacters, CancellationToken cancellationToken = default, bool isAlphaClone = false, int raceId = 0)
+        long characterId, long accountId, IReadOnlyList<QueueEntry> entries, bool activate, IReadOnlyList<long> accountCharacters,
+        CancellationToken cancellationToken = default, bool isAlphaClone = false, int raceId = 0, QueueEditSnapshot? edit = null)
     {
-        await SettleAsync(characterId, accountId, cancellationToken);
+        var updates = new List<TrainingUpdate>();
+        SaveOutcome outcome;
+        await using (var connection = await source.OpenConnectionAsync(cancellationToken))
+        await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
+        {
+            if (activate && entries.Count > 0)
+            {
+                // Starts on the same account serialize before they take any character locks.
+                await using var accountLock = new NpgsqlCommand(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('skills-account:' || $1::text, 0))", connection, transaction);
+                accountLock.Parameters.Add(new NpgsqlParameter { Value = accountId });
+                await accountLock.ExecuteNonQueryAsync(cancellationToken);
+            }
+            outcome = await SaveQueueLockedAsync(connection, transaction, characterId, accountId, entries, activate,
+                accountCharacters, isAlphaClone, raceId, edit, updates, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        foreach (var update in updates)
+            await RaiseSettledAsync(update);
+        return outcome;
+    }
 
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+    private async Task<SaveOutcome> SaveQueueLockedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long accountId, IReadOnlyList<QueueEntry> entries, bool activate, IReadOnlyList<long> accountCharacters,
+        bool isAlphaClone, int raceId, QueueEditSnapshot? edit, List<TrainingUpdate> updates, CancellationToken cancellationToken)
+    {
         await LockAsync(connection, transaction, characterId, cancellationToken);
-        var remap = await skills.ReadNeuralRemapAsync(connection, transaction, characterId, forUpdate: true, cancellationToken);
-        skills.CacheNeuralRemap(characterId, remap);
-        var rates = RatesOf(characterId, accountId);
+        var rates = await ReadLockedRatesAsync(connection, transaction, characterId, accountId, Now, cancellationToken);
         var now = Now;
         var previous = await store.LoadAsync(connection, transaction, characterId, cancellationToken);
         var owned = (await skills.ForCharacterAsync(connection, transaction, characterId, cancellationToken))
             .ToDictionary(skill => skill.TypeId);
+        if (edit is not null)
+        {
+            bool WasRemovedAfterRead(QueueEntry entry) => owned.TryGetValue(entry.TypeId, out var skill)
+                && skill.Level >= entry.ToLevel && edit.Entries.Contains(entry) && !previous.Entries.Contains(entry);
+            if (entries.Any(WasRemovedAfterRead))
+            {
+                // A timer may have committed a completion before this save acquired the lock.
+                var completed = await store.CompletedSinceAsync(connection, transaction, characterId, edit.ReadAt, cancellationToken);
+                entries = entries.Where(entry => !completed.Contains(entry) || !WasRemovedAfterRead(entry)).ToArray();
+            }
+        }
+        var settled = Training.Settle(previous, owned, catalog, rates, now);
+        if (settled.QueueChanged)
+        {
+            await PersistSettlementAsync(connection, transaction, characterId, previous, settled, cancellationToken);
+            updates.Add(new TrainingUpdate(characterId, accountId, [.. owned.Values.OrderBy(skill => skill.TypeId)],
+                settled.Finished, null, false, BuildView(characterId, accountId, settled.State, settled.Skills, now)));
+            var completed = settled.History.Select(line => new QueueEntry(line.TypeId, line.Level)).ToHashSet();
+            entries = entries.Where(entry => !completed.Contains(entry)).ToArray();
+            previous = settled.State;
+            owned = settled.Skills.ToDictionary();
+        }
         var before = owned.Values.OrderBy(s => s.TypeId).ToList();
 
         var requestedActive = activate && entries.Count > 0;
@@ -711,7 +785,6 @@ public sealed class CharacterTraining(
             rebased = Training.Rebase(line, running, catalog.Get(line.TypeId)?.Rank ?? 1, now);
             rebaseChanged = rebased != running;
             owned[line.TypeId] = rebased;
-            await skills.GrantAsync(connection, transaction, characterId, [rebased], cancellationToken, trackRecentChanges: true);
             state = previous with { ActiveStart = now };
         }
 
@@ -727,13 +800,8 @@ public sealed class CharacterTraining(
         }
         if (requestedActive && !previous.Running)
         {
-            await using (var accountLock = new NpgsqlCommand(
-                "SELECT pg_advisory_xact_lock(hashtextextended('skills-account:' || $1::text, 0))", connection, transaction))
-            {
-                accountLock.Parameters.Add(new NpgsqlParameter { Value = accountId });
-                await accountLock.ExecuteNonQueryAsync(cancellationToken);
-            }
-            var others = await store.RunningCountAsync(accountCharacters.Where(id => id != characterId), cancellationToken);
+            var others = await SettleAccountTrainingAsync(connection, transaction, characterId, accountId,
+                accountCharacters, now, updates, cancellationToken);
             if (others >= SlotsPerAccount + settings.AdditionalTrainingSlots(accountId))
             {
                 return new TrainingBusy(others);
@@ -742,6 +810,8 @@ public sealed class CharacterTraining(
 
         var keepsStart = previous.Running && requestedActive && Same(previous.Entries[0], entries[0]) && state.ActiveStart is not null;
         var next = new QueueState(entries, requestedActive, requestedActive ? (keepsStart ? state.ActiveStart : now) : null);
+        if (rebased is not null)
+            await skills.GrantAsync(connection, transaction, characterId, [rebased], cancellationToken, trackRecentChanges: true);
         await store.SaveAsync(connection, transaction, characterId, next, cancellationToken);
         if (requestedActive && !previous.Running)
         {
@@ -749,10 +819,36 @@ public sealed class CharacterTraining(
             await store.AppendHistoryAsync(connection, transaction, characterId,
                 [new HistoryEntry(now, SkillEvents.TrainingStarted, skill.TypeId, skill.SkillPoints, skill.Level)], cancellationToken);
         }
-        await transaction.CommitAsync(cancellationToken);
 
         var update = new TrainingUpdate(characterId, accountId, before, [], rebased, rebaseChanged, BuildView(characterId, accountId, next, owned, now));
         return new QueueSaved(update, Paused: !requestedActive);
+    }
+
+    private async Task<int> SettleAccountTrainingAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        long accountId, IReadOnlyList<long> accountCharacters, long now, List<TrainingUpdate> updates, CancellationToken cancellationToken)
+    {
+        var others = 0;
+        foreach (var sibling in await store.RunningCharactersAsync(connection, transaction,
+                     accountCharacters.Where(id => id != characterId), cancellationToken))
+        {
+            await LockAsync(connection, transaction, sibling, cancellationToken);
+            var previous = await store.LoadAsync(connection, transaction, sibling, cancellationToken);
+            if (!previous.Running)
+                continue;
+            var rates = await ReadLockedRatesAsync(connection, transaction, sibling, accountId, now, cancellationToken);
+            var owned = (await skills.ForCharacterAsync(connection, transaction, sibling, cancellationToken))
+                .ToDictionary(skill => skill.TypeId);
+            var settled = Training.Settle(previous, owned, catalog, rates, now);
+            if (settled.QueueChanged)
+            {
+                await PersistSettlementAsync(connection, transaction, sibling, previous, settled, cancellationToken);
+                updates.Add(new TrainingUpdate(sibling, accountId, [.. owned.Values.OrderBy(skill => skill.TypeId)],
+                    settled.Finished, null, false, BuildView(sibling, accountId, settled.State, settled.Skills, now)));
+            }
+            if (settled.State.Running)
+                others++;
+        }
+        return others;
     }
 
     /// <summary>Stops the running skill, keeping the points it has gained; the queue stays as it is. Null when nothing was running.</summary>
@@ -839,6 +935,45 @@ public sealed class CharacterTraining(
         await store.SaveAsync(connection, transaction, characterId, next, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new TrainingUpdate(characterId, accountId, before, [], rebased, changed, BuildView(characterId, accountId, next, owned, now));
+    }
+
+    /// <summary>Preserves old-rate training in the transaction that changes the pilot's implants. The caller holds the skill lock.</summary>
+    public async Task<TrainingUpdate?> RebaseBeforeLearningChangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long accountId, CancellationToken cancellationToken)
+    {
+        var previous = await store.LoadAsync(connection, transaction, characterId, cancellationToken);
+        if (!previous.Running)
+            return null;
+
+        var now = Now;
+        var rates = await ReadLockedRatesAsync(connection, transaction, characterId, accountId, now, cancellationToken);
+        var owned = (await skills.ForCharacterAsync(connection, transaction, characterId, cancellationToken))
+            .ToDictionary(skill => skill.TypeId);
+        var before = owned.Values.OrderBy(skill => skill.TypeId).ToArray();
+        var settled = Training.Settle(previous, owned, catalog, rates, now);
+        if (settled.QueueChanged)
+        {
+            await PersistSettlementAsync(connection, transaction, characterId, previous, settled, cancellationToken);
+            owned = settled.Skills.ToDictionary();
+        }
+        var state = settled.State;
+        CharacterSkill? rebased = null;
+        var changed = false;
+        if (state.Running && Training.Project(state, owned, catalog, rates, now).Entries.FirstOrDefault() is { } line
+            && owned.TryGetValue(line.TypeId, out var running))
+        {
+            rebased = Training.Rebase(line, running, catalog.Get(line.TypeId)?.Rank ?? 1, now);
+            changed = rebased != running;
+            if (changed)
+            {
+                owned[line.TypeId] = rebased;
+                await skills.GrantAsync(connection, transaction, characterId, [rebased], cancellationToken, trackRecentChanges: true);
+            }
+            state = state with { ActiveStart = now };
+            await store.SaveStateAsync(connection, transaction, characterId, state, cancellationToken);
+        }
+        return new TrainingUpdate(characterId, accountId, before, settled.Finished, rebased, changed,
+            BuildView(characterId, accountId, state, owned, now));
     }
 
     /// <summary>Applies a neural remap after settling old-rate training and rebases the active queue.</summary>

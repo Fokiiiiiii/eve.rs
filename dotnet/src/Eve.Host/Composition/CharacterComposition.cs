@@ -153,12 +153,18 @@ internal sealed partial class CharacterServicesComposition
         multipleTrainingExpiry.Register();
         await multipleTrainingExpiry.ReconcileSavedSlotsAsync(CancellationToken.None);
         readAugmentations = SkillHandlerService.CreateAugmentationReader(items, dogma, skills, now);
+        await mailStore.EnsureTableAsync("skillTradingState");
         skillHandler = new SkillHandlerService(
             skills, skillCatalog, training, characters, items, dogma, announcer, now, readAugmentations,
             walletTransactions: economyWallets,
             isAlphaClone: accountId => !omega.Resolve(new PyInt(accountId)).HasLicense,
             expertSystems: clusterOptions.ExpertSystemsEnabled ? expertSystems : null,
-            skillPurchaseEnabled: clusterOptions.SkillPurchaseEnabled);
+            skillPurchaseEnabled: clusterOptions.SkillPurchaseEnabled)
+        {
+            NonDiminishingInjections = (connection, transaction, character, quantity, token) =>
+                PersistenceCharacterRpcReadModel.UseNonDiminishingInjectionsAsync(
+                    mailStore, mailStoreOwner.Fence, connection, transaction, character, quantity, token),
+        };
         expertSystemMgr = new Eve.Services.Skills.ExpertSystemMgrService(expertSystems, skills, skillCatalog, items, source, characterSessions, dogmaSync, dogma,
             // the persistent notice of a lapse (type 253, the misc group), written whether or not the pilot is online
             async (characterId, typeId, expiresAtMs, token) =>

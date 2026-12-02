@@ -62,14 +62,41 @@ public sealed class PgTrainingStore
         {
             await clear.ExecuteNonQueryAsync(cancellationToken);
         }
-        for (var position = 0; position < state.Entries.Count; position++)
+        if (state.Entries.Count > 0)
         {
-            await using var insert = new NpgsqlCommand($"INSERT INTO {_schema}.skill_queue (character_id, position, type_id, to_level) VALUES ($1, $2, $3, $4)", connection, transaction)
+            await using var insert = new NpgsqlCommand(
+                $"INSERT INTO {_schema}.skill_queue (character_id, position, type_id, to_level) " +
+                "SELECT $1, (ordinal - 1)::integer, type_id, to_level FROM unnest($2, $3) WITH ORDINALITY AS q(type_id, to_level, ordinal)",
+                connection, transaction)
             {
-                Parameters = { new() { Value = characterId }, new() { Value = position }, new() { Value = state.Entries[position].TypeId }, new() { Value = (short)state.Entries[position].ToLevel } },
+                Parameters =
+                {
+                    new() { Value = characterId },
+                    new() { Value = state.Entries.Select(entry => entry.TypeId).ToArray() },
+                    new() { Value = state.Entries.Select(entry => (short)entry.ToLevel).ToArray() },
+                },
             };
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
+        await SaveStateAsync(connection, transaction, characterId, state, cancellationToken);
+    }
+
+    public async Task RemoveHeadAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        int count, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"DELETE FROM {_schema}.skill_queue WHERE character_id = $1 AND position IN " +
+            $"(SELECT position FROM {_schema}.skill_queue WHERE character_id = $1 ORDER BY position LIMIT $2)",
+            connection, transaction)
+        {
+            Parameters = { new() { Value = characterId }, new() { Value = count } },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task SaveStateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        QueueState state, CancellationToken cancellationToken)
+    {
         await using var upsert = new NpgsqlCommand(
             $"INSERT INTO {_schema}.training_state (character_id, active, active_start) VALUES ($1, $2, $3) " +
             "ON CONFLICT (character_id) DO UPDATE SET active = EXCLUDED.active, active_start = EXCLUDED.active_start", connection, transaction)
@@ -128,17 +155,46 @@ public sealed class PgTrainingStore
         return list;
     }
 
+    internal async Task<HashSet<QueueEntry>> CompletedSinceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long since, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"SELECT type_id, level FROM {_schema}.skill_history WHERE character_id = $1 AND log_date >= $2 AND event_type IN ($3, $4)",
+            connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = characterId }, new() { Value = since },
+                new() { Value = SkillEvents.TrainingComplete }, new() { Value = SkillEvents.QueueTrainingCompleted },
+            },
+        };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var completed = new HashSet<QueueEntry>();
+        while (await reader.ReadAsync(cancellationToken))
+            completed.Add(new QueueEntry(reader.GetInt32(0), reader.GetInt16(1)));
+        return completed;
+    }
+
     /// <summary>How many of these characters have a queue that runs.</summary>
     public async Task<int> RunningCountAsync(IEnumerable<long> characterIds, CancellationToken cancellationToken = default)
+        => (await RunningCharactersAsync(null, null, characterIds, cancellationToken)).Count;
+
+    public async Task<IReadOnlyList<long>> RunningCharactersAsync(NpgsqlConnection? connection, NpgsqlTransaction? transaction,
+        IEnumerable<long> characterIds, CancellationToken cancellationToken)
     {
         var ids = characterIds.ToArray();
         if (ids.Length == 0)
         {
-            return 0;
+            return [];
         }
-        await using var command = _source.CreateCommand(
-            $"SELECT count(*) FROM {_schema}.training_state s WHERE s.character_id = ANY($1) AND s.active AND EXISTS (SELECT 1 FROM {_schema}.skill_queue q WHERE q.character_id = s.character_id)");
+        var sql = $"SELECT s.character_id FROM {_schema}.training_state s WHERE s.character_id = ANY($1) AND s.active " +
+            $"AND EXISTS (SELECT 1 FROM {_schema}.skill_queue q WHERE q.character_id = s.character_id) ORDER BY s.character_id";
+        await using var command = connection is null ? _source.CreateCommand(sql) : new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = ids });
-        return (int)(long)(await command.ExecuteScalarAsync(cancellationToken))!;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var running = new List<long>();
+        while (await reader.ReadAsync(cancellationToken))
+            running.Add(reader.GetInt64(0));
+        return running;
     }
 }

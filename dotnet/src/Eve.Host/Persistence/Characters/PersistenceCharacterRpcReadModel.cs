@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Eve.GameStore;
 using Eve.Services.Core;
+using Npgsql;
 
 namespace Eve.Host;
 
@@ -41,14 +43,35 @@ public static class PersistenceCharacterRpcReadModel
             updated ?? FileTimeNow(now));
     }
 
-    public static int ReadNonDiminishingInjections(JsonObject? table, long characterId)
+    private const string NonDiminishingField = "nonDiminishingInjectionsRemaining";
+
+    public static int ReadNonDiminishingInjections(JsonObject? table, long characterId) =>
+        characterId > 0 ? ReadNonDiminishingCount(table?[characterId.ToString(CultureInfo.InvariantCulture)] as JsonObject) : 0;
+
+    private static int ReadNonDiminishingCount(JsonObject? state)
     {
-        if (characterId <= 0 || table?[characterId.ToString(CultureInfo.InvariantCulture)] is not JsonObject state ||
-            !long.TryParse(state["nonDiminishingInjectionsRemaining"]?.ToString(),
+        if (!long.TryParse(state?[NonDiminishingField]?.ToString(),
                 NumberStyles.Integer, CultureInfo.InvariantCulture, out var remaining))
             return 0;
 
         return (int)Math.Clamp(remaining, 0, int.MaxValue);
+    }
+
+    internal static async Task<int> UseNonDiminishingInjectionsAsync(PersistenceStore store, OwnerFence fence,
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, int quantity, CancellationToken cancellationToken)
+    {
+        const string table = "skillTradingState";
+        var key = characterId.ToString(CultureInfo.InvariantCulture);
+        var saved = await store.ReadRowAsync(connection, transaction, table, key, cancellationToken);
+        var state = saved is null ? null : JsonNode.Parse(saved) as JsonObject;
+        var remaining = ReadNonDiminishingCount(state);
+        if (state is not null && remaining > 0 && quantity > 0)
+        {
+            state[NonDiminishingField] = remaining - Math.Min(remaining, quantity);
+            await store.ApplyChangesAsync(connection, transaction, table, [new RowUpsert(key, state.ToJsonString())],
+                [], fence, cancellationToken);
+        }
+        return remaining;
     }
 
     private static JsonNode? FirstTruthy(params JsonNode?[] values) => values.FirstOrDefault(IsTruthy);

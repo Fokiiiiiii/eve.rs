@@ -55,6 +55,18 @@ internal sealed class TrainingRig : IAsyncDisposable
 
     public PgSkillStore Skills => _schema.Store;
 
+    public async Task<IReadOnlyDictionary<int, string>> QueueRowVersionsAsync()
+    {
+        await using var command = _schema.Source.CreateCommand(
+            $"SELECT type_id, xmin::text FROM {_schema.Name}.skill_queue WHERE character_id = $1");
+        command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = Character });
+        await using var rows = await command.ExecuteReaderAsync();
+        var versions = new Dictionary<int, string>();
+        while (await rows.ReadAsync())
+            versions.Add(rows.GetInt32(0), rows.GetString(1));
+        return versions;
+    }
+
     public static async Task<TrainingRig> CreateAsync(TrainingSettings? settings = null, long character = Character)
     {
         var rig = new TrainingRig(await PgSchema.CreateAsync(), settings ?? new TrainingSettings());
@@ -118,6 +130,56 @@ public class CharacterTrainingTests
         var gate = gates[characterId]!;
         var semaphore = (SemaphoreSlim)gate.GetType().GetProperty("Semaphore", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(gate)!;
         return semaphore.CurrentCount;
+    }
+
+    [PgFact]
+    public async Task Saving_a_queue_at_completion_preserves_the_edit_and_rejects_unrelated_trained_rows()
+    {
+        await using var rig = await TrainingRig.CreateAsync();
+        await rig.SavedAsync(await rig.SaveAsync(true, (3301, 2), (3327, 4)));
+        rig.Wait(TimeSpan.FromMinutes(60));
+
+        var saved = await rig.SavedAsync(await rig.SaveAsync(true, (3301, 2), (3317, 2), (3327, 4)));
+        Assert.Equal(new QueueEntry[] { new(3317, 2), new(3327, 4) }, saved.Update.View.State.Entries);
+        Assert.Equal(2, Assert.Single(Assert.Single(rig.Settlements).Finished).Level);
+        Assert.IsType<QueueRefused>(await rig.SaveAsync(true, (3301, 1), (3317, 2)));
+    }
+
+    [PgFact]
+    public async Task Starting_training_settles_an_unattended_sibling_before_counting_account_slots()
+    {
+        await using var rig = await TrainingRig.CreateAsync();
+        const long sibling = 1002;
+        await rig.GiveAsync(sibling);
+        long[] account = [TrainingRig.Character, sibling];
+        await rig.SavedAsync(await rig.StartAsync(3301, character: sibling, account: account));
+        Assert.IsType<TrainingBusy>(await rig.StartAsync(3301, account: account));
+
+        rig.Wait(TimeSpan.FromMinutes(60));
+        await rig.SavedAsync(await rig.StartAsync(3301, account: account));
+
+        Assert.False((await rig.Store.LoadAsync(sibling)).Running);
+        Assert.Equal(2, (await rig.Skills.ForCharacterAsync(sibling)).Single(skill => skill.TypeId == 3301).Level);
+        Assert.Equal(1, await rig.Store.RunningCountAsync(account));
+    }
+
+    [PgFact]
+    public async Task Saving_preserves_queue_order_and_completing_the_head_keeps_the_tail_rows()
+    {
+        await using var rig = await TrainingRig.CreateAsync();
+        await rig.SavedAsync(await rig.SaveAsync(true, (3301, 2), (3327, 4), (3317, 2)));
+        await rig.SavedAsync(await rig.SaveAsync(true, (3301, 2), (3317, 2), (3327, 4)));
+        var versions = await rig.QueueRowVersionsAsync();
+
+        rig.Wait(TimeSpan.FromMinutes(60));
+        var view = await rig.Training.ViewAsync(TrainingRig.Character, TrainingRig.Account);
+
+        Assert.Equal(new QueueEntry[] { new(3317, 2), new(3327, 4) }, view.State.Entries);
+        Assert.Equal(new[] { 0, 1 }, view.Queue.Select(entry => entry.Position));
+        var remaining = await rig.QueueRowVersionsAsync();
+        Assert.Equal(2, remaining.Count);
+        Assert.Equal(versions[3317], remaining[3317]);
+        Assert.Equal(versions[3327], remaining[3327]);
     }
 
     [PgFact]

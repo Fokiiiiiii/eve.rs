@@ -495,9 +495,15 @@ public static SkillAugmentationReader CreateAugmentationReader(
         }
         var characterId = CharacterOf(call)!.Value;
         var grants = expertSystems is null ? null : await expertSystems.GrantsAsync(characterId, call.Cancellation);
+        // The client adds elapsed SP itself, using the start time from the queue.
+        var skills = view.Current is { } line
+            ? view.Skills.Select(skill => skill.TypeId == line.TypeId
+                ? skill with { Level = Math.Min(skill.Level, line.ToLevel - 1), SkillPoints = line.StartPoints }
+                : skill).ToArray()
+            : view.Skills;
         return grants is { Count: > 0 }
-            ? SkillWire.ExpertEntries(characterId, catalog, view.Skills, grants, view.InTraining)
-            : SkillWire.EntryDictionary(characterId, catalog, view.Skills, view.InTraining);
+            ? SkillWire.ExpertEntries(characterId, catalog, skills, grants, view.InTraining)
+            : SkillWire.EntryDictionary(characterId, catalog, skills, view.InTraining);
     }
 
     /// <summary>The skills including lapsed ones (a character that let its subscription lapse): the same until subscriptions exist.</summary>
@@ -530,9 +536,14 @@ public static SkillAugmentationReader CreateAugmentationReader(
     [Method("GetSkillQueueAndFreePoints")]
     public async ValueTask<PyValue> GetSkillQueueAndFreePoints(ServiceCall call)
     {
-        var queue = (await ViewOf(call))?.Queue ?? [];
-        var freePoints = CharacterOf(call) is { } id ? await store.FreeSkillPointsAsync(id, call.Cancellation) : 0L;
-        return Py.Tuple(SkillNotifications.Queue(queue), new PyInt(freePoints));
+        if (CharacterOf(call) is not { } id)
+            return Py.Tuple(SkillNotifications.Queue([]), new PyInt(0));
+
+        var readAt = training.Now;
+        var view = await training.ViewAsync(id, AccountOf(call), call.Cancellation);
+        var freePoints = await store.FreeSkillPointsAsync(id, call.Cancellation);
+        _queueReads.AddOrUpdate(call.Session, new QueueRead(id, new QueueEditSnapshot(readAt, view.State.Entries)));
+        return Py.Tuple(SkillNotifications.Queue(view.Queue), new PyInt(freePoints));
     }
 
     /// <summary>

@@ -3,6 +3,9 @@ namespace Eve.Skills;
 /// <summary>One line of a queue: train this skill to this level.</summary>
 public sealed record QueueEntry(int TypeId, int ToLevel);
 
+/// <summary>The queue a client read before submitting an edit.</summary>
+public sealed record QueueEditSnapshot(long ReadAt, IReadOnlyList<QueueEntry> Entries);
+
 /// <summary>A character's queue: what is lined up, whether it is running, and when the running line began (a FILETIME).</summary>
 public sealed record QueueState(IReadOnlyList<QueueEntry> Entries, bool Active, long? ActiveStart)
 {

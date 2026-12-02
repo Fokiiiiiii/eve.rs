@@ -1,4 +1,5 @@
 using Eve.Inventory;
+using Eve.Skills;
 
 namespace Eve.Ships.Tests;
 
@@ -296,6 +297,43 @@ public class DeathTests
         var character = (await rig.Characters.GetAsync(c.CharacterId))!;
         var death = (await rig.Ships.DestroyShipAsync(c.CharacterId, c.ShipId, FrigateWreck, "seed"))!;
         return (rig, c, death.Capsule!.Id, new HomePlace(Rig.Station, character.SolarSystemId, character.ConstellationId, character.RegionId));
+    }
+
+    [PgFact]
+    public async Task DestroyCapsule_keeps_old_rate_points_and_continues_at_the_rate_without_the_implant()
+    {
+        var (rig, created, capsule, home) = await InCapsuleAsync();
+        await using var _ = rig;
+        var character = (await rig.Characters.GetAsync(created.CharacterId))!;
+        var clock = 1_700_000_000_000L;
+        var learning = new PilotLearningBonus(rig.Statics, rig.Characters, rig.Items, rig.Skills, () => clock);
+        var catalog = new SkillCatalog([new(3301, "Test skill", 255, "Test", true, 1, 166, 167)],
+            new Dictionary<int, IReadOnlyList<StartingSkill>>());
+        var training = new CharacterTraining(rig.Source, catalog, rig.Skills, new PgTrainingStore(rig.Source, rig.SkillsSchema),
+            new TrainingSettings { LearningBonusAt = learning.At, RefreshLearningBonusAt = learning.RefreshAtAsync }, () => clock);
+        var ships = new CharacterShips(rig.Source, rig.Statics, rig.Characters, rig.Items, rig.Skills, rig.Modules, training,
+            spaceSchema: rig.SpaceSchema);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, character.Id, [new CharacterSkill(3301, 3, 8_000)]);
+            await rig.Items.CreateAsync(connection, transaction, new NewItem(9941, character.Id, character.Id, PilotAugmentations.ImplantFlag, 1, true));
+            await transaction.CommitAsync();
+        }
+        Assert.IsType<QueueSaved>(await training.SaveQueueAsync(character.Id, character.AccountId, [new(3301, 4)], true, [character.Id]));
+        clock += 60 * 60_000;
+        var deathTime = training.Now;
+
+        var death = await ships.DestroyCapsuleAsync(character.Id, capsule, null, "", Cockroach, home);
+
+        Assert.NotNull(death);
+        Assert.Single(death.Implants);
+        Assert.Equal(9_980, (await rig.Skills.ForCharacterAsync(character.Id)).Single(skill => skill.TypeId == 3301).SkillPoints);
+        clock += 60_000;
+        var view = await training.ViewAsync(character.Id, character.AccountId);
+        Assert.Equal(deathTime, view.Current!.Start);
+        Assert.Equal(30, view.Current.PointsPerMinute);
+        Assert.Equal(10_010, view.Skills.Single(skill => skill.TypeId == 3301).SkillPoints);
     }
 
     [PgFact]

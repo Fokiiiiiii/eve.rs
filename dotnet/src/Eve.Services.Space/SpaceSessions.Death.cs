@@ -840,7 +840,7 @@ public sealed partial class SpaceSessions
                     isStructure: home.IsStructure);
                 return true;
             },
-            (result, _) =>
+            async (result, _) =>
             {
                 var death = result!;
                 if (death.Corpse is { } corpse)
@@ -869,9 +869,7 @@ public sealed partial class SpaceSessions
                         new PyInt(0),
                         None
                     ]));
-                if (death.Implants.Count > 0)
-                    session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
-                return Task.CompletedTask;
+                await NotifyPodImplantLossAsync(session, death);
             },
             CancellationToken.None,
             id);
@@ -882,5 +880,17 @@ public sealed partial class SpaceSessions
                 pod.Capsule.Id,
                 new SelfDestructPart("Corpse", pod.Corpse?.CustomName, pod.Corpse?.Id),
                 new SelfDestructPart("Ship", _statics.Type(pod.Ship.TypeId)?.Name, pod.Ship.Id));
+    }
+
+    public Func<long, Eve.Skills.TrainingUpdate?, Task>? PodLearningChanged { get; set; }
+
+    private async Task NotifyPodImplantLossAsync(ClientSession session, PodDeath death)
+    {
+        if (death.Implants.Count == 0)
+            return;
+        session.SendNotification("OnServerImplantsChanged", "clientID", new PyList([]));
+        session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
+        if (PodLearningChanged is { } notify)
+            await notify(death.Character.Id, death.Training);
     }
 }

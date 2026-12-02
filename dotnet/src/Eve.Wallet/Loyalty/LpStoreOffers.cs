@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.Http;
 using System.Text.Json;
@@ -44,53 +45,46 @@ public sealed class LpStoreOfferStore
     /// <summary>The corporation's offers in offer order, with their required items, and when they were fetched.</summary>
     public async Task<LpStoreCatalogRead> ReadAsync(long corporationId, CancellationToken cancellationToken = default)
     {
-        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        var requirements = new Dictionary<long, List<LpStoreRequirement>>();
-        await using (var command = new NpgsqlCommand(
-            $"SELECT offer_id, type_id, quantity FROM {_schema}.lp_store_offer_requirements WHERE corporation_id = $1 ORDER BY offer_id, type_id",
-            connection)
-        {
-            Parameters = { new() { Value = corporationId } },
-        })
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                var offerId = reader.GetInt64(0);
-                if (!requirements.TryGetValue(offerId, out var list)) requirements[offerId] = list = [];
-                list.Add(new LpStoreRequirement(reader.GetInt64(1), reader.GetInt64(2)));
-            }
-        }
+        var offers = await ReadOffersAsync(corporationId, null, cancellationToken);
+        return new LpStoreCatalogRead(offers, await FetchedAtAsync(corporationId, cancellationToken));
+    }
 
+    internal async Task<DateTimeOffset?> FetchedAtAsync(long corporationId, CancellationToken cancellationToken)
+    {
+        await using var command = _source.CreateCommand($"SELECT fetched_at FROM {_schema}.lp_store_refresh WHERE corporation_id = $1");
+        command.Parameters.AddWithValue(corporationId);
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime at ? new DateTimeOffset(at) : null;
+    }
+
+    internal async Task<IReadOnlyList<LpStoreOffer>> ReadOffersAsync(long corporationId, long? offerId, CancellationToken cancellationToken)
+    {
+        // Both primary keys start with (corporation_id, offer_id). A purchase only visits the requested offer
+        // and its materials; a listing uses the same join and sees one consistent catalog snapshot.
+        var filter = offerId.HasValue ? "AND o.offer_id = $2" : "";
+        await using var command = _source.CreateCommand($"""
+            SELECT o.offer_id, o.type_id, o.quantity, o.lp_cost, o.isk_cost, o.ak_cost, r.type_id, r.quantity
+            FROM {_schema}.lp_store_offers o
+            LEFT JOIN {_schema}.lp_store_offer_requirements r USING (corporation_id, offer_id)
+            WHERE o.corporation_id = $1 {filter}
+            ORDER BY o.offer_id, r.type_id
+            """);
+        command.Parameters.AddWithValue(corporationId);
+        if (offerId.HasValue) command.Parameters.AddWithValue(offerId.Value);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var offers = new List<LpStoreOffer>();
-        await using (var command = new NpgsqlCommand(
-            $"SELECT offer_id, type_id, quantity, lp_cost, isk_cost, ak_cost FROM {_schema}.lp_store_offers WHERE corporation_id = $1 ORDER BY offer_id",
-            connection)
+        List<LpStoreRequirement> requirements = [];
+        while (await reader.ReadAsync(cancellationToken))
         {
-            Parameters = { new() { Value = corporationId } },
-        })
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
+            var id = reader.GetInt64(0);
+            if (offers.Count == 0 || offers[^1].OfferId != id)
             {
-                var offerId = reader.GetInt64(0);
-                offers.Add(new LpStoreOffer(corporationId, offerId, reader.GetInt64(1), reader.GetInt64(2),
-                    reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5),
-                    requirements.TryGetValue(offerId, out var items) ? items : []));
+                requirements = [];
+                offers.Add(new LpStoreOffer(corporationId, id, reader.GetInt64(1), reader.GetInt64(2),
+                    reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), requirements));
             }
+            if (!reader.IsDBNull(6)) requirements.Add(new LpStoreRequirement(reader.GetInt64(6), reader.GetInt64(7)));
         }
-
-        DateTimeOffset? fetchedAt = null;
-        await using (var command = new NpgsqlCommand(
-            $"SELECT fetched_at FROM {_schema}.lp_store_refresh WHERE corporation_id = $1", connection)
-        {
-            Parameters = { new() { Value = corporationId } },
-        })
-        {
-            // timestamptz comes back as a UTC DateTime from a scalar read
-            if (await command.ExecuteScalarAsync(cancellationToken) is DateTime at) fetchedAt = new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc));
-        }
-        return new LpStoreCatalogRead(offers, fetchedAt);
+        return offers;
     }
 
     /// <summary>Replaces the corporation's offers with <paramref name="offers"/> and records when they were fetched, in one transaction.</summary>
@@ -205,7 +199,7 @@ public sealed class EsiLpStoreOffers(HttpClient http, Uri baseUri)
 }
 
 /// <summary>
-/// The offers a corporation's store sells, from PostgreSQL, refreshed from ESI at most once a day (<paramref name="maxAge"/>). With no ESI client
+/// The offers a corporation's store sells, from PostgreSQL, refreshed from ESI at most once a day by default. With no ESI client
 /// (the offline switch, EVE_LP_STORE_SEED=skip) it answers what is stored and never calls out. A failed fetch keeps what is stored: the
 /// window stays open and the next request tries again.
 /// </summary>
@@ -215,21 +209,43 @@ public sealed class LpStoreOfferCache(LpStoreOfferStore store, EsiLpStoreOffers?
 
     public TimeSpan MaxAge { get; init; } = DefaultMaxAge;
 
+    private readonly ConcurrentDictionary<long, Lazy<Task>> _refreshes = new();
+
     public async Task<IReadOnlyList<LpStoreOffer>> GetAsync(long corporationId, CancellationToken cancellationToken = default)
     {
-        var stored = await store.ReadAsync(corporationId, cancellationToken);
-        var fresh = stored.FetchedAt is { } at && now() - at < MaxAge;
-        if (esi is null || fresh) return stored.Offers;
+        await EnsureFreshAsync(corporationId, cancellationToken);
+        return await store.ReadOffersAsync(corporationId, null, cancellationToken);
+    }
+
+    public async Task<LpStoreOffer?> GetOfferAsync(long corporationId, long offerId, CancellationToken cancellationToken = default)
+    {
+        await EnsureFreshAsync(corporationId, cancellationToken);
+        return (await store.ReadOffersAsync(corporationId, offerId, cancellationToken)).SingleOrDefault();
+    }
+
+    private Task EnsureFreshAsync(long corporationId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (esi is null) return Task.CompletedTask;
+        // A disconnected buyer stops waiting without cancelling another buyer's refresh.
+        return _refreshes.GetOrAdd(corporationId, id => new Lazy<Task>(() => RefreshAsync(id))).Value.WaitAsync(cancellationToken);
+    }
+
+    private async Task RefreshAsync(long corporationId)
+    {
         try
         {
-            var fetched = await esi.FetchAsync(corporationId, cancellationToken);
-            await store.ReplaceAsync(corporationId, fetched, now(), cancellationToken);
-            return fetched;
+            if (await store.FetchedAtAsync(corporationId, CancellationToken.None) is { } at && now() - at < MaxAge) return;
+            var fetched = await esi!.FetchAsync(corporationId);
+            await store.ReplaceAsync(corporationId, fetched, now());
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException or FormatException or TaskCanceledException { CancellationToken.IsCancellationRequested: false })
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or FormatException or TaskCanceledException)
         {
             log?.Invoke($"lp store offers of corporation {corporationId} were not refreshed: {exception.Message}");
-            return stored.Offers;
+        }
+        finally
+        {
+            _refreshes.TryRemove(corporationId, out _);
         }
     }
 }

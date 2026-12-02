@@ -42,6 +42,18 @@ public sealed class ProjectDiscoveryTutorialStore(NpgsqlDataSource source, strin
         return await command.ExecuteScalarAsync(cancellationToken) is long value ? value : 0;
     }
 
+    public async Task<bool> TrySpendAnalysisKreditsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long amount, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+        await using var command = new NpgsqlCommand(
+            $"UPDATE {schema}.project_discovery_progress SET analysis_kredits = analysis_kredits - $2 WHERE character_id = $1 AND analysis_kredits >= $2",
+            connection, transaction);
+        command.Parameters.AddWithValue(characterId);
+        command.Parameters.AddWithValue(amount);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
     public async Task<ProjectDiscoveryProgress> ReadProgressAsync(long characterId, CancellationToken cancellationToken = default)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Eve.Characters;
 using Eve.Inventory;
 using Eve.Wallet;
 using Npgsql;
@@ -30,14 +31,16 @@ public sealed record LpStoreItemChange(
     long PreviousLocationId,
     long PreviousQuantity,
     bool Created,
-    bool Removed);
+    bool Removed,
+    bool BlueprintCopy = false);
 
-/// <summary>A committed purchase: its id, the loyalty points and ISK it cost, and the items it consumed and created.</summary>
+/// <summary>A committed purchase: its id, currency costs, and the items it consumed and created.</summary>
 public sealed record LpStorePurchaseReceipt(
     string PurchaseId,
     long LpCost,
     decimal IskCost,
-    IReadOnlyList<LpStoreItemChange> ItemChanges);
+    IReadOnlyList<LpStoreItemChange> ItemChanges,
+    long AkCost = 0);
 
 public sealed class LpStorePurchaseRefusedException(string code) : Exception(code)
 {
@@ -68,6 +71,7 @@ public sealed class LpStorePurchases
     private readonly PgItemStore _items;
     private readonly Func<int, CancellationToken, Task<ItemType?>> _itemTypes;
     private readonly LpStoreOfferCache _offers;
+    private readonly ProjectDiscoveryTutorialStore _progress;
     private readonly Func<long> _nowMs;
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _lanes = new();
 
@@ -79,7 +83,8 @@ public sealed class LpStorePurchases
         PgItemStore items,
         Func<int, CancellationToken, Task<ItemType?>> itemTypes,
         LpStoreOfferCache offers,
-        Func<long>? nowMs = null)
+        Func<long>? nowMs = null,
+        ProjectDiscoveryTutorialStore? progress = null)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$"))
         {
@@ -92,6 +97,7 @@ public sealed class LpStorePurchases
         _items = items;
         _itemTypes = itemTypes;
         _offers = offers;
+        _progress = progress ?? new ProjectDiscoveryTutorialStore(source, PgCharacterStore.DefaultSchema);
         _nowMs = nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
@@ -102,21 +108,22 @@ public sealed class LpStorePurchases
         if (request.StoreCorporationId <= 0 || request.LocationId <= 0) throw Refused("INVALID_STORE");
         if (request.NumberOfOffers <= 0 || request.NumberOfOffers > MaximumCount) throw Refused("INVALID_QUANTITY");
 
-        var offer = (await _offers.GetAsync(request.StoreCorporationId, cancellationToken))
-            .FirstOrDefault(candidate => candidate.OfferId == request.OfferId)
+        var offer = await _offers.GetOfferAsync(request.StoreCorporationId, request.OfferId, cancellationToken)
             ?? throw Refused("OFFER_NOT_FOUND");
-        if (offer.AkCost > 0) throw Refused("AK_UNSUPPORTED");
         if (offer.TypeId is <= 0 or > int.MaxValue) throw Refused("ITEM_GRANT_FAILED");
         var rewardType = await _itemTypes((int)offer.TypeId, cancellationToken) ?? throw Refused("ITEM_GRANT_FAILED");
 
-        long lpCost, grantedQuantity;
+        long lpCost, akCost, grantedQuantity;
+        int? blueprintRuns;
         decimal iskCost;
         var requiredByType = new Dictionary<int, long>();
         try
         {
             lpCost = checked(offer.LpCost * request.NumberOfOffers);
             iskCost = checked(offer.IskCost * request.NumberOfOffers);
-            grantedQuantity = checked(offer.Quantity * request.NumberOfOffers);
+            akCost = checked(offer.AkCost * request.NumberOfOffers);
+            blueprintRuns = rewardType.CategoryId == 9 ? checked((int)offer.Quantity) : null;
+            grantedQuantity = blueprintRuns.HasValue ? request.NumberOfOffers : checked(offer.Quantity * request.NumberOfOffers);
             foreach (var requirement in offer.RequiredItems)
             {
                 if (requirement.TypeId is <= 0 or > int.MaxValue) throw Refused("REQ_ITEMS_UNSUPPORTED");
@@ -148,6 +155,10 @@ public sealed class LpStorePurchases
             LoyaltyPointChange? lpChange = null;
             IReadOnlyList<JournalEntry> iskEntries = [];
             var changes = new List<LpStoreItemChange>();
+
+            // Project Discovery rewards lock progress before the ISK wallet as well.
+            if (akCost > 0 && !await _progress.TrySpendAnalysisKreditsAsync(connection, transaction, request.CharacterId, akCost, cancellationToken))
+                throw Refused("INSUFFICIENT_AK");
 
             if (lpCost > 0)
             {
@@ -214,8 +225,7 @@ public sealed class LpStorePurchases
                 }
             }
 
-            // The granted item follows the New Eden Store's rule (PersistenceNewEdenStoreRuntime.GrantAsync): ship and blueprint
-            // categories (6 and 9) are one item per unit, every other type is one stack.
+            // Blueprint offers quote runs per copy; ships quote units per offer.
             var singleton = rewardType.CategoryId is 6 or 9;
             var itemCount = singleton ? grantedQuantity : 1;
             var stackQuantity = singleton ? 1 : grantedQuantity;
@@ -223,18 +233,20 @@ public sealed class LpStorePurchases
             for (var index = 0L; index < itemCount; index++)
             {
                 var itemId = await _items.CreateAsync(connection, transaction,
-                    new NewItem(rewardType.TypeId, request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton),
+                    new NewItem(rewardType.TypeId, request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton,
+                        BlueprintCopy: blueprintRuns.HasValue, BlueprintRuns: blueprintRuns),
                     cancellationToken);
                 changes.Add(new LpStoreItemChange(itemId, rewardType.TypeId, rewardType.GroupId, rewardType.CategoryId,
-                    request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton, 0, 0, Created: true, Removed: false));
+                    request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton, 0, 0, Created: true, Removed: false,
+                    BlueprintCopy: blueprintRuns.HasValue));
             }
 
             var required = requiredByType.OrderBy(pair => pair.Key).Select(pair => new { typeId = pair.Key, quantity = pair.Value }).ToArray();
             var granted = new { itemTypeId = rewardType.TypeId, quantity = grantedQuantity, count = itemCount };
             await using (var insert = new NpgsqlCommand($"""
                 INSERT INTO {_schema}.lp_store_purchases (purchase_id, character_id, payer_corporation_id, account_key, store_corporation_id,
-                    offer_id, number_of_offers, lp_cost, isk_cost, location_id, required_items, granted_items, created_at_ms)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13)
+                    offer_id, number_of_offers, lp_cost, isk_cost, location_id, required_items, granted_items, created_at_ms, ak_cost)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $14)
                 """, connection, transaction))
             {
                 insert.Parameters.Add(new NpgsqlParameter { Value = purchaseId });
@@ -250,6 +262,7 @@ public sealed class LpStorePurchases
                 insert.Parameters.Add(new NpgsqlParameter { Value = JsonSerializer.Serialize(required) });
                 insert.Parameters.Add(new NpgsqlParameter { Value = JsonSerializer.Serialize(granted) });
                 insert.Parameters.Add(new NpgsqlParameter { Value = now });
+                insert.Parameters.AddWithValue(akCost);
                 await insert.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -260,7 +273,7 @@ public sealed class LpStorePurchases
             {
                 _wallets.AnnounceCommitted(new WalletBalanceChange(entry.OwnerId, entry.AccountKey, entry.Balance));
             }
-            return new LpStorePurchaseReceipt(purchaseId, lpCost, iskCost, changes);
+            return new LpStorePurchaseReceipt(purchaseId, lpCost, iskCost, changes, akCost);
         }
         finally
         {

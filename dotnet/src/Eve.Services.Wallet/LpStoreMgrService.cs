@@ -18,7 +18,7 @@ public sealed class LpStoreMgrService(
     private static readonly Dictionary<string, string> Messages = new()
     {
         ["ACCESS_DENIED"] = "You do not have permission to spend your corporation's funds.",
-        ["AK_UNSUPPORTED"] = "That offer requires unsupported currency.",
+        ["INSUFFICIENT_AK"] = "Not enough Analysis Kredits.",
         ["CHARACTER_NOT_FOUND"] = "Character data is unavailable for this purchase.",
         ["CORPORATION_NOT_FOUND"] = "Corporation data is unavailable for this purchase.",
         ["INSUFFICIENT_ISK"] = "You do not have enough ISK.",
@@ -107,6 +107,8 @@ public sealed class LpStoreMgrService(
         {
             throw Refusal(refusal.Code);
         }
+        if (receipt.AkCost > 0)
+            call.Session.SendNotification("OnAnalysisKreditsChange", "charid");
         foreach (var change in receipt.ItemChanges)
         {
             call.Session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(RowOf(change)), Differences(change), PyNone.Instance);
@@ -166,10 +168,10 @@ public sealed class LpStoreMgrService(
         ("lootItems", new PyList([])),
         ("lpCost", new PyInt(offer.LpCost)));
 
-    /// <summary>The row of a changed item as the client reads it: a singleton's quantity is -1 (as the ship and module rows are sent).</summary>
+    /// <summary>Inventory encodes blueprint copies with quantity -2 and other singletons with -1.</summary>
     private static ItemRow RowOf(LpStoreItemChange change) => new(
         change.ItemId, change.TypeId, change.OwnerId, change.LocationId, change.Flag,
-        change.Singleton ? -1 : change.Quantity, change.GroupId, change.CategoryId);
+        change.BlueprintCopy ? -2 : change.Singleton ? -1 : change.Quantity, change.GroupId, change.CategoryId);
 
     /// <summary>What the item was before the change, as the reference sends it: the place it left (3) and the stack size (9), each only if it differs.</summary>
     private static PyDict Differences(LpStoreItemChange change)

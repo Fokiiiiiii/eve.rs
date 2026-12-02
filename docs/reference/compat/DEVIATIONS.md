@@ -2400,13 +2400,15 @@ payment), `eve/client/script/ui/station/loyaltyPointStore/lpStoreSvc.py:240-266`
   Status: decided.
 - **One transaction** (`LpStorePurchases`, Eve.Services.Wallet). The loyalty points (`LoyaltyPointStore.ApplyAsync`; the
   holder is the character, or the corporation when a Director pays), the ISK (`WalletTransactions.AdjustAsync` on the
-  character's account or the corporation division), the required items (the character's hangar at the station, oldest stack
-  first, as EveJS `selectRequiredItemLegs`) and the granted item (the hangar; ship and blueprint categories 6 and 9 are one
-  item per unit, as the New Eden Store grant does) are written with the `lp_store_purchases` row (wallet migration 008).
+  character's account or the corporation division), the buyer's Analysis Kredits, the required hangar items and the reward
+  are written with the `lp_store_purchases` row (wallet migrations 008 and 011). For a blueprint the client treats the offer
+  quantity as runs per copy (`lpOfferEntry.py:147-150`); each offer bought grants one such copy.
   The journal rows carry the purchase id: the ISK journal has reference type 26 and counterparty = the store corporation;
   the loyalty journal has reason "LP store purchase". A refusal rolls the transaction back. Status: decided.
-- **Refusals are named.** The keys and texts are EveJS `ERROR_MESSAGES`, sent as `CustomNotify` (the reference throws the same
-  way). Keys: INSUFFICIENT_LP, INSUFFICIENT_ISK, INSUFFICIENT_REQUIRED_ITEMS, OFFER_NOT_FOUND, AK_UNSUPPORTED, ACCESS_DENIED,
+- **Analysis Kredits.** EveJS `lpStoreMgrService.js:254` refuses all AK costs. The client checks the buyer's Project Discovery
+  balance (`lpStoreSvc.py:346-349,496`), so eve.rs debits that balance and sends `OnAnalysisKreditsChange` after commit.
+- **Refusals are named.** Purchase errors are sent as `CustomNotify`, as in EveJS.
+  Keys: INSUFFICIENT_LP, INSUFFICIENT_ISK, INSUFFICIENT_AK, INSUFFICIENT_REQUIRED_ITEMS, OFFER_NOT_FOUND, ACCESS_DENIED,
   CHARACTER_NOT_FOUND, CORPORATION_NOT_FOUND, ITEM_GRANT_FAILED, INVALID_STORE, INVALID_CHARACTER, INVALID_QUANTITY. The
   INVALID_QUANTITY text is this server's (the reference's text is for the heraldry store only). Status: decided.
 - **Corporation take: a Director only.** The client shows the corporation choice only to a Director

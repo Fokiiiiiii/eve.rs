@@ -97,6 +97,96 @@ public class LpStoreOffersTests
     }
 
     [LpStorePgFact]
+    public async Task Purchase_lookup_reads_only_the_requested_offer_and_its_materials()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        var schema = "lps_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await PgWalletStore.MigrateAsync(source, schema);
+            var store = new LpStoreOfferStore(source, schema);
+            await store.ReplaceAsync(Corporation, [Offer(1, 100), Offer(2, 200)], Start);
+            await store.ReplaceAsync(Corporation + 1, [Offer(1, 300) with { CorporationId = Corporation + 1 }], Start);
+            // Make reading the unrelated offer or its materials fail, even if the caller later discards them.
+            foreach (var table in new[] { "lp_store_offers", "lp_store_offer_requirements" })
+            {
+                var extra = table == "lp_store_offers" ? ", lp_cost, isk_cost, ak_cost" : "";
+                await using var probe = source.CreateCommand($"""
+                    ALTER TABLE {schema}.{table} RENAME TO {table}_base;
+                    CREATE VIEW {schema}.{table} AS SELECT corporation_id, offer_id, type_id,
+                        quantity / CASE WHEN offer_id = 2 THEN 0 ELSE 1 END AS quantity {extra} FROM {schema}.{table}_base
+                    """);
+                await probe.ExecuteNonQueryAsync();
+            }
+            var handler = new Handler(HttpStatusCode.OK, Sample);
+            var cache = new LpStoreOfferCache(store, Esi(handler), () => Start);
+            var selected = Assert.IsType<LpStoreOffer>(await cache.GetOfferAsync(Corporation, 1));
+            Assert.Equal(100L, selected.TypeId);
+            Assert.Equal(new LpStoreRequirement(34, 4), Assert.Single(selected.RequiredItems));
+            Assert.Equal(300L, (await cache.GetOfferAsync(Corporation + 1, 1))!.TypeId);
+            Assert.Null(await cache.GetOfferAsync(Corporation, 7));
+            Assert.Empty(handler.Requests);
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    private sealed class BlockingHandler : HttpMessageHandler
+    {
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Requests;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Requests);
+            if (request.RequestUri!.AbsolutePath.Contains($"/{Corporation}/", StringComparison.Ordinal))
+            {
+                Started.TrySetResult();
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Sample) };
+        }
+    }
+
+    [LpStorePgFact]
+    public async Task Listing_and_purchase_share_a_refresh_without_blocking_another_store()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        var schema = "lps_" + Guid.NewGuid().ToString("N")[..12];
+        var handler = new BlockingHandler();
+        using var http = new HttpClient(handler);
+        try
+        {
+            await PgWalletStore.MigrateAsync(source, schema);
+            var cache = new LpStoreOfferCache(new LpStoreOfferStore(source, schema), new EsiLpStoreOffers(http, EsiLpStoreOffers.DefaultBase), () => Start);
+            var listing = cache.GetAsync(Corporation);
+            await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var purchase = cache.GetOfferAsync(Corporation, 20001);
+            using var cancelled = new CancellationTokenSource();
+            var abandoned = cache.GetAsync(Corporation, cancelled.Token);
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+            Assert.Equal(2, (await cache.GetAsync(Corporation + 1).WaitAsync(TimeSpan.FromSeconds(10))).Count);
+            handler.Release.SetResult();
+            Assert.Equal(2, (await listing).Count);
+            Assert.Equal(20001L, (await purchase)!.OfferId);
+            Assert.Equal(2, handler.Requests);
+        }
+        finally
+        {
+            handler.Release.TrySetResult();
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [LpStorePgFact]
     public async Task The_cache_refreshes_once_a_day_and_answers_what_it_holds_when_the_refresh_fails_or_is_switched_off()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;

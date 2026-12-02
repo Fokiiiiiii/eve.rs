@@ -236,7 +236,7 @@ internal sealed partial class CharacterServicesComposition
             () => DateTimeOffset.UtcNow,
             message => Console.Error.WriteLine($"eve-host: lp store: {message}"));
         lpStorePurchases = new Eve.Services.Wallet.LpStorePurchases(source, walletSchema, economyWallets, loyaltyPoints, items,
-            (typeId, token) => itemTypes.GetAsync(typeId, token), lpStoreCache);
+            (typeId, token) => itemTypes.GetAsync(typeId, token), lpStoreCache, progress: ProjectDiscoveryTutorials);
         loyaltyAnnouncer = new LoyaltyPointAnnouncer(loyaltyPoints, characterSessions);
         insuranceReadModel = new PersistenceInsuranceReadModel(source, mailStore, itemTypes);
         insuranceWriteModel = new PersistenceInsuranceWriteModel(

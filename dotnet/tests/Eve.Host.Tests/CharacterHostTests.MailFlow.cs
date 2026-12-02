@@ -204,21 +204,16 @@ public sealed partial class CharacterHostTests
             await rig.AddCorporationMemberAsync(pilot);
             await rig.Characters.SetCorporationAsync(pilot, corporationId);
         }
-        await using (var command = rig.Source.CreateCommand($"""
-            INSERT INTO {rig.CorporationsSchema}.owner_names(owner_id, name_key, ticker_key)
-                VALUES ($1, 'mail-label-alliance', 'MLA');
-            INSERT INTO {rig.CorporationsSchema}.alliances(id,name,short_name,description,url,executor_corporation_id,creator_corporation_id,creator_character_id,created_ms,founding_key)
-                VALUES ($1,'Mail Label Alliance','MLA','','',$2,$2,$3,0,'mail-label-alliance');
-            INSERT INTO {rig.CorporationsSchema}.alliance_members(alliance_id,corporation_id,started_ms,chosen_executor_id)
-                VALUES ($1,$2,0,$2);
-            UPDATE {rig.CorporationsSchema}.corporations SET ceo_id = $3, alliance_id = $1 WHERE id = $2;
-            """))
+        async Task RunAsync(string sql, params object[] values)
         {
-            command.Parameters.AddWithValue(allianceId);
-            command.Parameters.AddWithValue(corporationId);
-            command.Parameters.AddWithValue(sender);
+            await using var command = rig.Source.CreateCommand(sql);
+            foreach (var value in values) command.Parameters.AddWithValue(value);
             await command.ExecuteNonQueryAsync();
         }
+        await RunAsync($"INSERT INTO {rig.CorporationsSchema}.owner_names(owner_id, name_key, ticker_key) VALUES ($1, 'mail-label-alliance', 'MLA')", allianceId);
+        await RunAsync($"INSERT INTO {rig.CorporationsSchema}.alliances(id,name,short_name,description,url,executor_corporation_id,creator_corporation_id,creator_character_id,created_ms,founding_key) VALUES ($1,'Mail Label Alliance','MLA','','',$2,$2,$3,0,'mail-label-alliance')", allianceId, corporationId, sender);
+        await RunAsync($"INSERT INTO {rig.CorporationsSchema}.alliance_members(alliance_id,corporation_id,started_ms,chosen_executor_id) VALUES ($1,$2,0,$2)", allianceId, corporationId);
+        await RunAsync($"UPDATE {rig.CorporationsSchema}.corporations SET ceo_id = $3, alliance_id = $1 WHERE id = $2", allianceId, corporationId, sender);
         var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
         var senderSession = OpenMailSession(rig, sender, 88_031);
         var groupSession = OpenMailSession(rig, groupOnly, 88_032);

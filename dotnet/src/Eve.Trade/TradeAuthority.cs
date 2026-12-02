@@ -105,6 +105,13 @@ public sealed class TradeAuthority
         return view;
     }
 
+    /// <summary>Reads the trade session without loading or locking the items in custody.</summary>
+    public async Task<TradeView?> SessionViewAsync(long tradeId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await ReadSessionAsync(connection, null, tradeId, cancellationToken);
+    }
+
     /// <summary>The open trade a pilot is in, or null.</summary>
     public async Task<TradeView?> OpenViewForAsync(long characterId, CancellationToken cancellationToken = default)
     {
@@ -340,7 +347,7 @@ public sealed class TradeAuthority
         return chain;
     }
 
-    /// <summary>Sets what a pilot offers in ISK (it cannot exceed the wallet now). Any change clears both acceptances.</summary>
+    /// <summary>Sets what a pilot offers in ISK and clears both acceptances. The result describes the session without loading its items.</summary>
     public async Task<TradeChange> SetMoneyAsync(long tradeId, long characterId, decimal amount, CancellationToken cancellationToken = default)
     {
         if (amount < 0 || decimal.Round(amount, 2) != amount) throw new TradeRefusedException("ISK offer must be zero or greater.");
@@ -349,20 +356,26 @@ public sealed class TradeAuthority
 
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var view = await ReadViewAsync(connection, transaction, tradeId, cancellationToken) ?? throw new TradeRefusedException("Trade session is no longer available.");
+        var view = await ReadSessionAsync(connection, transaction, tradeId, cancellationToken) ?? throw new TradeRefusedException("Trade session is no longer available.");
         RequireOpenParticipant(view, characterId);
-        var column = characterId == view.InitiatorId ? "initiator_isk" : "target_isk";
-        await using (var update = new NpgsqlCommand($"UPDATE {_schema}.sessions SET {column} = $2 WHERE trade_id = $1", connection, transaction)
+        var initiator = characterId == view.InitiatorId;
+        var column = initiator ? "initiator_isk" : "target_isk";
+        await using (var update = new NpgsqlCommand(
+            $"UPDATE {_schema}.sessions SET {column} = $2, initiator_accepted = false, target_accepted = false WHERE trade_id = $1", connection, transaction)
         {
             Parameters = { new() { Value = tradeId }, new() { Value = amount } },
         })
         {
             await update.ExecuteNonQueryAsync(cancellationToken);
         }
-        await ClearAcceptanceAsync(connection, transaction, tradeId, cancellationToken);
-        var after = await ReadViewAsync(connection, transaction, tradeId, cancellationToken) ?? throw new InvalidOperationException("the trade vanished");
         await transaction.CommitAsync(cancellationToken);
-        return new TradeChange(after, []);
+        return new TradeChange(view with
+        {
+            InitiatorIsk = initiator ? amount : view.InitiatorIsk,
+            TargetIsk = initiator ? view.TargetIsk : amount,
+            InitiatorAccepted = false,
+            TargetAccepted = false,
+        }, []);
     }
 
     /// <summary>
@@ -390,10 +403,9 @@ public sealed class TradeAuthority
         var view = await ReadViewAsync(connection, transaction, tradeId, cancellationToken) ?? throw new TradeRefusedException("Trade session is no longer available.");
         RequireOpenParticipant(view, characterId);
 
-        var stagedIds = view.Items.Select(i => i.Id).ToHashSet();
         var manifestMatches = manifestMoney.Count == 2
             && manifestMoney[0] == view.InitiatorIsk && manifestMoney[1] == view.TargetIsk
-            && stagedIds.SetEquals(manifestItems);
+            && view.Items.Count == manifestItems.Count && view.Items.All(item => manifestItems.Contains(item.Id));
         if (!manifestMatches)
         {
             await ClearAcceptanceAsync(connection, transaction, tradeId, cancellationToken);
@@ -436,10 +448,11 @@ public sealed class TradeAuthority
         var transfers = new List<(long From, long To, decimal Amount)>();
         if (view.InitiatorIsk > 0) transfers.Add((view.InitiatorId, view.TargetId, view.InitiatorIsk));
         if (view.TargetIsk > 0) transfers.Add((view.TargetId, view.InitiatorId, view.TargetIsk));
+        var balances = new Dictionary<long, decimal>(transfers.Count == 0 ? 0 : 2);
         var index = 0;
         foreach (var (from, to, amount) in transfers)
         {
-            await _wallets.TransferAsync(connection, transaction, from, to, amount, PlayerTradingRefType,
+            (balances[from], balances[to]) = await _wallets.TransferAsync(connection, transaction, from, to, amount, PlayerTradingRefType,
                 $"Trade with {(from == view.InitiatorId ? view.TargetId : view.InitiatorId)}", now, $"trade:{tradeId}:isk:{index++}", cancellationToken);
         }
 
@@ -455,13 +468,16 @@ public sealed class TradeAuthority
         var done = await ReadViewAsync(connection, transaction, tradeId, cancellationToken) ?? throw new InvalidOperationException("the trade vanished");
         await transaction.CommitAsync(cancellationToken);
 
-        // the balances that moved: the wallets announce them after the commit
-        foreach (var (from, to, _) in transfers)
+        foreach (var (owner, balance) in balances)
         {
-            foreach (var owner in new[] { from, to })
+            try
             {
-                if (await _balances.GetAsync(owner, cancellationToken) is { } balance)
-                    _wallets.AnnounceCommitted(new WalletBalanceChange(owner, IskAccount, balance.Isk));
+                _wallets.AnnounceCommitted(new WalletBalanceChange(owner, IskAccount, balance));
+            }
+            catch (Exception error)
+            {
+                // A wallet observer cannot undo settlement or stop the trade completion reply.
+                Console.Error.WriteLine($"eve-host: trade {tradeId} wallet notification failed: {error.Message}");
             }
         }
         return new TradeOfferResult(TradeOfferOutcome.Completed, new TradeChange(done, moves));
@@ -541,23 +557,25 @@ public sealed class TradeAuthority
         if (!view.Involves(characterId)) throw new TradeRefusedException("You are not a participant in this trade.");
     }
 
-    private async Task<TradeView?> ReadViewAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long tradeId, CancellationToken cancellationToken)
+    private async Task<TradeView?> ReadSessionAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long tradeId, CancellationToken cancellationToken)
     {
-        string? status;
-        TradeView? view = null;
-        await using (var command = new NpgsqlCommand(
-            $"SELECT location_id, solar_system_id, initiator_id, target_id, status, initiator_isk, target_isk, initiator_accepted, target_accepted FROM {_schema}.sessions WHERE trade_id = $1 FOR UPDATE",
+        var rowLock = transaction is null ? "" : " FOR UPDATE";
+        await using var command = new NpgsqlCommand(
+            $"SELECT location_id, solar_system_id, initiator_id, target_id, status, initiator_isk, target_isk, initiator_accepted, target_accepted FROM {_schema}.sessions WHERE trade_id = $1{rowLock}",
             connection, transaction)
         {
             Parameters = { new() { Value = tradeId } },
-        })
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            if (!await reader.ReadAsync(cancellationToken)) return null;
-            status = reader.GetString(4);
-            view = new TradeView(tradeId, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), status,
-                reader.GetDecimal(5), reader.GetDecimal(6), reader.GetBoolean(7), reader.GetBoolean(8), []);
-        }
+        };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken)) return null;
+        return new TradeView(tradeId, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetString(4),
+            reader.GetDecimal(5), reader.GetDecimal(6), reader.GetBoolean(7), reader.GetBoolean(8), []);
+    }
+
+    private async Task<TradeView?> ReadViewAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long tradeId, CancellationToken cancellationToken)
+    {
+        var view = await ReadSessionAsync(connection, transaction, tradeId, cancellationToken);
+        if (view is null) return null;
         var items = new List<Item>();
         foreach (var row in await StagedRowsAsync(connection, transaction, tradeId, cancellationToken))
         {

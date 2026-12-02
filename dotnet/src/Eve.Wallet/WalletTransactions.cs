@@ -42,7 +42,8 @@ public sealed partial class WalletTransactions
     public event Action<WalletBalanceChange>? BalanceCommitted;
     public void AnnounceCommitted(WalletBalanceChange change) => BalanceCommitted?.Invoke(change);
 
-    public async Task TransferAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long from, long to,
+    /// <summary>Transfer ISK and return both balances in the caller's transaction.</summary>
+    public async Task<(decimal FromBalance, decimal ToBalance)> TransferAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long from, long to,
         decimal amount, int refTypeId, string reason, long timeMs, string operationKey, CancellationToken cancellationToken = default)
     {
         if (amount <= 0 || decimal.Round(amount, 2) != amount)
@@ -83,15 +84,16 @@ public sealed partial class WalletTransactions
             {
                 throw new WalletOperationConflictException(operationKey);
             }
-            return;
+            return (balances[from], balances[to]);
         }
         if (balances[from] < amount)
         {
             throw new InsufficientFundsException(from, balances[from]);
         }
         if (amount > WalletLimits.MaximumIsk - balances[to]) throw new MoneyLimitException();
-        await ApplyAsync(connection, transaction, from, to, -amount, refTypeId, reason, timeMs, operationKey, cancellationToken);
-        await ApplyAsync(connection, transaction, to, from, amount, refTypeId, reason, timeMs, operationKey, cancellationToken);
+        var fromBalance = await ApplyAsync(connection, transaction, from, to, -amount, refTypeId, reason, timeMs, operationKey, cancellationToken);
+        var toBalance = await ApplyAsync(connection, transaction, to, from, amount, refTypeId, reason, timeMs, operationKey, cancellationToken);
+        return (fromBalance, toBalance);
     }
 
     /// <summary>Commit an account-to-account transfer and return its journal receipt.</summary>

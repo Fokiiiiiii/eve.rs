@@ -36,10 +36,12 @@ internal sealed class TradeRig : IAsyncDisposable
     public WalletTransactions Transactions { get; }
     public TradeAuthority Trades { get; private set; }
 
-    public static async Task<TradeRig> CreateAsync()
+    public static async Task<TradeRig> CreateAsync(int? maxPoolSize = null)
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
-        var source = NpgsqlDataSource.Create(PgConnection.ToConnectionString(url));
+        var settings = new NpgsqlConnectionStringBuilder(PgConnection.ToConnectionString(url));
+        if (maxPoolSize is { } limit) settings.MaxPoolSize = limit;
+        var source = NpgsqlDataSource.Create(settings.ConnectionString);
         var suffix = Guid.NewGuid().ToString("N")[..10];
         await PgItemStore.MigrateAsync(source, "ti_" + suffix);
         await PgWalletStore.MigrateAsync(source, "tw_" + suffix);

@@ -9,9 +9,9 @@ public sealed class TradeAuthorityTests
     private const long Alice = 9101;
     private const long Bob = 9102;
 
-    private static async Task<TradeRig> RigWithTwoPilotsAsync(decimal aliceIsk = 1000m, decimal bobIsk = 1000m)
+    private static async Task<TradeRig> RigWithTwoPilotsAsync(decimal aliceIsk = 1000m, decimal bobIsk = 1000m, int? maxPoolSize = null)
     {
-        var rig = await TradeRig.CreateAsync();
+        var rig = await TradeRig.CreateAsync(maxPoolSize);
         await rig.OpenWalletAsync(Alice, aliceIsk);
         await rig.OpenWalletAsync(Bob, bobIsk);
         return rig;
@@ -142,6 +142,34 @@ public sealed class TradeAuthorityTests
         Assert.Equal(450m, await rig.IskAsync(Bob));  // 200 + 300 received - 50 paid
         Assert.Null(await rig.Trades.OpenViewForAsync(Alice));
         Assert.NotNull(await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142));
+    }
+
+    [PgFact]
+    public async Task Completion_announces_final_balances_without_another_connection_and_survives_an_observer_failure()
+    {
+        await using var rig = await RigWithTwoPilotsAsync(aliceIsk: 1000m, bobIsk: 200m, maxPoolSize: 1);
+        var view = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+        await rig.Trades.SetMoneyAsync(view.TradeId, Alice, 300m);
+        await rig.Trades.SetMoneyAsync(view.TradeId, Bob, 50m);
+        var balanceNotices = new List<WalletBalanceChange>();
+        rig.Transactions.BalanceCommitted += change =>
+        {
+            balanceNotices.Add(change);
+            if (change.OwnerId == Alice)
+                throw new InvalidOperationException("Wallet notification failed.");
+        };
+        var emptyManifest = new HashSet<long>();
+        var first = await rig.Trades.OfferAsync(view.TradeId, Alice, [300m, 50m], emptyManifest);
+        Assert.Equal(TradeOfferOutcome.Pending, first.Outcome);
+        Assert.Empty(balanceNotices);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var done = await rig.Trades.OfferAsync(view.TradeId, Bob, [300m, 50m], emptyManifest, deadline.Token);
+        Assert.Equal(TradeOfferOutcome.Completed, done.Outcome);
+        Assert.Equal([new WalletBalanceChange(Alice, 1000, 750m), new WalletBalanceChange(Bob, 1000, 450m)], balanceNotices);
+        Assert.Null(await rig.Trades.AbortAsync(view.TradeId));
+        Assert.Equal(750m, await rig.IskAsync(Alice));
+        Assert.Equal(450m, await rig.IskAsync(Bob));
     }
 
     [PgFact]

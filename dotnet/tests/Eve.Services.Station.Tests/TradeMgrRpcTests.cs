@@ -118,6 +118,20 @@ public sealed class TradeMgrRpcTests
     }
 
     [Fact]
+    public void The_acceptance_manifest_includes_both_pilots_items_beyond_the_bulk_add_limit()
+    {
+        var ids = Enumerable.Range(1, 128).Concat(Enumerable.Range(129, 129)).Select(id => (long)id).ToArray();
+        var manifest = Py.KeyVal(
+            ("tradeContainerID", new PyLong(1)),
+            ("money", new PyList([new PyInt(0), new PyInt(0)])),
+            ("tradeItems", PyValue.PythonSet(ids.Select(id => Py.KeyVal(("itemID", new PyLong(id)))))));
+
+        var (_, _, items) = TradeMgrService.ManifestOf(manifest);
+
+        Assert.Equal(ids, items.Order());
+    }
+
+    [Fact]
     public void Bulk_trade_item_lists_are_bounded_and_require_positive_ids()
     {
         var tooMany = new PyList(Enumerable.Range(1, TradeMgrService.MaxTradeBulkItems + 1).Select(id => (PyValue)new PyInt(id)).ToList());

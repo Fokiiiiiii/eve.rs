@@ -1,3 +1,4 @@
+using System.Reflection;
 using Eve.Characters;
 using Eve.Corporations;
 using Eve.Data;
@@ -73,10 +74,14 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         foreach (var (name, value) in saved) Environment.SetEnvironmentVariable(name, value);
     }
 
-    private sealed class Sink : IPacketSink
+    private sealed class Sink(Action<PyValue>? onPacket = null) : IPacketSink
     {
         public List<PyValue> Packets { get; } = [];
-        public void Send(PyValue packet) => Packets.Add(packet);
+        public void Send(PyValue packet)
+        {
+            Packets.Add(packet);
+            onPacket?.Invoke(packet);
+        }
     }
 
     private static HostSettings Settings() => new(
@@ -890,6 +895,140 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
                 (await inventory.GetAsync(moduleId))!.Flag));
         Assert.NotEmpty(NamedNotifications(targetSink, "OnTradeComplete"));
     }
+
+    [PgFact]
+    public async Task Registered_trade_accepts_both_batches_and_allows_window_cleanup_after_settlement()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        host = await HostComposition.BuildAsync(Settings());
+        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var actor = await CreateTraderAsync(source, station, prefix + "A");
+        var target = await CreateTraderAsync(source, station, prefix + "B");
+        var actorSink = new Sink();
+        var targetSink = new Sink();
+        var actorSession = DockedSession(actor, 831, station, actorSink);
+        var targetSession = DockedSession(target, 832, station, targetSink);
+        var sessions = host.CharacterSessions!;
+        sessions.Enter(actor, actorSession);
+        sessions.Enter(target, targetSession);
+        var trade = host.Registry.Lookup("trademgr")!;
+        var (tradeId, actorObject) = await BindTradeAsync(trade, actorSession, target, 1);
+        var (_, targetObject) = await BindTradeAsync(trade, targetSession, actor, 2, tradeId);
+
+        var store = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+        var actorItems = new List<long>();
+        var targetItems = new List<long>();
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            for (var index = 0; index < 128; index++)
+                actorItems.Add(await store.CreateAsync(connection, transaction, new NewItem(34, actor, station.Id, ItemFlags.Hangar, 1)));
+            for (var index = 0; index < 129; index++)
+                targetItems.Add(await store.CreateAsync(connection, transaction, new NewItem(34, target, station.Id, ItemFlags.Hangar, 1)));
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "MultiAdd", 3, actorObject,
+            new PyList(actorItems.Select(id => (PyValue)new PyLong(id)).ToList()), new PyLong(station.Id))));
+        Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(targetSession, "MultiAdd", 4, targetObject,
+            new PyList(targetItems.Select(id => (PyValue)new PyLong(id)).ToList()), new PyLong(station.Id))));
+        Assert.Equal(257, (await TradeItemIdsAsync(trade, actorSession, actorObject, 5)).Count);
+
+        await AcceptTradeAsync(trade, actorSession, actorObject, 6);
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            // Staged inventory rows can be locked elsewhere while the money offer changes.
+            Assert.NotNull(await store.LockAndGetAsync(connection, transaction, actorItems[0]));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            Assert.Equal(PyBool.True, await trade.CallAsync(new ServiceCall
+            {
+                Session = targetSession,
+                Method = "OfferMoney",
+                CallId = new PyInt(7),
+                BoundObjectId = targetObject,
+                Args = [new PyReal(25)],
+                Cancellation = deadline.Token,
+            }));
+        }
+        foreach (var sink in new[] { actorSink, targetSink })
+        {
+            var money = NotificationArguments(Assert.Single(NamedNotifications(sink, "OnTradeMoneyOffer")));
+            Assert.Equal<PyValue>([new PyReal(0), new PyReal(25)], Assert.IsType<PyList>(money.Items[1]).Items);
+            var states = NotificationArguments(NamedNotifications(sink, "OnTradeOffer")[^1]);
+            Assert.All(Assert.IsType<PyList>(states.Items[1]).Items, state => Assert.IsType<PyNone>(state));
+        }
+
+        await AcceptTradeAsync(trade, targetSession, targetObject, 8);
+        Assert.Equal("open", await TradeStatusAsync(source, tradeId));
+        await AcceptTradeAsync(trade, actorSession, actorObject, 9);
+        Assert.Equal("completed", await TradeStatusAsync(source, tradeId));
+        Assert.Single(NamedNotifications(actorSink, "OnTradeComplete"));
+        Assert.Single(NamedNotifications(targetSink, "OnTradeComplete"));
+        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+            await trade.CallAsync(BoundCall(new ClientSession { CharacterId = target + actor }, "Abort", 10, actorObject)));
+        Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "Abort", 11, actorObject)));
+        Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(targetSession, "Abort", 12, targetObject)));
+        Assert.Empty(NamedNotifications(actorSink, "OnTradeCancel"));
+        Assert.Empty(NamedNotifications(targetSink, "OnTradeCancel"));
+        Assert.Equal(target, (await store.GetAsync(actorItems[0]))!.OwnerId);
+        Assert.Equal(actor, (await store.GetAsync(targetItems[0]))!.OwnerId);
+        var wallets = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
+        Assert.Equal(10025m, (await wallets.GetAsync(actor))!.Isk);
+        Assert.Equal(9975m, (await wallets.GetAsync(target))!.Isk);
+    }
+
+    [PgFact]
+    public async Task Registered_trade_removes_finished_disconnect_handlers_and_aborts_only_the_open_trade()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        host = await HostComposition.BuildAsync(Settings());
+        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var actor = await CreateTraderAsync(source, station, prefix + "A");
+        var target = await CreateTraderAsync(source, station, prefix + "B");
+        var actorSession = DockedSession(actor, 833, station, new Sink());
+        var cancellation = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var targetSink = new Sink(packet =>
+        {
+            if (NotificationName(packet) == "OnTradeCancel")
+                cancellation.TrySetResult(IntegerValue(Assert.Single(NotificationArguments(packet).Items)));
+        });
+        var targetSession = DockedSession(target, 834, station, targetSink);
+        var sessions = host.CharacterSessions!;
+        sessions.Enter(actor, actorSession);
+        sessions.Enter(target, targetSession);
+        var trade = host.Registry.Lookup("trademgr")!;
+        var initialHandlers = (CloseHandlerCount(actorSession), CloseHandlerCount(targetSession));
+
+        var (abortedId, abortedObject) = await BindTradeAsync(trade, actorSession, target, 1);
+        Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "Abort", 2, abortedObject)));
+        Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "Abort", 3, abortedObject)));
+        Assert.Single(NamedNotifications(targetSink, "OnTradeCancel"));
+        Assert.Equal(initialHandlers, (CloseHandlerCount(actorSession), CloseHandlerCount(targetSession)));
+        cancellation = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var (completedId, completedActorObject) = await BindTradeAsync(trade, actorSession, target, 4);
+        var (_, completedTargetObject) = await BindTradeAsync(trade, targetSession, actor, 5, completedId);
+        await AcceptTradeAsync(trade, actorSession, completedActorObject, 6);
+        await AcceptTradeAsync(trade, targetSession, completedTargetObject, 7);
+        Assert.Equal(initialHandlers, (CloseHandlerCount(actorSession), CloseHandlerCount(targetSession)));
+
+        var (openId, _) = await BindTradeAsync(trade, actorSession, target, 8);
+        Assert.Equal((initialHandlers.Item1 + 1, initialHandlers.Item2 + 1),
+            (CloseHandlerCount(actorSession), CloseHandlerCount(targetSession)));
+        actorSession.Close();
+
+        Assert.Equal(openId, await cancellation.Task.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.Equal("aborted", await TradeStatusAsync(source, openId));
+        Assert.Equal("aborted", await TradeStatusAsync(source, abortedId));
+        Assert.Equal("completed", await TradeStatusAsync(source, completedId));
+        Assert.Equal(initialHandlers, (CloseHandlerCount(actorSession), CloseHandlerCount(targetSession)));
+    }
+
+    private static int CloseHandlerCount(ClientSession session) =>
+        (typeof(ClientSession).GetField(nameof(ClientSession.Closed), BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(session) as Action)?.GetInvocationList().Length ?? 0;
 
     [PgFact]
     public async Task Registered_trade_mutation_aborts_and_restores_items_when_the_peer_is_no_longer_docked()

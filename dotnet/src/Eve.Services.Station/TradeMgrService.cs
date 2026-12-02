@@ -24,6 +24,8 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
 
     /// <summary>The bound objects of the trades: each bound object id names the trade it is for.</summary>
     private readonly ConcurrentDictionary<string, long> _bound = new(StringComparer.Ordinal);
+    private readonly object _closeGate = new();
+    private readonly Dictionary<long, Action> _detachCloseHandlers = [];
 
     private static PyValue None => PyNone.Instance;
 
@@ -64,9 +66,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
             throw Refusal(refused);
         }
 
-        // a pilot who disconnects in the trade ends it: its items go back to where they were
-        initiator.Closed += () => _ = EndOnCloseAsync(view.TradeId);
-        target.Closed += () => _ = EndOnCloseAsync(view.TradeId);
+        TrackClose(view.TradeId, initiator, target);
 
         var moniker = Moniker(view.TradeId);
         target.SendNotification("OnTradeInitiate", "charid", new PyInt(initiatorCharacterId), moniker);
@@ -109,14 +109,18 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         return Py.Tuple(bound, result);
     }
 
-    /// <summary>The trade the bound call is for, checked against the caller: it must be open, the caller must be in it, and it must be docked where the trade is.</summary>
-    private async ValueTask<TradeView> BoundViewAsync(ServiceCall call, bool requireBothDocked = false)
+    /// <summary>Checks the binding and participation. Open trades also require the caller to be docked at the trade location.</summary>
+    private async ValueTask<TradeView> BoundViewAsync(ServiceCall call, bool requireBothDocked = false,
+        bool includeItems = true, bool allowClosed = false)
     {
         if (trades is null || call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var tradeId))
             throw Notify("Trade session is no longer available.");
-        var view = await trades.ViewAsync(tradeId, call.Cancellation).ConfigureAwait(false);
-        if (view is null || !view.IsOpen || !view.Involves(CharacterOf(call.Session)))
+        var view = await (includeItems ? trades.ViewAsync(tradeId, call.Cancellation)
+            : trades.SessionViewAsync(tradeId, call.Cancellation)).ConfigureAwait(false);
+        if (view is null || (!view.IsOpen && !allowClosed) || !view.Involves(CharacterOf(call.Session)))
             throw Notify("Trade session is no longer available.");
+        if (!view.IsOpen)
+            return view;
         if (DockedLocationId(call.Session) != view.LocationId)
         {
             await EndAsync(view.TradeId, call.Cancellation).ConfigureAwait(false);
@@ -196,7 +200,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     [Method("OfferMoney")]
     public async ValueTask<PyValue> OfferMoney(ServiceCall call)
     {
-        var view = await BoundViewAsync(call, requireBothDocked: true).ConfigureAwait(false);
+        var view = await BoundViewAsync(call, requireBothDocked: true, includeItems: false).ConfigureAwait(false);
         var amount = Math.Round(AmountOf(call.Arg(0)), 2);
         try
         {
@@ -244,6 +248,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
                 await AnnounceAsync(outcome.Change, call.Cancellation, announceOffer: true).ConfigureAwait(false);
                 throw Notify(outcome.Reason ?? "Trade completion failed.");
             default:
+                UntrackClose(view.TradeId);
                 await AnnounceCompletedAsync(outcome, call.Cancellation).ConfigureAwait(false);
                 return PyBool.True;
         }
@@ -253,8 +258,9 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     [Method("Abort")]
     public async ValueTask<PyValue> Abort(ServiceCall call)
     {
-        var view = await BoundViewAsync(call).ConfigureAwait(false);
-        await EndAsync(view.TradeId, call.Cancellation).ConfigureAwait(false);
+        var view = await BoundViewAsync(call, includeItems: false, allowClosed: true).ConfigureAwait(false);
+        if (view.IsOpen)
+            await EndAsync(view.TradeId, call.Cancellation).ConfigureAwait(false);
         return PyBool.True;
     }
 
@@ -318,9 +324,40 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         if (trades is null) return;
         var change = await trades.AbortAsync(tradeId, cancellationToken).ConfigureAwait(false);
         if (change is null) return;
+        UntrackClose(tradeId);
         await AnnounceAsync(change, cancellationToken).ConfigureAwait(false);
         foreach (var traderId in new[] { change.View.InitiatorId, change.View.TargetId })
             sessions.Of(traderId)?.SendNotification("OnTradeCancel", "clientID", new PyLong(tradeId));
+    }
+
+    private void TrackClose(long tradeId, ClientSession initiator, ClientSession target)
+    {
+        void OnClose()
+        {
+            lock (_closeGate)
+                if (!_detachCloseHandlers.ContainsKey(tradeId)) return;
+            _ = EndOnCloseAsync(tradeId);
+        }
+
+        lock (_closeGate)
+        {
+            _detachCloseHandlers.Add(tradeId, () =>
+            {
+                initiator.Closed -= OnClose;
+                target.Closed -= OnClose;
+            });
+            initiator.Closed += OnClose;
+            target.Closed += OnClose;
+        }
+
+        // A session can close while the trade is being opened.
+        if (initiator.IsClosed || target.IsClosed) OnClose();
+    }
+
+    private void UntrackClose(long tradeId)
+    {
+        lock (_closeGate)
+            if (_detachCloseHandlers.Remove(tradeId, out var detach)) detach();
     }
 
     private async Task EndOnCloseAsync(long tradeId)
@@ -446,7 +483,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         if (moneyValues.Length != 2)
             throw Notify("The trade offer is malformed.");
         var money = moneyValues.Select(v => Math.Round(AmountOf(v), 2)).ToList();
-        var items = ItemIdsOf(FieldOf(manifest, "tradeItems")).ToHashSet();
+        var items = ReadItemIds(ArgsOf(FieldOf(manifest, "tradeItems"))).ToHashSet();
         return (container, money, items);
     }
 
@@ -504,15 +541,18 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         var requested = ArgsOf(value).Take(MaxTradeBulkItems + 1).ToArray();
         if (requested.Length > MaxTradeBulkItems)
             throw Notify("The trade item list exceeds the limit.");
-        var ids = new List<long>(requested.Length);
+        return ReadItemIds(requested).Distinct().ToList();
+    }
+
+    private static IEnumerable<long> ReadItemIds(IEnumerable<PyValue> requested)
+    {
         foreach (var entry in requested)
         {
             var id = ItemIdOf(entry);
             if (id is not > 0)
                 throw Notify("The trade item list contains an invalid item.");
-            ids.Add(id.Value);
+            yield return id.Value;
         }
-        return ids.Distinct().ToList();
     }
 
     private static decimal AmountOf(PyValue value)

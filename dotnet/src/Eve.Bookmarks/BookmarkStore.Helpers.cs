@@ -7,6 +7,7 @@ public sealed partial class BookmarkStore
     private const string FolderColumns = "folder_id, owner_id, folder_name, description, is_personal, is_active, created_ms, admin_group_id, manage_group_id, use_group_id, view_group_id";
     private const string FolderColumnsF = "f.folder_id, f.owner_id, f.folder_name, f.description, f.is_personal, f.is_active, f.created_ms, f.admin_group_id, f.manage_group_id, f.use_group_id, f.view_group_id";
     private const string BookmarkColumns = "bookmark_id, folder_id, subfolder_id, item_id, type_id, location_id, memo, note, creator_id, created_ms, expiry_ms, x, y, z";
+    private const string BookmarkColumnsB = "b.bookmark_id, b.folder_id, b.subfolder_id, b.item_id, b.type_id, b.location_id, b.memo, b.note, b.creator_id, b.created_ms, b.expiry_ms, b.x, b.y, b.z";
     private const string SubfolderColumns = "subfolder_id, folder_id, subfolder_name, creator_id, created_ms";
 
     /// <summary>The column after the folder columns of a folder view query: the character's connection state (null when it has none).</summary>
@@ -74,9 +75,10 @@ public sealed partial class BookmarkStore
                 throw new BookmarkError("AccessListNotAssignable", "Only an admin or a manager of an access list can put it on a shared folder.");
     }
 
-    private async Task<BookmarkFolder> FolderOfAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long folderId, CancellationToken token)
+    private async Task<BookmarkFolder> FolderOfAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long folderId, CancellationToken token, bool forUpdate = false)
     {
-        await using var command = Command(connection, tx, $"SELECT {FolderColumns} FROM {_schema}.folders WHERE folder_id=$1", folderId);
+        var rowLock = forUpdate ? " FOR UPDATE" : "";
+        await using var command = Command(connection, tx, $"SELECT {FolderColumns} FROM {_schema}.folders WHERE folder_id=$1{rowLock}", folderId);
         await using var reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) throw new BookmarkError("BookmarkFolderNoLongerThere");
         return ReadFolder(reader);
@@ -214,19 +216,23 @@ public sealed partial class BookmarkStore
         await command.ExecuteNonQueryAsync(token);
     }
 
-    private static NpgsqlCommand Command(NpgsqlConnection connection, NpgsqlTransaction tx, string sql, params object?[] args)
+    private static NpgsqlCommand Command(NpgsqlConnection connection, NpgsqlTransaction? tx, string sql, params object?[] args)
     {
         var command = new NpgsqlCommand(sql, connection, tx);
         foreach (var value in args) command.Parameters.Add(new NpgsqlParameter { Value = value ?? DBNull.Value });
         return command;
     }
 
-    private static BookmarkFolder ReadFolder(NpgsqlDataReader r)
+    private static BookmarkFolder ReadFolder(NpgsqlDataReader r, int offset = 0)
     {
-        SharedGroups? groups = r.IsDBNull(7) && r.IsDBNull(8) && r.IsDBNull(9) && r.IsDBNull(10) ? null
-            : new SharedGroups(r.IsDBNull(7) ? null : r.GetInt64(7), r.IsDBNull(8) ? null : r.GetInt64(8),
-                r.IsDBNull(9) ? null : r.GetInt64(9), r.IsDBNull(10) ? null : r.GetInt64(10));
-        return new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetString(3), r.GetBoolean(4), r.GetBoolean(5), r.GetInt64(6), groups);
+        long? Group(int column) => r.IsDBNull(offset + column) ? null : r.GetInt64(offset + column);
+        var admin = Group(7);
+        var manage = Group(8);
+        var use = Group(9);
+        var view = Group(10);
+        var groups = admin is null && manage is null && use is null && view is null ? null : new SharedGroups(admin, manage, use, view);
+        return new(r.GetInt64(offset), r.GetInt64(offset + 1), r.GetString(offset + 2), r.GetString(offset + 3),
+            r.GetBoolean(offset + 4), r.GetBoolean(offset + 5), r.GetInt64(offset + 6), groups);
     }
 
     private static BookmarkSubfolder ReadSubfolder(NpgsqlDataReader r) => new(r.GetInt64(0), r.GetInt64(1), r.GetString(2), r.GetInt64(3), r.GetInt64(4));

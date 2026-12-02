@@ -223,9 +223,10 @@ public sealed class CalendarStore : ICalendarStore
 
         if (oldEventDateTime != input.EventDateTime)
         {
+            // The client exempts the event owner from a response reset, even when that differs from the creator.
             await using var reset = Command(connection, transaction,
                 Q("UPDATE {schema}.responses SET status=$1 WHERE event_id=$2 AND character_id <> $3 AND status IN ($4,$5,$6)"),
-                CalendarResponseStates.Undecided, eventId, input.CreatorId, CalendarResponseStates.Undecided,
+                CalendarResponseStates.Undecided, eventId, ownerId, CalendarResponseStates.Undecided,
                 CalendarResponseStates.Accepted, CalendarResponseStates.Maybe);
             await reset.ExecuteNonQueryAsync(cancellationToken);
         }

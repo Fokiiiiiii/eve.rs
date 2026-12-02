@@ -12,6 +12,50 @@ public sealed class AccessGroupBookmarkMgrTests
     private static readonly BookmarkTarget Station = new(60000001, 1529, 30000142);
 
     [PgFact]
+    public async Task Movement_lookup_checks_the_requested_bookmark_without_sweeping_other_bookmarks()
+    {
+        await using var rig = await Rig.CreateAsync();
+        const long creatorId = CharacterId + 1;
+        const long groupId = 2000000001;
+        var membership = new AccessLists(new Dictionary<long, int> { [groupId] = 2 });
+        var lists = membership;
+        var service = new AccessGroupBookmarkMgrService(rig.Store,
+            (_, _) => ValueTask.FromResult<BookmarkTarget?>(null), (_, _) => ValueTask.FromResult(lists), null);
+        var call = new ServiceCall { Method = "CmdWarpToStuff", Args = [], Session = Session() };
+        var shared = (await rig.Store.AddFolderAsync(creatorId, false, "Shared", "",
+            new SharedGroups(groupId, null, null, null), membership)).Folder.FolderId;
+        var subfolder = await rig.Store.CreateSubfolderAsync(creatorId, shared, "Locations", membership);
+        var target = new BookmarkTarget(null, 5, Station.LocationId, 12, 34, 56);
+        var selected = await rig.Store.CreateBookmarkAsync(creatorId, shared, target, "Target", "", BookmarkRules.Expiry4Hours,
+            subfolder.SubfolderId, membership);
+        var personal = await DefaultFolderAsync(rig);
+        var unrelated = await rig.Store.CreateBookmarkAsync(CharacterId, personal, Station, "Other", "", BookmarkRules.Expiry4Hours, null);
+        Task<Bookmark?> Resolve(long id) => service.ResolveActiveBookmarkAsync(call, id);
+
+        Assert.Null(await Resolve(selected.BookmarkId));
+        await rig.Store.AddKnownFolderAsync(CharacterId, shared, true, membership);
+        rig.Now += BookmarkRules.SharedBookmarkDelayMs;
+        Assert.Null(await Resolve(selected.BookmarkId));
+        rig.Now++;
+        Assert.Equal(selected, await Resolve(selected.BookmarkId));
+        Assert.Equal(unrelated, await Resolve(unrelated.BookmarkId));
+
+        lists = AccessLists.Empty;
+        Assert.Null(await Resolve(selected.BookmarkId));
+        lists = membership;
+        await rig.Store.SetKnownFolderActiveAsync(CharacterId, shared, false, membership);
+        Assert.Null(await Resolve(selected.BookmarkId));
+        await rig.Store.SetKnownFolderActiveAsync(CharacterId, shared, true, membership);
+        await rig.Store.RemoveKnownFolderAsync(CharacterId, personal);
+        Assert.Null(await Resolve(unrelated.BookmarkId));
+
+        rig.Now = selected.ExpiryMs!.Value;
+        Assert.Null(await Resolve(selected.BookmarkId));
+        Assert.Null(await Resolve(long.MaxValue));
+        Assert.Contains((personal, unrelated.BookmarkId), await rig.Store.ExpireAsync());
+    }
+
+    [PgFact]
     public async Task Editing_expiry_persists_the_selected_duration_from_the_edit_time()
     {
         await using var rig = await Rig.CreateAsync();

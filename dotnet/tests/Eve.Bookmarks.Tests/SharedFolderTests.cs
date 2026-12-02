@@ -133,7 +133,7 @@ public sealed class SharedFolderTests
         Assert.Equal("AdminAccessRequired", viewer.Code);
 
         var renamed = await rig.Store.UpdateFolderAsync(Alice, folder, "Renamed", "d", All(), AliceLists());
-        Assert.Equal("Renamed", renamed.Folder.Name);
+        Assert.Equal("Renamed", renamed.View.Folder.Name);
         var emptied = await Assert.ThrowsAsync<BookmarkError>(() => rig.Store.UpdateFolderAsync(Alice, folder, "x", "", new SharedGroups(null, null, null, null), AliceLists()));
         Assert.Equal("AdminAccessRequired", emptied.Code);
     }
@@ -256,7 +256,7 @@ public sealed class SharedFolderTests
     }
 
     [PgFact]
-    public async Task Deleting_the_folder_answers_the_viewers_that_had_it_active_and_it_is_gone()
+    public async Task Deleting_the_folder_returns_all_connections_and_removes_the_folder()
     {
         await using var rig = await Rig.CreateAsync();
         var folder = await SharedFolderAsync(rig);
@@ -265,7 +265,7 @@ public sealed class SharedFolderTests
 
         var viewers = await rig.Store.DeleteFolderAsync(Alice, folder, AliceLists());
 
-        Assert.Equal([Bob], viewers);
+        Assert.Equal([Bob, Carol], viewers);
         var gone = await Assert.ThrowsAsync<BookmarkError>(() => rig.Store.FolderInfoAsync(Alice, folder, AliceLists()));
         Assert.Equal("BookmarkFolderNoLongerThere", gone.Code);
     }

@@ -10,8 +10,7 @@ namespace Eve.Services.Core;
 /// The client's <c>accessGroupBookmarkMgr</c>: the bookmark folders (personal and shared), their subfolders and bookmarks. The store is
 /// <see cref="BookmarkStore"/>; who may do what is <see cref="FolderAccess"/>, given the character's access lists (<c>listsOf</c>, the
 
-/// folder is heard after the response by the characters that have the folder active, as <c>OnSharedBookmarksFolderUpdated</c> (one update
-/// per notification) or <c>OnSharedBookmarksFolderDeleted</c>.
+/// folder's contents are sent after the response to active viewers. Access changes and deletion can affect inactive connections too.
 /// </summary>
 [Service("accessGroupBookmarkMgr")]
 public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, Func<long, CancellationToken, ValueTask<BookmarkTarget?>> resolveStaticTarget,
@@ -19,6 +18,7 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
 {
     private const string DefaultFolderName = "My Locations";
     private const int StationTypeFallback = 5; // TYPE_SOLAR_SYSTEM, the reference's fallback type
+    private readonly SharedFolderNotifier? _folderNotifier = notifier ?? (sessions is null ? null : new(store, listsOf, sessions));
 
     [Method("GetMyActiveBookmarks")]
     public async ValueTask<PyValue> GetMyActiveBookmarks(ServiceCall call)
@@ -35,17 +35,9 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
         ]);
     }
 
-    /// <summary>Resolves a bookmark the caller can see in an active folder, expiring it through the same read path as the client.</summary>
-    public async Task<Bookmark?> ResolveActiveBookmarkAsync(ServiceCall call, long bookmarkId)
-    {
-        var character = Character(call);
-        var active = await store.ActiveAsync(character, await Lists(call), call.Cancellation);
-        if (notifier is not null && active.Expired is { Count: > 0 } expired &&
-            await notifier.PlanRemovalsAsync(expired, character, call.Cancellation) is { } send)
-            call.Session.AfterResponse(send);
-        var bookmark = active.Bookmarks.FirstOrDefault(bookmark => bookmark.BookmarkId == bookmarkId);
-        return bookmark is not null && store.IsUsable(bookmark, character) ? bookmark : null;
-    }
+    /// <summary>Resolves a usable bookmark the caller can see in an active folder.</summary>
+    public async Task<Bookmark?> ResolveActiveBookmarkAsync(ServiceCall call, long bookmarkId) =>
+        await store.FindUsableBookmarkAsync(Character(call), bookmarkId, await Lists(call), call.Cancellation);
 
     /// <summary>A personal folder, or a shared one on the access lists given (the admin list is required).</summary>
     [Method("AddFolder")]
@@ -63,12 +55,13 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     public async ValueTask<PyValue> UpdateFolder(ServiceCall call)
     {
         var folderId = Integral(call.Arg(0)) ?? 0;
-        var view = await store.UpdateFolderAsync(Character(call), folderId, Text(call.Arg(1)), Text(call.Arg(2)), Groups(call, 3), await Lists(call), call.Cancellation);
-        await Publish(call, folderId, Update(folderId, "folderUpdated", new PyList([new PyWString(view.Folder.Name), new PyWString(view.Folder.Description)])));
-        return new PyInt(view.AccessLevel);
+        var update = await store.UpdateFolderAsync(Character(call), folderId, Text(call.Arg(1)), Text(call.Arg(2)), Groups(call, 3), await Lists(call), call.Cancellation);
+        if (_folderNotifier is not null && await _folderNotifier.PlanFolderUpdateAsync(update, call.Cancellation) is { } send)
+            call.Session.AfterResponse(send);
+        return new PyInt(update.View.AccessLevel);
     }
 
-    /// <summary>Deletes the folder with its contents (admin only); the characters that had it active hear of it.</summary>
+    /// <summary>Deletes the folder with its contents (admin only); the other characters who knew it hear of it.</summary>
     [Method("DeleteFolder")]
     public async ValueTask<PyValue> DeleteFolder(ServiceCall call)
     {

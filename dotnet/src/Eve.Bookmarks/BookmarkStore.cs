@@ -18,6 +18,10 @@ public sealed class BookmarkError(string code, string? notice = null) : Exceptio
 public sealed record BookmarkFolder(long FolderId, long OwnerId, string Name, string Description, bool IsPersonal, bool IsActive, long CreatedMs,
     SharedGroups? Groups = null);
 
+public sealed record FolderConnection(long CharacterId, bool IsActive);
+
+public sealed record FolderUpdate(BookmarkFolder Previous, FolderView View, IReadOnlyList<FolderConnection> Connections);
+
 public sealed record BookmarkSubfolder(long SubfolderId, long FolderId, string Name, long CreatorId, long CreatedMs);
 
 public sealed record Bookmark(long BookmarkId, long FolderId, long? SubfolderId, long? ItemId, int TypeId, long LocationId,
@@ -131,6 +135,23 @@ public sealed partial class BookmarkStore
             return new ActiveBookmarks(folders, await BookmarksInAsync(connection, tx, ids, token), await SubfoldersInAsync(connection, tx, ids, token), expired);
         }, token);
 
+    /// <summary>Reads one usable bookmark for movement. Expiry cleanup is owned by the regular upkeep and folder reads.</summary>
+    public async Task<Bookmark?> FindUsableBookmarkAsync(long characterId, long bookmarkId, AccessLists lists, CancellationToken token = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Command(connection, null,
+            $"SELECT {BookmarkColumnsB}, {FolderColumnsF} FROM {_schema}.bookmarks b JOIN {_schema}.folders f ON f.folder_id=b.folder_id " +
+            "WHERE b.bookmark_id=$1 AND (b.expiry_ms IS NULL OR b.expiry_ms>$3) AND " +
+            $"((f.is_personal AND f.owner_id=$2 AND f.known AND f.is_active) OR (NOT f.is_personal AND EXISTS (" +
+            $"SELECT 1 FROM {_schema}.connections c WHERE c.folder_id=f.folder_id AND c.character_id=$2 AND c.is_active)))",
+            bookmarkId, characterId, _nowMs());
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token) || !FolderAccess.CanView(FolderAccess.LevelOf(ReadFolder(reader, offset: 14), characterId, lists)))
+            return null;
+        var bookmark = ReadBookmark(reader);
+        return IsUsable(bookmark, characterId) ? bookmark : null;
+    }
+
     /// <summary>The folders the character searches as admin: its personal folders and the shared folders whose admin list it holds.</summary>
     public Task<IReadOnlyList<FolderView>> AdminFoldersAsync(long characterId, AccessLists? lists = null, CancellationToken token = default)
     {
@@ -196,13 +217,13 @@ public sealed partial class BookmarkStore
     /// Renames a folder, sets its description and, for a shared folder, its lists (an empty name keeps the old one). Only the admin changes it.
     /// Answers the folder with the character's level after the change (none when the change took its access away).
     /// </summary>
-    public Task<FolderView> UpdateFolderAsync(long characterId, long folderId, string? name, string? description, SharedGroups? groups = null,
+    public Task<FolderUpdate> UpdateFolderAsync(long characterId, long folderId, string? name, string? description, SharedGroups? groups = null,
         AccessLists? lists = null, CancellationToken token = default)
     {
         var access = lists ?? AccessLists.Empty;
         return InTransactionAsync(characterId, async (connection, tx) =>
         {
-            var folder = await FolderOfAsync(connection, tx, folderId, token);
+            var folder = await FolderOfAsync(connection, tx, folderId, token, forUpdate: true);
             RequireAdmin(folder, characterId, access);
             if (groups is not null && !folder.IsPersonal)
             {
@@ -220,19 +241,22 @@ public sealed partial class BookmarkStore
                 token, folderId, updated.Name, updated.Description, updated.Groups?.AdminGroupId, updated.Groups?.ManageGroupId,
                 updated.Groups?.UseGroupId, updated.Groups?.ViewGroupId);
             var active = updated.IsPersonal ? updated.IsActive : await ConnectionActiveAsync(connection, tx, folderId, characterId, token);
-            return new FolderView(updated, FolderAccess.LevelOf(updated, characterId, access), active);
+            var viewers = updated.IsPersonal ? [] : await FolderConnectionsAsync(connection, tx, folderId, characterId, token);
+            return new FolderUpdate(folder, new FolderView(updated, FolderAccess.LevelOf(updated, characterId, access), active), viewers);
         }, token);
     }
 
-    /// <summary>Deletes the folder and returns other active viewers for the service's post-response deletion notice.</summary>
+    /// <summary>Deletes the folder and returns other characters who knew it for the service's post-response deletion notice.</summary>
     public Task<IReadOnlyList<long>> DeleteFolderAsync(long characterId, long folderId, AccessLists? lists = null, CancellationToken token = default)
     {
         var access = lists ?? AccessLists.Empty;
-        return InTransactionAsync(characterId, async (connection, tx) =>
+        return InTransactionAsync<IReadOnlyList<long>>(characterId, async (connection, tx) =>
         {
-            var folder = await FolderOfAsync(connection, tx, folderId, token);
+            var folder = await FolderOfAsync(connection, tx, folderId, token, forUpdate: true);
             RequireAdmin(folder, characterId, access);
-            var viewers = await ActiveViewersAsync(connection, tx, folderId, characterId, token);
+            var viewers = await IdsAsync(connection, tx,
+                $"SELECT character_id FROM {_schema}.connections WHERE folder_id=$1 AND character_id<>$2 ORDER BY character_id",
+                token, folderId, characterId);
             await Execute(connection, tx, $"DELETE FROM {_schema}.folders WHERE folder_id=$1", token, folderId);
             return viewers;
         }, token);
@@ -546,6 +570,18 @@ public sealed partial class BookmarkStore
         CancellationToken token) =>
         await IdsAsync(connection, tx, $"SELECT character_id FROM {_schema}.connections WHERE folder_id=$1 AND is_active AND character_id<>$2 ORDER BY character_id",
             token, folderId, excludeCharacterId);
+
+    private async Task<IReadOnlyList<FolderConnection>> FolderConnectionsAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long folderId,
+        long excludeCharacterId, CancellationToken token)
+    {
+        await using var command = Command(connection, tx,
+            $"SELECT character_id, is_active FROM {_schema}.connections WHERE folder_id=$1 AND character_id<>$2 ORDER BY character_id",
+            folderId, excludeCharacterId);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var connections = new List<FolderConnection>();
+        while (await reader.ReadAsync(token)) connections.Add(new FolderConnection(reader.GetInt64(0), reader.GetBoolean(1)));
+        return connections;
+    }
 
     /// <summary>The bookmark can be edited by the character: it manages the folder, or it uses the folder and made the bookmark.</summary>
     private static void RequireEditable(BookmarkFolder folder, Bookmark bookmark, long characterId, AccessLists lists)

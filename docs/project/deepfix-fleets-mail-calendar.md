@@ -36,6 +36,7 @@ Updated 2026-11-11. This record separates checked behavior from remaining checks
 
 - The selected flows follow the V24 client’s create/edit/delete/response and local cache transitions (`eve/client/script/ui/services/eveCalendarsvc.py:172-218,295-314,333-411`). EveJS publishes new, edit, remove and external-response notifications with the corresponding client argument shapes (`server/src/services/calendar/calendarMgrService.js:24-149`; `calendarNotifications.js:78-138`).
 - No calendar production code changed in this pass. The selected PostgreSQL Host tests exercise the registered RPC routes, CSPA charging, event visibility, participant writes, delete/reconnect responses, commit ordering and current corporation/alliance audience. No divergence was found in those checked scenarios. This is not a claim that every calendar view or the graphical client was verified.
+- Rescheduling follow-up: `OnEditCalendarEvent` exempts the event owner from the response reset (`eveCalendarsvc.py:352-364`). `CalendarStore` now uses the same owner check. EveJS `calendarRuntimeState.js:631-644` exempts the creator instead, leaving a corporation or alliance event creator's stored response out of sync with the client cache. The PostgreSQL regression covers all three event types and was not run for this follow-up.
 
 ### Chat room access and expiring moderation
 

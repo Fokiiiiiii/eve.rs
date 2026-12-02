@@ -9,6 +9,56 @@ public sealed class CalendarBatchWriteTests
     private const long CreatorId = 90_800_001;
 
     [PgFact]
+    public async Task Rescheduling_preserves_only_the_event_owners_response_and_nonresettable_states()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await CalendarStore.MigrateAsync(source);
+        var store = new CalendarStore(source);
+        var eventIds = new List<long>();
+        var maybeId = CreatorId + 1;
+        var declinedId = CreatorId + 2;
+        var start = DateTime.UtcNow.AddDays(2).ToFileTimeUtc();
+
+        try
+        {
+            foreach (var (ownerId, tag, expected) in new[]
+            {
+                (CreatorId, CalendarTags.Personal, CalendarResponseStates.Accepted),
+                (CreatorId + 100, CalendarTags.Corporation, CalendarResponseStates.Undecided),
+                (CreatorId + 101, CalendarTags.Alliance, CalendarResponseStates.Undecided),
+            })
+            {
+                var input = new CalendarEventInput(ownerId, CreatorId, tag, start, 60, "Event", "", 0);
+                var eventId = await store.CreateEventAsync(input, [maybeId, declinedId]);
+                eventIds.Add(eventId);
+                Assert.True((await store.SendResponseAsync(eventId, ownerId, maybeId, CalendarResponseStates.Maybe)).Updated);
+                Assert.True((await store.SendResponseAsync(eventId, ownerId, declinedId, CalendarResponseStates.Declined)).Updated);
+
+                Assert.True(await store.EditEventAsync(eventId, ownerId, start, input with { Title = "Renamed" }));
+                Assert.Contains(new CalendarResponse(eventId, CreatorId, CalendarResponseStates.Accepted),
+                    await store.GetResponsesToEventAsync(eventId, ownerId));
+
+                Assert.True(await store.EditEventAsync(eventId, ownerId, start, input with { EventDateTime = start + TimeSpan.TicksPerHour }));
+                var reopened = new CalendarStore(source);
+                Assert.Collection(await reopened.GetResponsesToEventAsync(eventId, ownerId),
+                    row => Assert.Equal(new CalendarResponse(eventId, CreatorId, expected), row),
+                    row => Assert.Equal(new CalendarResponse(eventId, maybeId, CalendarResponseStates.Undecided), row),
+                    row => Assert.Equal(new CalendarResponse(eventId, declinedId, CalendarResponseStates.Declined), row));
+                Assert.Contains(new CalendarResponse(eventId, CreatorId, expected), await reopened.GetResponsesForCharacterAsync(CreatorId));
+            }
+        }
+        finally
+        {
+            foreach (var eventId in eventIds)
+            {
+                await using var command = source.CreateCommand("DELETE FROM calendar.events WHERE event_id = $1");
+                command.Parameters.AddWithValue(eventId);
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [PgFact]
     public async Task Create_and_update_batch_writes_preserve_calendar_response_states()
     {
         var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL");

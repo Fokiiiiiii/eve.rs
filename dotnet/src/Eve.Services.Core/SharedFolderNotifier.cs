@@ -18,6 +18,36 @@ public sealed class SharedFolderNotifier(BookmarkStore store, Func<Affiliation, 
     private readonly object _gate = new();
     private readonly Dictionary<long, (long CorporationId, long AllianceId)> _seen = new();
 
+    /// <summary>Plans notices using the committed folder edit and the current memberships of its connected viewers.</summary>
+    internal async Task<Action?> PlanFolderUpdateAsync(FolderUpdate update, CancellationToken token = default)
+    {
+        if (update.Connections.Count == 0) return null;
+        var folder = update.View.Folder;
+        var folderId = folder.FolderId;
+        var groupsChanged = update.Previous.Groups != folder.Groups;
+        var metadata = new PyList([AccessGroupBookmarkMgrService.Update(folderId, "folderUpdated",
+            new PyList([new PyWString(folder.Name), new PyWString(folder.Description)]))]);
+        var sends = new List<Action>();
+        foreach (var connection in update.Connections)
+        {
+            if ((!connection.IsActive && !groupsChanged) || sessions.Of(connection.CharacterId) is not { } session) continue;
+            var who = await WhoAsync(session, token);
+            var lists = await listsOf(who, token);
+            var level = FolderAccess.LevelOf(folder, who.CharacterId, lists);
+            var previous = groupsChanged ? FolderAccess.LevelOf(update.Previous, who.CharacterId, lists) : level;
+            if (previous != level)
+            {
+                if (FolderAccess.CanView(level))
+                    sends.Add(() => SendLevels(session, [new KeyValuePair<long, int>(folderId, level)]));
+                else
+                    sends.Add(() => SendLost(session, [folderId]));
+            }
+            if (connection.IsActive && FolderAccess.CanView(level))
+                sends.Add(() => session.SendNotification("OnSharedBookmarksFolderUpdated", "clientID", metadata));
+        }
+        return sends.Count == 0 ? null : () => { foreach (var send in sends) send(); };
+    }
+
     /// <summary>
 
     /// <c>OnSharedBookmarksFoldersAccessLost</c> for the folders it can no longer view, and <c>OnSharedBookmarksFoldersAccessChanged</c> (folder
@@ -122,13 +152,19 @@ public sealed class SharedFolderNotifier(BookmarkStore store, Func<Affiliation, 
             foreach (var plan in plans)
             {
                 if (plan.Lost.Count > 0)
-                    plan.Session.SendNotification("OnSharedBookmarksFoldersAccessLost", "clientID", new PyList([.. plan.Lost.Select(id => InventoryWire.Id(id))]));
+                    SendLost(plan.Session, plan.Lost);
                 if (plan.Levels.Count > 0)
-                    plan.Session.SendNotification("OnSharedBookmarksFoldersAccessChanged", "clientID", new PyDict(plan.Levels.Select(level =>
-                        new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(level.Key), new PyInt(level.Value))).ToArray()));
+                    SendLevels(plan.Session, plan.Levels);
             }
         };
     }
+
+    private static void SendLost(ClientSession session, IEnumerable<long> folderIds) =>
+        session.SendNotification("OnSharedBookmarksFoldersAccessLost", "clientID", AccessGroupBookmarkMgrService.Ids(folderIds));
+
+    private static void SendLevels(ClientSession session, IEnumerable<KeyValuePair<long, int>> levels) =>
+        session.SendNotification("OnSharedBookmarksFoldersAccessChanged", "clientID", new PyDict([.. levels.Select(level =>
+            new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(level.Key), new PyInt(level.Value)))]));
 
     /// <summary>The character with its corporation and alliance now (the character store), or what the session had when there is no store.</summary>
     private async Task<Affiliation> WhoAsync(ClientSession session, CancellationToken token)

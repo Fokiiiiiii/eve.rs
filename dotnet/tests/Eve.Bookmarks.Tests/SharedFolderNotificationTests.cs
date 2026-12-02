@@ -7,13 +7,14 @@ namespace Eve.Bookmarks.Tests;
 
 /// <summary>
 /// The shared folder notifications: the characters with the folder active hear a change after the response (not the actor), a character
-/// whose lists no longer give a view hears nothing more, and a deleted folder reaches the characters that had it active.
+/// whose lists no longer give a view hears nothing more, and a deleted folder reaches the characters who knew it.
 /// </summary>
 public sealed class SharedFolderNotificationTests
 {
     private const long Alice = 90000001;
     private const long Bob = 90000002;
     private const long Carol = 90000003;
+    private const long Dan = 90000004;
     private const long AdminList = 2000000001;
     private const long ManageList = 2000000002;
     private const long UseList = 2000000003;
@@ -126,7 +127,61 @@ public sealed class SharedFolderNotificationTests
     }
 
     [PgFact]
-    public async Task Deleting_the_folder_reaches_the_characters_that_had_it_active()
+    public async Task Editing_folder_groups_notifies_viewers_who_lose_access_or_keep_a_different_level()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var lists = new Dictionary<long, AccessLists>
+        {
+            [Alice] = new(new Dictionary<long, int> { [AdminList] = 2, [ManageList] = 2, [UseList] = 2, [ViewList] = 2 }),
+            [Bob] = new(new Dictionary<long, int> { [ViewList] = 0 }),
+            [Carol] = new(new Dictionary<long, int> { [ManageList] = 0, [UseList] = 0 }),
+            [Dan] = new(new Dictionary<long, int> { [ViewList] = 0 }),
+        };
+        var sessions = new CharacterSessions();
+        var aliceSink = new Sink();
+        var bobSink = new Sink();
+        var carolSink = new Sink();
+        var danSink = new Sink();
+        var alice = Connect(sessions, Alice, aliceSink);
+        var bob = Connect(sessions, Bob, bobSink);
+        var carol = Connect(sessions, Carol, carolSink);
+        var dan = Connect(sessions, Dan, danSink);
+        var service = Service(rig, sessions, lists);
+        var folder = Num(Fields(await Call(service, alice, "AddFolder", PyBool.False, new PyWString("Shared"), new PyWString(""),
+            new PyLong(AdminList), new PyLong(ManageList), new PyLong(UseList), new PyLong(ViewList)))["folderID"]);
+        var id = new PyLong(folder);
+        await Call(service, bob, "AddToKnownFolders", id, PyBool.True);
+        await Call(service, carol, "AddToKnownFolders", id, PyBool.True);
+        await Call(service, dan, "AddToKnownFolders", id, PyBool.False);
+
+        Assert.Equal(FolderAccess.Admin, Num(await Call(service, alice, "UpdateFolder", id, new PyWString("Renamed"), new PyWString("Description"),
+            new PyLong(AdminList), PyNone.Instance, PyNone.Instance, new PyLong(UseList))));
+        Assert.All(new[] { aliceSink, bobSink, carolSink, danSink }, sink => Assert.Empty(Notifications(sink)));
+        Assert.DoesNotContain(await rig.Reopen().KnownFoldersAsync(Dan, lists[Dan]), view => view.Folder.FolderId == folder);
+        alice.RunAfterResponse();
+
+        foreach (var sink in new[] { bobSink, danSink })
+        {
+            var lost = Assert.Single(Notifications(sink));
+            Assert.Equal("OnSharedBookmarksFoldersAccessLost", lost.Name);
+            var ids = Assert.IsType<PyList>(Assert.Single(Assert.IsType<PyTuple>(lost.Args).Items));
+            Assert.Equal(folder, Num(Assert.Single(ids.Items)));
+        }
+        var notices = Notifications(carolSink);
+        Assert.Equal(new[] { "OnSharedBookmarksFoldersAccessChanged", "OnSharedBookmarksFolderUpdated" }, notices.Select(notice => notice.Name));
+        var levels = Assert.IsType<PyDict>(Assert.Single(Assert.IsType<PyTuple>(notices[0].Args).Items));
+        var entry = Assert.Single(levels.Entries);
+        Assert.Equal(folder, Num(entry.Key));
+        Assert.Equal(FolderAccess.View, Num(entry.Value));
+        var updates = Assert.IsType<PyList>(Assert.Single(Assert.IsType<PyTuple>(notices[1].Args).Items));
+        var update = Assert.IsType<PyList>(Assert.Single(updates.Items));
+        Assert.Equal("folderUpdated", Text(update.Items[1]));
+        Assert.Equal(new[] { "Renamed", "Description" }, Assert.IsType<PyList>(update.Items[2]).Items.Select(Text));
+        Assert.Empty(Notifications(aliceSink));
+    }
+
+    [PgFact]
+    public async Task Deleting_the_folder_reaches_active_and_inactive_connections()
     {
         await using var rig = await Rig.CreateAsync();
         var lists = new Dictionary<long, AccessLists>
@@ -139,21 +194,29 @@ public sealed class SharedFolderNotificationTests
         var aliceSink = new Sink();
         var bobSink = new Sink();
         var carolSink = new Sink();
+        var danSink = new Sink();
         var alice = Connect(sessions, Alice, aliceSink);
         var bob = Connect(sessions, Bob, bobSink);
-        Connect(sessions, Carol, carolSink);
+        var carol = Connect(sessions, Carol, carolSink);
+        Connect(sessions, Dan, danSink);
         var service = Service(rig, sessions, lists);
         var folder = Num(Fields(await Call(service, alice, "AddFolder", PyValue.Of(false), new PyWString("Shared"), new PyWString(""),
             new PyLong(AdminList), new PyLong(ManageList), new PyLong(UseList), new PyLong(ViewList)))["folderID"]);
         await Call(service, bob, "AddToKnownFolders", new PyLong(folder), PyValue.Of(true));
+        await Call(service, carol, "AddToKnownFolders", new PyLong(folder), PyBool.True);
+        await Call(service, carol, "UpdateKnownFolderState", new PyLong(folder), PyBool.False);
 
         await Call(service, alice, "DeleteFolder", new PyLong(folder));
+        Assert.All(new[] { aliceSink, bobSink, carolSink, danSink }, sink => Assert.Empty(Notifications(sink)));
         alice.RunAfterResponse();
 
-        var heard = Assert.Single(Notifications(bobSink));
-        Assert.Equal("OnSharedBookmarksFolderDeleted", heard.Name);
-        Assert.Equal(folder, Num(Assert.Single(Assert.IsType<PyTuple>(heard.Args).Items)));
-        Assert.Empty(Notifications(carolSink));
+        foreach (var sink in new[] { bobSink, carolSink })
+        {
+            var heard = Assert.Single(Notifications(sink));
+            Assert.Equal("OnSharedBookmarksFolderDeleted", heard.Name);
+            Assert.Equal(folder, Num(Assert.Single(Assert.IsType<PyTuple>(heard.Args).Items)));
+        }
+        Assert.Empty(Notifications(danSink));
         Assert.Empty(Notifications(aliceSink));
     }
 

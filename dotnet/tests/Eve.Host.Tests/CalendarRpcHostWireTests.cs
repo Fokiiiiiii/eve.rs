@@ -592,7 +592,7 @@ public partial class HostServerTests
                 DateModified = DateTime.UtcNow.ToFileTimeUtc(),
             };
             if (oldEventDateTime != input.EventDateTime)
-                foreach (var key in _responses.Keys.Where(key => key.EventId == eventId && key.CharacterId != input.CreatorId).ToArray())
+                foreach (var key in _responses.Keys.Where(key => key.EventId == eventId && key.CharacterId != ownerId).ToArray())
                 {
                     var response = _responses[key];
                     if (response.Status is CalendarResponseStates.Accepted or CalendarResponseStates.Maybe or CalendarResponseStates.Undecided)

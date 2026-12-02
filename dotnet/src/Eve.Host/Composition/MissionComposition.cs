@@ -23,6 +23,7 @@ using Sentry;
 using Eve.Services;
 using Eve.Services.CharacterSelect;
 using Eve.Services.Core;
+using Eve.Services.Ships;
 using Eve.Services.Dogma;
 using Eve.Services.Inventory;
 using Eve.Services.CharacterInfo;
@@ -139,17 +140,33 @@ internal sealed partial class CharacterServicesComposition
         if (changed && lastSwitchMs > 0 && nowMs < lastSwitchMs + cooldownMs)
             return new(false, ErrorCode: "SHIP_STANCE_COOLDOWN");
 
+        var snapshot = await ships.LoadShipAsync(characterId, shipId, cancellationToken);
+        if (snapshot is not null && spaceSessions is { } space && characterSessions.Of(characterId) is { } pilot)
+            await space.PrepareStanceDogmaAsync(pilot, snapshot, cancellationToken);
+        await dogma.EnsureTypesAsync([modifierTypeId], cancellationToken);
         foreach (var modifier in modifiers)
             await items.DeleteAsync(connection, transaction, modifier.Id, cancellationToken);
         var switchedAt = changed ? nowMs : lastSwitchMs > 0 ? lastSwitchMs : (long?)null;
         var customInfo = switchedAt is { } timestamp
             ? $"shipStance:{stanceId}:switchedAtMs:{timestamp}"
             : $"shipStance:{stanceId}";
-        await items.CreateAsync(connection, transaction,
+        var modifierId = await items.CreateAsync(connection, transaction,
             new Eve.Inventory.NewItem(modifierTypeId, characterId, shipId,
                 Eve.Inventory.ItemFlags.HiddenModifiers, CustomInfo: customInfo), cancellationToken);
+        var added = new Item(modifierId, modifierTypeId, characterId, shipId, ItemFlags.HiddenModifiers, 1, false, null, CustomInfo: customInfo);
+        IReadOnlyList<DogmaEvent> events = snapshot is null
+            ? []
+            : CharacterShips.ApplyStanceModifier(snapshot, modifiers.Select(item => item.Id), added);
         await transaction.CommitAsync(cancellationToken);
-        return new(true, currentStanceId, Changed: changed);
+        return new(true, currentStanceId, Changed: changed, SendFittingChanges: session =>
+        {
+            ItemRow Row(Item item) => Eve.Services.Dogma.DogmaInfo.RowOf(item, dogma.Type(item.TypeId));
+            foreach (var removed in modifiers)
+                ShipNotifications.SendItemChange(session, new ItemChanged(removed with { LocationId = CharacterShips.JunkLocation },
+                    shipId, removed.Flag, removed.Quantity), Row);
+            ShipNotifications.SendItemChange(session, new ItemChanged(added, 0, 0, 0), Row);
+            ShipNotifications.SendEvents(session, characterId, shipId, events, Py.FileTimeFromUnixMs(nowMs));
+        });
     }
 
     static long? ParseShipStanceSwitchTime(Eve.Inventory.Item item)

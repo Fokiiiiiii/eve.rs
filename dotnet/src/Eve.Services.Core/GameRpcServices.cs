@@ -10,7 +10,8 @@ using Eve.Services;
 namespace Eve.Services.Core;
 
 /// <summary>The answer of a stance set: the stance it had, and whether the stance changed (a changed stance is announced and the ship is sent again).</summary>
-public sealed record ShipStanceChange(bool Success, int OldStanceId = 0, string? ErrorCode = null, bool Changed = false);
+public sealed record ShipStanceChange(
+    bool Success, int OldStanceId = 0, string? ErrorCode = null, bool Changed = false, Action<ClientSession>? SendFittingChanges = null);
 
 /// <summary>Optional host data paths for RPCs whose reference services depend on game state.</summary>
 public sealed record GameRpcCallbacks(
@@ -1402,6 +1403,7 @@ public sealed partial class ShipStanceMgrService(
             .ConfigureAwait(false);
         if (result is not { Success: true } success)
             throw Notify(result?.ErrorCode ?? "ITEM_CREATE_FAILED");
+        success.SendFittingChanges?.Invoke(call.Session);
         if (success.Changed)
         {
             // after the commit, as the reference does: the client's stance button follows OnStanceActive (shipID, stanceID), and a ship in space is sent again

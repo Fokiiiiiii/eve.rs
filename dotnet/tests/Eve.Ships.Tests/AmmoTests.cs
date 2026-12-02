@@ -28,6 +28,26 @@ public class AmmoTests
         (await rig.Items.InLocationAsync(Rig.Station, c.CharacterId)).Where(i => i.TypeId == type && i.Flag == ItemFlags.Hangar).Sum(i => i.Quantity);
 
     [PgFact]
+    public async Task Docked_loading_uses_the_dragged_ammo_bay_stack_even_with_matching_ammo_in_cargo()
+    {
+        await using var rig = await Rig.CreateAsync();
+        const int hoarder = 651;
+        var c = await rig.NewCharacterAsync(shipTypeId: hoarder);
+        var gun = await rig.GiveAsync(c.CharacterId, RailgunI, location: c.ShipId, flag: Slot);
+        var cargo = await rig.GiveAsync(c.CharacterId, Antimatter, singleton: false, quantity: 20,
+            location: c.ShipId, flag: CharacterShips.CargoFlag);
+        var bay = await rig.GiveAsync(c.CharacterId, Antimatter, singleton: false, quantity: 2,
+            location: c.ShipId, flag: 143);
+
+        var result = Assert.IsType<AmmoChanged>(await rig.Ships.LoadAmmoAsync(c.CharacterId, c.ShipId, [gun], [bay], c.ShipId));
+
+        Assert.Contains(result.Events, e => e is ChargeQuantityChanged { New: 2 });
+        var loaded = Assert.IsType<Item>(await ChargeAsync(rig, c));
+        Assert.Equal((bay, 2L), (loaded.Id, loaded.Quantity));
+        Assert.Equal(20, (await rig.Items.GetAsync(cargo))!.Quantity);
+    }
+
+    [PgFact]
     public async Task A_used_crystal_can_be_unloaded_and_reloaded_by_id_without_touching_the_fresh_stack()
     {
         const int laserType = 451, navyCrystal = 23071;

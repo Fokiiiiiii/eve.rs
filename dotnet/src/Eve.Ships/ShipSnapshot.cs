@@ -124,6 +124,12 @@ public sealed class ShipSnapshot
         Character = Character, Ship = Ship, Fitted = Fitted, Charges = Charges, Stance = Stance, Skills = skills, World = world, Condition = condition, ModuleConditions = ModuleConditions, WeaponBanks = WeaponBanks, Neighbours = Neighbours,
     };
 
+    internal ShipSnapshot WithFitting(Item ship, IReadOnlyList<Item> fitted, IReadOnlyList<Item> charges) => new()
+    {
+        Character = Character, Ship = ship, Fitted = fitted, Charges = charges, Stance = Stance, Skills = Skills,
+        World = World, Condition = Condition, ModuleConditions = ModuleConditions, WeaponBanks = WeaponBanks, Neighbours = Neighbours,
+    };
+
     /// <summary>What a fitted module has taken.</summary>
     public ModuleCondition ConditionOf(long moduleId) => ModuleConditions.TryGetValue(moduleId, out var condition) ? condition : ModuleCondition.Untouched;
 

@@ -17,6 +17,7 @@ public sealed partial class CharacterShips
 {
     /// <summary>Where the client is told a stack that went into a module is gone to (the reference's junk location).</summary>
     public const long JunkLocation = 6;
+    private const int AmmoBayFlag = 143;
 
     private const double AttributeTolerance = 1e-9;
 
@@ -223,7 +224,8 @@ public sealed partial class CharacterShips
     private async Task<AmmoWork?> BeginAmmoAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, long locationId, AmmoWhere where,
         CancellationToken cancellationToken, int? destinationFlag = null, long? destinationOwnerId = null, bool containerDestination = false,
-        long? sourceOwnerId = null, bool containerSource = false, IReadOnlySet<long>? namedSourceIds = null)
+        long? sourceOwnerId = null, bool containerSource = false, IReadOnlySet<long>? namedSourceIds = null,
+        bool includeAmmoBay = false)
     {
         await LockAsync(connection, transaction, characterId, cancellationToken);
         if (await LoadAsync(characterId, cancellationToken) is not { } snapshot || snapshot.Ship.Id != shipId
@@ -259,8 +261,11 @@ public sealed partial class CharacterShips
         }
         var location = place?.Location ?? locationId;
         var flag = containerSource ? ContainerFlag : place?.Flag ?? destinationFlag ?? ContainerFlag;
+        var shipAmmoBay = includeAmmoBay && !containerSource && location == snapshot.Ship.Id && namedSourceIds is { Count: > 0 };
         var stacks = (sourceContainerContents ?? await items.InLocationAsync(location, inventoryOwnerId, cancellationToken))
-            .Where(i => i.OwnerId == inventoryOwnerId && i.Flag == flag && (!i.Singleton || namedSourceIds?.Contains(i.Id) == true))
+            .Where(i => i.OwnerId == inventoryOwnerId
+                && (i.Flag == flag || shipAmmoBay && i.Flag == AmmoBayFlag)
+                && (!i.Singleton || namedSourceIds?.Contains(i.Id) == true))
             .ToDictionary(i => i.Id);
         return new AmmoWork(items, statics, connection, transaction, snapshot, stacks, inventoryOwnerId,
             containerDestination || containerSource ? inventoryOwnerId : null, cancellationToken);
@@ -388,11 +393,15 @@ public sealed partial class CharacterShips
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (await BeginAmmoAsync(connection, transaction, characterId, shipId, ammoLocationId, AmmoWhere.Station, cancellationToken,
-                sourceOwnerId: sourceOwnerId, containerSource: containerSource, namedSourceIds: named) is not { } work)
+                sourceOwnerId: sourceOwnerId, containerSource: containerSource, namedSourceIds: named,
+                includeAmmoBay: true) is not { } work)
         {
             return new NothingHappened();
         }
         var place = PlaceOf(work.Snapshot, ammoLocationId) ?? (ammoLocationId, ContainerFlag);
+        // The client sends the ship ID for either hold. The first named stack in a hold identifies the source.
+        if (place.Location == shipId && chargeItemIds.Select(id => work.Stacks.GetValueOrDefault(id)).OfType<Item>().FirstOrDefault() is { } namedStack)
+            place = (shipId, namedStack.Flag);
         var requested = new List<Item>();
         foreach (var id in chargeItemIds.Distinct())
         {
@@ -407,7 +416,7 @@ public sealed partial class CharacterShips
         var asked = moduleIds.Distinct().Select(id => work.Snapshot.Fitted.FirstOrDefault(m => m.Id == id)).OfType<Item>().ToList();
         var inModules = asked.Select(m => work.Charges.GetValueOrDefault(m.Flag)).OfType<Item>().ToList();
         var kinds = requested.Select(i => i.TypeId).Concat(inModules.Select(c => c.TypeId)).ToHashSet();
-        await work.LockAsync(work.Stacks.Values.Where(s => kinds.Contains(s.TypeId)).Concat(inModules));
+        await work.LockAsync(work.Stacks.Values.Where(s => s.Flag == place.Flag && kinds.Contains(s.TypeId)).Concat(inModules));
 
         foreach (var moduleId in moduleIds.Distinct())
         {

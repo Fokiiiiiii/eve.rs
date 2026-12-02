@@ -127,7 +127,7 @@ private sealed record ShipHoldRule(
         [140] = new("specialMediumShipHoldCapacity", Groups: ["Cruiser", "Combat Recon Ship", "Command Ship", "Heavy Assault Cruiser", "Heavy Interdiction Cruiser", "Logistics", "Strategic Cruiser", "Combat Battlecruiser", "Attack Battlecruiser", "Force Recon Ship", "Flag Cruiser", "Expedition Command Ship", "Special Edition Yachts"]),
         [141] = new("specialLargeShipHoldCapacity", Groups: ["Battleship", "Black Ops", "Marauder"]),
         [142] = new("specialIndustrialShipHoldCapacity", Groups: ["Blockade Runner", "Exhumer", "Hauler", "Mining Barge", "Deep Space Transport", "Expedition Frigate"]),
-        [143] = new("specialAmmoHoldCapacity", Categories: ["Charge"], Types: ["Nanite Repair Paste"]),
+        [AmmoBayFlag] = new("specialAmmoHoldCapacity", Categories: ["Charge"], Types: ["Nanite Repair Paste"]),
         [148] = new("specialCommandCenterHoldCapacity", Groups: ["Command Centers"]),
         [149] = new("specialPlanetaryCommoditiesHoldCapacity", Categories: ["Planetary Commodities", "Planetary Resources"], Types: ["Water", "Oxygen"]),
         [151] = new("specialMaterialBayCapacity", Categories: ["Planetary Commodities", "Commodity", "Material"]),

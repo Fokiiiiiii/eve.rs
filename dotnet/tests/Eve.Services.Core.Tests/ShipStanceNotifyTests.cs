@@ -55,6 +55,26 @@ public sealed class ShipStanceNotifyTests
     }
 
     [Fact]
+    public async Task The_fitting_change_is_published_before_the_stance_button_and_simulation_refresh()
+    {
+        var sink = new RecordingSink();
+        var session = Session(sink);
+        int? countAtRefresh = null;
+        IService service = new ShipStanceMgrService(
+            (_, _, _, _) => ValueTask.FromResult<ShipStanceChange?>(new(true, 1, Changed: true,
+                SendFittingChanges: pilot => pilot.SendNotification("OnMultiEvent", "clientID", new PyList([])))),
+            (_, _) =>
+            {
+                countAtRefresh = sink.Packets.Count;
+                return Task.CompletedTask;
+            });
+
+        Assert.Equal(new PyInt(1), await service.CallAsync(Call(session, new PyLong(ShipId), new PyInt(3))));
+        Assert.Equal(["OnMultiEvent", "OnStanceActive"], sink.Packets.Select(NotificationName));
+        Assert.Equal(2, countAtRefresh);
+    }
+
+    [Fact]
     public async Task A_stance_is_not_switched_in_station_and_the_pilot_is_told_why()
     {
         var sink = new RecordingSink();

@@ -1013,6 +1013,21 @@ public sealed partial class SpaceSessions
         {
             return null;
         }
+        await ApplyFlownShipDogmaAsync(pilot, snapshot, cancellationToken);
+        return snapshot;
+    }
+
+    /// <summary>Uses the same active fitting and buffs as the simulation when comparing stance attributes.</summary>
+    public async Task PrepareStanceDogmaAsync(ClientSession session, ShipSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot) && !IsStructureObserver(session)
+            && pilot.CharacterId == snapshot.Character.Id && pilot.ShipId == snapshot.Ship.Id
+            && session.GetInt("shipid") == pilot.ShipId)
+            await ApplyFlownShipDogmaAsync(pilot, snapshot, cancellationToken);
+    }
+
+    private async Task ApplyFlownShipDogmaAsync(Pilot pilot, ShipSnapshot snapshot, CancellationToken cancellationToken)
+    {
         foreach (var (moduleId, state) in pilot.ActiveModules)
         {
             snapshot.World.SetState(moduleId, state);
@@ -1027,7 +1042,6 @@ public sealed partial class SpaceSessions
         }
         // the ship carries the buffs of the command bursts that reach it (track C6), so its numbers are the buffed ones
         await SyncBuffsAsync(snapshot.World, pilot.ShipId, cancellationToken);
-        return snapshot;
     }
 
     /// <summary>The overheat the pilot asked for, kept until it is asked off (FP-C4a); a module that goes offline is not Overloaded to dogma.</summary>

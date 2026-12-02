@@ -99,6 +99,70 @@ public class FitFittingTests
         Py.Tuple(new PyToken("__builtin__.set"), Py.Tuple(new PyList(items))), [], []);
 
     [PgFact]
+    public async Task Destroy_fitting_deletes_only_the_bound_ships_rig_and_releases_calibration()
+    {
+        const int rifter = 587, rigType = 31117, rigSlot = 92;
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var ship = await rig.AddAsync(rifter, Rig.Character, Rig.Station, singleton: true);
+        var otherShip = await rig.AddAsync(rifter, Rig.Character, Rig.Station, singleton: true);
+        var fittedRig = await rig.AddAsync(rigType, Rig.Character, ship, flag: rigSlot, singleton: true);
+        var otherRig = await rig.AddAsync(rigType, Rig.Character, otherShip, flag: rigSlot, singleton: true);
+        var session = Rig.Session();
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
+        var before = (await rig.Ships.LoadShipAsync(Rig.Character, ship))!.World.Get(ship, BuiltInEffects.UpgradeLoad);
+        Assert.True(before > 0);
+
+        await rig.CallAsync(session, "DestroyFitting", inventory, new PyLong(otherRig));
+        await rig.CallAsync(session, "DestroyFitting", inventory, new PyLong(fittedRig));
+
+        Assert.NotNull(await rig.Items.GetAsync(otherRig));
+        Assert.Null(await rig.Items.GetAsync(fittedRig));
+        var after = (await rig.Ships.LoadShipAsync(Rig.Character, ship))!;
+        Assert.Empty(after.Fitted);
+        Assert.Equal(0d, after.World.Get(ship, BuiltInEffects.UpgradeLoad));
+    }
+
+    [PgFact]
+    public async Task Saved_fitting_tracks_split_modules_and_onlines_only_those_that_fit_the_remaining_cpu()
+    {
+        const int rifter = 587;
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        await TrainAsync(rig);
+        var ship = await rig.AddAsync(rifter, Rig.Character, Rig.Station, singleton: true);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetShipAsync(connection, transaction, Rig.Character, ship);
+            await transaction.CommitAsync();
+        }
+        var stack = await rig.AddAsync(CivilianMiner, Rig.Character, Rig.Station, quantity: 3);
+        var wrongItem = await rig.AddAsync(Afterburner, Rig.Character, Rig.Station);
+        var session = Rig.Session();
+        var inventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(ship)));
+
+        var reply = Assert.IsType<PyList>(await ((IService)rig.Service).CallAsync(new ServiceCall
+        {
+            Method = "FitFitting",
+            BoundObjectId = inventory,
+            Session = session,
+            Args = [new PyLong(ship), new PyInt(rifter),
+                Map((new PyInt(CivilianMiner), Set(new PyLong(wrongItem), new PyLong(stack)))), new PyLong(Rig.Station),
+                Py.KeyVal(("modulesByFlag", Map(
+                    (new PyInt(HighSlot), new PyInt(CivilianMiner)),
+                    (new PyInt(HighSlot + 1), new PyInt(CivilianMiner)),
+                    (new PyInt(HighSlot + 2), new PyInt(CivilianMiner))))), Map(), PyBool.True],
+        }));
+
+        Assert.Empty(reply.Items);
+        var fitted = (await rig.Ships.LoadShipAsync(Rig.Character, ship))!;
+        Assert.Equal([HighSlot, HighSlot + 1, HighSlot + 2], fitted.Fitted.Select(item => item.Flag));
+        Assert.Equal([ItemState.Online, ItemState.Online, ItemState.Offline],
+            fitted.Fitted.Select(item => fitted.StateOf(item.Id)));
+        Assert.Contains(fitted.Fitted, item => item.Id == stack);
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(wrongItem))!.LocationId);
+    }
+
+    [PgFact]
     public async Task Each_module_goes_into_its_slot_and_the_one_without_a_hangar_item_is_reported()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);

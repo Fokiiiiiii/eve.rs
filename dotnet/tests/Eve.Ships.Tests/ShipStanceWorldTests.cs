@@ -17,6 +17,28 @@ public class ShipStanceWorldTests
     private const int SignatureRadius = 552, ModeSignatureFactor = 2001;
 
     [PgFact]
+    public async Task Replacing_a_hidden_stance_reports_the_same_target_range_that_dogma_calculates()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync(shipTypeId: Confessor);
+        var oldId = await rig.GiveAsync(c.CharacterId, DefenceMode, location: c.ShipId, flag: ItemFlags.HiddenModifiers);
+        var snapshot = (await rig.Ships.LoadAsync(c.CharacterId))!;
+        var baseline = snapshot.World.Get(c.ShipId, MaxTargetRange);
+        await rig.Statics.EnsureTypesAsync([SharpshooterMode]);
+        var newId = await rig.GiveAsync(c.CharacterId, SharpshooterMode, location: c.ShipId, flag: ItemFlags.HiddenModifiers);
+        var modifier = (await rig.Items.GetAsync(newId))!;
+
+        var changes = CharacterShips.ApplyStanceModifier(snapshot, [oldId], modifier);
+
+        var range = Assert.Single(changes.OfType<AttributeChanged>(),
+            change => change.ItemId == snapshot.Ship.Id && change.AttributeId == MaxTargetRange);
+        Assert.Equal(baseline, range.Old);
+        Assert.True(range.New > baseline);
+        Assert.Equal(snapshot.World.Get(c.ShipId, MaxTargetRange), range.New);
+        Assert.Null(snapshot.World.Item(oldId));
+    }
+
+    [PgFact]
     public async Task A_stance_mode_item_is_in_the_ship_world_but_is_not_a_fitted_module_and_its_effect_reaches_the_hull()
     {
         await using var rig = await Rig.CreateAsync();

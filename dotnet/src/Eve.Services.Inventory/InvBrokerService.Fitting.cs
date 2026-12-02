@@ -72,6 +72,27 @@ public sealed partial class InvBrokerService
     private const long IceProductGroup = 423;
     private const int ImplantCategory = 20;     // SDE category "Implant"
 
+    [Method("DestroyFitting")]
+    public async ValueTask<PyValue> DestroyFitting(ServiceCall call)
+    {
+        RequireMutableInventory(call);
+        if (ContextOf(call) is not { Kind: Kind.Ship } context
+            || call.Session.CharacterId is not { } character
+            || StationOf(call.Session) is not { } station
+            || IdOf(call.Arg(0)) is not { } itemId || itemId <= 0)
+            return None;
+
+        switch (await ships.DestroyRigAsync(character, context.ItemId, itemId, station, call.Cancellation))
+        {
+            case ShipChanged changed:
+                await SendDockedMoveAsync(call.Session, character, changed, null);
+                break;
+            case ShipRefused refused:
+                throw ShipErrors.Of(refused, statics);
+        }
+        return None;
+    }
+
     /// <summary>
     /// The ship service's multi-fit operation (<c>fittingSvc.py:510</c>): assemble one packaged hull at a time, apply the same fit operation used by
     /// <c>FitFitting</c>, and stop at the first hull that cannot be completed. A packaged stack is split one hull at a time by CharacterShips.
@@ -353,77 +374,101 @@ public sealed partial class InvBrokerService
             return (quantity, changed.ItemId);
         }
 
-        var fittedItems = (await items.InLocationAsync(ship.Id, character, ct)).ToDictionary(i => i.Id);
-        var fitted = fittedItems.Values.Select(i => ((long)i.Flag, (long)i.TypeId)).ToHashSet();
-        foreach (var (flag, typeId) in modules)
+        async Task ApplyModulesAsync(CharacterShips.DockedFitting? fitting)
         {
-            if (!fitRigs && Slots.FamilyOfFlag((int)flag) == SlotFamily.Rig)
+            var fittedItems = (fitting?.SlottedItems ?? await items.InLocationAsync(ship.Id, character, ct)).ToDictionary(i => i.Id);
+            var fitted = fittedItems.Values.Select(i => ((long)i.Flag, (long)i.TypeId)).ToHashSet();
+            foreach (var (flag, typeId) in modules)
             {
-                continue;
-            }
-            if (fitted.Contains((flag, typeId)))
-            {
-                continue;
-            }
-
-            // A saved fit replaces an occupied high, mid, or low slot. Move the old item
-            // through the same ship mutation path so dogma and item notifications stay in sync.
-            if (Slots.FamilyOfFlag((int)flag) is SlotFamily.High or SlotFamily.Medium or SlotFamily.Low)
-            {
-                foreach (var occupant in fittedItems.Values.Where(i => i.Flag == flag).ToList())
+                if (!fitRigs && Slots.FamilyOfFlag((int)flag) == SlotFamily.Rig)
                 {
-                    if (await ships.MoveAsync(character, occupant.Id, ship.Id, station, ItemFlags.Hangar, null, ct) is ShipChanged removed)
+                    continue;
+                }
+                if (fitted.Contains((flag, typeId)))
+                {
+                    continue;
+                }
+
+                // A saved fit replaces an occupied high, mid, or low slot. Move the old item
+                // through the same ship mutation path so dogma and item notifications stay in sync.
+                if (Slots.FamilyOfFlag((int)flag) is SlotFamily.High or SlotFamily.Medium or SlotFamily.Low)
+                {
+                    foreach (var occupant in fittedItems.Values.Where(i => i.Flag == flag).ToList())
                     {
-                        outcomes.Add(removed);
-                        fittedItems.Remove(occupant.Id);
-                        fitted.Remove((flag, occupant.TypeId));
+                        var removal = fitting is null
+                            ? await ships.MoveAsync(character, occupant.Id, ship.Id, station, ItemFlags.Hangar, null, ct)
+                            : await fitting.MoveAsync(occupant.Id, ship.Id, station, ItemFlags.Hangar, null);
+                        if (removal is ShipChanged removed)
+                        {
+                            outcomes.Add(removed);
+                            fittedItems.Remove(occupant.Id);
+                            fitted.Remove((flag, occupant.TypeId));
+                        }
                     }
                 }
-            }
 
-            var placed = false;
-            if (candidates.TryGetValue(typeId, out var list))
-            {
-                foreach (var itemId in list.ToList())
+                var placed = false;
+                if (candidates.TryGetValue(typeId, out var list))
                 {
-                    var placement = await PlaceAsync(itemId, typeId, flag, 1, null);
-                    if (placement.Quantity == 1)
+                    foreach (var itemId in list.ToList())
                     {
-                        var remainder = await items.GetAsync(itemId, ct);
-                        if (remainder is null || remainder.TypeId != typeId || remainder.OwnerId != character
-                            || remainder.LocationId != source || remainder.Singleton || remainder.Quantity <= 0)
+                        long placedItemId;
+                        if (fitting is null)
                         {
-                            list.Remove(itemId);
+                            var placement = await PlaceAsync(itemId, typeId, flag, 1, null);
+                            if (placement.Quantity != 1)
+                                continue;
+                            placedItemId = placement.ItemId;
+                            var remainder = await items.GetAsync(itemId, ct);
+                            if (remainder is null || remainder.TypeId != typeId || remainder.OwnerId != character
+                                || remainder.LocationId != source || remainder.Singleton || remainder.Quantity <= 0)
+                                list.Remove(itemId);
+                        }
+                        else
+                        {
+                            if (await fitting.MoveAsync(itemId, source, ship.Id, (int)flag, 1, typeId) is not ShipChanged changed)
+                                continue;
+                            outcomes.Add(changed);
+                            placedItemId = changed.ItemId;
+                            if (placedItemId == itemId)
+                                list.Remove(itemId);
                         }
                         fitted.Add((flag, typeId));
-                        placedModules.Add((placement.ItemId, flag, typeId));
+                        placedModules.Add((placedItemId, flag, typeId));
                         placed = true;
                         break;
                     }
                 }
+                if (!placed)
+                {
+                    Missing(typeId, 1);
+                }
             }
-            if (!placed)
+
+            foreach (var (itemId, flag, typeId) in placedModules.OrderBy(m => m.Flag))
             {
-                Missing(typeId, 1);
+                if (Slots.FamilyOfFlag((int)flag) is SlotFamily.Rig or SlotFamily.Subsystem)
+                {
+                    continue;
+                }
+                await statics.EnsureTypesAsync([(int)typeId], ct);
+                if (statics.Type((int)typeId)?.EffectIds.Contains(BuiltInEffects.Online) != true)
+                {
+                    continue;
+                }
+                var online = fitting is null
+                    ? await ships.SetOnlineAsync(character, context.ItemId, itemId, true, ct)
+                    : await fitting.OnlineAsync(itemId);
+                if (online is ShipChanged switched)
+                {
+                    outcomes.Add(switched);
+                }
             }
         }
 
-        foreach (var (itemId, flag, typeId) in placedModules.OrderBy(m => m.Flag))
-        {
-            if (Slots.FamilyOfFlag((int)flag) is SlotFamily.Rig or SlotFamily.Subsystem)
-            {
-                continue;
-            }
-            await statics.EnsureTypesAsync([(int)typeId], ct);
-            if (statics.Type((int)typeId)?.EffectIds.Contains(BuiltInEffects.Online) != true)
-            {
-                continue;
-            }
-            if (await ships.SetOnlineAsync(character, context.ItemId, itemId, true, ct) is ShipChanged switched)
-            {
-                outcomes.Add(switched);
-            }
-        }
+        if (modules.Count > 0 && (!modules.All(slot => Slots.IsSlotFlag((int)slot.Key))
+            || !await ships.WithDockedFittingAsync(character, ship.Id, station, ApplyModulesAsync, ct)))
+            await ApplyModulesAsync(null);
 
         // the bay legs, in the reference's order: cargo (rigs that were not fitted), drones, ice, implants, fighters, charges
         async Task LegAsync(IEnumerable<(long TypeId, long Quantity)> wanted, long flag, Func<ItemType, bool>? allowed)

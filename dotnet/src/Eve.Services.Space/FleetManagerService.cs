@@ -10,7 +10,8 @@ public sealed partial class FleetManagerService(
     Func<long, ClientSession?>? sessionOf = null,
     Func<ClientSession, ClientSession, bool>? sameBubble = null,
     Func<long>? nowUnixMs = null,
-    FleetBroadcastRateLimiter? broadcastRateLimiter = null)
+    FleetBroadcastRateLimiter? broadcastRateLimiter = null,
+    Func<ClientSession, CancellationToken, Task<Func<ClientSession, bool>>>? bubbleRecipients = null)
 {
     private const string WatchlistSessionKey = "fleetWatchlist";
     private const int MaxWatchlistInputIds = 500;
@@ -110,6 +111,8 @@ public sealed partial class FleetManagerService(
 
         var itemId = Number(call.Arg(2));
         var typeId = Number(call.Arg(3));
+        var onGrid = !systemOnly && bubbleRecipients is not null
+            ? await bubbleRecipients(call.Session, call.Cancellation) : null;
         foreach (var member in snapshot.Members)
         {
             if (!ShouldReceive(member, sender, (int)scope.Value)) continue;
@@ -125,7 +128,7 @@ public sealed partial class FleetManagerService(
                 continue;
             }
 
-            var sameGrid = sameBubble?.Invoke(call.Session, recipient) ??
+            var sameGrid = onGrid?.Invoke(recipient) ?? sameBubble?.Invoke(call.Session, recipient) ??
                 (call.Session.GetInt("ballparkid") is { } bubbleId &&
                  recipient.GetInt("ballparkid") == bubbleId);
             if (sameGrid)

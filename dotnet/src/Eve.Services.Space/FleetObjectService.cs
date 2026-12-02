@@ -15,7 +15,7 @@ internal static class FleetBroadcasts
 }
 
 [Service("fleetObjectHandler")]
-public sealed partial class FleetObjectService(FleetStore store, Func<long> nowUnixMs, Func<long, ClientSession?>? sessionForCharacter = null, Func<IReadOnlyList<long>, CancellationToken, Task<PyValue>>? compositionForMembers = null, Func<long, long, string, ClientSession, CancellationToken, Task<PyValue?>>? loadFleetSetup = null, Func<long, long, PyValue, ClientSession, CancellationToken, Task<PyValue?>>? createFleetAdvert = null, Func<ClientSession, ClientSession, bool>? sameBubble = null, Func<long, CancellationToken, Task<IReadOnlyList<int>>>? memberSkillsForCharacter = null, FleetBroadcastRateLimiter? broadcastRateLimiter = null) : IBoundObjectReleaseHandler
+public sealed partial class FleetObjectService(FleetStore store, Func<long> nowUnixMs, Func<long, ClientSession?>? sessionForCharacter = null, Func<IReadOnlyList<long>, CancellationToken, Task<PyValue>>? compositionForMembers = null, Func<long, long, string, ClientSession, CancellationToken, Task<PyValue?>>? loadFleetSetup = null, Func<long, long, PyValue, ClientSession, CancellationToken, Task<PyValue?>>? createFleetAdvert = null, Func<ClientSession, ClientSession, bool>? sameBubble = null, Func<long, CancellationToken, Task<IReadOnlyList<int>>>? memberSkillsForCharacter = null, FleetBroadcastRateLimiter? broadcastRateLimiter = null, Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyDictionary<long, IReadOnlyList<int>>>>? memberSkillsForMembers = null, Func<ClientSession, CancellationToken, Task<Func<ClientSession, bool>>>? bubbleRecipients = null) : IBoundObjectReleaseHandler
 {
     private readonly Binding _binding = new(nowUnixMs);
     private readonly FleetBroadcastRateLimiter _broadcastRateLimiter = broadcastRateLimiter ?? new();
@@ -109,14 +109,12 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
             await store.SnapshotAsync(id, call.Cancellation) is not { } state)
             return None;
 
-        if (memberSkillsForCharacter is null)
-            throw new InvalidOperationException("Fleet initialization requires the Host character skill projection.");
+        var skills = await ReadMemberSkillsAsync(state.Members.Select(member => member.CharacterId).ToArray(), call.Cancellation);
         var memberValues = new List<System.Collections.Generic.KeyValuePair<PyValue, PyValue>>(state.Members.Count);
         foreach (var member in state.Members)
         {
             call.Cancellation.ThrowIfCancellationRequested();
-            var skillLevels = await memberSkillsForCharacter(member.CharacterId, call.Cancellation);
-            memberValues.Add(new(new PyLong(member.CharacterId), MemberValue(member, skillLevels)));
+            memberValues.Add(new(new PyLong(member.CharacterId), MemberValue(member, skills[member.CharacterId])));
         }
         var members = new PyDict(memberValues);
         var wings = new PyDict(state.Wings.Select(wing =>
@@ -847,11 +845,11 @@ public sealed partial class FleetObjectService
             !FleetBroadcasts.Names.Contains(name) || scope is not (1 or 2 or 3) ||
             !_broadcastRateLimiter.TryAccept(fleetId, characterId, name, nowUnixMs()))
             return None;
-        PublishBroadcast(call, snapshot);
+        await PublishBroadcastAsync(call, snapshot);
         return None;
     }
 
-    internal void PublishBroadcast(ServiceCall call, FleetSnapshot snapshot)
+    internal async Task PublishBroadcastAsync(ServiceCall call, FleetSnapshot snapshot)
     {
         var senderId = CharacterId(call.Session);
         var sender = snapshot.Members.FirstOrDefault(member => member.CharacterId == senderId);
@@ -866,6 +864,8 @@ public sealed partial class FleetObjectService
             "WarpTo" or "AlignTo" or "JumpTo" => 1,
             _ => 0
         };
+        var onGrid = range == 2 && bubbleRecipients is not null
+            ? await bubbleRecipients(call.Session, call.Cancellation) : null;
         foreach (var member in snapshot.Members)
         {
             if (!ShouldReceiveBroadcast(member, sender, (int)scope.Value)) continue;
@@ -877,7 +877,7 @@ public sealed partial class FleetObjectService
                 (recipient.GetInt("solarsystemid2") ?? recipient.GetInt("solarsystemid")) != systemId)) continue;
             if (range == 2)
             {
-                var sameGrid = sameBubble?.Invoke(call.Session, recipient) ??
+                var sameGrid = onGrid?.Invoke(recipient) ?? sameBubble?.Invoke(call.Session, recipient) ??
                     (call.Session.GetInt("ballparkid") is { } bubbleId && recipient.GetInt("ballparkid") == bubbleId);
                 if (!sameGrid) continue;
             }
@@ -1027,6 +1027,8 @@ public sealed partial class FleetObjectService
 
     private static PyValue? Field(PyValue value, string name)
     {
+        if (value is PyObject { Name: PyStr { Value: "util.KeyVal" }, Args: var fields })
+            value = fields;
         if (value is not PyDict dict) return null;
         foreach (var (key, fieldValue) in dict.Entries)
             if (Eve.Macho.JsSemantics.StringValue(key) == name) return fieldValue;
@@ -1034,6 +1036,19 @@ public sealed partial class FleetObjectService
     }
 
     private static PyValue WireId(long? id) => id is { } value ? new PyLong(value) : PyNone.Instance;
+
+    private async Task<IReadOnlyDictionary<long, IReadOnlyList<int>>> ReadMemberSkillsAsync(
+        IReadOnlyList<long> ids, CancellationToken cancellationToken)
+    {
+        if (memberSkillsForMembers is not null)
+            return await memberSkillsForMembers(ids, cancellationToken);
+        if (memberSkillsForCharacter is null)
+            throw new InvalidOperationException("Fleet member payloads require the Host character skill projection.");
+        var skills = new Dictionary<long, IReadOnlyList<int>>(ids.Count);
+        foreach (var id in ids)
+            skills.Add(id, await memberSkillsForCharacter(id, cancellationToken));
+        return skills;
+    }
 
     internal async Task PublishMemberChangesAsync(
         ClientSession issuer,
@@ -1075,6 +1090,7 @@ public sealed partial class FleetObjectService
 
         foreach (var change in changes)
         {
+            PyValue? joinedValue = null;
             foreach (var recipient in recipients)
             {
                 var recipientId = CharacterId(recipient);
@@ -1083,11 +1099,12 @@ public sealed partial class FleetObjectService
 
                 if (change.Old is null && change.New is { } joined)
                 {
-                    if (memberSkillsForCharacter is null)
-                        throw new InvalidOperationException("Fleet join notifications require the Host character skill projection.");
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var skillLevels = await memberSkillsForCharacter(joined.CharacterId, cancellationToken);
-                    recipient.SendNotification("OnFleetJoin", "fleetid", MemberValue(joined, skillLevels));
+                    if (joinedValue is null)
+                    {
+                        var skills = await ReadMemberSkillsAsync([joined.CharacterId], cancellationToken);
+                        joinedValue = MemberValue(joined, skills[joined.CharacterId]);
+                    }
+                    recipient.SendNotification("OnFleetJoin", "fleetid", joinedValue);
                 }
                 else if (change.New is null)
                 {

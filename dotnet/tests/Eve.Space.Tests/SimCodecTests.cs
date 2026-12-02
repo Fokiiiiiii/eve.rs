@@ -550,7 +550,8 @@ public class SimCodecTests
             "EnsureTournamentBeaconReply" => new SimEnsureTournamentBeaconReply((ulong)Wide(c, "requestId"), c["error"] is null ? null : (string)c["error"]!),
             "RemoveTournamentBeacon" => new SimRemoveTournamentBeacon((ulong)Wide(c, "requestId"), SceneKeyOf(c["scene"]!), Wide(c, "itemId")),
             "RemoveTournamentBeaconReply" => new SimRemoveTournamentBeaconReply((ulong)Wide(c, "requestId"), c["error"] is null ? null : (string)c["error"]!),
-            "GetVisibleShips" => new SimGetVisibleShips((ulong)Wide(c, "requestId"), (ulong)Wide(c, "sessionId"), SceneKeyOf(c["scene"]!), Wide(c, "shipId")),
+            "GetVisibleShips" => new SimGetVisibleShips((ulong)Wide(c, "requestId"), (ulong)Wide(c, "sessionId"),
+                SceneKeyOf(c["scene"]!), Wide(c, "shipId"), c["sameGrid"]?.GetValue<bool>() ?? false),
             "GetVisibleShipsReply" => new SimGetVisibleShipsReply((ulong)Wide(c, "requestId"), c["shipIds"]!.AsArray().Select(id => long.Parse(id!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture)).ToArray()),
             "GetSceneBody" => new SimGetSceneBody((ulong)Wide(c, "requestId"), SceneKeyOf(c["scene"]!), Wide(c, "itemId")),
             "GetSceneBodyReply" => c["error"] is { } bodyError

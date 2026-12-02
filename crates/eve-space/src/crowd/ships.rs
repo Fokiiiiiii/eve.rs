@@ -17,6 +17,18 @@ impl Scene {
             .collect()
     }
 
+    pub(crate) fn same_grid_ship_ids(&self, session: SessionId, ship_id: i64) -> Vec<i64> {
+        let Some(pilot) = self.pilots.get(&session).filter(|pilot| pilot.ship.spec.ship_id == ship_id) else {
+            return Vec::new();
+        };
+        let grid = grid_of(pilot.ship.position);
+        self.pilots
+            .values()
+            .filter(|other| grid_of(other.ship.position) == grid)
+            .map(|other| other.ship.spec.ship_id)
+            .collect()
+    }
+
     pub(crate) fn next_entry(&mut self) -> u64 {
         self.entries += 1;
         self.entries

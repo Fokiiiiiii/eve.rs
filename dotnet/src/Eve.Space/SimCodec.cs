@@ -457,7 +457,8 @@ public static partial class SimCodec
                 }
             case Kind.GetVisibleShips:
                 {
-                    var request = new SimGetVisibleShips(r.U64(), r.U64(), ReadSceneKey(ref r), r.I64());
+                    var request = new SimGetVisibleShips(r.U64(), r.U64(), ReadSceneKey(ref r), r.I64(),
+                        ReadFlag(ref r, "same grid"));
                     if (request.RequestId == 0 || request.SessionId == 0 || !request.Scene.IsValid || request.ShipId <= 0)
                         throw new SimLinkException(SimLinkError.BadValue, "bad visible ships request");
                     message = request;

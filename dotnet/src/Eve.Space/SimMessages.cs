@@ -163,7 +163,7 @@ public sealed record SimRemoveUnpilotedShip(ulong RequestId, SimSceneKey Scene, 
 public sealed record SimRemoveUnpilotedShipReply(ulong RequestId, SimSceneKey Scene, long ShipId, bool Removed, string? Error) : SimMessage;
 public sealed record SimRemoveSpawnedShip(ulong RequestId, int SolarSystemId, long ShipId) : SimMessage;
 public sealed record SimRemoveSpawnedShipReply(ulong RequestId, int SolarSystemId, long ShipId, bool Removed) : SimMessage;
-public sealed record SimGetVisibleShips(ulong RequestId, ulong SessionId, SimSceneKey Scene, long ShipId) : SimMessage;
+public sealed record SimGetVisibleShips(ulong RequestId, ulong SessionId, SimSceneKey Scene, long ShipId, bool SameGrid = false) : SimMessage;
 public sealed record SimGetVisibleShipsReply(ulong RequestId, IReadOnlyList<long> ShipIds) : SimMessage;
 public sealed record SimGetSceneBody(ulong RequestId, SimSceneKey Scene, long ItemId) : SimMessage;
 public sealed record SimGetSceneBodyReply(ulong RequestId, SimSceneKey Scene, long ItemId,

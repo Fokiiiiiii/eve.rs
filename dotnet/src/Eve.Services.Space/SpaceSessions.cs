@@ -603,6 +603,28 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             ? reply.ShipIds : [];
     }
 
+    public async Task<Func<ClientSession, bool>> GridRecipientsAsync(ClientSession sender, CancellationToken cancellationToken)
+    {
+        var sessionId = (ulong)sender.SessionId;
+        if (!IsInSpace(sender) || !_pilots.TryGetValue(sessionId, out var pilot) ||
+            !ReferenceEquals(pilot.Session, sender) || pilot.CharacterId != sender.CharacterId ||
+            pilot.ShipId != sender.GetInt("shipid"))
+            return static _ => false;
+        var scene = pilot.SimulationScene;
+        var reply = await _sim.GetVisibleShipsAsync(
+            new SimGetVisibleShips(NextSpawnRequest(), sessionId, scene, pilot.ShipId, SameGrid: true), cancellationToken);
+        if (!IsInSpace(sender) || !_pilots.TryGetValue(sessionId, out var current) ||
+            !ReferenceEquals(current, pilot) || current.SimulationScene != scene ||
+            current.CharacterId != sender.CharacterId || current.ShipId != sender.GetInt("shipid"))
+            return static _ => false;
+
+        var shipIds = reply.ShipIds.ToHashSet();
+        return recipient => IsInSpace(recipient) && _pilots.TryGetValue((ulong)recipient.SessionId, out var recipientPilot) &&
+            ReferenceEquals(recipientPilot.Session, recipient) && recipientPilot.CharacterId == recipient.CharacterId &&
+            recipientPilot.SimulationScene == scene && recipientPilot.ShipId == recipient.GetInt("shipid") &&
+            shipIds.Contains(recipientPilot.ShipId);
+    }
+
     /// <summary>The type of the ship the session flies in space, or null when it is not in space.</summary>
     public int? ShipTypeIdOf(ClientSession session) =>
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) ? pilot.TypeId : null;

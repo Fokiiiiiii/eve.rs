@@ -918,14 +918,23 @@ fn visible_ship_query_uses_the_bound_ballpark_and_checks_the_observer() {
     distant.ship.ship_id = own + 2;
     distant.ship.character_id += 2;
     sim.handle(Message::Enter(distant), NOON).unwrap();
-    let query =
-        |scene, ship_id| Message::GetVisibleShips { request_id: 8, session_id: SESSION, scene, ship_id };
+    let query = |scene, ship_id, same_grid| Message::GetVisibleShips {
+        request_id: 8,
+        session_id: SESSION,
+        scene,
+        ship_id,
+        same_grid,
+    };
     let answer = |ship_ids| [Message::GetVisibleShipsReply { request_id: 8, ship_ids }];
-    assert_eq!(sim.handle(query(scene, own), NOON).unwrap(), answer(vec![own]));
+    assert_eq!(sim.handle(query(scene, own, false), NOON).unwrap(), answer(vec![own]));
+    let mut grid = sim.handle(query(scene, own, true), NOON).unwrap();
+    let Message::GetVisibleShipsReply { ship_ids, .. } = &mut grid[0] else { unreachable!() };
+    ship_ids.sort_unstable();
+    assert_eq!(grid, answer(vec![own, own + 1]));
     sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
-    assert_eq!(sim.handle(query(scene, own), NOON).unwrap(), answer(vec![own, own + 1]));
-    assert_eq!(sim.handle(query(scene, own + 1), NOON).unwrap(), answer(vec![]));
-    assert_eq!(sim.handle(query(SceneKey::solar_system(SYSTEM + 1), own), NOON).unwrap(), answer(vec![]));
+    assert_eq!(sim.handle(query(scene, own, false), NOON).unwrap(), answer(vec![own, own + 1]));
+    assert_eq!(sim.handle(query(scene, own + 1, true), NOON).unwrap(), answer(vec![]));
+    assert_eq!(sim.handle(query(SceneKey::solar_system(SYSTEM + 1), own, true), NOON).unwrap(), answer(vec![]));
 }
 
 #[test]

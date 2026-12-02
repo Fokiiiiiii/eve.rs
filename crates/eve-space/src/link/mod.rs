@@ -1121,6 +1121,7 @@ pub enum Message {
         session_id: u64,
         scene: SceneKey,
         ship_id: i64,
+        same_grid: bool,
     },
     GetVisibleShipsReply {
         request_id: u64,

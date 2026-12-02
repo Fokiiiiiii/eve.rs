@@ -49,12 +49,20 @@ internal sealed partial class CharacterServicesComposition
     Eve.Services.ClientSession? FleetSessionForCharacter(long characterId) =>
         characterSessions.Of(characterId);
 
-    static bool SameFleetBubble(Eve.Services.ClientSession sender, Eve.Services.ClientSession recipient) =>
-        sender.GetInt("ballparkid") is { } bubbleId && recipient.GetInt("ballparkid") == bubbleId;
+    Task<Func<ClientSession, bool>> FleetBubbleRecipientsAsync(ClientSession sender, CancellationToken cancellationToken) =>
+        spaceSessions is { } space ? space.GridRecipientsAsync(sender, cancellationToken)
+            : Task.FromResult<Func<ClientSession, bool>>(static _ => false);
 
     internal static (int[] SkillIds, int[] Levels) FleetCommandSkills(
         SkillCatalog catalog,
         IReadOnlyList<CharacterSkill> trainedSkills)
+    {
+        var commandSkillIds = FleetCommandSkillIds(catalog);
+        var levelsBySkillId = trainedSkills.ToDictionary(skill => skill.TypeId, skill => skill.Level);
+        return (commandSkillIds, commandSkillIds.Select(skillId => levelsBySkillId.GetValueOrDefault(skillId)).ToArray());
+    }
+
+    private static int[] FleetCommandSkillIds(SkillCatalog catalog)
     {
         var commandSkillIds = catalog.Skills
             .Where(skill => skill.Name is "Leadership" or "Wing Command" or "Fleet Command")
@@ -64,16 +72,17 @@ internal sealed partial class CharacterServicesComposition
         if (commandSkillIds.Length != 3)
             throw new InvalidOperationException("The SDE fleet command skill catalog must contain Leadership, Wing Command, and Fleet Command.");
 
-        var levelsBySkillId = trainedSkills.ToDictionary(skill => skill.TypeId, skill => skill.Level);
-        return (commandSkillIds, commandSkillIds.Select(skillId => levelsBySkillId.GetValueOrDefault(skillId)).ToArray());
+        return commandSkillIds;
     }
 
-    async Task<IReadOnlyList<int>> FleetCommandSkillLevelsForCharacterAsync(
-        long characterId,
+    async Task<IReadOnlyDictionary<long, IReadOnlyList<int>>> FleetCommandSkillLevelsForMembersAsync(
+        IReadOnlyList<long> characterIds,
         CancellationToken cancellationToken)
     {
-        var trainedSkills = await skills.ForCharacterAsync(characterId, cancellationToken);
-        return FleetCommandSkills(skillCatalog, trainedSkills).Levels;
+        var commandSkillIds = FleetCommandSkillIds(skillCatalog);
+        var levels = await skills.LevelsForCharactersAsync(characterIds.ToArray(), commandSkillIds, cancellationToken);
+        return characterIds.ToDictionary(id => id, id =>
+            (IReadOnlyList<int>)commandSkillIds.Select(typeId => levels.GetValueOrDefault((id, typeId))).ToArray());
     }
 
     async Task<PyValue> FleetCompositionForMembersAsync(

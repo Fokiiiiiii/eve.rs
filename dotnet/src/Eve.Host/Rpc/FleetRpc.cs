@@ -60,13 +60,13 @@ internal sealed partial class CharacterServicesComposition
                         FleetAdvertLeaderProfileForAsync, cancellationToken),
                 sessionForCharacter: FleetSessionForCharacter,
                 compositionForMembers: FleetCompositionForMembersAsync,
-                sameBubble: SameFleetBubble,
-                memberSkillsForCharacter: FleetCommandSkillLevelsForCharacterAsync,
+                bubbleRecipients: FleetBubbleRecipientsAsync,
+                memberSkillsForMembers: FleetCommandSkillLevelsForMembersAsync,
                 broadcastRateLimiter: broadcastRateLimiter),
             new Eve.Services.Space.FleetManagerService(
                 fleetStore,
                 sessionOf: FleetSessionForCharacter,
-                sameBubble: SameFleetBubble,
+                bubbleRecipients: FleetBubbleRecipientsAsync,
                 nowUnixMs: now,
                 broadcastRateLimiter: broadcastRateLimiter),
             new Eve.Services.Space.FleetProxyService(

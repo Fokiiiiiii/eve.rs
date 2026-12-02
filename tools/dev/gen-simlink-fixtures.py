@@ -518,7 +518,8 @@ def build(m):
         error = m.get("error")
         return frame(k, u64(m["requestId"]) + bytes([0 if error is None else 1]) + s(error or ""))
     if k == "GetVisibleShips":
-        return frame(k, u64(m["requestId"]) + u64(m["sessionId"]) + scene_key(m) + i64(m["shipId"]))
+        return frame(k, u64(m["requestId"]) + u64(m["sessionId"]) + scene_key(m) + i64(m["shipId"]) +
+                     bytes([m.get("sameGrid", False)]))
     if k == "GetVisibleShipsReply":
         return frame(k, u64(m["requestId"]) + struct.pack("<I", len(m["shipIds"])) + b"".join(map(i64, m["shipIds"])))
     if k == "GetSceneBody":
@@ -950,6 +951,8 @@ valid = [
     {"name": "hello ack", "kind": "HelloAck", "version": 112, "pollHz": 4},
     {"name": "read visible ships in a private scene", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
      "scene": {"locationId": 30000142, "instanceId": "171", "roomIndex": 2}, "shipId": "400000001"},
+    {"name": "read ships on the same grid", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
+     "scene": {"locationId": 30000142, "instanceId": "171", "roomIndex": 2}, "shipId": "400000001", "sameGrid": True},
     {"name": "visible ships in the ballpark", "kind": "GetVisibleShipsReply", "requestId": "52",
      "shipIds": ["400000001", "400000004"]},
     {"name": "active Crimewatch flag", "kind": "CrimewatchFlagActive", "sessionId": "1001",

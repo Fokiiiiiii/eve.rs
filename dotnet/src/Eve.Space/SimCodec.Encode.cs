@@ -1153,6 +1153,7 @@ private static void WriteStructureDamageCorrelation(
                 if (m.RequestId == 0 || m.SessionId == 0 || !m.Scene.IsValid || m.ShipId <= 0)
                     throw new ArgumentException("Invalid visible ships request.", nameof(message));
                 w.U8(Kind.GetVisibleShips); w.U64(m.RequestId); w.U64(m.SessionId); WriteSceneKey(w, m.Scene); w.I64(m.ShipId);
+                w.U8(m.SameGrid ? (byte)1 : (byte)0);
                 break;
             case SimGetVisibleShipsReply m:
                 if (m.RequestId == 0 || m.ShipIds.Any(ship => ship <= 0))

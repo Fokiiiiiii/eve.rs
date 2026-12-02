@@ -1307,6 +1307,7 @@ fn message_of(case: &Value) -> Message {
             session_id: number("sessionId"),
             scene: scene_key(&case["scene"]),
             ship_id: wide(case, "shipId"),
+            same_grid: case["sameGrid"].as_bool().unwrap_or_default(),
         },
         "GetVisibleShipsReply" => Message::GetVisibleShipsReply {
             request_id: number("requestId"),
@@ -2444,7 +2445,7 @@ fn visible_ship_frames_match_shared_fixtures() {
         .iter()
         .filter(|case| matches!(case["kind"].as_str(), Some("GetVisibleShips" | "GetVisibleShipsReply")))
         .collect();
-    assert_eq!(cases.len(), 2);
+    assert_eq!(cases.len(), 3);
     for case in cases {
         let expected = hex(case["hex"].as_str().unwrap());
         let message = message_of(case);

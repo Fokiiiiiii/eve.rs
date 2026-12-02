@@ -25,7 +25,21 @@
     "roomIndex": 2
    },
    "shipId": "400000001",
-   "hex": "29000000c53400000000000000e9030000000000000ec4c901ab00000000000000020000000184d71700000000"
+   "hex": "2a000000c53400000000000000e9030000000000000ec4c901ab00000000000000020000000184d7170000000000"
+  },
+  {
+   "name": "read ships on the same grid",
+   "kind": "GetVisibleShips",
+   "requestId": "52",
+   "sessionId": "1001",
+   "scene": {
+    "locationId": 30000142,
+    "instanceId": "171",
+    "roomIndex": 2
+   },
+   "shipId": "400000001",
+   "sameGrid": true,
+   "hex": "2a000000c53400000000000000e9030000000000000ec4c901ab00000000000000020000000184d7170000000001"
   },
   {
    "name": "visible ships in the ballpark",

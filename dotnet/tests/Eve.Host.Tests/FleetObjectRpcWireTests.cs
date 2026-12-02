@@ -158,9 +158,14 @@ public partial class HostServerTests
         await using var dataSource = new NpgsqlDataSourceBuilder(
             "Host=127.0.0.1;Port=1;Database=eve;Username=postgres").Build();
         var connected = new Dictionary<long, ClientSession>();
+        var skillReads = new List<long>();
         var fleet = new FleetObjectService(new FleetStore(dataSource), () => FixedNowMs,
             sessionForCharacter: id => connected.GetValueOrDefault(id),
-            memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([0, 0, 0]));
+            memberSkillsForCharacter: (id, _) =>
+            {
+                skillReads.Add(id);
+                return Task.FromResult<IReadOnlyList<int>>([0, 0, 0]);
+            });
         var leader = new FleetMemberSnapshot(leaderId, FleetStore.NoUnit, FleetStore.NoUnit,
             FleetStore.Leader, FleetStore.CreatorJob);
         var member = new FleetMemberSnapshot(memberId, FleetStore.NoUnit, FleetStore.NoUnit,
@@ -217,6 +222,7 @@ public partial class HostServerTests
         }
 
         var join = await Call("Join");
+        Assert.Equal([memberId], skillReads);
         Assert.Same(PyNone.Instance, join.Result);
         var joined = Assert.Single(join.Notifications);
         Assert.Equal(("OnFleetJoin", "fleetid"), (joined.Name, joined.IdType));
@@ -344,7 +350,7 @@ public partial class HostServerTests
                         before, kickAfter, call.Cancellation);
                     break;
                 case "Broadcast":
-                    fleet.PublishBroadcast(call, before);
+                    await fleet.PublishBroadcastAsync(call, before);
                     break;
                 case "Structure":
                     fleet.NotifyFleetMembers(before, call.Session, "OnFleetWingAdded", new PyLong(101));
@@ -431,9 +437,15 @@ public partial class HostServerTests
         await using var dataSource = new NpgsqlDataSourceBuilder(
             "Host=127.0.0.1;Port=1;Database=eve;Username=postgres").Build();
         var connected = new Dictionary<long, ClientSession>();
+        var memberOnGrid = true;
+        var gridReads = 0;
         var fleet = new FleetObjectService(new FleetStore(dataSource), () => FixedNowMs,
             sessionForCharacter: id => connected.GetValueOrDefault(id),
-            sameBubble: (_, _) => true);
+            bubbleRecipients: (sender, _) =>
+            {
+                gridReads++;
+                return Task.FromResult<Func<ClientSession, bool>>(recipient => recipient == sender || memberOnGrid);
+            });
         var snapshot = new FleetSnapshot(fleetId, 201,
             [
                 new FleetMemberSnapshot(leaderId, FleetStore.NoUnit, FleetStore.NoUnit,
@@ -453,7 +465,6 @@ public partial class HostServerTests
             session.CharacterId = characterId;
             session.Set("charid", new PyLong(characterId));
             session.Set("solarsystemid2", new PyLong(solarSystemId));
-            session.Set("ballparkid", new PyLong(77));
             connected[characterId] = session;
         });
 
@@ -517,6 +528,10 @@ public partial class HostServerTests
             Assert.Equal(sentBroadcast.Args, receivedBroadcast.Args);
         }
 
+        memberOnGrid = false;
+        var (afterWarp, _) = await Call("Broadcast", new PyStr("HealArmor"), new PyInt(3), new PyLong(600_001));
+        Assert.Single(afterWarp);
+        Assert.Equal(6, gridReads);
         var (topology, topologyResult) = await Call("Structure");
         Assert.Same(PyNone.Instance, topologyResult);
         Assert.Equal(new[]

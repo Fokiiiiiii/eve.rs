@@ -4951,6 +4951,50 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Fleet_free_move_round_trips_the_client_options_object_and_notifies_other_members()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var leaderId = Random.Shared.NextInt64(8_000_000_000_000, 8_999_999_999_999);
+        var memberId = leaderId + 1;
+        var leader = new ClientSession(new Sink()) { CharacterId = leaderId };
+        var member = new ClientSession(new Sink()) { CharacterId = memberId };
+        var store = rig.FleetStore;
+        var fleetId = await store.CreateAsync(leaderId);
+        var fleet = new FleetObjectService(store, () => Rig.ClockMs,
+            sessionForCharacter: id => id == memberId ? member : null,
+            memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([0, 0, 0]));
+
+        try
+        {
+            Assert.True(await store.InviteAsync(fleetId, leaderId, memberId, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+            Assert.NotNull(await store.JoinAsync(fleetId, memberId));
+            async Task<PyObject> OptionsAsync()
+            {
+                var init = Assert.IsType<PyObject>(await FleetObjectCallAsync(fleet, fleetId, leader, "GetInitState", []));
+                return Assert.IsType<PyObject>(Field(init, "options"));
+            }
+            static PyValue Field(PyObject value, string key) =>
+                Assert.IsType<PyDict>(value.Args).Entries.Single(entry => JsSemantics.StringValue(entry.Key) == key).Value;
+
+            foreach (var enabled in new[] { true, false })
+            {
+                var options = await OptionsAsync();
+                var value = enabled ? PyBool.True : PyBool.False;
+                var args = Assert.IsType<PyDict>(options.Args).Entries.Select(entry =>
+                    JsSemantics.StringValue(entry.Key) == "isFreeMove" ? new(entry.Key, value) : entry).ToArray();
+                await FleetObjectCallAsync(fleet, fleetId, leader, "SetOptions", [new PyObject(options.Name, new PyDict(args))]);
+                var changed = Assert.Single(Events.Of(member), item => item.Name == "OnFleetOptionsChanged");
+                Assert.Equal(value, Field(Assert.IsType<PyObject>(changed.Args[1]), "isFreeMove"));
+                Assert.Equal(value, Field(await OptionsAsync(), "isFreeMove"));
+            }
+        }
+        finally
+        {
+            await store.DisbandAsync(fleetId, leaderId);
+        }
+    }
+
+    [PgFact]
     public async Task Fleet_max_member_count_wire_limits_joins_and_init_state_tracks_members()
     {
         await using var rig = await Rig.CreateAsync();
@@ -4960,9 +5004,19 @@ public class SpaceServiceTests
         var fleetId = await store.CreateAsync(leader.CharacterId);
         var memberOne = Random.Shared.NextInt64(8_000_000_000_000, 9_000_000_000_000);
         var memberTwo = memberOne + 1;
+        var skillReads = 0;
         var fleet = new Eve.Services.Space.FleetObjectService(
             store, () => Rig.ClockMs,
-            memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([4, 0, 2]));
+            memberSkillsForMembers: (ids, _) =>
+            {
+                skillReads++;
+                Assert.Equal([leader.CharacterId, memberOne], ids);
+                return Task.FromResult<IReadOnlyDictionary<long, IReadOnlyList<int>>>(new Dictionary<long, IReadOnlyList<int>>
+                {
+                    [leader.CharacterId] = [4, 0, 2],
+                    [memberOne] = [0, 1, 3]
+                });
+            });
 
         try
         {
@@ -4993,6 +5047,7 @@ public class SpaceServiceTests
 
             var initState = Assert.IsType<PyObject>(await FleetObjectCallAsync(
                 fleet, fleetId, session, "GetInitState", []));
+            Assert.Equal(1, skillReads);
             Assert.Equal(new PyStr("util.KeyVal"), initState.Name);
             var fields = Assert.IsType<PyDict>(initState.Args).Entries
                 .ToDictionary(entry => JsSemantics.StringValue(entry.Key)!, entry => entry.Value);
@@ -5004,6 +5059,10 @@ public class SpaceServiceTests
             var leaderFields = Assert.IsType<PyDict>(leaderState.Args).Entries
                 .ToDictionary(entry => JsSemantics.StringValue(entry.Key)!, entry => entry.Value);
             Assert.Equal([4, 0, 2], Assert.IsType<PyList>(leaderFields["skills"]).Items.Cast<PyInt>().Select(level => level.Value));
+            var memberState = Assert.IsType<PyObject>(members.Entries.Single(entry => entry.Key == new PyLong(memberOne)).Value);
+            var memberFields = Assert.IsType<PyDict>(memberState.Args).Entries
+                .ToDictionary(entry => JsSemantics.StringValue(entry.Key)!, entry => entry.Value);
+            Assert.Equal([0, 1, 3], Assert.IsType<PyList>(memberFields["skills"]).Items.Cast<PyInt>().Select(level => level.Value));
 
             Assert.Equal(PyNone.Instance, await FleetObjectCallAsync(
                 fleet, fleetId, session, "UpdateMemberInfo", [new PyInt(587)]));

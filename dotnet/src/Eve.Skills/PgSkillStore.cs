@@ -323,6 +323,23 @@ public sealed class PgSkillStore
         return list;
     }
 
+    public async Task<Dictionary<(long CharacterId, int TypeId), int>> LevelsForCharactersAsync(
+        long[] characterIds, int[] typeIds, CancellationToken cancellationToken)
+    {
+        var levels = new Dictionary<(long, int), int>();
+        if (characterIds.Length == 0 || typeIds.Length == 0) return levels;
+        await using var command = _source.CreateCommand($"""
+            SELECT character_id, type_id, level FROM {_schema}.character_skills
+            WHERE character_id = ANY($1) AND type_id = ANY($2)
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = characterIds });
+        command.Parameters.Add(new NpgsqlParameter { Value = typeIds });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            levels.Add((reader.GetInt64(0), reader.GetInt32(1)), reader.GetInt16(2));
+        return levels;
+    }
+
     /// <summary>
     /// Removes what the skills keep about a character (its skills, queue, history, point changes and boosters), inside the caller's
     /// transaction. Used when the character is deleted.

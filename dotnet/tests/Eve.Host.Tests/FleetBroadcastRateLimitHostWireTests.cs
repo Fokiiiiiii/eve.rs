@@ -37,6 +37,8 @@ public partial class HostServerTests
             var connected = new ConcurrentDictionary<long, ClientSession>();
             var opened = 0;
             var now = FixedNowMs;
+            var memberOnGrid = true;
+            var gridReads = 0;
             var broadcastRateLimiter = new FleetBroadcastRateLimiter();
             var fleetObject = new FleetObjectService(store, () => now,
                 sessionForCharacter: id => connected.GetValueOrDefault(id),
@@ -44,7 +46,12 @@ public partial class HostServerTests
                 broadcastRateLimiter: broadcastRateLimiter);
             var fleetManager = new FleetManagerService(store,
                 sessionOf: id => connected.GetValueOrDefault(id),
-                sameBubble: (_, _) => true,
+                bubbleRecipients: (sender, _) =>
+                {
+                    gridReads++;
+                    var includeMember = memberOnGrid;
+                    return Task.FromResult<Func<ClientSession, bool>>(recipient => recipient == sender || includeMember);
+                },
                 nowUnixMs: () => now,
                 broadcastRateLimiter: broadcastRateLimiter);
             Start(configure: registry =>
@@ -57,7 +64,6 @@ public partial class HostServerTests
                 session.CharacterId = characterId;
                 session.Set("charid", new PyLong(characterId));
                 session.Set("solarsystemid2", new PyLong(solarSystemId));
-                session.Set("ballparkid", new PyLong(77));
                 connected[characterId] = session;
             });
 
@@ -138,6 +144,20 @@ public partial class HostServerTests
             var sameAllowed = await Call("fleetMgr", "BroadcastToSystem", BroadcastArgs("NeedBackup"));
             Assert.Equal("OnFleetBroadcast", Assert.Single(sameAllowed.Notifications).Name);
             await AssertMemberBroadcastAsync("NeedBackup");
+
+            now += 2_000;
+            var sameGrid = await Call("fleetMgr", "BroadcastToBubble", BroadcastArgs("HealArmor"));
+            Assert.Equal("OnFleetBroadcast", Assert.Single(sameGrid.Notifications).Name);
+            await AssertMemberBroadcastAsync("HealArmor");
+
+            memberOnGrid = false;
+            now += 2_000;
+            var otherGrid = await Call("fleetMgr", "BroadcastToBubble", BroadcastArgs("HealArmor"));
+            Assert.Equal("OnFleetBroadcast", Assert.Single(otherGrid.Notifications).Name);
+            now += 2_000;
+            _ = await Call("fleetMgr", "BroadcastToSystem", BroadcastArgs("HealShield"));
+            await AssertMemberBroadcastAsync("HealShield");
+            Assert.Equal(2, gridReads);
         }
         finally
         {

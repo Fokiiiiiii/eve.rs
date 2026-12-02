@@ -1067,7 +1067,8 @@ impl Message {
                 if request_id == 0 || session_id == 0 || !scene.is_valid() || ship_id <= 0 {
                     return Err(DecodeError::BadValue("visible ships request"));
                 }
-                Message::GetVisibleShips { request_id, session_id, scene, ship_id }
+                let same_grid = read_flag(&mut r, "same grid")?;
+                Message::GetVisibleShips { request_id, session_id, scene, ship_id, same_grid }
             }
             kind::GET_VISIBLE_SHIPS_REPLY => {
                 let request_id = r.u64()?;

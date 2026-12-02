@@ -54,6 +54,22 @@ public class SkillStoreTests
     }
 
     [PgFact]
+    public async Task Batch_level_read_returns_only_the_requested_characters_and_types()
+    {
+        await using var s = await PgSchema.CreateAsync();
+        await s.GrantAsync(1, [new(3300, 4, 45255), new(3301, 1, 250)]);
+        await s.GrantAsync(2, [new(3300, 2, 1415), new(3302, 1, 250)]);
+        await s.GrantAsync(3, [new(3300, 1, 250)]);
+
+        var levels = await s.Store.LevelsForCharactersAsync([1, 2, 4], [3300, 3301], CancellationToken.None);
+
+        Assert.Equal(3, levels.Count);
+        Assert.Equal(4, levels[(1, 3300)]);
+        Assert.Equal(1, levels[(1, 3301)]);
+        Assert.Equal(2, levels[(2, 3300)]);
+    }
+
+    [PgFact]
     public async Task A_grant_that_is_rolled_back_leaves_nothing()
     {
         await using var s = await PgSchema.CreateAsync();

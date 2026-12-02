@@ -1752,6 +1752,7 @@ impl Message {
                 out.extend_from_slice(&structure.planet_id.to_le_bytes());
                 put_structure_modules(&mut out, &structure.modules);
                 out.extend_from_slice(&structure.closest_moon_id.to_le_bytes());
+                out.extend_from_slice(&structure.jump_bridge_destination.to_le_bytes());
             }
             Self::PlaceWormhole(wormhole) => {
                 out.extend_from_slice(&wormhole.wormhole_id.to_le_bytes());

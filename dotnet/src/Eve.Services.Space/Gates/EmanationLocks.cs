@@ -19,12 +19,11 @@ public sealed class EmanationLocks
     private readonly ConcurrentDictionary<long, Lock> _locks = new();
 
     /// <summary>Records an entry into a restricted system through <paramref name="gateId"/> (the arrival gate). Other systems have no lock.</summary>
-    public void Entered(long characterId, int solarSystemId, long gateId, long nowMs)
+    public Lock? Entered(long characterId, int solarSystemId, long gateId, long nowMs)
     {
-        if (RestrictedSystems.Contains(solarSystemId))
-        {
-            _locks[characterId] = new Lock(solarSystemId, gateId, nowMs + DurationMs);
-        }
+        if (!RestrictedSystems.Contains(solarSystemId))
+            return null;
+        return _locks[characterId] = new Lock(solarSystemId, gateId, nowMs + DurationMs);
     }
 
     /// <summary>The character's lock in this system while it runs, or null.</summary>
@@ -32,13 +31,8 @@ public sealed class EmanationLocks
         _locks.TryGetValue(characterId, out var locked) && locked.SolarSystemId == solarSystemId && locked.ExpiresMs > nowMs ? locked : null;
 
     /// <summary>Clears the lock when the character leaves the restricted system (the client's text: "The lock is removed after exiting Zarzakh.").</summary>
-    public void Left(long characterId, int solarSystemId)
-    {
-        if (RestrictedSystems.Contains(solarSystemId))
-        {
-            _locks.TryRemove(characterId, out _);
-        }
-    }
+    public Lock? Left(long characterId, int solarSystemId) =>
+        RestrictedSystems.Contains(solarSystemId) && _locks.TryRemove(characterId, out var locked) ? locked : null;
 
     /// <summary>Whether the character may leave the system through this gate: no lock runs there, or the lock names this gate.</summary>
     public bool MayLeave(long characterId, int solarSystemId, long gateId, long nowMs) =>

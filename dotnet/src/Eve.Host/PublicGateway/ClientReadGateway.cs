@@ -28,7 +28,7 @@ internal static class ClientReadGateway
                 ? new GatewayAnswer(400, "no active character", StructurePaintworkGetResponse, [])
                 : new GatewayAnswer(404, "paintwork not found", StructurePaintworkGetResponse, [])),
             [ShipEntitlementGetAllRequest] = CharacterEmpty(ShipEntitlementGetAllResponse),
-            // These services have no authoritative progress, rewards, goals, activities or gate locks in this Host.
+            // These services have no authoritative progress, rewards, goals or activities in this Host.
             ["eve_public.achievement.category.api.GetRequest"] = CharacterEmpty("eve_public.achievement.category.api.GetResponse"),
             ["eve_public.achievement.reward.api.GetUnclaimedRequest"] = CharacterEmpty("eve_public.achievement.reward.api.GetUnclaimedResponse"),
             ["eve_public.corporationgoal.api.GetMineWithRewardsRequest"] = CharacterEmpty("eve_public.corporationgoal.api.GetMineWithRewardsResponse"),
@@ -37,7 +37,6 @@ internal static class ClientReadGateway
             ["eve_public.pirate.suppression.api.GetStageThresholdsRequest"] = StageThresholds("eve_public.pirate.suppression.api.GetStageThresholdsResponse"),
             ["eve_public.pirate.corruption.api.GetStageThresholdsRequest"] = StageThresholds("eve_public.pirate.corruption.api.GetStageThresholdsResponse"),
             ["eve_public.sovereignty.mercenaryden.activity.api.GetAllRequest"] = CharacterEmpty("eve_public.sovereignty.mercenaryden.activity.api.GetAllResponse"),
-            ["eve_public.stargate.lock.api.GetRestrictedSystemsRequest"] = CharacterEmpty("eve_public.stargate.lock.api.GetRestrictedSystemsResponse"),
             // The client reads a missing character score as no progress, so an unrecorded score is 404 rather than an unregistered request.
             ["eve_public.achievement.showcase.api.GetCharacterScoreRequest"] = (_, _) => Task.FromResult(
                 new GatewayAnswer(404, "character score not found", "eve_public.achievement.showcase.api.GetCharacterScoreResponse", [])),

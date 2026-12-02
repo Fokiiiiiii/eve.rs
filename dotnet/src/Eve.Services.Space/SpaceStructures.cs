@@ -100,7 +100,7 @@ public sealed class SpaceStructures
 
     /// <summary>
     /// A structure that was just anchored is put in space when a pilot is in its system (a system without pilots gets it on entry, <see cref="RestoreAsync"/>).
-    /// The simulation ignores a second placement of the same id.
+    /// Repeating a placement refreshes the jump bridge destination without rebuilding the body.
     /// </summary>
     public async Task PlaceAsync(long structureId, CancellationToken cancellationToken = default)
     {
@@ -218,7 +218,10 @@ public sealed class SpaceStructures
                 ? new StructureTimerInfo(snapshot.StateStartedMs, snapshot.StateEndsMs, snapshot.TimerPausedMs)
                 : null),
             Modules: moonMining.Modules,
-            ClosestMoonId: moonMining.ClosestMoonId);
+            ClosestMoonId: moonMining.ClosestMoonId,
+            JumpBridgeDestination: record.TypeId == StructureStore.AnsiblexJumpBridgeTypeId
+                ? StructureStore.JumpBridgeDestination(record.Doc)
+                : 0);
     }
 
     /// <summary>The slim state the client shows: the state, the upkeep and the timer when one runs (repair and unanchoring are not sent yet).</summary>

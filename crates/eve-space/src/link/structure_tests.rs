@@ -21,6 +21,7 @@ fn ess(owner_id: i64) -> Message {
         planet_id: 0,
         modules: Vec::new(),
         closest_moon_id: 0,
+        jump_bridge_destination: 0,
     }))
 }
 

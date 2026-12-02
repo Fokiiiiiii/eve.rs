@@ -27,6 +27,7 @@ fn messages() -> [Message; 6] {
             planet_id: 0,
             modules: vec![module.clone()],
             closest_moon_id: moon_id,
+            jump_bridge_destination: 0,
         })),
         Message::SetStructureMoonMiningState {
             solar_system_id: 30_000_001,

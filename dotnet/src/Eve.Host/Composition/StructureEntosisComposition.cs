@@ -1,3 +1,4 @@
+using Eve.Services;
 using Eve.Services.Space;
 using Eve.Services.Space.Entosis;
 
@@ -13,7 +14,8 @@ internal sealed partial class CharacterServicesComposition
 
     /// </summary>
     private Task<bool> EntosisHubDestroyedAsync(Eve.Services.Space.Entosis.EntosisDestroyedHub hub, CancellationToken cancellationToken) =>
-        sovWriteOperations.DestroyLostHubAsync(hub.SolarSystemId, hub.HubId, hub.DefenderAllianceId, cancellationToken);
+        sovWriteOperations.DestroyLostHubAsync(hub.SolarSystemId, hub.HubId, hub.DefenderAllianceId,
+            Py.FileTimeFromUnixMs(now()), cancellationToken);
 
 
     private async Task<int> EntosisConstellationOfAsync(int solarSystemId, CancellationToken cancellationToken)

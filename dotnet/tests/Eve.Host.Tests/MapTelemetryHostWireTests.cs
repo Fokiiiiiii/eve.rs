@@ -15,6 +15,38 @@ namespace Eve.Host.Tests;
 public sealed partial class CharacterHostTests
 {
     [PgFact]
+    public async Task Cross_system_clone_jump_adds_a_visit_without_adding_a_stargate_jump()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var account = await rig.CreateAccountAsync();
+        var character = await rig.CreateCharacterAsync();
+        var capsule = await GiveItemAsync(rig, character, CharacterShips.CapsuleTypeId, rig.Station, 4, singleton: true);
+        await SetShipAsync(rig, character, capsule);
+        await FundAsync(rig, character, 1_000_000m);
+
+        var session = new ClientSession(new RecordingPacketSink()) { SessionId = 55_001, ClientId = 55_002, UserId = account };
+        var characters = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("charUnboundMgr"));
+        Assert.IsType<PyNone>(await CallAsync(characters, "SelectCharacterID", session, new PyLong(character)));
+        var origin = session.GetInt("solarsystemid2");
+        Assert.NotNull(origin);
+        var stations = await Eve.Universe.StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var destination = stations.All.OrderBy(station => station.Id).First(station => station.SolarSystemId != origin);
+        var target = await rig.AddCloneAsync(character, destination.Id, "station", "Map test clone", []);
+        var clones = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
+        Assert.IsType<PyNone>(await BoundAsync(clones, session, "CloneJump",
+            new PyLong(destination.Id), new PyLong(target), new PyReal(900_000), PyBool.False));
+
+        var map = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("map"));
+        var visits = Assert.IsType<PyList>(Field(await CallAsync(map, "GetSolarSystemVisits", session), "lines"));
+        Assert.Contains(visits.Items, row => row is PyTuple tuple &&
+            tuple.Items[1].Equals(new PyInt(destination.SolarSystemId)) && tuple.Items[2].Equals(new PyInt(1)));
+
+        var response = Assert.IsType<PyObject>(await CallAsync(map, "GetHistory", session, new PyInt(1), new PyInt(1)));
+        var payload = Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(response.Args).Items[1]);
+        Assert.Empty(Assert.IsType<PyList>(Field(Assert.IsType<PyObject>(payload.Decoded), "lines")).Items);
+    }
+
+    [PgFact]
     public async Task Visited_systems_survive_logoff_and_only_the_deleted_characters_history_is_purged()
     {
         var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL")!;

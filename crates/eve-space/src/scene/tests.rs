@@ -3815,6 +3815,7 @@ pub(crate) fn structure_placement(scene: &Scene, at: i64) -> crate::link::Struct
         planet_id: 0,
         modules: Vec::new(),
         closest_moon_id: 0,
+        jump_bridge_destination: 0,
         vitals: crate::health::Vitals {
             shield_capacity: 1_000.0,
             armor_hp: 500.0,
@@ -3936,6 +3937,36 @@ fn a_pilot_who_comes_in_gets_structures_placed_while_it_was_away_in_set_state() 
     let bound = scene.bind(SESSION, NOON);
     assert!(state_contains_slim_id(&baseline, STATION), "the baseline state carries its station slim");
     assert!(state_contains_slim_id(&bound, STRUCTURE), "the bound state carries the added structure slim");
+}
+
+#[test]
+fn ansiblex_slim_identifies_the_next_system_on_placement_and_refresh() {
+    let mut scene = scene();
+    scene.bind(SESSION, NOON);
+    let mut gate = structure_placement(&scene, NOON);
+    gate.type_id = 35_841;
+    gate.group_id = 1_408;
+    gate.jump_bridge_destination = 30_100_034;
+    let placed = scene.place_structure(gate.clone(), NOON);
+    assert_eq!(action_names(&placed[0]), ["AddBalls2"]);
+    let initial = format!("{:?}", placed[0]);
+    assert!(initial.contains("targetSolarsystemID") && initial.contains("30100034"), "{initial}");
+
+    assert!(scene.place_structure(gate.clone(), NOON + SECOND).is_empty());
+    gate.jump_bridge_destination = 30_100_035;
+    let changed = scene.place_structure(gate.clone(), NOON + 2 * SECOND);
+    assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
+    let relinked = format!("{:?}", changed[0]);
+    assert!(relinked.contains("targetSolarsystemID") && relinked.contains("30100035"), "{relinked}");
+
+    gate.jump_bridge_destination = 0;
+    let changed = scene.place_structure(gate, NOON + 3 * SECOND);
+    assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
+    let unlinked = format!("{:?}", changed[0]);
+    assert!(unlinked.contains("targetSolarsystemID"), "{unlinked}");
+    let index = scene.structure_index(STRUCTURE).unwrap();
+    assert!(crate::slim::body_entries(&scene.system, &scene.system.bodies[index])
+        .contains(&("targetSolarsystemID", eve_marshal::Value::None)));
 }
 
 #[test]

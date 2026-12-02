@@ -1833,6 +1833,7 @@ fn message_of(case: &Value) -> Message {
             status: status_of(&case["status"]),
             modules: structure_modules(case),
             closest_moon_id: wide(case, "closestMoonId"),
+            jump_bridge_destination: case["jumpBridgeDestination"].as_i64().unwrap_or(0) as i32,
         })),
         "StructureDamaged" => Message::StructureDamaged {
             structure_id: wide(case, "structureId"),

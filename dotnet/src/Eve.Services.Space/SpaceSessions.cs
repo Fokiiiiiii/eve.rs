@@ -383,6 +383,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     /// <summary>A ship has come into the scene of a solar system (an undock, a jump): what lies there that the simulation does not have yet can be put in it.</summary>
     public event Action<int>? SystemEntered;
+    public event Action<long, int, int>? StargateTraversed;
+    public event Action<long, Gates.EmanationLocks.Lock, bool>? EmanationLockChanged;
 
     public Action<ClientSession, long, long>? DockedLocationChanged { get; set; }
 

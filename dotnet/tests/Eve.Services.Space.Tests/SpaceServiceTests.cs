@@ -3726,6 +3726,37 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task An_emanation_lock_is_published_on_arrival_and_refuses_a_different_exit_with_the_client_error()
+    {
+        using var timers = CooldownElapsedTimers();
+        var (rig, character, session) = await DockedAsync(localTimers: timers);
+        await using var _ = rig;
+        await InSpaceAsync(rig, session);
+        var oid = await rig.BindBeyonceAsync(session);
+        var from = (int)session.GetInt("solarsystemid2")!.Value;
+        const int restrictedSystem = 30_100_000;
+        rig.Sim.JumpAnswer = new CommandReply(true, 0, null, null, restrictedSystem, 0);
+        var notice = new TaskCompletionSource<(long Character, Eve.Services.Space.Gates.EmanationLocks.Lock Lock, bool Activated)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Space.EmanationLockChanged += (id, gateLock, activated) => notice.TrySetResult((id, gateLock, activated));
+
+        AssertJumpReturnsNone(await JumpAsync(rig, session, oid, character.ShipId));
+        Assert.Null(rig.Space.ActiveEmanationLock(session));
+        Assert.False(notice.Task.IsCompleted);
+        rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, Gate, restrictedSystem, NextGate));
+        var arrival = await notice.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(character.CharacterId, arrival.Character);
+        Assert.True(arrival.Activated);
+        Assert.Equal(NextGate, arrival.Lock.GateId);
+        Assert.Equal(arrival.Lock, rig.Space.ActiveEmanationLock(session));
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Space.JumpAsync(session, Gate, NextGate, character.ShipId, null, CancellationToken.None));
+        Assert.Equal("CantJumpEmanationLockedToAnotherGate", error.Error.UserErrorMessage);
+        Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.Jump);
+    }
+
+    [PgFact]
     public async Task A_gate_toll_is_charged_once_when_the_jump_is_taken_and_refused_when_the_wallet_cannot_pay_or_the_simulation_refuses()
     {
         using var timers = CooldownElapsedTimers();
@@ -3781,6 +3812,8 @@ public class SpaceServiceTests
         var from = (int)session.GetInt("solarsystemid2")!.Value;
         var inspections = new List<(long Character, long Ship, int System)>();
         var criminalEntries = new List<(long Character, long System, double Security)>();
+        var stargateTraversals = new List<(long Character, int From, int To)>();
+        rig.Space.StargateTraversed += (id, origin, destination) => stargateTraversals.Add((id, origin, destination));
         rig.Space.ApplyContrabandPenaltyAsync = (characterId, shipId, systemId, _) =>
         {
             inspections.Add((characterId, shipId, systemId));
@@ -3799,12 +3832,14 @@ public class SpaceServiceTests
         rig.Sim.JumpAnswer = new CommandReply(true, 0, null, null, NextSystem, 0);
         AssertJumpReturnsNone(await JumpAsync(rig, session, oid, character.ShipId));
         Assert.Empty(inspections);
+        Assert.Empty(stargateTraversals);
         Assert.Equal(from, session.GetInt("solarsystemid2"));
 
         rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, Gate, NextSystem, NextGate));
           await Rig.UntilAsync(() => session.GetInt("solarsystemid2") == NextSystem && inspections.Count == 1 && criminalEntries.Count == 1);
 
         Assert.Equal([(character.CharacterId, character.ShipId, NextSystem)], inspections);
+        Assert.Equal([(character.CharacterId, from, NextSystem)], stargateTraversals);
           Assert.Equal([(character.CharacterId, (long)NextSystem, 1.0)], criminalEntries);
     }
 

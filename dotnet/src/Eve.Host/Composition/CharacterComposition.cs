@@ -396,6 +396,8 @@ internal sealed partial class CharacterServicesComposition
         if (spaceSessions is not null)
             characterEntryHooks.Add(spaceSessions);
         mapTelemetry = new MapTelemetry(mailCache, now, message => Console.Error.WriteLine($"eve-host: {message}"));
+        if (spaceSessions is not null)
+            spaceSessions.StargateTraversed += mapTelemetry.RecordJump;
         characterEntryHooks.Add(mapTelemetry);
         characterEntryHooks.Add(new SkillsLoginHook(training, skillCatalog, characterSessions, announcer, now));
         characterEntryHooks.Add(MilestoneManager);

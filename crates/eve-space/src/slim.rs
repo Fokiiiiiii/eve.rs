@@ -160,8 +160,9 @@ fn wormhole_fields(body: &Body, entries: &mut Entries) {
 
 /// `(start, end, paused)`, its unanchoring time and whether it is repaired.
 fn structure_fields(body: &Body, entries: &mut Entries) {
-    let Detail::Structure { corporation_id, alliance_id, status, planet_id, modules, closest_moon_id } =
-        &body.detail
+    let Detail::Structure {
+        corporation_id, alliance_id, status, planet_id, modules, closest_moon_id, jump_bridge_destination,
+    } = &body.detail
     else {
         return;
     };
@@ -191,6 +192,9 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
     entries.push(("repairing", status.repairing.map_or(Value::None, Value::Bool)));
     if body.group_id == 1_406 {
         entries.push(("closestMoonID", optional_id(*closest_moon_id)));
+    }
+    if body.group_id == 1_408 {
+        entries.push(("targetSolarsystemID", optional_id(i64::from(*jump_bridge_destination))));
     }
 }
 

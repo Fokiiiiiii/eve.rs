@@ -254,7 +254,6 @@ public sealed class PublicGatewayTests
     [InlineData("eve_public.achievement.reward.api.GetUnclaimedRequest", "eve_public.achievement.reward.api.GetUnclaimedResponse")]
     [InlineData("eve_public.corporationgoal.api.GetMineWithRewardsRequest", "eve_public.corporationgoal.api.GetMineWithRewardsResponse")]
     [InlineData("eve_public.sovereignty.mercenaryden.activity.api.GetAllRequest", "eve_public.sovereignty.mercenaryden.activity.api.GetAllResponse")]
-    [InlineData("eve_public.stargate.lock.api.GetRestrictedSystemsRequest", "eve_public.stargate.lock.api.GetRestrictedSystemsResponse")]
     public async Task Client_read_requests_return_empty_typed_messages_for_an_active_character(string requestType, string responseType)
     {
         var handler = ClientReadGateway.Handlers(3724492)[requestType];
@@ -265,6 +264,75 @@ public sealed class PublicGatewayTests
 
         var missingCharacter = await handler(new GatewayRequest([], requestType, [], null), CancellationToken.None);
         Assert.Equal(400u, missingCharacter.StatusCode);
+    }
+
+    [Fact]
+    public async Task Stargate_gateway_reports_restricted_systems_and_the_current_characters_unexpired_arrival_lock()
+    {
+        const string prefix = "eve_public.stargate.lock.api.";
+        const int system = 30_100_000;
+        const long gate = 50_000_123;
+        const long character = 90_000_001;
+        const long enteredAt = 1_800_000_000_125;
+        var now = enteredAt;
+        var currentSystem = system;
+        var locks = new Eve.Services.Space.Gates.EmanationLocks();
+        locks.Entered(character, system, gate, now);
+        var handlers = StargateLockGateway.Handlers(id => locks.Active(id, currentSystem, now));
+
+        Task<GatewayAnswer> Call(string method, long? id) =>
+            handlers[prefix + method](new GatewayRequest([], prefix + method, [], id), CancellationToken.None);
+
+        var restricted = await Call("GetRestrictedSystemsRequest", character);
+        Assert.Equal(200u, restricted.StatusCode);
+        Assert.Equal(prefix + "GetRestrictedSystemsResponse", restricted.ResponseTypeName);
+        Assert.Equal(system, SkillPlanWire.VarintOf(SkillPlanWire.Message(restricted.Payload, 1)!.Value, 1));
+        Assert.Equal(400u, (await Call("GetRestrictedSystemsRequest", null)).StatusCode);
+
+        var active = await Call("GetRequest", character);
+        Assert.Equal(200u, active.StatusCode);
+        Assert.Equal(prefix + "GetResponse", active.ResponseTypeName);
+        Assert.Equal(gate, SkillPlanWire.VarintOf(SkillPlanWire.Message(active.Payload, 1)!.Value, 1));
+        var expiry = SkillPlanWire.Message(active.Payload, 2)!.Value;
+        var expiresAt = enteredAt + Eve.Services.Space.Gates.EmanationLocks.DurationMs;
+        Assert.Equal(expiresAt / 1000, SkillPlanWire.VarintOf(expiry, 1));
+        Assert.Equal(125_000_000L, SkillPlanWire.VarintOf(expiry, 2));
+        Assert.Equal(404u, (await Call("GetRequest", character + 1)).StatusCode);
+        currentSystem++;
+        Assert.Equal(404u, (await Call("GetRequest", character)).StatusCode);
+        currentSystem = system;
+        now = expiresAt;
+        Assert.Equal(404u, (await Call("GetRequest", character)).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(true, "ActivatedNotice")]
+    [InlineData(false, "DeactivatedNotice")]
+    public void Stargate_lock_notices_send_the_gate_and_system_to_the_affected_character(bool activated, string notice)
+    {
+        const long character = 90_000_001;
+        var gateLock = new Eve.Services.Space.Gates.EmanationLocks.Lock(30_100_000, 50_000_123, 1_800_000_000_125);
+        var notices = new NoticeHub();
+        var target = notices.Subscribe(account: 1);
+        target.Character = character;
+        var other = notices.Subscribe(account: 1);
+        other.Character = character + 1;
+
+        StargateLockGateway.Publish(notices, character, gateLock, activated);
+
+        Assert.False(other.Frames.Reader.TryRead(out _));
+        Assert.True(target.Frames.Reader.TryRead(out var frame));
+        var envelope = Assert.Single(GatewayEnvelope.TakeFrames(frame!.ToList()));
+        var any = SkillPlanWire.Message(envelope, 5)!.Value;
+        Assert.EndsWith("/eve_public.stargate.lock.api." + notice, SkillPlanWire.StringOf(any, 1));
+        var payload = SkillPlanWire.Message(any, 2)!.Value;
+        Assert.Equal(gateLock.SolarSystemId, SkillPlanWire.VarintOf(SkillPlanWire.Message(payload, 1)!.Value, 1));
+        Assert.Equal(gateLock.GateId, SkillPlanWire.VarintOf(SkillPlanWire.Message(payload, 2)!.Value, 1));
+        var expiry = SkillPlanWire.Message(payload, 3);
+        if (activated)
+            Assert.Equal(gateLock.ExpiresMs / 1_000, SkillPlanWire.VarintOf(expiry!.Value, 1));
+        else
+            Assert.Null(expiry);
     }
 
     [Fact]

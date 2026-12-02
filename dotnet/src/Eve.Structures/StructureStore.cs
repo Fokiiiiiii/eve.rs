@@ -50,6 +50,17 @@ public sealed partial class StructureStore
 
     public string Schema => _schema;
 
+    public const int AnsiblexJumpBridgeTypeId = 35_841;
+
+    public static int JumpBridgeDestination(JsonObject document)
+    {
+        var flags = document["devFlags"] as JsonObject;
+        var destination = Integer(flags?["destinationSolarsystemID"]);
+        if (destination <= 0)
+            destination = Integer(flags?["sovereigntyJumpBridgeDestinationSolarsystemID"]);
+        return destination is > 0 and <= int.MaxValue ? (int)destination : 0;
+    }
+
     /// <summary>A new id for a structure that has no inventory item (a pirate FOB). shortcut: the sequence starts far above the item ids (item_ids from 1990000000), so the two never meet.</summary>
     public async Task<long> NextFobIdAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
     {
@@ -183,6 +194,38 @@ public sealed partial class StructureStore
         while (await reader.ReadAsync(cancellationToken))
             list.Add(Read(reader));
         return list;
+    }
+
+    public async Task<JsonObject> ReadMapInSystemAsync(int solarSystemId, CancellationToken cancellationToken)
+    {
+        await using var command = _source.CreateCommand(Q("""
+            SELECT structure_id, type_id, owner_corporation_id, doc->>'ownerID',
+                   COALESCE(NULLIF(name, ''), doc->>'itemName', doc->>'name', ''), x, y, z
+            FROM {schema}.structures
+            WHERE solar_system_id = $1 AND destroyed_ms = 0
+            ORDER BY structure_id
+            """));
+        command.Parameters.Add(new NpgsqlParameter { Value = solarSystemId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = new JsonObject();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var id = reader.GetInt64(0);
+            rows[id.ToString(CultureInfo.InvariantCulture)] = new JsonObject
+            {
+                ["structureID"] = id,
+                ["typeID"] = reader.GetInt32(1),
+                ["solarSystemID"] = solarSystemId,
+                ["ownerCorpID"] = reader.GetInt64(2),
+                ["ownerID"] = reader.IsDBNull(3) ? null : reader.GetString(3),
+                ["itemName"] = reader.GetString(4),
+                ["position"] = new JsonObject
+                {
+                    ["x"] = reader.GetDouble(5), ["y"] = reader.GetDouble(6), ["z"] = reader.GetDouble(7),
+                },
+            };
+        }
+        return rows;
     }
 
     private static StructureRecord Read(NpgsqlDataReader r) => new(

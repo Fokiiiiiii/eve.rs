@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 117;
+pub const PROTOCOL_VERSION: u16 = 118;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
@@ -361,6 +361,7 @@ pub struct StructurePlacement {
     pub modules: Vec<StructureModule>,
     /// The refinery moon its Standup Moon Drill aims at; zero means no profile is set.
     pub closest_moon_id: i64,
+    pub jump_bridge_destination: i32,
 }
 
 /// A player hit that begins an attack on the structure's active layer.

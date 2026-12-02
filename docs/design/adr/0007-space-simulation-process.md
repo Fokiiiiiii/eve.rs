@@ -109,9 +109,9 @@ not exist is the scene: which balls a system has, who is where, how commands cha
 - **A library called through FFI**: fastest, but couples lifetimes and memory (ADR 0002 rejected the same for
   the front).
 
-## Current SimLink kinds (protocol 117)
+## Current SimLink kinds (protocol 118)
 
-The current protocol version is 117 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
+The current protocol version is 118 (`ProtocolVersion` in `dotnet/src/Eve.Space/SimCodec.cs` and `PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). A structure placement ends with the jump bridge destination solar system (i32, zero when unlinked or not a jump bridge). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
 
 Protocol 117 appends an `i64` loot fleet ID to `PlaceWreck`, including placements embedded in `EnsureAbyssalLootContainer`. Zero means the wreck has no fleet loot rights.
 

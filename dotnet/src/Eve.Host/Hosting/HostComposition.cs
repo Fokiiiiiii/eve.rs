@@ -235,6 +235,12 @@ internal static class HostComposition
                 Console.Error.WriteLine($"eve-host: {unresolved} active contract manifests could not be reconciled with escrow inventory");
             foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild))
                 gateway[name] = handler;
+            foreach (var (name, handler) in PublicGateway.StargateLockGateway.Handlers(character =>
+                characterSessions?.Of(character) is { } session ? space?.ActiveEmanationLock(session) : null))
+                gateway[name] = handler;
+            if (space is not null)
+                space.EmanationLockChanged += (character, gateLock, activated) =>
+                    PublicGateway.StargateLockGateway.Publish(notices, character, gateLock, activated);
             var warfare = factionWarfare ?? throw new InvalidOperationException("The public gateway needs the faction warfare service.");
             gateway[PublicGateway.FactionActivityGateway.RequestType] = PublicGateway.FactionActivityGateway.ReadScores(warfare.ReadSystemAsync);
             foreach (var (name, handler) in (sovHubGateway ?? throw new InvalidOperationException("The public gateway needs the sovereignty hub service.")).Handlers())

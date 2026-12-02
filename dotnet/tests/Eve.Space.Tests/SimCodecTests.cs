@@ -662,7 +662,8 @@ public class SimCodecTests
                 HealthOf(c), StatusOf(c["status"]!), (long)c["planetId"]!,
                 c["modules"] is JsonArray modules ? modules.Select(module => new SimStructureModule(
                     Wide(module!, "itemId"), (int)module!["typeId"]!, (int)module["flagId"]!)).ToArray() : [],
-                c["closestMoonId"] is JsonNode closestMoonId ? long.Parse(closestMoonId.ToString(), CultureInfo.InvariantCulture) : 0),
+                c["closestMoonId"] is JsonNode closestMoonId ? long.Parse(closestMoonId.ToString(), CultureInfo.InvariantCulture) : 0,
+                c["jumpBridgeDestination"]?.GetValue<int>() ?? 0),
             "SetStructureMoonMiningState" => new SimSetStructureMoonMiningState((int)c["solarSystemId"]!, Wide(c, "structureId"), Wide(c, "closestMoonId"),
                 ((JsonArray)c["modules"]!).Select(module => new SimStructureModule(Wide(module!, "itemId"), (int)module!["typeId"]!, (int)module["flagId"]!)).ToArray()),
             "UpsertMoonChunk" => new SimUpsertMoonChunk(Wide(c, "chunkId"), (int)c["solarSystemId"]!, (string)c["name"]!, (int)c["typeId"]!,

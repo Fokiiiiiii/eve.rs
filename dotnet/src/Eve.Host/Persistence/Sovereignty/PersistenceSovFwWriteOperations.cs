@@ -969,6 +969,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             system["corporationID"] = corporationId;
             system["allianceID"] = allianceId;
             system["claimTime"] = claimFileTime;
+            AddSovereigntyActivity(system, solarSystemId, null, allianceId, claimFileTime);
             if (system["structures"] is JsonArray structures)
             {
                 foreach (var structure in structures.OfType<JsonObject>())
@@ -1009,7 +1010,8 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
 
     /// destroyed one is left alone and answered as done. Verified in the persisted table, like the claims.
     /// </summary>
-    public async Task<bool> DestroyLostHubAsync(long solarSystemId, long hubId, long allianceId, CancellationToken cancellationToken = default)
+    public async Task<bool> DestroyLostHubAsync(long solarSystemId, long hubId, long allianceId, long lossFileTime,
+        CancellationToken cancellationToken = default)
     {
         if (solarSystemId <= 0 || hubId <= 0 || allianceId <= 0)
             return false;
@@ -1029,6 +1031,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             system["claimStructureID"] = null;
             system["infrastructureHubID"] = null;
             system["claimTime"] = JsonValue.Create(0L);
+            AddSovereigntyActivity(system, solarSystemId, allianceId, null, lossFileTime);
             system["fuelAccessGroupID"] = null;
             PersistenceSovHubGateway.ClearState(system);
             system["currentData"] = new JsonArray();
@@ -1058,6 +1061,21 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
         {
             writeGate.Release();
         }
+    }
+
+    private static void AddSovereigntyActivity(JsonObject system, long solarSystemId, long? oldOwnerId, long? ownerId, long fileTime)
+    {
+        var history = system["recentActivity"] as JsonArray;
+        if (history is null)
+            system["recentActivity"] = history = new JsonArray();
+        history.Insert(0, new JsonObject
+        {
+            ["solarSystemID"] = solarSystemId,
+            ["ownerID"] = ownerId,
+            ["oldOwnerID"] = oldOwnerId,
+            ["stationID"] = null,
+            ["changeTime"] = fileTime.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        });
     }
 
     public async Task<bool> DropAllianceSovereigntyClaimsAsync(
@@ -1107,21 +1125,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
                 var devIndices = system["devIndices"] as JsonObject ?? new JsonObject();
                 devIndices["claimedForDays"] = 0;
                 system["devIndices"] = devIndices;
-                var recentActivity = new JsonArray
-                {
-                    new JsonObject
-                    {
-                        ["solarSystemID"] = solarSystemId,
-                        ["ownerID"] = null,
-                        ["oldOwnerID"] = allianceId,
-                        ["stationID"] = null,
-                        ["changeTime"] = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs)
-                            .UtcDateTime.ToFileTimeUtc().ToString(System.Globalization.CultureInfo.InvariantCulture)
-                    }
-                };
-                if (system["recentActivity"] is JsonArray history)
-                    foreach (var entry in history) recentActivity.Add(entry?.DeepClone());
-                system["recentActivity"] = recentActivity;
+                AddSovereigntyActivity(system, solarSystemId, allianceId, null, Py.FileTimeFromUnixMs(nowUnixMs));
                 droppedSystems.Add(solarSystemId);
                 changed = true;
             }

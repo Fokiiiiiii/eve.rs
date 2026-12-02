@@ -66,6 +66,7 @@ pub enum Detail {
         modules: Vec<crate::link::StructureModule>,
         /// The moon the Standup Moon Drill aims at, zero when no refinery profile exists.
         closest_moon_id: i64,
+        jump_bridge_destination: i32,
     },
     Stargate {
         destination_system: i32,

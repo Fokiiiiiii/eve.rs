@@ -559,14 +559,14 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var bridges = new List<Bridge>();
         foreach (var (key, node) in state)
         {
-            if (node is not JsonObject structure || Integer(structure["typeID"]) != AnsiblexJumpBridgeTypeId ||
+            if (node is not JsonObject structure || Integer(structure["typeID"]) != Eve.Structures.StructureStore.AnsiblexJumpBridgeTypeId ||
                 Truthy(structure["destroyedAt"]))
                 continue;
             var id = Integer(structure["structureID"]);
             if (id <= 0)
                 id = Integer(JsonValue.Create(key));
             var systemId = Integer(structure["solarSystemID"]);
-            var destinationId = JumpBridgeDestination(structure);
+            var destinationId = Eve.Structures.StructureStore.JumpBridgeDestination(structure);
             if (id > 0 && systemId > 0)
                 bridges.Add(new Bridge(id, systemId, destinationId, structure));
         }
@@ -600,14 +600,6 @@ public sealed partial class PersistenceStructureDirectoryReadModel
 
     private static bool IsJumpBridgeServiceOnline(Bridge bridge) =>
         Integer((bridge.Value["serviceStates"] as JsonObject)?[JumpBridgeServiceId.ToString(System.Globalization.CultureInfo.InvariantCulture)]) == 1;
-
-    private static long JumpBridgeDestination(JsonObject structure)
-    {
-        var flags = structure["devFlags"] as JsonObject;
-        return Positive(Integer(flags?["destinationSolarsystemID"])) is var direct && direct > 0
-            ? direct
-            : Positive(Integer(flags?["sovereigntyJumpBridgeDestinationSolarsystemID"]));
-    }
 
     private static bool CanUseJumpBridge(
         Bridge bridge,

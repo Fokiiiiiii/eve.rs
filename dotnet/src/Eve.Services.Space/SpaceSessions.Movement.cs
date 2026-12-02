@@ -412,11 +412,6 @@ public sealed partial class SpaceSessions
         pilot.InspectContrabandOnJumpArrival = true;
         _warping.TryRemove((ulong)session.SessionId, out _);
         await CancelShipSelfDestructAsync(pilot.ShipId, cancellationToken);
-        _emanationLocks.Left(pilot.CharacterId, pilot.SolarSystemId);
-        if (GateRules?.DestinationOf(gateId) is { } arrivalGate)
-        {
-            _emanationLocks.Entered(pilot.CharacterId, destination, arrivalGate, _nowUnixMs());
-        }
         SendJumpQueueUpdate(session, pilot.CharacterId, destination);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
     }
@@ -483,11 +478,20 @@ public sealed partial class SpaceSessions
         {
             throw Notify("Capital ships cannot use this stargate.");
         }
-        if (!_emanationLocks.MayLeave(pilot.CharacterId, pilot.SolarSystemId, gateId, _nowUnixMs()))
+        var now = _nowUnixMs();
+        if (_emanationLocks.Active(pilot.CharacterId, pilot.SolarSystemId, now) is { } gateLock && gateLock.GateId != gateId)
         {
-            throw Notify("An emanation lock holds you to another stargate of this system.");
+            const int locationIdParameter = 3; // eveexceptions.UE_LOCID
+            throw MachoErrors.ThrowUserError("CantJumpEmanationLockedToAnotherGate",
+                ("gateName", Py.Tuple(new PyInt(locationIdParameter), InventoryWire.Id(gateLock.GateId))),
+                ("timeLeft", new PyLong((gateLock.ExpiresMs - now) * 10_000)));
         }
     }
+
+    public Gates.EmanationLocks.Lock? ActiveEmanationLock(ClientSession session) =>
+        session.CharacterId is { } characterId && session.GetInt("solarsystemid2") is > 0 and <= int.MaxValue and { } system
+            ? _emanationLocks.Active(characterId, (int)system, _nowUnixMs())
+            : null;
 
     /// <summary>The message the client shows for a jump that cannot be done (the reference's mapping of what went wrong).</summary>
     private static MachoWrappedException JumpRefused(string? reason) => reason switch
@@ -559,6 +563,16 @@ public sealed partial class SpaceSessions
                         InventoryWire.Id(pilot.ShipId),
                         new PyLong(arrivalFileTime + JumpCloakTicks),
                         new PyLong(JumpCloakTicks));
+                    Gates.EmanationLocks.Lock? activated = null;
+                    if (inspectContraband)
+                    {
+                        var now = _nowUnixMs();
+                        if (_emanationLocks.Left(pilot.CharacterId, jumped.FromSystem) is { } previous && previous.ExpiresMs > now)
+                            EmanationLockChanged?.Invoke(pilot.CharacterId, previous, false);
+                        if (jumped.ToGate > 0)
+                            activated = _emanationLocks.Entered(pilot.CharacterId, jumped.ToSystem, jumped.ToGate, now);
+                        StargateTraversed?.Invoke(pilot.CharacterId, jumped.FromSystem, jumped.ToSystem);
+                    }
                     var system = new PyInt(jumped.ToSystem);
                     session.Change(
                         ("stationid", None),
@@ -569,6 +583,8 @@ public sealed partial class SpaceSessions
                         ("constellationid", new PyInt(moved.Character.ConstellationId)),
                         ("regionid", new PyInt(moved.Character.RegionId)),
                         ("locationid", system));
+                    if (activated is not null)
+                        EmanationLockChanged?.Invoke(pilot.CharacterId, activated, true);
                     await ReplayProbesAsync(session);
                     Background(() => RefreshTetherPolicyAsync(session));
                     // a system with an environment (a wormhole's effects) changes what the ship flies with: the simulation is given it again

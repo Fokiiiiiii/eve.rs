@@ -1748,6 +1748,7 @@ private static void WriteStructureDamageCorrelation(
                 w.I64(m.PlanetId);
                 WriteStructureModules(w, m.Modules ?? Array.Empty<SimStructureModule>());
                 w.I64(m.ClosestMoonId);
+                w.I32(m.JumpBridgeDestination);
                 break;
             case SimSetStructureMoonMiningState m:
                 if (m.SolarSystemId <= 0 || m.StructureId <= 0 || m.ClosestMoonId < 0)

@@ -1780,6 +1780,7 @@ impl Message {
                 let planet_id = r.i64()?;
                 let modules = read_structure_modules(&mut r)?;
                 let closest_moon_id = r.i64()?;
+                let jump_bridge_destination = r.i32()?;
                 if !(radius.is_finite() && radius >= 0.0)
                     || structure_id <= 0
                     || solar_system_id <= 0
@@ -1787,6 +1788,7 @@ impl Message {
                     || group_id <= 0
                     || owner_id < 0
                     || closest_moon_id < 0
+                    || jump_bridge_destination < 0
                 {
                     return Err(DecodeError::BadValue("structure"));
                 }
@@ -1808,6 +1810,7 @@ impl Message {
                     planet_id,
                     modules,
                     closest_moon_id,
+                    jump_bridge_destination,
                 }))
             }
             kind::STRUCTURE_DAMAGED => {

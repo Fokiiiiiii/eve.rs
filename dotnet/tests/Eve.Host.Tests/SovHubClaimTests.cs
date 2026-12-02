@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
 using Eve.GameStore;
 using Eve.Host;
+using Eve.Marshal;
+using Eve.Services;
 
 namespace Eve.Host.Tests;
 
@@ -61,6 +63,26 @@ public sealed class SovHubClaimTests
             (_, _) => ValueTask.FromResult(false),
             (_, _) => ValueTask.FromResult(false));
         return (writer, () => tables["sovereignty"]);
+    }
+
+    [Fact]
+    public async Task Entosis_capture_and_loss_are_each_visible_once_in_recent_sovereignty_activity()
+    {
+        var (writer, saved) = WriterOver(Table(owner: null));
+        Assert.True(await writer.ClaimCapturedHubAsync(SystemId, HubId, Corporation, Alliance, FileTime));
+        Assert.True(await writer.ClaimCapturedHubAsync(SystemId, HubId, Corporation, Alliance, FileTime + 1));
+        var lostAt = FileTime + 10_000;
+        Assert.True(await writer.DestroyLostHubAsync(SystemId, HubId, Alliance, lostAt));
+        Assert.True(await writer.DestroyLostHubAsync(SystemId, HubId, Alliance, lostAt + 1));
+
+        var model = new PersistenceSovFwReadModel((_, _) => Task.FromResult(saved()),
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(Corporation, Alliance, null)));
+        var rowset = Assert.IsType<PyObject>(await model.ReadRecentSovActivityAsync(CancellationToken.None));
+        var rows = Assert.IsType<PyList>(Assert.IsType<PyDict>(rowset.Args).Entries
+            .Single(entry => entry.Key.Equals(new PyStr("lines"))).Value);
+        Assert.Collection(rows.Items,
+            row => Assert.Equal(Py.Tuple(new PyInt(SystemId), PyNone.Instance, new PyInt(Alliance), PyNone.Instance, new PyLong(lostAt)), row),
+            row => Assert.Equal(Py.Tuple(new PyInt(SystemId), new PyInt(Alliance), PyNone.Instance, PyNone.Instance, new PyLong(FileTime)), row));
     }
 
     [Fact]
@@ -135,7 +157,7 @@ public sealed class SovHubClaimTests
     {
         var (writer, saved) = WriterOver(Table(owner: Alliance));
 
-        Assert.True(await writer.DestroyLostHubAsync(SystemId, HubId, Alliance));
+        Assert.True(await writer.DestroyLostHubAsync(SystemId, HubId, Alliance, FileTime));
         var system = saved()["systems"]![Key]!;
         Assert.Null(system["allianceID"]);
         Assert.Null(system["infrastructureHubID"]);
@@ -143,7 +165,7 @@ public sealed class SovHubClaimTests
         Assert.Empty(system["structures"]!.AsArray());
         Assert.False(saved()["hubs"]!.AsObject().ContainsKey(HubId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
 
-        Assert.True(await writer.DestroyLostHubAsync(SystemId, HubId, Alliance), "a repeat is answered as done");
+        Assert.True(await writer.DestroyLostHubAsync(SystemId, HubId, Alliance, FileTime), "a repeat is answered as done");
         Assert.Null(saved()["systems"]![Key]!["allianceID"]);
     }
 }

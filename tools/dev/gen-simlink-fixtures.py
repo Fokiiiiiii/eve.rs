@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 117
+PROTOCOL_VERSION = 118
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -796,7 +796,8 @@ def build(m):
         return frame(k, i64(m["structureId"]) + struct.pack("<i", m["solarSystemId"]) + s(m["typeName"]) + struct.pack("<ii", m["typeId"], m["groupId"])
                      + struct.pack("<3d", *m["position"]) + struct.pack("<d", m["radius"]) + i64(m["ownerId"])
                      + struct.pack("<ii", m["corporationId"], m["allianceId"]) + structure_health(m) + structure_status(m["status"])
-                     + i64(m["planetId"]) + structure_modules(m["modules"]) + i64(m["closestMoonId"]))
+                     + i64(m["planetId"]) + structure_modules(m["modules"]) + i64(m["closestMoonId"])
+                     + struct.pack("<i", m.get("jumpBridgeDestination", 0)))
     if k == "SetStructureMoonMiningState":
         return frame(k, struct.pack("<i", m["solarSystemId"]) + i64(m["structureId"]) + i64(m["closestMoonId"])
                      + structure_modules(m["modules"]))
@@ -1695,6 +1696,14 @@ valid = [
                 "resonances": {"shield": [1.0, 1.0, 1.0, 1.0], "armor": [1.0, 1.0, 1.0, 1.0], "structure": [1.0, 1.0, 1.0, 1.0]}},
      "shieldRechargeMs": 110000.0, "perSecond": [14400000.0, 5000.0, 5000.0], "repairPause": [500.0, 500.0, 500.0],
      "status": {"state": 110, "upkeepState": 3, "timer": [132000000000000000, 132000860000000000, None], "unanchoring": None, "repairing": None}},
+    {"name": "linked Ansiblex put in space by the host", "kind": "PlaceStructure", "structureId": "1040000000000002", "solarSystemId": 30100032,
+     "typeName": "Ansiblex Jump Gate", "typeId": 35841, "groupId": 1408, "planetId": 0, "modules": [], "closestMoonId": "0",
+     "jumpBridgeDestination": 30100034, "position": [10000.0, 0.0, 0.0], "radius": 60000.0, "ownerId": "98000001",
+     "corporationId": 98000001, "allianceId": 0,
+     "vitals": {"shieldCapacity": 1000.0, "armorHp": 500.0, "structureHp": 300.0,
+                "resonances": {"shield": [1.0, 1.0, 1.0, 1.0], "armor": [1.0, 1.0, 1.0, 1.0], "structure": [1.0, 1.0, 1.0, 1.0]}},
+     "shieldRechargeMs": 0.0, "perSecond": [0.0, 0.0, 0.0], "repairPause": [0.0, 0.0, 0.0],
+     "status": {"state": 110, "upkeepState": 3, "timer": None, "unanchoring": None, "repairing": None}},
     {"name": "customs office of a planet put in orbit by the host (protocol 67)", "kind": "PlaceStructure", "structureId": "1200000040486618", "solarSystemId": 30100032, "typeName": "Customs Office", "typeId": 2233, "groupId": 1025, "planetId": 40486618, "modules": [], "closestMoonId": "0", "position": [311989835983.1308, -13069154020.916222, 156646308895.76187], "radius": 8000.0, "ownerId": "1000125", "corporationId": 0, "allianceId": 0, "vitals": {"shieldCapacity": 0.0, "armorHp": 0.0, "structureHp": 0.0, "resonances": {"shield": [1.0, 1.0, 1.0, 1.0], "armor": [1.0, 1.0, 1.0, 1.0], "structure": [1.0, 1.0, 1.0, 1.0]}}, "shieldRechargeMs": 0.0, "perSecond": [0.0, 0.0, 0.0], "repairPause": [0.0, 0.0, 0.0], "status": {"state": 110, "upkeepState": 3, "timer": None, "unanchoring": None, "repairing": None}},
     {"name": "host updates the refinery moon and fitted drill modules", "kind": "SetStructureMoonMiningState", "solarSystemId": 30000001, "structureId": "1040000000001", "closestMoonId": "40000004", "modules": [{"itemId": "1040000000002", "typeId": 45009, "flagId": 164}]},
     {"description": "host projects a moon chunk with its tractor phase", "kind": "UpsertMoonChunk", "chunkId": "1040000000003", "solarSystemId": 30000001,

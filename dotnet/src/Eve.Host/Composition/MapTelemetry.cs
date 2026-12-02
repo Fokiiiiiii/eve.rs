@@ -279,7 +279,7 @@ internal sealed class MapTelemetry : ICharacterEntryHook
     {
         cancellationToken.ThrowIfCancellationRequested();
         Track(session, characterId);
-        RecordLocation(characterId, CurrentSystem(session), recordJump: false);
+        RecordLocation(characterId, CurrentSystem(session));
         return ValueTask.CompletedTask;
     }
 
@@ -299,7 +299,7 @@ internal sealed class MapTelemetry : ICharacterEntryHook
     public PyValue ReadVisits(long characterId) =>
         MapTelemetryState.CharacterVisits(cache.Read("mapTelemetry", MapTelemetryState.VisitPath(characterId)).Data as JsonObject);
 
-    public void RecordJump(long characterId, long fromSystemId, long toSystemId)
+    public void RecordJump(long characterId, int fromSystemId, int toSystemId)
     {
         lock (_gate)
             MapTelemetryState.RecordJump(_state, characterId, fromSystemId, toSystemId, nowUnixMs(), Persist);
@@ -340,11 +340,11 @@ internal sealed class MapTelemetry : ICharacterEntryHook
         {
             if (!_sessions.TryGetValue(session, out var tracking))
                 return;
-            RecordLocation(tracking.CharacterId, systemId, recordJump: true);
+            RecordLocation(tracking.CharacterId, systemId);
         }
     }
 
-    private void RecordLocation(long characterId, long solarSystemId, bool recordJump)
+    private void RecordLocation(long characterId, long solarSystemId)
     {
         if (characterId <= 0 || solarSystemId <= 0)
             return;
@@ -352,11 +352,7 @@ internal sealed class MapTelemetry : ICharacterEntryHook
         {
             var path = MapTelemetryState.VisitPath(characterId);
             var character = cache.Read("mapTelemetry", path).Data as JsonObject ?? new JsonObject();
-            var previous = MapTelemetryState.PositiveLong(character["lastSolarSystemID"]);
-            var now = nowUnixMs();
-            if (recordJump && previous > 0 && previous != solarSystemId)
-                MapTelemetryState.RecordJump(_state, characterId, previous, solarSystemId, now, Persist);
-            MapTelemetryState.RecordCharacterLocation(character, solarSystemId, now);
+            MapTelemetryState.RecordCharacterLocation(character, solarSystemId, nowUnixMs());
             Persist(path, character);
         }
     }

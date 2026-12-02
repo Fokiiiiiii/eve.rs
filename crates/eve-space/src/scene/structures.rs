@@ -181,10 +181,24 @@ impl Scene {
     }
 
     /// Puts a structure in space where the host placed it (protocol 59): a body of the system, told to those who see it. Given once; one already
-    /// in space is left as it is.
+    /// in space only refreshes its jump bridge destination.
     pub(crate) fn place_structure(&mut self, placement: StructurePlacement, now: i64) -> Vec<Out> {
-        if self.structure_index(placement.structure_id).is_some() {
-            return Vec::new();
+        if let Some(index) = self.structure_index(placement.structure_id) {
+            let destination = placement.jump_bridge_destination;
+            if !matches!(&self.system.bodies[index].detail,
+                Detail::Structure { jump_bridge_destination, .. } if *jump_bridge_destination != destination)
+            {
+                return Vec::new();
+            }
+            let stamp = self.next_stamp(now);
+            let system = Arc::make_mut(&mut self.system);
+            if let Detail::Structure { jump_bridge_destination, .. } = &mut system.bodies[index].detail {
+                *jump_bridge_destination = destination;
+            }
+            let change = payload::structure_slim_change(stamp, system, index);
+            return self.structure_audience().into_iter()
+                .map(|session| Self::update(session, vec![change.clone()]))
+                .collect();
         }
         let [x, y, z] = placement.position;
         let body = Body {
@@ -205,6 +219,7 @@ impl Scene {
                 planet_id: placement.planet_id,
                 modules: placement.modules,
                 closest_moon_id: placement.closest_moon_id,
+                jump_bridge_destination: placement.jump_bridge_destination,
             },
         };
         let stamp = self.next_stamp(now);

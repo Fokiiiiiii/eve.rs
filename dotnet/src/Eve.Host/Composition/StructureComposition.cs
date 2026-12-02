@@ -354,7 +354,7 @@ internal sealed partial class CharacterServicesComposition
                 return (roles.CorpRole & (Eve.Corporations.CorporationRoles.StationManager |
                     Eve.Corporations.CorporationRoles.BrandManager)) != 0;
             },
-            stationCatalog: stations, dockingAccessGroups: accessGroups);
+            stationCatalog: stations, dockingAccessGroups: accessGroups, readStructureMap: structureStore.ReadMapInSystemAsync);
         marketTrading.StructureDirectory = new PersistenceMarketStructureDirectory(
             structureStore,structureDirectoryReadModel,marketTopology,rules,refineryTypeIds);
         if (spaceSessions is not null)

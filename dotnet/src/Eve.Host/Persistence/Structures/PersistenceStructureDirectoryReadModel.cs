@@ -44,7 +44,8 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
     Func<long, long, CancellationToken, Task<bool>>? stationManagerOfAsync = null,
     Func<long, long, CancellationToken, Task<bool>>? corporationStructureDirectoryAccessAsync = null,
     Eve.Universe.StationCatalog? stationCatalog = null,
-    Eve.AccessGroups.AccessGroupStore? dockingAccessGroups = null) :
+    Eve.AccessGroups.AccessGroupStore? dockingAccessGroups = null,
+    Func<int, CancellationToken, Task<JsonObject>>? readStructureMap = null) :
     Eve.Services.Core.IStructureDirectoryReadCallbacks,
     Eve.Services.Core.IStructureSettingsReadCallbacks
 {
@@ -66,7 +67,6 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
     {
     }
 
-    private const long AnsiblexJumpBridgeTypeId = 35841;
     private const int JumpBridgeServiceId = 15;
     private const int DockingServiceId = 1;
     private const int JumpBridgeAccessSettingId = 34;
@@ -489,10 +489,12 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
         long solarSystemId,
         CancellationToken cancellationToken)
     {
-        if (sde is null || solarSystemId <= 0)
+        if (sde is null || solarSystemId is <= 0 or > int.MaxValue)
             return new PyList([]);
 
-        var state = await readTable("structures", cancellationToken);
+        var state = readStructureMap is null
+            ? await readTable("structures", cancellationToken)
+            : await readStructureMap((int)solarSystemId, cancellationToken);
         var structures = new List<(long Id, JsonObject Row)>();
         foreach (var (key, node) in state)
         {
@@ -507,7 +509,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
         structures.Sort(static (left, right) => left.Id.CompareTo(right.Id));
 
         var typeIds = structures.Select(entry => (long)Positive(Integer(entry.Row["typeID"]))).Distinct().ToArray();
-        var types = (await sde.ReadAsync("types", typeIds, cancellationToken))
+        var types = (typeIds.Length == 0 ? [] : await sde.ReadAsync("types", typeIds, cancellationToken))
             .ToDictionary(row => row.Key);
 
         var descriptor = Descriptor.FromHeader(new PyObjectEx(

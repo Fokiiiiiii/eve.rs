@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 117;
+    public const ushort ProtocolVersion = 118;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1673,12 +1673,14 @@ public static partial class SimCodec
                     var planet = r.I64();
                     var modules = ReadStructureModules(ref r);
                     var closestMoonId = r.I64();
-                    if (!(double.IsFinite(radius) && radius >= 0) || structure <= 0 || system <= 0 || type <= 0 || group <= 0 || owner <= 0 || closestMoonId < 0)
+                    var jumpBridgeDestination = r.I32();
+                    if (!(double.IsFinite(radius) && radius >= 0) || structure <= 0 || system <= 0 || type <= 0 || group <= 0 || owner <= 0 ||
+                        closestMoonId < 0 || jumpBridgeDestination < 0)
                     {
                         throw new SimLinkException(SimLinkError.BadValue, "bad structure");
                     }
                     message = new SimPlaceStructure(structure, system, name, type, group, position, radius, owner, corporation, alliance, health, status, planet,
-                        modules, closestMoonId);
+                        modules, closestMoonId, jumpBridgeDestination);
                     break;
                 }
             case Kind.SetStructureMoonMiningState:

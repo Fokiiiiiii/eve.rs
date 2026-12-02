@@ -558,6 +558,9 @@ public sealed class IndustryFacilityHostFlowTests
     public async Task Corporation_copying_accepts_a_visible_blueprint_location_without_take_access_when_no_materials_are_used()
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        // Only the explicit pumps may dispatch notices into the packet capture.
+        await rig.Scheduler.StopAsync();
+        await rig.Events.StopAsync();
         var characterId = await rig.CreateCharacterAsync();
         await rig.AddCorporationMemberAsync(characterId);
         var stations = await Eve.Universe.StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
@@ -729,6 +732,8 @@ public sealed class IndustryFacilityHostFlowTests
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
         await rig.AddStructureAsync(StructureId, FactoryServiceId);
+        await rig.Scheduler.StopAsync();
+        await rig.Events.StopAsync();
         var characterId = await rig.CreateCharacterAsync();
         await rig.AddCorporationMemberAsync(characterId);
         await SetFactoryManagerRoleAsync(rig, characterId);
@@ -781,7 +786,11 @@ public sealed class IndustryFacilityHostFlowTests
             ("blueprintID", new PyLong(blueprintId)), ("blueprintTypeID", new PyInt(BlueprintTypeId)),
             ("activityID", new PyInt(IndustryRules.Manufacturing)), ("facilityID", new PyLong(StructureId)),
             ("inputLocation", inputLocation))));
-        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyInt(38), new PyInt(86)), Assert.Single(Assert.IsType<PyDict>(connected.Items[1]).Entries));
+        var available = Assert.IsType<PyDict>(connected.Items[1]).Entries.ToDictionary();
+        Assert.Equal(repackage ? 2 : 1, available.Count);
+        Assert.Equal(new PyInt(86), available[new PyInt(38)]);
+        if (repackage)
+            Assert.Equal(new PyInt(1), available[new PyInt(IndustryContainerTypeId)]);
 
         var request = Py.KeyVal(
             ("activityID", new PyInt(IndustryRules.Manufacturing)),

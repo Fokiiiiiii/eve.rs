@@ -16,6 +16,7 @@ public sealed class IndustryJobNotificationWireTests
     }
 
     [Theory]
+    [InlineData(1, 0)]
     [InlineData(3, null)]
     [InlineData(101, 0)]
     public void Industry_job_change_broadcasts_six_client_arguments_to_installer_and_authorized_corporation_sessions(

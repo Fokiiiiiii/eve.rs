@@ -24,7 +24,7 @@ public sealed class IndustryCorporationPersistenceTests
     public async Task Corporation_job_change_identifies_the_installer_when_another_member_acts(bool deliver, int status)
     {
         await using var rig = await IndustryRig.CreateAsync();
-        var director = await rig.Owner();
+        var director = await rig.Owner(Eve.Corporations.CorporationStore.CorporationFoundingCost);
         var corporation = await rig.Corporation(director);
         var installer = await rig.Member(corporation, FactoryManager | FactoryManufacturing | WalletDivisionOne);
         await rig.Fund(corporation, 1_000_000m);
@@ -35,7 +35,7 @@ public sealed class IndustryCorporationPersistenceTests
         {
             notices.Add(context.Event.Payload<IndustryJobChangedEvent>()!);
             return Task.CompletedTask;
-        });
+        }, Eve.Events.StartAt.Beginning);
         var job = await rig.InstallForCorporation(installer, corporation, blueprint, IndustryRules.Manufacturing);
         rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
 
@@ -45,7 +45,9 @@ public sealed class IndustryCorporationPersistenceTests
             await rig.Cancel(director, job, corporation);
 
         await rig.Events.PumpAsync();
-        Assert.Equal(installer, Assert.Single(notices, change => change.JobId == job && change.Status == status).InstallerId);
+        Assert.Collection(notices,
+            installed => Assert.Equal((job, 1, installer), (installed.JobId, installed.Status, installed.InstallerId)),
+            finished => Assert.Equal((job, status, installer), (finished.JobId, finished.Status, finished.InstallerId)));
         await using var completedBy = rig.Source.CreateCommand(
             $"SELECT completed_character_id FROM {rig.IndustrySchema}.jobs WHERE job_id = $1");
         completedBy.Parameters.Add(new Npgsql.NpgsqlParameter { Value = job });

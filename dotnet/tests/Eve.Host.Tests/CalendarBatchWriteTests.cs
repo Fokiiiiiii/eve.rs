@@ -106,6 +106,9 @@ public sealed class CalendarBatchWriteTests
                 [inviteeId, removedId, removedId, CreatorId, 0, -1]);
 
             Assert.Equal(CalendarParticipantUpdateResult.Updated, update.Result);
+            Assert.True(await store.HasInvitationAsync(personalEventId, addedId));
+            Assert.False(await store.HasInvitationAsync(personalEventId, removedId));
+            Assert.False(await store.HasInvitationAsync(groupEventId, addedId));
             var updatedResponses = await store.GetResponsesToEventAsync(personalEventId, CreatorId);
             Assert.Collection(updatedResponses,
                 row => Assert.Equal(new CalendarResponse(personalEventId, CreatorId, CalendarResponseStates.Accepted), row),

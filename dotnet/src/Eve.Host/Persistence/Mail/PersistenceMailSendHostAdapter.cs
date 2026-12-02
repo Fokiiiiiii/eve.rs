@@ -96,7 +96,7 @@ public sealed class PersistenceMailSendHostAdapter(
             var mailState = readCacheTable("mail");
             var messages = mailState["messages"] as JsonObject ?? new JsonObject();
             var mailboxes = mailState["mailboxes"] as JsonObject ?? new JsonObject();
-            var messageId = NextMailId(messages, mailboxes);
+            var messageId = ReserveMailId(mailState);
             var sentFiletime = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
             var messageKey = Key(messageId);
             var directRecipients = request.CharacterRecipientIds.Distinct().ToArray();
@@ -259,7 +259,7 @@ public sealed class PersistenceMailSendHostAdapter(
             }
             else
             {
-                messageId = NextMailId(messages, mailboxes);
+                messageId = ReserveMailId(mail);
                 sentFiletime = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
                 message = new JsonObject
                 {
@@ -431,7 +431,7 @@ public sealed class PersistenceMailSendHostAdapter(
                         return Number(existing["messageID"]);
             }
 
-            var messageId = NextMailId(messages, mailboxes);
+            var messageId = ReserveMailId(mailState);
             var sentFiletime = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
             var messageKey = Key(messageId);
             var message = new JsonObject
@@ -719,12 +719,35 @@ public sealed class PersistenceMailSendHostAdapter(
         }
     }
 
-    private static long NextMailId(JsonObject messages, JsonObject mailboxes)
+    // Seed legacy mailboxes before a client can delete their highest numbered message.
+    internal async Task InitializeMailIdsAsync(CancellationToken cancellationToken)
     {
-        var maximum = MaximumNumericKey(messages);
-        foreach (var (_, mailboxNode) in mailboxes)
-            if (mailboxNode is JsonObject mailbox && mailbox["statuses"] is JsonObject statuses)
-                maximum = Math.Max(maximum, MaximumNumericKey(statuses));
+        var mail = readCacheTable("mail");
+        var floor = NextExistingMailId(mail);
+        if (floor <= 1 || NextStoredMailId(mail) >= floor)
+            return;
+        RequireWrite("mail", "/_meta/nextMessageID", floor);
+        await FlushUntilVisibleAsync("mail", saved => NextStoredMailId(saved) >= floor, cancellationToken);
+    }
+
+    private long ReserveMailId(JsonObject mail)
+    {
+        var id = NextStoredMailId(mail);
+        if (id <= 0)
+            id = NextExistingMailId(mail);
+        RequireWrite("mail", "/_meta/nextMessageID", checked(id + 1));
+        return id;
+    }
+
+    private static long NextStoredMailId(JsonObject mail) => Number((mail["_meta"] as JsonObject)?["nextMessageID"]);
+
+    private static long NextExistingMailId(JsonObject mail)
+    {
+        var maximum = mail["messages"] is JsonObject messages ? MaximumNumericKey(messages) : 0;
+        if (mail["mailboxes"] is JsonObject mailboxes)
+            foreach (var (_, mailboxNode) in mailboxes)
+                if (mailboxNode is JsonObject mailbox && mailbox["statuses"] is JsonObject statuses)
+                    maximum = Math.Max(maximum, MaximumNumericKey(statuses));
         return checked(maximum + 1);
     }
 

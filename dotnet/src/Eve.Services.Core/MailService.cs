@@ -23,7 +23,8 @@ public sealed class MailService(
     Func<long, long, ClientSession, CancellationToken, Task> markAsRead,
     Func<MailSendRequest, ClientSession, CancellationToken, Task<long?>>? sendMail = null,
     GmChatPokeMailCallback? pokePlayerAboutChatMsgGm = null,
-    MailboxMutationCallback? mutateMailbox = null) : IService
+    MailboxMutationCallback? mutateMailbox = null,
+    Func<long, long, bool, ClientSession, CancellationToken, Task<JsonObject?>>? readBodyMessage = null) : IService
 {
     private readonly Func<CancellationToken, Task<JsonObject>> _readMail =
         readMail ?? throw new ArgumentNullException(nameof(readMail));
@@ -85,6 +86,18 @@ public sealed class MailService(
             return await PokePlayerAboutChatMsgGmAsync(call);
 
         var characterId = call.Session.CharacterId.GetValueOrDefault();
+        if (call.Method == "GetBody")
+        {
+            var id = PositiveId(call.Arg(0));
+            if (characterId <= 0 || id <= 0)
+                return PyNone.Instance;
+            var mark = JsSemantics.ToNumber(call.Arg(1));
+            var shouldMark = double.IsFinite(mark) && mark != 0;
+            var message = readBodyMessage is null
+                ? await ReadSnapshotBodyAsync(characterId, id, shouldMark, call.Session, call.Cancellation)
+                : await readBodyMessage(characterId, id, shouldMark, call.Session, call.Cancellation);
+            return message is null ? PyNone.Instance : CompressBody(message);
+        }
         var state = characterId > 0 ? await _readMail(call.Cancellation) : new JsonObject();
         var mailbox = (state["mailboxes"] as JsonObject)?[Key(characterId)] as JsonObject;
         var statuses = mailbox?["statuses"] as JsonObject;
@@ -105,30 +118,37 @@ public sealed class MailService(
             }
             case "GetLabels":
                 return Labels(mailbox?["labels"] as JsonObject);
-            case "GetBody":
-            {
-                var id = PositiveId(call.Arg(0));
-                if (id <= 0 || Entry(messages, statuses, id) is not { } entry)
-                    return PyNone.Instance;
-                var mark = JsSemantics.ToNumber(call.Arg(1));
-                if (double.IsFinite(mark) && mark != 0 && (Integer(entry.Status["statusMask"]) & 1) == 0)
-                {
-                    await _markAsRead(characterId, id, call.Session, call.Cancellation);
-                    // Re-read after the write: a concurrent delete must not resurrect a body.
-                    state = await _readMail(call.Cancellation);
-                    mailbox = (state["mailboxes"] as JsonObject)?[Key(characterId)] as JsonObject;
-                    if (Entry(state["messages"] as JsonObject, mailbox?["statuses"] as JsonObject, id) is not { } current)
-                        return PyNone.Instance;
-                    entry = current;
-                }
-                using var output = new MemoryStream();
-                using (var compressor = new ZLibStream(output, CompressionLevel.Optimal, leaveOpen: true))
-                    compressor.Write(Encoding.UTF8.GetBytes(Text(entry.Message["body"])));
-                return new PyBuffer(output.ToArray());
-            }
             default:
                 return PyNone.Instance;
         }
+    }
+
+    private async Task<JsonObject?> ReadSnapshotBodyAsync(
+        long characterId, long id, bool markRead, ClientSession session, CancellationToken cancellationToken)
+    {
+        async Task<(JsonObject Message, JsonObject Status)?> ReadEntryAsync()
+        {
+            var state = await _readMail(cancellationToken);
+            var mailbox = (state["mailboxes"] as JsonObject)?[Key(characterId)] as JsonObject;
+            return Entry(state["messages"] as JsonObject, mailbox?["statuses"] as JsonObject, id);
+        }
+        var entry = await ReadEntryAsync();
+        if (entry is { } saved && markRead && IsUnread(saved.Status))
+        {
+            await _markAsRead(characterId, id, session, cancellationToken);
+            entry = await ReadEntryAsync();
+        }
+        return entry?.Message;
+    }
+
+    public static bool IsUnread(JsonObject status) => (Integer(status["statusMask"]) & 1) == 0;
+
+    private static PyBuffer CompressBody(JsonObject message)
+    {
+        using var output = new MemoryStream();
+        using (var compressor = new ZLibStream(output, CompressionLevel.Optimal, leaveOpen: true))
+            compressor.Write(Encoding.UTF8.GetBytes(Text(message["body"])));
+        return new PyBuffer(output.ToArray());
     }
 
     private async Task<MailboxMutationResult> MutateMailboxAsync(ServiceCall call)
@@ -668,6 +688,9 @@ public static class MailboxMutation
 
 public static class MailboxMutationNotifications
 {
+    public static void PublishReadStatus(ClientSession recipientSession, PyList messageIds, bool isRead) =>
+        recipientSession.SendNotification("OnMailUpdatedByExternal", "clientID", messageIds, PyValue.Of(isRead), PyNone.Instance);
+
     public static void Publish(
         MailboxMutationRequest request,
         MailboxMutationResult result,
@@ -729,12 +752,7 @@ public static class MailboxMutationNotifications
         {
             var isRead = request.Method is
                 "MarkAsRead" or "MarkAllAsRead" or "MarkAsReadByLabel" or "MarkAsReadByList";
-            recipientSession.SendNotification(
-                "OnMailUpdatedByExternal",
-                "clientID",
-                messageIds,
-                PyValue.Of(isRead),
-                PyNone.Instance);
+            PublishReadStatus(recipientSession, messageIds, isRead);
         }
     }
 }

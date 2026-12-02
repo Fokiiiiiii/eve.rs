@@ -75,6 +75,7 @@ public interface ICalendarStore
     Task<CalendarEvent?> GetEventAsync(long eventId, long ownerId, CancellationToken cancellationToken = default);
     Task<CalendarEvent?> GetEventByIdAsync(long eventId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CalendarResponse>> GetResponsesForCharacterAsync(long characterId, CancellationToken cancellationToken = default);
+    Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CalendarResponse>> GetResponsesToEventAsync(long eventId, long ownerId, CancellationToken cancellationToken = default);
     Task<long> CreateEventAsync(CalendarEventInput input, IReadOnlyCollection<long> invitees, CancellationToken cancellationToken = default,
         Func<NpgsqlConnection, NpgsqlTransaction, long, IReadOnlyCollection<long>, CancellationToken, Task>? beforeCommitAsync = null);
@@ -157,6 +158,15 @@ public sealed class CalendarStore : ICalendarStore
             Q($"SELECT {EventColumns} FROM {{schema}}.events WHERE event_id = $1"), eventId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadEvent(reader) : null;
+    }
+
+    public async Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null,
+            Q("SELECT EXISTS (SELECT 1 FROM {schema}.responses WHERE event_id = $1 AND character_id = $2 AND status <> $3)"),
+            eventId, characterId, CalendarResponseStates.Uninvited);
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
     public async Task<IReadOnlyList<CalendarResponse>> GetResponsesForCharacterAsync(long characterId, CancellationToken cancellationToken = default)

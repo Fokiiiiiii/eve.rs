@@ -516,6 +516,22 @@ public sealed class MailServiceTests
     }
 
     [Fact]
+    public async Task GetBody_uses_only_the_requested_mailbox_entry()
+    {
+        var lookups = new List<(long, long, bool)>();
+        var service = new MailService(_ => throw new InvalidOperationException("Unexpected table scan."),
+            (_, _, _, _) => throw new InvalidOperationException("Unexpected separate mutation."),
+            readBodyMessage: (characterId, id, mark, _, _) =>
+            {
+                lookups.Add((characterId, id, mark));
+                return Task.FromResult<JsonObject?>(id == 20 ? new JsonObject { ["body"] = "Stored body" } : null);
+            });
+        Assert.Equal("Stored body", Uncompress(await service.CallAsync(Request("GetBody", new PyInt(20), PyBool.True))));
+        Assert.IsType<PyNone>(await service.CallAsync(Request("GetBody", new PyInt(21), PyBool.False)));
+        Assert.Equal([(90000001L, 20L, true), (90000001L, 21L, false)], lookups);
+    }
+
+    [Fact]
     public async Task Body_is_zlib_compressed_utf8_with_persisted_markup_and_whitespace_intact()
     {
         const string body = "  <b>募集🚀</b>\r\n<url=showinfo:34>鉱石</url>  ";

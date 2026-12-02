@@ -241,6 +241,32 @@ public sealed partial class PersistenceStore
         return (long)(await command.ExecuteScalarAsync(ct))!;
     }
 
+    /// <summary>Read one message and its caller's status from the same persisted snapshot.</summary>
+    public async Task<(JsonObject Message, JsonObject Status)?> ReadMailEntryAsync(
+        long characterId, long messageId, CancellationToken ct)
+    {
+        var message = messageId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var character = characterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var table = Qualified("mail");
+        // Per-entity rows take precedence over legacy whole-group documents, as in RowCodec.Assemble.
+        await using var connection = await _source.OpenConnectionAsync(ct);
+        await using var command = Command(connection, null, $"""
+            SELECT COALESCE((SELECT doc FROM {table} WHERE key = @messageRow),
+                            (SELECT doc -> @message FROM {table} WHERE key = 'messages'))::text,
+                   (COALESCE((SELECT doc FROM {table} WHERE key = @mailboxRow),
+                             (SELECT doc -> @character FROM {table} WHERE key = 'mailboxes'))
+                      -> 'statuses' -> @message)::text
+            """,
+            ("messageRow", NpgsqlDbType.Text, $"messages{GameStoreTables.RowKeySeparator}{message}"),
+            ("mailboxRow", NpgsqlDbType.Text, $"mailboxes{GameStoreTables.RowKeySeparator}{character}"),
+            ("character", NpgsqlDbType.Text, character), ("message", NpgsqlDbType.Text, message));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (await reader.ReadAsync(ct) && !reader.IsDBNull(1) && JsonNode.Parse(reader.GetString(1)) is JsonObject status &&
+            !reader.IsDBNull(0) && JsonNode.Parse(reader.GetString(0)) is JsonObject saved)
+            return (saved, status);
+        return null;
+    }
+
     public async Task EnsureTableAsync(string table, CancellationToken ct = default)
     {
         var name = TableNames.RequirePersistence(table);

@@ -12,6 +12,54 @@ namespace Eve.Host.Tests;
 public sealed partial class CharacterHostTests
 {
     [PgFact]
+    public async Task Body_lookup_checks_the_receiving_mailbox_and_persists_its_read_bit()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var recipient = await rig.CreateCharacterAsync();
+        var other = await rig.CreateCharacterAsync();
+        var session = OpenMailSession(rig, recipient, 88_063);
+        var otherSession = OpenMailSession(rig, other, 88_064);
+        var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        var id = Integer(await SendMailFlowAsync(dispatcher, session, [recipient]));
+        var message = new PyLong(id);
+        Assert.Same(PyNone.Instance, await DispatchMailFlowAsync(dispatcher, otherSession, "mailMgr", "GetBody", message, PyBool.True));
+        Assert.IsType<PyBuffer>(await DispatchMailFlowAsync(dispatcher, session, "mailMgr", "GetBody", message, PyBool.False));
+        var before = await StatusAsync();
+        Assert.Equal(0, before & 1);
+        Assert.IsType<PyBuffer>(await DispatchMailFlowAsync(dispatcher, session, "mailMgr", "GetBody", message, PyBool.True));
+        Assert.Equal(before | 1, await StatusAsync());
+        await DispatchMailFlowAsync(dispatcher, session, "mailMgr", "DeleteMail", new PyList([message]));
+        Assert.Same(PyNone.Instance, await DispatchMailFlowAsync(dispatcher, session, "mailMgr", "GetBody", message, PyBool.True));
+
+        async Task<long> StatusAsync()
+        {
+            var sync = await DispatchMailFlowAsync(dispatcher, session, "mailMgr", "SyncMail", PyNone.Instance, new PyInt(0));
+            return Integer(Field(Assert.Single(Assert.IsType<PyList>(Field(sync, "mailStatus")).Items,
+                row => Integer(Field(row, "messageID")) == id), "statusMask"));
+        }
+    }
+
+    [PgFact]
+    public async Task Deleting_the_last_copy_and_restarting_does_not_reuse_a_cached_mail_id()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var session = OpenMailSession(rig, character, 88_061);
+        var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        var deleted = Integer(await SendMailFlowAsync(dispatcher, session, [character]));
+        await DispatchMailFlowAsync(dispatcher, session, "mailMgr", "DeleteMail", new PyList([new PyLong(deleted)]));
+        Assert.Null((await ReadGameStoreTableAsync(rig, "mail"))["messages"]![deleted.ToString()]);
+
+        await rig.RestartAsync();
+        session = OpenMailSession(rig, character, 88_062);
+        dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        var current = Integer(await SendMailFlowAsync(dispatcher, session, [character]));
+        Assert.True(current > deleted);
+        var sync = await DispatchMailFlowAsync(dispatcher, session, "mailMgr", "SyncMail", new PyLong(deleted), new PyLong(deleted));
+        Assert.Contains(Assert.IsType<PyList>(Field(sync, "newMail")).Items, row => Integer(Field(row, "messageID")) == current);
+    }
+
+    [PgFact]
     public async Task Mailing_list_join_delivers_welcome_mail_without_duplicate_server_notification_through_host_and_restart()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

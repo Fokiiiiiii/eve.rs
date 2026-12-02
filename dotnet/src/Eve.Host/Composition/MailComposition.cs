@@ -38,6 +38,7 @@ namespace Eve.Host;
 public static class MailOrganizationAuthorization
 {
     public const int MaxExpandedMailRecipients = 5_000;
+    internal const int AllianceLabel = 8;
 
     public static bool TryAddRecipient(
         List<long> recipientIds,
@@ -53,7 +54,7 @@ public static class MailOrganizationAuthorization
             recipientLabelMasks[characterId] = prior | labelMask;
             return true;
         }
-        if (maximum <= 0 || recipientIds.Count >= maximum)
+        if (labelMask != AllianceLabel && (maximum <= 0 || recipientIds.Count >= maximum))
             return false;
         recipientIds.Add(characterId);
         recipientLabelMasks.Add(characterId, labelMask);
@@ -219,10 +220,10 @@ internal sealed partial class CharacterServicesComposition
                     return null;
                 if (await corporations.AllianceAsync(organizationId, cancellationToken) is not null)
                 {
-                    senderLabelMask |= 8;
+                    senderLabelMask |= MailOrganizationAuthorization.AllianceLabel;
                     foreach (var memberCorporation in await corporations.AllianceMembersAsync(organizationId, cancellationToken))
                         foreach (var member in await corporations.MembersAsync(memberCorporation.CorporationId, cancellationToken))
-                            AddRecipient(member.CharacterId, 8);
+                            AddRecipient(member.CharacterId, MailOrganizationAuthorization.AllianceLabel);
                 }
                 else if (await corporations.GetAsync(organizationId, cancellationToken) is not null)
                 {
@@ -321,7 +322,7 @@ internal sealed partial class CharacterServicesComposition
         mailSendWriter = new PersistenceMailSendHostAdapter(
             table => mailCache.Read(table, null).Data as JsonObject ?? new JsonObject(),
             (table, path, data) => mailCache.Write(table, path, data),
-            (table, cancellationToken) => mailCache.FlushTableAsync(table, cancellationToken),
+            (table, cancellationToken) => mailCache.FlushTableAndWaitAsync(table, cancellationToken),
             (table, cancellationToken) => mailStore.LoadTableAsync(table, createIfMissing: false, cancellationToken),
             ResolveMailSendRecipientsAsync,
             now,
@@ -337,6 +338,7 @@ internal sealed partial class CharacterServicesComposition
                 else
                     recipientSession.SendNotification("OnMailSent", "clientID", args);
             });
+        await mailSendWriter.InitializeMailIdsAsync(CancellationToken.None);
         CrimewatchKillRightEvents.Subscribe(foundations.Events, mailSendWriter, characterSessions);
         SubscribeMoonOwnerNotifications();
         SubscribeShipKillmailNotifications();

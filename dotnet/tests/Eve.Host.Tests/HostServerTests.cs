@@ -2028,6 +2028,9 @@ public partial class HostServerTests : IAsyncLifetime
             long characterId, System.Threading.CancellationToken cancellationToken = default) =>
             System.Threading.Tasks.Task.FromResult<System.Collections.Generic.IReadOnlyList<Eve.Calendar.CalendarResponse>>([]);
 
+        public Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
+
         public System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Eve.Calendar.CalendarResponse>> GetResponsesToEventAsync(
             long eventId, long ownerId, System.Threading.CancellationToken cancellationToken = default) =>
             System.Threading.Tasks.Task.FromResult<System.Collections.Generic.IReadOnlyList<Eve.Calendar.CalendarResponse>>([]);
@@ -4845,6 +4848,20 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
     }
 
     [Fact]
+    public void Alliance_delivery_includes_every_member_past_the_expanded_recipient_limit()
+    {
+        var recipients = new List<long>();
+        var labels = new Dictionary<long, int>();
+        Assert.True(MailOrganizationAuthorization.TryAddRecipient(recipients, labels, 1, 1));
+        const int count = MailOrganizationAuthorization.MaxExpandedMailRecipients + 1;
+        for (var member = 1; member <= count; member++)
+            Assert.True(MailOrganizationAuthorization.TryAddRecipient(recipients, labels, member, 8));
+        Assert.Equal(count, recipients.Count);
+        Assert.Equal(9, labels[1]);
+        Assert.Equal(8, labels[count]);
+    }
+
+    [Fact]
     public void Expanded_mail_recipients_are_merged_and_capped_before_delivery()
     {
         var recipientIds = new List<long>();
@@ -5119,6 +5136,14 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         Assert.Single(notificationRowsAfterMail);
         Assert.True(notificationRowsAfterMail.ContainsKey("100"));
         Assert.Empty(liveNotifications);
+
+        var removedId = Assert.IsType<long>(welcomeMessageId);
+        var deleted = MailboxMutation.Apply(cache["mail"], new MailboxMutationRequest(recipientId, "DeleteMail",
+            [new PyList([new PyInt(removedId)])], new ClientSession { CharacterId = recipientId }));
+        Assert.Equal(removedId, Assert.Single(deleted.PrunedMessages));
+        await Flush("mail", CancellationToken.None);
+        var replacement = await adapter.SendAsync(welcomeRequest, session, CancellationToken.None);
+        Assert.True(replacement > welcomeMessageId);
 
         var usedData = new System.Text.Json.Nodes.JsonObject
         {

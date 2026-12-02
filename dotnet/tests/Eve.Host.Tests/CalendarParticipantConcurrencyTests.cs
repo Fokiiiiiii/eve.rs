@@ -284,6 +284,8 @@ public sealed class CalendarParticipantConcurrencyTests
         public Task<CalendarEvent?> GetEventByIdAsync(long eventId, CancellationToken cancellationToken = default) =>
             inner.GetEventByIdAsync(eventId, cancellationToken);
 
+        public Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default) =>
+            inner.HasInvitationAsync(eventId, characterId, cancellationToken);
         public Task<IReadOnlyList<CalendarResponse>> GetResponsesForCharacterAsync(long characterId,
             CancellationToken cancellationToken = default) =>
             inner.GetResponsesForCharacterAsync(characterId, cancellationToken);

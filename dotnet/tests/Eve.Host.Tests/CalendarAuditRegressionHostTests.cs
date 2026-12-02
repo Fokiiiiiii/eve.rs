@@ -312,6 +312,9 @@ public partial class HostServerTests
 
     private sealed class ParticipantRaceCalendarStore(ICalendarStore inner, long inviteeId) : ICalendarStore
     {
+        public Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default) =>
+            inner.HasInvitationAsync(eventId, characterId, cancellationToken);
+
         private readonly TaskCompletionSource _removalCommitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _releaseRemoval = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -368,6 +371,9 @@ public partial class HostServerTests
 
     private sealed class PauseCalendarResponseStore(ICalendarStore inner) : ICalendarStore
     {
+        public Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default) =>
+            inner.HasInvitationAsync(eventId, characterId, cancellationToken);
+
         private readonly TaskCompletionSource _responseReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _releaseResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _pauseNextResponse;

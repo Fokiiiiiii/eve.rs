@@ -538,6 +538,10 @@ public partial class HostServerTests
             long eventId, CancellationToken cancellationToken = default) =>
             Task.FromResult(_events.GetValueOrDefault(eventId));
 
+        public Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_responses.TryGetValue((eventId, characterId), out var response) &&
+                response.Status != CalendarResponseStates.Uninvited);
+
         public Task<IReadOnlyList<CalendarResponse>> GetResponsesForCharacterAsync(
             long characterId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<CalendarResponse>>(_responses.Values

@@ -719,9 +719,7 @@ internal static class CalendarWire
 
         var characterId = call.Session.CharacterId ?? 0;
         if (calendarEvent.OwnerId == characterId && characterId > 0) return true;
-        var responses = await store.GetResponsesForCharacterAsync(characterId, call.Cancellation);
-        return responses.Any(response => response.EventId == calendarEvent.EventId &&
-            response.Status != CalendarResponseStates.Uninvited);
+        return await store.HasInvitationAsync(calendarEvent.EventId, characterId, call.Cancellation);
     }
 
 

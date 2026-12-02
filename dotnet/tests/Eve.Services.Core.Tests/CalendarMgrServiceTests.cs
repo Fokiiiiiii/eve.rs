@@ -38,6 +38,8 @@ public class CalendarMgrServiceTests
         var details = await proxy.CallAsync(Request(
             "GetEventDetails", Session(), new PyLong(invited.EventId), new PyLong(invited.OwnerId)));
         Assert.Equal(MarshalCodec.Encode(Details(invited)), MarshalCodec.Encode(details));
+        Assert.Equal((invited.EventId, CharacterId), Assert.Single(store.InvitationLookups));
+        Assert.Equal(0, store.ResponseHistoryReads);
 
         var manager = services.Lookup("calendarMgr")!;
         var characterResponses = Assert.IsType<PyList>(
@@ -456,8 +458,21 @@ public class CalendarMgrServiceTests
         public Task<CalendarEvent?> GetEventByIdAsync(long eventId, CancellationToken cancellationToken = default) =>
             Task.FromResult(Events.FirstOrDefault(row => row.EventId == eventId));
 
-        public Task<IReadOnlyList<CalendarResponse>> GetResponsesForCharacterAsync(long characterId, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<CalendarResponse>>(Responses.Where(row => row.CharacterId == characterId).ToArray());
+        public List<(long EventId, long CharacterId)> InvitationLookups { get; } = [];
+        public int ResponseHistoryReads { get; private set; }
+
+        public Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default)
+        {
+            InvitationLookups.Add((eventId, characterId));
+            return Task.FromResult(Responses.Any(row => row.EventId == eventId && row.CharacterId == characterId &&
+                row.Status != CalendarResponseStates.Uninvited));
+        }
+
+        public Task<IReadOnlyList<CalendarResponse>> GetResponsesForCharacterAsync(long characterId, CancellationToken cancellationToken = default)
+        {
+            ResponseHistoryReads++;
+            return Task.FromResult<IReadOnlyList<CalendarResponse>>(Responses.Where(row => row.CharacterId == characterId).ToArray());
+        }
 
         public Task<IReadOnlyList<CalendarResponse>> GetResponsesToEventAsync(
             long eventId, long ownerId, CancellationToken cancellationToken = default) =>

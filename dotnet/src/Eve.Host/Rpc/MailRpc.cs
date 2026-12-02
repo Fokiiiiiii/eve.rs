@@ -148,7 +148,8 @@ internal sealed partial class CharacterServicesComposition
                 ct),
             mailSendWriter.SendAsync,
             mailSendWriter.SendGmChatPokeAsync,
-            MutateMailboxAsync),
+            MutateMailboxAsync,
+            ReadBodyMessageAsync),
         new NotificationMgrService(notificationMgr.ReadAsync, now, async (referenceId, session, ct) =>
         {
             if (referenceId > 0 && session.CharacterId is > 0 and var characterId)
@@ -168,6 +169,38 @@ internal sealed partial class CharacterServicesComposition
                 throw new InvalidOperationException($"Could not read mailing lists: {result.ErrorMsg}");
             return ValueTask.FromResult(result.Data as JsonObject);
         }, mutate);
+
+    private async Task<JsonObject?> ReadBodyMessageAsync(
+        long characterId, long messageId, bool markRead, ClientSession session, CancellationToken cancellationToken)
+    {
+        if (!markRead)
+            return (await mailStore.ReadMailEntryAsync(characterId, messageId, cancellationToken))?.Message;
+        await mailSendWriter.MutationGate.WaitAsync(cancellationToken);
+        try
+        {
+            var entry = await mailStore.ReadMailEntryAsync(characterId, messageId, cancellationToken);
+            if (entry is not { } saved)
+                return null;
+            if (!MailService.IsUnread(saved.Status))
+                return saved.Message;
+
+            var path = FormattableString.Invariant($"/mailboxes/{characterId}/statuses/{messageId}");
+            if (mailCache.Read("mail", path).Data is not JsonObject status)
+                return null;
+            var mask = CharMgrJsonLong(status["statusMask"]) | 1;
+            var write = mailCache.Write("mail", path + "/statusMask", mask);
+            if (!write.Success)
+                throw new InvalidOperationException($"Could not mark mail as read: {write.ErrorMsg}");
+            await mailCache.FlushTableAndWaitAsync("mail", cancellationToken);
+            if (characterSessions.Of(characterId) is { } other && !ReferenceEquals(other, session))
+                MailboxMutationNotifications.PublishReadStatus(other, new PyList([new PyInt(messageId)]), true);
+            return saved.Message;
+        }
+        finally
+        {
+            mailSendWriter.MutationGate.Release();
+        }
+    }
 
     private async Task<MailboxMutationResult> MutateMailboxAsync(
         MailboxMutationRequest request,
@@ -210,7 +243,7 @@ internal sealed partial class CharacterServicesComposition
                 if (!remove.Success)
                     throw new InvalidOperationException($"Could not delete orphaned mail {id}: {remove.ErrorMsg}");
             }
-            await mailCache.FlushTableAsync("mail", cancellationToken);
+            await mailCache.FlushTableAndWaitAsync("mail", cancellationToken);
 
             var recipientSession = characterSessions.Of(request.CharacterId);
             if (recipientSession is not null && !ReferenceEquals(recipientSession, request.Session))

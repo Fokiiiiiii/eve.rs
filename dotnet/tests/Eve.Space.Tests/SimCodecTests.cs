@@ -52,7 +52,8 @@ public class SimCodecTests
         s["stance"] is { } stance ? new SimShipStance((int)stance["oldStance"]!, long.Parse((string)stance["switchedAt"]!, CultureInfo.InvariantCulture), (int)stance["stance"]!) : null,
         (double?)s["warpCapacitorNeed"] ?? 0d, (bool?)s["warpBubbleImmune"] ?? false, (double?)s["hullWarpScrambleStatus"] ?? 0d,
         s["rangeStack"] is { } row ? new SimRangeStack((double)row["basis"]!, (double)row["floor"]!, (double)row["cap"]!,
-            ((JsonArray)row["percents"]!).Select(p => (double)p!).ToArray()) : null);
+            ((JsonArray)row["percents"]!).Select(p => (double)p!).ToArray()) : null,
+        (s["compressionFacilities"] as JsonArray)?.Select(f => new SimCompressionFacility((int)f!["typeListId"]!, (int)f["range"]!)).ToArray());
 
     private static SimSensors SensorsOf(JsonNode s)
     {
@@ -621,7 +622,7 @@ public class SimCodecTests
                 c["chargeTypeId"] is JsonNode chargeType ? (int)chargeType : 0),
             "ModuleWorkResult" => new SimModuleWorkResult(
                 Session(), Wide(c, "moduleId"), Wide(c, "targetId"), (ulong)Wide(c, "cycleId"), (bool)c["accepted"]!, (string)c["reason"]!, Wide(c, "unitsRemaining"),
-                Wide(c, "deliveredUnits"), (bool)c["complete"]!),
+                Wide(c, "deliveredUnits"), (bool)c["complete"]!, c["depletedUnits"] is null ? 0 : Wide(c, "depletedUnits")),
             "BuffState" => new SimBuffState(Session(), Wide(c, "shipId"), ((JsonArray)c["entries"]!).Select(entry => new SimBuffEntry((int)entry!["collectionId"]!, (double)entry["value"]!, (double)entry["remainingMs"]!)).ToArray()),
             "ModuleEnded" => new SimModuleEnded(Session(), Wide(c, "moduleId"), (byte)(int)c["reason"]!),
             "ModuleActivityRefresh" => new SimModuleActivityRefresh(Session(), Wide(c, "moduleId")),
@@ -1209,7 +1210,7 @@ public class SimCodecTests
     [Fact]
     public void A_drone_work_result_roundtrips_cargo_and_completion()
     {
-        var expected = new SimDroneWorkResult(42, 10, 11, 12, true, "", 3, 2, true);
+        var expected = new SimDroneWorkResult(42, 10, 11, 12, true, "", 3, 2, true, 4);
         var encoded = SimCodec.Encode(expected);
 
         Assert.Equal(expected, SimCodec.Decode(encoded.AsMemory(4)));

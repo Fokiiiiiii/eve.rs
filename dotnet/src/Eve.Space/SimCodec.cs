@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 118;
+    public const ushort ProtocolVersion = 119;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1122,12 +1122,13 @@ public static partial class SimCodec
                     var unitsRemaining = r.I64();
                     var deliveredUnits = r.I64();
                     var complete = r.U8();
-                    if (cycleId == 0 || accepted > 1 || unitsRemaining < 0 || deliveredUnits < 0 || complete > 1)
+                    var depletedUnits = r.I64();
+                    if (cycleId == 0 || accepted > 1 || unitsRemaining < 0 || deliveredUnits < 0 || complete > 1 || depletedUnits < 0)
                     {
                         throw new SimLinkException(SimLinkError.BadValue, "bad drone work result");
                     }
                     message = new SimDroneWorkResult(
-                        session, drone, target, cycleId, accepted == 1, reason, unitsRemaining, deliveredUnits, complete == 1);
+                        session, drone, target, cycleId, accepted == 1, reason, unitsRemaining, deliveredUnits, complete == 1, depletedUnits);
                     break;
                 }
             case Kind.RemoteRepairCycle:
@@ -1220,11 +1221,12 @@ public static partial class SimCodec
                     var remaining = r.I64();
                     var delivered = r.I64();
                     var complete = r.U8();
-                    if (cycleId == 0 || accepted > 1 || complete > 1)
+                    var depletedUnits = r.I64();
+                    if (cycleId == 0 || accepted > 1 || complete > 1 || depletedUnits < 0)
                     {
                         throw new SimLinkException(SimLinkError.BadValue, "bad module work result");
                     }
-                    message = new SimModuleWorkResult(session, module, target, cycleId, accepted == 1, reason, remaining, delivered, complete == 1);
+                    message = new SimModuleWorkResult(session, module, target, cycleId, accepted == 1, reason, remaining, delivered, complete == 1, depletedUnits);
                     break;
                 }
             case Kind.StructureDamageCandidatesRequest:

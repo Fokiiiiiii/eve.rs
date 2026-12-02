@@ -54,43 +54,36 @@ impl Scene {
             .collect()
     }
 
-    /// Mirror the committed stock and tell each viewer how much was removed. A module's pilot
-    /// gets a separate yield notice from the host; a drone's pilot uses the same delta as other viewers.
-    pub(crate) fn apply_mined_asteroid(
+    /// Each grant reports its own depletion. Stock can only fall for one asteroid ID, so a late grant
+    /// still notifies the scanner without restoring stock removed by a newer grant.
+    pub(crate) fn apply_mining_stock(
         &mut self,
         asteroid_id: i64,
-        units_remaining: i64,
-        already_notified: Option<SessionId>,
+        remaining: i64,
+        depleted: i64,
+        skip: Option<SessionId>,
         now: i64,
     ) -> Vec<Out> {
-        let Some(stock) = self.asteroids.get(&asteroid_id).map(|asteroid| asteroid.units_remaining) else {
+        let Some(current) = self.asteroids.get(&asteroid_id).map(|asteroid| asteroid.units_remaining) else {
             return Vec::new();
         };
-        if units_remaining >= stock {
-            return Vec::new();
+        let mut out = Vec::new();
+        if depleted > 0 {
+            for watcher in self.in_entry_order() {
+                let pilot = &self.pilots[&watcher];
+                if Some(watcher) != skip && pilot.bound && pilot.sees_asteroids.contains(&asteroid_id) {
+                    out.push(Out::Notify {
+                        session: watcher,
+                        name: "OnOreMinedByOther",
+                        id_type: "charid",
+                        args: vec![crate::wire::id(asteroid_id), crate::wire::int(depleted)].into(),
+                    });
+                }
+            }
         }
-        let updates = self.change_asteroid(asteroid_id, units_remaining, now);
-        if updates.is_empty() {
-            return updates;
+        if remaining < current {
+            out.extend(self.change_asteroid(asteroid_id, remaining, now));
         }
-        let args = crate::scene::NotifyArgs::shared(vec![
-            crate::wire::id(asteroid_id),
-            crate::wire::int(stock - units_remaining),
-        ]);
-        let mut out: Vec<_> = updates
-            .iter()
-            .map(Out::session)
-            .filter(|session| {
-                already_notified.is_none_or(|miner| *session != miner && self.pilots.contains_key(session))
-            })
-            .map(|session| Out::Notify {
-                session,
-                name: "OnOreMinedByOther",
-                id_type: "charid",
-                args: args.clone(),
-            })
-            .collect();
-        out.extend(updates);
         out
     }
 

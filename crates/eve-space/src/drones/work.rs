@@ -7,6 +7,7 @@ pub struct DroneWorkAnswer {
     pub accepted: bool,
     pub units_remaining: i64,
     pub complete: bool,
+    pub depleted_units: i64,
 }
 
 impl Scene {
@@ -195,7 +196,8 @@ impl Scene {
         answer: DroneWorkAnswer,
         now: i64,
     ) -> Vec<Out> {
-        let DroneWorkAnswer { target_id, cycle_id, accepted, units_remaining, complete } = answer;
+        let DroneWorkAnswer { target_id, cycle_id, accepted, units_remaining, complete, depleted_units } =
+            answer;
         let Some(session) = self
             .session_of(drone_id)
             .filter(|session| self.controller_of_drone(*session) == Some(controller))
@@ -237,7 +239,7 @@ impl Scene {
                 ai.task = Task::Idle;
                 ai.follow = None;
             }
-            let mut out = self.apply_mined_asteroid(target_id, 0, None, now);
+            let mut out = self.apply_mining_stock(target_id, units_remaining, depleted_units, None, now);
             out.extend(self.go_home(session, IDLE, now));
             return out;
         }
@@ -249,7 +251,8 @@ impl Scene {
                 }
                 return self.go_home(session, IDLE, now);
             }
-            let mut out = self.apply_mined_asteroid(target_id, units_remaining, None, now);
+            // Drone grants do not send the pilot OnOreMined, so every scanner sees this depletion.
+            let mut out = self.apply_mining_stock(target_id, units_remaining, depleted_units, None, now);
             if let Some(ai) = self.drones.get_mut(&session) {
                 ai.work_phase = DroneWorkPhase::ToTarget;
                 ai.work_ready_at = 0;

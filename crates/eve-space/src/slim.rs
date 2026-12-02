@@ -308,6 +308,13 @@ fn pilot_ship_entries(ship: &Ship) -> Entries {
         ("bounty", int(0)),
     ]
     .into_iter()
+    .chain((!spec.compression_facilities.is_empty()).then(|| {
+        let facilities = spec
+            .compression_facilities
+            .iter()
+            .map(|&(type_list, range)| (int(i64::from(type_list)), int(i64::from(range))));
+        ("compression_facility_typelists", Value::Dict(facilities.collect()))
+    }))
     .chain(spec.stance.map(|stance| {
         // the stance a ship has, as the client reads it: (old stance, when it switched as a FILETIME, new stance); a ship with none has no field
         (

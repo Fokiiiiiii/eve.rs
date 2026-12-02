@@ -3141,6 +3141,7 @@ fn mining_cycles_can_measure_a_placed_belt_rock_and_keep_the_partial_yield_on_re
         units_remaining,
         delivered_units,
         complete,
+        depleted_units: delivered_units,
     };
     sim.handle(grant(cycle, 149_600, 400, false), boundary).unwrap();
     assert_eq!(sim.scenes[&key].asteroids[&rock].units_remaining, 149_600);

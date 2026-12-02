@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 118
+PROTOCOL_VERSION = 119
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -145,7 +145,9 @@ def ship(m):
     if row is not None:
         body += struct.pack("<dddI", row["basis"], row["floor"], row["cap"], len(row["percents"]))
         body += b"".join(struct.pack("<d", p) for p in row["percents"])
-    return body
+    facilities = m.get("compressionFacilities", [])
+    return body + struct.pack("<I", len(facilities)) + b"".join(
+        struct.pack("<ii", facility["typeListId"], facility["range"]) for facility in facilities)
 
 def vitals(v):
     r = v["resonances"]
@@ -669,7 +671,7 @@ def build(m):
     if k == "ModuleWorkResult":
         return frame(k, u64(m["sessionId"]) + i64(m["moduleId"]) + i64(m["targetId"]) + u64(m["cycleId"])
                      + bytes([1 if m["accepted"] else 0]) + s(m["reason"]) + i64(m["unitsRemaining"]) + i64(m["deliveredUnits"])
-                     + bytes([1 if m["complete"] else 0]))
+                     + bytes([1 if m["complete"] else 0]) + i64(m.get("depletedUnits", 0)))
     if k == "ModuleEnded":
         return frame(k, u64(m["sessionId"]) + i64(m["moduleId"]) + bytes([m["reason"]]))
     if k == "ModuleActivityRefresh":
@@ -1188,7 +1190,8 @@ valid = [
     {"name": "new ship numbers", "kind": "ShipSpec", "sessionId": "1790646377000015", "ship": IBIS},
     {"name": "new ship numbers with warp attributes", "kind": "ShipSpec", "sessionId": "1790646377000015",
      "ship": dict(IBIS, warpCapacitorNeed=0.00002, warpBubbleImmune=True, hullWarpScrambleStatus=-2.0,
-                  rangeStack=dict(basis=40000.0, floor=0.0, cap=300000.0, percents=[25.0]))},
+                  rangeStack=dict(basis=40000.0, floor=0.0, cap=300000.0, percents=[25.0]),
+                  compressionFacilities=[dict(typeListId=334, range=44000)])},
     {"name": "new ship numbers with a tactical mode switched", "kind": "ShipSpec", "sessionId": "1790646377000015",
      "ship": dict(IBIS, stance={"oldStance": 1, "switchedAt": "134000000000000000", "stance": 3})},
 {"name": "new ship whose drones deal no damage (a P.A.N.I.C. grant)", "kind": "ShipSpec", "sessionId": "1790646377000015",
@@ -1862,7 +1865,7 @@ valid = [
      "shipId": "9988400001939", "entries": []},
     {"name": "module work result accepted", "kind": "ModuleWorkResult", "sessionId": "1790646377000015",
      "moduleId": "9988400002813", "targetId": "1000000000001", "cycleId": "7301444403200000001", "accepted": True,
-     "reason": "", "unitsRemaining": "980", "deliveredUnits": "20", "complete": False},
+     "reason": "", "unitsRemaining": "975", "deliveredUnits": "20", "complete": False, "depletedUnits": "25"},
     {"name": "module work result refused", "kind": "ModuleWorkResult", "sessionId": "1790646377000015",
      "moduleId": "9988400002813", "targetId": "1000000000001", "cycleId": "7301444403200000003", "accepted": False,
      "reason": "NO_TARGET", "unitsRemaining": "0", "deliveredUnits": "0", "complete": True},

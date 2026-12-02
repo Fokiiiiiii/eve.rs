@@ -247,7 +247,10 @@ public sealed record SimShip(
     double SecurityStatus, double Radius, double Mass, double MaxVelocity, double Agility, double WarpSpeedAu, double ShieldRechargeMs,
     double MaxTargetRange, double ScanResolution, double SignatureRadius, int MaxLockedTargets, double CapacitorCapacity, double CapacitorRechargeSeconds, IReadOnlyList<SimModule> Modules,
     SimVitals? Vitals = null, SimCondition? Condition = null, SimSensors? Sensors = null, double DroneDamageMultiplier = 1d, SimShipStance? Stance = null,
-    double WarpCapacitorNeed = 0d, bool WarpBubbleImmune = false, double HullWarpScrambleStatus = 0d, SimRangeStack? RangeStack = null);
+    double WarpCapacitorNeed = 0d, bool WarpBubbleImmune = false, double HullWarpScrambleStatus = 0d, SimRangeStack? RangeStack = null,
+    IReadOnlyList<SimCompressionFacility>? CompressionFacilities = null);
+
+public readonly record struct SimCompressionFacility(int TypeListId, int Range);
 
 public sealed record SimRangeStack(double Basis, double Floor, double Cap, IReadOnlyList<double> Percents);
 
@@ -1168,7 +1171,8 @@ public sealed record SimModuleWorkCycle(
     IReadOnlyList<long>? Recipients = null, int ChargeTypeId = 0) : SimMessage;
 
 public sealed record SimModuleWorkResult(
-    ulong SessionId, long ModuleId, long TargetId, ulong CycleId, bool Accepted, string Reason, long UnitsRemaining, long DeliveredUnits, bool Complete) : SimMessage;
+    ulong SessionId, long ModuleId, long TargetId, ulong CycleId, bool Accepted, string Reason, long UnitsRemaining, long DeliveredUnits, bool Complete,
+    long DepletedUnits = 0) : SimMessage;
 
 /// <summary>The reasons an effect of a module ended on the simulation's account (<see cref="SimModuleEnded"/>).</summary>
 public static class SimModuleEndReasons
@@ -1197,7 +1201,8 @@ public sealed record SimModuleEnded(ulong SessionId, long ModuleId, byte Reason)
 public sealed record SimModuleActivityRefresh(ulong SessionId, long ModuleId) : SimMessage;
 
 public sealed record SimDroneWorkResult(
-    ulong SessionId, long DroneId, long TargetId, ulong CycleId, bool Accepted, string Reason, long UnitsRemaining, long DeliveredUnits, bool Complete) : SimMessage;
+    ulong SessionId, long DroneId, long TargetId, ulong CycleId, bool Accepted, string Reason, long UnitsRemaining, long DeliveredUnits, bool Complete,
+    long DepletedUnits = 0) : SimMessage;
 
 /// <summary>
 /// One eligible mutadaptive remote-repair cycle. CycleNumber is 1-based within the current running effect; CycleAtMs is the simulation-clock cycle-end time, and CycleDurationMs is that effect's SDE duration.

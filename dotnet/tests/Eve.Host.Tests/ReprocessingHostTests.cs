@@ -3,6 +3,7 @@ using Eve.Corporations;
 using Eve.Data;
 using Eve.Host;
 using Eve.Fitting;
+using Eve.GameStore;
 using Eve.Identity;
 using Eve.Inventory;
 using Eve.Inventory.Mutation;
@@ -14,6 +15,7 @@ using Eve.Structures;
 using Eve.Services;
 using Eve.Wallet;
 using Npgsql;
+using System.Text.Json.Nodes;
 
 namespace Eve.Host.Tests;
 
@@ -245,7 +247,14 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
     }
 
     [PgFact]
-    public async Task Reprocess_uses_a_structure_service_profile_and_rejects_offline_or_inaccessible_structures()
+    public Task Reprocess_preserves_the_legacy_structure_tax_and_rejects_offline_or_inaccessible_structures() =>
+        AssertStructureReprocessingAsync(null, 0.05);
+
+    [PgFact]
+    public Task Reprocess_quotes_and_settles_the_structure_profiles_group_tax() =>
+        AssertStructureReprocessingAsync(1d, 0.01);
+
+    private async Task AssertStructureReprocessingAsync(double? profilePercent, double expectedRate)
     {
         var host = await HostComposition.BuildAsync(Settings());
         try
@@ -294,16 +303,51 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
                 });
                 await structures.SetServiceAsync(connection, transaction, structureId, StructureServiceIds.Reprocessing,
                     ServiceState.Online, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                await using var tax = new NpgsqlCommand(
-                    $"UPDATE {Schema("EVE_STRUCTURES_SCHEMA")}.structures SET doc = doc || '{{\"industryTaxRate\":0.05}}'::jsonb WHERE structure_id = $1",
-                    connection, transaction);
-                tax.Parameters.AddWithValue(structureId);
-                await tax.ExecuteNonQueryAsync();
+                if (profilePercent is null)
+                {
+                    await using var tax = new NpgsqlCommand(
+                        $"UPDATE {Schema("EVE_STRUCTURES_SCHEMA")}.structures SET doc = doc || '{{\"industryTaxRate\":0.05}}'::jsonb WHERE structure_id = $1",
+                        connection, transaction);
+                    tax.Parameters.AddWithValue(structureId);
+                    await tax.ExecuteNonQueryAsync();
+                }
                 await transaction.CommitAsync();
+            }
+
+            if (profilePercent is { } percent)
+            {
+                await host.ShutdownAsync();
+                await using (var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA")))
+                await using (var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, "reprocessing-test"))
+                await using (var cache = new GameStoreCache(store, owner,
+                    new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World, FlushDelay = TimeSpan.FromHours(1) }))
+                {
+                    await cache.RecoverAsync();
+                    await cache.LoadAsync("structureProfiles");
+                    Assert.True(cache.Write("structureProfiles", "/", new JsonObject
+                    {
+                        ["meta"] = new JsonObject { ["version"] = 1 },
+                        ["nextProfileID"] = 8,
+                        ["profilesByID"] = new JsonObject
+                        {
+                            ["7"] = new JsonObject
+                            {
+                                ["profileID"] = 7, ["corporationID"] = corporationId, ["isDefault"] = true,
+                                ["settingsBySettingID"] = new JsonObject
+                                {
+                                    ["3"] = new JsonArray(new JsonObject { ["groupID"] = 0, ["value"] = percent }),
+                                },
+                            },
+                        },
+                    }).Success);
+                    await cache.FlushTableAsync("structureProfiles");
+                }
+                host = await HostComposition.BuildAsync(Settings());
             }
 
             var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
             var ownerBalanceBeforeSettlement = (await walletStore.GetAsync(corporationId))!.Isk;
+            var characterBalanceBeforeSettlement = (await walletStore.GetAsync(character))!.Isk;
             long input;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
@@ -321,7 +365,7 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             var response = Assert.IsType<PyTuple>(await service.CallAsync(PlantCallAt(structureId, session, "GetQuotes",
                 new PyList([new PyLong(input)]), new PyInt(0))));
             var quoteResults = Assert.IsType<PyList>(response.Items[1]);
-            Assert.Equal(0.05, Number(quoteResults.Items[0]), 6);
+            Assert.Equal(expectedRate, Number(quoteResults.Items[0]), 6);
             var efficiencies = Assert.IsType<PyDict>(quoteResults.Items[1]);
             Assert.Equal(0.55915, Number(efficiencies.Entries.Single(entry => entry.Key is PyInt type && type.Value == Veldspar).Value), 6);
             var quote = Assert.Single(Assert.IsType<PyDict>(quoteResults.Items[2]).Entries).Value;
@@ -334,8 +378,10 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             Assert.Null(await items.GetAsync(input));
             Assert.Contains(await items.InLocationAsync(structureId, character, default), item => item.TypeId == Tritanium);
             Assert.Equal(2, notices.Packets.Count);
-            Assert.True((await walletStore.GetAsync(character))!.Isk < 5_000_000m);
-            Assert.True((await walletStore.GetAsync(corporationId))!.Isk > ownerBalanceBeforeSettlement);
+            var fee = (decimal)Number(QuoteField(quote, "totalISKCost"));
+            Assert.True(fee > 0);
+            Assert.Equal(fee, characterBalanceBeforeSettlement - (await walletStore.GetAsync(character))!.Isk, 2);
+            Assert.Equal(fee, (await walletStore.GetAsync(corporationId))!.Isk - ownerBalanceBeforeSettlement, 2);
 
             var outputCountAfterSettlement = (await items.InLocationAsync(structureId, character, default)).Count(item => item.TypeId == Tritanium);
             var balanceAfterSettlement = (await walletStore.GetAsync(character))!.Isk;

@@ -112,7 +112,8 @@ public sealed class SdeReprocessingData(SdeReader sde, Eve.Market.AdjustedPriceC
 public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemStore items, ItemTypeCatalog types, StationCatalog stations, IReprocessingData data,
     RelationStore relations, PgSkillStore skills, WalletTransactions wallets, PgWalletStore balances, PgCharacterStore characters, DogmaStatic statics,
     Func<long> nowUnixMs, CorporationStore? corporations = null, CorporationOfficeStore? offices = null, StructureStore? structures = null,
-    Func<long, long, CancellationToken, ValueTask<bool>>? structureReprocessingAccess = null, SolarSystemCatalog? solarSystems = null) : IBoundObjectReleaseHandler
+    Func<long, long, CancellationToken, ValueTask<bool>>? structureReprocessingAccess = null, SolarSystemCatalog? solarSystems = null,
+    Func<long, long, CancellationToken, ValueTask<double?>>? structureTaxPercent = null) : IBoundObjectReleaseHandler
 {
     private const int IskAccount = 1000;
     private const int ImplantFirstFlag = 89;
@@ -487,7 +488,10 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         var defaultEfficiency = facility.IsStructure ? ReprocessingRules.DefaultStationEfficiency
             : await data.StationEfficiencyAsync(facility.Id, cancellationToken).ConfigureAwait(false);
         var taxRate = facility.IsStructure
-            ? StructureTaxRate(structure!)
+            ? (structureTaxPercent is not null &&
+                await structureTaxPercent(character, facility.Id, cancellationToken).ConfigureAwait(false) is { } percent
+                    ? Math.Clamp(percent / 100d, 0, 1)
+                    : StructureTaxRate(structure!))
             : ReprocessingRules.StationTax(station!.ReprocessingStationsTake,
                 await StandingForTaxAsync(connection, transaction, character, station, cancellationToken).ConfigureAwait(false));
         var taxRecipient = facility.IsStructure ? structure!.OwnerCorporationId : station!.OwnerId;

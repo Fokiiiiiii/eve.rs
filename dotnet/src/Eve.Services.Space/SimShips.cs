@@ -100,7 +100,8 @@ internal static class SimShips
             modules);
     }
 
-    public static SimShip Of(ShipSnapshot snapshot, DogmaStatic statics, double securityStatus = 0)
+    public static SimShip Of(ShipSnapshot snapshot, DogmaStatic statics, double securityStatus = 0,
+        IReadOnlyDictionary<int, int>? compressionFacilities = null)
     {
         var ship = snapshot.Ship;
         var type = statics.Type(ship.TypeId);
@@ -121,7 +122,9 @@ internal static class SimShips
                 snapshot.WeaponBanks.FirstOrDefault(bank => bank.Key == module.Id || bank.Value.Contains(module.Id)).Key))],
             VitalsOf(snapshot), ConditionOf(snapshot.Condition), sensors, DroneDamageMultiplierOf(snapshot), StanceOf(snapshot),
             WarpCapacitorNeed: Attribute(WarpCapacitorNeed),
-            WarpBubbleImmune: bubbleImmune, HullWarpScrambleStatus: scrambleStatus, RangeStack: stack);
+            WarpBubbleImmune: bubbleImmune, HullWarpScrambleStatus: scrambleStatus, RangeStack: stack,
+            CompressionFacilities: (compressionFacilities ?? Effects.CompressionFacilities.Of(snapshot, statics))
+                .Select(facility => new SimCompressionFacility(facility.Key, facility.Value)).ToArray());
     }
 
     private static (double Range, double Resolution, SimSensors Sensors, SimRangeStack? Stack) TargetingBase(ShipSnapshot snapshot)

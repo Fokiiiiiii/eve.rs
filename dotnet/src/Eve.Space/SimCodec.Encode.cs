@@ -840,6 +840,13 @@ private static void WriteStructureDamageCorrelation(
             w.U32((uint)stack.Percents.Count);
             foreach (var percent in stack.Percents) w.F64(percent);
         }
+        w.U32((uint)(s.CompressionFacilities?.Count ?? 0));
+        if (s.CompressionFacilities is { } facilities)
+            foreach (var facility in facilities)
+            {
+                w.I32(facility.TypeListId);
+                w.I32(facility.Range);
+            }
     }
 
     private static void WriteSceneKey(Writer w, SimSceneKey scene)
@@ -2113,6 +2120,7 @@ private static void WriteStructureDamageCorrelation(
                 w.I64(m.UnitsRemaining);
                 w.I64(m.DeliveredUnits);
                 w.U8(m.Complete ? (byte)1 : (byte)0);
+                w.I64(m.DepletedUnits);
                 break;
             case SimRemoteRepairCycle m:
                 w.U8(Kind.RemoteRepairCycle);
@@ -2175,6 +2183,7 @@ private static void WriteStructureDamageCorrelation(
                 w.I64(m.UnitsRemaining);
                 w.I64(m.DeliveredUnits);
                 w.U8(m.Complete ? (byte)1 : (byte)0);
+                w.I64(m.DepletedUnits);
                 break;
             case SimModuleEnded m:
                 w.U8(Kind.ModuleEnded);

@@ -301,6 +301,14 @@ pub(super) fn read_heat_profile(reader: &mut Reader) -> Result<HeatProfile, Deco
     })
 }
 
+fn read_depleted_units(reader: &mut Reader) -> Result<i64, DecodeError> {
+    let units = reader.i64()?;
+    if units < 0 {
+        return Err(DecodeError::BadValue("depleted units"));
+    }
+    Ok(units)
+}
+
 pub(super) fn read_ship(reader: &mut Reader) -> Result<ShipSpec, DecodeError> {
     let ship_id = reader.i64()?;
     let character_id = reader.i64()?;
@@ -408,8 +416,16 @@ pub(super) fn read_ship(reader: &mut Reader) -> Result<ShipSpec, DecodeError> {
         }
         _ => return Err(DecodeError::BadValue("targeting range modifier flag")),
     };
+    let facility_count = reader.u32()? as usize;
+    if facility_count > reader.data.len() / 8 {
+        return Err(DecodeError::Truncated);
+    }
+    let compression_facilities = (0..facility_count)
+        .map(|_| Ok((reader.i32()?, reader.i32()?)))
+        .collect::<Result<_, DecodeError>>()?;
     Ok(ShipSpec {
         range_stack,
+        compression_facilities,
         stance,
         ship_id,
         character_id,
@@ -2166,6 +2182,7 @@ impl Message {
                     units_remaining,
                     delivered_units,
                     complete,
+                    depleted_units: read_depleted_units(&mut r)?,
                 }
             }
             kind::REMOTE_REPAIR_CYCLE_RESULT => {
@@ -2757,6 +2774,7 @@ impl Message {
                     units_remaining,
                     delivered_units,
                     complete,
+                    depleted_units: read_depleted_units(&mut r)?,
                 }
             }
             kind::MODULE_ENDED => {

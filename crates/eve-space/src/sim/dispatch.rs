@@ -1475,6 +1475,7 @@ impl Sim {
                 units_remaining,
                 delivered_units: _,
                 complete,
+                depleted_units,
             } => {
                 // a granted cycle moves the rock's stock and tells the other miners while the cycle is still parked; then the module takes its answer
                 let mut told = if accepted {
@@ -1485,7 +1486,7 @@ impl Sim {
                                 module_id,
                                 target_id,
                                 cycle_id,
-                                units_remaining,
+                                (units_remaining, depleted_units),
                                 now,
                             )
                         })
@@ -1837,6 +1838,7 @@ impl Sim {
                 units_remaining,
                 delivered_units: _,
                 complete,
+                depleted_units,
             } => self
                 .scenes
                 .values_mut()
@@ -1845,7 +1847,14 @@ impl Sim {
                     scene.drone_work_result(
                         session_id,
                         drone_id,
-                        DroneWorkAnswer { target_id, cycle_id, accepted, units_remaining, complete },
+                        DroneWorkAnswer {
+                            target_id,
+                            cycle_id,
+                            accepted,
+                            units_remaining,
+                            complete,
+                            depleted_units,
+                        },
                         now,
                     )
                 })

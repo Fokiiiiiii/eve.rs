@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 118;
+pub const PROTOCOL_VERSION: u16 = 119;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
@@ -1716,6 +1716,7 @@ pub enum Message {
         units_remaining: i64,
         delivered_units: i64,
         complete: bool,
+        depleted_units: i64,
     },
     /// A mutadaptive remote-repair cycle whose amount the host calculates from its target-specific spool state.
     RemoteRepairCycle {
@@ -1822,6 +1823,7 @@ pub enum Message {
         units_remaining: i64,
         delivered_units: i64,
         complete: bool,
+        depleted_units: i64,
     },
     /// An effect of a module ended on the simulation's account (cycles done, capacitor short, target gone, forbidden, charge spent, or a refused work cycle).
     ModuleEnded {

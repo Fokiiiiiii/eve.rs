@@ -1310,6 +1310,7 @@ impl Message {
                 units_remaining,
                 delivered_units,
                 complete,
+                depleted_units,
             } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&drone_id.to_le_bytes());
@@ -1320,6 +1321,7 @@ impl Message {
                 out.extend_from_slice(&units_remaining.to_le_bytes());
                 out.extend_from_slice(&delivered_units.to_le_bytes());
                 out.push(u8::from(*complete));
+                out.extend_from_slice(&depleted_units.to_le_bytes());
             }
             Self::RemoteRepairCycleResult {
                 session_id,
@@ -1513,6 +1515,7 @@ impl Message {
                 units_remaining,
                 delivered_units,
                 complete,
+                depleted_units,
             } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&module_id.to_le_bytes());
@@ -1523,6 +1526,7 @@ impl Message {
                 out.extend_from_slice(&units_remaining.to_le_bytes());
                 out.extend_from_slice(&delivered_units.to_le_bytes());
                 out.push(u8::from(*complete));
+                out.extend_from_slice(&depleted_units.to_le_bytes());
             }
             Self::ModuleEnded { session_id, module_id, reason } => {
                 out.extend_from_slice(&session_id.to_le_bytes());

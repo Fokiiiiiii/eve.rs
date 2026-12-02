@@ -14,9 +14,14 @@ public sealed partial class SpaceContainers
 
     // A public scene can be evicted without disconnecting the Host. Replay durable rocks before Bind/SetState;
     // the scene accepts each item ID once, even if another pilot already bound here.
-    private async Task PrepareNaturalBeltsAsync(int system, CancellationToken cancellationToken)
+    private Task PrepareNaturalBeltsAsync(int system, CancellationToken cancellationToken) =>
+        PrepareNaturalBeltsAsync(system, null, cancellationToken);
+
+    private async Task PrepareNaturalBeltsAsync(int system, long? beltId, CancellationToken cancellationToken)
     {
-        var belts = _space.BeltsOfSystem(system);
+        var belts = beltId is { } target
+            ? _space.BeltsOfSystem(system).Where(belt => belt.Id == target).ToArray()
+            : _space.BeltsOfSystem(system);
         if (belts.Count == 0 || _space.SecurityOfSystem(system) is not { } security)
             return;
 
@@ -25,7 +30,10 @@ public sealed partial class SpaceContainers
         try
         {
             var beltIds = belts.Select(belt => belt.Id).ToHashSet();
-            var rows = (await _spaceItems.InSystemAsync(system, cancellationToken))
+            var records = beltId is { } id
+                ? await _spaceItems.InBeltAsync(system, id, cancellationToken)
+                : await _spaceItems.InSystemAsync(system, cancellationToken);
+            var rows = records
                 .Where(row => row.MoonExtractionId == 0 && beltIds.Contains(row.LauncherId)).ToArray();
             var byBelt = rows.ToLookup(row => row.LauncherId);
             var items = (await _items.GetManyAsync(rows.Select(row => row.ItemId), cancellationToken))
@@ -35,6 +43,7 @@ public sealed partial class SpaceContainers
             IReadOnlyDictionary<string, TypeDef>? oreTypes = null;
             var radiusId = _statics.AttributeId("radius");
             var volumeId = _statics.AttributeId("volume");
+            var now = _nowUnixMs();
 
             async Task PlaceAsync(SpaceItem row, Item item, TypeDef type)
             {
@@ -52,10 +61,13 @@ public sealed partial class SpaceContainers
                     if (!items.TryGetValue(row.ItemId, out var item) || _statics.Type(item.TypeId) is not { } type ||
                         _statics.CategoryName(type.CategoryId) != "Asteroid")
                         continue;
-                    // Zero stock is a durable record of a mined-out rock, including across ordinary restarts.
                     generated.Add(type.Name);
                     if (item.Quantity > 0)
                         await PlaceAsync(row, item, type);
+                    else if (row.ReplenishAtMs <= now && volumeId is { } volumeAttribute &&
+                        type.Attributes.TryGetValue(volumeAttribute, out var unitVolume) && double.IsFinite(unitVolume) && unitVolume > 0 &&
+                        await _ships.ReplenishNaturalRockAsync(row, BeltOres.UnitsFor(unitVolume), now, _spaceItems, cancellationToken) is { } replenished)
+                        await PlaceAsync(replenished.SpaceItem, replenished.Item, type);
                 }
 
                 for (var index = 0; index < ores.Count; index++)
@@ -209,6 +221,14 @@ public sealed partial class SpaceContainers
         }
         if (_space.BeltsOfSystem(system).Any(belt => belt.Id == arrived.BeltId))
         {
+            try
+            {
+                await PrepareNaturalBeltsAsync(system, arrived.BeltId, CancellationToken.None);
+            }
+            catch (Exception error)
+            {
+                _log?.Invoke($"natural belt {arrived.BeltId} could not be restored: {error.Message}");
+            }
             return;
         }
 

@@ -73,7 +73,7 @@ public class CompressionHostTests
         await using var rig = await Rig.CreateAsync();
         var pilot = await CompressorAsync(rig, MediumOreCompressor);
 
-        var effect = Assert.IsType<SimActivate>(rig.Sim.Heard.Last()).Effect;
+        var effect = rig.Sim.Heard.OfType<SimActivate>().Last().Effect;
 
         // the SDE: duration 60 000 ms (attribute 73 after dogma), capacitorNeed 100 (attribute 6 of type 62622)
         Assert.Equal((pilot.Module, MediumOreCompressor, 60_000d, 100d), (effect.ModuleId, effect.ModuleType, effect.DurationMs, effect.CapacitorNeed));
@@ -99,6 +99,15 @@ public class CompressionHostTests
         Assert.Equal(334, range.Key);
         Assert.Equal((int)Math.Round(snapshot.World.Get(pilot.Module, MaxRange)), range.Value);
         Assert.True(range.Value >= 44_000);
+
+        var active = Assert.Single(rig.Sim.Heard.OfType<SimShipChanged>(),
+            msg => msg.SessionId == (ulong)pilot.Session.SessionId && msg.Ship.CompressionFacilities is { Count: > 0 });
+        Assert.Equal(new SimCompressionFacility(range.Key, range.Value), Assert.Single(active.Ship.CompressionFacilities!));
+
+        Assert.Equal(ModuleResult.Done, await rig.Space.DeactivateAsync(pilot.Session, pilot.Module, EffectName, CancellationToken.None));
+        Assert.Null(await rig.Space.CompressionFacilityOfAsync(pilot.ShipId, CancellationToken.None));
+        Assert.Empty(rig.Sim.Heard.OfType<SimShipChanged>().Last(msg => msg.SessionId == (ulong)pilot.Session.SessionId)
+            .Ship.CompressionFacilities!);
     }
 
     [PgFact]

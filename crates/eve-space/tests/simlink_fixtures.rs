@@ -302,6 +302,13 @@ fn ship_of(case: &Value) -> ShipSpec {
             cap: s["cap"].as_f64().unwrap(),
             percents: s["percents"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect(),
         }),
+        compression_facilities: case["compressionFacilities"].as_array().map_or_else(Vec::new, |list| {
+            list.iter()
+                .map(|entry| {
+                    (entry["typeListId"].as_i64().unwrap() as i32, entry["range"].as_i64().unwrap() as i32)
+                })
+                .collect()
+        }),
         vitals: vitals_of(&case["vitals"]),
         condition: condition_of(&case["condition"]),
         modules: case["modules"]
@@ -1600,6 +1607,7 @@ fn message_of(case: &Value) -> Message {
             units_remaining: wide(case, "unitsRemaining"),
             delivered_units: wide(case, "deliveredUnits"),
             complete: case["complete"].as_bool().unwrap(),
+            depleted_units: case.get("depletedUnits").map_or(0, |_| wide(case, "depletedUnits")),
         },
         "ModuleEnded" => Message::ModuleEnded {
             session_id: session_id(),

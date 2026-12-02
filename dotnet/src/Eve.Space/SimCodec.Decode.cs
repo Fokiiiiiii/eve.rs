@@ -438,7 +438,14 @@ public static partial class SimCodec
                 break;
             default: throw new SimLinkException(SimLinkError.BadValue, "invalid targeting range modifier flag");
         }
-        return new SimShip(shipId, characterId, typeId, groupId, categoryId, name, ownerId, corporationId, allianceId, warFactionId, security, radius, mass, maxVelocity, agility, warpSpeed, shieldRecharge, maxTargetRange, scanResolution, signatureRadius, maxLockedTargets, capacitorCapacity, capacitorRecharge, modules, vitals, condition, sensors, droneDamageMultiplier, stance, warpCapacitorNeed, warpBubbleImmune == 1, hullWarpScrambleStatus, rangeStack);
+        var facilityCount = r.U32();
+        if (facilityCount > r.Remaining / 8)
+            throw new SimLinkException(SimLinkError.Truncated, "truncated compression facilities");
+        var facilities = facilityCount == 0 ? null : new SimCompressionFacility[facilityCount];
+        if (facilities is not null)
+            for (var i = 0; i < facilities.Length; i++)
+                facilities[i] = new(r.I32(), r.I32());
+        return new SimShip(shipId, characterId, typeId, groupId, categoryId, name, ownerId, corporationId, allianceId, warFactionId, security, radius, mass, maxVelocity, agility, warpSpeed, shieldRecharge, maxTargetRange, scanResolution, signatureRadius, maxLockedTargets, capacitorCapacity, capacitorRecharge, modules, vitals, condition, sensors, droneDamageMultiplier, stance, warpCapacitorNeed, warpBubbleImmune == 1, hullWarpScrambleStatus, rangeStack, facilities);
     }
 
     private static SimCondition ReadCondition(ref Reader r) => new(r.F64(), r.F64(), r.F64(), r.F64());

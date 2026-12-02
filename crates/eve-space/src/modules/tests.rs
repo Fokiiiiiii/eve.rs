@@ -2796,7 +2796,7 @@ fn a_granted_mining_cycle_tells_the_other_pilot_what_came_off_the_rock_and_not_t
     let (first, at) = poll_until(&mut scene, t, 2.5);
     let (cycle, ..) = work_cycles(&first)[0];
 
-    let told = scene.module_mined(A, MODULE, rock, cycle, 90, at);
+    let told = scene.module_mined(A, MODULE, rock, cycle, (90, 10), at);
     let ore_notices: Vec<_> =
         told.iter().filter(|out| !matches!(out, Out::Notify { name: "DoDestinyUpdate", .. })).collect();
     assert!(
@@ -2834,7 +2834,7 @@ fn a_granted_mining_cycle_tells_the_other_pilot_what_came_off_the_rock_and_not_t
         ModuleWorkAnswer { target_id: rock, cycle_id: cycle, accepted: true, reason: "", depleted: false },
         at,
     );
-    assert!(scene.module_mined(A, MODULE, rock, cycle, 90, at).is_empty(), "a replay tells nobody");
+    assert!(scene.module_mined(A, MODULE, rock, cycle, (90, 10), at).is_empty(), "a replay tells nobody");
 }
 
 #[test]
@@ -2845,13 +2845,82 @@ fn a_rock_mined_out_by_a_granted_cycle_is_told_to_the_other_pilot_and_removed() 
     let (first, at) = poll_until(&mut scene, t, 2.5);
     let (cycle, ..) = work_cycles(&first)[0];
 
-    let told = scene.module_mined(A, MODULE, rock, cycle, 0, at);
+    let told = scene.module_mined(A, MODULE, rock, cycle, (0, 100), at);
     assert!(
         told.iter().any(|o| matches!(o, Out::Notify { session: B, name: "OnOreMinedByOther", args, .. }
             if args == &[crate::wire::id(rock), crate::wire::int(100)])),
         "{told:?}"
     );
     assert!(!scene.asteroids.contains_key(&rock), "a rock mined out is removed");
+}
+
+#[test]
+fn a_burned_mining_crystal_ends_the_granted_cycle_without_starting_another() {
+    let rock = 99_200_003;
+    let (mut scene, t) = mining_rock(rock);
+    scene.activate(A, mining_on(rock, 3), t);
+    let (first, at) = poll_until(&mut scene, t, 2.5);
+    let (cycle, ..) = work_cycles(&first)[0];
+
+    let answer = scene.module_work_result(
+        A,
+        MODULE,
+        ModuleWorkAnswer {
+            target_id: rock,
+            cycle_id: cycle,
+            accepted: true,
+            reason: "CRYSTAL_BURNED_OUT",
+            depleted: false,
+        },
+        at,
+    );
+    assert_eq!(ended(&answer), [4], "{answer:?}");
+    assert!(scene.pilots[&A].modules.running.is_empty());
+    assert!(scene.asteroids.contains_key(&rock));
+}
+
+#[test]
+fn out_of_order_mining_grants_keep_the_latest_stock_and_notify_each_cycles_depletion() {
+    let rock = 99_200_004;
+    let (mut scene, t) = mining_rock(rock);
+    scene.target_order(B, crate::targeting::Order::Lock(rock), t);
+    let (_, t) = poll_until(&mut scene, t, 40.0);
+    assert!(scene.locked_by(B).contains(&rock));
+    scene.activate(A, mining_on(rock, 3), t);
+    scene.activate(B, mining_on(rock, 3), t);
+    let (pending, at) = poll_until(&mut scene, t, 2.5);
+    let cycle = |pilot| {
+        pending
+            .iter()
+            .find_map(|o| match o {
+                Out::ModuleWorkCycle { session, cycle_id, .. } if *session == pilot => Some(*cycle_id),
+                _ => None,
+            })
+            .expect("mining cycle is parked")
+    };
+
+    for (miner, watcher, remaining, depleted) in [(B, A, 77, 13), (A, B, 90, 10)] {
+        let cycle_id = cycle(miner);
+        let told = scene.module_mined(miner, MODULE, rock, cycle_id, (remaining, depleted), at);
+        let notices = told
+            .iter()
+            .filter_map(|o| match o {
+                Out::Notify { session, name: "OnOreMinedByOther", args, .. } => {
+                    Some((*session, args.as_slice()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(notices, [(watcher, [id(rock), int(depleted)].as_slice())]);
+        assert_eq!(scene.asteroids[&rock].units_remaining, 77);
+        scene.module_work_result(
+            miner,
+            MODULE,
+            ModuleWorkAnswer { target_id: rock, cycle_id, accepted: true, reason: "", depleted: false },
+            at,
+        );
+        assert!(scene.module_mined(miner, MODULE, rock, cycle_id, (remaining, depleted), at).is_empty());
+    }
 }
 
 #[test]

@@ -1258,6 +1258,12 @@ impl Scene {
             return self.effect_ended(session, run, owner, ship_id, now, ending);
         }
         pilot.modules.running[index].pending_work = None;
+        if reason == "CRYSTAL_BURNED_OUT"
+            && matches!(pilot.modules.running[index].effect.action, Some(Action::Mining { .. }))
+        {
+            let run = pilot.modules.running.remove(index);
+            return self.effect_ended(session, run, owner, ship_id, now, Ending::NoRounds);
+        }
         let run = pilot.modules.running[index].clone();
         if run.effect.command_burst(run.charged_this_cycle).is_some() {
             // Only the pulse has settled. Keep the original cycle boundary.
@@ -1271,17 +1277,14 @@ impl Scene {
         self.finish_cycle(session, module_id, now, Vec::new(), target_ok)
     }
 
-    /// A module's mining cycle that the host granted (`accepted`) took `units_remaining` from its rock. The other pilots who see the rock are told how much came
-    /// off it (`OnOreMinedByOther`, the whole amount taken, as the reference sends it); the miner is told by its own `OnOreMined`. The rock's stock is set
-    /// without a change to its destiny (the reference's clients keep the scanned quantity and take it down from this message), and a rock mined out is removed.
-    /// Only a cycle still parked counts: a repeat, or a cycle the module has left, tells nobody.
+    /// Applies a parked mining cycle's committed stock and depletion. The miner already receives its own OnOreMined.
     pub fn module_mined(
         &mut self,
         session: SessionId,
         module_id: i64,
         target_id: i64,
         cycle_id: u64,
-        units_remaining: i64,
+        stock: (i64, i64),
         now: i64,
     ) -> Vec<Out> {
         let parked = self.pilots.get(&session).is_some_and(|pilot| {
@@ -1295,7 +1298,7 @@ impl Scene {
         if !parked {
             return Vec::new();
         }
-        self.apply_mined_asteroid(target_id, units_remaining, Some(session), now)
+        self.apply_mining_stock(target_id, stock.0, stock.1, Some(session), now)
     }
 }
 

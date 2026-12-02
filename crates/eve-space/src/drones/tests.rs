@@ -1232,6 +1232,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
                     cycle_id: 1,
                     accepted: true,
                     units_remaining: 40,
+                    depleted_units: 60,
                     complete: false
                 },
                 LATER + SECOND
@@ -1248,6 +1249,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
                     cycle_id: 1,
                     accepted: true,
                     units_remaining: 40,
+                    depleted_units: 60,
                     complete: false
                 },
                 LATER + SECOND
@@ -1265,6 +1267,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
             cycle_id: 1,
             accepted: true,
             units_remaining: 40,
+            depleted_units: 60,
             complete: false,
         },
         LATER + SECOND,
@@ -1292,6 +1295,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
                     cycle_id: 1,
                     accepted: true,
                     units_remaining: 20,
+                    depleted_units: 20,
                     complete: false
                 },
                 LATER + SECOND
@@ -1313,12 +1317,24 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
             cycle_id: 2,
             accepted: true,
             units_remaining: 60,
+            depleted_units: 40,
             complete: false,
         },
         LATER + 2 * SECOND,
     );
     assert_eq!(scene.asteroids[&target].units_remaining, 40);
-    assert!(!stale.iter().any(|out| matches!(out, Out::Notify { name: "OnOreMinedByOther", .. })));
+    // A late grant never restores stock, but it still tells the scanners how much it took.
+    let late_args = [crate::wire::id(target), crate::wire::int(40)];
+    let late_notices: Vec<_> = stale
+        .iter()
+        .filter_map(|out| match out {
+            Out::Notify { session, name: "OnOreMinedByOther", id_type: "charid", args } => {
+                Some((*session, args.as_ref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(late_notices, [(PLAYER, late_args.as_slice()), (watcher, late_args.as_slice())]);
 
     {
         let ai = scene.drones.get_mut(&drone).expect("launched drone");
@@ -1333,6 +1349,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
             cycle_id: 3,
             accepted: true,
             units_remaining: 0,
+            depleted_units: 40,
             complete: true,
         },
         LATER + 3 * SECOND,
@@ -1404,6 +1421,7 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
             cycle_id: 1,
             accepted: true,
             units_remaining: 1,
+            depleted_units: 0,
             complete: false,
         },
         LATER + 2 * SECOND,
@@ -1424,6 +1442,7 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
             cycle_id: 2,
             accepted: true,
             units_remaining: 0,
+            depleted_units: 0,
             complete: true,
         },
         LATER + 3 * SECOND,

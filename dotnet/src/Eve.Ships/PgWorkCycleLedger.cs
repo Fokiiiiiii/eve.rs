@@ -3,7 +3,8 @@ using Npgsql;
 
 namespace Eve.Ships;
 
-public sealed record WorkCycleRecord(long OwnerId, long CycleId, bool Accepted, string Reason, long UnitsRemaining, long DeliveredUnits, bool Complete);
+public sealed record WorkCycleRecord(long OwnerId, long CycleId, bool Accepted, string Reason, long UnitsRemaining, long DeliveredUnits, bool Complete,
+    long DepletedUnits = 0);
 
 /// <summary>
 /// this record, so a cycle that is re-sent after a host restart is not granted twice (ADR 0013, rule 4).
@@ -36,7 +37,7 @@ public sealed class PgWorkCycleLedger
     public async Task<WorkCycleRecord?> LastAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long ownerId, CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand(
-            $"SELECT owner_id, cycle_id, accepted, reason, units_remaining, delivered_units, complete FROM {_schema}.space_work_cycles WHERE owner_id = $1",
+            $"SELECT owner_id, cycle_id, accepted, reason, units_remaining, delivered_units, complete, depleted_units FROM {_schema}.space_work_cycles WHERE owner_id = $1",
             connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = ownerId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -45,7 +46,7 @@ public sealed class PgWorkCycleLedger
             return null;
         }
         return new WorkCycleRecord(
-            reader.GetInt64(0), reader.GetInt64(1), reader.GetBoolean(2), reader.GetString(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetBoolean(6));
+            reader.GetInt64(0), reader.GetInt64(1), reader.GetBoolean(2), reader.GetString(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetBoolean(6), reader.GetInt64(7));
     }
 
     public async Task RecordAsync(WorkCycleRecord record, CancellationToken cancellationToken = default)
@@ -68,16 +69,16 @@ public sealed class PgWorkCycleLedger
     {
         await using var command = new NpgsqlCommand(
             $"""
-            INSERT INTO {_schema}.space_work_cycles (owner_id, cycle_id, accepted, reason, units_remaining, delivered_units, complete)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO {_schema}.space_work_cycles (owner_id, cycle_id, accepted, reason, units_remaining, delivered_units, complete, depleted_units)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             ON CONFLICT (owner_id) DO UPDATE SET
                 cycle_id = EXCLUDED.cycle_id, accepted = EXCLUDED.accepted, reason = EXCLUDED.reason, units_remaining = EXCLUDED.units_remaining,
-                delivered_units = EXCLUDED.delivered_units, complete = EXCLUDED.complete
+                delivered_units = EXCLUDED.delivered_units, complete = EXCLUDED.complete, depleted_units = EXCLUDED.depleted_units
             """,
             connection, transaction);
         foreach (var value in new object[]
         {
-            record.OwnerId, record.CycleId, record.Accepted, record.Reason, record.UnitsRemaining, record.DeliveredUnits, record.Complete,
+            record.OwnerId, record.CycleId, record.Accepted, record.Reason, record.UnitsRemaining, record.DeliveredUnits, record.Complete, record.DepletedUnits,
         })
         {
             command.Parameters.Add(new NpgsqlParameter { Value = value });

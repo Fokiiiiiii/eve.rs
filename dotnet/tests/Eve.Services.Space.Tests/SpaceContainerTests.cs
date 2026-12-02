@@ -554,7 +554,7 @@ public class SpaceContainerTests
     [PgTheory]
     [InlineData(30_000_119, 5)]
     [InlineData(30_000_120, 7)]
-    public async Task Natural_belts_are_loaded_before_bind_and_mined_out_rocks_stay_empty_after_restore(int systemId, int expectedBelts)
+    public async Task Natural_belts_keep_depletion_across_restart_and_replenish_it_at_downtime(int systemId, int expectedBelts)
     {
         await using var rig = await Rig.CreateAsync();
         var character = await rig.NewCharacterAsync();
@@ -613,6 +613,18 @@ public class SpaceContainerTests
         Assert.Equal(placed.Keys.Where(id => id != depleted.ItemId).Order().ToArray(), restored.Select(rock => rock.AsteroidId).ToArray());
         Assert.All(restored, rock => Assert.Equal(placed[rock.AsteroidId].UnitsRemaining, rock.UnitsRemaining));
         Assert.Equal(saved.Count, (await rig.SpaceItems.InSystemAsync(systemId)).Count);
+
+        rig.Now += (long)TimeSpan.FromDays(1).TotalMilliseconds;
+        rig.Sim.Heard.Clear();
+        await BindAsync();
+        var replacement = Assert.Single(rig.Sim.Heard.OfType<SimPlaceAsteroid>(), rock => !placed.ContainsKey(rock.AsteroidId));
+        Assert.Equal("Veldspar", replacement.Name);
+        Assert.Equal(placed[depleted.ItemId].UnitsRemaining, replacement.UnitsRemaining);
+        await BindAsync();
+        var replenished = await rig.SpaceItems.InSystemAsync(systemId);
+        Assert.Equal(saved.Count, replenished.Count);
+        Assert.DoesNotContain(replenished, row => row.ItemId == depleted.ItemId);
+        Assert.Contains(replenished, row => row.ItemId == replacement.AsteroidId && row.LauncherId == firstBelt);
     }
 
     [PgFact]
@@ -642,7 +654,7 @@ public class SpaceContainerTests
     }
 
     [PgFact]
-    public async Task A_belt_arrival_seeds_a_harvestable_gas_cloud_beside_its_rock()
+    public async Task A_belt_gas_cloud_restores_as_a_mining_target_with_its_saved_stock()
     {
         await using var rig = await Rig.CreateAsync();
         var flying = await FlyingWithCargoAsync(rig);
@@ -659,6 +671,79 @@ public class SpaceContainerTests
         Assert.Equal(beltId, saved.LauncherId);
         var item = (await rig.Items.GetAsync(saved.ItemId))!;
         Assert.Equal("Harvestable Cloud", rig.Statics.GroupName(rig.Statics.Type(item.TypeId)!.GroupId));
+
+        var (empty, _) = await rig.Ships.CreateAsteroidAsync(cloud.TypeId, system, beltId, 1,
+            [1000, 2000, 3000], [1, 0, 0], 25, rig.SpaceItems);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.SetQuantityAsync(connection, transaction, cloud.AsteroidId, 12);
+            await rig.Items.SetQuantityAsync(connection, transaction, empty.Id, 0);
+            await transaction.CommitAsync();
+        }
+
+        rig.Containers.Dispose();
+        rig.Sim.Heard.Clear();
+        using var restarted = new SpaceContainers(rig.Sim, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, rig.Space, () => rig.Now);
+        await restarted.RestoreAsync(system);
+
+        var restored = Assert.Single(rig.Sim.Heard.OfType<SimPlaceAsteroid>(), IsCloud);
+        Assert.Equal((cloud.AsteroidId, 12L), (restored.AsteroidId, restored.UnitsRemaining));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.WreckId == cloud.AsteroidId || wreck.WreckId == empty.Id);
+    }
+
+    [PgFact]
+    public async Task A_mining_crystal_burns_out_with_the_committed_yield_and_unloads_from_client_dogma()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig, shipTypeId: Rig.Cockroach);
+        var character = flying.Character.CharacterId;
+        var ship = flying.Character.ShipId;
+        var session = (ulong)flying.Session.SessionId;
+        var system = (int)flying.Session.GetInt("solarsystemid")!.Value;
+        const int stripMiner = 17912, crystalType = 60276, veldspar = 1230, slot = ItemFlags.HiSlot0;
+        await rig.Statics.EnsureTypesAsync([stripMiner, crystalType]);
+        var damage = rig.Statics.Type(crystalType)!.Attributes[rig.Statics.AttributeId("crystalVolatilityDamage")!.Value];
+        Assert.True(damage > 0);
+        var existingDamage = Math.Max(0, 1 - damage / 2).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        long module, crystal;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            module = await rig.Items.CreateAsync(connection, transaction, new NewItem(stripMiner, character, ship, slot, 1, true));
+            crystal = await rig.Items.CreateAsync(connection, transaction, new NewItem(crystalType, character, ship, slot, 1, true, CustomInfo: existingDamage));
+            await transaction.CommitAsync();
+        }
+        var (rock, _) = await rig.Ships.CreateAsteroidAsync(veldspar, system, 0, 1_000, [1000, 2000, 3000], [1, 0, 0], 25, rig.SpaceItems);
+        rig.Space.StartModuleForTest(session, module);
+        rig.Containers.VolatilityRoll = () => 0.0;
+        rig.Sim.MeasureAnswer = 100;
+        Events.Of(flying.Session);
+        var cycle = new SimModuleWorkCycle(session, character, ship, system, module, rock.Id, 51, SimDroneCommands.MineRepeatedly,
+            10, 0, 0, 0, 0, 0, 0.5, 0.5, 0.5);
+        rig.Sim.Say(cycle);
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimModuleWorkResult>().Any(result => result.CycleId == 51));
+
+        var granted = Assert.Single(rig.Sim.Heard.OfType<SimModuleWorkResult>(), result => result.CycleId == 51);
+        Assert.True(granted.Accepted);
+        Assert.False(granted.Complete);
+        Assert.Equal("CRYSTAL_BURNED_OUT", granted.Reason);
+        Assert.True(granted.DeliveredUnits > 0);
+        Assert.Null(await rig.Items.GetAsync(crystal));
+        Assert.Equal(1_000 - granted.DepletedUnits, (await rig.Items.GetAsync(rock.Id))!.Quantity);
+        var notices = Events.Of(flying.Session);
+        Assert.Contains(notices, e => e.Name == "OnOreMined");
+        var changed = Assert.Single(notices, e => e.Name == "OnModuleAttributeChanges");
+        var attribute = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(Assert.Single(changed.Args)).Items));
+        Assert.Equal(Py.Tuple(InventoryWire.Id(ship), new PyInt(slot), new PyInt(crystalType)), attribute.Items[2]);
+        Assert.Equal(new PyInt(ShipSnapshot.QuantityCharge), attribute.Items[3]);
+        Assert.Equal(new PyInt(0), attribute.Items[5]);
+
+        rig.Sim.Say(cycle);
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimModuleWorkResult>().Count(result => result.CycleId == 51) == 2);
+        Assert.Equal(granted, rig.Sim.Heard.OfType<SimModuleWorkResult>().Last());
+        Assert.DoesNotContain(Events.Of(flying.Session), e => e.Name is "OnOreMined" or "OnModuleAttributeChanges");
     }
 
     [PgTheory]

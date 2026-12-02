@@ -1,6 +1,7 @@
 using Eve.Dogma;
 using Eve.Fitting;
 using Eve.Inventory;
+using Npgsql;
 
 namespace Eve.Ships;
 
@@ -11,7 +12,8 @@ namespace Eve.Ships;
 /// </summary>
 /// <summary>The answer to one mining cycle. <c>Mined</c> is the yield of a cycle that was granted now (null for a refusal and for a cycle answered from its record).</summary>
 public sealed record DroneMiningCommit(
-    bool Accepted, string Reason, long UnitsRemaining, long DeliveredUnits, bool Depleted, ShipChanged? Change, MiningResult? Mined = null, int OreTypeId = 0);
+    bool Accepted, string Reason, long UnitsRemaining, long DeliveredUnits, bool Depleted, ShipChanged? Change, MiningResult? Mined = null,
+    int OreTypeId = 0, long DepletedUnits = 0, Item? BurnedCrystal = null);
 
 /// <summary>The numbers of one mining cycle as the miner has them: the volume it mines, the waste and the critical yield (a chance is 0 to 1, a waste chance a percent).</summary>
 public sealed record MiningNumbers(double YieldM3, double WasteVolumeMultiplier, double WasteProbability, double CritProbability, double CritQuantityMultiplier);
@@ -303,6 +305,45 @@ private sealed record ShipHoldRule(
         return (item, spaceItem);
     }
 
+    public static long NextBeltReplenishmentMs(long nowMs)
+    {
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(nowMs);
+        var downtime = new DateTimeOffset(now.UtcDateTime.Date.AddHours(11));
+        return (now < downtime ? downtime : downtime.AddDays(1)).ToUnixTimeMilliseconds();
+    }
+
+    /// <summary>Replaces one exhausted natural rock after downtime. A new item ID keeps delayed cycles on the old rock.</summary>
+    public async Task<(Item Item, SpaceItem SpaceItem)?> ReplenishNaturalRockAsync(
+        SpaceItem rock, long units, long nowMs, PgSpaceItemStore spaceItems, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (await items.LockAndGetAsync(connection, transaction, rock.ItemId, cancellationToken) is not
+            { Quantity: 0, OwnerId: 0, Flag: InSpaceFlag, RunSpaceProvenance: null } old || old.LocationId != rock.SolarSystemId
+            || await spaceItems.GetAsync(connection, transaction, rock.ItemId, cancellationToken) is not { MoonExtractionId: 0 } current
+            || current.LauncherId != rock.LauncherId)
+            return null;
+
+        // Existing depleted rocks have no timestamp until first observed with this rule.
+        if (current.ReplenishAtMs == 0)
+        {
+            await spaceItems.ScheduleReplenishmentAsync(connection, transaction, old.Id, NextBeltReplenishmentMs(nowMs), cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return null;
+        }
+        if (current.ReplenishAtMs > nowMs)
+            return null;
+
+        await spaceItems.RemoveAsync(connection, transaction, old.Id, cancellationToken);
+        await items.DeleteAsync(connection, transaction, old.Id, cancellationToken);
+        var id = await items.CreateAsync(connection, transaction,
+            new NewItem(old.TypeId, old.OwnerId, old.LocationId, old.Flag, units, true, old.CustomName), cancellationToken);
+        var replacement = current with { ItemId = id, ReplenishAtMs = 0 };
+        await spaceItems.SaveAsync(connection, transaction, replacement, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return (old with { Id = id, Quantity = units }, replacement);
+    }
+
     /// <summary>Where a miner must be: a drone out in the system, or a module fitted to the ship.</summary>
     private static bool IsPlacedFor(MiningSource kind, Item miner, int solarSystemId, long shipId) => kind switch
     {
@@ -326,7 +367,7 @@ private sealed record ShipHoldRule(
     public async Task<DroneMiningCommit> MineAsteroidAsync(
         long characterId, long shipId, int solarSystemId, long minerId, long asteroidId, MiningSource kind, MiningNumbers numbers, MiningRolls rolls,
         long cycleId, PgWorkCycleLedger ledger, PgSpaceItemStore spaceItems, IFactBus events, int corporationId, CancellationToken cancellationToken = default,
-        long? nowUnixMs = null)
+        long? nowUnixMs = null, bool naturalBelt = false, Func<double>? volatilityRoll = null)
     {
         static bool IsRoll(double value) => value >= 0d && value <= 1d;
         if (!double.IsFinite(numbers.YieldM3) || numbers.YieldM3 <= 0 || !double.IsFinite(numbers.WasteVolumeMultiplier)
@@ -342,7 +383,8 @@ private sealed record ShipHoldRule(
         if (await ledger.LastAsync(connection, transaction, minerId, cancellationToken) is { } settled && settled.CycleId == cycleId)
         {
             await transaction.CommitAsync(cancellationToken);
-            return new(settled.Accepted, settled.Reason, settled.UnitsRemaining, settled.DeliveredUnits, settled.Complete, null);
+            return new(settled.Accepted, settled.Reason, settled.UnitsRemaining, settled.DeliveredUnits, settled.Complete, null,
+                DepletedUnits: settled.DepletedUnits);
         }
         if (await LoadAsync(characterId, cancellationToken) is not { } snapshot || snapshot.Ship.Id != shipId
             || snapshot.Ship.LocationId != solarSystemId || snapshot.Ship.Flag != InSpaceFlag)
@@ -393,9 +435,7 @@ private sealed record ShipHoldRule(
         var capacity = CapacityAttributeOf(destinationFlag) is { } capacityAttribute
             ? snapshot.World.Get(shipId, capacityAttribute)
             : 0d;
-        var contents = (await items.InContainerAsync(shipId, cancellationToken))
-            .Where(item => item.Flag == destinationFlag)
-            .ToArray();
+        var contents = await items.LockHoldAsync(connection, transaction, shipId, destinationFlag, cancellationToken);
         var room = new Room(capacity, await VolumeOfAsync(contents, cancellationToken));
         var availableVolume = room.Free;
         if (double.IsNaN(availableVolume) || availableVolume <= 0)
@@ -433,22 +473,49 @@ private sealed record ShipHoldRule(
         }
         var delivered = mined.TransferredQuantity;
         var remaining = asteroid.Quantity - mined.DepletedQuantity;
-        if (delivered > 0)
-        {
-            var candidate = new Item(0, yieldTypeId, characterId, shipId, destinationFlag, delivered, false, null);
-            if (await RefuseWhatDoesNotFitTogetherAsync(snapshot, [candidate], destinationFlag, cancellationToken) is not null)
-            {
-                return new(false, "CARGO_FULL", asteroid.Quantity, 0, false, null);
-            }
-        }
         ItemChanged? change = null;
         if (delivered > 0)
         {
-            var id = await items.CreateAsync(connection, transaction, new NewItem(yieldTypeId, characterId, shipId, destinationFlag, delivered, false), cancellationToken);
-            change = new ItemChanged(new Item(id, yieldTypeId, characterId, shipId, destinationFlag, delivered, false, null), solarSystemId, InSpaceFlag, 0);
+            var candidate = new Item(0, yieldTypeId, characterId, shipId, destinationFlag, delivered, false, null);
+            if (ItemVolumes.Of(candidate, yieldType.GroupId, unitVolume) > room.Free + RoomTolerance)
+                return new(false, "CARGO_FULL", asteroid.Quantity, 0, false, null);
+
+            var stack = contents.FirstOrDefault(item => item.Quantity > 0 && item.Quantity <= long.MaxValue - delivered
+                && item == candidate with { Id = item.Id, Quantity = item.Quantity });
+            if (stack is not null)
+            {
+                var after = stack with { Quantity = stack.Quantity + delivered };
+                await items.SetQuantityAsync(connection, transaction, after.Id, after.Quantity, cancellationToken);
+                change = new ItemChanged(after, stack.LocationId, stack.Flag, stack.Quantity);
+            }
+            else
+            {
+                var id = await items.CreateAsync(connection, transaction, new NewItem(yieldTypeId, characterId, shipId, destinationFlag, delivered, false), cancellationToken);
+                change = new ItemChanged(candidate with { Id = id }, solarSystemId, InSpaceFlag, 0);
+            }
         }
         await items.SetQuantityAsync(connection, transaction, asteroidId, remaining, cancellationToken);
-        await ledger.RecordAsync(connection, transaction, new WorkCycleRecord(minerId, cycleId, true, "", remaining, delivered, remaining == 0), cancellationToken);
+        if (remaining == 0 && naturalBelt && moonField is { MoonExtractionId: 0 })
+            await spaceItems.ScheduleReplenishmentAsync(connection, transaction, asteroidId,
+                NextBeltReplenishmentMs(nowUnixMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), cancellationToken);
+        Item? burnedCrystal = null;
+        if (kind == MiningSource.Module && volatilityRoll is not null && snapshot.ChargeOf(miner) is { Quantity: > 0 } loaded)
+        {
+            await statics.EnsureTypesAsync([loaded.TypeId], cancellationToken);
+            if (statics.Type(loaded.TypeId) is { } crystalType
+                && statics.AttributeId("crystalVolatilityChance") is { } chanceId
+                && statics.AttributeId("crystalVolatilityDamage") is { } damageId
+                && await items.LockAndGetAsync(connection, transaction, loaded.Id, cancellationToken) is { Quantity: > 0 } crystal
+                && crystal.LocationId == shipId && crystal.Flag == miner.Flag && crystal.OwnerId == characterId && crystal.TypeId == loaded.TypeId
+                && (await ApplyCrystalVolatilityAsync(connection, transaction, crystal, volatilityRoll(),
+                    crystalType.Attributes.GetValueOrDefault(chanceId), crystalType.Attributes.GetValueOrDefault(damageId), cancellationToken)).Broke)
+            {
+                burnedCrystal = crystal;
+            }
+        }
+        var reason = burnedCrystal is null ? "" : "CRYSTAL_BURNED_OUT";
+        await ledger.RecordAsync(connection, transaction,
+            new WorkCycleRecord(minerId, cycleId, true, reason, remaining, delivered, remaining == 0, mined.DepletedQuantity), cancellationToken);
         // the fact of the grant is written with it (the mining ledger and every other reader take it from the bus), so a rolled-back grant announces nothing
         if (mined.TransferredQuantity > 0 || mined.WastedQuantity > 0)
         {
@@ -466,45 +533,44 @@ private sealed record ShipHoldRule(
         }
         await transaction.CommitAsync(cancellationToken);
         events.Wake();
-        return new(true, "", remaining, delivered, remaining == 0,
-            change is null ? null : new ShipChanged(change.After.Id, shipId, [], [], [change]), mined, yieldTypeId);
+        return new(true, reason, remaining, delivered, remaining == 0,
+            change is null ? null : new ShipChanged(change.After.Id, shipId, [], [], [change]), mined, yieldTypeId, mined.DepletedQuantity, burnedCrystal);
     }
 
     /// <summary>
     /// One cycle's volatility roll of the crystal a laser has loaded (EVE.js applyCrystalVolatility): a roll at or under the crystal's chance (already scaled
     /// by the cycle's efficiency) adds the crystal's damage to it, and a crystal at full damage is removed. The damage is kept as the crystal's custom info.
-    /// It runs in its own transaction after the cycle's grant, which is the one the cycle ledger keeps (a replayed cycle does not roll again).
     /// </summary>
     public async Task<CrystalVolatility> ApplyCrystalVolatilityAsync(
         long crystalId, double roll, double chance, double damage, CancellationToken cancellationToken = default)
     {
-        if (!double.IsFinite(roll) || !double.IsFinite(chance) || !double.IsFinite(damage) || chance <= 0 || damage <= 0 || roll > chance)
-        {
-            return new(false, false, 0);
-        }
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (await items.LockAndGetAsync(connection, transaction, crystalId, cancellationToken) is not { } crystal)
-        {
-            await transaction.CommitAsync(cancellationToken);
             return new(false, false, 0);
-        }
+        var result = await ApplyCrystalVolatilityAsync(connection, transaction, crystal, roll, chance, damage, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    private async Task<CrystalVolatility> ApplyCrystalVolatilityAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Item crystal, double roll, double chance, double damage, CancellationToken cancellationToken)
+    {
+        if (!double.IsFinite(roll) || !double.IsFinite(chance) || !double.IsFinite(damage) || chance <= 0 || damage <= 0 || roll > chance)
+            return new(false, false, 0);
         var previous = CrystalDamageState.DamageOf(crystal);
         var next = Math.Min(1, previous + damage);
         if (next <= previous + 1e-9)
         {
-            await transaction.CommitAsync(cancellationToken);
             return new(true, false, previous);
         }
         if (next < 1 - 1e-9)
         {
-            await items.MakeSingletonAsync(connection, transaction, crystalId, cancellationToken);
-            await items.SetCustomInfoAsync(connection, transaction, crystalId, next.ToString("R", System.Globalization.CultureInfo.InvariantCulture), cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await items.MakeSingletonAsync(connection, transaction, crystal.Id, cancellationToken);
+            await items.SetCustomInfoAsync(connection, transaction, crystal.Id, next.ToString("R", System.Globalization.CultureInfo.InvariantCulture), cancellationToken);
             return new(true, false, next);
         }
-        await items.DeleteAsync(connection, transaction, crystalId, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await items.DeleteAsync(connection, transaction, crystal.Id, cancellationToken);
         return new(true, true, 1);
     }
 

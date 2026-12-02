@@ -906,10 +906,11 @@ private void OnReceived(SimMessage message)
                     }
                     await _statics.EnsureTypesAsync([stored.TypeId]);
                     var type = _statics.Type(stored.TypeId);
-                    if (type is not null && _statics.CategoryName(type.CategoryId) == "Asteroid")
+                    if (type is not null && MiningTargets.IsMineable(_statics, type))
                     {
                         // Natural belts are restored before the first SetState, including after scene eviction.
-                        if (stored.Quantity <= 0 || _space.BeltsOfSystem(system).Any(belt => belt.Id == item.LauncherId))
+                        if (stored.Quantity <= 0 || (!MiningTargets.IsGasCloud(_statics, type)
+                            && _space.BeltsOfSystem(system).Any(belt => belt.Id == item.LauncherId)))
                         {
                             continue;
                         }

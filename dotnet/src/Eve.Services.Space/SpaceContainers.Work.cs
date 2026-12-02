@@ -19,7 +19,8 @@ public sealed partial class SpaceContainers
     /// </summary>
     private readonly record struct WorkOutcome(
         bool Accepted, string Reason, long Remaining = 0, long Delivered = 0, bool Complete = true, (string Topic, object Payload, string Key)? Fact = null,
-        PyValue[]? Notice = null, (string Name, PyValue[] Args)? Scan = null, (string Name, PyValue[] Args)? ClientNotification = null)
+        PyValue[]? Notice = null, (string Name, PyValue[] Args)? Scan = null, (string Name, PyValue[] Args)? ClientNotification = null,
+        long DepletedUnits = 0)
     {
         public static WorkOutcome Refuse(string reason) => new(false, reason);
     }
@@ -94,7 +95,8 @@ public sealed partial class SpaceContainers
             }
             if (await _cycles.LastAsync(cycle.OwnerId) is { } last && last.CycleId == (long)cycle.CycleId)
             {
-                ReplyToWorkCycle(cycle, new WorkOutcome(last.Accepted, last.Reason, last.UnitsRemaining, last.DeliveredUnits, last.Complete));
+                ReplyToWorkCycle(cycle, new WorkOutcome(last.Accepted, last.Reason, last.UnitsRemaining, last.DeliveredUnits, last.Complete,
+                    DepletedUnits: last.DepletedUnits));
                 return;
             }
             if (cycle.IsModule && cycle.Command == SimModuleWorkCommands.Burst)
@@ -102,7 +104,8 @@ public sealed partial class SpaceContainers
                 _log?.Invoke($"command burst cycle {cycle.CycleId} received: ship {cycle.ShipId}; candidates [{string.Join(",", cycle.Recipients ?? [])}]");
             }
             var outcome = await SettleWorkCycleAsync(cycle);
-            await RecordOutcomeAsync(cycle, outcome);
+            if (cycle.Command != SimDroneCommands.MineRepeatedly || !outcome.Accepted)
+                await RecordOutcomeAsync(cycle, outcome);
             ReplyToWorkCycle(cycle, outcome);
         }
         catch (Exception error)
@@ -192,12 +195,14 @@ public sealed partial class SpaceContainers
             if (cycle.IsModule)
             {
                 _sim.ModuleWorkResult(new SimModuleWorkResult(
-                    cycle.SessionId, cycle.OwnerId, cycle.TargetId, cycle.CycleId, outcome.Accepted, outcome.Reason, outcome.Remaining, outcome.Delivered, outcome.Complete));
+                    cycle.SessionId, cycle.OwnerId, cycle.TargetId, cycle.CycleId, outcome.Accepted, outcome.Reason, outcome.Remaining,
+                    outcome.Delivered, outcome.Complete, outcome.DepletedUnits));
             }
             else
             {
                 _sim.DroneWorkResult(new SimDroneWorkResult(
-                    cycle.SessionId, cycle.OwnerId, cycle.TargetId, cycle.CycleId, outcome.Accepted, outcome.Reason, outcome.Remaining, outcome.Delivered, outcome.Complete));
+                    cycle.SessionId, cycle.OwnerId, cycle.TargetId, cycle.CycleId, outcome.Accepted, outcome.Reason, outcome.Remaining,
+                    outcome.Delivered, outcome.Complete, outcome.DepletedUnits));
             }
         }
         catch (Exception error)
@@ -374,7 +379,9 @@ public sealed partial class SpaceContainers
                     ? MiningRolls.ForModule(cycle.Roll, cycle.RoundingRoll, cycle.CritRoll, cycle.WasteProbability, cycle.CritProbability)
                     : new MiningRolls(cycle.Roll, 0, 0, 1, 0),
                 (long)cycle.CycleId, _cycles, _spaceItems, _events, (int)(session.GetInt("corporationID") ?? session.GetInt("corpid") ?? 0),
-                nowUnixMs: _nowUnixMs());
+                nowUnixMs: _nowUnixMs(), naturalBelt: !MiningTargets.IsGasCloud(_statics, targetType) && targetSpace.MoonExtractionId == 0 &&
+                    _space.BeltsOfSystem(cycle.SolarSystemId).Any(belt => belt.Id == targetSpace.LauncherId),
+                volatilityRoll: cycle.IsModule ? VolatilityRoll : null);
             if (mined.Accepted && mined.Depleted)
             {
                 _placed.TryRemove(cycle.TargetId, out _);
@@ -398,20 +405,16 @@ public sealed partial class SpaceContainers
                 session.SendNotification(
                     "OnOreMined", "charid", Eve.Services.Ships.ShipNotifications.OreMined(cycle.TargetId, cycle.OwnerId, mined.OreTypeId, yield));
             }
-            // a laser with a crystal loaded rolls the crystal's volatility once the grant is kept (EVE.js applyCrystalVolatility)
-            if (mined.Accepted && cycle.IsModule && ship.Fitted.FirstOrDefault(m => m.Id == cycle.OwnerId) is { } laser
-                && ship.ChargeOf(laser) is { Quantity: > 0 } crystal)
+            if (mined.BurnedCrystal is { } crystal)
             {
-                await _statics.EnsureTypesAsync([crystal.TypeId]);
-                if (_statics.Type(crystal.TypeId) is { } crystalType
-                    && _statics.AttributeId("crystalVolatilityChance") is { } chanceId
-                    && _statics.AttributeId("crystalVolatilityDamage") is { } damageId)
-                {
-                    await _ships.ApplyCrystalVolatilityAsync(
-                        crystal.Id, VolatilityRoll(), crystalType.Attributes.GetValueOrDefault(chanceId, 0d), crystalType.Attributes.GetValueOrDefault(damageId, 0d));
-                }
+                var chargeKey = Py.Tuple(InventoryWire.Id(cycle.ShipId), new PyInt(crystal.Flag), new PyInt(crystal.TypeId));
+                session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList([
+                    ShipNotifications.AttributeChange(cycle.CharacterId, chargeKey, ShipSnapshot.QuantityCharge,
+                        Py.FileTimeFromUnixMs(_nowUnixMs()), crystal.Quantity, 0),
+                ]));
             }
-            return new WorkOutcome(mined.Accepted, mined.Reason, mined.UnitsRemaining, mined.DeliveredUnits, mined.Depleted);
+            return new WorkOutcome(mined.Accepted, mined.Reason, mined.UnitsRemaining, mined.DeliveredUnits, mined.Depleted,
+                DepletedUnits: mined.DepletedUnits);
         }
 
         var difficultyId = _statics.AttributeId("accessDifficulty");

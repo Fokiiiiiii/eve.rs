@@ -35,5 +35,16 @@ public class GasCloudMiningTests
         Assert.True(mined.DeliveredUnits > 0);
         Assert.Contains(await rig.Items.InContainerAsync(c.ShipId), item => item.TypeId == gas.Value && item.Quantity == mined.DeliveredUnits && item.Flag == 134);
         Assert.Equal(1000 - mined.DeliveredUnits, (await rig.Items.GetAsync(cloud))!.Quantity);
+
+        var next = await rig.Ships.MineAsteroidAsync(
+            c.CharacterId, c.ShipId, system, harvester, cloud, MiningSource.Module,
+            new MiningNumbers(10, 0, 0, 0, 0), new MiningRolls(0.5, 0.5, 0.5, 0.5, 0.5), 2, ledger, spaceItems, rig.Facts, 0);
+
+        Assert.True(next.Accepted, next.Reason);
+        var stack = Assert.Single(await rig.Items.InContainerAsync(c.ShipId), item => item.TypeId == gas.Value && item.Flag == 134);
+        Assert.Equal(mined.DeliveredUnits + next.DeliveredUnits, stack.Quantity);
+        var change = Assert.Single(next.Change!.Stacks!);
+        Assert.Equal(stack.Id, change.After.Id);
+        Assert.Equal(mined.DeliveredUnits, change.PreviousQuantity);
     }
 }

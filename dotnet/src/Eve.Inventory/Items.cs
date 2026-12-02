@@ -1001,6 +1001,19 @@ public sealed class PgItemStore
         return list;
     }
 
+    /// <summary>Locks the contents of one hold, including items owned by other parties.</summary>
+    public async Task<IReadOnlyList<Item>> LockHoldAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long locationId, int flag, CancellationToken cancellationToken = default)
+    {
+        await using var command = Sql.Command(connection, transaction,
+            $"SELECT {Columns} FROM {_schema}.items WHERE location_id = $1 AND flag = $2 ORDER BY id FOR UPDATE", locationId, flag);
+        var contents = new List<Item>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            contents.Add(Read(reader));
+        return contents;
+    }
+
     /// <summary>Takes an item out of the world, inside the caller's transaction.</summary>
     public async Task DeleteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long id, CancellationToken cancellationToken = default)
     {

@@ -109,11 +109,13 @@ not exist is the scene: which balls a system has, who is where, how commands cha
 - **A library called through FFI**: fastest, but couples lifetimes and memory (ADR 0002 rejected the same for
   the front).
 
-## Current SimLink kinds (protocol 118)
+## Current SimLink kinds (protocol 119)
 
-The current protocol version is 118 (`ProtocolVersion` in `dotnet/src/Eve.Space/SimCodec.cs` and `PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). A structure placement ends with the jump bridge destination solar system (i32, zero when unlinked or not a jump bridge). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
+The current protocol version is 119 (`ProtocolVersion` in `dotnet/src/Eve.Space/SimCodec.cs` and `PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). A structure placement ends with the jump bridge destination solar system (i32, zero when unlinked or not a jump bridge). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
 
 Protocol 117 appends an `i64` loot fleet ID to `PlaceWreck`, including placements embedded in `EnsureAbyssalLootContainer`. Zero means the wreck has no fleet loot rights.
+
+Protocol 119 appends an `i64` depleted-units count to `ModuleWorkResult` and to the drone work result, so each mining grant reports its own depletion of the rock, and ends `ShipSpec` with a counted list of compression facilities (`i32` type-list ID, `i32` range each).
 
 Protocol 114 extends `Destroyed` with a u32 count and i64 character IDs from the NPC's grid at death, followed by the i32 solar-system ID, i64 FILETIME of the death and u8 flag for a ship registered by the simulation. The Host uses the snapshot for NPC bounty sharing and the system and time to identify a resident NPC's wreck across scene reloads.
 

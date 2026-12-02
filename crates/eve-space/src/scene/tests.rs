@@ -66,6 +66,7 @@ pub(crate) fn spec() -> ShipSpec {
         warp_bubble_immune: false,
         hull_warp_scramble_status: 0.0,
         range_stack: None,
+        compression_facilities: Vec::new(),
         // an Ibis's points, with resistances made up so that each kind of damage does something different to each layer
         vitals: crate::health::Vitals {
             shield_capacity: 220.0,
@@ -2248,6 +2249,50 @@ fn a_renamed_ship_is_shown_again_in_the_slim_item() {
     assert_eq!(action_names(&out[0]), ["OnSlimItemChange"]);
     assert_eq!(scene.ship(SESSION, NOON).unwrap().spec, renamed);
     assert!(scene.respec(SESSION, renamed, NOON).is_empty(), "same name is not announced twice");
+}
+
+#[test]
+fn compression_facilities_are_in_the_ship_slim_and_refresh_for_the_pilot_and_observers() {
+    let mut scene = Scene::new(system());
+    let mut compressor = spec();
+    let observer_session = SESSION + 1;
+    let mut observer = spec();
+    observer.ship_id += 100;
+    observer.character_id += 100;
+    observer.owner_id = observer.character_id;
+    observer.modules.clear();
+    let direction = [1.0, 0.0, 0.0];
+    scene.enter_in_space(SESSION, compressor.clone(), [10_000.0, 0.0, 0.0], direction, NOON).unwrap();
+    scene.enter_in_space(observer_session, observer, [9_500.0, 0.0, 0.0], direction, NOON).unwrap();
+    scene.bind(SESSION, NOON);
+    scene.bind(observer_session, NOON);
+
+    let field = "compression_facility_typelists";
+    let expected = Value::Dict(vec![(Value::Int(334), Value::Int(44_000))]);
+    for running in [true, false] {
+        compressor.compression_facilities = if running { vec![(334, 44_000)] } else { Vec::new() };
+        let updates = scene.respec(SESSION, compressor.clone(), NOON);
+        for viewer in [SESSION, observer_session] {
+            let update = updates.iter().find(|out| {
+                matches!(out, Out::Notify { session, name: "DoDestinyUpdate", .. } if *session == viewer)
+            }).expect("viewer received a slim change");
+            let actions = actions_of(update);
+            let [(name, args)] = actions.as_slice() else { panic!("{actions:?}") };
+            assert_eq!(name, "OnSlimItemChange");
+            let [Value::Object { args, .. }] = args.as_slice() else { panic!("{args:?}") };
+            let Value::Dict(fields) = &**args else { panic!("{args:?}") };
+            assert_eq!(
+                fields.iter().find(|(key, _)| *key == crate::wire::word(field)).map(|(_, value)| value),
+                running.then_some(&expected)
+            );
+        }
+        let ship = scene.ship(SESSION, NOON).unwrap();
+        let initial = crate::slim::ship_entries(ship);
+        assert_eq!(
+            initial.iter().find(|(key, _)| *key == field).map(|(_, value)| value),
+            running.then_some(&expected)
+        );
+    }
 }
 
 #[test]

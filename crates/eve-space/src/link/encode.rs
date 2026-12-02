@@ -125,6 +125,11 @@ pub(super) fn put_ship(out: &mut Vec<u8>, ship: &ShipSpec) {
             out.extend_from_slice(&percent.to_le_bytes());
         }
     }
+    out.extend_from_slice(&(ship.compression_facilities.len() as u32).to_le_bytes());
+    for (type_list, range) in &ship.compression_facilities {
+        out.extend_from_slice(&type_list.to_le_bytes());
+        out.extend_from_slice(&range.to_le_bytes());
+    }
 }
 
 pub(super) fn put_numbers(out: &mut Vec<u8>, numbers: &Numbers) {

@@ -570,7 +570,7 @@ public sealed partial class SpaceSessions
             }
             await RefreshRunningAsync(pilot, id, cancellationToken).ConfigureAwait(false);
             AnnounceModeChange(pilot, snapshot, moduleId, started: true);
-            await SendShipAsync(id, pilot, SimShips.VitalsOf(snapshot), cancellationToken);
+            await SendShipAsync(id, pilot, snapshot, cancellationToken);
             made.Accepted?.Invoke();
 
             if (string.Equals(effectName, AnalyzerEffectName, StringComparison.OrdinalIgnoreCase) && analyzerChecks is not null)
@@ -930,7 +930,7 @@ public sealed partial class SpaceSessions
             Eve.Services.Space.Effects.ProjectedEffect.MutadaptiveSpool.StopAfterCurrentCycle(moduleId);
             if (RemoveRunningGeneration(pilot, moduleId, running?.Generation))
                 AnnounceModeChange(pilot, snapshot, moduleId, started: false);
-            await SendShipAsync(id, pilot, SimShips.VitalsOf(snapshot), cancellationToken);
+            await SendShipAsync(id, pilot, snapshot, cancellationToken);
             await RefreshRunningAsync(pilot, id, cancellationToken).ConfigureAwait(false);
         }
         return reply.Accepted ? ModuleResult.Done : ModuleResult.Refusal(reply.Reason == "NOT_ACTIVE" ? "MODULE_NOT_ACTIVE" : reply.Reason ?? "REFUSED", module?.TypeId ?? 0, type?.Name ?? "");
@@ -1062,24 +1062,24 @@ public sealed partial class SpaceSessions
 
     /// <summary>
     /// The one path that tells the simulation what a ship in space is now: its resonances and numbers as dogma has them, with the modules the pilot
-    /// has started. Every change of a module's state in space (activation, stop, online, offline) goes through here, so the simulation never keeps
-    /// a number it was told before the change. <paramref name="before"/> is the ship's vitals before the change: when the change moves no resonance
-    /// and no hit points, nothing is sent (null: send).
+    /// has started. With a previous snapshot, send only when the ship's vitals or compression facilities have changed.
     /// </summary>
-    private async Task SendShipAsync(ulong sessionId, Pilot pilot, SimVitals? before, CancellationToken cancellationToken)
+    private async Task SendShipAsync(ulong sessionId, Pilot pilot, ShipSnapshot? before, CancellationToken cancellationToken)
     {
         if (!_sim.IsConnected || await ModuleShipAsync(pilot, cancellationToken) is not { } snapshot)
         {
             return;
         }
-        if (before is not null && SameVitals(before, SimShips.VitalsOf(snapshot)))
+        var compressionFacilities = Effects.CompressionFacilities.Of(snapshot, _statics);
+        if (before is not null && SameVitals(SimShips.VitalsOf(before), SimShips.VitalsOf(snapshot))
+            && compressionFacilities.SequenceEqual(Effects.CompressionFacilities.Of(before, _statics)))
         {
             return;
         }
         var securityStatus = IsStructureObserver(pilot.Session)
             ? 0
             : await SecurityStatusAsync(pilot.CharacterId, cancellationToken);
-        _sim.ShipChanged(sessionId, SimShips.Of(snapshot, _statics, securityStatus));
+        _sim.ShipChanged(sessionId, SimShips.Of(snapshot, _statics, securityStatus, compressionFacilities));
     }
 
     /// <summary>Whether two ships take and resist the same (the lists are compared by value; a record's equality would compare them by reference).</summary>

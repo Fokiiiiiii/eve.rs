@@ -33,6 +33,13 @@ public interface ICrimewatchPersistenceCallbacks
     /// <summary>Upserts key le:min:max with kind=limitedEngagement, firstCharacterID, secondCharacterID and engagement.expiresAtMs.</summary>
     Task UpsertLimitedEngagementAsync(long firstCharacterId, long secondCharacterId, long expiresAtUnixMs, CancellationToken cancellationToken);
 
+    /// <summary>Persists the checkpoint for all ongoing engagements.</summary>
+    async Task UpsertLimitedEngagementsAsync(IReadOnlyList<LimitedEngagement> engagements, CancellationToken cancellationToken)
+    {
+        foreach (var entry in engagements)
+            await UpsertLimitedEngagementAsync(entry.FirstCharacterID, entry.SecondCharacterID, entry.ExpiresAtUnixMs, cancellationToken);
+    }
+
     /// <summary>Deletes only the pair whose stored expiry equals expectedExpiresAtUnixMs and is due by nowUnixMs.</summary>
     Task<bool> ExpireLimitedEngagementAsync(long firstCharacterId, long secondCharacterId, long expectedExpiresAtUnixMs, long nowUnixMs, CancellationToken cancellationToken);
 

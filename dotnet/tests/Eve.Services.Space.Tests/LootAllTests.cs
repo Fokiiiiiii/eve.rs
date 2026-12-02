@@ -240,6 +240,61 @@ public class LootAllTests
     }
 
     [PgFact]
+    public async Task Ordinary_wreck_contents_are_visible_and_only_successful_unsafe_loot_sets_the_suspect_flag()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.Registry.Register(rig.Inventory);
+        var f = await WithACanAsync(rig);
+        var character = f.Character.CharacterId;
+        var system = rig.Space.SolarSystemOf(f.Session)!.Value;
+        Assert.True(rig.Space.SecurityOfSystem(system) is > 0);
+        var schema = $"cwl_{Guid.NewGuid():N}"[..16];
+        rig.KeepSchemas(schema);
+        await Eve.Crimewatch.PgCrimewatchStore.MigrateAsync(rig.Source, schema);
+        var store = new Eve.Crimewatch.PgCrimewatchStore(rig.Source, schema);
+        rig.Containers.CrimewatchStore = store;
+        var synced = new List<long>();
+        rig.Containers.SyncCrimewatchAsync = async (id, token) =>
+        {
+            Assert.True((await store.StateOfAsync(id, token)).IsSuspect(rig.Now));
+            synced.Add(id);
+        };
+
+        const int wreckType = 26506;
+        const long owner = 777_000_001;
+        long wreck;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            wreck = await rig.Items.CreateAsync(connection, transaction, new(wreckType, owner, system, ItemFlags.InSpace, Singleton: true));
+            foreach (var id in new[] { f.First, f.Second })
+                await rig.Items.MoveToOwnerAsync(connection, transaction, id, owner, wreck, ItemFlags.Cargo);
+            await transaction.CommitAsync();
+        }
+
+        var bound = Assert.IsType<PyTuple>(await rig.WireCallAsync(f.Session, "invbroker", "MachoBindObject",
+            [Py.Tuple(InventoryWire.Id(system), new PyInt(5)),
+                Py.Tuple(new PyStr("GetInventoryFromId"), Py.Tuple(InventoryWire.Id(wreck), new PyInt(0)), PyNone.Instance)]));
+        var rows = Assert.IsType<PyList>(await rig.WireCallAsync(f.Session, "invbroker", "List", [], Rig.OidOf(bound.Items[1])));
+        Assert.Equal(2, rows.Items.Count);
+
+        Task<long?> Move(long item) => rig.Containers.MoveAsync(f.Session, item, wreck, f.Character.ShipId, null, CancellationToken.None);
+        Task<bool?> MoveAll(params long[] items) => rig.Containers.MoveAllAsync(f.Session, items, wreck, f.Character.ShipId, CancellationToken.None);
+        Assert.Equal("SafetyActivated", UserError(await Assert.ThrowsAsync<MachoWrappedException>(() => Move(f.First))).Name);
+        Assert.Equal("SafetyActivated", UserError(await Assert.ThrowsAsync<MachoWrappedException>(() => MoveAll(f.First, f.Second))).Name);
+        Assert.Equal(wreck, (await rig.Items.GetAsync(f.First))!.LocationId);
+
+        await store.SetSafetyAsync(character, Eve.Crimewatch.SafetyLevel.Partial, rig.Now);
+        Assert.Null(await Move(wreck));
+        Assert.Equal(Eve.Crimewatch.Flag.None, (await store.StateOfAsync(character)).FlagAt(rig.Now));
+        Assert.Equal(f.First, await Move(f.First));
+        await store.SetSafetyAsync(character, Eve.Crimewatch.SafetyLevel.None, rig.Now);
+        Assert.True(await MoveAll(f.Second));
+        Assert.Equal(f.Character.ShipId, (await rig.Items.GetAsync(f.Second))!.LocationId);
+        Assert.Equal(new[] { character, character }, synced);
+    }
+
+    [PgFact]
     public async Task Abandon_loot_requires_existing_rights_is_idempotent_and_keeps_the_contents()
     {
         await using var rig = await Rig.CreateAsync();

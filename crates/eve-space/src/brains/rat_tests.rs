@@ -6,7 +6,7 @@ use eve_destiny::Vec3;
 use eve_marshal::Value;
 
 use super::{BELT_RAT, RAT_TAG};
-use crate::npc::NpcPlace;
+use crate::npc::{NpcBehavior, NpcPlace};
 use crate::scene::tests::{NOON, STATION, spec};
 use crate::scene::{Out, Scene, SessionId, TICKS_PER_SECOND};
 use crate::ship::{NpcCombat, NpcIdentity, NpcSelfRepair, NpcWeapon, ShipSpec};
@@ -178,6 +178,48 @@ fn a_rat_that_was_given_its_tree_runs_it_without_raising_anything_and_has_a_sens
         (sensor.detection_range, sensor.tags.as_slice()),
         (50_000.0, [RAT_TAG.to_string()].as_slice())
     );
+}
+
+#[test]
+fn concord_shoots_only_its_offender_and_does_not_retarget_after_departure() {
+    let mut scene = scene_with_a_player();
+    const OFFENDER: SessionId = PLAYER + 1;
+    let offender = ShipSpec { ship_id: spec().ship_id + 1, character_id: spec().character_id + 1, ..spec() };
+    let offender_id = offender.ship_id;
+    scene.undock(OFFENDER, offender, STATION, NOON).unwrap();
+    scene.bind(OFFENDER, NOON);
+    let place = place_near(&mut scene, 8_000.0);
+    let (response, _) = scene
+        .spawn_npc_with_brain(
+            rat_spec(),
+            rat_identity(50_000.0),
+            place,
+            NpcBehavior::Concord(offender_id),
+            None,
+            LATER,
+        )
+        .unwrap();
+
+    let mut offender_hit = false;
+    for quarter in 0..=32 {
+        for out in scene.poll(LATER + quarter * (SECOND / 4)) {
+            if let Out::Notify { session, name: "OnTarget" | "OnDamageMessage", .. } = &out {
+                assert_ne!(*session, PLAYER, "bystander received {out:?}");
+                offender_hit |=
+                    *session == OFFENDER && matches!(out, Out::Notify { name: "OnDamageMessage", .. });
+            }
+        }
+    }
+    assert!(offender_hit);
+
+    let left_at = LATER + 9 * SECOND;
+    scene.leave(OFFENDER, crate::scene::Departure::Docked, left_at).unwrap();
+    let told = run(&mut scene, left_at, 20);
+    assert!(
+        notified(&told, "OnTarget").is_empty() && notified(&told, "OnDamageMessage").is_empty(),
+        "{told:?}"
+    );
+    assert!(scene.brains().unwrap().faults(response).is_empty());
 }
 
 #[test]

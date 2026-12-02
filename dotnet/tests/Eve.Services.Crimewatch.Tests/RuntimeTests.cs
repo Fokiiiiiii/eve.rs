@@ -1192,6 +1192,41 @@ public class RuntimeTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task Module_combat_checkpoint_extends_all_participants_without_changing_unrelated_timers()
+    {
+        var store = Store;
+        const long longer = 2 * CombatState.FlagDurationMs;
+        await store.UpdateAsync(1, state => state with
+        {
+            Flag = Flag.Criminal, FlagUntilMs = _now + longer,
+            NpcUntilMs = _now + CombatState.NpcDurationMs,
+        }, _now);
+        await store.UpdateAsync(2, state => state with
+        {
+            Flag = Flag.Criminal, FlagUntilMs = _now - 1,
+            WeaponsUntilMs = _now + CombatState.WeaponsDurationMs,
+        }, _now);
+
+        await store.RefreshModuleCombatTimersAsync([
+            new(1, System, true, Flag.Suspect), new(2, System, true, Flag.Suspect),
+            new(3, OtherSystem, false, Flag.None),
+        ], _now, CancellationToken.None);
+
+        var first = await store.StateOfAsync(1);
+        Assert.Equal(Flag.Criminal, first.FlagAt(_now));
+        Assert.Equal(_now + longer, first.FlagUntilMs);
+        Assert.Equal(_now + CombatState.NpcDurationMs, first.NpcUntilMs);
+        var second = await store.StateOfAsync(2);
+        Assert.Equal(Flag.Suspect, second.FlagAt(_now));
+        Assert.Equal(_now + CombatState.FlagDurationMs, second.FlagUntilMs);
+        Assert.Equal(_now + CombatState.WeaponsDurationMs, second.WeaponsUntilMs);
+        var third = await store.StateOfAsync(3);
+        Assert.Equal(_now + CombatState.PvpDurationMs, third.PvpUntilMs);
+        Assert.Equal(0, third.WeaponsUntilMs);
+        Assert.Equal(OtherSystem, third.SolarSystemId);
+    }
+
+    [PgFact]
     public async Task A_limited_engagement_created_during_module_combat_stays_ongoing_until_the_last_module_ends()
     {
         Pilot(1, System);
@@ -1645,12 +1680,27 @@ public class RuntimeTests : IAsyncLifetime
             };
             var service = (IService)killRightManager;
 
-            var result = await service.CallAsync(new ServiceCall
+            var purchase = new ServiceCall
             {
                 Method = "BuyKillRight",
                 Args = [new PyLong(killRightId.Value), new PyReal(250d)],
                 Session = _sessions.Of(3)!,
-            });
+            };
+            await using (var failFlag = _source.CreateCommand($"""
+                ALTER TABLE {_schema}.combat_state ADD CONSTRAINT reject_suspect CHECK (flag <> 1)
+                """))
+                await failFlag.ExecuteNonQueryAsync();
+            var rejected = await Assert.ThrowsAsync<PostgresException>(async () => await service.CallAsync(purchase));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, rejected.SqlState);
+            Assert.Equal(1_000m, (await walletStore.GetAsync(3))!.Isk);
+            Assert.Equal(0m, (await walletStore.GetAsync(1))!.Isk);
+            Assert.Empty(await store.ActiveKillRightActivationsForTargetAsync(2, _now));
+            Assert.Empty(usedNotifications);
+            Assert.DoesNotContain(Told(3), note => note.Name == "OnKillRightActivated");
+            await using (var allowFlag = _source.CreateCommand($"ALTER TABLE {_schema}.combat_state DROP CONSTRAINT reject_suspect"))
+                await allowFlag.ExecuteNonQueryAsync();
+
+            var result = await service.CallAsync(purchase);
 
             Assert.Same(PyNone.Instance, result);
             Assert.Equal(750m, (await walletStore.GetAsync(3))!.Isk);

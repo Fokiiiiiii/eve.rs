@@ -528,13 +528,10 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
                     .Select(activity => Pair(activity.AttackerCharacterId, activity.TargetCharacterId))
                     .Distinct()
                     .Where(pair => _ongoingEngagements.ContainsKey(pair))
-                    .OrderBy(pair => pair.First)
-                    .ThenBy(pair => pair.Second);
-                foreach (var (first, second) in activePairs)
-                {
-                    await persistence.UpsertLimitedEngagementAsync(
-                        first, second, now + LimitedEngagementDurationMs, CancellationToken.None);
-                }
+                    .Select(pair => new LimitedEngagement(pair.First, pair.Second, now + LimitedEngagementDurationMs))
+                    .ToArray();
+                if (activePairs.Length > 0)
+                    await persistence.UpsertLimitedEngagementsAsync(activePairs, CancellationToken.None);
             }
         }
         finally
@@ -554,54 +551,27 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         }
     }
 
-    private async Task UpdateModuleCombatTimersAsync(
+    private Task UpdateModuleCombatTimersAsync(
         IReadOnlyCollection<ModuleCombatActivity> activities,
         long now,
         CancellationToken cancellationToken)
     {
-        var participants = new Dictionary<long, (List<ModuleCombatActivity> All, List<ModuleCombatActivity> Attacks)>();
+        var participants = new Dictionary<long, ModuleCombatTimerRefresh>();
         foreach (var activity in activities)
         {
-            if (!participants.TryGetValue(activity.AttackerCharacterId, out var attacker))
+            var flag = activity.Reason switch
             {
-                attacker = ([], []);
-                participants.Add(activity.AttackerCharacterId, attacker);
-            }
-            attacker.All.Add(activity);
-            attacker.Attacks.Add(activity);
-
-            if (!participants.TryGetValue(activity.TargetCharacterId, out var target))
-            {
-                target = ([], []);
-                participants.Add(activity.TargetCharacterId, target);
-            }
-            target.All.Add(activity);
+                AggressionReason.Criminal => Flag.Criminal,
+                AggressionReason.Suspect => Flag.Suspect,
+                _ => Flag.None,
+            };
+            var attacker = participants.GetValueOrDefault(activity.AttackerCharacterId);
+            participants[activity.AttackerCharacterId] = new(activity.AttackerCharacterId,
+                attacker.Attacking ? attacker.SolarSystemId : activity.SolarSystemId, true,
+                flag > attacker.OffenseFlag ? flag : attacker.OffenseFlag);
+            participants.TryAdd(activity.TargetCharacterId, new(activity.TargetCharacterId, activity.SolarSystemId, false, Flag.None));
         }
-
-        foreach (var (characterId, (all, attacks)) in participants.OrderBy(entry => entry.Key))
-        {
-            var criminal = attacks.Any(activity => activity.Reason == AggressionReason.Criminal);
-            var suspect = attacks.Any(activity => activity.Reason == AggressionReason.Suspect);
-            var systemId = attacks.FirstOrDefault()?.SolarSystemId ?? all[0].SolarSystemId;
-            await store.UpdateAsync(characterId, state =>
-            {
-                var flag = criminal || (suspect && state.FlagAt(now) != Flag.Criminal)
-                    ? criminal ? Flag.Criminal : Flag.Suspect
-                    : state.Flag;
-                return state with
-                {
-                    WeaponsUntilMs = attacks.Count > 0
-                        ? Math.Max(state.WeaponsUntilMs, now + CombatState.WeaponsDurationMs)
-                        : state.WeaponsUntilMs,
-                    PvpUntilMs = Math.Max(state.PvpUntilMs, now + CombatState.PvpDurationMs),
-                    Flag = flag,
-                    FlagUntilMs = criminal || suspect
-                        ? Math.Max(state.FlagUntilMs, now + CombatState.FlagDurationMs)
-                        : state.FlagUntilMs,
-                    SolarSystemId = systemId,
-                };
-            }, now, cancellationToken);
-        }
+        return store.RefreshModuleCombatTimersAsync(participants.Values, now, cancellationToken);
     }
 
     private static bool SamePair(ModuleCombatActivity activity, long firstCharacterId, long secondCharacterId) =>
@@ -610,23 +580,24 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
     private bool HasModuleCombatActivityForPair(long firstCharacterId, long secondCharacterId) =>
         _moduleCombatActivities.Values.Any(activity => SamePair(activity, firstCharacterId, secondCharacterId));
 
-    /// <summary>Applies the persisted kill-right activation to the target and tells the activator.</summary>
-    public async Task ApplyKillRightActivationAsync(
+    /// <summary>Publishes the timers saved with the activation and tells the activator.</summary>
+    public async Task TellKillRightActivationAsync(
         KillRightActivation activation,
-        long solarSystemId,
         CancellationToken cancellationToken = default)
     {
         if (activation.TargetCharacterId <= 0 || activation.ActivatorCharacterId <= 0)
         {
             return;
         }
-        await UpdateTimerAsync(
-            activation.TargetCharacterId,
-            (state, now) => state.FlagAsSuspect(now) with
-            {
-                SolarSystemId = solarSystemId > 0 ? solarSystemId : state.SolarSystemId,
-            },
-            cancellationToken);
+        try
+        {
+            await SyncAsync(activation.TargetCharacterId, cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            // A notification failure after commit must not turn the purchase into a failed RPC.
+            log?.Invoke($"kill right {activation.KillRightId} timer notification failed: {error.Message}");
+        }
         sessions.Of(activation.ActivatorCharacterId)?.SendNotification("OnKillRightActivated", "clientID");
     }
 

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Eve.Crimewatch;
 using Eve.Dogma;
 using Eve.Inventory;
 using Eve.Marshal;
@@ -73,6 +74,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     /// <summary>The roll of a mining crystal's volatility (a number in 0 to 1, a hit at or under the chance): the host draws it, as EVE.js does.</summary>
     public Func<double> VolatilityRoll { get; set; } = Random.Shared.NextDouble;
+    public PgCrimewatchStore? CrimewatchStore { get; set; }
+    public Func<long, CancellationToken, Task>? SyncCrimewatchAsync { get; set; }
     private readonly System.Collections.Concurrent.ConcurrentDictionary<long, byte> _abandonedLoot = new();
 
     public SpaceContainers(
@@ -231,10 +234,33 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         return await MayTakeFromAsync(characterId, container, cancellationToken);
     }
 
-    public Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken) =>
-        IsPosProductionInventory(container)
-            ? ValidatePosProductionInventoryAsync(session, container, "viewput", cancellationToken)
-            : MayTakeFromAsync(session, container, cancellationToken);
+    public async Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken)
+    {
+        if (IsPosProductionInventory(container))
+            return await ValidatePosProductionInventoryAsync(session, container, "viewput", cancellationToken);
+        return await MayTakeFromAsync(session, container, cancellationToken)
+            || (WreckTheftSystem(session, container) is not null
+                && await OpenContainerAsync(session, container.Id, "NotCloseEnoughToOpen", cancellationToken) is not null);
+    }
+
+    private int? WreckTheftSystem(ClientSession session, Item container) =>
+        _statics.Type(container.TypeId)?.GroupId == WreckGroup
+        && container.CustomInfo?.StartsWith("analysis_beacon_", StringComparison.Ordinal) != true
+        && _space.SolarSystemOf(session) is { } system
+        && _space.SecurityOfSystem(system) is > 0
+            ? system : null;
+
+    private async Task<Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>?> WreckTheftAsync(
+        ClientSession session, long characterId, Item container, CancellationToken cancellationToken)
+    {
+        if (await MayTakeFromAsync(characterId, container, cancellationToken))
+            return null;
+        if (WreckTheftSystem(session, container) is not { } system || CrimewatchStore is not { } crimewatch
+            || await crimewatch.SafetyOfAsync(characterId, cancellationToken) > SafetyLevel.Partial)
+            throw MachoErrors.ThrowUserError("SafetyActivated");
+        return (connection, transaction, token) =>
+            crimewatch.FlagAsSuspectAsync(connection, transaction, characterId, system, _nowUnixMs(), token);
+    }
 
     public async Task<bool> MayDepositIntoAsync(ClientSession session, Item container, Item item, CancellationToken cancellationToken) =>
         !IsPosProductionInventory(container)
@@ -359,6 +385,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return null;
         var (container, site) = opened;
         var customs = container.TypeId == Customs.OfficeTypeId;
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
         if (customs && !toShip)
             return null;
         if (toShip && !customs)
@@ -368,8 +395,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 if (!await MayTakeFromAsync(session, container, cancellationToken))
                     throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
             }
-            else if (!site && !await MayTakeFromAsync(characterId, container, cancellationToken))
-                throw MachoErrors.ThrowUserError("SafetyActivated");
+            else if (!site)
+                theft = await WreckTheftAsync(session, characterId, container, cancellationToken);
         }
         else if (!toShip)
         {
@@ -383,11 +410,13 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         var wasEmpty = !customs && (await _items.InContainerAsync(containerId, cancellationToken)).Count == 0;
         var targetFlag = toShip ? destinationFlag ?? CargoFlag : CharacterShips.ContainerFlag;
         switch (await _ships.MoveInSpaceAsync(characterId, itemId, sourceId, destinationId, quantity, targetFlag, cancellationToken,
-            personalSourceFlag: customs ? ItemFlags.Hangar : null))
+            personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: theft))
         {
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, _statics);
             case ShipChanged { Stacks: { } stacks } changed:
+                if (theft is not null && SyncCrimewatchAsync is { } sync)
+                    await sync(characterId, CancellationToken.None);
                 if (customs)
                     TellCustomsWithdrawal(session, stacks);
                 else
@@ -439,6 +468,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return null;
         var (container, site) = opened;
         var customs = container.TypeId == Customs.OfficeTypeId;
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
         if (!customs)
         {
             if (IsPosProductionInventory(container))
@@ -446,16 +476,18 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 if (!await MayTakeFromAsync(session, container, cancellationToken))
                     throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
             }
-            else if (!site && !await MayTakeFromAsync(characterId, container, cancellationToken))
-                throw MachoErrors.ThrowUserError("SafetyActivated");
+            else if (!site)
+                theft = await WreckTheftAsync(session, characterId, container, cancellationToken);
         }
         var flag = destinationFlag ?? CargoFlag;
         switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity,
-            personalSourceFlag: customs ? ItemFlags.Hangar : null))
+            personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: theft))
         {
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, _statics);
             case ShipChanged { Stacks: { } stacks }:
+                if (theft is not null && SyncCrimewatchAsync is { } sync)
+                    await sync(characterId, CancellationToken.None);
                 if (customs)
                     TellCustomsWithdrawal(session, stacks);
                 else

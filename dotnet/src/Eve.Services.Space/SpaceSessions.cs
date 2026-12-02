@@ -1209,13 +1209,13 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     private void RecordNpcCombatTimer(SimNotify notify, Pilot pilot)
     {
-        if (notify.Name != "OnDamageMessage")
+        if (notify.Name != "OnDamageMessage" || RecordNpcTimerAsync is not { } recordNpcTimer
+            || (_npcShips.IsEmpty && _simDamageableEntities.IsEmpty))
         {
             return;
         }
         var decoded = MarshalCodec.Decode(notify.Args.ToArray());
-        if (RecordNpcTimerAsync is not { } recordNpcTimer || _npcShips.IsEmpty
-            || decoded is not PyTuple { Items.Count: 1 } args
+        if (decoded is not PyTuple { Items.Count: 1 } args
             || args.Items[0] is not PyDict damage)
         {
             return;
@@ -1262,6 +1262,18 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         if (playerFiredAtNpc || npcFiredAtPlayer)
         {
             Background(() => recordNpcTimer(pilot.CharacterId, CancellationToken.None));
+        }
+        else if (attackType == "otherPlayerWeapons" && target == pilot.ShipId && source is { } sentryId
+            && _simDamageableEntities.TryGetValue(sentryId, out var entity) && entity.SolarSystemId == pilot.SolarSystemId)
+        {
+            Background(async () =>
+            {
+                if (_statics.Type(entity.TypeId) is null)
+                    await _statics.EnsureTypesAsync([entity.TypeId]);
+                // Group 99 is the invulnerable Empire sentry group used by the simulation.
+                if (_statics.Type(entity.TypeId)?.GroupId == 99)
+                    await recordNpcTimer(pilot.CharacterId, CancellationToken.None);
+            });
         }
     }
 

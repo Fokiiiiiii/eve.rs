@@ -159,17 +159,27 @@ public sealed class PersistenceCrimewatchCallbacks(
 
     public Task UpsertLimitedEngagementAsync(
         long firstCharacterId, long secondCharacterId, long expiresAtUnixMs,
-        CancellationToken cancellationToken)
-    {
-        if (firstCharacterId <= 0 || secondCharacterId <= 0 ||
-            firstCharacterId == secondCharacterId || expiresAtUnixMs <= nowUnixMs())
-            throw new ArgumentOutOfRangeException(nameof(expiresAtUnixMs));
+        CancellationToken cancellationToken) =>
+        UpsertLimitedEngagementsAsync([new(firstCharacterId, secondCharacterId, expiresAtUnixMs)], cancellationToken);
 
-        var first = Math.Min(firstCharacterId, secondCharacterId);
-        var second = Math.Max(firstCharacterId, secondCharacterId);
+    public Task UpsertLimitedEngagementsAsync(
+        IReadOnlyList<Eve.Services.Crimewatch.LimitedEngagement> engagements, CancellationToken cancellationToken)
+    {
+        if (engagements.Count == 0)
+            return Task.CompletedTask;
+        var now = nowUnixMs();
+        if (engagements.Any(entry => entry.FirstCharacterID <= 0 || entry.SecondCharacterID <= 0 ||
+                entry.FirstCharacterID == entry.SecondCharacterID || entry.ExpiresAtUnixMs <= now))
+            throw new ArgumentOutOfRangeException(nameof(engagements));
+
         return MutateRootAsync(root =>
         {
-            root[EngagementKey(first, second)] = EngagementRow(first, second, expiresAtUnixMs);
+            foreach (var entry in engagements)
+            {
+                var first = Math.Min(entry.FirstCharacterID, entry.SecondCharacterID);
+                var second = Math.Max(entry.FirstCharacterID, entry.SecondCharacterID);
+                root[EngagementKey(first, second)] = EngagementRow(first, second, entry.ExpiresAtUnixMs);
+            }
             return (true, true);
         }, cancellationToken);
     }

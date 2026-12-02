@@ -483,6 +483,8 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.DeployedRecords = deployedStore;
             spaceContainers = new SpaceContainers(sim, ships, items, new PgSpaceItemStore(source, spaceSchema), new PgWorkCycleLedger(source, spaceSchema), new Eve.Services.Space.EventBusFacts(foundations.Events), dogma, spaceSessions, now, message => Console.Error.WriteLine($"eve-host: cans: {message}"), deployed: deployedStore, scheduler: foundations.Scheduler, source: source);
             spaceContainers.CharacterSessions = characterSessions;
+            spaceContainers.CrimewatchStore = crimewatchStore;
+            spaceContainers.SyncCrimewatchAsync = crimewatchRuntime.SyncAsync;
             // the sentry's facts about a pilot: the same affiliation, security, war and contact sources the weapon rules read
             spaceContainers.SentryPilotFactsOf = async (request, token) =>
             {

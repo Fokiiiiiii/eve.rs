@@ -3,11 +3,13 @@
 //! somebody comes near and then fights: the trees it does have are the drifters', the sleepers', the miners'. This is the one server-authored tree.
 use eve_behaviors::actions::combatnavigation::{DEFAULT_COMBAT_ATTACK_RANGE, DEFAULT_COMBAT_ORBIT_RANGE};
 use eve_behaviors::constants::behaviorroles::ROLE_DPS;
+use eve_behaviors::constants::blackboardchannels::group_primary_target;
 use eve_behaviors::consts::{CATEGORY_DRONE, CATEGORY_ENTITY, CATEGORY_FIGHTER, CATEGORY_SHIP};
 use eve_behaviors::tree::BehaviorTree;
-use eve_behaviors::trees::builder::{Node, selector};
+use eve_behaviors::trees::builder::{Node, selector, sequence};
 use eve_behaviors::trees::combat::{
-    Combat, TargetSwitching, create_combat_behavior, create_target_switching_behavior,
+    Combat, TargetSwitching, create_attack_target_behavior, create_combat_behavior,
+    create_get_combat_navigation_behavior, create_target_switching_behavior,
 };
 use eve_behaviors::trees::role::create_register_entity_role;
 use eve_behaviors::value::Value;
@@ -20,6 +22,7 @@ use crate::pochven_population::{
 pub const BELT_RAT: &str = "belt rat";
 /// The behavior assigned to invulnerable Empire sentry guns.
 pub const EMPIRE_SENTRY: &str = "empire sentry";
+pub(crate) const CONCORD_RESPONSE: &str = "concord response";
 
 /// The tag of the proximity sensor of a rat: what the rat's combat behavior listens to.
 pub const RAT_TAG: &str = "belt_rat";
@@ -39,6 +42,30 @@ pub fn create_belt_rat_behavior_tree() -> BehaviorTree {
             ..Combat::default()
         },
     )
+}
+
+pub(super) fn create_concord_response_behavior_tree(offender: i64) -> BehaviorTree {
+    let target = group_primary_target();
+    selector()
+        .named("CONCORD Response")
+        .add(Node::class("ForceFailure").add(create_register_entity_role(ROLE_DPS)))
+        .add(
+            sequence()
+                .add(
+                    Node::class("BlackboardSetMessageToIntegerValueAction")
+                        .with("messageAddress", &target)
+                        .with("value", offender),
+                )
+                .add(Node::class("IsBallPresentInMyBubbleCondition").with("ballIdAddress", &target))
+                .add(create_get_combat_navigation_behavior(
+                    &Value::Float(DEFAULT_COMBAT_ORBIT_RANGE),
+                    &Value::Float(DEFAULT_COMBAT_ATTACK_RANGE),
+                    &target,
+                ))
+                .add(create_attack_target_behavior(&Value::Int(ORBIT_VELOCITY), &target)),
+        )
+        .add(Node::class("WaitAction").named("Do nothing"))
+        .into_tree()
 }
 
 /// Empire sentries acquire a ship only after a local illegal offense, security-status loss, or criminal-flag activation.

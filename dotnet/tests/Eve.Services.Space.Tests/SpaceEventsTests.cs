@@ -56,6 +56,43 @@ public class SpaceEventsTests
     }
 
     [PgFact]
+    public async Task Only_registered_empire_sentries_in_the_pilots_system_start_the_npc_timer()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var system = rig.Space.SolarSystemOf(session)!.Value;
+        const long sentry = 980_100_000_001, other = sentry + 1;
+        const int sentryType = 3739;
+        var calls = new System.Collections.Concurrent.ConcurrentQueue<long>();
+        rig.Space.RecordNpcTimerAsync = (characterId, _) =>
+        {
+            calls.Enqueue(characterId);
+            return Task.CompletedTask;
+        };
+
+        void Hit(long source)
+        {
+            var damage = Py.Dict(("attackType", new PyStr("otherPlayerWeapons")),
+                ("source", new PyLong(source)), ("target", new PyLong(character.ShipId)));
+            rig.Sim.Say(new SimNotify((ulong)session.SessionId, "OnDamageMessage", "clientID",
+                MarshalCodec.Encode(Py.Tuple(damage))));
+        }
+
+        rig.Sim.Say(new SimDamageableEntityUpserted(system + 1, sentry, sentryType, 1, 0, 0, 0));
+        Hit(sentry);
+        rig.Sim.Say(new SimDamageableEntityUpserted(system, other, Ibis, 1, 0, 0, 0));
+        Hit(other);
+        rig.Sim.Say(new SimDamageableEntityUpserted(system, sentry, sentryType, 1, 0, 0, 0));
+        Hit(sentry);
+        await rig.Space.QuiesceAsync();
+        rig.Sim.Say(new SimDamageableEntityRemoved(system, sentry));
+        Hit(sentry);
+        await rig.Space.QuiesceAsync();
+
+        Assert.Equal(character.CharacterId, Assert.Single(calls));
+    }
+
+    [PgFact]
     public async Task An_npc_destroyed_by_a_pilot_is_raised_with_the_pilots_character_what_it_was_and_where()
     {
         var (rig, c, session) = await InSpaceAsync();

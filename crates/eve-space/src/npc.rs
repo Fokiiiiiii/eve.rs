@@ -19,6 +19,12 @@ pub const NPC_GROUP_BASE: i64 = 9_000_000_000;
 /// What `findGroupIdForItem` answers for an item that is in no group (`INVALID_GROUP_ID`).
 pub const NO_GROUP: i64 = eve_behaviors::env::INVALID_GROUP_ID;
 
+#[derive(Clone, Copy)]
+pub(crate) enum NpcBehavior<'a> {
+    Scripted(&'a str),
+    Concord(i64),
+}
+
 /// Whether a session is an NPC's.
 pub fn is_npc_session(session: SessionId) -> bool {
     session >= NPC_SESSION_BASE
@@ -121,6 +127,18 @@ impl Scene {
         group: Option<i64>,
         now: i64,
     ) -> Result<(SessionId, Vec<Out>), GiveError> {
+        self.spawn_npc_with_brain(spec, identity, place, NpcBehavior::Scripted(behavior), group, now)
+    }
+
+    pub(crate) fn spawn_npc_with_brain(
+        &mut self,
+        spec: ShipSpec,
+        identity: NpcIdentity,
+        place: NpcPlace,
+        behavior: NpcBehavior<'_>,
+        group: Option<i64>,
+        now: i64,
+    ) -> Result<(SessionId, Vec<Out>), GiveError> {
         let session = self.insert_npc(spec, identity, place, now);
         if let Err(error) = self.give_behavior_in_group(session, behavior, group) {
             self.pilots.remove(&session);
@@ -131,7 +149,7 @@ impl Scene {
 
     /// Gives the NPC a brain that runs the scripted behavior of that name, in a group of its own.
     pub fn give_behavior(&mut self, session: SessionId, behavior: &str) -> Result<(), GiveError> {
-        self.give_behavior_in_group(session, behavior, None)
+        self.give_behavior_in_group(session, NpcBehavior::Scripted(behavior), None)
     }
 
     /// The id of a new entity group of this scene.
@@ -143,11 +161,15 @@ impl Scene {
     fn give_behavior_in_group(
         &mut self,
         session: SessionId,
-        behavior: &str,
+        behavior: NpcBehavior<'_>,
         group: Option<i64>,
     ) -> Result<(), GiveError> {
+        let name = match behavior {
+            NpcBehavior::Scripted(name) => name,
+            NpcBehavior::Concord(_) => crate::brains::CONCORD_RESPONSE,
+        };
         let Some(pilot) = self.pilots.get(&session) else {
-            return Err(GiveError::Unknown(behavior.to_string()));
+            return Err(GiveError::Unknown(name.to_string()));
         };
         let ship = pilot.ship.clone();
         let system_id = i64::from(self.system().id);
@@ -155,7 +177,7 @@ impl Scene {
 
         let in_zone = crate::pochven_population::is_zone(self.system().id);
         let owners =
-            crate::pochven_population::owners_for(behavior, i64::from(ship.spec.corporation_id), in_zone);
+            crate::pochven_population::owners_for(name, i64::from(ship.spec.corporation_id), in_zone);
         self.brains
             .get_or_insert_with(Brains::default)
             .give(session, &ship, system_id, behavior, group, owners)

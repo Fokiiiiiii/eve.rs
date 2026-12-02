@@ -1,5 +1,6 @@
 using Eve.Dogma;
 using Eve.Inventory;
+using Npgsql;
 
 namespace Eve.Ships;
 
@@ -344,7 +345,8 @@ public sealed partial class CharacterShips
     /// </summary>
     public async Task<ShipOutcome> MoveInSpaceAsync(
         long characterId, long itemId, long sourceId, long destinationId, long? quantity, int? requestedFlag = null,
-        CancellationToken cancellationToken = default, int? personalSourceFlag = null)
+        CancellationToken cancellationToken = default, int? personalSourceFlag = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -403,6 +405,8 @@ public sealed partial class CharacterShips
             split = await items.MoveStackAsync(connection, transaction, item, moving, owner, destinationId, destinationFlag, cancellationToken);
         else
             await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, destinationId, destinationFlag, cancellationToken);
+        if (beforeCommit is not null)
+            await beforeCommit(connection, transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         var stacks = split is { } created
@@ -417,7 +421,8 @@ public sealed partial class CharacterShips
     /// (<c>NotEnoughCargoSpace</c> with the room left and the room it takes). An id that is not in the container is left out of the batch; when none is, nothing happens.
     /// </summary>
     public async Task<ShipOutcome> MoveAllInSpaceAsync(long characterId, IReadOnlyList<long> itemIds, long containerId, int? requestedFlag = null,
-        CancellationToken cancellationToken = default, long? quantity = null, int? personalSourceFlag = null)
+        CancellationToken cancellationToken = default, long? quantity = null, int? personalSourceFlag = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -473,6 +478,8 @@ public sealed partial class CharacterShips
             }
             firstMovedId ??= moved.Id;
         }
+        if (beforeCommit is not null)
+            await beforeCommit(connection, transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new ShipChanged(firstMovedId!.Value, ship.Id, [], [], stacks);
     }

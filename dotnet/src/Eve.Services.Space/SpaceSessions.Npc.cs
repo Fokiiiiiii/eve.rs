@@ -768,7 +768,8 @@ public sealed partial class SpaceSessions
         bool stationary = false,
         Action? sceneUnavailable = null,
         bool allowUnpilotedScene = false,
-        IReadOnlyList<long>? reservedShipIds = null)
+        IReadOnlyList<long>? reservedShipIds = null,
+        string behavior = NpcBehavior)
     {
         var composition = new List<(string Name, int Count)>();
         var unarmed = 0;
@@ -802,7 +803,7 @@ public sealed partial class SpaceSessions
             var distance = NpcSpawnDistance(anchor.BaseDistance > 0 ? anchor.BaseDistance : Math.Max(1_000, profile.SpawnDistanceMeters), anchor.Window ?? Math.Min(6_000, 800 + profiles.Count * 600), NpcFormationSpacing, index, Random.Shared.NextDouble());
             var direction = RandomUnitVector();
             double[] place = [anchor.Origin[0] + direction[0] * distance, anchor.Origin[1] + direction[1] * distance, anchor.Origin[2] + direction[2] * distance];
-            var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(anchor.SolarSystemId), ship, anchor.ShipId, place, [0, 0, 0], RandomUnitVector(), NpcBehavior, identity);
+            var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(anchor.SolarSystemId), ship, anchor.ShipId, place, [0, 0, 0], RandomUnitVector(), behavior, identity);
             var npc = new NpcShip(profile, type.TypeId, anchor.SolarSystemId, anchor.BeltId, anchor.Group, anchor.SiteId);
             if (await SpawnAsync(spawn, "npc", cancellationToken, sceneUnavailable, npc: npc) is null)
             {
@@ -1075,7 +1076,8 @@ public sealed partial class SpaceSessions
             cancellationToken,
             hostileResponseThreshold: 0,
             aggressionRangeOverride: 50_000,
-            allowUnpilotedScene: offlineCombatShip is not null);
+            allowUnpilotedScene: offlineCombatShip is not null,
+            behavior: "concord response");
         if (composition.Count == 0)
         {
             return false;
@@ -1158,7 +1160,8 @@ public sealed partial class SpaceSessions
             CancellationToken.None,
             hostileResponseThreshold: 0,
             aggressionRangeOverride: 50_000,
-            allowUnpilotedScene: current is null && offline.Value is not null);
+            allowUnpilotedScene: current is null && offline.Value is not null,
+            behavior: "concord response");
         if (composition.Count != 0)
         {
             await FinishConcordPunishmentAsync(characterId, solarSystemId, credit);

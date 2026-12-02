@@ -3363,7 +3363,8 @@ public class SpaceServiceTests
             Assert.Equal(500006, spawn.Ship.WarFactionId);
             Assert.Equal(0, spawn.Identity.HostileResponseThreshold);
             Assert.True(spawn.Identity.AggressionRange >= 50_000);
-            Assert.Equal("belt rat", spawn.Behavior);
+            Assert.Equal("concord response", spawn.Behavior);
+            Assert.Equal(character.ShipId, spawn.AnchorShipId);
         });
 
         rig.Sim.Say(new SimDestroyed(

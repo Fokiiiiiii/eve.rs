@@ -3,6 +3,8 @@ using Npgsql;
 
 namespace Eve.Crimewatch;
 
+public readonly record struct ModuleCombatTimerRefresh(long CharacterId, long SolarSystemId, bool Attacking, Flag OffenseFlag);
+
 /// <summary>What crimewatch keeps in PostgreSQL: the ship safety level of each character, and the combat timers and flags that must outlast a session.</summary>
 /// <summary>Security-status event ids from the pinned eve-logic appLogConst.py.</summary>
 public sealed record KillRight(
@@ -424,6 +426,38 @@ public sealed class PgCrimewatchStore
         return result;
     }
 
+    /// <summary>Refreshes all active module participants in one statement, with character rows locked in ID order.</summary>
+    public async Task RefreshModuleCombatTimersAsync(
+        IReadOnlyCollection<ModuleCombatTimerRefresh> participants, long nowMs, CancellationToken cancellationToken)
+    {
+        if (participants.Count == 0)
+            return;
+        var rows = participants.ToArray();
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await Sql.ExecuteAsync(connection, null, Q("""
+            INSERT INTO {schema}.combat_state AS current_state
+                (character_id, solar_system_id, weapons_until_ms, pvp_until_ms, flag, flag_until_ms, updated_ms)
+            SELECT character_id, solar_system_id, CASE WHEN attacking THEN $6 ELSE 0 END, $7,
+                offense_flag, CASE WHEN offense_flag <> 0 THEN $8 ELSE 0 END, $5
+            FROM unnest($1::bigint[], $2::bigint[], $3::boolean[], $4::smallint[])
+                AS participant(character_id, solar_system_id, attacking, offense_flag)
+            ORDER BY character_id
+            ON CONFLICT (character_id) DO UPDATE SET
+                solar_system_id = EXCLUDED.solar_system_id,
+                weapons_until_ms = GREATEST(current_state.weapons_until_ms, EXCLUDED.weapons_until_ms),
+                pvp_until_ms = GREATEST(current_state.pvp_until_ms, EXCLUDED.pvp_until_ms),
+                flag = CASE
+                    WHEN EXCLUDED.flag = 0 THEN current_state.flag
+                    WHEN current_state.flag = $9 AND current_state.flag_until_ms > $5 THEN current_state.flag
+                    ELSE EXCLUDED.flag END,
+                flag_until_ms = GREATEST(current_state.flag_until_ms, EXCLUDED.flag_until_ms),
+                updated_ms = $5
+            """), cancellationToken, rows.Select(row => row.CharacterId).ToArray(), rows.Select(row => row.SolarSystemId).ToArray(),
+            rows.Select(row => row.Attacking).ToArray(), rows.Select(row => (short)row.OffenseFlag).ToArray(),
+            nowMs, nowMs + CombatState.WeaponsDurationMs, nowMs + CombatState.PvpDurationMs,
+            nowMs + CombatState.FlagDurationMs, (short)Flag.Criminal);
+    }
+
     /// <summary>Updates timers and their system in the transaction that moves a ship.</summary>
     public async Task<(CombatState Before, CombatState After)> UpdateAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
@@ -674,7 +708,8 @@ public sealed class PgCrimewatchStore
         long killRightId,
         long activatorCharacterId,
         long nowUnixMs,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long solarSystemId = 0)
     {
         if (killRightId <= 0 || activatorCharacterId <= 0 || nowUnixMs <= 0)
         {
@@ -693,6 +728,7 @@ public sealed class PgCrimewatchStore
         }
         var activation = await CreateKillRightActivationAsync(
             connection, transaction, right, activatorCharacterId, nowUnixMs, 0m, "activate", cancellationToken);
+        await FlagAsSuspectAsync(connection, transaction, activation.TargetCharacterId, solarSystemId, nowUnixMs, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new(right, activation, null);
     }
@@ -704,7 +740,8 @@ public sealed class PgCrimewatchStore
         decimal? expectedPrice,
         long nowUnixMs,
         KillRightPayment? payment,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long solarSystemId = 0)
     {
         if (killRightId <= 0 || buyerCharacterId <= 0 || nowUnixMs <= 0
             || expectedPrice is < 0 || expectedPrice is { } amount && decimal.Round(amount, 2) != amount)
@@ -755,9 +792,18 @@ public sealed class PgCrimewatchStore
                     : "PaymentFailed", price);
             }
         }
+        await FlagAsSuspectAsync(connection, transaction, activation.TargetCharacterId, solarSystemId, nowUnixMs, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new(right, activation, null);
     }
+
+    public async Task FlagAsSuspectAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        long solarSystemId, long nowUnixMs, CancellationToken cancellationToken) =>
+        await UpdateAsync(connection, transaction, characterId, state => state.FlagAsSuspect(nowUnixMs) with
+        {
+            SolarSystemId = solarSystemId > 0 ? solarSystemId : state.SolarSystemId,
+        }, nowUnixMs, cancellationToken);
 
     public async Task<IReadOnlyList<KillRightActivation>> ActiveKillRightActivationsForTargetAsync(
         long targetCharacterId,

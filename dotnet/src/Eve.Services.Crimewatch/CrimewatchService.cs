@@ -300,17 +300,15 @@ public sealed partial class KillRightMgrService(
         }
 
         var result = await store.ActivateKillRightAsync(
-            killRightId, activatorCharacterId, NowUnixMs, call.Cancellation);
+            killRightId, activatorCharacterId, NowUnixMs, call.Cancellation,
+            solarSystemId: call.Session.GetInt("solarsystemid") ?? call.Session.GetInt("solarsystemid2") ?? 0);
         if (!result.Success)
         {
             return await ErrorAsync(result.ErrorKey, activatorCharacterId, result.RequiredAmount, call.Cancellation);
         }
 
-        await runtime.ApplyKillRightActivationAsync(
-            result.Activation!,
-            call.Session.GetInt("solarsystemid") ?? call.Session.GetInt("solarsystemid2") ?? 0,
-            call.Cancellation);
-        await NotifyOwnerAsync(result.Activation!, call.Cancellation);
+        await runtime.TellKillRightActivationAsync(result.Activation!);
+        await NotifyOwnerAsync(result.Activation!, CancellationToken.None);
         return PyNone.Instance;
     }
 
@@ -354,7 +352,8 @@ public sealed partial class KillRightMgrService(
                 PayKillRightAsync(connection, transaction, activationId, buyer, seller, amount, time, value => balances = value, token);
         var result = await store.BuyKillRightAsync(
             killRightId, buyerCharacterId, buyerOwnerIds, expectedPrice,
-            NowUnixMs, payment, call.Cancellation);
+            NowUnixMs, payment, call.Cancellation,
+            solarSystemId: call.Session.GetInt("solarsystemid") ?? call.Session.GetInt("solarsystemid2") ?? 0);
         if (!result.Success)
         {
             return await ErrorAsync(result.ErrorKey, buyerCharacterId, result.RequiredAmount ?? expectedPrice, call.Cancellation);
@@ -363,11 +362,8 @@ public sealed partial class KillRightMgrService(
         if (balances is not null)
             foreach (var (account, balance) in balances)
                 walletTransactions!.AnnounceCommitted(new(account.OwnerId, account.AccountKey, balance));
-        await runtime.ApplyKillRightActivationAsync(
-            result.Activation!,
-            call.Session.GetInt("solarsystemid") ?? call.Session.GetInt("solarsystemid2") ?? 0,
-            call.Cancellation);
-        await NotifyOwnerAsync(result.Activation!, call.Cancellation);
+        await runtime.TellKillRightActivationAsync(result.Activation!);
+        await NotifyOwnerAsync(result.Activation!, CancellationToken.None);
         return PyNone.Instance;
     }
 

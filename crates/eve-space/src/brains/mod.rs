@@ -29,6 +29,7 @@ use crate::scene::{Out, Scene, SessionId, TICKS_PER_SECOND};
 use crate::ship::Ship;
 use crate::warp::PythonRandom;
 
+pub(crate) use rats::CONCORD_RESPONSE;
 pub use rats::{BELT_RAT, EMPIRE_SENTRY, POCHVEN_NPC, POCHVEN_NPC_TAG, RAT_TAG};
 pub use world::SceneWorld;
 
@@ -229,21 +230,29 @@ impl Brains {
         session: SessionId,
         ship: &Ship,
         solar_system_id: i64,
-        behavior: &str,
+        behavior: crate::npc::NpcBehavior<'_>,
         group_id: i64,
         owners: crate::pochven_population::Owners,
     ) -> Result<(), GiveError> {
-        let tree = if behavior == BELT_RAT {
-            rats::create_belt_rat_behavior_tree()
-        } else if behavior == rats::EMPIRE_SENTRY {
-            rats::create_empire_sentry_behavior_tree()
-        } else if let Some(stationary) = rats::pochven_tree_kind(behavior) {
-            rats::create_pochven_behavior_tree(stationary, &owners)
-        } else {
-            self.loader.load(behavior, Some(ScopeType::Item)).map_err(|error| match error {
-                LoaderError::BehaviorDoesNotExist => GiveError::Unknown(behavior.to_string()),
-                other => GiveError::Loader(other),
-            })?
+        use crate::npc::NpcBehavior::{Concord, Scripted};
+        let pochven = match behavior {
+            Scripted(name) => rats::pochven_tree_kind(name),
+            Concord(_) => None,
+        };
+        let tree = match behavior {
+            Concord(offender) => rats::create_concord_response_behavior_tree(offender),
+            Scripted(BELT_RAT) => rats::create_belt_rat_behavior_tree(),
+            Scripted(EMPIRE_SENTRY) => rats::create_empire_sentry_behavior_tree(),
+            Scripted(name) => {
+                if let Some(stationary) = pochven {
+                    rats::create_pochven_behavior_tree(stationary, &owners)
+                } else {
+                    self.loader.load(name, Some(ScopeType::Item)).map_err(|error| match error {
+                        LoaderError::BehaviorDoesNotExist => GiveError::Unknown(name.to_string()),
+                        other => GiveError::Loader(other),
+                    })?
+                }
+            }
         };
         let ctx = BehaviorContext {
             my_item_id: Some(ship.spec.ship_id),
@@ -260,17 +269,18 @@ impl Brains {
             ..BehaviorContext::default()
         };
         self.insert(session, tree, ctx);
-        if let Some(npc) = ship.npc.as_ref().filter(|npc| npc.combat.aggression_range > 0.0) {
+        if let Some(npc) = ship
+            .npc
+            .as_ref()
+            .filter(|npc| matches!(behavior, Scripted(_)) && npc.combat.aggression_range > 0.0)
+        {
             self.state.sensors.insert(
                 ship.spec.ship_id,
                 Sensor {
                     type_id: PROXIMITY_SENSOR_TYPE,
                     detection_range: npc.combat.aggression_range.max(MIN_ACQUISITION_RANGE),
                     // the tag the behavior's tree listens for (`rats.rs`): a Pochven NPC's tree listens for its own
-                    tags: vec![
-                        if rats::pochven_tree_kind(behavior).is_some() { POCHVEN_NPC_TAG } else { RAT_TAG }
-                            .to_string(),
-                    ],
+                    tags: vec![if pochven.is_some() { POCHVEN_NPC_TAG } else { RAT_TAG }.to_string()],
                     in_range: BTreeSet::new(),
                 },
             );

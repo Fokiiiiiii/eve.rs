@@ -1340,6 +1340,18 @@ impl Sim {
         };
         let spawned = if behavior.is_empty() {
             Ok(scene.spawn_npc(ship, identity, place, now))
+        } else if behavior == crate::brains::CONCORD_RESPONSE {
+            if anchor_ship_id <= 0 {
+                return vec![reply(Err("CONCORD_TARGET_REQUIRED".to_string()))];
+            }
+            scene.spawn_npc_with_brain(
+                ship,
+                identity,
+                place,
+                crate::npc::NpcBehavior::Concord(anchor_ship_id),
+                None,
+                now,
+            )
         } else {
             scene.spawn_npc_with_behavior(ship, identity, place, &behavior, now)
         };

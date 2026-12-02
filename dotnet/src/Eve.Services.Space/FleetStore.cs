@@ -505,6 +505,18 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
         return await FleetIdForCharacterAsync(connection, null, characterId, cancellationToken);
     }
 
+    public async Task<IReadOnlySet<long>> FleetMemberIdsAsync(long[] characterIds, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null,
+            $"SELECT character_id FROM {_schema}.fleet_members WHERE character_id = ANY($1)", characterIds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var members = new HashSet<long>();
+        while (await reader.ReadAsync(cancellationToken))
+            members.Add(reader.GetInt64(0));
+        return members;
+    }
+
     public async Task<IReadOnlyList<long>> BountySharersAsync(long hunterId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);

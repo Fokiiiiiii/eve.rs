@@ -10,6 +10,7 @@ namespace Eve.Host;
 internal sealed partial class CharacterServicesComposition
 {
     private MapTelemetry? mapTelemetry;
+    private readonly MapKillHistory mapKills = new();
     private readonly object mapHistoryStaticDataGate = new();
     private Task<MapHistoryStaticData>? mapHistoryStaticData;
 
@@ -28,25 +29,27 @@ internal sealed partial class CharacterServicesComposition
     {
         switch (call.Method)
         {
+            case "GetMyExtraMapInfoAgents" when call.Session.CharacterId is long characterId && characterId > 0:
+                var standings = await foundations.Relations.ToAsync(Eve.Relations.RelationKinds.Standing.Name,
+                    characterId, cancellationToken: call.Cancellation);
+                return Py.Rowset(["fromID", "rank"], standings.Select(row => (PyValue)Py.Tuple(
+                    new PyInt(row.Subject), new PyReal(row.Value / 10))).ToArray());
             case "GetSolarSystemVisits":
-                return MapTelemetryState.SolarSystemVisits(
-                    mapTelemetry?.ReadState() ?? MapTelemetryState.Empty(),
-                    call.Session.CharacterId ?? 0);
+                return ReadTelemetry(state => MapTelemetryState.SolarSystemVisits(state, call.Session.CharacterId ?? 0));
             case "GetHistory":
             {
                 var statId = PositiveMapRpcId(call.Arg(0));
                 var hours = PositiveMapRpcId(call.Arg(1));
-                var telemetry = mapTelemetry?.ReadState() ?? MapTelemetryState.Empty();
-                var killmails = new JsonObject();
-                MapHistoryStaticData statics = new(new Dictionary<long, int>(), new HashSet<long>(), new HashSet<long>());
+                var timestamp = now();
                 if (statId is 3 or 5)
                 {
-                    killmails = await ReadGameStoreRawAsync("killmails", call.Cancellation);
-                    statics = await LoadMapHistoryStaticDataOnceAsync().WaitAsync(call.Cancellation);
+                    var statics = await LoadMapHistoryStaticDataOnceAsync().WaitAsync(call.Cancellation);
+                    return MapTelemetryState.KillHistory(mapKills.During(hours, timestamp), statId,
+                        statics.TypeCategories, statics.CapsuleTypeIds, statics.FactionIds);
                 }
-                return MapTelemetryState.History(
-                    telemetry, killmails, statId, hours, now(),
-                    statics.TypeCategories, statics.CapsuleTypeIds, statics.FactionIds);
+                return statId == 1
+                    ? ReadTelemetry(state => MapTelemetryState.JumpHistory(state, hours, timestamp))
+                    : MapTelemetryState.HistoryRows([]);
             }
             case "GetBeaconCount":
                 return await ReadMapBeaconCountsAsync(call.Cancellation);
@@ -55,18 +58,17 @@ internal sealed partial class CharacterServicesComposition
         }
     }
 
+    private PyValue ReadTelemetry(Func<JsonObject, PyValue> project) =>
+        mapTelemetry?.Read(project) ?? project(MapTelemetryState.Empty());
+
     private async ValueTask<PyValue> ReadMapBeaconCountsAsync(CancellationToken cancellationToken)
     {
         var deployed = new PgDeployedStore(source, spaceSchema);
         var fields = (await deployed.ByKindAsync("cyno_field", cancellationToken))
-            .Concat(await deployed.ByKindAsync("mobile_cyno_beacon", cancellationToken))
-            .ToArray();
-        var fleetOwners = new HashSet<long>();
-        foreach (var ownerId in fields.Select(field => field.OwnerId).Distinct())
-            if (await fleetStore.FleetIdForCharacterAsync(ownerId, cancellationToken) is not null)
-                fleetOwners.Add(ownerId);
-
-        return new PyDict(MapTelemetryState.ActiveBeaconCounts(fields, fleetOwners, now())
+            .Concat(await deployed.ByKindAsync("mobile_cyno_beacon", cancellationToken));
+        var counts = await MapTelemetryState.ActiveBeaconCountsAsync(fields, now(),
+            owners => fleetStore.FleetMemberIdsAsync(owners, cancellationToken));
+        return new PyDict(counts
             .Select(entry => new KeyValuePair<PyValue, PyValue>(
                 new PyInt(entry.Key), new PyInt(entry.Value)))
             .ToArray());

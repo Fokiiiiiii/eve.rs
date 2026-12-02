@@ -4480,6 +4480,25 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Map_beacon_fleet_lookup_returns_only_current_members_among_requested_characters()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var leader = Random.Shared.NextInt64(8_000_000_000_000, 8_999_999_999_998);
+        var store = rig.FleetStore;
+        var fleet = await store.CreateAsync(leader);
+        try
+        {
+            var members = await store.FleetMemberIdsAsync([leader, leader, leader + 1], CancellationToken.None);
+            Assert.Equal(leader, Assert.Single(members));
+        }
+        finally
+        {
+            await store.DisbandAsync(fleet, leader);
+        }
+        Assert.Empty(await store.FleetMemberIdsAsync([leader], CancellationToken.None));
+    }
+
+    [PgFact]
     public async Task Fleet_concurrent_creation_for_one_character_persists_one_fleet_and_default_structure()
     {
         await using var rig = await Rig.CreateAsync();

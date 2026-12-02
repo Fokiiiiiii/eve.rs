@@ -11,8 +11,147 @@ using Npgsql;
 
 namespace Eve.Host.Tests;
 
+public sealed partial class CharacterHostTests
+{
+    [PgFact]
+    public async Task Map_npc_kill_is_visible_after_commit_and_after_restarting_the_host()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        const int system = 30_000_142;
+        var now = rig.NowUnixMs;
+        var kill = new Eve.Services.Space.ShipKillmailEvent(null, 1_000_016, 0, 0, 2_800_000_002,
+            16981, system, now, 1, 0, [], [], 0m);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            await rig.Events.PublishOnceInTransactionAsync(connection, tx, Eve.Services.Space.ShipKillmailEvent.Topic,
+                kill, $"ship:{kill.ShipId}");
+            await tx.CommitAsync();
+        }
+
+        async Task<IReadOnlyList<PyValue>> Rows()
+        {
+            var map = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("map"));
+            var response = Assert.IsType<PyObject>(await CallAsync(map, "GetHistory", new ClientSession(),
+                new PyInt(3), new PyInt(1)));
+            var payload = Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(response.Args).Items[1]);
+            return Assert.IsType<PyList>(Field(Assert.IsType<PyObject>(payload.Decoded), "lines")).Items;
+        }
+        var rows = await Rows();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (rows.Count == 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+            rows = await Rows();
+        }
+        var expected = Py.Tuple(new PyInt(system), new PyInt(1), new PyInt(1), new PyInt(0));
+        Assert.Equal(expected, Assert.Single(rows));
+        await rig.RestartAsync();
+        Assert.Equal(expected, Assert.Single(await Rows()));
+    }
+
+    [PgFact]
+    public async Task Map_agent_ranks_use_incoming_raw_standings_for_the_selected_character()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        const long character = 90_001;
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand($"""
+            INSERT INTO {rig.RelationsSchema}.relations (kind, subject, object, value, since_ms, updated_ms)
+            VALUES ('standing', 500001, $1, -2, 1, 1), ('standing', 1000001, $1, 5, 1, 1),
+                   ('standing', 3000001, $1, 1, 1, 1), ('standing', $1, 3000002, 8, 1, 1)
+            """, connection);
+        command.Parameters.Add(new NpgsqlParameter { Value = character });
+        await command.ExecuteNonQueryAsync();
+        var map = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("map"));
+        var result = await CallAsync(map, "GetMyExtraMapInfoAgents", new ClientSession { CharacterId = character });
+        var rows = Assert.IsType<PyList>(Field(result, "lines")).Items;
+        Assert.Collection(rows,
+            row => Assert.Equal(Py.Tuple(new PyInt(500001), new PyReal(-0.2)), row),
+            row => Assert.Equal(Py.Tuple(new PyInt(1000001), new PyReal(0.5)), row),
+            row => Assert.Equal(Py.Tuple(new PyInt(3000001), new PyReal(0.1)), row));
+    }
+}
+
 public partial class HostServerTests
 {
+    [Fact]
+    public void Map_jump_history_keeps_a_quiet_destination_during_busy_traffic_until_the_exact_cutoff()
+    {
+        var state = MapTelemetryState.Empty();
+        var now = FixedNowMs;
+        state["jumpEvents"] = new JsonArray(new JsonObject { ["atMs"] = now - 3_600_000, ["toSolarSystemID"] = 1 });
+        MapTelemetryState.MigrateJumpEvents(state, now);
+        MapTelemetryState.MigrateJumpEvents(state, now);
+        for (var i = 0; i < 10_000; i++)
+            MapTelemetryState.RecordJump(state, 1, 3, 2, now - i);
+
+        var reloaded = JsonNode.Parse(state.ToJsonString())!.AsObject();
+        IReadOnlyList<PyValue> Rows(long end) => Assert.IsType<PyList>(WireField(
+            Assert.IsType<PyObject>(MapTelemetryState.JumpHistory(reloaded, 1, end)), "lines")).Items;
+        var rows = Rows(now);
+        Assert.Equal(2, rows.Count);
+        AssertTuple(Assert.IsType<PyTuple>(rows[0]), new PyInt(1), new PyInt(1), new PyInt(0), new PyInt(0));
+        AssertTuple(Assert.IsType<PyTuple>(Assert.Single(Rows(now + 1))),
+            new PyInt(2), new PyInt(10_000), new PyInt(0), new PyInt(0));
+    }
+
+    [Fact]
+    public void Map_kill_history_separates_npc_entities_player_ships_and_capsules()
+    {
+        var now = FixedNowMs;
+        var history = MapTelemetryState.KillHistory(
+            [new(1, 10, 0, 0, now), new(1, 20, 100, 0, now), new(1, 30, 100, 0, now),
+             new(1, 10, 100, 0, now), new(1, 40, 0, 0, now)],
+            3, new Dictionary<long, int> { [10] = 11, [20] = 6, [30] = 6, [40] = 65 },
+            new HashSet<long> { 30 }, new HashSet<long>());
+        var rows = Assert.IsType<PyList>(WireField(Assert.IsType<PyObject>(history), "lines"));
+        AssertTuple(Assert.IsType<PyTuple>(Assert.Single(rows.Items)),
+            new PyInt(1), new PyInt(2), new PyInt(1), new PyInt(1));
+    }
+
+    [Fact]
+    public void Map_kill_index_reads_only_the_window_and_prefers_committed_records()
+    {
+        var now = FixedNowMs;
+        var index = new MapKillHistory();
+        JsonObject Row(long at, int system) => new() { ["killTime"] = at, ["solarSystemID"] = system };
+        var store = new JsonObject
+        {
+            ["pending"] = new JsonObject { ["1"] = Row(now, 2), ["2"] = Row(now, 3) },
+            ["records"] = new JsonObject { ["1"] = Row(now - 86_400_001, 4), ["2"] = Row(now - 3_600_001, 5) }
+        };
+        index.Load(store, now);
+        Assert.Empty(index.During(1, now));
+        Assert.Equal(5, Assert.Single(index.During(24, now)).SystemId);
+        var kill = new MapKill(6, 10, 0, 0, now);
+        index.Record(3, kill, now);
+        index.Record(3, kill, now);
+        Assert.Equal(kill, Assert.Single(index.During(1, now)));
+        Assert.Empty(index.During(24, now + 86_400_001));
+    }
+
+    [Fact]
+    public async Task Map_beacon_membership_is_read_once_for_distinct_active_public_owners()
+    {
+        var now = FixedNowMs;
+        var calls = 0;
+        var counts = await MapTelemetryState.ActiveBeaconCountsAsync([
+            Deployed(1, "cyno_field", 1, 10, now + 1),
+            Deployed(2, "mobile_cyno_beacon", 1, 10, now + 1, now),
+            Deployed(3, "cyno_field", 2, 20, now + 1),
+            Deployed(4, "cyno_field", 2, 30, now),
+            Deployed(5, "mobile_cyno_beacon", 1, 40, now + 2, now + 1),
+            Deployed(6, "cyno_field", 32_000_001, 50, now + 1)], now, ids =>
+            {
+                calls++;
+                Assert.Equal(new long[] { 10, 20 }, ids);
+                return Task.FromResult<IReadOnlySet<long>>(new HashSet<long> { 10 });
+            });
+        Assert.Equal(1, calls);
+        Assert.Equal(new KeyValuePair<long, int>(1, 2), Assert.Single(counts));
+    }
+
     [Fact]
     public async Task Map_telemetry_and_beacons_keep_client_wire_shapes_through_registered_route()
     {
@@ -27,11 +166,7 @@ public partial class HostServerTests
         MapTelemetryState.RecordLocation(telemetry, characterId, 32_000_050, now - 250);
         MapTelemetryState.RecordJump(telemetry, characterId, systemA, systemB, now);
         MapTelemetryState.RecordLocation(telemetry, characterId, systemB, now);
-        telemetry["jumpEvents"]!.AsArray().Add(new JsonObject
-        {
-            ["atMs"] = now,
-            ["toSolarSystemID"] = 32_000_050,
-        });
+        MapTelemetryState.RecordJump(telemetry, characterId, systemB, 32_000_050, now);
 
         var filetime = DateTimeOffset.FromUnixTimeMilliseconds(now).ToFileTime();
         var killmail = new JsonObject
@@ -84,6 +219,8 @@ public partial class HostServerTests
             [13] = 65,
         };
         var capsuleTypes = new HashSet<long> { 12 };
+        var killHistory = new MapKillHistory();
+        killHistory.Load(kills, now);
         var factionIds = new HashSet<long> { 500_001 };
         var fields = new[]
         {
@@ -100,16 +237,20 @@ public partial class HostServerTests
             "Host=127.0.0.1;Port=1;Database=eve;Username=postgres;Timeout=1;Pooling=false");
         var map = new MapService(new Eve.ReadSide.ReadSide(source), () => now)
         {
-            ReadDataHook = call =>
+            ReadDataHook = async call =>
             {
                 PyValue? value = call.Method switch
                 {
-                    "GetHistory" => MapTelemetryState.History(
-                        telemetry, kills, Number(call.Arg(0)), Number(call.Arg(1)), now,
+                    "GetHistory" when Number(call.Arg(0)) == 1 =>
+                        MapTelemetryState.JumpHistory(telemetry, Number(call.Arg(1)), now),
+                    "GetHistory" when Number(call.Arg(0)) is 3 or 5 => MapTelemetryState.KillHistory(
+                        killHistory.During(Number(call.Arg(1)), now), Number(call.Arg(0)),
                         typeCategories, capsuleTypes, factionIds),
+                    "GetHistory" => MapTelemetryState.HistoryRows([]),
                     "GetSolarSystemVisits" => MapTelemetryState.SolarSystemVisits(
                         telemetry, call.Session.CharacterId ?? 0),
-                    "GetBeaconCount" => new PyDict(MapTelemetryState.ActiveBeaconCounts(fields, fleetOwners, now)
+                    "GetBeaconCount" => new PyDict((await MapTelemetryState.ActiveBeaconCountsAsync(fields, now,
+                        _ => Task.FromResult<IReadOnlySet<long>>(fleetOwners)))
                         .Select(entry => new KeyValuePair<PyValue, PyValue>(
                             new PyInt(entry.Key), new PyInt(entry.Value))).ToArray()),
                     "GetFacWarZoneInfo" => Py.KeyVal(
@@ -117,7 +258,7 @@ public partial class HostServerTests
                         ("systemUpgradeLevel", new PyDict([]))),
                     _ => null,
                 };
-                return ValueTask.FromResult(value);
+                return value;
             },
         };
         var route = new MapAccessGuardService(

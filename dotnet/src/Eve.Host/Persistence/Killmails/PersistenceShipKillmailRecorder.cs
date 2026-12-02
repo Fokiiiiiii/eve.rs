@@ -26,6 +26,7 @@ internal sealed class PersistenceShipKillmailRecorder(
     Eve.Services.Crimewatch.PlayerBountyKills playerBountyKills,
     Func<long, CancellationToken, Task<IReadOnlyList<long>>> readFleetSharers,
     Func<NpgsqlConnection, NpgsqlTransaction, string, CancellationToken, Task> schedulePlayerBountyPayout,
+    Action<long, JsonObject> recordMapKill,
     Action<long, string, string, PyValue[]> sendNotification)
 {
     public const string SubscriberName = "killmail.ship-destruction";
@@ -190,6 +191,7 @@ internal sealed class PersistenceShipKillmailRecorder(
         };
         context.AfterCommit(_ =>
         {
+            recordMapKill(killId, recordObject);
             var metadataResult = cache.Write(Table, "/_meta", metadata);
             if (!metadataResult.Success)
                 throw new InvalidOperationException("The committed killmail metadata could not update the GameStore cache.");

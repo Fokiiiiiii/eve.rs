@@ -12,13 +12,12 @@ public static class MapTelemetryState
     private const long FiletimeEpochMs = 11_644_473_600_000;
     private const long FiletimeEpochTicks = 116_444_736_000_000_000;
     private const long JumpRetentionMs = 7 * 24 * 60 * 60 * 1000;
-    private const int MaxJumpEvents = 10_000;
+    private const long HourMs = 3_600_000;
 
     public static JsonObject Empty() => new()
     {
         ["_meta"] = new JsonObject { ["schemaVersion"] = 1 },
         ["visitsByCharacterID"] = new JsonObject(),
-        ["jumpEvents"] = new JsonArray(),
     };
 
     public static void RecordLocation(JsonObject state, long characterId, long solarSystemId, long nowMs)
@@ -50,33 +49,49 @@ public static class MapTelemetryState
                     : null)
             : 0;
 
-    public static void RecordJump(JsonObject state, long characterId, long fromSystemId, long toSystemId, long nowMs)
+    public static void RecordJump(JsonObject state, long characterId, long fromSystemId, long toSystemId, long nowMs,
+        Action<string, JsonNode>? persist = null)
     {
         if (characterId <= 0 || fromSystemId <= 0 || toSystemId <= 0 || fromSystemId == toSystemId)
             return;
 
-        var events = state["jumpEvents"] as JsonArray;
-        if (events is null)
-            state["jumpEvents"] = events = [];
-
-        events.Add(new JsonObject
-        {
-            ["atMs"] = nowMs,
-            ["atFiletime"] = FiletimeFromUnixMs(nowMs).ToString(CultureInfo.InvariantCulture),
-            ["characterID"] = characterId,
-            ["fromSolarSystemID"] = fromSystemId,
-            ["toSolarSystemID"] = toSystemId,
-        });
-
-        var cutoff = nowMs - JumpRetentionMs;
-        var retained = events
-            .OfType<JsonObject>()
-            .Where(row => PositiveLong(row["atMs"]) >= cutoff)
-            .TakeLast(MaxJumpEvents)
-            .Select(row => (JsonNode?)row.DeepClone())
-            .ToArray();
-        state["jumpEvents"] = new JsonArray(retained);
+        AddJump(state, toSystemId, nowMs, persist);
     }
+
+    internal static void MigrateJumpEvents(JsonObject state, long nowMs)
+    {
+        if (state["jumpEvents"] is not JsonArray legacy)
+            return;
+        foreach (var row in legacy.OfType<JsonObject>())
+        {
+            var at = PositiveLong(row["atMs"]);
+            var system = PositiveLong(row["toSolarSystemID"] ?? row["solarSystemID"]);
+            if (at >= nowMs - JumpRetentionMs && system > 0)
+                AddJump(state, system, at, null);
+        }
+        state.Remove("jumpEvents");
+    }
+
+    private static void AddJump(JsonObject state, long toSystemId, long nowMs, Action<string, JsonNode>? persist)
+    {
+        var hour = nowMs / HourMs;
+        var slot = JumpSlot(hour);
+        var fresh = state[slot] is not JsonObject existing || (long?)existing["hour"] != hour;
+        if (fresh)
+            state[slot] = new JsonObject { ["hour"] = hour };
+        var bucket = state[slot]!.AsObject();
+        var system = toSystemId.ToString(CultureInfo.InvariantCulture);
+        var ticks = ChildObject(ChildObject(bucket, "systems"), system);
+        var timestamp = nowMs.ToString(CultureInfo.InvariantCulture);
+        ticks[timestamp] = ((long?)ticks[timestamp] ?? 0) + 1;
+        if (fresh)
+            persist?.Invoke($"/{slot}", bucket);
+        else
+            persist?.Invoke($"/{slot}/systems/{system}/{timestamp}", ticks[timestamp]!);
+    }
+
+    private static string JumpSlot(long hour) =>
+        "jumpHour" + (hour % (JumpRetentionMs / HourMs + 1)).ToString(CultureInfo.InvariantCulture);
 
     public static PyValue SolarSystemVisits(JsonObject state, long characterId)
     {
@@ -98,70 +113,57 @@ public static class MapTelemetryState
         return Py.Rowset(["lastDateTime", "solarSystemID", "visits"], rows);
     }
 
-    public static PyValue History(
-        JsonObject telemetry,
-        JsonObject killmailStore,
-        long statId,
-        long hours,
-        long nowMs,
-        IReadOnlyDictionary<long, int> typeCategories,
-        IReadOnlySet<long> capsuleTypeIds,
-        IReadOnlySet<long> factionIds)
+    internal static long HistoryCutoff(long hours, long nowMs) =>
+        nowMs - Math.Clamp(hours > 0 ? hours : 1, 1, 24) * HourMs;
+
+    internal static PyValue JumpHistory(JsonObject telemetry, long hours, long nowMs)
     {
         var counts = new SortedDictionary<long, (long Total, long Faction, long Pods)>();
-        var windowHours = Math.Clamp(hours > 0 ? hours : 1, 1, 24);
-        var cutoff = nowMs - windowHours * 60 * 60 * 1000;
-
-        if (statId == 1)
+        var cutoff = HistoryCutoff(hours, nowMs);
+        for (var hour = cutoff / HourMs; hour <= (nowMs + 60_000) / HourMs; hour++)
         {
-            if (telemetry["jumpEvents"] is JsonArray jumps)
+            if (telemetry[JumpSlot(hour)] is not JsonObject bucket || (long?)bucket["hour"] != hour ||
+                bucket["systems"] is not JsonObject systems)
+                continue;
+            foreach (var (system, times) in systems)
             {
-                foreach (var jump in jumps.OfType<JsonObject>())
-                {
-                    var at = PositiveLong(jump["atMs"]);
-                    var systemId = PositiveLong(jump["toSolarSystemID"] ?? jump["solarSystemID"]);
-                    if (at < cutoff || at > nowMs + 60_000 || !IsPublicSystem(systemId))
-                        continue;
-                    Add(systemId, 1, 0, 0);
-                }
-            }
-        }
-        else if (statId is 3 or 5)
-        {
-            foreach (var record in KillmailRecords(killmailStore))
-            {
-                var systemId = PositiveLong(record["solarSystemID"]);
-                var shipTypeId = PositiveLong(record["victimShipTypeID"]);
-                var victimCharacterId = PositiveLong(record["victimCharacterID"]);
-                var factionId = PositiveLong(record["victimFactionID"]);
-                var time = UnixMs(record["killTime"] ?? record["killmailTime"]);
-                if (!IsPublicSystem(systemId) || shipTypeId <= 0 ||
-                    (!typeCategories.TryGetValue(shipTypeId, out var category) || category != 6) ||
-                    time <= 0 || time < cutoff || time > nowMs + 60_000)
+                if (!long.TryParse(system, out var id) || !IsPublicSystem(id) || times is not JsonObject ticks)
                     continue;
-
-                var capsule = capsuleTypeIds.Contains(shipTypeId);
-                if (statId == 3)
-                {
-                    if (capsule)
-                        Add(systemId, 0, 0, 1);
-                    else
-                        Add(systemId, 1, victimCharacterId > 0 ? 0 : 1, 0);
-                }
-                else if (!capsule && factionIds.Contains(factionId))
-                {
-                    Add(systemId, 1, victimCharacterId > 0 ? 0 : 1, 0);
-                }
+                foreach (var (timestamp, count) in ticks)
+                    if (long.TryParse(timestamp, out var at) && at >= cutoff && at <= nowMs + 60_000)
+                        counts[id] = (counts.GetValueOrDefault(id).Total + PositiveLong(count), 0, 0);
             }
         }
+        return HistoryRows(counts);
+    }
 
-        return Py.Rowset(
-            ["solarSystemID", "value1", "value2", "value3"],
-            counts.Select(pair => (PyValue)Py.Tuple(
-                new PyInt(pair.Key),
-                new PyInt(pair.Value.Total),
-                new PyInt(pair.Value.Faction),
-                new PyInt(pair.Value.Pods))).ToArray());
+    internal static PyValue KillHistory(IEnumerable<MapKill> kills, long statId,
+        IReadOnlyDictionary<long, int> typeCategories, IReadOnlySet<long> capsuleTypeIds, IReadOnlySet<long> factionIds)
+    {
+        var counts = new SortedDictionary<long, (long Total, long Faction, long Pods)>();
+        foreach (var (systemId, shipTypeId, victimCharacterId, factionId, _) in kills)
+        {
+            if (!IsPublicSystem(systemId) || shipTypeId <= 0 ||
+                !typeCategories.TryGetValue(shipTypeId, out var category))
+                continue;
+            var npcEntity = statId == 3 && category == 11 && victimCharacterId == 0;
+            if (category != 6 && !npcEntity)
+                continue;
+
+            var capsule = capsuleTypeIds.Contains(shipTypeId);
+            if (statId == 3)
+            {
+                if (capsule)
+                    Add(systemId, 0, 0, 1);
+                else
+                    Add(systemId, 1, victimCharacterId > 0 ? 0 : 1, 0);
+            }
+            else if (!capsule && factionIds.Contains(factionId))
+            {
+                Add(systemId, 1, victimCharacterId > 0 ? 0 : 1, 0);
+            }
+        }
+        return HistoryRows(counts);
 
         void Add(long systemId, long total, long faction, long pods)
         {
@@ -170,18 +172,29 @@ public static class MapTelemetryState
         }
     }
 
-    public static IReadOnlyDictionary<long, int> ActiveBeaconCounts(
+    internal static PyValue HistoryRows(IEnumerable<KeyValuePair<long, (long Total, long Faction, long Pods)>> counts) =>
+        Py.Rowset(
+            ["solarSystemID", "value1", "value2", "value3"],
+            counts.Select(pair => (PyValue)Py.Tuple(
+                new PyInt(pair.Key),
+                new PyInt(pair.Value.Total),
+                new PyInt(pair.Value.Faction),
+                new PyInt(pair.Value.Pods))).ToArray());
+
+    public static async Task<IReadOnlyDictionary<long, int>> ActiveBeaconCountsAsync(
         IEnumerable<DeployedRecord> fields,
-        IReadOnlySet<long> fleetOwnerIds,
-        long nowMs)
+        long nowMs,
+        Func<long[], Task<IReadOnlySet<long>>> readFleetMembers)
     {
+        var active = fields.Where(field => IsPublicSystem(field.SolarSystemId) && field.ExpiresAtMs > nowMs &&
+            (field.Kind == "cyno_field" || field.Kind == "mobile_cyno_beacon" && field.ActivateAtMs <= nowMs)).ToArray();
         var counts = new SortedDictionary<long, int>();
-        foreach (var field in fields)
+        if (active.Length == 0)
+            return counts;
+        var fleetOwnerIds = await readFleetMembers(active.Select(field => field.OwnerId).Distinct().ToArray());
+        foreach (var field in active)
         {
-            var active = field.ExpiresAtMs > nowMs &&
-                (field.Kind == "cyno_field" ||
-                 field.Kind == "mobile_cyno_beacon" && field.ActivateAtMs <= nowMs);
-            if (!active || !fleetOwnerIds.Contains(field.OwnerId) || !IsPublicSystem(field.SolarSystemId))
+            if (!fleetOwnerIds.Contains(field.OwnerId))
                 continue;
             counts[field.SolarSystemId] = counts.GetValueOrDefault(field.SolarSystemId) + 1;
         }
@@ -220,7 +233,7 @@ public static class MapTelemetryState
             : 0;
     }
 
-    private static long UnixMs(JsonNode? node)
+    internal static long UnixMs(JsonNode? node)
     {
         var value = node?.ToString();
         if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
@@ -232,47 +245,29 @@ public static class MapTelemetryState
             : 0;
     }
 
-    private static IEnumerable<JsonObject> KillmailRecords(JsonObject table)
-    {
-        var records = new Dictionary<long, JsonObject>();
-        var rowsWithoutId = new List<JsonObject>();
-        Add(table["pending"]);
-        Add(table["records"]);
-        return records.Values.Concat(rowsWithoutId);
-
-        void Add(JsonNode? source)
-        {
-            if (source is JsonObject byKey)
-            {
-                foreach (var (key, value) in byKey)
-                    AddRow(key, value);
-            }
-            else if (source is JsonArray array)
-            {
-                for (var index = 0; index < array.Count; index++)
-                    AddRow(index.ToString(CultureInfo.InvariantCulture), array[index]);
-            }
-        }
-
-        void AddRow(string key, JsonNode? value)
-        {
-            if (value is not JsonObject row)
-                return;
-            var id = PositiveLong(row["killID"] ?? row["killmailID"]);
-            if (id <= 0)
-                id = PositiveLong(JsonValue.Create(key));
-            if (id > 0)
-                records[id] = (JsonObject)row.DeepClone();
-            else
-                rowsWithoutId.Add((JsonObject)row.DeepClone());
-        }
-    }
 }
 
-internal sealed class MapTelemetry(GameStoreCache cache, Func<long> nowUnixMs, Action<string>? log = null) : ICharacterEntryHook
+internal sealed class MapTelemetry : ICharacterEntryHook
 {
+    private readonly GameStoreCache cache;
+    private readonly Func<long> nowUnixMs;
+    private readonly Action<string>? log;
+    private readonly JsonObject _state;
     private readonly object _gate = new();
     private readonly Dictionary<ClientSession, (long CharacterId, Action Closed)> _sessions = new();
+
+    public MapTelemetry(GameStoreCache cache, Func<long> nowUnixMs, Action<string>? log = null)
+    {
+        this.cache = cache;
+        this.nowUnixMs = nowUnixMs;
+        this.log = log;
+        _state = cache.Read("mapTelemetry", "/").Data as JsonObject ?? MapTelemetryState.Empty();
+        if (_state["jumpEvents"] is JsonArray)
+        {
+            MapTelemetryState.MigrateJumpEvents(_state, nowUnixMs());
+            Persist("/", _state);
+        }
+    }
 
     public ValueTask OnCharacterEnteredAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
     {
@@ -289,12 +284,16 @@ internal sealed class MapTelemetry(GameStoreCache cache, Func<long> nowUnixMs, A
         return ValueTask.CompletedTask;
     }
 
-    public JsonObject ReadState() =>
-        cache.Read("mapTelemetry", "/").Data as JsonObject ?? MapTelemetryState.Empty();
+    public PyValue Read(Func<JsonObject, PyValue> project)
+    {
+        lock (_gate)
+            return project(_state);
+    }
 
     public void RecordJump(long characterId, long fromSystemId, long toSystemId)
     {
-        Mutate(state => MapTelemetryState.RecordJump(state, characterId, fromSystemId, toSystemId, nowUnixMs()));
+        lock (_gate)
+            MapTelemetryState.RecordJump(_state, characterId, fromSystemId, toSystemId, nowUnixMs(), Persist);
     }
 
     private static long CurrentSystem(ClientSession session) =>
@@ -339,26 +338,24 @@ internal sealed class MapTelemetry(GameStoreCache cache, Func<long> nowUnixMs, A
 
     private void RecordLocation(long characterId, long solarSystemId, bool recordJump)
     {
-        if (solarSystemId <= 0)
+        if (characterId <= 0 || solarSystemId <= 0)
             return;
-        Mutate(state =>
-        {
-            var previous = MapTelemetryState.LastSolarSystemId(state, characterId);
-            if (recordJump && previous > 0 && previous != solarSystemId)
-                MapTelemetryState.RecordJump(state, characterId, previous, solarSystemId, nowUnixMs());
-            MapTelemetryState.RecordLocation(state, characterId, solarSystemId, nowUnixMs());
-        });
-    }
-
-    private void Mutate(Action<JsonObject> update)
-    {
         lock (_gate)
         {
-            var state = ReadState();
-            update(state);
-            var result = cache.Write("mapTelemetry", "/", state);
-            if (!result.Success)
-                log?.Invoke($"map telemetry could not be stored: {result.ErrorMsg}");
+            var previous = MapTelemetryState.LastSolarSystemId(_state, characterId);
+            var now = nowUnixMs();
+            if (recordJump && previous > 0 && previous != solarSystemId)
+                MapTelemetryState.RecordJump(_state, characterId, previous, solarSystemId, now, Persist);
+            MapTelemetryState.RecordLocation(_state, characterId, solarSystemId, now);
+            var key = characterId.ToString(CultureInfo.InvariantCulture);
+            Persist($"/visitsByCharacterID/{key}", _state["visitsByCharacterID"]![key]!);
         }
+    }
+
+    private void Persist(string path, JsonNode value)
+    {
+        var result = cache.Write("mapTelemetry", path, value);
+        if (!result.Success)
+            log?.Invoke($"map telemetry could not be stored: {result.ErrorMsg}");
     }
 }

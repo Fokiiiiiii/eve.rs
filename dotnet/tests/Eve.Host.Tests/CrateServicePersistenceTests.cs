@@ -77,7 +77,7 @@ public sealed class CrateServicePersistenceTests
                 crateId, characterId, 1, destinationId, destinationFlag,
                 -9000000000001, 0,
                 [new CrateLootEntry(34, 6), new CrateLootEntry(34, 3, Singleton: true)],
-                CancellationToken.None);
+                null, CancellationToken.None);
             var rewards = Assert.IsType<CrateOpenResult>(opened).Items;
             Assert.Equal(4, rewards.Count);
             var reward = Assert.Single(rewards, item => item.Quantity == 6);
@@ -129,15 +129,18 @@ public sealed class CrateServicePersistenceTests
         const int destinationFlag = 4;
         const int sourceFittingId = 699;
         const int savedFittingId = 700;
-        const string customInfo = "{\"evejsCrateLoot\":[[34,6]],\"evejsCrateFittings\":[699]}";
+        const string customInfo = """{"loot":[[34,6]],"fittings":[699],"skillBundle":{"id":123,"freeSkillPoints":10}}""";
         var itemSchema = "crate_fit_inv_" + Guid.NewGuid().ToString("N")[..12];
         var storeSchema = "crate_fit_gs_" + Guid.NewGuid().ToString("N")[..12];
         var fittingSchema = "crate_fit_sql_" + Guid.NewGuid().ToString("N")[..12];
+        var skillSchema = "crate_skill_" + Guid.NewGuid().ToString("N")[..12];
         try
         {
             await PgItemStore.MigrateAsync(source, itemSchema);
             await Eve.Fitting.PgModuleStateStore.MigrateAsync(source, fittingSchema);
             var savedFittings = new Eve.Fitting.PgSavedFittingStore(source, fittingSchema);
+            await Eve.Skills.PgSkillStore.MigrateAsync(source, skillSchema);
+            var skills = new Eve.Skills.PgSkillStore(source, skillSchema);
             var items = new PgItemStore(source, itemSchema);
             var itemTypes = new ItemTypeCatalog(sde);
             await using var store = new PersistenceStore(source, storeSchema);
@@ -176,22 +179,27 @@ public sealed class CrateServicePersistenceTests
             }).Success);
             await cache.FlushTableAsync("savedFittings");
 
-            var backend = new PersistenceCrateServiceBackend(source, items, itemTypes, gameStoreCache: cache, savedFittings: savedFittings);
+            var backend = new PersistenceCrateServiceBackend(source, items, itemTypes, skills,
+                await Eve.Skills.SkillCatalog.LoadAsync(sde), cache, savedFittings);
             long crateId;
+            long stackId;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 crateId = await items.CreateAsync(connection, transaction,
                     new NewItem(crateTypeId, characterId, destinationId, destinationFlag,
                         CustomName: "Reward Crate", CustomInfo: customInfo));
+                stackId = await items.CreateAsync(connection, transaction,
+                    new NewItem(crateTypeId, characterId, destinationId, destinationFlag, Quantity: 2, CustomInfo: customInfo));
                 await transaction.CommitAsync();
             }
 
+            var session = new ClientSession { CharacterId = characterId };
             ServiceCall Call(string method, params PyValue[] args) => new()
             {
                 Method = method,
                 Args = args,
-                Session = new ClientSession { CharacterId = characterId },
+                Session = session,
             };
             var service = new CrateService(backend);
             var preview = Assert.IsType<PyList>(await service.CallAsync(Call("PeekInsideFixedCrate", new PyInt(crateId))));
@@ -199,11 +207,12 @@ public sealed class CrateServicePersistenceTests
             var opened = Assert.IsType<PyList>(await service.CallAsync(Call("OpenCrate", new PyInt(crateId))));
             Assert.Single(opened.Items);
 
-            var pendingLoot = await items.InLocationAsync(-9000000000001, characterId);
-            var reward = Assert.Single(pendingLoot);
+            Assert.Null(await items.GetAsync(crateId));
+            var reward = Assert.Single(await items.InLocationAsync(destinationId, characterId), item => item.TypeId == 34);
             Assert.Equal(6, reward.Quantity);
-            await service.CallAsync(Call("ClaimLoot", new PyInt(reward.Id), new PyInt(destinationId), new PyInt(destinationFlag)));
-            Assert.Equal(destinationId, (await items.GetAsync(reward.Id))!.LocationId);
+            Assert.Equal(destinationFlag, reward.Flag);
+            await service.CallAsync(Call("ClaimSkillBundle", new PyInt(crateId), new PyInt(123)));
+            Assert.Equal(10, await skills.FreeSkillPointsAsync(characterId));
 
             var claimed = await service.CallAsync(Call("ClaimFitting", new PyInt(crateId), new PyInt(sourceFittingId)));
             var claimedId = claimed switch { PyInt id => id.Value, PyLong id => id.Value, _ => 0 };
@@ -230,8 +239,19 @@ public sealed class CrateServicePersistenceTests
             Assert.True(cache.Write("savedFittings", fitPath, new JsonArray { new JsonArray { 34, 27, -1 } }).Success);
             Assert.Null(await backend.ClaimFittingAsync(characterId, sourceFittingId, CancellationToken.None));
             Assert.True(cache.Write("savedFittings", fitPath, new JsonArray { new JsonArray { 34, 27, 1 } }).Success);
+            var bulk = Call("ClaimLootFromCrateStack", new PyInt(stackId), new PyInt(2));
+            var missingSkills = new CrateService(new PersistenceCrateServiceBackend(source, items, itemTypes,
+                gameStoreCache: cache, savedFittings: savedFittings));
+            await Assert.ThrowsAsync<MachoWrappedException>(() => missingSkills.CallAsync(bulk).AsTask());
+            Assert.Equal(2, (await items.GetAsync(stackId))!.Quantity);
+            Assert.Single(await restarted.ListAsync(FittingOwnerScope.Character, characterId));
+            Assert.Equal(PyTuple.Of(new PyInt(2), new PyInt(2)), await service.CallAsync(bulk));
+            Assert.Null(await items.GetAsync(stackId));
+            Assert.Equal(30, await skills.FreeSkillPointsAsync(characterId));
+            Assert.Equal(3, (await restarted.ListAsync(FittingOwnerScope.Character, characterId)).Count);
+            Assert.Equal(18, (await items.InLocationAsync(destinationId, characterId)).Where(item => item.TypeId == 34).Sum(item => item.Quantity));
             Assert.NotNull(await savedFittings.SaveManyAsync(Eve.Fitting.FittingOwnerScope.Character, characterId,
-                Enumerable.Repeat(saved.Draft, 499).ToArray(), 500, saved.SavedAtFileTime));
+                Enumerable.Repeat(saved.Draft, 497).ToArray(), 500, saved.SavedAtFileTime));
             Assert.Null(await backend.ClaimFittingAsync(characterId, sourceFittingId, CancellationToken.None));
             Assert.Equal(500, (await restarted.ListAsync(Eve.Fitting.FittingOwnerScope.Character, characterId)).Count);
             Assert.Equal(catalog, cache.Read("savedFittings", "/").Data!.ToJsonString());
@@ -239,7 +259,7 @@ public sealed class CrateServicePersistenceTests
         finally
         {
             await using var connection = await source.OpenConnectionAsync();
-            await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {itemSchema} CASCADE; DROP SCHEMA IF EXISTS {storeSchema} CASCADE; DROP SCHEMA IF EXISTS {fittingSchema} CASCADE", connection);
+            await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {itemSchema} CASCADE; DROP SCHEMA IF EXISTS {storeSchema} CASCADE; DROP SCHEMA IF EXISTS {fittingSchema} CASCADE; DROP SCHEMA IF EXISTS {skillSchema} CASCADE", connection);
             await command.ExecuteNonQueryAsync();
         }
     }

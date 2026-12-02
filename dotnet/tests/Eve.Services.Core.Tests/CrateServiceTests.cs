@@ -347,16 +347,50 @@ public sealed class CrateServiceTests
     }
 
     [Fact]
-    public async Task Stack_claim_notifies_the_inventory_of_consumed_crates_and_granted_loot()
+    public async Task Stack_open_includes_special_rewards_without_leaving_a_second_claim()
     {
-        var service = new CrateService(new FakeBackend());
+        var backend = new FakeBackend();
+        var service = new CrateService(backend);
+        Assert.Equal(PyTuple.Of(new PyInt(2), new PyInt(2)),
+            await service.CallAsync(Call("ClaimLootFromCrateStack", new PyInt(100), new PyInt(2))));
+        Assert.Equal(2, backend.LastCrateCount);
+        var special = Assert.IsType<CrateSpecialLoot>(backend.LastSpecialLoot);
+        Assert.Equal(10, Assert.Single(special.Bundles).FreeSkillPoints);
+        Assert.Equal(456, Assert.Single(special.FittingIds));
+        Assert.Equal(PyNone.Instance, await service.CallAsync(Call("ClaimSkillBundle", new PyInt(100), new PyInt(123))));
+        Assert.Equal(PyNone.Instance, await service.CallAsync(Call("ClaimFitting", new PyInt(100), new PyInt(456))));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Open_notifies_the_opener_once_after_inventory_changes(bool preview, bool bulk)
+    {
+        var backend = new FakeBackend();
+        var service = new CrateService(backend);
         var sink = new RecordingSink();
-        var call = Call("ClaimLootFromCrateStack", new PyInt(100), new PyInt(2));
+        var call = bulk ? Call("ClaimLootFromCrateStack", new PyInt(100), new PyInt(2)) : Call("OpenCrate", new PyInt(100));
         call.Session.Sink = sink;
-
-        Assert.Equal(PyTuple.Of(new PyInt(2), new PyInt(2)), await service.CallAsync(call));
-
-        Assert.Equal(2, sink.Packets.Count);
+        if (preview)
+            await service.CallAsync(new ServiceCall { Method = "PeekInsideFixedCrate", Session = call.Session, Args = call.Args });
+        await service.CallAsync(call);
+        var direct = preview || bulk;
+        Assert.Equal(direct, backend.LastGrantLocationId == 60000001 && backend.LastGrantFlagId == 4);
+        var packets = sink.Packets.Select(packet => Assert.IsType<MachoPacket>(MachoPacket.Decode(packet))).ToArray();
+        Assert.Equal(direct ? new[] { "OnItemChange", "OnItemChange", "OnCrateLootSpawned" }
+            : ["OnItemChange", "OnCrateLootSpawned"], packets.Select(packet => packet.Dest.BroadcastId));
+        var spawned = packets[^1];
+        Assert.Equal("charid", spawned.Dest.IdType);
+        var envelope = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyTuple>(spawned.Payload).Items));
+        var body = MarshalCodec.Decode(Assert.IsType<PyBuffer>(envelope.Items[1]).Value);
+        Assert.Equal(PyTuple.Of(new PyInt(0), PyTuple.Of(new PyInt(1), PyTuple.Of())), body);
+        if (direct)
+        {
+            await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(
+                Call("ClaimLoot", new PyInt(900), new PyInt(60000001), new PyInt(4))).AsTask());
+            Assert.Equal(0, backend.LastClaim.ItemId);
+        }
     }
 
     private static ServiceCall Call(string method, params PyValue[] args) => new()
@@ -379,6 +413,7 @@ public sealed class CrateServiceTests
         public long LastGrantLocationId { get; private set; }
         public int LastGrantFlagId { get; private set; }
         public IReadOnlyList<CrateLootEntry> LastLoot { get; private set; } = [];
+        public CrateSpecialLoot? LastSpecialLoot { get; private set; }
         public (long CrateId, long ItemId, long DestinationId, int FlagId) LastClaim { get; private set; }
         public int SkillBundlesClaimed { get; private set; }
         public int FittingsClaimed { get; private set; }
@@ -395,9 +430,10 @@ public sealed class CrateServiceTests
         public Task<CrateOpenResult?> OpenAsync(
             long itemId, long characterId, int crateCount, long destinationId, int destinationFlagId,
             long grantLocationId, int grantFlagId, IReadOnlyList<CrateLootEntry> loot,
-            CancellationToken cancellationToken)
+            CrateSpecialLoot? grantPerCrate, CancellationToken cancellationToken)
         {
             OpenCount++;
+            LastSpecialLoot = grantPerCrate;
             LastCrateCount = crateCount;
             LastGrantLocationId = grantLocationId;
             LastGrantFlagId = grantFlagId;

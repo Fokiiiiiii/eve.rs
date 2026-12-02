@@ -58,7 +58,15 @@ public sealed class PgSavedFittingStore
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var ids = await SaveManyAsync(connection, transaction, scope, ownerId, drafts, limit, savedAtFileTime, cancellationToken);
+        if (ids is not null) await transaction.CommitAsync(cancellationToken);
+        return ids;
+    }
 
+    public async Task<IReadOnlyList<long>?> SaveManyAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, FittingOwnerScope scope, long ownerId,
+        IReadOnlyList<FittingDraft> drafts, int limit, long savedAtFileTime, CancellationToken cancellationToken)
+    {
         await Run(connection, transaction, "SELECT pg_advisory_xact_lock($1)", [OwnerLockKey(scope, ownerId)], cancellationToken);
         var existing = await Scalar(connection, transaction, $"SELECT count(*) FROM {_schema}.saved_fitting WHERE owner_scope = $1 AND owner_id = $2", [(short)scope, ownerId], cancellationToken);
         if (Convert.ToInt64(existing) + drafts.Count > limit)
@@ -76,7 +84,6 @@ public sealed class PgSavedFittingStore
                 cancellationToken);
             ids.Add(Convert.ToInt64(id));
         }
-        await transaction.CommitAsync(cancellationToken);
         return ids;
     }
 

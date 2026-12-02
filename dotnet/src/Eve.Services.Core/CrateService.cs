@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Eve.Marshal;
 using static Eve.Services.MachoErrors;
@@ -16,7 +17,9 @@ public sealed record CrateRewardItem(
     long ItemId, int TypeId, long Quantity, int GroupId = 0, int CategoryId = 0, bool Singleton = false);
 public sealed record CrateInventoryChange(
     CrateItem Item, long PreviousLocationId, int PreviousFlag, long PreviousQuantity, long PreviousStackSize);
-public sealed record CrateOpenResult(IReadOnlyList<CrateRewardItem> Items, CrateInventoryChange? CrateChange = null);
+public sealed record CrateOpenResult(IReadOnlyList<CrateRewardItem> Items, CrateInventoryChange? CrateChange = null,
+    IReadOnlyList<CrateSkillClaim>? SkillClaims = null);
+public sealed record CrateSpecialLoot(IReadOnlyList<CrateSkillBundle> Bundles, IReadOnlyList<int> FittingIds);
 public sealed record CrateSkillGrant(int TypeId, int Level);
 public sealed record CrateSkillBundle(int SkillBundleId, long FreeSkillPoints, IReadOnlyList<CrateSkillGrant> Skills);
 public sealed record CrateSkillClaim(int ChangedSkillCount, long FreeSkillPoints);
@@ -29,7 +32,7 @@ public interface ICrateServiceBackend
     Task<CrateOpenResult?> OpenAsync(
         long itemId, long characterId, int crateCount, long destinationId, int destinationFlagId,
         long grantLocationId, int grantFlagId, IReadOnlyList<CrateLootEntry> loot,
-        CancellationToken cancellationToken);
+        CrateSpecialLoot? grantPerCrate, CancellationToken cancellationToken);
     Task<CrateClaimResult?> ClaimLootAsync(
         long itemId, long characterId, long pendingLocationId, long destinationId, int destinationFlagId,
         CancellationToken cancellationToken);
@@ -56,6 +59,8 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
     ];
 
     private readonly ConcurrentDictionary<long, PendingLoot> _pendingLoot = new();
+    // Only the fixed view previews, and it caches that preview by type across stacks.
+    private readonly ConditionalWeakTable<ClientSession, ConcurrentDictionary<int, byte>> _fixedPreviews = new();
     private readonly ConcurrentDictionary<(long CharacterId, long CrateId), ConcurrentDictionary<int, Queue<CrateSkillBundle>>> _pendingSkills = new();
     private readonly ConcurrentDictionary<(long CharacterId, long CrateId), ConcurrentDictionary<int, int>> _pendingFittings = new();
     private long _nextPendingLocationId = FirstPendingLocationId;
@@ -102,11 +107,12 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         if (crate.LocationId <= 0) Notify("That crate does not have a valid reward destination.");
 
         var characterId = CharacterId(call);
-        var pendingLocationId = Interlocked.Decrement(ref _nextPendingLocationId);
+        var direct = _fixedPreviews.TryGetValue(call.Session, out var previews) && previews.ContainsKey(crate.TypeId);
+        var grantLocationId = direct ? crate.LocationId : Interlocked.Decrement(ref _nextPendingLocationId);
         var loot = await LootAsync(crate, 1, call.Cancellation);
         var opened = await backend!.OpenAsync(
             crate.ItemId, characterId, 1, crate.LocationId, crate.FlagId,
-            pendingLocationId, PendingLootFlag, loot, call.Cancellation);
+            grantLocationId, direct ? crate.FlagId : PendingLootFlag, loot, null, call.Cancellation);
         if (opened is null) Notify("The crate could not be consumed.");
         SendInventoryChange(call.Session, opened!.CrateChange);
 
@@ -115,10 +121,14 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         foreach (var item in opened.Items)
         {
             if (item.ItemId <= 0 || item.TypeId <= 0 || item.Quantity <= 0) continue;
-            _pendingLoot[item.ItemId] = new PendingLoot(
-                characterId, crate.ItemId, crate.TypeId, pendingLocationId, crate.LocationId, crate.FlagId);
+            if (direct)
+                SendDeliveredItem(call.Session, crate, item);
+            else
+                _pendingLoot[item.ItemId] = new PendingLoot(
+                    characterId, crate.ItemId, crate.TypeId, grantLocationId, crate.LocationId, crate.FlagId);
             response.Add(PyTuple.Of(InventoryWire.Id(item.ItemId), new PyInt(item.TypeId), InventoryWire.Id(item.Quantity)));
         }
+        if (response.Count > 0) call.Session.SendNotification("OnCrateLootSpawned", "charid");
         return new PyList(response);
     }
 
@@ -133,17 +143,19 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         var loot = await LootAsync(crate, count, call.Cancellation);
         var opened = await backend!.OpenAsync(
             crate.ItemId, CharacterId(call), count, crate.LocationId, crate.FlagId,
-            crate.LocationId, crate.FlagId, loot, call.Cancellation);
+            crate.LocationId, crate.FlagId, loot, SpecialLoot(crate), call.Cancellation);
         if (opened is null) Notify("The crate stack could not be consumed.");
         SendInventoryChange(call.Session, opened!.CrateChange);
         foreach (var item in opened.Items)
         {
             if (item.ItemId <= 0 || item.TypeId <= 0 || item.Quantity <= 0) continue;
-            SendInventoryChange(call.Session, new CrateInventoryChange(
-                new CrateItem(item.ItemId, item.TypeId, CharacterId(call), crate.LocationId, crate.FlagId,
-                    item.Quantity, item.Singleton, item.GroupId, item.CategoryId, null, null),
-                0, crate.FlagId, 0, 0));
+            SendDeliveredItem(call.Session, crate, item);
         }
+        if (opened.SkillClaims is { } claims)
+            foreach (var claim in claims)
+                call.Session.SendNotification("OnSkillBundleInjected", "clientID",
+                    new PyInt(claim.ChangedSkillCount), InventoryWire.Id(claim.FreeSkillPoints));
+        if (opened.Items.Count > 0) call.Session.SendNotification("OnCrateLootSpawned", "charid");
         return PyTuple.Of(new PyInt(count), new PyInt(requested));
     }
 
@@ -151,6 +163,7 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
     {
         var crate = await OwnedCrateAsync(call);
         var loot = await LootAsync(crate, 1, call.Cancellation);
+        _fixedPreviews.GetOrCreateValue(call.Session).TryAdd(crate.TypeId, 0);
         return new PyList([.. loot.Select(entry =>
             (PyValue)PyTuple.Of(new PyInt(entry.TypeId), InventoryWire.Id(entry.Quantity), new PyStr("")))]);
     }
@@ -312,24 +325,26 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         return valid;
     }
 
+    private static CrateSpecialLoot SpecialLoot(CrateItem crate) =>
+        new(ParseSkillBundles(crate.CustomInfo).DistinctBy(bundle => bundle.SkillBundleId).ToArray(), ParseFittingIds(crate.CustomInfo));
+
     private void RememberSpecialLoot(CrateItem crate, long characterId)
     {
         var key = (characterId, crate.ItemId);
-        var bundles = ParseSkillBundles(crate.CustomInfo);
-        if (bundles.Count > 0)
+        var special = SpecialLoot(crate);
+        if (special.Bundles.Count > 0)
         {
-            var bundlesById = bundles.ToDictionary(bundle => bundle.SkillBundleId);
             lock (_pendingSkills)
             {
                 var pending = _pendingSkills.GetOrAdd(key, _ => new ConcurrentDictionary<int, Queue<CrateSkillBundle>>());
-                foreach (var bundle in bundlesById.Values)
+                foreach (var bundle in special.Bundles)
                     pending.GetOrAdd(bundle.SkillBundleId, _ => new Queue<CrateSkillBundle>()).Enqueue(bundle);
             }
         }
 
         lock (_pendingFittings)
         {
-            foreach (var fittingId in ParseFittingIds(crate.CustomInfo))
+            foreach (var fittingId in special.FittingIds)
                 _pendingFittings.GetOrAdd(key, _ => new ConcurrentDictionary<int, int>())
                     .AddOrUpdate(fittingId, 1, (_, count) => count + 1);
         }
@@ -438,9 +453,14 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
 
     private static bool TryRoot(string? json, out JsonDocument document)
     {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            document = null!;
+            return false;
+        }
         try
         {
-            document = JsonDocument.Parse(json ?? "");
+            document = JsonDocument.Parse(json);
             return true;
         }
         catch (JsonException)
@@ -499,6 +519,12 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
     private static long StackQuantity(CrateItem item) => item.Singleton ? 1 : Math.Max(0, item.Quantity);
     private static int RequestedCount(PyValue value) => (int)Math.Clamp(Integer(value, 1), 1, MaximumMultiOpen);
     private static long CharacterId(ServiceCall call) => Positive(call.Session.Get("charid") ?? PyNone.Instance);
+
+    private static void SendDeliveredItem(ClientSession session, CrateItem crate, CrateRewardItem item) =>
+        SendInventoryChange(session, new CrateInventoryChange(
+            new CrateItem(item.ItemId, item.TypeId, crate.OwnerId, crate.LocationId, crate.FlagId,
+                item.Quantity, item.Singleton, item.GroupId, item.CategoryId, null, null),
+            0, crate.FlagId, 0, 0));
 
     private static void SendInventoryChange(ClientSession session, CrateInventoryChange? change)
     {

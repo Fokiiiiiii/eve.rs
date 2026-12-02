@@ -42,7 +42,7 @@ public sealed class PersistenceCrateServiceBackend(
     public async Task<CrateOpenResult?> OpenAsync(
         long itemId, long characterId, int crateCount, long destinationId, int destinationFlagId,
         long grantLocationId, int grantFlagId, IReadOnlyList<CrateLootEntry> loot,
-        CancellationToken cancellationToken)
+        CrateSpecialLoot? grantPerCrate, CancellationToken cancellationToken)
     {
         if (crateCount <= 0) return null;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -55,6 +55,33 @@ public sealed class PersistenceCrateServiceBackend(
         if (crateType?.GroupId is not (1194 or 1818) ||
             (crate.Singleton ? 1 : crate.Quantity) < crateCount)
             return null;
+
+        List<CrateSkillClaim>? claims = null;
+        if (grantPerCrate is { FittingIds.Count: > 0 })
+        {
+            if (savedFittings is null) return null;
+            var drafts = new List<FittingDraft>();
+            foreach (var fittingId in grantPerCrate.FittingIds)
+            {
+                var draft = await FittingDraftAsync(fittingId, cancellationToken);
+                if (draft is null) return null;
+                drafts.Add(draft);
+            }
+            var saved = await savedFittings.SaveManyAsync(connection, transaction, FittingOwnerScope.Character, characterId,
+                Enumerable.Range(0, crateCount).SelectMany(_ => drafts).ToArray(), CharacterFittingLimit,
+                Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), cancellationToken);
+            if (saved is null) return null;
+        }
+        if (grantPerCrate is { Bundles.Count: > 0 })
+        {
+            claims = [];
+            foreach (var bundle in grantPerCrate.Bundles)
+            {
+                var claim = await GrantBundleAsync(connection, transaction, characterId, bundle, crateCount, cancellationToken);
+                if (claim is null) return null;
+                claims.Add(claim);
+            }
+        }
 
         var granted = new List<CrateRewardItem>(loot.Count);
         foreach (var entry in loot)
@@ -95,7 +122,7 @@ public sealed class PersistenceCrateServiceBackend(
                 ToCrateItem(remaining, crateType), crate.LocationId, crate.Flag, crate.Quantity, crate.Quantity);
         }
         await transaction.CommitAsync(cancellationToken);
-        return new CrateOpenResult(granted, crateChange);
+        return new CrateOpenResult(granted, crateChange, claims);
     }
 
     public async Task<CrateClaimResult?> ClaimLootAsync(
@@ -119,9 +146,17 @@ public sealed class PersistenceCrateServiceBackend(
     public async Task<CrateSkillClaim?> ClaimSkillBundleAsync(
         long characterId, CrateSkillBundle bundle, CancellationToken cancellationToken)
     {
-        if (skills is null || skillCatalog is null) return null;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var result = await GrantBundleAsync(connection, transaction, characterId, bundle, 1, cancellationToken);
+        if (result is not null) await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    private async Task<CrateSkillClaim?> GrantBundleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, CrateSkillBundle bundle, int count, CancellationToken cancellationToken)
+    {
+        if (skills is null || skillCatalog is null) return null;
         var known = (await skills.ForCharacterAsync(connection, transaction, characterId, cancellationToken))
             .ToDictionary(skill => skill.TypeId);
         var granted = new List<CharacterSkill>();
@@ -134,15 +169,25 @@ public sealed class PersistenceCrateServiceBackend(
         }
         if (granted.Count > 0)
             await skills.GrantAsync(connection, transaction, characterId, granted, cancellationToken, trackRecentChanges: true);
-        if (bundle.FreeSkillPoints > 0)
-            await skills.GrantFreeSkillPointsAsync(connection, transaction, characterId, bundle.FreeSkillPoints, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return new CrateSkillClaim(granted.Count, bundle.FreeSkillPoints);
+        var points = checked(bundle.FreeSkillPoints * count);
+        if (points > 0)
+            await skills.GrantFreeSkillPointsAsync(connection, transaction, characterId, points, cancellationToken);
+        return new CrateSkillClaim(granted.Count, points);
     }
 
     public async Task<long?> ClaimFittingAsync(long characterId, int fittingId, CancellationToken cancellationToken)
     {
-        if (gameStoreCache is null || savedFittings is null || characterId <= 0 || fittingId <= 0) return null;
+        if (savedFittings is null || characterId <= 0) return null;
+        var draft = await FittingDraftAsync(fittingId, cancellationToken);
+        if (draft is null) return null;
+        var ids = await savedFittings.SaveManyAsync(FittingOwnerScope.Character, characterId,
+            [draft], CharacterFittingLimit, Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), cancellationToken);
+        return ids?.Single();
+    }
+
+    private async Task<FittingDraft?> FittingDraftAsync(int fittingId, CancellationToken cancellationToken)
+    {
+        if (gameStoreCache is null || fittingId <= 0) return null;
         await gameStoreCache.LoadAsync(FittingsTable, cancellationToken);
         if (gameStoreCache.Read(FittingsTable, "/").Data is not JsonObject root ||
             FindFitting(root, fittingId) is not { } sourceFit)
@@ -161,11 +206,8 @@ public sealed class PersistenceCrateServiceBackend(
                 return null;
         }
 
-        var draft = new Eve.Fitting.FittingDraft(sourceFit.ShipTypeId, sourceFit.Name, sourceFit.Description,
+        return new FittingDraft(sourceFit.ShipTypeId, sourceFit.Name, sourceFit.Description,
             [.. sourceFit.FitData.Select(entry => new Eve.Fitting.FittingItem(entry.TypeId, entry.FlagId, entry.Quantity))]);
-        var ids = await savedFittings.SaveManyAsync(Eve.Fitting.FittingOwnerScope.Character, characterId,
-            [draft], CharacterFittingLimit, Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), cancellationToken);
-        return ids?.Single();
     }
 
     internal static async ValueTask<ShipFittingInfo?> ShipFittingInfoFromStoreAsync(

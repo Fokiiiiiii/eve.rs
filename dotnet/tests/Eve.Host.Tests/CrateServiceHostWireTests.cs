@@ -59,20 +59,22 @@ public partial class HostServerTests
             Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(value).Items)).Items;
 
         AssertTuple(await Call("GetCrateLocation", new PyInt(100)), new PyInt(60000001), new PyInt(4));
+        AssertTuple(Assert.Single(Assert.IsType<PyList>(await Call("OpenCrate", new PyInt(101))).Items),
+            new PyInt(900), new PyInt(34), new PyInt(6));
+        Assert.Equal(PyNone.Instance, await Call("ClaimLoot", new PyInt(900), new PyInt(60000001), new PyInt(4)));
         var preview = SingleRow(await Call("PeekInsideFixedCrate", new PyInt(100)));
         Assert.Equal(new PyInt(34), preview[0]);
         Assert.Equal(new PyInt(6), preview[1]);
         Assert.Empty(Assert.IsType<PyBytes>(preview[2]).Value.ToArray());
         AssertTuple(Assert.Single(Assert.IsType<PyList>(await Call("OpenCrate", new PyInt(100))).Items),
-            new PyInt(900), new PyInt(34), new PyInt(6));
-        Assert.Equal(PyNone.Instance,
-            await Call("ClaimLoot", new PyInt(900), new PyInt(60000001), new PyInt(4)));
+            new PyInt(901), new PyInt(34), new PyInt(6));
         AssertTuple(await Call("ClaimLootFromCrateStack", new PyInt(100), new PyInt(2)),
             new PyInt(2), new PyInt(2));
         Assert.Equal(PyNone.Instance, await Call("ClaimSkillBundle", new PyInt(100), new PyInt(123)));
         Assert.Equal(PyNone.Instance, await Call("ClaimFitting", new PyInt(100), new PyInt(456)));
-        Assert.Equal(["OnItemChange", "OnItemChange"], notifications);
-        Assert.Equal(3, backend.OpenCount);
+        Assert.Equal(["OnCrateLootSpawned", "OnItemChange", "OnItemChange", "OnCrateLootSpawned",
+            "OnItemChange", "OnCrateLootSpawned"], notifications);
+        Assert.Equal(4, backend.OpenCount);
 
         await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
             Packets.CallWithKwargs(open, ++callId, "crateService", "OpenCrate", new PyTuple([new PyInt(0)]), kwargs))));
@@ -86,8 +88,8 @@ public partial class HostServerTests
         public int OpenCount { get; private set; }
 
         public Task<CrateItem?> GetItemAsync(long itemId, CancellationToken cancellationToken) =>
-            Task.FromResult<CrateItem?>(itemId == 100
-                ? new CrateItem(100, 500, 90000001, 60000001, 4, _quantity, false, 1194, 2, null,
+            Task.FromResult<CrateItem?>(itemId is 100 or 101
+                ? new CrateItem(itemId, itemId == 100 ? 500 : 501, 90000001, 60000001, 4, itemId == 100 ? _quantity : 1, false, 1194, 2, null,
                     "{\"evejsCrateLoot\":[[34,6]]}")
                 : null);
 
@@ -97,12 +99,12 @@ public partial class HostServerTests
         public Task<CrateOpenResult?> OpenAsync(
             long itemId, long characterId, int crateCount, long destinationId, int destinationFlagId,
             long grantLocationId, int grantFlagId, IReadOnlyList<CrateLootEntry> loot,
-            CancellationToken cancellationToken)
+            CrateSpecialLoot? grantPerCrate, CancellationToken cancellationToken)
         {
-            _quantity -= crateCount;
-            OpenCount += crateCount;
+            if (itemId == 100) _quantity -= crateCount;
             var rewards = loot.Select((entry, index) => new CrateRewardItem(
-                900 + index, entry.TypeId, entry.Quantity)).ToArray();
+                900 + OpenCount + index, entry.TypeId, entry.Quantity)).ToArray();
+            OpenCount += crateCount;
             return Task.FromResult<CrateOpenResult?>(new CrateOpenResult(rewards));
         }
 

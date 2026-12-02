@@ -28,7 +28,7 @@ public class CalendarMgrServiceTests
         Assert.Equal(MarshalCodec.Encode(Details(first)), MarshalCodec.Encode(visible));
         await Assert.ThrowsAsync<MachoWrappedException>(() => proxy.CallAsync(
             Request("GetEventDetails", Session(), new PyLong(second.EventId), new PyLong(second.OwnerId))).AsTask());
-        Assert.Equal(0, store.HistoryReads);
+        Assert.Equal(0, store.ResponseHistoryReads);
     }
 
     [Fact]

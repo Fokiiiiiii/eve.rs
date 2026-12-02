@@ -2034,9 +2034,6 @@ public partial class HostServerTests : IAsyncLifetime
             long characterId, System.Threading.CancellationToken cancellationToken = default) =>
             System.Threading.Tasks.Task.FromResult<System.Collections.Generic.IReadOnlyList<Eve.Calendar.CalendarResponse>>([]);
 
-        public Task<bool> HasInvitationAsync(long eventId, long characterId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(false);
-
         public System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Eve.Calendar.CalendarResponse>> GetResponsesToEventAsync(
             long eventId, long ownerId, System.Threading.CancellationToken cancellationToken = default) =>
             System.Threading.Tasks.Task.FromResult<System.Collections.Generic.IReadOnlyList<Eve.Calendar.CalendarResponse>>([]);

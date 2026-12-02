@@ -10,6 +10,16 @@ namespace Eve.Services.Dogma.Tests;
 
 public class DogmaWireTests
 {
+    [Fact]
+    public void Courier_package_preserves_volume_in_the_inventory_row()
+    {
+        var wrap = new Item(1, ItemVolumes.PlasticWrapTypeId, 2, 3, ItemFlags.Hangar, -125_000, true, null);
+
+        var packet = MarshalCodec.Encode(InventoryWire.PackedRow(DogmaInfo.RowOf(wrap, null)));
+        var row = Assert.IsType<PyPackedRow>(MarshalCodec.Decode(packet));
+        Assert.Equal(new PyInt(-125_000), row.Fields().Single(field => field.Key == "quantity").Value);
+    }
+
     [Theory]
     [InlineData(40, 0.5, 20)]
     [InlineData(25, 0.125, 3.125)]

@@ -8,14 +8,17 @@ using Npgsql;
 namespace Eve.Host.Persistence;
 
 /// <summary>Creates a personal or corporation contract and stages its offered items and ISK atomically.</summary>
-public sealed class PersistenceContractWriteModel(
+public sealed partial class PersistenceContractWriteModel(
     NpgsqlDataSource source,
     PgItemStore items,
     WalletTransactions wallets,
     Func<long> nowUnixMs,
     string schema = PersistenceContractReadModel.DefaultSchema,
     ContractExpiryJobs? expiryJobs = null,
-    EventBus? events = null) : IContractWriteModel
+    EventBus? events = null,
+    Eve.Corporations.CorporationOfficeStore? offices = null,
+    string sdeSchema = Eve.Sde.SdeReader.DefaultSchema,
+    Eve.Services.Inventory.CorporationHangarAccess? hangarAccess = null) : IContractWriteModel
 {
     private const long EscrowOwnerId = 1;
     private const long EscrowLocationBase = 9_300_000_000;
@@ -38,6 +41,8 @@ public sealed class PersistenceContractWriteModel(
     private const int ContractDepositRefundRef = 82;
     private const int ContractRewardAddedRef = 83;
     private const int ContractRewardAddedCorporationRef = 84;
+    private readonly string _sdeSchema = Regex.IsMatch(sdeSchema, "^[a-z_][a-z0-9_]{0,62}$")
+        ? sdeSchema : throw new ArgumentException("not a usable schema name", nameof(sdeSchema));
     private readonly string _schema = Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$")
         ? schema
         : throw new ArgumentException("not a usable schema name", nameof(schema));
@@ -83,9 +88,9 @@ public sealed class PersistenceContractWriteModel(
                  contract_type, status, start_station_id, end_station_id, date_accepted_filetime,
                  date_expired_filetime, num_days, reward_escrow, reward_isk, created_at_filetime,
                  availability, price_isk, collateral_isk, creation_fee_isk, deposit_isk, sales_tax_isk,
-                 title, description, issuer_wallet_account_key, issuer_item_flag, auction_accounting_level)
+                 title, description, issuer_wallet_account_key, issuer_item_flag, auction_accounting_level, manifest_recorded)
             VALUES ($1, $2, $3, 0, $4, $16, 0, $5, $17, 0, $6, $18, $7, $7, $8,
-                    $9, $10, $19, $11, $12, $13, $14, $15, $20, $21, $22)
+                    $9, $10, $19, $11, $12, $13, $14, $15, $20, $21, $22, true)
             RETURNING contract_id
             """, connection, transaction))
         {
@@ -118,13 +123,26 @@ public sealed class PersistenceContractWriteModel(
         var escrowLocationId = checked(EscrowLocationBase + contractId);
         var division = request.StartStationDivision;
         var escrowItemIds = new List<long>(request.Items.Count);
+        var courierItems = request.ContractType == 3 ? new List<Item>(request.Items.Count) : null;
+        var office = request.IsCorporationIssued && offices is not null
+            ? await offices.GetAsync(connection, transaction, ownerId, request.StartStationId, forUpdate: true, cancellationToken: cancellationToken)
+            : null;
+        bool? canTakeOfficeItems = null;
         foreach (var offered in request.Items.OrderBy(item => item.ItemId))
         {
             var item = await items.LockAndGetAsync(connection, transaction, offered.ItemId, cancellationToken);
-            if (item is null || item.OwnerId != ownerId || item.LocationId != request.StartStationId ||
+            if (item is null || item.OwnerId != ownerId || (item.LocationId != request.StartStationId &&
+                item.LocationId != office?.OfficeId && item.LocationId != office?.OfficeFolderId) ||
                 item.Flag != division || offered.Quantity > (item.Singleton ? 1 : item.Quantity) ||
                 offered.Quantity <= 0 || item.Singleton && offered.Quantity != 1)
                 throw new ContractUserErrorException("ConNotInStation");
+
+            if (item.LocationId != request.StartStationId)
+            {
+                canTakeOfficeItems ??= hangarAccess is not null && await hangarAccess(request.IssuerCharacterId,
+                    ownerId, request.StartStationId, division, Eve.Services.Inventory.CorporationHangarOperation.Take, cancellationToken);
+                if (canTakeOfficeItems != true) throw new ContractUserErrorException("ConNotInStation");
+            }
 
             Item moved;
             if (item.Singleton)
@@ -139,6 +157,9 @@ public sealed class PersistenceContractWriteModel(
             await PublishItemChangeAsync(connection, transaction, contractId, ownerId, changed, item, cancellationToken,
                 request.IsCorporationIssued);
             escrowItemIds.Add(moved.Id);
+            courierItems?.Add(moved);
+            if (request.ContractType == 1 && moved.Singleton)
+                await ContractContents.StageAsync(items, _schema, connection, transaction, contractId, moved.Id, ownerId, EscrowOwnerId, cancellationToken);
             await using var itemCommand = new NpgsqlCommand($"""
                 INSERT INTO {_schema}.contract_items (contract_id, item_id, type_id, quantity, in_crate, is_package)
                 VALUES ($1, $2, $3, $4, true, $5)
@@ -163,13 +184,16 @@ public sealed class PersistenceContractWriteModel(
             await requestCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        if (request.ContractType == 3)
+        if (courierItems is not null)
         {
+            var centiVolume = await CourierCentiVolumeAsync(connection, transaction, courierItems, cancellationToken)
+                ?? throw new InvalidOperationException("Courier manifest has no valid inventory volume.");
             var wrapItemId = await items.CreateAsync(connection, transaction,
-                new NewItem(3468, EscrowOwnerId, escrowLocationId, 0, Quantity: 1, Singleton: true), cancellationToken);
-            await using var wrapCommand = new NpgsqlCommand($"UPDATE {_schema}.contract_records SET plastic_wrap_item_id = $2 WHERE contract_id = $1", connection, transaction);
+                new NewItem(ItemVolumes.PlasticWrapTypeId, EscrowOwnerId, escrowLocationId, 0, Quantity: -centiVolume, Singleton: true), cancellationToken);
+            await using var wrapCommand = new NpgsqlCommand($"UPDATE {_schema}.contract_records SET plastic_wrap_item_id = $2, courier_volume = $3 WHERE contract_id = $1", connection, transaction);
             wrapCommand.Parameters.AddWithValue(contractId);
             wrapCommand.Parameters.AddWithValue(wrapItemId);
+            wrapCommand.Parameters.AddWithValue(centiVolume / 100m);
             await wrapCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -197,6 +221,29 @@ public sealed class PersistenceContractWriteModel(
         wallets.AnnounceSettlements(rewardSettlement, brokerFeeSettlement, salesTaxSettlement, depositSettlement);
         events?.Wake();
         return new CreatedContract(contractId, escrowItemIds);
+    }
+
+    private async Task<long?> CourierCentiVolumeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IReadOnlyList<Item> manifest, CancellationToken cancellationToken)
+    {
+        var types = new Dictionary<int, (int Group, double Volume)>();
+        await using var command = new NpgsqlCommand($"""
+            SELECT key::integer, (doc->>'groupID')::integer, COALESCE(NULLIF(doc->>'volume', '')::double precision, 0)
+            FROM {_sdeSchema}.types WHERE key = ANY($1)
+            """, connection, transaction);
+        command.Parameters.AddWithValue(manifest.Select(item => item.TypeId).Distinct()
+            .Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            if (!reader.IsDBNull(1)) types.Add(reader.GetInt32(0), (reader.GetInt32(1), reader.GetDouble(2)));
+        decimal volume = 0;
+        foreach (var item in manifest)
+        {
+            if (!types.TryGetValue(item.TypeId, out var type) || item is { Singleton: true, TypeId: ItemVolumes.PlasticWrapTypeId, Quantity: >= 0 })
+                return null;
+            volume += (decimal)ItemVolumes.Of(item, type.Group, type.Volume);
+        }
+        return Math.Max(1L, checked((long)Math.Round(volume * 100, MidpointRounding.AwayFromZero)));
     }
 
     public async ValueTask<AcceptedContract> AcceptItemExchangeAsync(long contractId, long characterId, long corporationId,
@@ -244,7 +291,8 @@ public sealed class PersistenceContractWriteModel(
         if (status != 0 || expired < nowFileTime) throw new ContractUserErrorException("ConContractNotAvailable");
         if (availability != 0 && assigneeId != characterId && assigneeId != corporationId && (allianceId == 0 || assigneeId != allianceId))
             throw new ContractUserErrorException("ConContractNotAvailable");
-        if (issuerId == characterId || (isCorporationIssued && issuerCorporationId == corporationId))
+        if (issuerId == characterId || (isCorporationIssued && issuerCorporationId == corporationId &&
+            (acceptForCorporation || assigneeId != characterId)))
             throw new ContractUserErrorException("ConCannotAcceptOwnContract");
 
         var requested = new List<(int TypeId, long Quantity)>();
@@ -292,6 +340,7 @@ public sealed class PersistenceContractWriteModel(
             }
         }
 
+        await ContractContents.ReleaseAsync(items, _schema, connection, transaction, contractId, EscrowOwnerId, acceptorId, cancellationToken);
         var offeredItems = new List<(long ItemId, int TypeId, long Quantity)>();
         await using (var command = new NpgsqlCommand($"""
             SELECT item_id, type_id, quantity FROM {_schema}.contract_items WHERE contract_id = $1 ORDER BY item_id
@@ -371,13 +420,13 @@ public sealed class PersistenceContractWriteModel(
             1 => await AcceptItemExchangeAsync(contractId, characterId, corporationId, allianceId, acceptForCorporation,
                 acceptorWalletKey, cancellationToken),
             3 => await AcceptCourierAsync(contractId, characterId, corporationId, allianceId, acceptForCorporation,
-                acceptorWalletKey, currentStationId, cancellationToken),
+                acceptorWalletKey, cancellationToken),
             _ => throw new ContractUserErrorException("ConIllegalType"),
         };
     }
 
     private async ValueTask<AcceptedContract> AcceptCourierAsync(long contractId, long characterId, long corporationId,
-        long allianceId, bool acceptForCorporation, int acceptorWalletKey, long currentStationId, CancellationToken cancellationToken)
+        long allianceId, bool acceptForCorporation, int acceptorWalletKey, CancellationToken cancellationToken)
     {
         if (contractId <= 0 || characterId <= 0 || corporationId <= 0 || allianceId < 0 || acceptorWalletKey is < 1000 or > 1006)
             throw new ArgumentOutOfRangeException(nameof(contractId));
@@ -419,10 +468,10 @@ public sealed class PersistenceContractWriteModel(
                 existingAcceptorId, startStationId, endStationId, existingAcceptedAt, 0);
         }
         if (status != 0 || expired < nowFileTime) throw new ContractUserErrorException("ConContractNotAvailable");
-        if (currentStationId != startStationId) throw new ContractUserErrorException("ConNotInStation");
         if (availability != 0 && assigneeId != characterId && assigneeId != corporationId && (allianceId == 0 || assigneeId != allianceId))
             throw new ContractUserErrorException("ConContractNotAvailable");
-        if (issuerId == characterId || (isCorporationIssued && issuerCorporationId == corporationId))
+        if (issuerId == characterId || (isCorporationIssued && issuerCorporationId == corporationId &&
+            (acceptForCorporation || assigneeId != characterId)))
             throw new ContractUserErrorException("ConCannotAcceptOwnContract");
         if (wrapItemId <= 0) throw new ContractUserErrorException("ConContractNotAvailable");
         var wrap = await items.LockAndGetAsync(connection, transaction, wrapItemId, cancellationToken);
@@ -451,11 +500,7 @@ public sealed class PersistenceContractWriteModel(
             if (await command.ExecuteNonQueryAsync(cancellationToken) != 1) throw new ContractUserErrorException("ConContractNotAvailable");
         }
         if (expiryJobs is not null)
-        {
             await expiryJobs.CancelAsync(connection, transaction, contractId, cancellationToken);
-            await expiryJobs.ScheduleAsync(connection, transaction, contractId,
-                checked(nowFileTime + (long)numDays * TimeSpan.TicksPerDay), cancellationToken);
-        }
         await PublishNotificationAsync(connection, transaction, isCorporationIssued ? 0 : issuerId,
             isCorporationIssued ? issuerCorporationId : 0, 0, "OnContractAccepted", contractId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -770,6 +815,8 @@ public sealed class PersistenceContractWriteModel(
             await PublishItemChangeAsync(connection, transaction, contractId, issuerOwner,
                 item with { OwnerId = issuerOwner, LocationId = startStationId, Flag = issuerItemFlag }, item, cancellationToken, corporationIssued);
         }
+        if (contractType == 1 && offered.Count > 0)
+            await ContractContents.ReleaseAsync(items, _schema, connection, transaction, contractId, EscrowOwnerId, issuerOwner, cancellationToken);
         if (contractType == 3 && wrapItemId > 0)
             await items.DeleteAsync(connection, transaction, wrapItemId, cancellationToken);
         if (rewardEscrow > 0)
@@ -984,8 +1031,8 @@ public sealed class PersistenceContractWriteModel(
         events is null ? Task.FromResult(0L) : events.PublishAsync(connection, transaction, ContractNotifications.Topic,
             new ContractNotifications.Payload("OnItemChange", contractId, forCorporation ? 0 : characterId, forCorporation ? characterId : 0, 0,
                 new ContractNotifications.ItemChange(after.Id, after.TypeId, after.OwnerId, after.LocationId, after.Flag,
-                    after.Singleton ? -1 : after.Quantity, before?.OwnerId ?? 0, before?.LocationId ?? 0,
-                    before?.Flag ?? 0, before is { Singleton: true } ? -1 : before?.Quantity ?? 0)),
+                    after.QuantityForClient(), before?.OwnerId ?? 0, before?.LocationId ?? 0,
+                    before?.Flag ?? 0, before?.QuantityForClient() ?? 0)),
             $"contract:{contractId}:OnItemChange:{characterId}:{after.Id}", cancellationToken);
 
     private async Task<WalletSettlement?> DebitAsync(WalletAccount wallet, decimal amount, int refType, string operationKey,

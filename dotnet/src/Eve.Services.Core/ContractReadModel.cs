@@ -55,7 +55,9 @@ public sealed record ContractReadItemSnapshot(
     bool BlueprintCopy = false,
     int? BlueprintRuns = null,
     int MaterialEfficiency = 0,
-    int TimeEfficiency = 0);
+    int TimeEfficiency = 0,
+    long ParentId = 0,
+    int Flag = 0);
 
 public sealed record ContractReadBidSnapshot(long BidId, long BidderId, decimal Amount, long CreatedAtFileTime, bool IsCorporation);
 

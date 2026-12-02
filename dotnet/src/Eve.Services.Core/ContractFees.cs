@@ -40,7 +40,6 @@ public static class ContractFeesCalculator
         var salesTax = TruncateWholeIsk(Math.Min(Math.Max(baseValue * salesRate, SalesTaxMinimum), maxTax));
 
         var brokerRate = (0.004m - brokerRelationsLevel * 0.0002m) * brokerFeeAdjustment * multiplier;
-        brokerRate += additionalDays * 0.0005m;
         var maxBrokerFee = BrokerMaximum * (1m - brokerRelationsLevel * 0.05m);
         var brokerFee = TruncateWholeIsk(Math.Min(Math.Max(baseValue * brokerRate, BrokerMinimum), maxBrokerFee)) *
             (1m + additionalDays * 0.05m);
@@ -52,7 +51,7 @@ public static class ContractFeesCalculator
             deposit = TruncateWholeIsk(Math.Min(Math.Max(baseValue * 0.01m * multiplier, minimum), DepositMaximum));
         }
 
-        return new ContractFees(brokerRate, brokerFee, salesRate, salesTax, deposit);
+        return new ContractFees(brokerRate + additionalDays * 0.0005m, brokerFee, salesRate, salesTax, deposit);
     }
 
     private static long TruncateWholeIsk(decimal amount) => checked((long)decimal.Truncate(amount));

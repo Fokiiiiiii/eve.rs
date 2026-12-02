@@ -633,8 +633,17 @@ public sealed class ContractReadModelTests
                     new NewItem(34, 100, 600, ItemFlags.Hangar, Quantity: 2), CancellationToken.None);
                 await transaction.CommitAsync();
             }
+            await using (var catalog = source.CreateCommand($"""
+                CREATE TABLE {contractsSchema}.types (ord bigint, key text PRIMARY KEY, doc jsonb NOT NULL);
+                INSERT INTO {contractsSchema}.types VALUES (1, '34', jsonb_build_object('groupID', 25)),
+                    (2, '35', jsonb_build_object('groupID', 18, 'volume', 0.01));
+                CREATE TABLE {contractsSchema}."npcStations" (key text PRIMARY KEY, doc jsonb NOT NULL);
+                CREATE TABLE {contractsSchema}."mapSolarSystems" (key text PRIMARY KEY, doc jsonb NOT NULL);
+                CREATE TABLE {contractsSchema}.groups (key text PRIMARY KEY, doc jsonb NOT NULL);
+                """))
+                await catalog.ExecuteNonQueryAsync();
             var writer = new PersistenceContractWriteModel(source, itemStore, wallets, () => 1_800_000_000_000,
-                contractsSchema, events: events);
+                contractsSchema, events: events, sdeSchema: contractsSchema);
             var created = await writer.CreateContractAsync(new Eve.Services.Core.CreateItemExchangeRequest(
                 IssuerCharacterId: 100, IssuerCorporationId: 200, IsCorporationIssued: false, StartStationId: 600,
                 StartStationDivision: ItemFlags.Hangar, Availability: 0, AssigneeId: 0, ExpiryMinutes: 1440,
@@ -643,9 +652,28 @@ public sealed class ContractReadModelTests
                 Items: [new Eve.Services.Core.ContractOfferedItem(itemId, 2)], ContractType: 3,
                 EndStationId: 700, Collateral: 10000, NumDays: 7), CancellationToken.None);
 
+            var search = new ContractSearchQuery(300, 301, 0, 0, 3, 0, 0, 0, null, null, null, null, null, null,
+                5000m, 5000m, false, false, false, null, [], 0, 0, null, [], 0, 0, null, false, 0);
+            var searchStore = new PersistenceContractReadModel(source, contractsSchema, contractsSchema, inventorySchema);
+            var found = await searchStore.SearchContractsAsync(search, Eve.Services.Py.FileTimeFromUnixMs(1_800_000_000_000), default);
+            Assert.Equal(created.ContractId, Assert.Single(found.Contracts).Contract.ContractId);
             var accepted = await writer.AcceptContractAsync(created.ContractId, 300, 301, 0, false, 1000, 600, CancellationToken.None);
             Assert.Equal((short)1, accepted.Status);
             Assert.Equal(40000m, await wallets.AccountBalanceAsync(new WalletAccount(300), CancellationToken.None));
+            var wrap = Assert.Single(await itemStore.InLocationAsync(600, 300));
+            Assert.Equal(-500_000L, wrap.QuantityForClient());
+            Assert.Equal(5000d, ItemVolumes.Of(wrap, 0, 0));
+            var readModel = new PersistenceContractReadModel(source, contractsSchema, contractsSchema, inventorySchema);
+            Assert.Equal(5000d, (await readModel.GetContractAsync(created.ContractId, default))!.Contract.Volume);
+            await using (var notice = source.CreateCommand($"""
+                SELECT (payload->'inventory'->>'quantity')::bigint FROM {eventsSchema}.outbox
+                WHERE topic=$1 AND (payload->'inventory'->>'itemId')::bigint=$2 AND (payload->>'characterId')::bigint=300
+                """))
+            {
+                notice.Parameters.AddWithValue(ContractNotifications.Topic);
+                notice.Parameters.AddWithValue(wrap.Id);
+                Assert.Equal(wrap.Quantity, await notice.ExecuteScalarAsync());
+            }
             var unauthorizedFailure = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
                 writer.CompleteContractAsync(created.ContractId, 7, 999, 998, 0, 600, false, CancellationToken.None).AsTask());
             Assert.Equal("ConContractNotAvailable", unauthorizedFailure.Message);
@@ -694,6 +722,12 @@ public sealed class ContractReadModelTests
                 Items: [new Eve.Services.Core.ContractOfferedItem(successItemId, 1)], ContractType: 3,
                 EndStationId: 700, Collateral: 10000, NumDays: 7), CancellationToken.None);
             await writer.AcceptContractAsync(successContract.ContractId, 300, 301, 0, false, 1000, 600, CancellationToken.None);
+            await using (var overdue = source.CreateCommand($"UPDATE {contractsSchema}.contract_records SET date_accepted_filetime=date_accepted_filetime-$2 WHERE contract_id=$1"))
+            {
+                overdue.Parameters.AddWithValue(successContract.ContractId);
+                overdue.Parameters.AddWithValue(TimeSpan.TicksPerDay * 8);
+                await overdue.ExecuteNonQueryAsync();
+            }
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
@@ -913,7 +947,13 @@ public sealed class ContractReadModelTests
                 await seedSde.ExecuteNonQueryAsync();
             }
 
-            var store = new PersistenceContractReadModel(source, schema, sdeSchema, inventorySchema);
+            await using (var endpoints = source.CreateCommand($"""
+                CREATE TABLE "{schema}".structures (structure_id bigint PRIMARY KEY, solar_system_id integer NOT NULL);
+                INSERT INTO "{schema}".structures VALUES (100000000001, 30000001), (100000000002, 30000002);
+                UPDATE "{schema}".contract_records SET start_station_id=100000000001, end_station_id=100000000002 WHERE contract_id=10;
+                """))
+                await endpoints.ExecuteNonQueryAsync();
+            var store = new PersistenceContractReadModel(source, schema, sdeSchema, inventorySchema, schema);
             var query = new ContractSearchQuery(
                 CharacterId: 42,
                 CorporationId: 200,
@@ -921,7 +961,7 @@ public sealed class ContractReadModelTests
                 Availability: 0,
                 ContractType: 10,
                 LocationId: 30000001,
-                EndLocationId: 0,
+                EndLocationId: 30000002,
                 IssuerId: 0,
                 MinPrice: 100,
                 MaxPrice: null,
@@ -969,6 +1009,30 @@ public sealed class ContractReadModelTests
             Assert.Equal(new[] { 34 }, entry.ItemTypeIds);
             Assert.Equal(new[] { 300 }, entry.ItemGroupIds);
             Assert.Equal(new[] { 6 }, entry.ItemCategoryIds);
+            var detail = (await store.GetContractAsync(10, default))!;
+            Assert.Equal((30000001L, 30000002L), (detail.StartSolarSystemId, detail.EndSolarSystemId));
+            Assert.Equal(new long[] { 98, 99 }, detail.Contract.Bids.Select(bid => bid.BidderId));
+
+            var page = await store.SearchContractsAsync(query with { LocationId = 0, EndLocationId = 0, ItemTypeIds = [],
+                ItemGroupId = 0, Description = null, ItemTypeName = null, SecurityClasses = [] }, now, default);
+            Assert.Equal(new[] { (11L, 7002L), (10L, 7001L) }, page.Contracts.Select(row =>
+                (row.Contract.ContractId, Assert.Single(row.Contract.Items).ItemId)));
+
+            foreach (var (status, issuerDue, winnerDue) in new[] { (0, true, true), (2, false, true),
+                         (3, true, false), (4, false, false) })
+            {
+                await using var expire = source.CreateCommand($"""
+                    UPDATE "{schema}".contract_records SET date_expired_filetime=$1, status=$2 WHERE contract_id=10
+                    """);
+                expire.Parameters.AddWithValue(now - 1);
+                expire.Parameters.AddWithValue((short)status);
+                await expire.ExecuteNonQueryAsync();
+                async Task<bool> NeedsClaim(long actor) =>
+                    (await store.GetMyExpiredContractListAsync(actor, 200, false, now, default)).Contracts.Any(row => row.ContractId == 10);
+                Assert.Equal(issuerDue, await NeedsClaim(100));
+                Assert.Equal(winnerDue, await NeedsClaim(98));
+                Assert.False(await NeedsClaim(99));
+            }
         }
         finally
         {

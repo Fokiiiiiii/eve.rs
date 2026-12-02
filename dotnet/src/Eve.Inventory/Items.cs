@@ -52,6 +52,8 @@ public sealed record Item(long Id, int TypeId, long OwnerId, long LocationId, in
     bool Singleton, string? CustomName, bool BlueprintCopy = false, bool BlueprintLocked = false,
     int? BlueprintRuns = null, int MaterialEfficiency = 0, int TimeEfficiency = 0, string? CustomInfo = null)
 {
+    public long QuantityForClient() => Singleton && (TypeId != ItemVolumes.PlasticWrapTypeId || Quantity > 0) ? -1 : Quantity;
+
     public RunSpaceItemProvenance? RunSpaceProvenance { get; init; }
 }
 

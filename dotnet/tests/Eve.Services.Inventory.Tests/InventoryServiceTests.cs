@@ -1261,6 +1261,13 @@ public class InvBrokerTests
     {
         await using var rig = await Rig.CreateAsync(corporationHangarAccess: (_, _, station, flag, _, _) =>
             ValueTask.FromResult(station == Rig.OtherStation && flag == ItemFlags.CorpSAG1));
+        var office = new NpcCorporationOffice(801, 802, Rig.Corporation, Rig.OtherStation);
+        var service = new InvBrokerService(rig.Items, new ItemTypeCatalog(new SdeReader(rig.Source)), Rig.Stations,
+            rig.Ships, rig.Statics, () => Rig.ClockMs,
+            corporationHangarAccess: (_, _, station, flag, _, _) =>
+                ValueTask.FromResult(station == Rig.OtherStation && flag == ItemFlags.CorpSAG1),
+            readNpcCorporationOffice: (corp, station, _) => ValueTask.FromResult(
+                corp == office.CorporationId && station == office.StationId ? office : null));
         var session = Rig.Session(corporation: Rig.Corporation);
         var personal = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.OtherStation);
         var allowed = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, Rig.OtherStation, ItemFlags.CorpSAG1);
@@ -1268,7 +1275,11 @@ public class InvBrokerTests
         await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station);
 
         Assert.Equal(personal, Assert.Single(await rig.Service.GetContractDockableItemsAsync(session, Rig.OtherStation, false, default)).ItemId);
-        Assert.Equal(allowed, Assert.Single(await rig.Service.GetContractDockableItemsAsync(session, Rig.OtherStation, true, default)).ItemId);
+        var folderItem = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, office.ItemId, ItemFlags.CorpSAG1);
+        var officeItem = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, office.OfficeId, ItemFlags.CorpSAG1);
+        await rig.AddAsync(Rig.Tritanium, Rig.Corporation, office.ItemId, ItemFlags.CorpSAG2);
+        Assert.Equal(new[] { allowed, folderItem, officeItem },
+            (await service.GetContractDockableItemsAsync(session, Rig.OtherStation, true, default)).Select(item => item.ItemId));
         Assert.True(await rig.Service.CanCreateRemoteContractAsync(
             Rig.OtherStation, Rig.Character, Rig.Corporation, ItemFlags.CorpSAG1, default));
         Assert.False(await rig.Service.CanCreateRemoteContractAsync(Rig.OtherStation, Rig.Character, Rig.Corporation, ItemFlags.CorpSAG2, default));

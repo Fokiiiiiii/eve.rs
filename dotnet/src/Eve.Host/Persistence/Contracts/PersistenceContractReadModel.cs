@@ -20,12 +20,15 @@ public sealed class PersistenceContractReadModel : IContractReadModel
     private readonly string _schema;
     private readonly string _sdeSchema;
     private readonly string _inventorySchema;
+    private readonly string? _structureSchema;
 
     public PersistenceContractReadModel(NpgsqlDataSource source, string schema = DefaultSchema,
-        string sdeSchema = Eve.Sde.SdeReader.DefaultSchema, string inventorySchema = PgItemStore.DefaultSchema)
+        string sdeSchema = Eve.Sde.SdeReader.DefaultSchema, string inventorySchema = PgItemStore.DefaultSchema,
+        string? structureSchema = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         _source = source;
+        _structureSchema = structureSchema is null ? null : $"\"{ValidateSchema(structureSchema)}\"";
         _schema = $"\"{ValidateSchema(schema)}\"";
         _sdeSchema = $"\"{ValidateSchema(sdeSchema)}\"";
         _inventorySchema = $"\"{ValidateSchema(inventorySchema)}\"";
@@ -137,6 +140,21 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                 ON contract_records (issuer_corporation_id, status, date_expired_filetime)
                 WHERE is_corporation_issued;
             """),
+        new Eve.Data.Migration("0012_contract_manifest", """
+            ALTER TABLE contract_records ADD COLUMN courier_volume numeric,
+                ADD COLUMN manifest_recorded boolean NOT NULL DEFAULT false;
+            CREATE INDEX contract_manifest_upgrade ON contract_records (contract_id)
+                WHERE NOT manifest_recorded AND contract_type IN (1, 3) AND status IN (0, 1);
+            CREATE TABLE contract_item_contents (
+                contract_id bigint NOT NULL REFERENCES contract_records ON DELETE CASCADE,
+                item_id bigint NOT NULL,
+                parent_id bigint NOT NULL,
+                type_id integer NOT NULL,
+                quantity bigint NOT NULL,
+                flag integer NOT NULL,
+                PRIMARY KEY (contract_id, item_id)
+            );
+            """),
     ];
 
     public static Task MigrateAsync(
@@ -197,6 +215,19 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         };
     }
 
+    private string EndpointJoins(string end)
+    {
+        var structure = _structureSchema is null ? "" :
+            $"LEFT JOIN {_structureSchema}.structures AS {end}_structure ON {end}_structure.structure_id = c.{end}_station_id";
+        var npcSystem = $"{end}_station.doc->>'solarSystemID'";
+        var system = _structureSchema is null ? npcSystem : $"COALESCE({npcSystem}, {end}_structure.solar_system_id::text)";
+        return $"""
+            LEFT JOIN {_sdeSchema}."npcStations" AS {end}_station ON {end}_station.key = c.{end}_station_id::text
+            {structure}
+            LEFT JOIN {_sdeSchema}."mapSolarSystems" AS {end}_system ON {end}_system.key = {system}
+            """;
+    }
+
     private async Task<Dictionary<long, ContractReplyMetadata>> ReadReplyMetadataAsync(
         NpgsqlConnection connection, long[] contractIds, CancellationToken cancellationToken)
     {
@@ -211,19 +242,15 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                    COALESCE(start_system.doc->'name'->>'en', start_system.doc->>'name', ''),
                    c.issuer_item_flag, c.issuer_wallet_account_key,
                    CASE WHEN c.acceptor_id = 0 THEN NULL ELSE c.acceptor_wallet_account_key END,
-                   COALESCE(volume_data.volume, 0)
+                   COALESCE(c.courier_volume, volume_data.volume, 0)
             FROM {_schema}.contract_records AS c
-            LEFT JOIN {_sdeSchema}."npcStations" AS start_station ON start_station.key = c.start_station_id::text
-            LEFT JOIN {_sdeSchema}."mapSolarSystems" AS start_system
-                ON start_system.key = start_station.doc->>'solarSystemID'
-            LEFT JOIN {_sdeSchema}."npcStations" AS end_station ON end_station.key = c.end_station_id::text
-            LEFT JOIN {_sdeSchema}."mapSolarSystems" AS end_system
-                ON end_system.key = end_station.doc->>'solarSystemID'
+            {EndpointJoins("start")}
+            {EndpointJoins("end")}
             LEFT JOIN LATERAL (
                 SELECT COALESCE(SUM(NULLIF(item_type.doc->>'volume', '')::numeric * item.quantity), 0) AS volume
                 FROM {_schema}.contract_items AS item
                 LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
-                WHERE item.contract_id = c.contract_id
+                WHERE c.courier_volume IS NULL AND item.contract_id = c.contract_id
             ) AS volume_data ON TRUE
             WHERE c.contract_id = ANY($1)
             """, connection);
@@ -278,7 +305,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         }
         if (contract is null)
             return null;
-        var attached = await AttachChildrenAsync(connection, [contract], cancellationToken, includeBlueprintDetails);
+        var attached = await AttachChildrenAsync(connection, [contract], cancellationToken, includeBlueprintDetails, includeDetail: true);
         return attached.Contracts.Single();
     }
 
@@ -606,21 +633,17 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                        COALESCE((end_system.doc->>'regionID')::bigint, 0) AS end_region_id,
                        COALESCE(start_system.doc->'name'->>'en', start_system.doc->>'name', '') AS start_system_name,
                        COALESCE(end_system.doc->'name'->>'en', end_system.doc->>'name', '') AS end_system_name,
-                       COALESCE(volume_data.volume, 0) AS volume,
+                       COALESCE(c.courier_volume, volume_data.volume, 0) AS volume,
                        c.issuer_item_flag, c.issuer_wallet_account_key,
                        CASE WHEN c.acceptor_id = 0 THEN NULL ELSE c.acceptor_wallet_account_key END AS acceptor_wallet_key
                 FROM {_schema}.contract_records AS c
-                LEFT JOIN {_sdeSchema}."npcStations" AS start_station ON start_station.key = c.start_station_id::text
-                LEFT JOIN {_sdeSchema}."mapSolarSystems" AS start_system
-                    ON start_system.key = start_station.doc->>'solarSystemID'
-                LEFT JOIN {_sdeSchema}."npcStations" AS end_station ON end_station.key = c.end_station_id::text
-                LEFT JOIN {_sdeSchema}."mapSolarSystems" AS end_system
-                    ON end_system.key = end_station.doc->>'solarSystemID'
+                {EndpointJoins("start")}
+                {EndpointJoins("end")}
                 LEFT JOIN LATERAL (
                     SELECT COALESCE(SUM(NULLIF(item_type.doc->>'volume', '')::numeric * item.quantity), 0) AS volume
                     FROM {_schema}.contract_items AS item
                     LEFT JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
-                    WHERE item.contract_id = c.contract_id AND item.in_crate
+                    WHERE c.courier_volume IS NULL AND item.contract_id = c.contract_id AND item.in_crate
                 ) AS volume_data ON TRUE
                 WHERE c.status = 0 AND c.date_expired_filetime >= @now
                   AND (
@@ -646,8 +669,8 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                   AND (@maxReward IS NULL OR c.reward_isk <= @maxReward)
                   AND (@minCollateral IS NULL OR c.collateral_isk >= @minCollateral)
                   AND (@maxCollateral IS NULL OR c.collateral_isk <= @maxCollateral)
-                  AND (@minVolume IS NULL OR COALESCE(volume_data.volume, 0) >= @minVolume)
-                  AND (@maxVolume IS NULL OR COALESCE(volume_data.volume, 0) <= @maxVolume)
+                  AND (@minVolume IS NULL OR COALESCE(c.courier_volume, volume_data.volume, 0) >= @minVolume)
+                  AND (@maxVolume IS NULL OR COALESCE(c.courier_volume, volume_data.volume, 0) <= @maxVolume)
                   AND (cardinality(@itemTypes) = 0 OR EXISTS (
                       SELECT 1 FROM {_schema}.contract_items AS item
                       WHERE item.contract_id = c.contract_id AND item.type_id = ANY(@itemTypes)
@@ -776,14 +799,15 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         var attached = await AttachChildrenAsync(connection, rows.Select(row => row.Contract).ToArray(),
             cancellationToken, includeBlueprintDetails: true, includeBids: false);
         var metadata = await ReadSearchItemMetadataAsync(connection, attached.Contracts, cancellationToken);
-        var entries = rows.Select(row => new ContractSearchEntry(
-            attached.Contracts.Single(contract => contract.ContractId == row.Contract.ContractId),
-            row.StartSystem, row.StartConstellation, row.StartRegion,
-            row.EndSystem, row.EndConstellation, row.EndRegion,
-            row.StartName, row.EndName, row.StartDivision, row.IssuerWalletKey, row.AcceptorWalletKey, row.Volume,
-            metadata.GetValueOrDefault(row.Contract.ContractId).Types ?? [],
-            metadata.GetValueOrDefault(row.Contract.ContractId).Groups ?? [],
-            metadata.GetValueOrDefault(row.Contract.ContractId).Categories ?? [], row.BidCount, row.CurrentBid)).ToArray();
+        var entries = rows.Select((row, index) =>
+        {
+            var itemMetadata = metadata[row.Contract.ContractId];
+            return new ContractSearchEntry(attached.Contracts[index],
+                row.StartSystem, row.StartConstellation, row.StartRegion,
+                row.EndSystem, row.EndConstellation, row.EndRegion,
+                row.StartName, row.EndName, row.StartDivision, row.IssuerWalletKey, row.AcceptorWalletKey, row.Volume,
+                itemMetadata.Types, itemMetadata.Groups, itemMetadata.Categories, row.BidCount, row.CurrentBid);
+        }).ToArray();
         timer.Stop();
         return new ContractSearchResult(entries, numFound,
             (long)(timer.Elapsed.TotalSeconds * 10_000_000d));
@@ -891,10 +915,16 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                    c.date_completed_filetime, c.num_days, c.start_station_id, c.end_station_id,
                    c.price_isk, c.reward_isk, c.collateral_isk, c.title, c.description
             FROM {_schema}.contract_records AS c
-            WHERE ((NOT c.is_corporation_issued AND c.issuer_id = @owner)
-                OR (c.is_corporation_issued AND c.issuer_corporation_id = @owner)
-                OR c.acceptor_id = @owner)
-              AND (c.status IN (6, 7) OR (c.status = 0 AND c.date_expired_filetime < @now))
+            WHERE (
+                ((CASE WHEN c.is_corporation_issued THEN c.issuer_corporation_id ELSE c.issuer_id END = @owner
+                  OR c.acceptor_id = @owner)
+                 AND (c.status IN (6, 7) OR (c.contract_type <> 2 AND c.status = 0 AND c.date_expired_filetime < @now)))
+                OR (c.contract_type = 2 AND c.date_expired_filetime < @now AND (
+                    (c.status IN (0, 3) AND CASE WHEN c.is_corporation_issued THEN c.issuer_corporation_id ELSE c.issuer_id END = @owner)
+                    OR (c.status IN (0, 2) AND @owner = (
+                        SELECT bidder_id FROM {_schema}.contract_bids WHERE contract_id = c.contract_id AND NOT is_refunded
+                        ORDER BY amount DESC, created_at_filetime DESC, bid_id DESC LIMIT 1))
+                )))
               AND NOT EXISTS (
                   SELECT 1 FROM {_schema}.contract_notice_dismissals AS d
                   WHERE d.character_id = @character AND d.corporation_id = @corporation
@@ -937,6 +967,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         IReadOnlyList<ContractReadSnapshot> contracts,
         CancellationToken cancellationToken,
         bool includeBlueprintDetails = false,
+        bool includeDetail = false,
         bool includeReplyMetadata = false,
         bool includeBids = true)
     {
@@ -951,17 +982,26 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         var blueprintColumns = includeBlueprintDetails
             ? "COALESCE(inventory_item.blueprint_copy, false), inventory_item.blueprint_runs, COALESCE(inventory_item.material_efficiency, 0), COALESCE(inventory_item.time_efficiency, 0)"
             : "false, NULL::integer, 0, 0";
+        var contents = includeDetail ? $"""
+            UNION ALL
+            SELECT item.contract_id, item.item_id, item.type_id, item.quantity, true, false,
+                   {blueprintColumns}, item.parent_id, item.flag
+            FROM {_schema}.contract_item_contents AS item
+            {blueprintDetails}
+            WHERE item.contract_id = ANY($1)
+            """ : string.Empty;
         // Stored in_crate tracks escrow custody; the client field identifies the offered side even after delivery.
         await using (var command = new NpgsqlCommand($"""
             SELECT item.contract_id, item.item_id, item.type_id, item.quantity, true, item.is_package,
-                   {blueprintColumns}
+                   {blueprintColumns}, 0::bigint, 0
             FROM {_schema}.contract_items AS item
             {blueprintDetails}
             WHERE item.contract_id = ANY($1)
             UNION ALL
-            SELECT contract_id, 0::bigint, type_id, quantity, false, false, false, NULL::integer, 0, 0
+            SELECT contract_id, 0::bigint, type_id, quantity, false, false, false, NULL::integer, 0, 0, 0::bigint, 0
             FROM {_schema}.contract_requested_items WHERE contract_id = ANY($1)
-            ORDER BY 1, 5 DESC, 2, 3
+            {contents}
+            ORDER BY 1, 5 DESC, 11, 2, 3
             """, connection))
         {
             command.Parameters.AddWithValue(contractIds);
@@ -973,7 +1013,8 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                     itemsByContract[contractId] = items = [];
                 items.Add(new ContractReadItemSnapshot(reader.GetInt64(1), reader.GetInt32(2), reader.GetInt64(3),
                     reader.GetBoolean(4), reader.GetBoolean(5), reader.GetBoolean(6),
-                    reader.IsDBNull(7) ? null : reader.GetInt32(7), reader.GetInt32(8), reader.GetInt32(9)));
+                    reader.IsDBNull(7) ? null : reader.GetInt32(7), reader.GetInt32(8), reader.GetInt32(9),
+                    reader.GetInt64(10), reader.GetInt32(11)));
             }
         }
 
@@ -982,7 +1023,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         {
             await using var command = new NpgsqlCommand($"""
                 SELECT contract_id, bid_id, bidder_id, amount, created_at_filetime, bidder_is_corporation
-                FROM {_schema}.contract_bids WHERE contract_id = ANY($1) AND NOT is_refunded
+                FROM {_schema}.contract_bids WHERE contract_id = ANY($1) {(includeDetail ? "" : "AND NOT is_refunded")}
                 ORDER BY contract_id, amount DESC, created_at_filetime DESC, bid_id DESC
                 """, connection);
             command.Parameters.AddWithValue(contractIds);

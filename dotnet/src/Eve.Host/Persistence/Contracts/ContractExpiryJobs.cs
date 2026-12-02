@@ -295,10 +295,11 @@ public sealed class ContractExpiryJobs(
                    issuer_item_flag, plastic_wrap_item_id, status, date_accepted_filetime, num_days,
                    acceptor_id, acceptor_is_corporation, collateral_escrow
             FROM {_schema}.contract_records
-            WHERE contract_id = $1 AND (status = 0 OR (contract_type = 3 AND status = 1)) FOR UPDATE
+            WHERE contract_id = $1 AND (status = 0 OR ($2 AND contract_type = 3 AND status = 1)) FOR UPDATE
             """, connection, transaction))
         {
             command.Parameters.AddWithValue(contractId);
+            command.Parameters.AddWithValue(force);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return false;
             contract = new ExpiredContract(contractId, reader.GetInt16(0), reader.GetInt64(1), reader.GetInt64(2),
@@ -431,6 +432,8 @@ public sealed class ContractExpiryJobs(
         foreach (var itemId in offeredItems)
             await MoveAndNotifyAsync(connection, transaction, contractId, itemId, issuerOwner, contract.StartStationId,
                 contract.IssuerItemFlag, contract.CorporationIssued, cancellationToken);
+        if (contract.Type == 1 && offeredItems.Count > 0)
+            await ContractContents.ReleaseAsync(items, _schema, connection, transaction, contractId, EscrowOwnerId, issuerOwner, cancellationToken);
         if (contract.WrapItemId > 0)
             await items.DeleteAsync(connection, transaction, contract.WrapItemId, cancellationToken);
         if (contract.RewardEscrow > 0)
@@ -472,8 +475,8 @@ public sealed class ContractExpiryJobs(
         events is null ? Task.FromResult(0L) : events.PublishAsync(connection, transaction, ContractNotifications.Topic,
             new ContractNotifications.Payload("OnItemChange", contractId, corporation ? 0 : ownerId, corporation ? ownerId : 0, 0,
                 new ContractNotifications.ItemChange(after.Id, after.TypeId, after.OwnerId, after.LocationId, after.Flag,
-                    after.Singleton ? -1 : after.Quantity, before.OwnerId, before.LocationId, before.Flag,
-                    before.Singleton ? -1 : before.Quantity)),
+                    after.QuantityForClient(), before.OwnerId, before.LocationId, before.Flag,
+                    before.QuantityForClient())),
             $"contract:{contractId}:OnItemChange:{ownerId}:{after.Id}", cancellationToken);
 
     private Task<long> PublishNotificationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

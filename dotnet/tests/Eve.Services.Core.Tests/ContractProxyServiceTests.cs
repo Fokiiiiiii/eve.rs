@@ -421,6 +421,34 @@ public sealed class ContractProxyServiceTests
     }
 
     [Fact]
+    public async Task Get_contract_detail_preserves_container_parent_and_inventory_flag()
+    {
+        var model = new RecordingReadModel
+        {
+            DetailItems =
+            [
+                new ContractReadItemSnapshot(8, 1001, 1, true, false),
+                new ContractReadItemSnapshot(9, 34, 2, true, false, ParentId: 8, Flag: 5),
+            ],
+        };
+        var service = new ContractProxyService(model);
+        var response = Assert.IsType<PyObject>(await service.GetContract(new ServiceCall
+        {
+            Method = "GetContract", Args = [new PyInt(1234)], Session = new ClientSession { CharacterId = 42 },
+        }));
+
+        var rows = Assert.IsType<PyList>(Value(response, "items")).Items;
+        Assert.Collection(rows,
+            root => Assert.Equal(new PyLong(0), Assert.IsType<PyPackedRow>(root).Fields().Single(field => field.Key == "parentID").Value),
+            child =>
+            {
+                var fields = Assert.IsType<PyPackedRow>(child).Fields().ToDictionary();
+                Assert.Equal(new PyLong(8), fields["parentID"]);
+                Assert.Equal(new PyInt(5), fields["flagID"]);
+            });
+    }
+
+    [Fact]
     public async Task Create_contract_applies_the_station_adjustment_to_the_broker_fee()
     {
         var writer = new RecordingWriteModel();
@@ -682,11 +710,14 @@ public sealed class ContractProxyServiceTests
         public int OwnerPageSize { get; private set; }
         public long? OwnerStartContractId { get; private set; }
         public long[]? OwnerContracts { get; init; }
+        public IReadOnlyList<ContractReadItemSnapshot>? DetailItems { get; init; }
         public ContractSearchQuery? SearchQuery { get; private set; }
 
         public ValueTask<ContractDetailRead?> GetContractAsync(long contractId, CancellationToken cancellationToken)
         {
             var contract = Contract();
+            if (DetailItems is not null)
+                contract = contract with { Items = DetailItems };
             return ValueTask.FromResult<ContractDetailRead?>(new ContractDetailRead(contract, 30_000_001, 10_000_001,
                 30_000_002, 10_000_002, 20_000_001, 20_000_002, "Solar System", [5], [6], [34]));
         }

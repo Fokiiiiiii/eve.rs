@@ -265,7 +265,7 @@ public sealed partial class InvBrokerService(
     }
 
     private static ItemRow Row(Item item, ItemType type) =>
-        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type.GroupId, type.CategoryId);
+        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.QuantityForClient(), type.GroupId, type.CategoryId);
 
     /// <summary>What is in the character's hangar at its station.</summary>
     private static long CorporationIdOf(ClientSession session) =>
@@ -390,6 +390,16 @@ public sealed partial class InvBrokerService(
         var ownerId = forCorporation ? CorporationIdOf(session) : character;
         if (ownerId <= 0)
             return [];
+        if (forCorporation && readNpcCorporationOffice is not null &&
+            await readNpcCorporationOffice(ownerId, stationId, cancellationToken) is { } office)
+        {
+            var visible = new List<Item>();
+            foreach (var division in (await OfficeItemsAsync(office, cancellationToken)).GroupBy(item => item.Flag))
+                if (ItemFlags.IsCorporationHangar(division.Key) && await CorporationAccessAsync(character, ownerId,
+                    stationId, division.Key, CorporationHangarOperation.Query, cancellationToken))
+                    visible.AddRange(division);
+            return await RowsAsync(visible.OrderBy(item => item.Id), cancellationToken);
+        }
         var itemsAtStation = await StationItemsAsync(session, character, stationId, cancellationToken);
         return await RowsAsync(itemsAtStation
             .Where(item => item.OwnerId == ownerId && (forCorporation
@@ -407,7 +417,10 @@ public sealed partial class InvBrokerService(
             return [];
         var ownerId = forCorporation ? CorporationIdOf(session) : character;
         if (ownerId <= 0 || await items.GetAsync(containerId, cancellationToken) is not { } container
-            || container.OwnerId != ownerId || container.LocationId != stationId)
+            || container.OwnerId != ownerId)
+            return [];
+        if (container.LocationId != stationId && (!forCorporation || readNpcCorporationOffice is null ||
+            await readNpcCorporationOffice(ownerId, stationId, cancellationToken) is not { } office || !office.Contains(container.LocationId)))
             return [];
 
         if (forCorporation)
@@ -417,7 +430,9 @@ public sealed partial class InvBrokerService(
             var sameDivision = flagId <= 0 || container.Flag == flagId
                 || container.Flag == 4 && flagId == 115 || container.Flag == 115 && flagId == 4;
             if (!flagAllowed || !selectedFlagAllowed || !sameDivision
-                || !await CanAccessCorporationItemAsync(session, container, CorporationHangarOperation.Query, cancellationToken))
+                || !(container.LocationId == stationId
+                    ? await CanAccessCorporationItemAsync(session, container, CorporationHangarOperation.Query, cancellationToken)
+                    : await CorporationAccessAsync(character, ownerId, stationId, container.Flag, CorporationHangarOperation.Query, cancellationToken)))
                 return [];
         }
         else if (container.Flag != 4)
@@ -1998,7 +2013,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     }
 
     private ItemRow DogmaRow(Item item) =>
-        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, statics.Type(item.TypeId)?.GroupId ?? 0, statics.Type(item.TypeId)?.CategoryId ?? 0);
+        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.QuantityForClient(), statics.Type(item.TypeId)?.GroupId ?? 0, statics.Type(item.TypeId)?.CategoryId ?? 0);
 
     // ── binding by the inventory's own name ──────────────────────────────────
 

@@ -44,15 +44,21 @@ public sealed partial class InvBrokerService
                 allowed.Add(division);
         }
         if (allowed.Count == 0) return [];
-        var contents = (await items.InLocationAsync(office.StationId, office.CorporationId, token))
-            .Concat(await items.InLocationAsync(office.ItemId, office.CorporationId, token))
-            .Concat(await items.InLocationAsync(office.OfficeId, office.CorporationId, token));
+        var contents = await OfficeItemsAsync(office, token);
         var rows = await RowsAsync(contents.Where(item => allowed.Contains(item.Flag))
             .Select(item => item with { LocationId = office.OfficeId }), token);
         if (subscribe)
             foreach (var flag in allowed)
                 context.CorporationHangarFlags.TryAdd(flag, 0);
         return rows;
+    }
+
+    private async Task<List<Item>> OfficeItemsAsync(NpcCorporationOffice office, CancellationToken token)
+    {
+        var contents = new List<Item>();
+        foreach (var root in new[] { office.StationId, office.ItemId, office.OfficeId }.Distinct())
+            contents.AddRange(await items.InLocationAsync(root, office.CorporationId, token));
+        return contents;
     }
 
     private async ValueTask<NpcCorporationOffice> RequireOfficeDestinationAsync(Context context, ServiceCall call, int? flag)

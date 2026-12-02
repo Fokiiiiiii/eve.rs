@@ -55,8 +55,13 @@ public sealed partial class HostServerTests
             var scheduler = new Eve.Scheduler.DurableScheduler(source, () => nowMs, schema: schedulerSchema);
             var events = new Eve.Events.EventBus(source, scheduler, schema: eventsSchema);
             var expiryJobs = new ContractExpiryJobs(source, items, wallets, scheduler, contractsSchema, events);
+            await using (var catalog = source.CreateCommand($"""
+                CREATE TABLE {contractsSchema}.types (ord bigint, key text PRIMARY KEY, doc jsonb NOT NULL);
+                INSERT INTO {contractsSchema}.types VALUES (1, '34', jsonb_build_object('groupID', 18, 'volume', 0.01));
+                """))
+                await catalog.ExecuteNonQueryAsync();
             var writer = new PersistenceContractWriteModel(source, items, wallets, () => nowMs,
-                contractsSchema, expiryJobs, events);
+                contractsSchema, expiryJobs, events, sdeSchema: contractsSchema);
             StartContractHost(writer, characterIdForAccount: accountId => accountId,
                 contractSkillLevel: (_, _, _) => ValueTask.FromResult(0));
             var front = await Handshaken(await ConnectAsync());

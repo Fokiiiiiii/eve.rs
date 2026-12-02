@@ -1079,9 +1079,9 @@ public sealed partial class ContractProxyService(
         ]);
         var items = new PyList(contract.Items.Select(item => (PyValue)new PyPackedRow(ContractDetailItemDescriptor, [
             new PyInt(contract.ContractId), new PyLong(item.ItemId), new PyLong(item.Quantity), new PyInt(item.TypeId),
-            item.InCrate ? PyBool.True : PyBool.False, new PyLong(0), new PyInt(item.TimeEfficiency),
+            item.InCrate ? PyBool.True : PyBool.False, new PyLong(item.ParentId), new PyInt(item.TimeEfficiency),
             new PyInt(item.MaterialEfficiency), item.BlueprintCopy ? PyBool.True : PyBool.False,
-            new PyInt(item.BlueprintRuns ?? 0), Eve.Services.Py.Number(0), new PyInt(item.InCrate ? 0 : HangarFlag),
+            new PyInt(item.BlueprintRuns ?? 0), Eve.Services.Py.Number(0), new PyInt(item.InCrate ? item.Flag : HangarFlag),
             new PyLong(item.InCrate ? item.ItemId : item.TypeId),
         ])).ToArray());
         var bids = new PyList(contract.Bids.OrderByDescending(bid => bid.Amount)

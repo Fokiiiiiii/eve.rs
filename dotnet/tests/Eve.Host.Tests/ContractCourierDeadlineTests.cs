@@ -10,7 +10,7 @@ namespace Eve.Host.Tests;
 public sealed class ContractCourierDeadlineTests
 {
     [Fact]
-    public async Task Accepted_courier_fails_at_its_delivery_deadline_and_forfeits_collateral()
+    public async Task Remote_acceptance_keeps_package_at_pickup_and_overdue_collateral_until_issuer_fails()
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
@@ -91,16 +91,28 @@ public sealed class ContractCourierDeadlineTests
                 await transaction.CommitAsync();
             }
 
-            var writer = new PersistenceContractWriteModel(source, items, wallets, () => nowMs,
-                contractsSchema, expiryJobs, events);
-            await writer.AcceptContractAsync(contractId, acceptorId, 301, 0, false, 1000, 3001, CancellationToken.None);
+            await using (var catalog = source.CreateCommand($"""
+                CREATE TABLE {contractsSchema}.types (key text PRIMARY KEY, doc jsonb NOT NULL);
+                INSERT INTO {contractsSchema}.types VALUES ('34', jsonb_build_object('groupID', 18, 'volume', 1.25));
+                """))
+                await catalog.ExecuteNonQueryAsync();
+            var clockMs = nowMs;
+            var writer = new PersistenceContractWriteModel(source, items, wallets, () => clockMs,
+                contractsSchema, expiryJobs, events, sdeSchema: contractsSchema);
+            Assert.Equal(0, await writer.UpgradeActiveManifestsAsync(default));
+            Assert.Equal(-250L, (await items.GetAsync(wrapId, default))!.Quantity);
+            await writer.AcceptContractAsync(contractId, acceptorId, 301, 0, false, 1000, 3002, CancellationToken.None);
+            Assert.Equal(3001L, (await items.GetAsync(wrapId, CancellationToken.None))!.LocationId);
             Assert.Equal(95_000m, await wallets.AccountBalanceAsync(new WalletAccount(acceptorId), CancellationToken.None));
             Assert.False(await expiryJobs.SettleExpiredAsync(contractId, nowMs + (long)TimeSpan.FromHours(23).TotalMilliseconds,
                 CancellationToken.None));
             Assert.Equal(95_000m, await wallets.AccountBalanceAsync(new WalletAccount(acceptorId), CancellationToken.None));
 
-            Assert.True(await expiryJobs.SettleExpiredAsync(contractId, nowMs + (long)TimeSpan.FromDays(1).TotalMilliseconds + 1,
-                CancellationToken.None));
+            clockMs += (long)TimeSpan.FromDays(1).TotalMilliseconds + 1;
+            Assert.False(await expiryJobs.SettleExpiredAsync(contractId, clockMs, CancellationToken.None));
+            Assert.Equal(100_000m, await wallets.AccountBalanceAsync(new WalletAccount(issuerId), CancellationToken.None));
+            Assert.NotNull(await items.GetAsync(wrapId, CancellationToken.None));
+            Assert.True(await writer.CompleteContractAsync(contractId, 7, issuerId, 200, 0, 3001, false, CancellationToken.None));
 
             await using (var contract = source.CreateCommand(
                 $"SELECT status, collateral_escrow, reward_escrow, plastic_wrap_item_id FROM {contractsSchema}.contract_records WHERE contract_id=$1"))
@@ -130,7 +142,7 @@ public sealed class ContractCourierDeadlineTests
             await using var noticeRows = await notifications.ExecuteReaderAsync();
             Assert.True(await noticeRows.ReadAsync());
             Assert.Equal("OnContractFailed", noticeRows.GetString(0));
-            Assert.Equal(2L, noticeRows.GetInt64(1));
+            Assert.Equal(1L, noticeRows.GetInt64(1));
             Assert.False(await noticeRows.ReadAsync());
         }
         finally

@@ -50,7 +50,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
     public const double SecurityStatus = 0;
 
     public static ItemRow RowOf(Eve.Inventory.Item item, TypeDef? type) =>
-        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.QuantityForClient(), type?.GroupId ?? 0, type?.CategoryId ?? 0);
 
     private ItemRow CharacterRow(ShipSnapshot s) =>
         new(s.Character.Id, s.Character.TypeId, s.Character.Id, s.Ship.Id, ShipSnapshot.PilotFlag, -1, CharacterGroup, CharacterCategory);

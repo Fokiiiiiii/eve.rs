@@ -141,7 +141,7 @@ internal static class HostComposition
             var inventorySchema = Env("EVE_INVENTORY_SCHEMA", PgItemStore.DefaultSchema);
             await Eve.Host.Persistence.PersistenceContractReadModel.MigrateAsync(source, contractSchema);
             contractReadModel = new Eve.Host.Persistence.PersistenceContractReadModel(source, contractSchema,
-                Eve.Sde.SdeReader.DefaultSchema, inventorySchema);
+                Eve.Sde.SdeReader.DefaultSchema, inventorySchema, Env("EVE_STRUCTURES_SCHEMA", Eve.Structures.StructureStore.DefaultSchema));
             var contractItems = new PgItemStore(source, inventorySchema);
             var contractWallets = raffleWalletTransactions = new WalletTransactions(source, Env("EVE_WALLET_SCHEMA", PgWalletStore.DefaultSchema));
             raffleProxyStore = new Eve.Host.Persistence.RaffleProxyStore(source, contractItems, contractWallets, options.HyperNetPlexPriceOverride, Env("EVE_RAFFLE_SCHEMA", "raffle"), Eve.Sde.SdeReader.DefaultSchema,
@@ -193,8 +193,11 @@ internal static class HostComposition
             var contractExpiryJobs = new Eve.Host.Persistence.ContractExpiryJobs(source, contractItems, contractWallets,
                 foundations.Scheduler, contractSchema, foundations.Events);
             contractExpiryJobs.Register();
-            contractWriteModel = new Eve.Host.Persistence.PersistenceContractWriteModel(source, contractItems, contractWallets,
-                clock, contractSchema, contractExpiryJobs, foundations.Events);
+            var contractWriter = new Eve.Host.Persistence.PersistenceContractWriteModel(source, contractItems, contractWallets,
+                clock, contractSchema, contractExpiryJobs, foundations.Events,
+                new Eve.Corporations.CorporationOfficeStore(source, Env("EVE_CORPORATIONS_SCHEMA", Eve.Corporations.CorporationStore.DefaultSchema)),
+                hangarAccess: HostInventoryServiceFactory.HangarAccessOf(contractCorporations));
+            contractWriteModel = contractWriter;
             legacy = await LegacyGameStoreComposition.OpenAsync(source, foundations.Events);
             var notices = new PublicGateway.NoticeHub();
             Eve.FactionWarfare.FwService? factionWarfare = null;
@@ -226,6 +229,9 @@ internal static class HostComposition
                 using var metadata = File.OpenText(Path.Combine(simulationSdeDirectory, "_sde.jsonl"));
                 await VerifySimulationSdeBuildAsync(clientBuild, metadata);
             }
+            var unresolved = await contractWriter.UpgradeActiveManifestsAsync(CancellationToken.None);
+            if (unresolved > 0)
+                Console.Error.WriteLine($"eve-host: {unresolved} active contract manifests could not be reconciled with escrow inventory");
             foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild))
                 gateway[name] = handler;
             var warfare = factionWarfare ?? throw new InvalidOperationException("The public gateway needs the faction warfare service.");

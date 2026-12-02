@@ -60,12 +60,12 @@ public sealed class ContractFeesCalculatorTests
     }
 
     [Fact]
-    public void Extra_expiry_day_applies_broker_percentage_and_multiplier()
+    public void Three_day_listing_applies_duration_once_to_the_charge()
     {
-        var fees = ContractFeesCalculator.Calculate(1, 0, 10_000_000m, 0m, 2880, 0, 0, 1m);
+        var fees = ContractFeesCalculator.Calculate(1, 0, 100_000_000m, 0m, 4320, 0, 0, 1m);
 
-        Assert.Equal(0.0045m, fees.BrokerFeeRate);
-        Assert.Equal(47_250L, fees.BrokerFee);
+        Assert.Equal(0.005m, fees.BrokerFeeRate);
+        Assert.Equal(440_000L, fees.BrokerFee);
     }
 
     [Theory]

@@ -317,7 +317,8 @@ internal sealed partial class CharacterServicesComposition
             async (corporationId, ct) =>
                 (await corporations.MembersAsync(corporationId, ct)).Select(member => member.CharacterId).ToArray(),
             async (allianceId, ct) =>
-                (await corporations.AllianceMembersAsync(allianceId, ct)).Select(member => member.CorporationId).ToArray());
+                (await corporations.AllianceMembersAsync(allianceId, ct)).Select(member => member.CorporationId).ToArray(),
+            corporations.AllianceMembersByCharacterIdsAsync);
 
         mailSendWriter = new PersistenceMailSendHostAdapter(
             table => mailCache.Read(table, null).Data as JsonObject ?? new JsonObject(),

@@ -64,6 +64,22 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
         return rows;
     }
 
+    public async Task<IReadOnlyList<long>> AllianceMembersByCharacterIdsAsync(
+        long allianceId, long[] characterIds, CancellationToken token = default)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT m.character_id FROM {_schema}.members m
+            JOIN {_schema}.alliance_members a ON a.corporation_id = m.corporation_id
+            WHERE a.alliance_id = $1 AND m.character_id = ANY($2)
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = allianceId });
+        command.Parameters.Add(new NpgsqlParameter { Value = characterIds });
+        var members = new List<long>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) members.Add(reader.GetInt64(0));
+        return members;
+    }
+
     public Task<Alliance> CreateAllianceAsync(long founder, NewAlliance input, string operationKey, CancellationToken token = default) =>
         CreateAllianceCoreAsync(founder, input, operationKey, null, token);
 

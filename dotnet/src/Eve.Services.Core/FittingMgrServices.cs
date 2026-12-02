@@ -219,7 +219,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
         {
             return;
         }
-        var corporationId = call.Session.GetInt("corpid") ?? 0;
+        var corporationId = scope == FittingOwnerScope.Corporation ? owner : call.Session.GetInt("corpid") ?? 0;
         if (!await host.HasFittingManagerRoleAsync(call.Session.CharacterId ?? 0, corporationId, call.Cancellation))
         {
             throw Refusal("FITTING_MANAGER_ROLE_REQUIRED");

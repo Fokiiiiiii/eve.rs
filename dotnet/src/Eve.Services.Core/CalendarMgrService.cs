@@ -376,7 +376,19 @@ public sealed partial class CalendarMgrService
             var row = Py.KeyVal([.. CalendarWire.EventRow(calendarEvent).Entries, new(new PyStr("flag"), ownerId)]);
             responder.SendNotification("OnEventResponseByExternal", "clientID", eventId, row, new PyInt(response));
         }
-        var viewers = await ListViewerCharacterIdsAsync(calendarEvent, call.Cancellation);
+        IReadOnlyCollection<long> viewers;
+        if (calendarEvent.Tag == CalendarTags.Alliance)
+        {
+            var candidates = _sessions.All()
+                .Where(session => session.ClientId > 0).Select(session => session.CharacterId.GetValueOrDefault())
+                .Where(id => id > 0 && id != responderId).ToArray();
+            if (candidates.Length == 0 || _audience is null) return;
+            viewers = await _audience.FilterAllianceMembersAsync(calendarEvent.OwnerId, candidates, call.Cancellation);
+        }
+        else
+        {
+            viewers = await ListViewerCharacterIdsAsync(calendarEvent, call.Cancellation);
+        }
         foreach (var id in viewers.Distinct())
         {
             if (id != responderId && _sessions.Of(id) is { ClientId: > 0 } viewer)

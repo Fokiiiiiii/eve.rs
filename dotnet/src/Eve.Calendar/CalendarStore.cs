@@ -92,6 +92,9 @@ public interface ICalendarStore
 /// <summary>Supplies live corporation or alliance member IDs for the calendar's participant rowset.</summary>
 public interface ICalendarAudienceReader
 {
+    Task<IReadOnlyList<long>> FilterAllianceMembersAsync(
+        long allianceId, long[] characterIds, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<long>> GetMemberCharacterIdsAsync(
         short eventTag, long ownerId, CancellationToken cancellationToken = default);
 }

@@ -2,6 +2,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
+using Npgsql;
 
 namespace Eve.Bookmarks.Tests;
 
@@ -92,10 +93,45 @@ public sealed class AccessGroupBookmarkMgrTests
         Assert.Equal(3, answer.Items.Count);
         var folders = Assert.IsType<PyList>(answer.Items[0]);
         var folder = Assert.IsType<PyObject>(Assert.Single(folders.Items));
-        var excessiveIds = new PyList(Enumerable.Range(1, 501).Select(id => (PyValue)new PyLong(id)).ToArray());
+        var excessiveIds = new PyList(Enumerable.Range(1, BookmarkRules.MaxBookmarksInPersonalFolder + 1).Select(id => (PyValue)new PyLong(id)).ToArray());
         var limitError = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await Call(service, session, "DeleteBookmarks", new PyInt(0), excessiveIds));
         Assert.Equal("BOOKMARK_BULK_LIMIT_EXCEEDED", limitError.Error.UserErrorMessage);
+    }
+
+    [PgFact]
+    public async Task Personal_folder_selections_above_500_can_be_copied_deleted_and_moved()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var service = Service(rig, _ => null);
+        var session = Session();
+        var source = new PyLong(await DefaultFolderAsync(rig));
+        var destination = new PyLong((await rig.Store.AddFolderAsync(CharacterId, true, "Copies", "")).Folder.FolderId);
+        await using var fill = rig.Source.CreateCommand($"""
+            INSERT INTO {rig.Schema}.bookmarks(bookmark_id,folder_id,item_id,type_id,location_id,memo,note,creator_id,created_ms)
+            SELECT nextval('{rig.Schema}.bookmark_ids'), $1, 60000001, 1529, 30000142, 'b', '', $2, 0
+            FROM generate_series(1, {BookmarkRules.MaxBookmarksInPersonalFolder}) RETURNING bookmark_id
+            """);
+        fill.Parameters.Add(new NpgsqlParameter { Value = source.Value });
+        fill.Parameters.Add(new NpgsqlParameter { Value = CharacterId });
+        var ids = new List<PyValue>();
+        await using (var rows = await fill.ExecuteReaderAsync())
+            while (await rows.ReadAsync()) ids.Add(new PyLong(rows.GetInt64(0)));
+
+        static PyObjectEx Selection(IReadOnlyList<PyValue> selected) => new(ObjectExKind.Ex1,
+            Py.Tuple(new PyToken("__builtin__.set"), Py.Tuple(new PyList(selected))), [], []);
+        var copy = Assert.IsType<PyList>(await Call(service, session, "CopyBookmarksToFolderAndSubfolder",
+            source, destination, PyNone.Instance, Selection(ids.Take(501).ToArray())));
+        var copies = Assert.IsType<PyDict>(copy.Items[0]).Entries.Select(pair => pair.Key).ToArray();
+        Assert.Equal(501, copies.Length);
+        var removed = Assert.IsType<PyList>(await Call(service, session, "DeleteBookmarks", source, Selection(ids)));
+        Assert.Equal(BookmarkRules.MaxBookmarksInPersonalFolder, removed.Items.Count);
+        var moved = Assert.IsType<PyList>(await Call(service, session, "MoveBookmarksToFolderAndSubfolder",
+            destination, source, PyNone.Instance, Selection(copies)));
+        Assert.Equal(501, Assert.IsType<PyList>(moved.Items[0]).Items.Count);
+        var remaining = (await rig.Reopen().ActiveAsync(CharacterId)).Bookmarks;
+        Assert.Equal(501, remaining.Count);
+        Assert.All(remaining, bookmark => Assert.Equal(source.Value, bookmark.FolderId));
     }
 
     [PgFact]

@@ -434,11 +434,54 @@ public class CalendarMgrServiceTests
         return checked((short)status.Value);
     }
 
+    [Fact]
+    public async Task Alliance_response_filters_online_viewers_by_current_membership_without_loading_the_roster()
+    {
+        var sessions = new CharacterSessions();
+        var responder = Session();
+        var viewer = Session(OtherCharacterId, allianceId: 0);
+        var outsider = Session(OtherCharacterId + 1);
+        var audience = new FakeCalendarAudienceReader();
+        var store = new FakeCalendarStore();
+        var meeting = Event(104, AllianceId, CalendarTags.Alliance, FutureFileTime(), "Meeting");
+        store.Events.Add(meeting);
+        var manager = new CalendarMgrService(store, audience, sessions,
+            readCurrentGroups: (_, _) => ValueTask.FromResult((CorporationId, AllianceId)));
+        ServiceCall Respond(short status) => Request("SendEventResponse", responder, new PyLong(meeting.EventId),
+            new PyLong(AllianceId), new PyInt(status));
+        sessions.Enter(CharacterId, responder);
+        await manager.SendEventResponse(Respond(CalendarResponseStates.Maybe));
+        Assert.Empty(audience.FilterCalls);
+
+        sessions.Enter(OtherCharacterId, viewer);
+        sessions.Enter(OtherCharacterId + 1, outsider);
+        await manager.SendEventResponse(Respond(CalendarResponseStates.Accepted));
+        Assert.Equal(new[] { OtherCharacterId, OtherCharacterId + 1 }, Assert.Single(audience.FilterCalls).Order());
+        Assert.Equal(0, audience.RosterReads);
+        Assert.Equal(CalendarResponseStates.Accepted, ResponseStatus(store, meeting.EventId, CharacterId));
+        var packet = Assert.IsType<PyObject>(Assert.Single(Assert.IsType<Sink>(viewer.Sink).Packets));
+        Assert.Equal(ClientCallRequest.ClassName, JsSemantics.StringValue(packet.Name));
+        Assert.Empty(Assert.IsType<Sink>(outsider.Sink).Packets);
+        Assert.Empty(Assert.IsType<Sink>(responder.Sink).Packets);
+    }
+
     private sealed class FakeCalendarAudienceReader : ICalendarAudienceReader
     {
+        public List<long[]> FilterCalls { get; } = [];
+        public int RosterReads { get; private set; }
+
+        public Task<IReadOnlyList<long>> FilterAllianceMembersAsync(long allianceId, long[] characterIds, CancellationToken cancellationToken)
+        {
+            Assert.Equal(AllianceId, allianceId);
+            FilterCalls.Add(characterIds);
+            return Task.FromResult<IReadOnlyList<long>>(characterIds.Intersect([CharacterId, OtherCharacterId]).ToArray());
+        }
+
         public Task<IReadOnlyList<long>> GetMemberCharacterIdsAsync(
-            short eventTag, long ownerId, CancellationToken cancellationToken = default) =>
-            eventTag switch
+            short eventTag, long ownerId, CancellationToken cancellationToken = default)
+        {
+            RosterReads++;
+            return eventTag switch
             {
                 CalendarTags.Corporation when ownerId == CorporationId =>
                     Task.FromResult<IReadOnlyList<long>>([CharacterId, OtherCharacterId]),
@@ -446,6 +489,7 @@ public class CalendarMgrServiceTests
                     Task.FromResult<IReadOnlyList<long>>([CharacterId, OtherCharacterId]),
                 _ => Task.FromResult<IReadOnlyList<long>>([]),
             };
+        }
     }
 
     private sealed class FakeCalendarStore : ICalendarStore

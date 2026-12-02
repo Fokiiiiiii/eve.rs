@@ -37,9 +37,14 @@ namespace Eve.Host;
 
 public sealed class PersistenceCalendarAudienceReader(
     Func<long, CancellationToken, Task<IReadOnlyList<long>>> characterIdsForCorporation,
-    Func<long, CancellationToken, Task<IReadOnlyList<long>>> corporationIdsForAlliance)
+    Func<long, CancellationToken, Task<IReadOnlyList<long>>> corporationIdsForAlliance,
+    Func<long, long[], CancellationToken, Task<IReadOnlyList<long>>> filterAllianceMembers)
     : Eve.Calendar.ICalendarAudienceReader
 {
+    public Task<IReadOnlyList<long>> FilterAllianceMembersAsync(
+        long allianceId, long[] characterIds, CancellationToken cancellationToken) =>
+        filterAllianceMembers(allianceId, characterIds, cancellationToken);
+
     public async Task<IReadOnlyList<long>> GetMemberCharacterIdsAsync(
         short eventTag,
         long ownerId,

@@ -2004,6 +2004,9 @@ public partial class HostServerTests : IAsyncLifetime
 
     private sealed class TestCalendarAudienceReader : Eve.Calendar.ICalendarAudienceReader
     {
+        public Task<IReadOnlyList<long>> FilterAllianceMembersAsync(long allianceId, long[] characterIds, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<long>>([]);
+
         public System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<long>> GetMemberCharacterIdsAsync(
             short eventTag, long ownerId, System.Threading.CancellationToken cancellationToken = default) =>
             System.Threading.Tasks.Task.FromResult<System.Collections.Generic.IReadOnlyList<long>>([]);
@@ -5210,7 +5213,8 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         };
         var reader = new PersistenceCalendarAudienceReader(
             (ownerId, _) => Task.FromResult(corporationMembers.GetValueOrDefault(ownerId, [])),
-            (ownerId, _) => Task.FromResult(allianceCorporations.GetValueOrDefault(ownerId, [])));
+            (ownerId, _) => Task.FromResult(allianceCorporations.GetValueOrDefault(ownerId, [])),
+            (_, _, _) => throw new InvalidOperationException("Listing participants does not filter online members."));
 
         Assert.Equal(new long[] { 90000041, 90000042 },
             await reader.GetMemberCharacterIdsAsync(Eve.Calendar.CalendarTags.Corporation, corporationId));

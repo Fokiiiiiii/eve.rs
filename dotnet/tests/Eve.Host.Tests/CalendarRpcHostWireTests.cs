@@ -507,6 +507,9 @@ public partial class HostServerTests
 
     private sealed class WireCalendarAudience(params long[] memberIds) : ICalendarAudienceReader
     {
+        public Task<IReadOnlyList<long>> FilterAllianceMembersAsync(long allianceId, long[] characterIds, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<long>>(memberIds.Intersect(characterIds).ToArray());
+
         public Task<IReadOnlyList<long>> GetMemberCharacterIdsAsync(
             short eventTag, long ownerId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<long>>(memberIds);

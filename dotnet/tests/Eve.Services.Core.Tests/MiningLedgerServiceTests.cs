@@ -55,7 +55,7 @@ public sealed class MiningLedgerServiceTests
                 "solarSystemID": 30000142, "typeID": 17476, "quantity": 30, "quantityWasted": 1, "quantityCritical": 0,
                 "shipTypeID": 543, "moduleTypeID": 18722, "observerItemID": 100, "yieldKind": "ore",
                 "observerVisibleAfter": "134100000000000001" },
-              { "entryID": 5, "eventDate": "134100000000000001", "characterID": 90000001, "corporationID": 98000001,
+              { "entryID": 5, "eventDate": "134100000000000001", "characterID": 90000001, "corporationID": 98000002,
                 "solarSystemID": 30000142, "typeID": 17476, "quantity": 50, "quantityWasted": 0, "quantityCritical": 0,
                 "shipTypeID": 543, "moduleTypeID": 18722, "observerItemID": 100, "yieldKind": "ice",
                 "observerVisibleAfter": "134100000000000001" },
@@ -137,6 +137,28 @@ public sealed class MiningLedgerServiceTests
     }
 
     [Fact]
+    public async Task Observer_headers_use_current_structure_names_after_a_rename_and_fall_back_for_missing_names()
+    {
+        await using var ledger = await Ledger.CreateAsync(ObserverFixture);
+        var service = CorpService(ledger.Reads, Accountant);
+        async Task<PyList> Headers() => Assert.IsType<PyList>(await service.CallAsync(Request("GetObserversWithMiningEvents")));
+
+        await using var setup = ledger.Source.CreateCommand($"""
+            UPDATE {ledger.SpaceSchema}.mining_ledger_observers SET item_name = '' WHERE item_id = 100;
+            INSERT INTO {ledger.StructuresSchema}.structures (structure_id, type_id, solar_system_id, name)
+            VALUES (100, 35835, 30000142, 'Aardvark refinery')
+            """);
+        await setup.ExecuteNonQueryAsync();
+        Assert.Equal(new PyWString("Aardvark refinery"), Field((await Headers()).Items[0], "itemName"));
+        await using var rename = ledger.Source.CreateCommand($"UPDATE {ledger.StructuresSchema}.structures SET name = 'South refinery' WHERE structure_id = 100");
+        await rename.ExecuteNonQueryAsync();
+        Assert.Equal(new PyWString("South refinery"), Field((await Headers()).Items[1], "itemName"));
+        await using var clear = ledger.Source.CreateCommand($"UPDATE {ledger.StructuresSchema}.structures SET name = '' WHERE structure_id = 100");
+        await clear.ExecuteNonQueryAsync();
+        Assert.Equal(new PyWString("Observer 100"), Field((await Headers()).Items[1], "itemName"));
+    }
+
+    [Fact]
     public async Task Corporation_observer_access_uses_current_persisted_roles_not_cached_session_roles()
     {
         await using var ledger = await Ledger.CreateAsync(ObserverFixture);
@@ -162,6 +184,7 @@ public sealed class MiningLedgerServiceTests
 
         Assert.Equal(2, result.Items.Count);
         Assert.Equal(new PyLong(5), Field(result.Items[0], "entryID"));
+        Assert.Equal(new PyLong(98000002), Field(result.Items[0], "corporationID"));
         Assert.Equal(new PyLong(1), Field(result.Items[1], "entryID"));
         Assert.Equal(new PyLong(100), Field(result.Items[0], "observerItemID"));
         Assert.Equal(new PyWString("ice"), Field(result.Items[0], "yieldKind"));
@@ -174,7 +197,8 @@ public sealed class MiningLedgerServiceTests
         var service = CorpService(ledger.Reads, Accountant);
 
         var missing = Assert.IsType<PyList>(await service.CallAsync(Request("GetObserverLedger", args: [new PyInt(0)], corporationId: CorporationId, role: Accountant)));
-        var foreign = Assert.IsType<PyList>(await service.CallAsync(Request("GetObserverLedger", args: [new PyInt(100)], corporationId: 98000002, role: Accountant)));
+        var foreignAccountant = new CorpMiningLedgerService(ledger.Reads, (_, _, _) => ValueTask.FromResult(true), () => Now);
+        var foreign = Assert.IsType<PyList>(await foreignAccountant.CallAsync(Request("GetObserverLedger", args: [new PyInt(100)], corporationId: 98000002, role: Accountant)));
         var unknown = await service.CallAsync(Request("InventLedgerEntry", corporationId: CorporationId, role: Accountant));
 
         Assert.Empty(missing.Items);
@@ -191,11 +215,17 @@ public sealed class MiningLedgerServiceTests
     private sealed class Ledger : IAsyncDisposable
     {
         private readonly string _schema = "ml_" + Guid.NewGuid().ToString("N")[..12];
+        public string SpaceSchema => _schema;
+        public string StructuresSchema => _schema + "_structures";
 
         private Ledger(NpgsqlDataSource source)
         {
             Source = source;
-            Reads = MiningLedgerQueries.Register(new Eve.ReadSide.ReadSide(source, new Dictionary<string, string> { [MiningLedgerQueries.SpaceSchema] = _schema }));
+            Reads = MiningLedgerQueries.Register(new Eve.ReadSide.ReadSide(source, new Dictionary<string, string>
+            {
+                [MiningLedgerQueries.SpaceSchema] = _schema,
+                [MiningLedgerQueries.StructuresSchema] = StructuresSchema,
+            }));
         }
 
         public NpgsqlDataSource Source { get; }
@@ -208,6 +238,7 @@ public sealed class MiningLedgerServiceTests
             Assert.False(string.IsNullOrWhiteSpace(connectionString));
             var ledger = new Ledger(NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(connectionString!)));
             await PgSpaceItemStore.MigrateAsync(ledger.Source, ledger._schema);
+            await Eve.Structures.StructureStore.MigrateAsync(ledger.Source, ledger.StructuresSchema);
             await using var connection = await ledger.Source.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             await MiningLedgerStore.ImportAsync(connection, transaction, ledger._schema, JsonNode.Parse(fixture)!.AsObject(), Now);
@@ -217,7 +248,7 @@ public sealed class MiningLedgerServiceTests
 
         public async ValueTask DisposeAsync()
         {
-            await using (var command = Source.CreateCommand($"DROP SCHEMA IF EXISTS {_schema} CASCADE"))
+            await using (var command = Source.CreateCommand($"DROP SCHEMA IF EXISTS {_schema}, {StructuresSchema} CASCADE"))
             {
                 await command.ExecuteNonQueryAsync();
             }

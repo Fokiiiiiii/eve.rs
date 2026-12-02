@@ -72,16 +72,14 @@ public partial class HostServerTests
 
         var initialBadges = Assert.IsType<PyList>(await Call("activityMgr", "GetActivityBadgeStatuses"));
         Assert.Empty(initialBadges.Items);
-        Assert.Equal(["OnSystemActivityUpdated"], notifications);
-        notifications.Clear();
+        Assert.Empty(notifications);
 
         Assert.Equal(PyBool.True, await Call("activityMgr", "ActivitySeen", new PyInt(42)));
         Assert.Equal(PyBool.True, await Call("activityMgr", "ActivitySeen", new PyLong(4_294_967_297)));
         Assert.Equal(PyBool.False, await Call("activityMgr", "ActivitySeen", new PyInt(0)));
         var badges = Assert.IsType<PyList>(await Call("activityMgr", "GetActivityBadgeStatuses"));
         Assert.Equal(new PyList([new PyInt(42), new PyLong(4_294_967_297)]), badges);
-        Assert.Equal(["OnSystemActivityUpdated"], notifications);
-        notifications.Clear();
+        Assert.Empty(notifications);
 
         Assert.Equal(new PyInt(1), await Call("activityMgr", "GetActivitiesPopState"));
         Assert.Equal(PyBool.True, await Call("activityMgr", "SetActivitiesPopState", new PyInt(0)));

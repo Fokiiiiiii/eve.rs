@@ -462,22 +462,27 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         long serviceId,
         CancellationToken cancellationToken)
     {
-        if (!await CharacterHasServiceAsync(characterId, structureId, serviceId, cancellationToken))
+        if (SettingIdForService(serviceId) is null)
+            return PyNone.Instance;
+        var context = await ReadStructureSettingsContextAsync(characterId, structureId, cancellationToken);
+        return ServiceValue(context, serviceId);
+    }
+
+    internal static PyValue ServiceValue(StructureSettingsContext? context, long serviceId)
+    {
+        if (context is not { } current || !HasService(current, serviceId))
             return PyNone.Instance;
 
         var settingId = SettingIdForService(serviceId);
         if (settingId is not > 0)
             return PyBool.True;
 
-        var context = await ReadStructureSettingsContextAsync(characterId, structureId, cancellationToken);
-        if (context is null)
-            return PyNone.Instance;
-        var settings = context.Value.Profile["settingsBySettingID"] as JsonObject;
+        var settings = current.Profile["settingsBySettingID"] as JsonObject;
         var settingGroups = settings?[settingId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonArray;
         if (settingGroups is not { Count: > 0 })
             return PyBool.True;
 
-        var access = (context.Value.CharacterId, context.Value.Affiliation);
+        var access = (current.CharacterId, current.Affiliation);
         var bestRank = 0;
         JsonNode? resolvedValue = null;
         foreach (var node in settingGroups)
@@ -488,9 +493,9 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             if (groupId < 0)
                 continue;
             var rank = groupId == 0
-                ? context.Value.OwnerCorporationId > 0 &&
-                    context.Value.Affiliation.Corporation == context.Value.OwnerCorporationId ? 1 : 0
-                : AccessGroupMatchRank(groupId, access, context.Value.AccessGroupState);
+                ? current.OwnerCorporationId > 0 &&
+                    current.Affiliation.Corporation == current.OwnerCorporationId ? 1 : 0
+                : AccessGroupMatchRank(groupId, access, current.AccessGroupState);
             if (rank > bestRank)
             {
                 bestRank = rank;
@@ -507,15 +512,19 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         long serviceId,
         CancellationToken cancellationToken)
     {
-        if (serviceId <= 0 || serviceId > 9_007_199_254_740_991L)
+        if (SettingIdForService(serviceId) is null)
             return false;
+        var context = await ReadStructureSettingsContextAsync(characterId, structureId, cancellationToken);
+        return context is { } access && HasService(access, serviceId);
+    }
+
+    private static bool HasService(StructureSettingsContext access, long serviceId)
+    {
         var settingId = SettingIdForService(serviceId);
         if (settingId is null)
             return false;
 
-        var context = await ReadStructureSettingsContextAsync(characterId, structureId, cancellationToken);
-        return context is { } access &&
-            ProfileSettingAllows(
+        return ProfileSettingAllows(
                 access.Structure,
                 access.OwnerCorporationId,
                 (access.CharacterId, access.Affiliation),

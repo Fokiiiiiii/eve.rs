@@ -233,6 +233,8 @@ public sealed class MoonFieldTests
         var typeSummaries = await new SdeReader(rig.Source).ReadTypeSummariesAsync();
         var minerTypeId = Assert.Single(typeSummaries, type => type.Published && type.Name == "Mining Drone I").TypeId;
         var flying = await DroneHostTests.FlyingWithADroneAsync(rig, droneTypeId: minerTypeId, solarSystemId: fixture.Moon.SolarSystemId);
+        var minerCorporationId = fixture.OwnerCorporationId + 1;
+        flying.Session.Set("corporationID", new PyLong(minerCorporationId));
         await DroneHostTests.LaunchAsync(flying);
         var target = rocks[0];
         await using (var depletionConnection = await rig.Source.OpenConnectionAsync())
@@ -295,7 +297,7 @@ public sealed class MoonFieldTests
         Assert.True(await reader.ReadAsync());
         Assert.Equal(fixture.StructureId, reader.GetInt64(0));
         Assert.Equal(flying.Character, reader.GetInt64(1));
-        Assert.Equal(fixture.OwnerCorporationId, reader.GetInt64(2));
+        Assert.Equal(minerCorporationId, reader.GetInt64(2));
         Assert.Equal(fixture.Moon.SolarSystemId, reader.GetInt64(3));
         Assert.Equal(MiningLedgerStore.FileTimeOf(rig.Now), reader.GetInt64(4));
         Assert.Equal((long)targetTypeId, reader.GetInt64(5));

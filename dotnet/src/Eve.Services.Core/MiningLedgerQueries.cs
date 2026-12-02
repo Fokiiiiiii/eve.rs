@@ -14,6 +14,7 @@ public static class MiningLedgerQueries
 
     /// <summary>The schema name the queries expect in the read side's map.</summary>
     public const string SpaceSchema = "space";
+    public const string StructuresSchema = "structures";
 
     private static readonly Column[] EntryColumns =
     [
@@ -36,10 +37,13 @@ public static class MiningLedgerQueries
     private static readonly Column[] ObserverColumns =
     [
         Column.Of("itemID", ColumnType.Long, "item_id"),
-        Column.Of("solarSystemID", ColumnType.Long, "solar_system_id"),
-        Column.Of("solarsystemID", ColumnType.Long, "solar_system_id"),
+        Column.Of("solarSystemID", ColumnType.Long, "h.solar_system_id"),
+        Column.Of("solarsystemID", ColumnType.Long, "h.solar_system_id"),
         Column.Of("moonID", ColumnType.Long, "moon_id"),
-        Column.Of("itemName", ColumnType.Text, "COALESCE(NULLIF(item_name, ''), 'Observer ' || item_id::text)"),
+        Column.Of("itemName", ColumnType.Text, """
+            COALESCE(NULLIF(s.name, ''), NULLIF(s.doc->>'itemName', ''), NULLIF(s.doc->>'name', ''),
+                     NULLIF(h.item_name, ''), 'Observer ' || h.item_id::text)
+            """),
     ];
 
     /// <summary>Registers the three queries. Arguments: a pilot's entries are (pilot, now, oldest); an observer's are (observer, corporation, now, oldest).</summary>
@@ -49,14 +53,17 @@ public static class MiningLedgerQueries
             Where = "owner_kind = 'character' AND owner_id = $1 AND visible_after <= $2 AND event_date >= $3",
             OrderBy = "event_date DESC, entry_id DESC",
         })
-        .Register(new RowsetQuery(Observer, "{space}.mining_ledger_entries", EntryColumns)
+        .Register(new RowsetQuery(Observer, """
+            {space}.mining_ledger_entries
+            JOIN (SELECT item_id, corporation_id AS observer_corporation_id FROM {space}.mining_ledger_observers) h ON h.item_id = owner_id
+            """, EntryColumns)
         {
-            Where = "owner_kind = 'observer' AND owner_id = $1 AND corporation_id = $2 AND visible_after <= $3 AND event_date >= $4",
+            Where = "owner_kind = 'observer' AND owner_id = $1 AND observer_corporation_id = $2 AND visible_after <= $3 AND event_date >= $4",
             OrderBy = "event_date DESC, entry_id DESC",
         })
-        .Register(new RowsetQuery(Observers, "{space}.mining_ledger_observers", ObserverColumns)
+        .Register(new RowsetQuery(Observers, "{space}.mining_ledger_observers h LEFT JOIN {structures}.structures s ON s.structure_id = h.item_id", ObserverColumns)
         {
             Where = "corporation_id = $1 AND first_visible_after <= $2 AND last_event_date >= $3",
-            OrderBy = "item_name, item_id",
+            OrderBy = "\"itemName\", item_id",
         });
 }

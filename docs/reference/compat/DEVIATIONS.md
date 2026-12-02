@@ -1,5 +1,13 @@
 # Deviations from the reference server
 
+## Activity badge reads
+
+EveJS sends `OnSystemActivityUpdated` from `activityMgrService.js:Handle_GetActivityBadgeStatuses`. The client uses only the returned IDs for badges (`activitiesSvc.py:47`); the notification clears the industry facility cache (`facilitySvc.py:37-40,97-101`). eve.rs returns the sorted IDs without sending an industry update.
+
+## Mining observer names
+
+The client displays the supplied `itemName` in the observer selector (`ledgerPanel.py:299`). EveJS prefers the saved header name (`miningLedgerState.js:561-563`); eve.rs prefers the current structure name so renames appear on the next list request. An imported name is still used when the structure name is unavailable.
+
 ## Mailing list operator self-demotion and welcome mail length
 
 EveJS rejects role changes between operators, including changes to the acting operator (`services/mail/mailState.js:477`), and clips welcome mail through its 8,000-character ordinary body limit (`mailState.js:85` and `mailState.js:1870`). The client explicitly confirms an operator's own `SetMembersClear` or `SetMembersMuted` action, then closes management (`evemailingListConfig.py:266`). Its welcome editor uses the 10,000-character tagged body limit (`evemailingListConfig.py:467`, `appConst.py:1793`). eve.rs accepts those two self-demotions while protecting other operators and the owner, and preserves up to 10,000 characters when saving, reading, and delivering welcome mail.

@@ -41,8 +41,7 @@ public sealed class ActivityMgrArgumentHostRpcTests
         Assert.Equal(PyBool.False, await Call("ActivitySeen", PyNone.Instance));
         Assert.Equal(new PyList([new PyLong(2_147_483_648)]), await Call("GetActivityBadgeStatuses"));
         var badgePackets = capture.Sent.Select(packet => Assert.IsType<MachoPacket>(MachoPacket.Decode(packet))).ToArray();
-        Assert.Equal([MachoMessage.Notification, MachoMessage.CallRsp], badgePackets.Select(packet => packet.Type));
-        Assert.Equal("OnSystemActivityUpdated", badgePackets[0].Dest.BroadcastId);
+        Assert.Equal(MachoMessage.CallRsp, Assert.Single(badgePackets).Type);
 
         Assert.Equal(PyBool.True, await Call("SetActivitiesPopState", PyBool.False));
         Assert.Equal(new PyInt(0), await Call("GetActivitiesPopState"));

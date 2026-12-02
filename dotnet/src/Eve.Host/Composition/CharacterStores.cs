@@ -39,9 +39,11 @@ internal sealed partial class CharacterServicesComposition
 {
     private async Task OpenStorageAndCrimewatch()
     {
-            // the mining ledger's queries over the space schema (the table is migration 0003 of the ships' migrations, applied just above)
-            miningLedgerReads = Eve.Services.Core.MiningLedgerQueries.Register(
-                new Eve.ReadSide.ReadSide(source, new Dictionary<string, string> { [Eve.Services.Core.MiningLedgerQueries.SpaceSchema] = spaceSchema }));
+        miningLedgerReads = MiningLedgerQueries.Register(new Eve.ReadSide.ReadSide(source, new Dictionary<string, string>
+        {
+            [MiningLedgerQueries.SpaceSchema] = spaceSchema,
+            [MiningLedgerQueries.StructuresSchema] = structureSchema,
+        }));
         assetSafetySchema = Env("EVE_ASSET_SAFETY_SCHEMA", PersistenceStructureAssetSafetyReadModel.DefaultSchema);
         await PersistenceStructureAssetSafetyReadModel.MigrateAsync(source, assetSafetySchema);
         crimewatchSchema = Env("EVE_CRIMEWATCH_SCHEMA", Eve.Crimewatch.PgCrimewatchStore.DefaultSchema);

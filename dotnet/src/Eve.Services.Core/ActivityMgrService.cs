@@ -18,9 +18,7 @@ public sealed partial class ActivityMgrService(IActivityMgrStateStore stateStore
         call.Cancellation.ThrowIfCancellationRequested();
         var state = await ReadState(call.Session, call.Cancellation)
             ?? throw new InvalidOperationException("The activity state is unavailable for this character.");
-        var result = new PyList([.. state.SeenActivityIds.Order().Select(WireId)]);
-        call.Session.SendNotification("OnSystemActivityUpdated", "None");
-        return result;
+        return new PyList([.. state.SeenActivityIds.Order().Select(WireId)]);
     }
 
     [Method("ActivitySeen")]

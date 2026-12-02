@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Host;
 using Eve.Inventory;
 using Eve.Macho;
@@ -47,7 +48,33 @@ public sealed class IndustryFacilityHostFlowTests
     {
         await using var fixture = await CreateAsync();
 
+        const long secondId = StructureId + 1;
+        var store = new Eve.Structures.StructureStore(fixture.Rig.Source, fixture.Rig.StructuresSchema);
+        await using (var connection = await fixture.Rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await store.CreateAsync(connection, transaction, new Eve.Structures.NewStructure(
+                secondId, (int)StructureTypeId, (int)SolarSystemId, 0, 0, 0, 0, CorporationId, 0, "Second facility", "")));
+            await store.SetServiceAsync(connection, transaction, secondId, FactoryServiceId, Eve.Structures.ServiceState.Online, 1_000);
+            await transaction.CommitAsync();
+        }
+        using var request = new Activity("regional facilities").Start();
+        var structureScans = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.TraceId == request.TraceId && activity.GetTagItem("db.query.text") is string sql &&
+                    sql.Contains(".structures s ORDER BY s.structure_id", StringComparison.Ordinal))
+                    Interlocked.Increment(ref structureScans);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
         var facilities = Assert.IsType<PyList>(await CallAsync(fixture, "GetFacilities"));
+        Assert.Equal(1, structureScans);
+        Assert.Contains(facilities.Items, item => Field(item, "facilityID") == new PyLong(secondId));
         var facility = Assert.Single(facilities.Items,
             item => Field(item, "facilityID") == new PyLong(StructureId));
 

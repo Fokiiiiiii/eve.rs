@@ -831,7 +831,7 @@ public async ValueTask<bool> IsValidWarHQAsync(
         return ids;
     }
 
-    private async ValueTask<(
+    internal readonly record struct StructureSettingsContext(
         JsonObject Structure,
         JsonObject Profile,
         JsonObject ProfileState,
@@ -839,17 +839,19 @@ public async ValueTask<bool> IsValidWarHQAsync(
         long OwnerCorporationId,
         long OwnerAllianceId,
         long CharacterId,
-        Eve.Relations.Affiliation Affiliation)?> ReadStructureSettingsContextAsync(
+        Eve.Relations.Affiliation Affiliation);
+
+    internal async ValueTask<StructureSettingsContext?> ReadStructureSettingsContextAsync(
         long characterId,
         long structureId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        JsonObject? structure = null)
     {
         if (characterId <= 0 || structureId <= 0)
             return null;
 
-        var structureKey = structureId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var structures = await readTable("structures", cancellationToken);
-        if (structures[structureKey] is not JsonObject structure || !IsPersistentlyDeployedStructure(structure, structureId))
+        structure ??= (await readTable("structures", cancellationToken))[structureId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject;
+        if (structure is null || !IsPersistentlyDeployedStructure(structure, structureId))
             return null;
 
         var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
@@ -894,7 +896,7 @@ public async ValueTask<bool> IsValidWarHQAsync(
 
         var accessGroupState = await readTable("accessGroups", cancellationToken);
         var affiliation = await affiliationOf(characterId, cancellationToken);
-        return (
+        return new StructureSettingsContext(
             structure,
             profile,
             profileState,

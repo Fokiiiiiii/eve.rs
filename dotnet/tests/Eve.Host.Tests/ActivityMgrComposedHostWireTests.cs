@@ -51,8 +51,7 @@ public partial class HostServerTests
         Assert.Equal(PyBool.False, await Call("ActivitySeen", PyNone.Instance));
         Assert.Equal(new PyList([new PyInt(42), new PyLong(4_294_967_297)]),
             await Call("GetActivityBadgeStatuses"));
-        Assert.Equal(["OnSystemActivityUpdated"], notifications);
-        notifications.Clear();
+        Assert.Empty(notifications);
 
         Assert.Equal(PyBool.True, await Call("SetActivitiesPopState", PyBool.False));
         Assert.Equal(new PyInt(0), await Call("GetActivitiesPopState"));

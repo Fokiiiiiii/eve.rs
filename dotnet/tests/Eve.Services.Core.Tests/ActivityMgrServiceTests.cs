@@ -20,8 +20,7 @@ public sealed class ActivityMgrServiceTests
         Assert.Equal(new PyList([new PyInt(7), new PyInt(42)]),
             await Call(service, session, "GetActivityBadgeStatuses"));
 
-        Assert.Single(sink.Packets);
-        Assert.Equal(ClientNotification.Build(session.UserId ?? 0, session.NodeId, "OnSystemActivityUpdated", "None", Array.Empty<PyValue>(), 0), sink.Packets[0]);
+        Assert.Empty(sink.Packets);
 
         var sameCharacter = new ClientSession { CharacterId = 1001 };
         Assert.Equal(new PyList([new PyInt(7), new PyInt(42)]),
@@ -31,7 +30,7 @@ public sealed class ActivityMgrServiceTests
 
         Assert.Equal(PyBool.True, await Call(service, session, "SetActivitiesPopState", new PyInt(0)));
         Assert.Equal(PyIntForTest(0), await Call(service, session, "GetActivitiesPopState"));
-        Assert.Single(sink.Packets);
+        Assert.Empty(sink.Packets);
     }
 
     [Fact]

@@ -13,6 +13,7 @@
     <ProjectReference Include="../../src/Eve.Dungeons/Eve.Dungeons.csproj" />
     <ProjectReference Include="../../src/Eve.Ships/Eve.Ships.csproj" />
     <ProjectReference Include="../../src/Eve.ReadSide/Eve.ReadSide.csproj" />
+    <ProjectReference Include="../../src/Eve.Structures/Eve.Structures.csproj" />
   </ItemGroup>
   <ItemGroup>
   </ItemGroup>

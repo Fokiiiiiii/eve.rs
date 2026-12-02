@@ -235,7 +235,7 @@ internal sealed partial class CharacterServicesComposition
         if (!double.IsFinite(timeMultiplier) || timeMultiplier <= 0)
             return null;
         var serviceTaxes = await StructureIndustryServiceTaxesAsync(
-            facilityId, characterId, services, taxRate, token);
+            facilityId, characterId, structure, services, taxRate, token);
         return new PersistenceIndustryJobOperations.IndustryFacility(
             facilityId, solarSystemId, ownerCorporationId, taxRate, timeMultiplier, true, null, null, activities,
             await StructureBonusesAsync(facilityId, IndustryLong(structure["typeID"]), solarSystemId, token), serviceTaxes);
@@ -244,6 +244,7 @@ internal sealed partial class CharacterServicesComposition
     async ValueTask<IReadOnlyDictionary<int, decimal>> StructureIndustryServiceTaxesAsync(
         long structureId,
         long characterId,
+        JsonObject structure,
         JsonObject? serviceStates,
         decimal fallbackRate,
         CancellationToken token)
@@ -251,16 +252,18 @@ internal sealed partial class CharacterServicesComposition
         var rates = new Dictionary<int, decimal>();
         if (characterId <= 0 || serviceStates is null)
             return rates;
+        var context = await structureDirectoryReadModel.ReadStructureSettingsContextAsync(characterId, structureId, token, structure);
         foreach (var (rawServiceId, state) in serviceStates)
         {
             if (!int.TryParse(rawServiceId, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var serviceId) ||
                 IndustryLong(state) != Eve.Structures.ServiceState.Online ||
-                !StructureIndustryTaxSettingIds.TryGetValue(serviceId, out var settingId) ||
-                !await structureDirectoryReadModel.CharacterHasServiceAsync(characterId, structureId, serviceId, token))
+                !StructureIndustryTaxSettingIds.ContainsKey(serviceId))
                 continue;
 
-            var value = await structureDirectoryReadModel.CharacterGetServiceAsync(characterId, structureId, serviceId, token);
+            var value = PersistenceStructureDirectoryReadModel.ServiceValue(context, serviceId);
+            if (value is PyNone)
+                continue;
             var rate = value switch
             {
                 PyReal real when double.IsFinite(real.Value) => (decimal)real.Value / 100m,
@@ -564,8 +567,6 @@ internal sealed partial class CharacterServicesComposition
         var structures = await ReadGameStoreTableAsync("structures", token);
         var structureRows = structures.Select(pair => (Id: IndustryLong(pair.Value?["structureID"] ?? pair.Key), Row: pair.Value as JsonObject))
             .Where(pair => pair.Id > 0 && pair.Row is not null).ToArray();
-        var infos = await structureDirectoryReadModel.GetStructureInfosAsync(
-            structureRows.Select(pair => pair.Id).ToArray(), token);
         var starbaseModules = (await deployedStore.ByKindAsync("starbase_module", token))
             .Where(module => module.GroupId is PosAssemblyArrayGroupId or PosLaboratoryGroupId &&
                 StarbaseAssemblyProfiles.TryGet(module.TypeId, out _))
@@ -580,13 +581,13 @@ internal sealed partial class CharacterServicesComposition
                 ? regionId.GetInt64() : 0);
         foreach (var (facilityId, structure) in structureRows)
         {
-            if (!infos.TryGetValue(facilityId, out var info) || info is not { PersistentlyDeployed: true })
+            if (structure is null || !PersistenceStructureDirectoryReadModel.IsPersistentlyDeployedStructure(structure, facilityId))
                 continue;
-            var systemId = IndustryLong(structure!["solarSystemID"]);
+            var systemId = IndustryLong(structure["solarSystemID"]);
             if (!regionBySystem.TryGetValue(systemId, out var structureRegion) || structureRegion != region)
                 continue;
-            var facility = await ResolveIndustryFacilityAsync(
-                facilityId, 0, systemId, call.Session.CharacterId ?? 0, token);
+            var facility = await ResolveIndustryStructureFacilityAsync(
+                facilityId, systemId, call.Session.CharacterId ?? 0, structure, token);
             if (facility is null)
                 continue;
             var typeId = checked((int)IndustryLong(structure["typeID"]));

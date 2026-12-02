@@ -47,19 +47,7 @@ public sealed class ActivityMgrHostRpcTests
         var badges = Assert.IsType<PyList>(await Call(6, session, "GetActivityBadgeStatuses"));
         Assert.Equal(new PyLong(2_147_483_648), badges.Items.Single());
         var packets = capture.Sent.Select(packet => Assert.IsType<MachoPacket>(MachoPacket.Decode(packet))).ToArray();
-        Assert.Equal(2, packets.Length);
-        Assert.Equal(MachoMessage.Notification, packets[0].Type);
-        Assert.Equal("OnSystemActivityUpdated", packets[0].Dest.BroadcastId);
-        Assert.Equal("None", packets[0].Dest.IdType);
-        var envelope = Assert.IsType<PyTuple>(packets[0].Payload).Items;
-        var notificationParts = Assert.IsType<PyTuple>(envelope[0]).Items;
-        var notification = Assert.IsType<PyTuple>(MarshalCodec.Decode(
-            Assert.IsType<PyBuffer>(notificationParts[1]).Value)).Items;
-        Assert.Equal(new PyInt(0), notification[0]);
-        var eventParts = Assert.IsType<PyTuple>(notification[1]).Items;
-        Assert.Equal(new PyInt(1), eventParts[0]);
-        Assert.Empty(Assert.IsType<PyTuple>(eventParts[1]).Items);
-        Assert.Equal(MachoMessage.CallRsp, packets[1].Type);
+        Assert.Equal(MachoMessage.CallRsp, Assert.Single(packets).Type);
     }
 
     private static PyValue? Result(PyValue response)

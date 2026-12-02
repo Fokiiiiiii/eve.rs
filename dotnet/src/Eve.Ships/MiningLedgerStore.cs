@@ -84,7 +84,7 @@ public static partial class MiningLedgerStore
             await observer.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        var entry = new Entry(entryId, "observer", ore.MoonStructureId, ore.CharacterId, ore.MoonOwnerCorporationId,
+        var entry = new Entry(entryId, "observer", ore.MoonStructureId, ore.CharacterId, ore.CorporationId,
             ore.SolarSystemId, eventDateFileTime, visibleAfter, ore.OreTypeId, ore.Quantity, ore.QuantityWasted, ore.QuantityCritical,
             ore.ShipTypeId, ore.MinerTypeId, ore.MoonStructureId, ore.YieldKind);
         await InsertAsync(connection, transaction, schema, entry, cancellationToken);
@@ -162,7 +162,7 @@ public static partial class MiningLedgerStore
         return added;
     }
 
-    private static Entry? ParseEntry(JsonObject row, string kind, long owner, long corporationOverride, long oldest)
+    private static Entry? ParseEntry(JsonObject row, string kind, long owner, long fallbackCorporationId, long oldest)
     {
         var eventDate = Integer(row["eventDate"]);
         if (eventDate < oldest)
@@ -171,7 +171,7 @@ public static partial class MiningLedgerStore
         }
         var visibleField = kind == "character" ? "characterVisibleAfter" : "observerVisibleAfter";
         var visibleAfter = Integer(row[visibleField]) is > 0 and var visible ? visible : eventDate + CharacterDelayFileTimeTicks;
-        var corporation = corporationOverride > 0 ? corporationOverride : Integer(row["corporationID"]);
+        var corporation = row["corporationID"] is { } recorded ? Integer(recorded) : fallbackCorporationId;
         var character = Integer(row["characterID"]);
         return new Entry(
             Integer(row["entryID"]), kind, owner, character, corporation,

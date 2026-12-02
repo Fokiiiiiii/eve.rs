@@ -221,7 +221,7 @@ public sealed class AgentMissionStore
         ChangeAsync(characterId, agentId, reference, "declined", now, cancellationToken, current =>
         {
             if (current?.State != AgentMissionState.Offered) throw Refused("not_offered", "there is no offer to decline");
-            return current with { State = AgentMissionState.Declined, ExpiresAt = null, DeclineUntil = now + DeclineReplayDelay };
+            return current with { State = AgentMissionState.Declined, ExpiresAt = null, DeclineUntil = DeclineUntilAfter(current, now) };
         });
 
     /// <summary>Declines inside the caller's transaction and reports whether the existing decline deadline is still active.</summary>
@@ -236,17 +236,21 @@ public sealed class AgentMissionStore
             cancellationToken, current =>
             {
                 if (current?.State != AgentMissionState.Offered) throw Refused("not_offered", "there is no offer to decline");
-                penalized = current.DeclineUntil is { } until && until > now;
+                // An important (storyline, epic arc) mission is declined freely: no replay timer, no penalty.
+                penalized = !current.Content.Important && current.DeclineUntil is { } until && until > now;
                 content = current.Content;
                 return current with
                 {
                     State = AgentMissionState.Declined,
                     ExpiresAt = null,
-                    DeclineUntil = now + DeclineReplayDelay,
+                    DeclineUntil = DeclineUntilAfter(current, now),
                 };
             });
         return change is null ? null : new AgentMissionDecline(change, content!, penalized);
     }
+
+    private static DateTimeOffset? DeclineUntilAfter(AgentMissionRecord current, DateTimeOffset now) =>
+        current.Content.Important ? current.DeclineUntil : now + DeclineReplayDelay;
 
     /// <summary>The character quits the accepted mission.</summary>
     public Task<AgentMissionChange?> QuitAsync(

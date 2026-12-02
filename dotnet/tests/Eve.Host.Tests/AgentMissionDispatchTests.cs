@@ -316,7 +316,10 @@ public sealed class AgentMissionDispatchTests
             var importantFirstDecline = await WaitForMissionStateAsync(store, importantPilot, Agent, AgentMissionState.Declined);
             Assert.Equal(0, await relations.ValueAsync(RelationKinds.Standing.Name, Agent, importantPilot));
 
-            dialogueNow = importantFirstDecline.DeclineUntil!.Value.AddHours(-3);
+            // An important mission is declined freely: no replay timer and no standing loss, however often.
+            Assert.Null(importantFirstDecline.DeclineUntil);
+            Assert.Equal(0, await relations.ValueAsync(RelationKinds.Standing.Name, Corporation, importantPilot));
+
             Assert.True(await dispatcher.DispatchAsync(Request(27, null, new PyStr(oid!), "DoAction", PyNone.Instance), session));
             Assert.True(await dispatcher.DispatchAsync(Request(28, null, new PyStr(oid!), "DoAction",
                 new PyInt(AgentDialogueToken.Request)), session));
@@ -325,28 +328,9 @@ public sealed class AgentMissionDispatchTests
             var importantSecondConfirmation = MachoPacket.Decode(sink.Packets.Last(packet => MachoPacket.Decode(packet)?.Type == MachoMessage.CallReq))!;
             Assert.True(await dispatcher.DispatchAsync(ClientResponse(Assert.IsType<PyInt>(importantSecondConfirmation.CallId).Value, PyBool.True), session));
             var importantSecondDecline = await WaitForMissionStateAsync(store, importantPilot, Agent, AgentMissionState.Declined);
-            Assert.Equal(importantFirstDecline.DeclineUntil!.Value.AddHours(-3) + AgentMissionStore.DeclineReplayDelay,
-                importantSecondDecline.DeclineUntil);
-            Assert.Equal(-0.1, await relations.ValueAsync(RelationKinds.Standing.Name, Agent, importantPilot), 10);
-            Assert.Equal(-0.01, await relations.ValueAsync(RelationKinds.Standing.Name, Corporation, importantPilot), 10);
-
-            var replayReference = $"decline:{importantPilot}:{Agent}:{dialogueNow.ToUnixTimeMilliseconds()}:{importantFirstDecline.DeclineUntil.Value.ToUnixTimeMilliseconds()}";
-            Assert.Null(await CharacterServicesComposition.DeclineInTransactionAsync(source, store, relations,
-                importantPilot, agent, dialogueNow, replayReference, default));
-            await using var history = source.CreateCommand($"""
-                SELECT subject, (reason::jsonb->>'eventTypeID')::int, (reason::jsonb->>'modification')::double precision,
-                    reason::jsonb->>'msg'
-                FROM {relationsSchema}.relation_history WHERE kind = $1 AND object = $2 ORDER BY id
-                """);
-            history.Parameters.AddWithValue(RelationKinds.Standing.Name);
-            history.Parameters.AddWithValue(importantPilot);
-            var standingHistory = new List<(long Subject, int EventType, double Modification, string Message)>();
-            await using (var reader = await history.ExecuteReaderAsync())
-            {
-                while (await reader.ReadAsync())
-                    standingHistory.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetDouble(2), reader.GetString(3)));
-            }
-            Assert.Equal(new[] { (Corporation, 75, -0.001, "Encounter"), (Agent, 75, -0.01, "Encounter") }, standingHistory);
+            Assert.Null(importantSecondDecline.DeclineUntil);
+            Assert.Equal(0, await relations.ValueAsync(RelationKinds.Standing.Name, Agent, importantPilot));
+            Assert.Equal(0, await relations.ValueAsync(RelationKinds.Standing.Name, Corporation, importantPilot));
         }
         finally
         {
@@ -532,6 +516,56 @@ public sealed class AgentMissionDispatchTests
             Assert.Equal(["OnItemChange", "OnDatacoreBought"], sink.Packets.Select(NotificationName));
             Assert.Equal(Py.Tuple(new PyInt(Pilot), new PyInt(Agent), new PyReal((double)expectedBalance)),
                 NotificationArguments(sink.Packets[1]));
+        }
+        finally
+        {
+            foreach (var schema in new[] { researchSchema, walletSchema, itemSchema })
+            {
+                await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+                await drop.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [PgFact]
+    public async Task Datacore_purchase_refuses_a_quantity_whose_cost_overflows_instead_of_minting_isk_and_items()
+    {
+        const int datacore = 20410;
+        const long skill = 11433, station = 60000111;
+        // quantity * 100 RP and quantity * 10000 ISK both wrap to small negative numbers (unchecked 64-bit arithmetic).
+        const long wrapping = 184467440737095467;
+        const decimal openingIsk = 1_000_000m;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var researchSchema = "datacore_ovf_research_" + suffix;
+        var walletSchema = "datacore_ovf_wallet_" + suffix;
+        var itemSchema = "datacore_ovf_items_" + suffix;
+        try
+        {
+            await ResearchProjectStore.MigrateAsync(source, researchSchema);
+            await PgWalletStore.MigrateAsync(source, walletSchema);
+            await PgItemStore.MigrateAsync(source, itemSchema);
+            var projects = new ResearchProjectStore(source, researchSchema);
+            var balanceStore = new PgWalletStore(source, walletSchema);
+            var wallets = new WalletTransactions(source, walletSchema);
+            var items = new PgItemStore(source, itemSchema);
+            await projects.StartAsync(new ResearchProject(Pilot, Agent, skill, Start, 1, 2 * ResearchRules.DatacoreResearchPoints), 1);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await balanceStore.OpenAsync(connection, transaction, Pilot, openingIsk, 0);
+                await transaction.CommitAsync();
+            }
+
+            var research = new PersistenceAgentResearch(source, projects, wallets, items, new ItemTypeCatalog(new SdeReader(source)),
+                new CharacterSessions(), new Dictionary<long, IReadOnlyList<AgentResearchField>> { [Agent] = [new(skill, datacore, "Datacore")] },
+                Start.ToUnixTimeMilliseconds);
+            var purchase = await research.BuyDatacoresAsync(Pilot, Agent, skill, wrapping, station, default);
+
+            Assert.Equal(new AgentDatacorePurchase(AgentDatacoreRefusal.NotEnoughRp, 0), purchase);
+            Assert.Equal(openingIsk, (await balanceStore.GetAsync(Pilot))!.Isk);
+            Assert.Empty(await items.InLocationAsync(station, Pilot));
+            Assert.Equal((double)(2 * ResearchRules.DatacoreResearchPoints), (await projects.ReadAsync(Pilot, Agent))!.RemainderPoints);
         }
         finally
         {

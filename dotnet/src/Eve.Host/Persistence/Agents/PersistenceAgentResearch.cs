@@ -65,6 +65,9 @@ public sealed class PersistenceAgentResearch(
         var field = FieldsFor(agentId).FirstOrDefault(candidate => candidate.SkillTypeId == skillTypeId);
         if (field is null || field.DatacoreTypeId <= 0 || quantity <= 0 || stationId <= 0)
             return new AgentDatacorePurchase(AgentDatacoreRefusal.NotDeliverable, 0);
+        // The quantity comes from the client: a product that wraps would turn the debit into a credit.
+        if (quantity > long.MaxValue / Math.Max(ResearchRules.DatacoreResearchPoints, ResearchRules.DatacoreIsk))
+            return new AgentDatacorePurchase(AgentDatacoreRefusal.NotEnoughRp, 0);
         var rpCost = quantity * ResearchRules.DatacoreResearchPoints;
         var iskCost = quantity * ResearchRules.DatacoreIsk;
         var now = nowMs();

@@ -68,7 +68,7 @@ public static class MissionViews
         Field("Mission Image", MissionImage(view)),
         Field("Decline Time", view.Record.State == AgentMissionState.Accepted
             ? PyNone.Instance
-            : view.Record.DeclineUntil is { } declineUntil && declineUntil > now
+            : !view.Record.Content.Important && view.Record.DeclineUntil is { } declineUntil && declineUntil > now
                 ? new PyLong((declineUntil - now).Ticks)
                 : new PyInt(-1)),
         Field("AcceptTimestamp", view.Record.State == AgentMissionState.Accepted && view.Record.AcceptedAt is { } acceptedAt

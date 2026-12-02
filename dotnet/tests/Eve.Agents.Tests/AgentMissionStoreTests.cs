@@ -141,6 +141,32 @@ public class AgentMissionStoreTests
     }
 
     [PgFact]
+    public async Task Declining_an_important_mission_sets_no_replay_deadline_and_is_never_penalized()
+    {
+        await using var rig = await Rig.Create();
+        var storyline = Courier with { Important = true };
+        await rig.Store.OfferAsync(Character, Agent, storyline, Rig.Start, "offer:1");
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var first = await rig.Store.DeclineInAsync(connection, transaction, Character, Agent, Rig.Start, "decline:1", CancellationToken.None);
+            Assert.False(first!.Penalized);
+            await transaction.CommitAsync();
+        }
+        Assert.Null((await rig.Store.ReadAsync(Character, Agent))!.DeclineUntil);
+
+        await rig.Store.OfferAsync(Character, Agent, storyline, Rig.Start + Hour, "offer:2");
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var second = await rig.Store.DeclineInAsync(connection, transaction, Character, Agent, Rig.Start + Hour, "decline:2", CancellationToken.None);
+            Assert.False(second!.Penalized);
+            await transaction.CommitAsync();
+        }
+        Assert.Null((await rig.Store.ReadAsync(Character, Agent))!.DeclineUntil);
+    }
+
+    [PgFact]
     public async Task A_decline_retry_with_the_same_reference_is_idempotent()
     {
         await using var rig = await Rig.Create();

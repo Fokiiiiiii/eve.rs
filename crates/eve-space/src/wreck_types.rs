@@ -260,6 +260,14 @@ impl WreckCatalog {
                         .find_map(|candidate| self.resolve_wreck_lookup_by_candidate(candidate))
                 })
         })?;
+        Self::wreck_kind(wreck)
+    }
+
+    pub(crate) fn named_wreck_kind(&self, name: &str) -> Option<WreckKind> {
+        Self::wreck_kind(self.resolve_wreck_lookup_by_candidate(name)?)
+    }
+
+    fn wreck_kind(wreck: &ItemType) -> Option<WreckKind> {
         Some(WreckKind {
             type_id: i32::try_from(wreck.type_id).ok()?,
             name: wreck.name.clone(),

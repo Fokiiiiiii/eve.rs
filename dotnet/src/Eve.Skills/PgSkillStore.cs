@@ -392,6 +392,20 @@ public sealed class PgSkillStore
         return (int)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
 
+    public async ValueTask<IReadOnlyDictionary<int, int>> LevelsAsync(long characterId, int[] typeIds, CancellationToken cancellationToken)
+    {
+        var levels = new Dictionary<int, int>(typeIds.Length);
+        if (typeIds.Length == 0) return levels;
+        await using var command = _source.CreateCommand(
+            $"SELECT type_id, level FROM {_schema}.character_skills WHERE character_id = $1 AND type_id = ANY($2)");
+        command.Parameters.AddWithValue(characterId);
+        command.Parameters.AddWithValue(typeIds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            levels.Add(reader.GetInt32(0), reader.GetInt16(1));
+        return levels;
+    }
+
     /// <summary>The skill map in a caller-owned snapshot, used for fees and eligibility without eleven separate reads.</summary>
     public async Task<IReadOnlyList<CharacterSkill>> ForCharacterAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,long characterId,CancellationToken cancellationToken = default)
     {

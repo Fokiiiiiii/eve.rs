@@ -21,7 +21,8 @@ public class NpcBountyHostTests
     }
 
     private static SimDestroyed Destroyed(SimSpawn spawn, long killerShip) =>
-        new(1UL << 62, spawn.Ship.ShipId, 4_300_000_000_000_001, [0, 0, 0], [1, 0, 0], 47, killerShip);
+        new(1UL << 62, spawn.Ship.ShipId, 4_300_000_000_000_001, [0, 0, 0], [1, 0, 0], 47, killerShip,
+            ShipTypeId: spawn.Ship.TypeId, SimulationOwned: false);
 
     private static async Task<SimSpawn> SpawnAsync(Rig rig, ClientSession session, string profile)
     {
@@ -56,6 +57,41 @@ public class NpcBountyHostTests
     }
 
     [PgFact]
+    public async Task Bounty_shares_go_only_to_fleet_members_on_the_npc_grid_and_a_replayed_kill_does_not_pay_again()
+    {
+        var (rig, killer, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var onGrid = await rig.NewCharacterAsync();
+        var onGridSession = await rig.SessionAsync(onGrid, id: 2);
+        var oid = await rig.BindShipAsync(onGridSession);
+        await rig.ShipCallAsync(onGridSession, "Undock", oid, new PyLong(onGrid.ShipId), PyBool.False);
+        await rig.BindBeyonceAsync(onGridSession);
+        var offGrid = await rig.NewCharacterAsync();
+        var nonMember = await rig.NewCharacterAsync();
+        rig.Space.ReadBountySharersAsync = (_, _) => Task.FromResult<IReadOnlyList<long>>(
+            [killer.CharacterId, onGrid.CharacterId, offGrid.CharacterId]);
+        var spawn = await SpawnAsync(rig, session, "Blood Visionary");
+        var kill = Destroyed(spawn, killer.ShipId) with
+        {
+            OnGridCharacterIds = [onGrid.CharacterId, nonMember.CharacterId],
+        };
+
+        rig.Sim.Say(kill);
+        await Rig.UntilAsync(() => Events.Of(onGridSession, clear: false).Any(e => e.Name == "OnBountyAddedToPayout"));
+        rig.Sim.Say(kill);
+
+        foreach (var recipient in new[] { session, onGridSession })
+        {
+            var notice = Assert.Single(Events.Of(recipient), e => e.Name == "OnBountyAddedToPayout");
+            var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(Assert.Single(notice.Args)).Args);
+            Assert.Contains(fields.Entries, entry => entry.Key == new PyStr("amount") && entry.Value == new PyInt(7_500));
+        }
+        var buckets = await rig.Bounties.PendingAsync();
+        Assert.Equal(new[] { killer.CharacterId, onGrid.CharacterId }.Order(), buckets.Select(bucket => bucket.CharacterId).Order());
+        Assert.All(buckets, bucket => Assert.Equal((7_500m, 1), (bucket.Amount, bucket.Kills)));
+    }
+
+    [PgFact]
     public async Task An_ess_split_is_reported_as_a_modified_bounty_and_credited_to_the_banks()
     {
         var (rig, c, session) = await InSpaceAsync();
@@ -79,6 +115,34 @@ public class NpcBountyHostTests
         Assert.Equal(8_250m, Assert.Single(await rig.Bounties.PendingAsync()).Amount);
         var state = (await ess.ReadAsync(systemId))!;
         Assert.Equal((6_000m, 750m), (state.MainValue, state.ReserveValue));
+    }
+
+    [PgFact]
+    public async Task An_incursion_penalty_reduces_bounty_notifications_and_both_ess_shares()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var schema = $"ess_{Guid.NewGuid():N}"[..20];
+        rig.KeepSchemas(schema);
+        await PgEssStore.MigrateAsync(rig.Source, schema);
+        var ess = new PgEssStore(rig.Source, rig.WalletTransactions, schema, rig.Log.Add);
+        var systemId = (int)session.GetInt("solarsystemid")!.Value;
+        await ess.RegisterAsync(systemId, 1_030_000_000_001, null, rig.Now);
+        rig.Space.Ess = ess;
+        rig.Space.ReadIncursionBountyMultiplierAsync = (system, time, _, _) =>
+            Task.FromResult(system == systemId && time == rig.Now ? 0.5m : 1m);
+        var spawn = await SpawnAsync(rig, session, "Blood Visionary");
+
+        rig.Sim.Say(Destroyed(spawn, character.ShipId));
+        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => e.Name == "OnBountyAddedToPayout"));
+
+        var notice = Assert.Single(Events.Of(session), e => e.Name == "OnBountyAddedToPayout");
+        var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(Assert.Single(notice.Args)).Args);
+        Assert.Contains(fields.Entries, entry => entry.Key == new PyStr("amount") && entry.Value == new PyInt(4_125));
+        Assert.Contains(fields.Entries, entry => entry.Key == new PyStr("isModified") && entry.Value == PyBool.True);
+        Assert.Equal(4_125m, Assert.Single(await rig.Bounties.PendingAsync()).Amount);
+        var state = (await ess.ReadAsync(systemId))!;
+        Assert.Equal((3_000m, 375m), (state.MainValue, state.ReserveValue));
     }
 
     [PgFact]

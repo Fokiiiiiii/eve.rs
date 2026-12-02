@@ -1234,6 +1234,10 @@ impl Message {
                 wreck_kind,
                 ship_type_id,
                 corporation_id,
+                on_grid_character_ids,
+                solar_system_id,
+                occurred_at_filetime,
+                simulation_owned,
             } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&ship_id.to_le_bytes());
@@ -1245,6 +1249,13 @@ impl Message {
                 put_wreck_kind(&mut out, wreck_kind.as_ref());
                 out.extend_from_slice(&ship_type_id.to_le_bytes());
                 out.extend_from_slice(&corporation_id.to_le_bytes());
+                out.extend_from_slice(&(on_grid_character_ids.len() as u32).to_le_bytes());
+                for character_id in on_grid_character_ids {
+                    out.extend_from_slice(&character_id.to_le_bytes());
+                }
+                out.extend_from_slice(&solar_system_id.to_le_bytes());
+                out.extend_from_slice(&occurred_at_filetime.to_le_bytes());
+                out.push(u8::from(*simulation_owned));
             }
             Self::ChargeSpent { session_id, module_id, rounds_left, charge_type_id, crystal_damage } => {
                 out.extend_from_slice(&session_id.to_le_bytes());

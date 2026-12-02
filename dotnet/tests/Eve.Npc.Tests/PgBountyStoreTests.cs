@@ -76,6 +76,30 @@ public sealed class PgBountyStoreTests
     }
 
     [PgFact]
+    public async Task A_replayed_fleet_kill_does_not_credit_new_recipients_or_repeat_the_system_share()
+    {
+        await using var rig = await BountyRig.CreateAsync();
+        var kills = new[] { Kill(1, 100.01m), Kill(1, 100m, character: Character + 1) };
+        var systemCredits = 0;
+        Task Credit(Npgsql.NpgsqlConnection _, Npgsql.NpgsqlTransaction __, CancellationToken ___)
+        {
+            systemCredits++;
+            return Task.CompletedTask;
+        }
+
+        Assert.Equal(2, (await rig.Store.RecordSharesAsync(kills, Now, CancellationToken.None, Credit)).Count);
+        Assert.Empty(await rig.Store.RecordSharesAsync(
+            [kills[0] with { CharacterId = Character + 2 }], Now + 1, CancellationToken.None, Credit));
+
+        Assert.Equal(1, systemCredits);
+        var pending = await rig.Store.PendingAsync();
+        Assert.Equal(2, pending.Count);
+        Assert.Equal(100.01m, pending.Single(bucket => bucket.CharacterId == Character).Amount);
+        Assert.Equal(100m, pending.Single(bucket => bucket.CharacterId == Character + 1).Amount);
+        Assert.Equal(1L, (await rig.Store.PendingKillsBySystemAsync())[Jita]);
+    }
+
+    [PgFact]
     public async Task A_bucket_is_paid_when_it_is_due_into_the_wallet_with_a_journal_entry_and_is_gone()
     {
         await using var rig = await BountyRig.CreateAsync();
@@ -92,6 +116,7 @@ public sealed class PgBountyStoreTests
         var entry = Assert.Single(await rig.Transactions.JournalAsync(Character));
         Assert.Equal((15_000m, 16_000m, NpcBounty.PrizeRefType, Now + Window), (entry.Amount, entry.Balance, entry.RefTypeId, entry.TimeMs));
         Assert.Equal(Character, entry.CounterpartyId);
+        Assert.Null(entry.ReferenceId);
         Assert.Equal("NBL:\n  23245: 1\nsolarSystemID: 30000142\nkills: 1", entry.Reason);
         Assert.Empty(await rig.Store.PayDueAsync(Now + 2 * Window));
     }
@@ -111,6 +136,7 @@ public sealed class PgBountyStoreTests
         Assert.Equal((3_000m, 3), (paid.Amount, paid.Kills));
         var entry = Assert.Single(await rig.Transactions.JournalAsync(Character));
         Assert.Equal(NpcBounty.PrizesRefType, entry.RefTypeId);
+        Assert.Equal(Jita, entry.ReferenceId);
         Assert.Equal("NBL:\n  23245: 3\nsolarSystemID: 30000142\nkills: 3", entry.Reason);
     }
 

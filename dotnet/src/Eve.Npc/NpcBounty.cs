@@ -62,6 +62,14 @@ public static class NpcBounty
     public static decimal? AmountOf(decimal bounty, decimal authoredMultiplier, decimal systemOutput) =>
         DynamicBountyRules.GrossBounty(bounty, authoredMultiplier, systemOutput);
 
+    /// <summary>Splits the player share in whole cents, with any remainder going to the pilot who dealt the final blow.</summary>
+    public static (decimal FinalBlow, decimal Other) SplitPlayerShare(decimal playerShare, int recipients)
+    {
+        if (recipients <= 1) return (playerShare, 0m);
+        var other = decimal.Truncate(playerShare * 100m / recipients) / 100m;
+        return (playerShare - other * (recipients - 1), other);
+    }
+
     public static string BucketKey(long characterId, int solarSystemId, long payoutTime) =>
         string.Create(CultureInfo.InvariantCulture, $"{characterId}:{solarSystemId}:{payoutTime}");
 

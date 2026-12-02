@@ -83,14 +83,50 @@ public sealed class PgBountyStore
         NpgsqlConnection connection, NpgsqlTransaction transaction, BountyKill kill, long nowMs, CancellationToken cancellationToken,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? inTransaction)
     {
+        if (kill.VictimShipId > 0 && await AlreadyRecordedAsync(connection, transaction, kill.VictimShipId, cancellationToken) is { } payoutTime)
+            return new BountyAdded(kill.EnemyTypeId, kill.Amount, payoutTime, kill.IsModified, AlreadyRecorded: true);
+
+        var added = await RecordRecipientAsync(connection, transaction, kill, nowMs, cancellationToken);
+        await CompleteKillAsync(connection, transaction, kill.VictimShipId, added.PayoutTime, cancellationToken, inTransaction);
+        return added;
+    }
+
+    public async Task<IReadOnlyList<BountyAdded>> RecordSharesAsync(IReadOnlyList<BountyKill> shares, long nowMs,
+        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task> inTransaction)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var added = await RecordSharesInTransactionAsync(connection, transaction, shares, nowMs, cancellationToken, inTransaction);
+        await transaction.CommitAsync(cancellationToken);
+        return added;
+    }
+
+    /// <summary>Records every recipient and the system share under one receipt for the victim.</summary>
+    public async Task<IReadOnlyList<BountyAdded>> RecordSharesInTransactionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, IReadOnlyList<BountyKill> shares, long nowMs,
+        CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task> inTransaction)
+    {
+        if (shares.Count == 0) return [];
+        var victim = shares[0].VictimShipId;
+        if (victim > 0 && await AlreadyRecordedAsync(connection, transaction, victim, cancellationToken) is not null)
+            return [];
+
+        var added = new BountyAdded[shares.Count];
+        // Concurrent kills can share recipients. Lock their buckets in the same order in every transaction.
+        foreach (var (kill, index) in shares.Select((kill, index) => (kill, index)).OrderBy(row => row.kill.CharacterId))
+            added[index] = await RecordRecipientAsync(connection, transaction, kill, nowMs, cancellationToken, secondaryFleetRecipient: index != 0);
+        await CompleteKillAsync(connection, transaction, victim, added[0].PayoutTime, cancellationToken, inTransaction);
+        return added;
+    }
+
+    private async Task<BountyAdded> RecordRecipientAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, BountyKill kill, long nowMs, CancellationToken cancellationToken,
+        bool secondaryFleetRecipient = false)
+    {
         // one character's kills are recorded one at a time, so that two of them do not make two buckets of one window
         await using (var gate = Command("SELECT pg_advisory_xact_lock($1)", connection, transaction, kill.CharacterId))
         {
             await gate.ExecuteNonQueryAsync(cancellationToken);
-        }
-        if (kill.VictimShipId > 0 && await AlreadyRecordedAsync(connection, transaction, kill.VictimShipId, cancellationToken) is { } payoutTime)
-        {
-            return new BountyAdded(kill.EnemyTypeId, kill.Amount, payoutTime, kill.IsModified, AlreadyRecorded: true);
         }
         var pending = new List<long>();
         await using (var windows = Command("SELECT payout_at_ms FROM {schema}.pending_bounties WHERE character_id = $1", connection, transaction, kill.CharacterId))
@@ -114,19 +150,28 @@ public sealed class PgBountyStore
         var bucket = NpcBounty.Add(existing ?? empty, kill);
         await using (var save = Command(
             """
-            INSERT INTO {schema}.pending_bounties (key, character_id, solar_system_id, payout_at_ms, payout_time, amount, kills, npc_types, source_references)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-            ON CONFLICT (key) DO UPDATE SET amount = EXCLUDED.amount, kills = EXCLUDED.kills, npc_types = EXCLUDED.npc_types, source_references = EXCLUDED.source_references, tax_split = NULL
+            INSERT INTO {schema}.pending_bounties AS pending
+                (key, character_id, solar_system_id, payout_at_ms, payout_time, amount, kills, npc_types, source_references, secondary_fleet_kills)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            ON CONFLICT (key) DO UPDATE SET amount = EXCLUDED.amount, kills = EXCLUDED.kills, npc_types = EXCLUDED.npc_types,
+                source_references = EXCLUDED.source_references, tax_split = NULL,
+                secondary_fleet_kills = pending.secondary_fleet_kills + EXCLUDED.secondary_fleet_kills
             """,
             connection, transaction, bucket.Key, bucket.CharacterId, bucket.SolarSystemId, bucket.PayoutAtMs, bucket.PayoutTime, bucket.Amount, bucket.Kills,
-            JsonSerializer.Serialize(bucket.NpcTypes), bucket.SourceReferences.ToArray()))
+            JsonSerializer.Serialize(bucket.NpcTypes), bucket.SourceReferences.ToArray(), secondaryFleetRecipient ? 1 : 0))
         {
             save.Parameters[7].NpgsqlDbType = NpgsqlDbType.Jsonb;
             await save.ExecuteNonQueryAsync(cancellationToken);
         }
-        if (kill.VictimShipId > 0)
+        return new BountyAdded(kill.EnemyTypeId, kill.Amount, bucket.PayoutTime, kill.IsModified, AlreadyRecorded: false);
+    }
+
+    private async Task CompleteKillAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long victimShipId,
+        long payoutTime, CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? inTransaction)
+    {
+        if (victimShipId > 0)
         {
-            await using var source = Command("UPDATE {schema}.bounty_kill_sources SET payout_time = $2 WHERE victim_ship_id = $1", connection, transaction, kill.VictimShipId, bucket.PayoutTime);
+            await using var source = Command("UPDATE {schema}.bounty_kill_sources SET payout_time = $2 WHERE victim_ship_id = $1", connection, transaction, victimShipId, payoutTime);
             await source.ExecuteNonQueryAsync(cancellationToken);
         }
         // what belongs with this kill (the ESS share of it) commits or fails with the bucket, never one without the other
@@ -134,7 +179,6 @@ public sealed class PgBountyStore
         {
             await inTransaction(connection, transaction, cancellationToken);
         }
-        return new BountyAdded(kill.EnemyTypeId, kill.Amount, bucket.PayoutTime, kill.IsModified, AlreadyRecorded: false);
     }
 
     /// <summary>Commits an ESS-only kill and its dynamic bounty input once, without creating a zero-value pilot bucket.</summary>
@@ -176,7 +220,7 @@ public sealed class PgBountyStore
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = Command(
-            "SELECT solar_system_id, SUM(GREATEST(kills, 0)) FROM {schema}.pending_bounties GROUP BY solar_system_id",
+            "SELECT solar_system_id, SUM(GREATEST(kills - secondary_fleet_kills, 0)) FROM {schema}.pending_bounties GROUP BY solar_system_id",
             connection, null);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var kills = new Dictionary<int, long>();
@@ -274,7 +318,8 @@ public sealed class PgBountyStore
             var adjustment = await _wallet.AdjustWithReceiptAsync(
                 connection, transaction, bucket.CharacterId, split.Net, bucket.CharacterId, NpcBounty.RefType(bucket.Kills),
                 split.Tax > 0 ? NpcBounty.DescriptionWithTax(bucket, corporationId, split.Tax) : NpcBounty.Description(bucket), nowMs,
-                NpcBounty.OperationKey(bucket.Key), cancellationToken);
+                NpcBounty.OperationKey(bucket.Key), cancellationToken,
+                referenceId: bucket.Kills > 1 ? bucket.SolarSystemId : null);
             balance = adjustment.Balance;
             pilotChanged = !adjustment.Replayed;
         }

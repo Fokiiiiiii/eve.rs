@@ -22,7 +22,7 @@ public partial class HostServerTests
             systemId, "Test System", 20_000_001, "Test Constellation", 10_000_001, "Test Region", 0.5, 0.05, 4,
             11, 12, 13);
         var service = new StationService(
-            new StationCatalog([station]),
+            new StationCatalog([station], new Dictionary<long, IReadOnlyList<int>> { [stationId] = [25] }),
             new PgCharacterStore(source),
             new OnlineCharacters(),
             () => FixedNowMs,

@@ -14,6 +14,7 @@ public sealed partial class StationService(StationCatalog stations, PgCharacterS
 
     private const long DockingCostPerVolume = 0;
     private const long MaxShipVolumeDockable = 50_000_000;
+    private const int LoyaltyPointStoreServiceId = 25; // SDE stationServices
 
     /// <summary>The reference reports this for every station, whatever the station's own value.</summary>
     private const double ReprocessingEfficiency = 0.5;
@@ -72,7 +73,7 @@ public sealed partial class StationService(StationCatalog stations, PgCharacterS
         }
 
         var rows = stations.All
-            .Where(station => station.OwnerId == ownerId)
+            .Where(station => station.OwnerId == ownerId && stations.ServicesOf(station.Id).Contains(LoyaltyPointStoreServiceId))
             .OrderBy(station => station.Id)
             .Select(station => Py.KeyVal(
                 ("stationID", new PyInt(station.Id)),

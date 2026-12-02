@@ -1461,6 +1461,13 @@ private static void WriteStructureDamageCorrelation(
                 WriteWreckKind(w, m.WreckKind);
                 w.I32(m.ShipTypeId);
                 w.I32(m.CorporationId);
+                var characters = m.OnGridCharacterIds ?? [];
+                w.U32((uint)characters.Count);
+                foreach (var character in characters)
+                    w.I64(character);
+                w.I32(m.SolarSystemId);
+                w.I64(m.OccurredAtFiletime);
+                w.U8(m.SimulationOwned == true ? (byte)1 : (byte)0);
                 break;
             case SimChargeSpent m:
                 w.U8(Kind.ChargeSpent);

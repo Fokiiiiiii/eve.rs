@@ -29,6 +29,28 @@ public sealed class IncursionDirectorTests
     private static readonly TimeSpan Withdrawing = TimeSpan.FromHours(24);
 
     [PgFact]
+    public async Task Bounty_penalty_applies_to_systems_inside_the_incursion_at_kill_time()
+    {
+        await using var rig = await IncursionRig.CreateAsync();
+        await rig.RunDueAsync();
+        var systems = (await rig.ReadActiveAsync()).SelectMany(row => row["incursedSystems"]!.AsArray())
+            .Select(system => (int)system!.GetValue<long>()).ToHashSet();
+        var affected = systems.First();
+        var unaffected = rig.Systems.Systems.First(system => !systems.Contains(system.Id)).Id;
+        var end = Start + (long)(Mobilized + Established + Withdrawing).TotalMilliseconds;
+
+        Assert.Equal(1m, await rig.Director.BountyMultiplierAsync(affected, Start - 1, null, CancellationToken.None));
+        Assert.Equal(0.5m, await rig.Director.BountyMultiplierAsync(affected, Start, null, CancellationToken.None));
+        Assert.Equal(1m, await rig.Director.BountyMultiplierAsync(unaffected, Start, null, CancellationToken.None));
+
+        rig.Advance(Mobilized + Established + Withdrawing);
+        await rig.RunDueAsync();
+
+        Assert.Equal(0.5m, await rig.Director.BountyMultiplierAsync(affected, end - 1, null, CancellationToken.None));
+        Assert.Equal(1m, await rig.Director.BountyMultiplierAsync(affected, end, null, CancellationToken.None));
+    }
+
+    [PgFact]
     public async Task Each_band_is_filled_to_its_capacity_with_a_staging_incursion_and_its_five_staging_sites()
     {
         await using var rig = await IncursionRig.CreateAsync();

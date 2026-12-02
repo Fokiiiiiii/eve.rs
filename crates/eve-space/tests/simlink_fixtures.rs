@@ -1686,6 +1686,17 @@ fn message_of(case: &Value) -> Message {
             wreck_kind: wreck_kind_of(case.get("wreckKind")),
             ship_type_id: case["shipTypeId"].as_i64().unwrap() as i32,
             corporation_id: case["corporationId"].as_i64().unwrap() as i32,
+            on_grid_character_ids: case["onGridCharacterIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|id| id.as_str().unwrap().parse().unwrap())
+                .collect(),
+            solar_system_id: case["solarSystemId"].as_i64().unwrap_or(0) as i32,
+            occurred_at_filetime: case
+                .get("occurredAtFiletime")
+                .map_or(0, |_| wide(case, "occurredAtFiletime")),
+            simulation_owned: case["simulationOwned"].as_bool().unwrap_or(false),
         },
         "Respawn" => Message::Respawn {
             session_id: session_id(),

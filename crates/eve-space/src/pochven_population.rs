@@ -716,6 +716,13 @@ impl Scene {
             // The shared behavior task uses a strict comparison, so move its integer threshold just above zero.
             identity.hostile_response_threshold = 1;
         }
+        if behavior == CAMP && npc_type.type_id == DAMAVIK.type_id {
+            identity.wreck = self
+                .wreck_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.named_wreck_kind("Triglavian Frigate Wreck"));
+            identity.host_wreck = identity.wreck.is_some();
+        }
         match self.spawn_npc_with_behavior(npc_spec(ship_id, npc_type), identity, place, behavior, now) {
             Ok((_, mut outs)) => {
                 outs.insert(
@@ -872,6 +879,22 @@ mod tests {
     }
 
     const T0: i64 = 134_351_688_000_000_000;
+
+    #[test]
+    fn the_pochven_gate_damavik_leaves_its_wreck_to_the_host() {
+        let mut scene = pochven_scene(1);
+        let wreck_types = [(48_373, "Triglavian Frigate Wreck", "Wreck", 0, 0)];
+        scene.set_wreck_catalog(Arc::new(crate::wreck_types::WreckCatalog::of(wreck_types)));
+        scene.place_gate_defences(T0);
+        let damavik =
+            *scene.pilots.iter().find(|(_, pilot)| pilot.ship.spec.type_id == DAMAVIK.type_id).unwrap().0;
+
+        let destroyed = scene.destroy(damavik, None, T0);
+        assert!(destroyed.iter().any(|out| matches!(
+            out, Out::Destroyed { wreck: None, wreck_kind: Some(kind), .. } if kind.type_id == 48_373
+        )));
+        assert!(scene.wrecks.is_empty());
+    }
 
     #[test]
     fn empire_sentry_count_uses_the_displayed_security_thresholds() {

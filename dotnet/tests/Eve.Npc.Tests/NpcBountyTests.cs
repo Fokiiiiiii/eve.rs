@@ -19,6 +19,14 @@ public sealed class NpcBountyTests
         Assert.Equal(expected is { } e ? (decimal)e : null, NpcBounty.AmountOf((decimal)bounty));
 
     [Fact]
+    public void Fleet_split_conserves_cents_and_assigns_the_remainder_to_the_final_blow()
+    {
+        Assert.Equal((33.35m, 33.33m), NpcBounty.SplitPlayerShare(100.01m, 3));
+        Assert.Equal((0.01m, 0m), NpcBounty.SplitPlayerShare(0.01m, 3));
+        Assert.Equal((100.01m, 0m), NpcBounty.SplitPlayerShare(100.01m, 1));
+    }
+
+    [Fact]
     public void A_moment_is_a_filetime()
     {
         Assert.Equal(116_444_736_000_000_000, NpcBounty.Filetime(0));

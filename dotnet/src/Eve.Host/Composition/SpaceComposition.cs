@@ -692,6 +692,7 @@ internal sealed partial class CharacterServicesComposition
                 stargateGraph, spaceSchema);
             await incursions.AttachAsync();
             incursionDirector = incursions;
+            spaceSessions.ReadIncursionBountyMultiplierAsync = incursions.BountyMultiplierAsync;
             if (cosmicSites is { } sitesOfWaves)
             {
                 // the NPC waves of the sites: a kill of a site's NPC is counted by the content runtime; the next wave starts when one is done

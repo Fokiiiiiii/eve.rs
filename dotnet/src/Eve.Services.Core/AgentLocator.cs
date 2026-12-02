@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Eve.Agents;
+using Eve.Marshal;
 
 namespace Eve.Services.Core;
 
@@ -8,6 +9,26 @@ public sealed record LocateTarget(long SolarSystemId, long StationId);
 
 /// <summary>The constellation and region of a solar system.</summary>
 public sealed record LocatePlace(long ConstellationId, long RegionId);
+
+public static class AgentLocatorDetails
+{
+    public static PyValue ToWire(int level, DateTimeOffset? lastUsed)
+    {
+        var delays = new List<PyValue>();
+        foreach (var distance in Enum.GetValues<LocateDistance>())
+        {
+            // The result is delivered as soon as the fee commits.
+            if (LocatorRules.Fee(level, distance) is { } fee)
+                delays.Add(Py.Tuple(new PyInt((int)distance), new PyInt(0), new PyInt(fee)));
+        }
+        return Py.KeyVal(
+            ("agentServiceType", new PyStr("locate")),
+            ("frequency", new PyLong(TimeSpan.FromMinutes(LocatorRules.CooldownMinutesFor(level)).Ticks)),
+            ("delays", new PyList(delays)),
+            ("callbackID", PyNone.Instance),
+            ("lastUsed", lastUsed is { } at ? new PyLong(at.ToFileTime()) : PyNone.Instance));
+    }
+}
 
 /// <summary>Outcome of claiming a pending locate request and delivering its result.</summary>
 public enum LocateDeliveryResult

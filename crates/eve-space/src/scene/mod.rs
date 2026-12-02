@@ -429,6 +429,10 @@ pub enum Out {
         /// The type and the corporation of the ship (the host prices an NPC's kill by its type, `NpcBounty`).
         ship_type_id: i32,
         corporation_id: i32,
+        on_grid_character_ids: Vec<i64>,
+        solar_system_id: i32,
+        occurred_at_filetime: i64,
+        simulation_owned: bool,
     },
     /// A turret spent rounds, or a laser crystal took wear: the host keeps the quantity or absolute damage of the loaded charge item.
     ChargeSpent {

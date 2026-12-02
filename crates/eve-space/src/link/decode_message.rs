@@ -1585,6 +1585,10 @@ impl Message {
                 wreck_kind: read_wreck_kind(&mut r)?,
                 ship_type_id: r.i32()?,
                 corporation_id: r.i32()?,
+                on_grid_character_ids: (0..r.u32()?).map(|_| r.i64()).collect::<Result<_, _>>()?,
+                solar_system_id: r.i32()?,
+                occurred_at_filetime: r.i64()?,
+                simulation_owned: read_flag(&mut r, "simulation-owned ship")?,
             },
             kind::CHARGE_SPENT => {
                 let session_id = r.u64()?;

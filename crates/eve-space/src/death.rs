@@ -55,6 +55,20 @@ impl Scene {
         // a pilot is told of its own ship's explosion, but not of its capsule's: it is already on its way to the station of its clone (the reference's
         // `destroySessionCapsuleToHomeStation` takes the session out of the ballpark before the capsule goes)
         let pilot = &self.pilots[&session];
+        let mut on_grid_character_ids = Vec::new();
+        if is_npc_session(session) && killer_ship.is_some() {
+            let grid = crate::visibility::grid_of(pilot.ship.position);
+            on_grid_character_ids.extend(self.pilots.iter().filter_map(|(&id, other)| {
+                let character = other.ship.spec.character_id;
+                (!is_npc_session(id)
+                    && character > 0
+                    && !self.unpiloted.contains_key(&other.ship.spec.ship_id)
+                    && crate::visibility::grid_of(other.ship.position) == grid)
+                    .then_some(character)
+            }));
+            on_grid_character_ids.sort_unstable();
+            on_grid_character_ids.dedup();
+        }
         if pilot.bound && !is_npc_session(session) && pilot.ship.spec.group_id != CAPSULE_GROUP {
             told_of_it.insert(0, session);
         }
@@ -97,7 +111,7 @@ impl Scene {
         {
             receipt.destroyed = true;
         }
-        self.sim_damageable_entities.remove(&ship_id);
+        let simulation_owned = self.sim_damageable_entities.remove(&ship_id);
         self.unpiloted.remove(&ship_id);
         let mut out = self.drop_targeting(ship_id, &pilot.targeting, Some("Exploding"), now);
         self.destroyed.push(ship_id);
@@ -186,6 +200,10 @@ impl Scene {
             killer_ship,
             ship_type_id: ship.spec.type_id,
             corporation_id: ship.spec.corporation_id,
+            on_grid_character_ids,
+            solar_system_id: self.system().id,
+            occurred_at_filetime: now,
+            simulation_owned,
         });
         if let Some(receipt) = self.abyssal_reward_caches.get_mut(&ship_id) {
             receipt.destruction = out.last().cloned();

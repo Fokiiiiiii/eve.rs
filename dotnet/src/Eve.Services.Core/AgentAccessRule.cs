@@ -30,6 +30,9 @@ public static class AgentAccessRule
     /// <summary>eve-logic appConst.py:628-632 <c>factionsWhoseStandingsAreNotAffectedBySkillBonuses</c>.</summary>
     private static readonly HashSet<long> FactionsWithoutSkillBonus = [500024, 500025, 500026, 500027];
 
+    public static bool AllowsWithoutStandings(long level, long agentTypeId) =>
+        agentTypeId == AuraAgentType || (level == 1 && agentTypeId != ResearchAgentType);
+
     /// <summary>
     /// The client's test, with <paramref name="trainedLevelOf"/> giving a skill's trained level (0 when untrained). The
     /// client's effective level also counts implants, which eve.rs does not model yet; the bonus is 0.4 per level.
@@ -41,8 +44,7 @@ public static class AgentAccessRule
         long factionId,
         Func<int, int> trainedLevelOf)
     {
-        if (agentTypeId == AuraAgentType) return true;
-        if (level == 1 && agentTypeId != ResearchAgentType) return true;
+        if (AllowsWithoutStandings(level, agentTypeId)) return true;
 
         var m = (level - 1) * 2.0 - 1.0;
         var faction = WithBonus(standings.Faction, factionId, trainedLevelOf);
@@ -68,6 +70,10 @@ public static class AgentAccessRule
 
     public static double EffectiveStanding(double standing, long factionId, Func<int, int> trainedLevelOf) =>
         WithBonus(standing, factionId, trainedLevelOf);
+
+    public static int[] BonusSkills(AgentStandings standings, long factionId) =>
+        new[] { BonusSkill(standings.Faction, factionId), BonusSkill(standings.Corporation, factionId),
+            BonusSkill(standings.Character, factionId) }.OfType<int>().Distinct().ToArray();
 
     /// <summary>eveCfg.py:130-138: the standing raised by its bonus, as 10 * (1 - (1 - s/10)(1 - b/10)).</summary>
     private static double WithBonus(double standing, long factionId, Func<int, int> trainedLevelOf)

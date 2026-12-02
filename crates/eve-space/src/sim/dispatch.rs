@@ -231,6 +231,10 @@ impl Sim {
                 killer_ship,
                 ship_type_id,
                 corporation_id,
+                on_grid_character_ids,
+                solar_system_id,
+                occurred_at_filetime,
+                simulation_owned,
             } => Message::Destroyed {
                 session_id: session,
                 ship_id,
@@ -242,6 +246,10 @@ impl Sim {
                 killer_ship_id: killer_ship.unwrap_or(0),
                 ship_type_id,
                 corporation_id,
+                on_grid_character_ids,
+                solar_system_id,
+                occurred_at_filetime,
+                simulation_owned,
             },
             Out::ChargeSpent { session, module_id, rounds_left, charge_type_id, crystal_damage } => {
                 Message::ChargeSpent {

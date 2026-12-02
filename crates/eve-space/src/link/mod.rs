@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 113;
+pub const PROTOCOL_VERSION: u16 = 114;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
 /// occupier, 0 for none) and its next point time (a FILETIME, 0 for none) are the dynamic slim fields the client reads from it.
@@ -1439,6 +1439,10 @@ pub enum Message {
         /// The type of the ship and its corporation (protocol 64: the host prices an NPC's kill by its type).
         ship_type_id: i32,
         corporation_id: i32,
+        on_grid_character_ids: Vec<i64>,
+        solar_system_id: i32,
+        occurred_at_filetime: i64,
+        simulation_owned: bool,
     },
     /// A turret of this session's ship spent rounds: how many it has left (the host keeps the quantity of the charge item).
     ChargeSpent {

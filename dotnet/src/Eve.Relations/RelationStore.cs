@@ -432,6 +432,10 @@ public sealed class RelationStore
     public Task<IReadOnlyList<Relation>> ToAsync(string kind, long obj, NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null, CancellationToken cancellationToken = default) =>
         List(Q($"SELECT {Columns} FROM {{schema}}.relations WHERE kind = $1 AND object = $2 ORDER BY subject"), connection, transaction, cancellationToken, kind, obj);
 
+    public Task<IReadOnlyList<Relation>> FromSubjectsToAsync(string kind, long[] subjects, long obj, CancellationToken cancellationToken = default) =>
+        List(Q($"SELECT {Columns} FROM {{schema}}.relations WHERE kind = $1 AND object = $2 AND subject = ANY($3)"),
+            null, null, cancellationToken, kind, obj, subjects);
+
     /// <summary>The relations of a kind that involve any of the given ids on either side; the base of "is anyone of A at war with anyone of B".</summary>
     public Task<IReadOnlyList<Relation>> BetweenAsync(string kind, IEnumerable<long> sideA, IEnumerable<long> sideB, CancellationToken cancellationToken = default)
     {

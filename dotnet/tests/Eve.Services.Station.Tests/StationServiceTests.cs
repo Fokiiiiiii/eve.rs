@@ -35,7 +35,8 @@ internal static class Data
         60000610, 4023, "Paara I - Deep Core Mining Inc. Mining Outpost", 1000006, "Deep Core Mining Inc.", 500001, "Caldari State", 7, 40003891,
         30002775, "Paara", 20000407, "Peyiri", 10000033, "The Citadel", 0.778535, 0.05, 4);
 
-    public static readonly StationCatalog Stations = new([Manifest, Paara]);
+    public static readonly StationCatalog Stations = new([Manifest, Paara],
+        new Dictionary<long, IReadOnlyList<int>> { [Manifest.Id] = [25], [Paara.Id] = [25] });
 
     public static (ClientSession Session, Capture Sink) Session(long? station, long? character = null)
     {
@@ -342,6 +343,22 @@ public class StationServiceTests
         var service = Make();
         Assert.Equal("stationSvc", ((IService)service).Name);
         Assert.True(((IService)service).HasMethod("GetGuests"));
+    }
+
+    [Fact]
+    public async Task Get_stations_for_owner_excludes_docked_station_without_a_loyalty_store()
+    {
+        var withStore = Data.Manifest;
+        var withoutStore = withStore with { Id = 60_000_000 };
+        var anotherOwner = Data.Paara;
+        var stations = new StationCatalog([withStore, withoutStore, anotherOwner],
+            new Dictionary<long, IReadOnlyList<int>> { [withStore.Id] = [25], [withoutStore.Id] = [7, 22], [anotherOwner.Id] = [25] });
+        var service = new StationService(stations, null!, new OnlineCharacters(), () => Data.ClockMs);
+        var (session, _) = Data.Session(withoutStore.Id);
+
+        var result = Assert.IsType<PyList>(await Data.CallAsync(service, session, "GetStationsForOwner", new PyLong(withStore.OwnerId)));
+
+        Assert.Equal(new PyInt(withStore.Id), Data.Fields(Assert.Single(result.Items))["stationID"]);
     }
 
     [Fact]

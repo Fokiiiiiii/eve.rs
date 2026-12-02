@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 113;
+    public const ushort ProtocolVersion = 114;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -789,8 +789,20 @@ public static partial class SimCodec
                 message = new SimJumped(r.U64(), r.I32(), r.I64(), r.I32(), r.I64());
                 break;
             case Kind.Destroyed:
-                message = new SimDestroyed(r.U64(), r.I64(), r.I64(), ReadVector(ref r), ReadVector(ref r), r.F64(), r.I64(), ReadWreckKind(ref r), r.I32(), r.I32());
-                break;
+                {
+                    var destroyed = new SimDestroyed(r.U64(), r.I64(), r.I64(), ReadVector(ref r), ReadVector(ref r), r.F64(),
+                        r.I64(), ReadWreckKind(ref r), r.I32(), r.I32());
+                    var count = r.U32();
+                    const int trailerSize = sizeof(int) + sizeof(long) + sizeof(byte);
+                    if (r.Remaining < trailerSize || count > (r.Remaining - trailerSize) / sizeof(long))
+                        throw new SimLinkException(SimLinkError.Truncated, "NPC grid character IDs");
+                    var characters = new long[count];
+                    for (var i = 0; i < characters.Length; i++)
+                        characters[i] = r.I64();
+                    message = destroyed with { OnGridCharacterIds = characters, SolarSystemId = r.I32(), OccurredAtFiletime = r.I64(),
+                        SimulationOwned = ReadFlag(ref r, "simulation-owned ship") };
+                    break;
+                }
             case Kind.Respawn:
                 message = new SimRespawn(r.U64(), ReadShip(ref r), ReadVector(ref r), ReadVector(ref r));
                 break;

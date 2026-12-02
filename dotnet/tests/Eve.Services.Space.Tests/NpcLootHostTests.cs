@@ -39,6 +39,33 @@ public class NpcLootHostTests
         new(1UL << 62, spawn.Ship.ShipId, wreck, Place, Facing, 47, killerShip, FrigateWreck);
 
     [PgFact]
+    public async Task A_Pochven_gate_Damavik_leaves_one_lootable_wreck_even_if_the_death_is_replayed()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        await rig.UseBusAsync();
+        var system = rig.Systems.Systems.First(row => row.RegionId == Pochven.PochvenRules.RegionId);
+        Assert.Null(await rig.Space.RelocateAsync(session, system.Id, null, null, CancellationToken.None));
+        var kill = new SimDestroyed(SpaceSessions.SimNpcSessionBase + 2, 980_100_000_002, 0, Place, Facing, 34, character.ShipId,
+            new SimWreckKind(48373, "Triglavian Frigate Wreck", 3117), 52182, Pochven.PochvenRules.TriglavianCorporationId,
+            SolarSystemId: system.Id, OccurredAtFiletime: Py.FileTimeFromUnixMs(rig.Now), SimulationOwned: true);
+
+        rig.Sim.Say(kill);
+        rig.Sim.Say(kill);
+        for (var attempt = 0; attempt < 400 && !rig.Sim.Heard.OfType<SimPlaceWreck>().Any(); attempt++)
+        {
+            await rig.Bus!.PumpAsync();
+            await Task.Delay(10);
+        }
+
+        var placed = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        Assert.False(placed.IsEmpty);
+        Assert.Equal(character.CharacterId, placed.Credit.CharacterId);
+        var loot = Assert.Single(await rig.Items.InContainerAsync(placed.WreckId));
+        Assert.Equal((48121, 1L), (loot.TypeId, loot.Quantity));
+    }
+
+    [PgFact]
     public async Task An_npc_asks_for_its_wreck_to_be_the_hosts_only_when_the_host_has_loot_to_put_in_it()
     {
         var (rig, _, session) = await InSpaceAsync();

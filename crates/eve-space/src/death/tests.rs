@@ -69,6 +69,28 @@ fn a_destroyed_ship_is_taken_from_the_scene_and_those_who_saw_it_are_told_to_pla
 }
 
 #[test]
+fn npc_death_reports_the_players_on_its_grid_at_the_moment_of_the_kill() {
+    let (mut scene, rat) = scene_with_a_mortal_rat();
+    let at = scene.ship(rat, LATER).unwrap().position;
+    let killer_id = scene.pilots[&PLAYER].ship.spec.character_id;
+    for (session, character_id, offset) in
+        [(PLAYER + 1, killer_id + 1, 0.0), (PLAYER + 2, killer_id + 2, 80_000_000.0)]
+    {
+        let ship = ShipSpec { ship_id: PLAYER_SHIP + session as i64, character_id, ..spec() };
+        scene.enter_in_space(session, ship, [at.x + offset, at.y, at.z], [1.0, 0.0, 0.0], LATER).unwrap();
+    }
+
+    let destroyed = scene.destroy(rat, Some(PLAYER), LATER);
+    assert!(destroyed.iter().any(|message| matches!(
+        message,
+        Out::Destroyed { on_grid_character_ids, occurred_at_filetime, .. }
+            if on_grid_character_ids.contains(&(killer_id + 1))
+                && !on_grid_character_ids.contains(&(killer_id + 2))
+                && *occurred_at_filetime == LATER
+    )));
+}
+
+#[test]
 fn a_wreck_uses_the_next_stamp_when_destruction_reaches_the_future_limit() {
     let (mut scene, rat) = scene_with_a_mortal_rat();
     let now = LATER + SECOND;

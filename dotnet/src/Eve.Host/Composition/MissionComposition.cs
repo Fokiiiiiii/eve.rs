@@ -214,6 +214,14 @@ internal sealed partial class CharacterServicesComposition
         {
             Console.Error.WriteLine($"eve-host: missions: {agentMissionStatic.UnavailableReason}");
         }
+        async ValueTask<AgentStandings> ReadStandingsAsync(long characterId, long agentId, long corporationId, long factionId, CancellationToken ct)
+        {
+            var rows = await foundations.Relations.FromSubjectsToAsync(
+                Eve.Relations.RelationKinds.Standing.Name, [factionId, corporationId, agentId], characterId, ct);
+            var values = rows.ToDictionary(row => row.Subject, row => row.Value);
+            return new AgentStandings(values.GetValueOrDefault(factionId), values.GetValueOrDefault(corporationId),
+                values.GetValueOrDefault(agentId));
+        }
         PersistenceAgentResearch? researchPort = null;
         agentMissionRpcCallbacks = new AgentMissionRpcCallbacks(
             ReadAgents: _ => ValueTask.FromResult<IReadOnlyList<AgentMissionAgentData>>(agentMissionAgentRows),
@@ -260,28 +268,14 @@ internal sealed partial class CharacterServicesComposition
             {
                 if (!agentMissionAgentById.TryGetValue(agentId, out var agent)) return null;
                 var mission = await agentMissionService.ReadMissionRecordAsync(characterId, agentId, ct);
-                var factionId = npcFactions.GetValueOrDefault(agent.CorporationId);
-                var standings = new Eve.Services.Core.AgentStandings(
-                    await foundations.Relations.ValueAsync(Eve.Relations.RelationKinds.Standing.Name, factionId, characterId, 0, cancellationToken: ct),
-                    await foundations.Relations.ValueAsync(Eve.Relations.RelationKinds.Standing.Name, agent.CorporationId, characterId, 0, cancellationToken: ct),
-                    await foundations.Relations.ValueAsync(Eve.Relations.RelationKinds.Standing.Name, agentId, characterId, 0, cancellationToken: ct));
-                var skillIds = new[]
+                var canUse = AgentAccessRule.AllowsWithoutStandings(agent.Level, agent.AgentTypeId);
+                if (!canUse)
                 {
-                    Eve.Services.Core.AgentAccessRule.BonusSkill(standings.Faction, factionId),
-                    Eve.Services.Core.AgentAccessRule.BonusSkill(standings.Corporation, factionId),
-                    Eve.Services.Core.AgentAccessRule.BonusSkill(standings.Character, factionId),
-                }.OfType<int>().Distinct().ToArray();
-                var trained = new Dictionary<int, int>();
-                if (skillIds.Length > 0)
-                {
-                    await using var connection = await source.OpenConnectionAsync(ct);
-                    await using var transaction = await connection.BeginTransactionAsync(ct);
-                    foreach (var skillId in skillIds)
-                        trained[skillId] = await skills.LevelAsync(connection, transaction, characterId, skillId, ct);
-                    await transaction.CommitAsync(ct);
+                    var factionId = npcFactions.GetValueOrDefault(agent.CorporationId);
+                    var standings = await ReadStandingsAsync(characterId, agentId, agent.CorporationId, factionId, ct);
+                    var trained = await skills.LevelsAsync(characterId, AgentAccessRule.BonusSkills(standings, factionId), ct);
+                    canUse = AgentAccessRule.CanUse(agent.Level, agent.AgentTypeId, standings, factionId, trained.GetValueOrDefault);
                 }
-                var canUse = Eve.Services.Core.AgentAccessRule.CanUse(
-                    agent.Level, agent.AgentTypeId, standings, factionId, skillId => trained.GetValueOrDefault(skillId));
                 static KeyValuePair<PyValue, PyValue> Field(string name, PyValue value) => new(new PyStr(name), value);
                 var services = new List<PyValue>
                 {
@@ -290,18 +284,8 @@ internal sealed partial class CharacterServicesComposition
                 };
                 if (agent.IsLocatorAgent)
                 {
-                    services.Add(Py.KeyVal([
-                        Field("agentServiceType", new PyStr("locate")),
-                        Field("frequency", new PyLong(3_000_000_000)),
-                        Field("delays", new PyList([
-                            new PyTuple([new PyInt(0), new PyInt(0), new PyInt(0)]),
-                            new PyTuple([new PyInt(1), new PyInt(60), new PyInt(5_000)]),
-                            new PyTuple([new PyInt(2), new PyInt(120), new PyInt(15_000)]),
-                            new PyTuple([new PyInt(3), new PyInt(240), new PyInt(35_000)]),
-                        ])),
-                        Field("callbackID", PyNone.Instance),
-                        Field("lastUsed", PyNone.Instance),
-                    ]));
+                    var locate = await agentLocates.ReadAsync(characterId, agentId, ct);
+                    services.Add(Eve.Services.Core.AgentLocatorDetails.ToWire((int)agent.Level, locate?.LocatedAt));
                 }
                 var fields = researchPort?.FieldsFor(agentId) ?? [];
                 if (fields.Count > 0)
@@ -386,12 +370,7 @@ internal sealed partial class CharacterServicesComposition
             dialogue: new Eve.Services.Core.AgentDialogueSources(
                 agentMissionStore,
 
-                // a missing row is 0, the reference's value for an unknown standing
-                async ValueTask<Eve.Services.Core.AgentStandings> (long characterId, long agentId, long corporationId, long factionId, CancellationToken ct) =>
-                    new Eve.Services.Core.AgentStandings(
-                        await foundations.Relations.ValueAsync(Eve.Relations.RelationKinds.Standing.Name, factionId, characterId, 0, cancellationToken: ct),
-                        await foundations.Relations.ValueAsync(Eve.Relations.RelationKinds.Standing.Name, corporationId, characterId, 0, cancellationToken: ct),
-                        await foundations.Relations.ValueAsync(Eve.Relations.RelationKinds.Standing.Name, agentId, characterId, 0, cancellationToken: ct)),
+                ReadStandingsAsync,
                 // the trained level of a skill, read in its own transaction
                 async ValueTask<int> (long characterId, int skillTypeId, CancellationToken ct) =>
                 {
@@ -446,7 +425,8 @@ internal sealed partial class CharacterServicesComposition
                     await dungeons.TryDeliverCourierAsync(record, stationId, token),
                 IsFetchMission: id => missionDungeons?.IsFetchMission(id) == true,
                 DialogueBranches: agentMissionStatic.DialogueBranches,
-                AtConversationLocation: AtMissionConversationLocation),
+                AtConversationLocation: AtMissionConversationLocation,
+                ReadAccessSkillLevels: skills.LevelsAsync),
             nowUnixMs: () => foundations.Scheduler.Now);
         await AttachMissionDungeonsAsync();
     }

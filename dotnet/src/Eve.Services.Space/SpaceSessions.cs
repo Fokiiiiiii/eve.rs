@@ -423,7 +423,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         set
         {
             if (value is not null && value != _transitions.Events)
+            {
                 value.Subscribe(NpcDeathSubscriber, [NpcDeathTopic], CompleteNpcDeathAsync, StartAt.Beginning);
+                value.Subscribe("space.npc.settle-pochven-wreck", [PochvenWreckDeathTopic], CompletePochvenWreckDeathAsync, StartAt.Beginning);
+            }
             _transitions.Events = value;
         }
     }
@@ -1264,10 +1267,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     private void OnReceived(SimMessage message)
     {
+        var knownSpawn = false;
         if (message is SimDestroyed removedEntity)
         {
             RemoveSimDamageableEntity(removedEntity.ShipId);
-            _spawned.TryRemove(removedEntity.ShipId, out _);
+            knownSpawn = _spawned.TryRemove(removedEntity.ShipId, out _);
         }
 
         try
@@ -1426,17 +1430,18 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                         break;
                     }
                     ForgetLockedTarget(destroyed.ShipId);
+                    var finalBlow = FinalBlowPilot(destroyed.KillerShipId);
                     Background(async () =>
                     {
-                        try { await FinishNpcDeathAsync(npc, destroyed); }
+                        try { await FinishNpcDeathAsync(npc, destroyed, finalBlow); }
                         finally { _pendingNpcKills.TryRemove(destroyed.ShipId, out _); }
                     });
                     break;
-                // an NPC the simulation keeps (a Pochven sentry or fighter): no profile here, so its type's bounty in the static data pays the last blow
-                case SimDestroyed destroyed when destroyed.SessionId >= SimNpcSessionBase:
+                // Replays of Host-owned kills are settled only through their original event.
+                case SimDestroyed destroyed when destroyed.SessionId >= SimNpcSessionBase && (destroyed.SimulationOwned != false || knownSpawn):
                     ForgetLockedTarget(destroyed.ShipId);
-                    Background(() => FinishSimNpcDeathAsync(
-                        destroyed, _pilots.Values.FirstOrDefault(pilot => pilot.ShipId == destroyed.KillerShipId)));
+                    var residentFinalBlow = FinalBlowPilot(destroyed.KillerShipId);
+                    Background(() => FinishSimNpcDeathAsync(destroyed, residentFinalBlow));
                     break;
                 case SimChargeSpent spent when _pilots.TryGetValue(spent.SessionId, out var shooter):
                     var chargeOwnerId = shooter.ModuleChargeOwners.TryGetValue(spent.ModuleId, out var moduleOwner) ? moduleOwner : shooter.CharacterId;

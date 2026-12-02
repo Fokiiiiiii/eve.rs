@@ -90,6 +90,8 @@ public sealed class IncursionDirector
     private readonly Dictionary<int, List<SolarSystemInfo>> _systemsOfConstellation = [];
     private readonly EventBus _bus;
     private readonly StargateGraph _stargates;
+    private readonly SolarSystemCatalog _systems;
+    private readonly HashSet<int> _eligibleConstellations = [];
 
     public IncursionDirector(
         NpgsqlDataSource source, ContentRuntime content, DurableScheduler scheduler, DungeonWaveDirector sites, EventBus bus, SolarSystemCatalog systems,
@@ -99,6 +101,7 @@ public sealed class IncursionDirector
         ArgumentNullException.ThrowIfNull(stargates);
         (_source, _content, _scheduler, _sites, _bus, _stargates) = (source, content, scheduler, sites, bus, stargates);
         _schema = Sql.CheckSchema(schema);
+        _systems = systems;
         _random = random ?? Random.Shared.NextDouble;
         foreach (SolarSystemInfo system in systems.Systems.OrderBy(s => s.Id))
         {
@@ -119,6 +122,7 @@ public sealed class IncursionDirector
             {
                 if (members.Count(s => IncursionRules.BandOf(s.Security) == band) >= IncursionRules.MinimumLayoutSystems)
                 {
+                    _eligibleConstellations.Add(constellation);
                     if (!_constellationsOfBand.TryGetValue(band, out var ids))
                     {
                         _constellationsOfBand[band] = ids = [];
@@ -130,6 +134,21 @@ public sealed class IncursionDirector
     }
 
     private string Q(string text) => Sql.In(_schema, text);
+
+    public async Task<decimal> BountyMultiplierAsync(int systemId, long occurredAtMs, EventContext? context, CancellationToken cancellationToken)
+    {
+        if (_systems.Get(systemId) is not { } system || !_eligibleConstellations.Contains(system.ConstellationId))
+            return 1m;
+
+        await using var own = context is null ? await _source.OpenConnectionAsync(cancellationToken) : null;
+        var active = await Sql.ScalarAsync(own ?? context!.Connection, context?.Transaction, Q("""
+            SELECT EXISTS (SELECT 1 FROM {schema}.incursions
+                WHERE constellation_id = $1 AND $2 = ANY(systems) AND started_ms <= $3
+                    AND (ended_ms IS NULL OR ended_ms > $3))
+            """), cancellationToken, system.ConstellationId, systemId, occurredAtMs);
+        // The bounty penalty is fixed in all active phases (EveJS incursionSystemEffectContract.js).
+        return active is true ? 0.5m : 1m;
+    }
 
     /// <summary>Creates the director's tables in the schema (the space schema of the host). Applied once; a second start changes nothing.</summary>
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema, CancellationToken cancellationToken = default) =>

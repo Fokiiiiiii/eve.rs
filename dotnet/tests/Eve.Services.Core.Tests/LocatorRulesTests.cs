@@ -1,10 +1,27 @@
 using Eve.Services.Core;
+using Eve.Marshal;
 using Xunit;
 
 namespace Eve.Services.Core.Tests;
 
 public class LocatorRulesTests
 {
+    [Fact]
+    public void Level_two_locator_info_shows_chargeable_distances_and_the_cooldown_start()
+    {
+        var lastUsed = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
+        var details = Assert.IsType<PyObject>(AgentLocatorDetails.ToWire(2, lastUsed));
+        var fields = Assert.IsType<PyDict>(details.Args).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+
+        Assert.Equal(new PyLong(TimeSpan.FromMinutes(5).Ticks), fields["frequency"]);
+        Assert.Equal(new PyLong(lastUsed.ToFileTime()), fields["lastUsed"]);
+        Assert.Equal(new PyList([
+            Py.Tuple(new PyInt(0), new PyInt(0), new PyInt(5_000)),
+            Py.Tuple(new PyInt(1), new PyInt(0), new PyInt(10_000)),
+            Py.Tuple(new PyInt(2), new PyInt(0), new PyInt(25_000)),
+        ]), fields["delays"]);
+    }
+
     [Theory]
     [InlineData(1, LocateDistance.SameSystem, 1_000L)]
     [InlineData(1, LocateDistance.SameConstellation, 5_000L)]

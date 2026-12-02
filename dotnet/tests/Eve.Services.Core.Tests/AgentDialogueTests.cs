@@ -109,6 +109,23 @@ public class AgentDialogueTests
     private static AgentDialogueMachine Machine(World world) => new(world.Sources());
 
     [AgentsPgFact]
+    public async Task Level_one_mission_greeting_does_not_read_standings_or_social_skills()
+    {
+        await using var world = await World.CreateAsync();
+        await world.MigrateAsync();
+        world.Pool = Courier;
+        var machine = new AgentDialogueMachine(world.Sources() with
+        {
+            ReadStandings = (_, _, _, _, _) => throw new InvalidOperationException("Standing lookup"),
+            ReadSkillLevel = (_, _, _) => throw new InvalidOperationException("Skill lookup"),
+        });
+
+        var reply = await machine.DoActionAsync(Pilot, Basic(), PyNone.Instance, true, CancellationToken.None);
+
+        Assert.Contains(reply.Actions, action => action.ButtonType == AgentDialogueButton.RequestMission);
+    }
+
+    [AgentsPgFact]
     public async Task The_first_contact_greets_and_asks_for_a_mission_only_when_one_can_be_offered()
     {
         await using var world = await World.CreateAsync();

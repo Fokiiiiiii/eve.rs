@@ -719,9 +719,13 @@ def build(m):
         return frame(k, u64(m["sessionId"]) + struct.pack("<i", m["fromSystem"]) + i64(m["fromGate"])
                      + struct.pack("<i", m["toSystem"]) + i64(m["toGate"]))
     if k == "Destroyed":
+        characters = m.get("onGridCharacterIds", [])
         return frame(k, u64(m["sessionId"]) + i64(m["shipId"]) + i64(m["wreckId"]) + struct.pack("<7d", *m["position"], *m["direction"], m["radius"])
                      + i64(m["killerShipId"]) + wreck_kind(m.get("wreckKind"))
-                     + struct.pack("<ii", m["shipTypeId"], m["corporationId"]))
+                     + struct.pack("<iiI", m["shipTypeId"], m["corporationId"], len(characters))
+                     + b"".join(i64(character) for character in characters)
+                     + struct.pack("<i", m.get("solarSystemId", 0)) + i64(m.get("occurredAtFiletime", 0))
+                     + bytes([m.get("simulationOwned", False)]))
     if k == "ChargeSpent":
         damage = m.get("crystalDamage")
         charge_type = int(m.get("chargeTypeId", 0))
@@ -952,8 +956,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
             condition={"damage": 0.0, "armorDamage": 0.0, "shieldCharge": 1.0, "charge": 1.0})
 
 valid = [
-    {"name": "hello", "kind": "Hello", "version": 113},
-    {"name": "hello ack", "kind": "HelloAck", "version": 113, "pollHz": 4},
+    {"name": "hello", "kind": "Hello", "version": 114},
+    {"name": "hello ack", "kind": "HelloAck", "version": 114, "pollHz": 4},
     {"name": "read visible ships in a private scene", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
      "scene": {"locationId": 30000142, "instanceId": "171", "roomIndex": 2}, "shipId": "400000001"},
     {"name": "read ships on the same grid", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
@@ -1526,10 +1530,11 @@ valid = [
     {"name": "destroyed with a wreck of the scene's own", "kind": "Destroyed", "sessionId": "4611686018427387905",
      "shipId": "980050000077", "wreckId": "4300000000000001", "position": [311989835983.1308, -13069154020.916222, 156646308895.76187],
      "direction": [0.6159, 0.01306, 0.78769], "radius": 47.0, "killerShipId": "9988400001939",
-     "wreckKind": {"typeId": 26506, "name": "Caldari Frigate Wreck", "graphicId": 3117}, "shipTypeId": 601, "corporationId": 1000125},
+     "wreckKind": {"typeId": 26506, "name": "Caldari Frigate Wreck", "graphicId": 3117}, "shipTypeId": 601, "corporationId": 1000125,
+     "onGridCharacterIds": ["140000001", "140000002"], "solarSystemId": 30100032, "occurredAtFiletime": "133444736000000000"},
     {"name": "destroyed Triglavian NPC (a Liminal Damavik) in Pochven, no wreck", "kind": "Destroyed", "sessionId": "4611686018427387906",
      "shipId": "980060000001", "wreckId": "0", "position": [3932160.0, 3932160.0, 3932160.0], "direction": [0.0, 0.0, 1.0],
-     "radius": 34.0, "killerShipId": "9988400001939", "shipTypeId": 52182, "corporationId": 1000298},
+      "radius": 34.0, "killerShipId": "9988400001939", "shipTypeId": 52182, "corporationId": 1000298, "simulationOwned": True},
     {"name": "new ship numbers with the armor pinned by a polarized weapon", "kind": "ShipSpec", "sessionId": "1790646377000015",
      "ship": dict(IBIS, vitals=dict(IBIS["vitals"], armorPinned=True,
                                     resonances={"shield": [0.0, 0.8, 0.6, 0.5], "armor": [1.0, 1.0, 1.0, 1.0],

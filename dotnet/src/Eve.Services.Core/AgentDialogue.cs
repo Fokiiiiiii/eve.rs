@@ -97,7 +97,8 @@ public sealed record AgentDialogueSources(
     Func<AgentMissionRecord, long, CancellationToken, ValueTask<bool>>? OnCourierTurnIn = null,
     Func<long, bool>? IsFetchMission = null,
     Func<long, long, IReadOnlyList<MissionStatic>>? DialogueBranches = null,
-    Func<long, AgentMissionAgentData, bool, bool>? AtConversationLocation = null);
+    Func<long, AgentMissionAgentData, bool, bool>? AtConversationLocation = null,
+    Func<long, int[], CancellationToken, ValueTask<IReadOnlyDictionary<int, int>>>? ReadAccessSkillLevels = null);
 
 
 public sealed record AgentDialogueReply(PyValue AgentSays, IReadOnlyList<(long ActionId, int ButtonType)> Actions, PyDict LastActionInfo)
@@ -142,7 +143,7 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
 
     public const string TooLowStandingsText = "Your current standings are not high enough for this agent to issue you a mission yet.";
 
-    private static readonly int[] AccessSkills = [AgentAccessRule.ConnectionsSkill, AgentAccessRule.DiplomacySkill, AgentAccessRule.CriminalConnectionsSkill];
+    private static readonly AccessReading UnconditionalAccess = new(true, new(0, 0, 0), 0, new Dictionary<int, int>());
 
 
     public async ValueTask<AgentDialogueReply> DoActionAsync(
@@ -750,12 +751,24 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
 
     private async ValueTask<AccessReading> ReadAccessAsync(long characterId, AgentMissionAgentData agent, CancellationToken cancellationToken)
     {
+        if (AgentAccessRule.AllowsWithoutStandings(agent.Level, agent.AgentTypeId) &&
+            (!agent.IsLocatorAgent || sources.Locator is null || LocatorRules.RequiredStandingFor((int)agent.Level) is null))
+            return UnconditionalAccess;
+
         var factionId = sources.FactionOfCorporation(agent.CorporationId);
         var standings = await sources.ReadStandings(characterId, agent.AgentId, agent.CorporationId, factionId, cancellationToken);
-        var levels = new Dictionary<int, int>();
-        foreach (var skill in AccessSkills)
+        var skillIds = AgentAccessRule.BonusSkills(standings, factionId);
+        IReadOnlyDictionary<int, int> levels;
+        if (sources.ReadAccessSkillLevels is { } read)
         {
-            levels[skill] = await sources.ReadSkillLevel(characterId, skill, cancellationToken);
+            levels = await read(characterId, skillIds, cancellationToken);
+        }
+        else
+        {
+            var trained = new Dictionary<int, int>(skillIds.Length);
+            foreach (var skill in skillIds)
+                trained[skill] = await sources.ReadSkillLevel(characterId, skill, cancellationToken);
+            levels = trained;
         }
         var canUse = AgentAccessRule.CanUse(agent.Level, agent.AgentTypeId, standings, factionId, skill => levels.GetValueOrDefault(skill));
         return new AccessReading(canUse, standings, factionId, levels);

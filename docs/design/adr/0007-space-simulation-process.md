@@ -111,7 +111,7 @@ not exist is the scene: which balls a system has, who is where, how commands cha
 
 ## Current SimLink kinds (protocol 112)
 
-The current protocol version is 113 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). A ship ends with an optional lock-range stacking row: a presence byte, then the basis, floor and cap (three f64s), a u32 count and the fitted PostPercent modifiers (f64s). The sim ranks these with cycling range effects. The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
+The current protocol version is 114 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). `Destroyed` appends a u32 count and i64 character IDs from the NPC's grid at death, followed by the i32 solar-system ID, i64 FILETIME of the death and u8 flag for a ship registered by the simulation. The Host uses the snapshot for NPC bounty sharing and the system and time to identify a resident NPC's wreck across scene reloads. The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
 
 | Kinds | Messages | Introduced in protocol |
 |---|---|---|

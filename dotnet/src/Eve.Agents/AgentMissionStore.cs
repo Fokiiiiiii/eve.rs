@@ -37,7 +37,8 @@ public sealed record AgentMissionRecord(
     DateTimeOffset? QuitAt,
     bool ObjectiveCompleted = false,
     bool LegacyCargoTag = false,
-    long? DungeonInstanceId = null)
+    long? DungeonInstanceId = null,
+    long? ChosenSuccessorId = null)
 {
     public string MissionKey => FormattableString.Invariant($"{Content.MissionId}:{AgentId}:{AcceptedAt?.ToUnixTimeMilliseconds()}");
 }
@@ -126,6 +127,22 @@ public sealed class AgentMissionStore
     public Task<IReadOnlyList<(long MissionId, DateTimeOffset CompletedAt)>> ReadCompletedAsync(long characterId, CancellationToken cancellationToken = default) =>
         ReadJournalAsync(characterId, [(int)AgentMissionState.Completed], cancellationToken);
 
+    public async Task<IReadOnlyList<(long MissionId, AgentMissionState State, DateTimeOffset At)>> ReadTransitionsAsync(
+        long characterId, long[] missionIds, CancellationToken token)
+    {
+        if (missionIds.Length == 0) return [];
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = new NpgsqlCommand($"""
+            SELECT mission_id, to_state, COALESCE(transition_at, created_at) FROM {_schema}.journal
+            WHERE character_id = $1 AND mission_id = ANY($2) AND from_state <> to_state ORDER BY id
+            """, connection) { Parameters = { new() { Value = characterId }, new() { Value = missionIds } } };
+        var rows = new List<(long, AgentMissionState, DateTimeOffset)>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+            rows.Add((reader.GetInt64(0), (AgentMissionState)reader.GetInt16(1), reader.GetFieldValue<DateTimeOffset>(2)));
+        return rows;
+    }
+
     /// <summary>The missions the character failed or quit (the transitions into Failed or Quit), with their times, from the journal.</summary>
     public Task<IReadOnlyList<(long MissionId, DateTimeOffset At)>> ReadFailedAsync(long characterId, CancellationToken cancellationToken = default) =>
         ReadJournalAsync(characterId, [(int)AgentMissionState.Failed, (int)AgentMissionState.Quit], cancellationToken);
@@ -159,6 +176,21 @@ public sealed class AgentMissionStore
         };
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadRecord(reader) : null;
+    }
+
+    public async Task ChooseSuccessorAsync(AgentMissionRecord record, long successor, CancellationToken token)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = new NpgsqlCommand($"""
+            UPDATE {_schema}.missions SET chosen_successor_id = $1
+            WHERE character_id = $2 AND agent_id = $3 AND mission_id = $4 AND accepted_at = $5
+                AND state IN (2, 4) AND chosen_successor_id IS NULL
+            """, connection)
+        {
+            Parameters = { new() { Value = successor }, new() { Value = record.CharacterId }, new() { Value = record.AgentId },
+                new() { Value = record.Content.MissionId }, new() { Value = record.AcceptedAt!.Value } },
+        };
+        await command.ExecuteNonQueryAsync(token);
     }
 
     /// <summary>Offers the given mission content to the character through this agent.</summary>
@@ -604,15 +636,15 @@ public sealed class AgentMissionStore
         await using (var write = new NpgsqlCommand(
             $"""
             INSERT INTO {_schema}.missions (character_id, agent_id, state, mission_id, name_id, title, mission_type_label, important,
-                offered_at, expires_at, accepted_at, completed_at, decline_until, quit_at, objective_completed, expiration_minutes, legacy_cargo_tag, dungeon_instance_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+                offered_at, expires_at, accepted_at, completed_at, decline_until, quit_at, objective_completed, expiration_minutes, legacy_cargo_tag, dungeon_instance_id, chosen_successor_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
             ON CONFLICT (character_id, agent_id) DO UPDATE SET state = EXCLUDED.state, mission_id = EXCLUDED.mission_id,
                 name_id = EXCLUDED.name_id, title = EXCLUDED.title, mission_type_label = EXCLUDED.mission_type_label,
                 important = EXCLUDED.important, offered_at = EXCLUDED.offered_at, expires_at = EXCLUDED.expires_at,
                 accepted_at = EXCLUDED.accepted_at, completed_at = EXCLUDED.completed_at, decline_until = EXCLUDED.decline_until,
                 quit_at = EXCLUDED.quit_at, objective_completed = EXCLUDED.objective_completed,
                 expiration_minutes = EXCLUDED.expiration_minutes, legacy_cargo_tag = EXCLUDED.legacy_cargo_tag,
-                dungeon_instance_id = EXCLUDED.dungeon_instance_id
+                dungeon_instance_id = EXCLUDED.dungeon_instance_id, chosen_successor_id = EXCLUDED.chosen_successor_id
             """,
             connection, transaction)
         {
@@ -631,6 +663,7 @@ public sealed class AgentMissionStore
                 new() { Value = updated.ObjectiveCompleted },
                 new() { Value = (object?)updated.Content.ExpirationMinutes ?? DBNull.Value },
                 new() { Value = updated.LegacyCargoTag }, new() { Value = (object?)updated.DungeonInstanceId ?? DBNull.Value },
+                new() { Value = (object?)updated.ChosenSuccessorId ?? DBNull.Value },
             },
         })
         {
@@ -723,7 +756,7 @@ public sealed class AgentMissionStore
     public void Announce(AgentMissionChange change) => Committed?.Invoke(change);
 
     private const string Columns =
-        "character_id, agent_id, state, mission_id, name_id, title, mission_type_label, important, offered_at, expires_at, accepted_at, completed_at, decline_until, quit_at, objective_completed, expiration_minutes, legacy_cargo_tag, dungeon_instance_id";
+        "character_id, agent_id, state, mission_id, name_id, title, mission_type_label, important, offered_at, expires_at, accepted_at, completed_at, decline_until, quit_at, objective_completed, expiration_minutes, legacy_cargo_tag, dungeon_instance_id, chosen_successor_id";
 
     private static AgentMissionRecord ReadRecord(NpgsqlDataReader reader) => new(
         reader.GetInt64(0),
@@ -737,5 +770,6 @@ public sealed class AgentMissionStore
         reader.IsDBNull(11) ? null : reader.GetFieldValue<DateTimeOffset>(11),
         reader.IsDBNull(12) ? null : reader.GetFieldValue<DateTimeOffset>(12),
         reader.IsDBNull(13) ? null : reader.GetFieldValue<DateTimeOffset>(13),
-        reader.GetBoolean(14), !reader.IsDBNull(16) && reader.GetBoolean(16), reader.IsDBNull(17) ? null : reader.GetInt64(17));
+        reader.GetBoolean(14), !reader.IsDBNull(16) && reader.GetBoolean(16), reader.IsDBNull(17) ? null : reader.GetInt64(17),
+        reader.IsDBNull(18) ? null : reader.GetInt64(18));
 }

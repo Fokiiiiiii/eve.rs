@@ -10,6 +10,20 @@ public class TableStoreTests
         await pg.Store.AcquireOwnerAsync("world", "a", new AcquireOptions(LeaseMs: 600_000));
 
     [PgFact]
+    public async Task A_character_lookup_prefers_its_entity_row_and_can_read_a_legacy_group()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var fence = await World(pg);
+        const string table = "missionRuntimeState", group = "charactersByID";
+        Assert.Null(await pg.Store.ReadGroupEntityAsync(table, group, "1"));
+        await pg.Store.ApplyChangesAsync(table,
+            [Up(group, """{"1":{"v":1},"2":{"v":2}}"""), Up(group + GameStoreTables.RowKeySeparator + "1", """{"v":3}""")], [], fence);
+        Assert.Equal(3, (await pg.Store.ReadGroupEntityAsync(table, group, "1"))!["v"]!.GetValue<int>());
+        Assert.Equal(2, (await pg.Store.ReadGroupEntityAsync(table, group, "2"))!["v"]!.GetValue<int>());
+        Assert.Null(await pg.Store.ReadGroupEntityAsync(table, group, "3"));
+    }
+
+    [PgFact]
     public async Task Rows_are_upserted_and_deleted()
     {
         await using var pg = await PgScope.CreateAsync();

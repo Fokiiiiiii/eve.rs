@@ -151,6 +151,23 @@ public sealed class MissionStaticCatalog
 
     public bool IsEpicArcStep(long missionId) => _stepByMission.ContainsKey(missionId);
 
+    public IReadOnlyList<MissionStatic> DialogueBranches(long missionId, long agentId)
+    {
+        if (!IsTalkStep(missionId) || !_stepByMission.TryGetValue(missionId, out var step) || step.AgentId != agentId ||
+            step.NextMissionIds.Count < 2 || step.NextMissionIds.Any(id => _stepByMission.GetValueOrDefault(id)?.AgentId != agentId))
+            return [];
+        var choices = step.NextMissionIds.Where(id => !IsHeldBack(id)).Select(Mission).OfType<MissionStatic>().ToArray();
+        return choices.Length > 1 ? choices : [];
+    }
+
+    public MissionStatic SelectedBranch(MissionStatic candidate, Eve.Agents.AgentMissionRecord? parent)
+    {
+        if (parent is not { State: Eve.Agents.AgentMissionState.Completed, ChosenSuccessorId: { } choice }) return candidate;
+        var branches = DialogueBranches(parent.Content.MissionId, parent.AgentId);
+        return branches.Any(branch => branch.MissionId == candidate.MissionId)
+            ? branches.FirstOrDefault(branch => branch.MissionId == choice) ?? candidate : candidate;
+    }
+
     /// <summary>
 
     /// </summary>

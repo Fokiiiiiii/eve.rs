@@ -48,7 +48,9 @@ public sealed record AgentMissionRpcCallbacks(
     Func<ClientSession, AgentMissionTravelTarget, bool, double, bool, PyValue, CancellationToken, ValueTask>? TravelToLocation = null,
     Func<ClientSession, long, CancellationToken, ValueTask>? WarpToAgentInSpace = null,
     Func<long, bool>? IsKnownMissionContent = null,
-    Func<long, long, CancellationToken, Task<bool>>? AreFleetMates = null);
+    Func<long, long, CancellationToken, Task<bool>>? AreFleetMates = null,
+    Func<long, long, JsonObject, CancellationToken, ValueTask<MissionDungeonLocation?>>? ReadMissionDungeon = null,
+    Func<long, CancellationToken, ValueTask<EpicMissionHistory>>? ReadEpicArcHistory = null);
 
 // Readers return persisted character mission state, character-owned bookmark records,
 // and the character's already-resolved seven-field research rows. They never write.
@@ -307,6 +309,9 @@ public sealed class AgentMissionService(
 
         if (role == "dungeon")
         {
+            if (mission is not null && rpcCallbacks?.ReadMissionDungeon is { } readDungeon &&
+                await readDungeon(characterId, agentId, mission, call.Cancellation) is { X: { } x, Y: { } y, Z: { } z } site)
+                return new AgentMissionTravelTarget(site.SolarSystemId, null, x, y, z);
             var point = mission?["missionPosition"] as JsonObject;
             return TravelPoint(point, Positive(mission?["missionSystemID"]));
         }
@@ -583,11 +588,23 @@ public sealed class AgentMissionService(
         var missionRows = new List<PyValue>(entries.Length);
         foreach (var entry in entries)
         {
-            var mission = rpcCallbacks?.ReadHeldMission is { } readHeld
-                ? await readHeld(characterId, entry.AgentId, call.Cancellation)
-                : null;
+            IReadOnlyList<PyValue> runtimeBookmarks = [];
+            if (rpcCallbacks?.ReadMissionDungeon is { } readDungeon)
+            {
+                var record = entry.Record!;
+                if (record.ContainsKey("dungeonInstanceID") &&
+                    (Positive(record["dungeonInstanceID"]) > 0 || record["missionPosition"] is JsonObject))
+                {
+                    var site = await readDungeon(characterId, entry.AgentId, record, call.Cancellation);
+                    var created = Positive(record["offeredAtFileTime"] ?? record["acceptedAtFileTime"]);
+                    runtimeBookmarks = MissionViews.Bookmarks(characterId, entry.AgentId,
+                        created > 0 ? created : DateTimeOffset.UnixEpoch.ToFileTime(), site).Items;
+                }
+            }
+            else if (rpcCallbacks?.ReadHeldMission is { } readHeld &&
+                await readHeld(characterId, entry.AgentId, call.Cancellation) is { } mission)
+                runtimeBookmarks = MissionViews.Bookmarks(mission).Items;
             call.Cancellation.ThrowIfCancellationRequested();
-            var runtimeBookmarks = mission is null ? [] : MissionViews.Bookmarks(mission).Items;
             agentsById.TryGetValue(entry.AgentId, out var agent);
             if (MissionRow(entry.AgentId, entry.Record!, call.Session, characterId, bookmarkRecords, runtimeBookmarks, agent) is { } row)
                 missionRows.Add(row);
@@ -697,7 +714,9 @@ public sealed class AgentMissionService(
         var characterId = Positive(call.Session.Get("charid"));
         var state = characterId > 0 ? await readMissionState(characterId, call.Cancellation) : null;
         call.Cancellation.ThrowIfCancellationRequested();
-        return EpicArcStatusPayload(state);
+        var history = characterId > 0 && rpcCallbacks?.ReadEpicArcHistory is { } readHistory
+            ? await readHistory(characterId, call.Cancellation) : null;
+        return EpicArcStatusPayload(state, history);
     }
 
     private async ValueTask<PyValue> ReadPlausibleMissionIdsAsync(ServiceCall call)
@@ -785,7 +804,7 @@ public sealed class AgentMissionService(
         return new PyDict(entries);
     }
 
-    private static PyValue EpicArcStatusPayload(JsonObject? state)
+    private static PyValue EpicArcStatusPayload(JsonObject? state, EpicMissionHistory? history)
     {
         var statusByArcId = new SortedDictionary<long, SortedDictionary<long, JsonObject>>();
         var progress = state?["epicArcProgress"] as JsonObject;
@@ -849,6 +868,23 @@ public sealed class AgentMissionService(
                         : clientMission?["nameID"]?.DeepClone(),
                 };
                 AddEpicArcStatus(statusByArcId, arcId, missionId, status);
+            }
+        }
+
+        if (history is not null)
+        {
+            foreach (var arcId in history.RestartedArcs) statusByArcId.Remove(arcId);
+            foreach (var (arc, steps) in history.StepsByArc)
+            {
+                if (steps is not JsonObject records) continue;
+                var arcId = PositiveString(arc);
+                foreach (var (step, data) in records)
+                {
+                    if (data is JsonObject status)
+                        AddEpicArcStatus(statusByArcId, arcId, PositiveString(step), status);
+                    else if (statusByArcId.TryGetValue(arcId, out var current))
+                        current.Remove(PositiveString(step));
+                }
             }
         }
 

@@ -354,6 +354,7 @@ public sealed class MissionDungeonRuntime(
             var missionId = record.Content.MissionId;
             if (FetchOf(missionId) is not null) continue;
             if (!catalog.IsTalkStep(missionId) || !catalog.NextAgentsOf(missionId).Contains(agentId)) continue;
+            if (record.ChosenSuccessorId is null && catalog.DialogueBranches(missionId, agentId).Count > 0) continue;
             await CompleteWithRewardAsync(characterId, record, $"talk:{missionId}:{sequence}", $"talk:{missionId}:{agentId}:{sequence}", cancellationToken);
         }
     }
@@ -403,7 +404,7 @@ public sealed class MissionDungeonRuntime(
                 AgentMissionBonusRefType, $"Agent mission time bonus: {mission.NameEn}",
                 $"agent-mission:{owner}:{record.Content.MissionId}:{rewardKey}:bonus"));
 
-        var gains = AgentMissionStandingRules.CompletionGainsFor(mission, record.AgentId, place?.CorporationId, basic);
+        var gains = AgentMissionStandingRules.CompletionGainsFor(mission, record.AgentId, place?.CorporationId, basic, level);
         var lp = 0L;
         var issuerCorporationId = place?.CorporationId ?? 0;
         if (place is not null && !record.Content.Important && issuerCorporationId > 0)

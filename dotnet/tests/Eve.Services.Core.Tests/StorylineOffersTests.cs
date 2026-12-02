@@ -22,6 +22,19 @@ public class StorylineOffersTests
          "missionRewards": {"reward": {"rewardTypeID": 29, "rewardQuantity": 150000}}}
         """;
 
+    [Fact]
+    public void A_trade_sequel_requires_the_previous_episode_of_its_own_series()
+    {
+        static SdeRow Row(long id, string title) => new(id,
+            JsonDocument.Parse(TradeStep.Replace("Storyline Trade", title, StringComparison.Ordinal)).RootElement.Clone());
+        var catalog = MissionStaticCatalog.FromRows(3405148,
+            [Row(1, "Survey - Delivery (2 of 3)"), Row(2, "Survey - Supplies (1 of 3)"),
+             Row(3, "Recovery - Supplies (1 of 3)"), Row(4, "Collection")], []);
+        var pool = StorylineOffers.TradePool(catalog, id => id is 1 or 4);
+        Assert.Equal(4, StorylineOffers.PickTrade(pool, new HashSet<long> { 3 })!.MissionId);
+        Assert.Equal(1, StorylineOffers.PickTrade(pool, new HashSet<long> { 2 })!.MissionId);
+    }
+
     private static AgentMissionAgentData StorylineAgentData() => new(
         AgentId: StorylineAgent, AgentTypeId: AgentMissionKindRules.TypeStorylineMissionAgent, DivisionId: 22, Level: 1, StationId: 60012607,
         CorporationId: Corporation, IsLocatorAgent: false, IsInSpace: false, CareerId: null, ImportantMission: true, MissionKind: "storyline",

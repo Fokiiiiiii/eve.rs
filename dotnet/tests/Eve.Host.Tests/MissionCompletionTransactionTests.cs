@@ -95,6 +95,22 @@ public class MissionCompletionTransactionTests
     }
 
     [PgFact]
+    public async Task Level_one_standing_rewards_write_both_balances_and_the_agent_transaction()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var mission = new MissionStatic(Kill.MissionId, "Delivery", true, null, null, null, null, null,
+            new MissionStaticCourier(34, 1, false), null, null, 0, [], new Dictionary<string, string>(), 0);
+        var agent = new AgentMissionAgentData(Agent, 2, 22, 1, null, Corporation, false, false, null, false,
+            "courier", "", null, null, null, null, null, null, null);
+        var gains = AgentMissionStandingRules.PreviewGainsFor(mission, agent, null, 1);
+        Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
+            fixture.Items, Pilot, Agent, Start.AddMinutes(1), "complete:level-one", gains, [], default));
+        Assert.Equal(0.1, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Agent, Pilot, 0), 10);
+        Assert.Equal(0.18, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Corporation, Pilot, 0), 10);
+        Assert.Equal(new PyReal(0.01), KeyValField(Assert.Single((await StandingTransactionsAsync(fixture)).Items), "modification"));
+    }
+
+    [PgFact]
     public async Task A_completion_and_its_standing_writes_are_committed_together()
     {
         await using var fixture = await Fixture.CreateAsync();

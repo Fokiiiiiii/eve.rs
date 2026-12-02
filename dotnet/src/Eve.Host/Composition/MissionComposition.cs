@@ -172,7 +172,6 @@ internal sealed partial class CharacterServicesComposition
 
     private async Task AgentMissions()
     {
-        agentMissionAnnouncer = new Eve.Services.Core.AgentMissionAnnouncer(agentMissionStore, characterSessions);
         await LoadClientMissionMessagesAsync();
         // the faction of each NPC corporation (SDE npcCorporations.factionID): the access rule reads the faction standing
         npcFactions = (await sde.ReadAsync("npcCorporations", cancellationToken: CancellationToken.None))
@@ -181,6 +180,9 @@ internal sealed partial class CharacterServicesComposition
         agentMissionAgentById = agentMissionAgentRows.ToDictionary(agent => agent.AgentId);
 
         agentMissionStatic = await MissionStaticCatalog.LoadAsync(new SdeReader(source, MissionStaticCatalog.DefaultSchema));
+        StorylineOffersService = new(agentMissionStore, storylineCounters, agentMissionStatic, IsTradeMission, npcFactions);
+        agentMissionAnnouncer = new AgentMissionAnnouncer(agentMissionStore, characterSessions, agentMissionStatic.IsEpicArcStep);
+        var epicMissionIds = agentMissionStatic.EpicArcs.SelectMany(arc => arc.Steps.Select(step => step.MissionId)).Distinct().ToArray();
         if (agentMissionStatic.IsLoaded)
         {
             Console.Error.WriteLine($"eve-host: missions: build {agentMissionStatic.Build}, {agentMissionStatic.Missions.Count} missions, {agentMissionStatic.EpicArcs.Count} epic arcs");
@@ -205,6 +207,9 @@ internal sealed partial class CharacterServicesComposition
             ReadSolarSystemOfAgent: (agentId, _) => ValueTask.FromResult<long?>(
                 agentMissionAgentById.TryGetValue(agentId, out var agent) ? agent.SolarSystemId : null),
             ReadHeldMission: ReadHeldMissionAsync,
+            ReadMissionDungeon: ReadMissionDungeonAsync,
+            ReadEpicArcHistory: async (characterId, ct) => AgentMissionStoreRecords.EpicHistory(agentMissionStatic,
+                await agentMissionStore.ReadTransitionsAsync(characterId, epicMissionIds, ct)),
             AreFleetMates: (viewer, owner, token) => fleetStore.AreFleetMatesAsync(viewer, owner, token),
             IsKnownMissionContent: id => agentMissionStatic.Mission(id) is not null || clientMissionMessages.ContainsKey(id),
             ReadStandingGainsForMission: async (characterId, agentId, missionId, ct) =>
@@ -216,7 +221,7 @@ internal sealed partial class CharacterServicesComposition
                 var basic = mission.Reward is null && level is { } tagged
                     ? ApproximateMissionRewardConfiguration.Default.BasicMissionRewardFor(tagged)
                     : null;
-                foreach (var owner in AgentMissionStandingRules.PreviewGainsFor(mission, agent, basic)
+                foreach (var owner in AgentMissionStandingRules.PreviewGainsFor(mission, agent, basic, level)
                     .Where(gain => double.IsFinite(gain.Amount) && Math.Abs(gain.Amount) > ZeroStandingChangeEpsilon)
                     .GroupBy(gain => gain.EntityId))
                 {
@@ -332,8 +337,7 @@ internal sealed partial class CharacterServicesComposition
             async (characterId, ct) =>
             {
 
-                var state = await ReadGameStoreTableAsync("missionRuntimeState", ct);
-                var character = (state["charactersByID"] as JsonObject)?[characterId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject;
+                var character = await ReadMissionCharacterAsync(characterId, ct);
                 var stored = await agentMissionStore.ReadAsync(characterId, ct);
                 return character is null && stored.Count == 0 ? null : Eve.Services.Core.AgentMissionStoreRecords.Overlay(character, stored);
             },
@@ -390,9 +394,7 @@ internal sealed partial class CharacterServicesComposition
                 async (characterId, agent, atLocation, ct) =>
                 {
                     if (missionDungeons is null) return;
-                    var together = agent.IsInSpace
-                        ? agent.SolarSystemId is { } system && spaceSessions is not null && spaceSessions.IsPilotInSystem(characterId, (int)system)
-                        : atLocation;
+                    var together = AtMissionConversationLocation(characterId, agent, atLocation);
                     await missionDungeons.OnConversationAsync(characterId, agent.AgentId, together, ct);
                 }, researchPort, locatorPort,
                 OnAccepted: async (change, token) =>
@@ -425,10 +427,15 @@ internal sealed partial class CharacterServicesComposition
                 CourierTurnInStation: record => missionDungeons?.CourierTurnInStation(record),
                 OnCourierTurnIn: async (record, stationId, token) => missionDungeons is { } dungeons &&
                     await dungeons.TryDeliverCourierAsync(record, stationId, token),
-                IsFetchMission: id => missionDungeons?.IsFetchMission(id) == true),
+                IsFetchMission: id => missionDungeons?.IsFetchMission(id) == true,
+                DialogueBranches: agentMissionStatic.DialogueBranches,
+                AtConversationLocation: AtMissionConversationLocation),
             nowUnixMs: () => foundations.Scheduler.Now);
         await AttachMissionDungeonsAsync();
     }
+
+    private bool AtMissionConversationLocation(long characterId, AgentMissionAgentData agent, bool atStation) =>
+        agent.IsInSpace ? agent.SolarSystemId is { } system && spaceSessions?.IsPilotInSystem(characterId, (int)system) == true : atStation;
 
     private async ValueTask<Eve.Marshal.PyValue?> ReadDungeonShipRestrictionsAsync(
         long dungeonId, long? gateId, CancellationToken cancellationToken)
@@ -714,32 +721,35 @@ internal sealed partial class CharacterServicesComposition
         if (agentMissionStatic.Mission(record.Content.MissionId) is not { } mission) return null;
         long? briefing = clientMissionMessages.TryGetValue(mission.MissionId, out var texts) && texts.TryGetValue(ClientMissionMessages.BriefingKey, out var id) ? id : null;
         var loyaltyAmount = await MissionLoyaltyPointsAsync(characterId, agentId, record.Content, cancellationToken);
-        var state = await ReadGameStoreTableAsync("missionRuntimeState", cancellationToken);
-        var character = (state["charactersByID"] as JsonObject)?[characterId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject;
+        var character = mission.Kill?.DungeonId is not null && record.DungeonInstanceId is null
+            ? await ReadMissionCharacterAsync(characterId, cancellationToken) : null;
         var storedMission = (character?["missionsByAgentID"] as JsonObject)?[agentId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject;
-        var position = storedMission?["missionPosition"] as JsonObject;
-        static long? PositiveLong(JsonNode? value) => value is JsonValue json && json.TryGetValue<long>(out var number) && number > 0 ? number : null;
-        static double? FiniteNumber(JsonNode? value) => value is JsonValue json && json.TryGetValue<double>(out var number) && double.IsFinite(number) ? number : null;
-        var systemId = PositiveLong(storedMission?["missionSystemID"])
-            ?? (agentMissionAgentById.TryGetValue(agentId, out var agent) ? agent.SolarSystemId : null);
-        var x = FiniteNumber(position?["x"]);
-        var y = FiniteNumber(position?["y"]);
-        var z = FiniteNumber(position?["z"]);
-        if (mission.Kill?.DungeonId is { } dungeonId && systemId is > 0 &&
-            (x is null || y is null || z is null) && dungeonWavesDirector is { } dungeonDirector)
-        {
-            var pocket = (await dungeonDirector.ActivePocketsAsync(cancellationToken))
-                .FirstOrDefault(candidate => candidate.OwnerId == characterId &&
-                    candidate.DungeonId == dungeonId && candidate.SolarSystemId == systemId.Value);
-            if (pocket is not null && pocket.Origin.Length >= 3)
-                (x, y, z) = (pocket.Origin[0], pocket.Origin[1], pocket.Origin[2]);
-        }
-        var location = systemId is > 0
-            ? new Eve.Services.Core.MissionDungeonLocation(systemId.Value, x, y, z)
-            : null;
+        var location = mission.Kill?.DungeonId is null ? null : await ReadMissionDungeonAsync(characterId, agentId,
+            AgentMissionStoreRecords.Record(record, AgentMissionStoreRecords.StatusOf(record.State)!, storedMission), cancellationToken);
         return new Eve.Services.Core.HeldMissionView(mission, record, briefing, await FetchObjectiveAsync(characterId, record, cancellationToken),
             await CourierObjectiveAsync(characterId, record, cancellationToken), loyaltyAmount, location,
-            mission.Reward?.BonusRewardTypeId == MissionDungeonRuntime.IskTypeId ? await NegotiationLevelAsync(characterId, cancellationToken) : 0);
+            mission.Reward is { RewardTypeId: MissionDungeonRuntime.IskTypeId } or { BonusRewardTypeId: MissionDungeonRuntime.IskTypeId }
+                ? await NegotiationLevelAsync(characterId, cancellationToken) : 0);
+    }
+
+    private Task<JsonObject?> ReadMissionCharacterAsync(long characterId, CancellationToken token) =>
+        mailStore.ReadGroupEntityAsync("missionRuntimeState", "charactersByID",
+            characterId.ToString(System.Globalization.CultureInfo.InvariantCulture), token);
+
+    private async ValueTask<MissionDungeonLocation?> ReadMissionDungeonAsync(long characterId, long agentId, JsonObject record, CancellationToken token)
+    {
+        if (agentMissionStatic.Mission(CharMgrJsonLong(record["missionID"]))?.Kill?.DungeonId is not { } dungeonId) return null;
+        if (CharMgrJsonLong(record["dungeonInstanceID"]) is > 0 and var instanceId &&
+            await foundations.Content.GetAsync(instanceId, token) is { State: "active", Kind: Eve.Services.Space.Waves.DungeonWaveDirector.Kind } instance &&
+            instance.Owner == characterId && instance.Data<Eve.Services.Space.Waves.DungeonInstanceData>() is { Origin.Length: >= 3 } data &&
+            data.DungeonID == dungeonId)
+            return new MissionDungeonLocation(data.SolarSystemId, data.Origin[0], data.Origin[1], data.Origin[2]);
+        var system = CharMgrJsonLong(record["missionSystemID"]);
+        if (system <= 0) system = agentMissionAgentById.GetValueOrDefault(agentId)?.SolarSystemId ?? 0;
+        var position = record["missionPosition"] as JsonObject;
+        static double? Coordinate(JsonNode? node) =>
+            node is JsonValue value && value.TryGetValue<double>(out var number) && double.IsFinite(number) ? number : null;
+        return system > 0 ? new(system, Coordinate(position?["x"]), Coordinate(position?["y"]), Coordinate(position?["z"])) : null;
     }
 
     private async Task<int> NegotiationLevelAsync(long characterId, CancellationToken token)
@@ -1029,8 +1039,7 @@ internal sealed partial class CharacterServicesComposition
     }
 
     /// <summary>The storyline offers of the composition (see StorylineOffers: the offer is marked made on accept).</summary>
-    private Eve.Services.Core.StorylineOffers StorylineOffersService =>
-        new(agentMissionStore, storylineCounters, agentMissionStatic, IsTradeMission, npcFactions);
+    private Eve.Services.Core.StorylineOffers StorylineOffersService { get; set; } = null!;
 
     /// <summary>
     /// The completion, the consumption and the standing writes in one transaction: a write that fails rolls all of them back, so the mission stays
@@ -1302,6 +1311,8 @@ internal sealed partial class CharacterServicesComposition
             agentMissionStatic.Mission(missionId) is not { } mission)
             return null;
 
+        if (agentMissionStatic.IsEpicArcStep(missionId))
+            mission = agentMissionStatic.SelectedBranch(mission, await agentMissionStore.ReadAsync(characterId, agent.AgentId, ct));
         return new Eve.Agents.AgentMissionContent(mission.MissionId, mission.NameId, mission.NameEn, agent.MissionKind,
             agent.ImportantMission, mission.ExpirationMinutes);
     }

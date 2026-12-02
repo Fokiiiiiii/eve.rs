@@ -37,6 +37,19 @@ public sealed class EpicArcOffersTests
         missions.Select(id => (id, T0));
 
     [Fact]
+    public void An_arc_replay_does_not_keep_dates_from_the_previous_run()
+    {
+        var history = AgentMissionStoreRecords.EpicHistory(Catalog(true),
+            [(9101, Eve.Agents.AgentMissionState.Accepted, T0), (9101, Eve.Agents.AgentMissionState.Completed, T0.AddMinutes(1)),
+             (9102, Eve.Agents.AgentMissionState.Completed, T0.AddMinutes(2)), (9101, Eve.Agents.AgentMissionState.Offered, T0.AddDays(91)),
+             (9101, Eve.Agents.AgentMissionState.Accepted, T0.AddDays(91)), (9101, Eve.Agents.AgentMissionState.Quit, T0.AddDays(92))]).StepsByArc;
+        Assert.Null(history["9001"]!["9102"]);
+        Assert.Null(history["9001"]!["9101"]!["completedDate"]);
+        Assert.Equal(T0.AddDays(91).ToFileTime(), history["9001"]!["9101"]!["acceptedDate"]!.GetValue<long>());
+        Assert.Equal(T0.AddDays(92).ToFileTime(), history["9001"]!["9101"]!["quitDate"]!.GetValue<long>());
+    }
+
+    [Fact]
     public void A_generic_site_is_held_back_by_default_and_offered_only_with_the_switch()
     {
         Assert.Null(EpicArcOffers.Pick(Catalog(genericSwitch: false), 5001, [], T0));

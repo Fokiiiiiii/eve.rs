@@ -6,6 +6,8 @@ using Eve.Services;
 
 namespace Eve.Services.Core;
 
+public sealed record EpicMissionHistory(JsonObject StepsByArc, IReadOnlySet<long> RestartedArcs);
+
 /// <summary>
 /// The agents store's missions in the shape the mission journal reads (the game store's <c>missionsByAgentID</c> records, see
 /// <see cref="AgentMissionService"/>). Offered, accepted and completed missions are journalled; declined, quit, failed and
@@ -28,7 +30,7 @@ public static class AgentMissionStoreRecords
             var key = record.AgentId.ToString(CultureInfo.InvariantCulture);
             if (StatusOf(record.State) is { } status)
             {
-                missions[key] = Record(record, status);
+                missions[key] = Record(record, status, missions[key] as JsonObject);
             }
             else
             {
@@ -57,12 +59,14 @@ public static class AgentMissionStoreRecords
         _ => null,
     };
 
-    private static JsonObject Record(AgentMissionRecord record, string status)
+    public static JsonObject Record(AgentMissionRecord record, string status, JsonObject? legacy)
     {
         var content = record.Content;
         var json = new JsonObject
         {
             ["runtimeStatus"] = status,
+            ["offeredAtFileTime"] = FileTime(record.OfferedAt),
+            ["dungeonInstanceID"] = record.DungeonInstanceId,
             ["missionID"] = content.MissionId,
             ["contentID"] = content.MissionId.ToString(CultureInfo.InvariantCulture),
             ["missionTypeLabel"] = content.MissionTypeLabel,
@@ -71,9 +75,52 @@ public static class AgentMissionStoreRecords
             ["acceptedAtFileTime"] = FileTime(record.AcceptedAt),
             ["completedAtFileTime"] = FileTime(record.CompletedAt),
         };
+        if (record.DungeonInstanceId is null && legacy is not null &&
+            (legacy["missionID"] is not { } legacyId || legacyId.ToString() == content.MissionId.ToString(CultureInfo.InvariantCulture)))
+        {
+            json["missionPosition"] = legacy["missionPosition"]?.DeepClone();
+            json["missionSystemID"] = legacy["missionSystemID"]?.DeepClone();
+        }
         if (content.NameId > 0) json["missionNameID"] = content.NameId;
         if (content.Title.Length > 0) json["missionTitle"] = content.Title;
         return json;
+    }
+
+    public static EpicMissionHistory EpicHistory(MissionStaticCatalog catalog,
+        IReadOnlyList<(long MissionId, AgentMissionState State, DateTimeOffset At)> transitions)
+    {
+        var history = new JsonObject();
+        var restarted = new HashSet<long>();
+        foreach (var (id, state, at) in transitions)
+        {
+            if (catalog.MissionAvailability(id).ArcId is not { } arcId) continue;
+            var arcKey = arcId.ToString(CultureInfo.InvariantCulture);
+            var key = id.ToString(CultureInfo.InvariantCulture);
+            if (history[arcKey] is not JsonObject steps)
+                history[arcKey] = steps = new JsonObject();
+            if (state == AgentMissionState.Offered && catalog.EpicArc(arcId) is { } arc &&
+                !arc.Steps.Any(step => step.NextMissionIds.Contains(id)))
+            {
+                restarted.Add(arcId);
+                steps.Clear();
+            }
+            if (steps[key] is not JsonObject status || state == AgentMissionState.Offered)
+                steps[key] = status = new JsonObject();
+            if (catalog.Mission(id)?.NameId is > 0 and var nameId) status["nameID"] = nameId;
+            switch (state)
+            {
+                case AgentMissionState.Offered:
+                    status["acceptedDate"] = status["completedDate"] = status["quitDate"] = null;
+                    break;
+                case AgentMissionState.Accepted: status["acceptedDate"] = FileTime(at); break;
+                case AgentMissionState.Completed: status["completedDate"] = FileTime(at); break;
+                case AgentMissionState.Quit:
+                case AgentMissionState.Declined:
+                case AgentMissionState.Failed: status["quitDate"] = FileTime(at); break;
+                case AgentMissionState.Allocated: steps[key] = null; break;
+            }
+        }
+        return new(history, restarted);
     }
 
     private static JsonNode? FileTime(DateTimeOffset? at) =>
@@ -88,16 +135,23 @@ public sealed class AgentMissionAnnouncer : IDisposable
 {
     private readonly AgentMissionStore _store;
     private readonly CharacterSessions _sessions;
+    private readonly Func<long, bool>? _isEpicStep;
 
-    public AgentMissionAnnouncer(AgentMissionStore store, CharacterSessions sessions)
+    public AgentMissionAnnouncer(AgentMissionStore store, CharacterSessions sessions, Func<long, bool>? isEpicStep = null)
     {
         _store = store;
         _sessions = sessions;
+        _isEpicStep = isEpicStep;
         store.Committed += Changed;
     }
 
-    private void Changed(AgentMissionChange change) =>
-        _sessions.Of(change.CharacterId)?.SendNotification("OnAgentMissionChange", "clientID", new PyStr(change.Action), new PyInt(change.AgentId));
+    private void Changed(AgentMissionChange change)
+    {
+        var session = _sessions.Of(change.CharacterId);
+        session?.SendNotification("OnAgentMissionChange", "clientID", new PyStr(change.Action), new PyInt(change.AgentId));
+        if (change.From != change.To && _isEpicStep?.Invoke(change.MissionId) == true)
+            session?.SendNotification("OnEpicJournalChange", "clientID");
+    }
 
     public void Dispose() => _store.Committed -= Changed;
 }

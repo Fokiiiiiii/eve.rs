@@ -35,6 +35,15 @@ public class AgentDialogueTests
         public int TurnIns { get; private set; }
         public AgentMissionStore Store { get; }
 
+        public async Task<bool> DeclineAsync(long pilot, DateTimeOffset at, string reference, CancellationToken token)
+        {
+            await using var connection = await _source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            var decline = await Store.DeclineInAsync(connection, transaction, pilot, Agent, at, reference, token);
+            await transaction.CommitAsync(token);
+            return decline!.Penalized;
+        }
+
         private World(NpgsqlDataSource source)
         {
             _source = source;
@@ -285,6 +294,33 @@ public class AgentDialogueTests
             (AgentDialogueToken.Defer, AgentDialogueButton.Defer)), during.Actions.ToArray());
         Assert.Equal(AgentMissionState.Offered, (await world.Store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal(Start + AgentMissionStore.DeclineReplayDelay, (await world.Store.ReadAsync(Pilot, Agent))!.DeclineUntil);
+    }
+
+    [AgentsPgFact]
+    public async Task The_decline_penalty_and_next_deadline_use_the_time_of_the_answer()
+    {
+        await using var world = await World.CreateAsync();
+        await world.MigrateAsync();
+        var deadline = Start + AgentMissionStore.DeclineReplayDelay;
+        bool? penalized = null;
+        var machine = new AgentDialogueMachine(world.Sources() with
+        {
+            OnMissionDecline = async (pilot, _, at, reference, ct) =>
+                { penalized = await world.DeclineAsync(pilot, at, reference, ct); },
+        });
+        foreach (var offset in new[] { -1, 1 })
+        {
+            var pilot = Pilot + offset;
+            await world.Store.OfferAsync(pilot, Agent, Courier, Start, "offer:1");
+            await world.Store.DeclineAsync(pilot, Agent, Start, "decline:1");
+            world.Now = deadline.AddSeconds(-2);
+            await world.Store.OfferAsync(pilot, Agent, Courier, world.Now, "offer:2");
+            var prompt = await machine.StepAsync(pilot, Basic(), Button(AgentDialogueToken.Decline), false, default);
+            world.Now = deadline.AddSeconds(offset);
+            await prompt.Prompt!.Then(PyBool.True);
+            Assert.Equal(offset < 0, penalized);
+            Assert.Equal(world.Now + AgentMissionStore.DeclineReplayDelay, (await world.Store.ReadAsync(pilot, Agent))!.DeclineUntil);
+        }
     }
 
     [AgentsPgFact]

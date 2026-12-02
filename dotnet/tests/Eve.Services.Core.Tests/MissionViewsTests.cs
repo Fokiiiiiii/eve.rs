@@ -74,6 +74,19 @@ public class MissionViewsTests
     }
 
     [Fact]
+    public void A_level_one_standing_reward_matches_the_preview_without_a_wallet_fallback()
+    {
+        var mission = Kill() with { HasStandingRewards = true, Reward = null };
+        var agent = new AgentMissionAgentData(1, 2, 22, 1, null, 2, false, false, null, false, "courier", "",
+            null, null, null, null, null, null, null);
+        var gains = AgentMissionStandingRules.CompletionGainsFor(mission, agent.AgentId, agent.CorporationId, null, 1);
+        Assert.Equal(0.1, gains.Single(gain => gain.EntityId == agent.AgentId).ResultingStanding(0), 10);
+        Assert.Equal(0.18, gains.Single(gain => gain.EntityId == agent.CorporationId).ResultingStanding(0), 10);
+        Assert.Equal(gains.ToArray(), AgentMissionStandingRules.PreviewGainsFor(mission, agent, null, 1).ToArray());
+        Assert.Empty(AgentMissionStandingRules.PreviewGainsFor(mission with { HasStandingRewards = false }, agent, null, 1));
+    }
+
+    [Fact]
     public void Standing_preview_uses_completion_deltas_for_the_owners_the_client_accepts()
     {
         var agent = new AgentMissionAgentData(
@@ -110,7 +123,7 @@ public class MissionViewsTests
     {
         var view = new HeldMissionView(Kill(), new AgentMissionRecord(1, 2, AgentMissionState.Accepted,
             new AgentMissionContent(9301, 57289, "Kill Step", "", false), null, null, null, null, null, null), null,
-            LoyaltyPoints: 153, DungeonLocation: new MissionDungeonLocation(30005204, 12.5, -8, 400));
+            LoyaltyPoints: 153, DungeonLocation: new MissionDungeonLocation(30005204, 12.5, -8, 400), NegotiationLevel: 1);
         var fields = MissionViews.Objective(view).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
         var dungeon = Assert.IsType<PyDict>(Assert.IsType<PyList>(fields["dungeons"]).Items[0]);
         Assert.DoesNotContain(dungeon.Entries, entry => entry.Key is PyStr { Value: "completed" });
@@ -130,7 +143,7 @@ public class MissionViewsTests
         var locations = Assert.IsType<PyList>(fields["locations"]);
         Assert.Equal(30005204, ((PyInt)Assert.Single(locations.Items)).Value);
         var reward = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(fields["normalRewards"]).Items));
-        Assert.Equal(100000, ((PyInt)reward.Items[1]).Value);
+        Assert.Equal(105000, ((PyInt)reward.Items[1]).Value);
         Assert.Equal(2, ((PyInt)fields["missionState"]).Value);
         Assert.Equal(153, ((PyInt)fields["loyaltyPoints"]).Value);
     }

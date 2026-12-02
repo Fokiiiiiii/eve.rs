@@ -10,6 +10,61 @@ namespace Eve.Services.Core.Tests;
 public sealed class AgentMissionServiceTests
 {
     [Fact]
+    public async Task The_journal_reads_one_snapshot_and_warp_uses_the_selected_agents_instance()
+    {
+        const long owner = 101;
+        var reads = 0;
+        var content = new AgentMissionContent(900, 901, "Encounter", "encounter", false);
+        AgentMissionRecord Held(long agent, long instance) => new(owner, agent, AgentMissionState.Accepted, content,
+            DateTimeOffset.UnixEpoch, null, DateTimeOffset.UnixEpoch, null, null, null, DungeonInstanceId: instance);
+        var snapshot = AgentMissionStoreRecords.Overlay(null, [Held(201, 51), Held(202, 74)]);
+        AgentMissionTravelTarget? arrival = null;
+        var service = CreateAgentRpcService((id, _) =>
+        {
+            Assert.Equal(owner, id);
+            reads++;
+            return ValueTask.FromResult<JsonObject?>(snapshot);
+        }, new AgentMissionRpcCallbacks(
+            ReadAgents: _ => MissionAgents(202),
+            ReadHeldMission: (_, _, _) => throw new InvalidOperationException("The journal already has the mission records"),
+            ReadMissionDungeon: (_, _, record, _) =>
+                ValueTask.FromResult<MissionDungeonLocation?>(new(3001, record["dungeonInstanceID"]!.GetValue<long>(), 2, 3)),
+            TravelToLocation: (_, target, _, _, _, _, _) => { arrival = target; return ValueTask.CompletedTask; }));
+        var session = new ClientSession();
+        session.Set("charid", new PyInt(owner));
+        var journal = Assert.IsType<PyTuple>(await service.CallAsync(RpcCall("GetMyJournalDetails", session)));
+        var rows = Assert.IsType<PyList>(journal.Items[0]).Items;
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Single(Assert.IsType<PyList>(Assert.IsType<PyTuple>(row).Items[6]).Items));
+        Assert.Equal(1, reads);
+        var binding = await service.CallAsync(RpcCall("MachoBindObject", session, new PyInt(202), PyNone.Instance));
+        await service.CallAsync(new ServiceCall
+        {
+            Method = "WarpToLocation", Session = session, BoundObjectId = Assert.Single(BoundObjects.Registrations(binding)).Oid,
+            Args = [new PyStr("dungeon"), new PyInt(0), new PyInt(0), PyBool.False, PyNone.Instance, PyNone.Instance],
+        });
+        Assert.Equal(new AgentMissionTravelTarget(3001, null, 74, 2, 3), arrival);
+    }
+
+    [Fact]
+    public async Task Epic_status_uses_native_history_even_when_there_is_no_legacy_mission_record()
+    {
+        const long date = 133801234567890123;
+        var history = new EpicMissionHistory(JsonNode.Parse("""{"10":{"21":{"acceptedDate":"133801234567890123"}}}""")!.AsObject(),
+            new HashSet<long> { 10 });
+        var service = CreateAgentRpcService(rpcCallbacks: new AgentMissionRpcCallbacks(ReadEpicArcHistory: (id, _) =>
+        {
+            Assert.Equal(101, id);
+            return ValueTask.FromResult(history);
+        }));
+        var session = new ClientSession();
+        session.Set("charid", new PyInt(101));
+        Assert.Equal(NumericDict((10, NumericDict((21, Py.KeyVal(("acceptedDate", Py.FileTimeLong(date)),
+            ("completedDate", PyNone.Instance), ("quitDate", PyNone.Instance), ("nameID", PyNone.Instance)))))),
+            await service.CallAsync(RpcCall("GetMyEpicArcStatus", session)));
+    }
+
+    [Fact]
     public async Task Completed_career_agent_reads_use_the_selected_character_state()
     {
         const long firstCharacterId = 90000001;

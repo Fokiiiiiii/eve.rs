@@ -12,23 +12,28 @@ public static class AgentMissionStandingRules
     private static readonly double[] AgentStandingByLevel = [0, 0.01, 0.014, 0.02, 0.028, 0.036];
 
     internal static IReadOnlyList<MissionStandingGain> CompletionGainsFor(
-        MissionStatic mission, long agentId, long? corporationId, ApproximateMissionBasicReward? basic)
+        MissionStatic mission, long agentId, long? corporationId, ApproximateMissionBasicReward? basic, int? missionLevel = null)
     {
         var message = string.IsNullOrWhiteSpace(mission.NameEn) ? "Agent mission standing" : mission.NameEn;
         if (mission.ExtraStandings.Count > 0)
             return mission.ExtraStandings.Select(item => new MissionStandingGain(item.Id, item.Value / 10, false, message)).ToArray();
-        if (basic is null || corporationId is not > 0)
+        if (corporationId is not > 0)
             return [];
+        // The reference's ordinary level-one completion grants 1% to the agent and 1.8% to the corporation.
+        // This standing reward does not imply a fallback wallet payment.
+        (double Agent, double Corporation)? increase = basic is not null ? (basic.AgentIncrease, basic.CorporationIncrease)
+            : mission.HasStandingRewards && missionLevel == 1 ? (AgentStandingByLevel[1], 0.018) : null;
+        if (increase is not { } gains) return [];
         return
         [
-            new MissionStandingGain(agentId, basic.AgentIncrease, true, message),
-            new MissionStandingGain(corporationId.Value, basic.CorporationIncrease, true, message),
+            new MissionStandingGain(agentId, gains.Agent, true, message),
+            new MissionStandingGain(corporationId.Value, gains.Corporation, true, message),
         ];
     }
 
     public static IReadOnlyList<MissionStandingGain> PreviewGainsFor(
-        MissionStatic mission, AgentMissionAgentData agent, ApproximateMissionBasicReward? basic) =>
-        CompletionGainsFor(mission, agent.AgentId, agent.CorporationId, basic)
+        MissionStatic mission, AgentMissionAgentData agent, ApproximateMissionBasicReward? basic, int? missionLevel = null) =>
+        CompletionGainsFor(mission, agent.AgentId, agent.CorporationId, basic, missionLevel)
             .Where(gain => gain.EntityId > 0 && (gain.EntityId == agent.AgentId ||
                 gain.EntityId == agent.CorporationId || gain.EntityId == agent.FactionId))
             .ToArray();

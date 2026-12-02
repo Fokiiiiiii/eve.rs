@@ -232,6 +232,26 @@ public sealed partial class PersistenceStore
         return (string?)await command.ExecuteScalarAsync(ct);
     }
 
+    public async Task<JsonObject?> ReadGroupEntityAsync(string table, string group, string entity, CancellationToken ct = default)
+    {
+        var name = TableNames.RequirePersistence(table);
+        await using var connection = await _source.OpenConnectionAsync(ct);
+        await using var command = Command(connection, null, $"""
+            SELECT (CASE WHEN key = @row THEN doc ELSE doc -> @entity END)::text
+            FROM {Qualified(name)} WHERE key IN (@row, @group)
+            ORDER BY (key = @row) DESC LIMIT 1
+            """, ("row", NpgsqlDbType.Text, group + GameStoreTables.RowKeySeparator + entity),
+            ("group", NpgsqlDbType.Text, group), ("entity", NpgsqlDbType.Text, entity));
+        try
+        {
+            return await command.ExecuteScalarAsync(ct) is string json ? JsonNode.Parse(json) as JsonObject : null;
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            return null;
+        }
+    }
+
     public async Task<long> RowCountAsync(string table, CancellationToken ct = default)
     {
         var name = TableNames.RequirePersistence(table);

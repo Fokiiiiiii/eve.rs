@@ -1,5 +1,6 @@
 using Eve.Agents;
 using Npgsql;
+using System.Text.RegularExpressions;
 
 namespace Eve.Services.Core;
 
@@ -8,9 +9,11 @@ namespace Eve.Services.Core;
 /// offers the lowest storyline trade mission the character has not completed. The offer is marked made when the character accepts it; a declined or
 
 /// </summary>
-public sealed class StorylineOffers(AgentMissionStore store, StorylineCounters counters, MissionStaticCatalog catalog, Func<long, bool> isTrade,
+public sealed partial class StorylineOffers(AgentMissionStore store, StorylineCounters counters, MissionStaticCatalog catalog, Func<long, bool> isTrade,
     IReadOnlyDictionary<long, long> factionOfCorporation)
 {
+    private readonly IReadOnlyList<(MissionStatic Mission, long? Previous)> _pool = TradePool(catalog, isTrade);
+
     public static bool IsStorylineAgent(AgentMissionAgentData agent) =>
         agent.AgentTypeId == AgentMissionKindRules.TypeGenericStorylineMissionAgent || agent.AgentTypeId == AgentMissionKindRules.TypeStorylineMissionAgent;
 
@@ -19,15 +22,44 @@ public sealed class StorylineOffers(AgentMissionStore store, StorylineCounters c
     {
         if (!IsStorylineAgent(agent) || await DueAsync(agent, characterId, cancellationToken) is null) return null;
         var completed = (await store.ReadCompletedAsync(characterId, cancellationToken)).Select(item => item.MissionId).ToHashSet();
-        var mission = catalog.Missions
-            .Where(candidate => candidate.Courier is not null && isTrade(candidate.MissionId) && !completed.Contains(candidate.MissionId)
-                && catalog.MissionAvailability(candidate.MissionId).ArcId is null)
-            .OrderBy(candidate => candidate.MissionId)
-            .FirstOrDefault();
+        var mission = PickTrade(_pool, completed);
         if (mission is null) return null;
         return new AgentMissionContent(mission.MissionId, mission.NameId, mission.NameEn, agent.MissionKind, agent.ImportantMission,
             mission.ExpirationMinutes);
     }
+
+    [GeneratedRegex(@"^(.+?)(?: - .*?)?\s*\((\d+) of (\d+)\)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex EpisodeTitle();
+
+    private static (string Series, int Part, int Total, long? Faction)? Episode(MissionStatic mission)
+    {
+        var match = EpisodeTitle().Match(mission.NameEn);
+        return match.Success && int.TryParse(match.Groups[2].Value, out var part) && int.TryParse(match.Groups[3].Value, out var total)
+            ? (match.Groups[1].Value.Trim(), part, total, mission.FactionId) : null;
+    }
+
+    internal static IReadOnlyList<(MissionStatic Mission, long? Previous)> TradePool(MissionStaticCatalog catalog, Func<long, bool> isTrade)
+    {
+        var missions = catalog.Missions.Where(m => !catalog.IsEpicArcStep(m.MissionId))
+            .Select(m => (Mission: m, Episode: Episode(m))).ToArray();
+        var episodes = missions.Where(m => m.Episode.HasValue).ToLookup(m => m.Episode!.Value, m => m.Mission.MissionId);
+        var pool = new List<(MissionStatic, long?)>();
+        foreach (var (mission, episode) in missions.OrderBy(m => m.Mission.MissionId))
+        {
+            if (mission.Courier is null || !isTrade(mission.MissionId)) continue;
+            if (episode is not { Part: > 1 } step) pool.Add((mission, null));
+            else
+            {
+                var previous = episodes[(step.Series, step.Part - 1, step.Total, step.Faction)].Take(2).ToArray();
+                if (previous.Length == 1) pool.Add((mission, previous[0]));
+            }
+        }
+        return pool;
+    }
+
+    internal static MissionStatic? PickTrade(IReadOnlyList<(MissionStatic Mission, long? Previous)> pool, IReadOnlySet<long> completed) =>
+        pool.FirstOrDefault(entry => !completed.Contains(entry.Mission.MissionId) &&
+            (entry.Previous is not { } previous || completed.Contains(previous))).Mission;
 
 
     public async Task MarkAcceptedAsync(AgentMissionAgentData agent, long characterId, CancellationToken cancellationToken = default)

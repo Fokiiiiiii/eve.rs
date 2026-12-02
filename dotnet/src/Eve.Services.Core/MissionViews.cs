@@ -166,7 +166,9 @@ public static class MissionViews
         var rewards = new List<PyValue>();
         if (mission.Reward is { RewardTypeId: { } rewardType, RewardQuantity: > 0 } reward &&
             (rewardType == MissionDungeonRuntime.IskTypeId || reward.ItemTypeId.HasValue))
-            rewards.Add(new PyTuple([new PyInt(rewardType), new PyInt(reward.RewardQuantity), PyNone.Instance]));
+            rewards.Add(new PyTuple([new PyInt(rewardType), rewardType == MissionDungeonRuntime.IskTypeId
+                ? Py.Number((double)ApproximateMissionRewardRules.NegotiatedIskReward(reward.RewardQuantity, view.NegotiationLevel))
+                : new PyInt(reward.RewardQuantity), PyNone.Instance]));
         var bonuses = new List<PyValue>();
         if (mission.Reward is { } bonus && bonus.BonusRemaining(view.Record.AcceptedAt,
                 view.Record.CompletedAt ?? view.RewardAsOf ?? DateTimeOffset.UtcNow) is { } remaining)
@@ -225,27 +227,32 @@ public static class MissionViews
     /// </summary>
     public static PyList Bookmarks(HeldMissionView view)
     {
-        if (view.Mission.Kill?.DungeonId is null || view.DungeonLocation is not
-            { SolarSystemId: > 0, X: { } x, Y: { } y, Z: { } z } location)
+        if (view.Mission.Kill?.DungeonId is null)
             return new PyList([]);
-
         var createdAt = view.Record.OfferedAt ?? view.Record.AcceptedAt ?? DateTimeOffset.UnixEpoch;
+        return Bookmarks(view.Record.CharacterId, view.Record.AgentId, createdAt.ToFileTime(), view.DungeonLocation);
+    }
+
+    public static PyList Bookmarks(long characterId, long agentId, long createdAt, MissionDungeonLocation? location)
+    {
+        if (location is not { SolarSystemId: > 0, X: { } x, Y: { } y, Z: { } z })
+            return new PyList([]);
         return new PyList(
         [
             Py.KeyVal(
             [
                 Field("itemID", new PyInt(location.SolarSystemId)),
                 Field("typeID", new PyInt(5)),
-                Field("agentID", new PyInt(view.Record.AgentId)),
+                Field("agentID", new PyInt(agentId)),
                 Field("hint", new PyStr("UI/Agents/Bookmarks/Encounter/Encounter")),
                 Field("locationType", new PyStr("dungeon")),
                 Field("memo", new PyStr("")),
                 Field("isAgentBase", new PyInt(0)),
                 Field("locationNumber", new PyInt(0)),
-                Field("created", Py.FileTimeLong(createdAt.ToFileTime())),
+                Field("created", Py.FileTimeLong(createdAt)),
                 Field("flag", PyNone.Instance),
                 Field("locationID", new PyInt(location.SolarSystemId)),
-                Field("ownerID", new PyInt(view.Record.CharacterId)),
+                Field("ownerID", new PyInt(characterId)),
                 Field("y", new PyReal(y)),
                 Field("x", new PyReal(x)),
                 Field("solarsystemID", new PyInt(location.SolarSystemId)),

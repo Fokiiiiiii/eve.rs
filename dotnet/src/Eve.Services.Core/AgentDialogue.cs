@@ -95,18 +95,21 @@ public sealed record AgentDialogueSources(
     Func<long, string, long?>? ReadMissionMessageId = null,
     Func<AgentMissionRecord, long?>? CourierTurnInStation = null,
     Func<AgentMissionRecord, long, CancellationToken, ValueTask<bool>>? OnCourierTurnIn = null,
-    Func<long, bool>? IsFetchMission = null);
+    Func<long, bool>? IsFetchMission = null,
+    Func<long, long, IReadOnlyList<MissionStatic>>? DialogueBranches = null,
+    Func<long, AgentMissionAgentData, bool, bool>? AtConversationLocation = null);
 
 
 public sealed record AgentDialogueReply(PyValue AgentSays, IReadOnlyList<(long ActionId, int ButtonType)> Actions, PyDict LastActionInfo)
 {
+    public IReadOnlyList<PyValue> BranchActions { get; init; } = [];
     /// <summary>
     /// <c>((agentSays, actions), lastActionInfo)</c> as the reference marshals it (agentMgrService.js buildDoActionResponsePayload):
     /// agentSays is (message, contentID); a message is a plain text or (localization label, keyword dictionary).
     /// </summary>
     public PyValue ToWire() => new PyTuple(
     [
-        new PyTuple([AgentSays, new PyList([.. Actions.Select(action => (PyValue)new PyTuple([new PyInt(action.ActionId), new PyInt(action.ButtonType)]))])]),
+        new PyTuple([AgentSays, new PyList([.. Actions.Select(action => (PyValue)new PyTuple([new PyInt(action.ActionId), new PyInt(action.ButtonType)])), .. BranchActions])]),
         LastActionInfo,
     ]);
 }
@@ -167,6 +170,21 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
         var acceptedByThisAction = false;
         ValueTask<AgentDialogueReply> ShowConversation(PyDict info, bool actionResponse = false) =>
             ConversationAsync(characterId, agent, standing, atAgentLocation, stationId, cancellationToken, info, actionResponse);
+
+        if (mission is { State: AgentMissionState.Accepted or AgentMissionState.Completed, AcceptedAt: not null, ChosenSuccessorId: null } &&
+            sources.DialogueBranches?.Invoke(mission.Content.MissionId, agent.AgentId) is { Count: > 0 } branches &&
+            button != AgentDialogueButton.Quit)
+        {
+            var token = action switch { PyInt i => i.Value, PyLong l => l.Value, _ => 0L };
+            if ((sources.AtConversationLocation?.Invoke(characterId, agent, atAgentLocation) ?? atAgentLocation) &&
+                branches.Any(branch => -branch.MissionId == token))
+            {
+                await sources.Store.ChooseSuccessorAsync(mission, -token, cancellationToken);
+                if (sources.OnConversation is { } advance)
+                    await advance(characterId, agent, atAgentLocation, cancellationToken);
+            }
+            return AgentDialogueStep.Of(await ShowConversation(LastInfo()));
+        }
 
         switch (button)
         {
@@ -240,10 +258,11 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                             try
                             {
                                 var reference = $"decline:{characterId}:{agent.AgentId}:{now.ToUnixTimeMilliseconds()}:{mission.DeclineUntil?.ToUnixTimeMilliseconds() ?? 0}";
+                                var confirmedAt = sources.Now();
                                 if (sources.OnMissionDecline is { } onDecline)
-                                    await onDecline(characterId, agent, now, reference, cancellationToken);
+                                    await onDecline(characterId, agent, confirmedAt, reference, cancellationToken);
                                 else
-                                    await sources.Store.DeclineAsync(characterId, agent.AgentId, now, reference, cancellationToken);
+                                    await sources.Store.DeclineAsync(characterId, agent.AgentId, confirmedAt, reference, cancellationToken);
                                 return AgentDialogueStep.Of(await ShowConversation(LastInfo(declined: true)));
                             }
                             catch (AgentMissionRefusedException)
@@ -334,6 +353,21 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
     {
         var now = sources.Now();
         var mission = await sources.Store.ReadAsync(characterId, agent.AgentId, cancellationToken);
+        if (mission is { State: AgentMissionState.Accepted or AgentMissionState.Completed, AcceptedAt: not null, ChosenSuccessorId: null } &&
+            sources.DialogueBranches?.Invoke(mission.Content.MissionId, agent.AgentId) is { Count: > 0 } branches)
+        {
+            return new AgentDialogueReply(MissionMessage(mission.Content, ClientMissionMessages.BriefingKey),
+                mission.State == AgentMissionState.Accepted && CanQuit(mission, atAgentLocation)
+                    ? [(AgentDialogueToken.QuitReady, AgentDialogueButton.Quit)] : [], lastInfo)
+            {
+                BranchActions = (sources.AtConversationLocation?.Invoke(characterId, agent, atAgentLocation) ?? atAgentLocation)
+                    ? branches.Select(branch => (PyValue)new PyTuple([new PyInt(-branch.MissionId),
+                    new PyDict([new(new PyStr("ContentID"), new PyInt(branch.MissionId)),
+                        new(new PyStr("Mission Title ID"), branch.NameId > 0 ? new PyInt(branch.NameId) : new PyStr(branch.NameEn)),
+                        new(new PyStr("Mission Briefing ID"), PyNone.Instance),
+                        new(new PyStr("Mission Keywords"), MissionViews.Keywords(agent, branch.NameEn))])])).ToArray() : [],
+            };
+        }
         if (mission?.State == AgentMissionState.Offered)
         {
             return new AgentDialogueReply(

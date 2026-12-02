@@ -58,6 +58,9 @@ public class StoreTests
         Assert.Equal(2, await s.Characters.CountForAccountAsync(7));
         Assert.Equal(1, await s.Characters.CountForAccountAsync(8));
         Assert.Empty(await s.Characters.ForAccountAsync(9));
+        Assert.Equal(7L, await s.Characters.AccountIdAsync(first));
+        Assert.Equal(8L, await s.Characters.AccountIdAsync(other));
+        Assert.Null(await s.Characters.AccountIdAsync(-1));
         Assert.Null(await s.Characters.GetAsync(999));
     }
 

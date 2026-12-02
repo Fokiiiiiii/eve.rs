@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Eve.Data;
 using Eve.GameStore;
@@ -78,8 +79,13 @@ public sealed class ShipSkinrDispatchTests
         var tiers = Fields(durations, 1);
         Assert.Equal(18, tiers.Count);
         Assert.Equal(15UL, Scalar(durations, 2));
-        Assert.Equal(10800UL, Scalar(Message(tiers[0].Bytes, 2), 1));
-        Assert.Equal(1_915_200UL, Scalar(Message(tiers[^1].Bytes, 2), 1));
+        Assert.Equal(9_180UL, Scalar(Message(tiers[0].Bytes, 2), 1));
+        foreach (var row in tiers)
+        {
+            var tier = (int)Scalar(Message(row.Bytes, 1), 1);
+            var seconds = Scalar(Message(row.Bytes, 2), 1);
+            Assert.Equal(ShipSkinrSequencingGateway.CalculateQuote(tier, 1, 15).DurationMs, (long)seconds * 1000);
+        }
     }
 
     [Fact]
@@ -182,11 +188,129 @@ public sealed class ShipSkinrDispatchTests
         var savedSkin = Message(attributes, 1);
         Assert.Equal(hex, System.Text.Encoding.UTF8.GetString(Message(savedSkin, 1).Span));
 
-        var read = ShipSkinrGateway.EncodeAttributesResponse(draft, 1);
-        Assert.Equal(new[] { 1 }, ProtoReader.Fields(read).Select(field => field.Number));
-        var readSkin = Message(Message(read, 1), 1);
-        Assert.Equal(hex, System.Text.Encoding.UTF8.GetString(Message(readSkin, 1).Span));
-        Assert.Single(Fields(Message(read, 1).ToArray(), 3));
+        Assert.Single(Fields(attributes.ToArray(), 3));
+        var personal = ShipSkinrGateway.EncodeAttributesResponse(draft, shared: false);
+        var shared = ShipSkinrGateway.EncodeAttributesResponse(draft, shared: true);
+        Assert.Equal(attributes.ToArray(), Message(personal, 2).ToArray());
+        Assert.Equal(attributes.ToArray(), Message(shared, 1).ToArray());
+    }
+
+    [Theory]
+    [InlineData("Apply")]
+    [InlineData("Unapply")]
+    public async Task License_application_reads_the_ship_sequential_identifier(string operation)
+    {
+        var gateway = new ShipSkinrSequencingGateway(
+            null!, null!, null!, null!, new Dictionary<string, int>(), null!, "inventory",
+            null!, null!, new NoticeHub(), new CharacterSessions(), null);
+        var owner = new ProtoWriter();
+        owner.Uint(1, 20);
+        var skin = new ProtoWriter();
+        skin.String(1, new string('c', 64));
+        var license = new ProtoWriter();
+        license.Message(1, owner.ToArray());
+        license.Message(2, skin.ToArray());
+        var payload = new ProtoWriter();
+        payload.Message(1, license.ToArray());
+        var handler = gateway.Handlers()["eve_public.cosmetic.ship.skin.thirdparty.license.api." + operation + "Request"];
+        Assert.Equal(400u, (await handler(Request(payload.ToArray()), CancellationToken.None)).StatusCode);
+
+        var ship = new ProtoWriter();
+        ship.Uint(1, 4_000_000_000);
+        payload.Message(2, ship.ToArray());
+        var answer = await handler(Request(payload.ToArray()), CancellationToken.None);
+        Assert.Equal(503u, answer.StatusCode);
+        Assert.Equal("SKIN_COSMETICS_UNAVAILABLE", answer.StatusMessage);
+    }
+
+    [Fact]
+    public void Skin_data_request_uses_the_identifier_from_the_saved_list()
+    {
+        var hex = new string('b', 64);
+        var identifier = new ProtoWriter();
+        identifier.String(1, hex);
+        var request = new ProtoWriter();
+        request.Message(1, identifier.ToArray());
+        Assert.Equal(hex, ShipSkinrSequencingGateway.SkinHex(request.ToArray(), 1));
+        request = new ProtoWriter();
+        request.Message(1, [0x0a, 64]);
+        Assert.Empty(ShipSkinrSequencingGateway.SkinHex(request.ToArray(), 1));
+    }
+
+    [Fact]
+    public void Sequencing_limits_use_the_same_characters_levels_for_all_three_decisions()
+    {
+        Dictionary<string, int> types = new()
+        {
+            ["Batch Sequencing"] = 1, ["Parallel Sequencing"] = 2, ["Basic Induction"] = 3,
+            ["Peak Induction Acceleration"] = 4,
+        };
+        Dictionary<(long, int), int> levels = new()
+        {
+            [(20, 1)] = 2, [(20, 2)] = 1, [(20, 3)] = 4, [(21, 4)] = 5,
+        };
+        Assert.Equal((10, 2, 10), ShipSkinrSequencingGateway.SequencingLimits(20, types, levels));
+        Assert.Equal((1, 1, 15), ShipSkinrSequencingGateway.SequencingLimits(21, types, levels));
+        Assert.Equal((1, 1, 0), ShipSkinrSequencingGateway.SequencingLimits(22, types, levels));
+    }
+
+    [PgFact]
+    public async Task Sequencing_skill_policy_reads_all_configured_levels_in_one_query()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "skinr_skills_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await PgSkillStore.MigrateAsync(source, schema);
+            var skills = new PgSkillStore(source, schema);
+            await using (var seed = source.CreateCommand($"""
+                INSERT INTO {Sql.QuoteSchema(schema)}.character_skills (character_id, type_id, level, skill_points)
+                VALUES (20, 1, 4, 45255), (20, 2, 1, 250)
+                """))
+                await seed.ExecuteNonQueryAsync();
+            var gateway = new ShipSkinrSequencingGateway(source, null!, null!, skills,
+                new Dictionary<string, int> { ["Basic Induction"] = 1, ["Induction Efficiency"] = 2 },
+                null!, "inventory", null!, null!, new NoticeHub(), new CharacterSessions(), null);
+            using var read = new Activity("sequencing policy").Start();
+            var commands = 0;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = activitySource => activitySource.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (activity.ParentId == read.Id && activity.GetTagItem("db.query.text") is string sql &&
+                        sql.Contains(".character_skills", StringComparison.Ordinal))
+                        Interlocked.Increment(ref commands);
+                },
+            };
+            ActivitySource.AddActivityListener(listener);
+            var answer = await gateway.Handlers()[Sequencing + "GetTierDurationsRequest"](Request([]), CancellationToken.None);
+            Assert.Equal(11UL, Scalar(answer.Payload, 2));
+            Assert.Equal(1, commands);
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {Sql.QuoteSchema(schema)} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
+    public void Initiation_exposes_pending_as_a_boolean_and_keeps_the_completed_state_exclusive()
+    {
+        var job = new ShipSkinrSequencingGateway.SkinJob(Guid.NewGuid(), 20, new string('a', 64), 1, 1, 2,
+            20_000, "pending", 10_000, null);
+        var pending = Message(ShipSkinrSequencingGateway.EncodeInitiateResponse(job), 2);
+        Assert.Equal(1UL, Scalar(pending, 4));
+        Assert.DoesNotContain(ProtoReader.Fields(pending), field => field.Number == 7);
+
+        var completed = Message(ShipSkinrSequencingGateway.EncodeInitiateResponse(
+            job with { State = "completed", CompletedMs = 21_000 }), 2);
+        Assert.DoesNotContain(ProtoReader.Fields(completed), field => field.Number == 4);
+        Assert.Equal(21UL, Scalar(Message(completed, 7), 1));
+        var failed = Message(ShipSkinrSequencingGateway.EncodeInitiateResponse(job with { State = "failed" }), 2);
+        Assert.DoesNotContain(ProtoReader.Fields(failed), field => field.Number == 4);
     }
 
     [Fact]

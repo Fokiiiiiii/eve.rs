@@ -46,7 +46,7 @@ internal static class ShipSkinrGateway
                 var draft = await store.SavedDesignAsync(character, id, cancellationToken);
                 return draft is null
                     ? Error(404, "DRAFT_NOT_FOUND", "GetResponse")
-                    : Success("GetResponse", EncodeAttributesResponse(draft, 1));
+                    : Success("GetResponse", EncodeAttributesResponse(draft, shared: false));
             },
             [DraftApi + "GetSharedRequest"] = async (request, cancellationToken) =>
             {
@@ -58,7 +58,7 @@ internal static class ShipSkinrGateway
                 var draft = await store.SavedDesignAsync(sharedBy, id, cancellationToken);
                 return draft is null
                     ? Error(404, "DRAFT_NOT_FOUND", "GetSharedResponse")
-                    : Success("GetSharedResponse", EncodeAttributesResponse(draft, 1));
+                    : Success("GetSharedResponse", EncodeAttributesResponse(draft, shared: true));
             },
             [DraftApi + "SaveRequest"] = async (request, cancellationToken) =>
             {
@@ -218,10 +218,10 @@ internal static class ShipSkinrGateway
         return payload.ToArray();
     }
 
-    internal static byte[] EncodeAttributesResponse(ShipSkinrDraft draft, int field)
+    internal static byte[] EncodeAttributesResponse(ShipSkinrDraft draft, bool shared)
     {
         var payload = new ProtoWriter();
-        payload.Message(field, EncodeAttributes(draft));
+        payload.Message(shared ? 1 : 2, EncodeAttributes(draft));
         return payload.ToArray();
     }
 

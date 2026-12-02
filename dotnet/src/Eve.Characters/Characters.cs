@@ -140,6 +140,13 @@ public sealed partial class PgCharacterStore
         return characters;
     }
 
+    public async Task<long?> AccountIdAsync(long id, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand($"SELECT account_id FROM {_schema}.characters WHERE id = $1");
+        command.Parameters.Add(new NpgsqlParameter { Value = id });
+        return await command.ExecuteScalarAsync(cancellationToken) is int accountId ? accountId : null;
+    }
+
     public async Task<Character?> GetAsync(long id, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.characters WHERE id = $1");

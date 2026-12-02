@@ -208,9 +208,14 @@ internal sealed class ShipSkinrSequencingGateway(
         if (tier is < 1 or > 18) throw new ArgumentOutOfRangeException(nameof(tier));
         if (quantity is < 1 or > 5000) throw new ArgumentOutOfRangeException(nameof(quantity));
         var plex = checked((long)PlexByTier[tier - 1] * quantity);
+        return (plex, TierDurationMs(tier, durationBonusPercent));
+    }
+
+    private static long TierDurationMs(int tier, int durationBonusPercent)
+    {
         var baseDuration = checked((long)HoursByTier[tier - 1] * 3_600_000L);
         var duration = checked(baseDuration * (100 - Math.Clamp(durationBonusPercent, 0, 60)) / 100);
-        return (plex, Math.Max(1000, duration));
+        return Math.Max(1000, duration);
     }
 
     private static byte[] TierPricing()
@@ -233,20 +238,20 @@ internal sealed class ShipSkinrSequencingGateway(
     {
         var responseType = SequencingApi + "GetTierDurationsResponse";
         if (!ValidCharacter(request)) return Error(400, "INVALID_CHARACTER", responseType);
-        var discount = await SkillPolicyAsync(request.CharacterId!.Value, cancellationToken, "durationBonusPercent");
-        return Success(responseType, TierDurations(discount));
+        var policy = await SkillPolicyAsync(request.CharacterId!.Value, cancellationToken);
+        return Success(responseType, TierDurations(policy.DurationBonusPercent));
     }
 
     internal static byte[] TierDurations(int discountPercentageApplied)
     {
         var response = new ProtoWriter();
         response.Uint(2, (ulong)Math.Clamp(discountPercentageApplied, 0, 60));
-        foreach (var (hours, index) in HoursByTier.Select((value, index) => (value, index)))
+        for (var tierNumber = 1; tierNumber <= HoursByTier.Length; tierNumber++)
         {
             var tier = new ProtoWriter();
-            tier.Uint(1, (ulong)(index + 1));
+            tier.Uint(1, (ulong)tierNumber);
             var duration = new ProtoWriter();
-            duration.Uint(1, checked((ulong)hours * 3600));
+            duration.Uint(1, (ulong)(TierDurationMs(tierNumber, discountPercentageApplied) / 1000));
             var row = new ProtoWriter();
             row.Message(1, tier.ToArray());
             row.Message(2, duration.ToArray());
@@ -431,11 +436,9 @@ internal sealed class ShipSkinrSequencingGateway(
             }
             await transaction.CommitAsync(cancellationToken);
         }
-        var maxRuns = await SkillPolicyAsync(character, cancellationToken, "maxRuns");
-        if (quantity > maxRuns) return Error(403, "SKINR_RUN_LIMIT", responseType);
-        var maxJobs = await SkillPolicyAsync(character, cancellationToken, "maxConcurrentJobs");
-        var durationBonus = await SkillPolicyAsync(character, cancellationToken, "durationBonusPercent");
-        var (cost, durationMs) = CalculateQuote(tier, checked((int)quantity), durationBonus);
+        var policy = await SkillPolicyAsync(character, cancellationToken);
+        if (quantity > policy.MaxRuns) return Error(495, "SKINR_RUN_LIMIT", responseType);
+        var (cost, durationMs) = CalculateQuote(tier, checked((int)quantity), policy.DurationBonusPercent);
         var due = checked(now + durationMs);
         var skinHex = ShipSkinrDesignId.Create(character, design.Name, design.LineName, tier, design.Layout.Span);
         var jobId = Guid.NewGuid();
@@ -459,15 +462,15 @@ internal sealed class ShipSkinrSequencingGateway(
             }
 
             var activeJobs = await ActiveJobCountAsync(connection, transaction, character, cancellationToken);
-            if (activeJobs >= maxJobs) return Error(403, "SKINR_JOB_LIMIT", responseType);
+            if (activeJobs >= policy.MaxConcurrentJobs) return Error(490, "SKINR_JOB_LIMIT", responseType);
             var components = SequenceComponents(request.Payload, design.Layout, quantity);
             if (components is null) return Error(400, "COMPONENT_LICENSES_INVALID", responseType);
             var binderNeeds = await ValidateAndConsumeComponentLicensesAsync(
                 connection, transaction, character, components, now, cancellationToken);
-            if (binderNeeds is null) return Error(403, "COMPONENT_LICENSES_INSUFFICIENT", responseType);
+            if (binderNeeds is null) return Error(491, "COMPONENT_LICENSES_INSUFFICIENT", responseType);
             var consumedBinders = await ConsumeBindersAsync(connection, transaction, character, binderNeeds, cancellationToken);
             if (consumedBinders is null)
-                return Error(403, "SKINR_BINDERS_INSUFFICIENT", responseType);
+                return Error(492, "SKINR_BINDERS_INSUFFICIENT", responseType);
             binderChanges = consumedBinders;
 
             try
@@ -479,7 +482,7 @@ internal sealed class ShipSkinrSequencingGateway(
             }
             catch (InsufficientFundsException)
             {
-                return Error(403, "SKINR_PLEX_INSUFFICIENT", responseType);
+                return Error(494, "SKINR_PLEX_INSUFFICIENT", responseType);
             }
             catch (WalletNotFoundException)
             {
@@ -644,7 +647,7 @@ internal sealed class ShipSkinrSequencingGateway(
         if (!TryLicenseIdentifier(request.Payload, 1, out var character, out var skinHex) ||
             character != request.CharacterId || !ValidCharacter(request))
             return Error(403, "SKINR_LICENSE_NOT_OWNED", responseType);
-        var shipId = NestedSequential(request.Payload, 2, 1, 1);
+        var shipId = Positive(request.Payload, 2, 1);
         var requestId = RequestId(request);
         if (shipId <= 0 || requestId == Guid.Empty) return Error(400, "INVALID_SKIN_APPLICATION", responseType);
         if (cosmetics is null) return Error(503, "SKIN_COSMETICS_UNAVAILABLE", responseType);
@@ -705,7 +708,7 @@ internal sealed class ShipSkinrSequencingGateway(
     private async Task<GatewayAnswer> GetSkinDataAsync(GatewayRequest request, CancellationToken cancellationToken)
     {
         var responseType = DataApi + "GetResponse";
-        var hex = StringValue(request.Payload, 1);
+        var hex = SkinHex(request.Payload, 1);
         if (!IsHex(hex)) return Error(400, "INVALID_SKIN_IDENTIFIER", responseType);
         var design = await ReadDesignAsync(null, hex, cancellationToken);
         if (design is null) return Error(404, "SKIN_DESIGN_NOT_FOUND", responseType);
@@ -822,7 +825,7 @@ internal sealed class ShipSkinrSequencingGateway(
         reader.GetInt32(5), reader.GetInt64(6), reader.GetString(7), reader.GetInt64(8),
         reader.IsDBNull(9) ? null : reader.GetInt64(9));
 
-    private static byte[] EncodeInitiateResponse(SkinJob job)
+    internal static byte[] EncodeInitiateResponse(SkinJob job)
     {
         var response = new ProtoWriter();
         response.Message(1, Uuid(job.Id));
@@ -840,8 +843,8 @@ internal sealed class ShipSkinrSequencingGateway(
         attributes.Uint(3, (ulong)job.Quantity);
         if (job.State == "completed")
             attributes.Message(7, Timestamp(job.CompletedMs ?? job.DueMs));
-        else
-            attributes.Message(4, []);
+        else if (job.State == "pending")
+            attributes.Bool(4, true);
         attributes.Message(8, Timestamp(job.DueMs));
         return attributes.ToArray();
     }
@@ -863,33 +866,25 @@ internal sealed class ShipSkinrSequencingGateway(
         return payload.ToArray();
     }
 
-    private async Task<int> SkillPolicyAsync(long character, CancellationToken cancellationToken, string policy)
+    private async Task<(int MaxRuns, int MaxConcurrentJobs, int DurationBonusPercent)> SkillPolicyAsync(
+        long character, CancellationToken cancellationToken)
     {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var levels = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var (name, typeId) in skillTypeIds)
-            levels[name] = await skills.LevelAsync(connection, transaction, character, typeId, cancellationToken);
-        return policy switch
-        {
-            "maxRuns" => 1 + SkillValue(levels, "Batch Sequencing", BatchRunsByLevel) +
-                            SkillValue(levels, "Mass Sequencing", MassRunsByLevel) +
-                            SkillValue(levels, "Industrial Sequencing", IndustrialRunsByLevel),
-            "maxConcurrentJobs" => 1 + SkillValue(levels, "Parallel Sequencing", ParallelJobsByLevel) +
-                                   SkillValue(levels, "Multi-thread Sequencing", MultiThreadJobsByLevel),
-            "durationBonusPercent" => Math.Min(60,
-                SkillValue(levels, "Basic Induction", DurationByLevel) +
-                SkillValue(levels, "Induction Efficiency", DurationByLevel) +
-                SkillValue(levels, "Advanced Induction Efficiency", DurationByLevel) +
-                SkillValue(levels, "Peak Induction Acceleration", DurationByLevel)),
-            _ => throw new ArgumentOutOfRangeException(nameof(policy)),
-        };
+        var levels = await skills.LevelsForCharactersAsync([character], skillTypeIds.Values.ToArray(), cancellationToken);
+        return SequencingLimits(character, skillTypeIds, levels);
     }
 
-    private static int SkillValue(IReadOnlyDictionary<string, int> levels, string name, IReadOnlyList<int> values)
+    internal static (int MaxRuns, int MaxConcurrentJobs, int DurationBonusPercent) SequencingLimits(
+        long character, IReadOnlyDictionary<string, int> skillTypeIds,
+        IReadOnlyDictionary<(long CharacterId, int TypeId), int> levels)
     {
-        var level = Math.Clamp(levels.GetValueOrDefault(name), 0, 5);
-        return values[level];
+        int Value(string name, int[] values) => skillTypeIds.TryGetValue(name, out var typeId)
+            ? values[Math.Clamp(levels.GetValueOrDefault((character, typeId)), 0, 5)] : 0;
+        return (
+            1 + Value("Batch Sequencing", BatchRunsByLevel) + Value("Mass Sequencing", MassRunsByLevel) +
+                Value("Industrial Sequencing", IndustrialRunsByLevel),
+            1 + Value("Parallel Sequencing", ParallelJobsByLevel) + Value("Multi-thread Sequencing", MultiThreadJobsByLevel),
+            Math.Min(60, Value("Basic Induction", DurationByLevel) + Value("Induction Efficiency", DurationByLevel) +
+                Value("Advanced Induction Efficiency", DurationByLevel) + Value("Peak Induction Acceleration", DurationByLevel)));
     }
 
     private async Task<int> ActiveJobCountAsync(
@@ -1229,11 +1224,23 @@ internal sealed class ShipSkinrSequencingGateway(
         var identifier = Nested(payload, field);
         if (identifier is null) return false;
         character = Positive(identifier.Value, 1, 1);
-        var skin = Nested(identifier.Value, 2);
-        skinHex = skin is { } value ? StringValue(value, 1) : "";
+        skinHex = SkinHex(identifier.Value, 2);
         return IsHex(skinHex);
     }
 
+    internal static string SkinHex(ReadOnlyMemory<byte> payload, int field)
+    {
+        var skin = Nested(payload, field);
+        if (skin is null) return "";
+        try
+        {
+            return StringValue(skin.Value, 1);
+        }
+        catch (Exception error) when (error is FormatException or ArgumentOutOfRangeException or OverflowException)
+        {
+            return "";
+        }
+    }
 
     private static byte[] Uuid(Guid id)
     {
@@ -1317,13 +1324,6 @@ internal sealed class ShipSkinrSequencingGateway(
         return 0;
     }
 
-    private static string StringValue(byte[] payload, int field)
-    {
-        foreach (var value in ProtoReader.Fields(payload))
-            if (value.Number == field && value.WireType == 2) return Encoding.UTF8.GetString(value.Bytes.Span);
-        return "";
-    }
-
     private static string StringValue(ReadOnlyMemory<byte> payload, int field)
     {
         foreach (var value in ProtoReader.Fields(payload))
@@ -1374,6 +1374,6 @@ internal sealed class ShipSkinrSequencingGateway(
     private sealed record ComponentNeed(bool Infinite, long Quantity);
     private sealed record SkinLicense(bool Activated, long Unactivated, long Escrowed, long FirstAcquiredMs, long UpdatedMs);
     private sealed record SkinDesign(long CharacterId, string Name, string LineName, int ShipTypeId, int Tier, byte[] Layout, byte[] EditorConfigurations, long? FirstSequencedMs);
-    private sealed record SkinJob(Guid Id, long CharacterId, string SkinHex, int ShipTypeId, int Tier, int Quantity, long DueMs, string State, long CreatedMs, long? CompletedMs);
+    internal sealed record SkinJob(Guid Id, long CharacterId, string SkinHex, int ShipTypeId, int Tier, int Quantity, long DueMs, string State, long CreatedMs, long? CompletedMs);
     private readonly record struct SequenceDesign(string Name, string LineName, ReadOnlyMemory<byte> Layout);
 }

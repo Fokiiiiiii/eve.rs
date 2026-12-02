@@ -206,8 +206,7 @@ def _item_consume_payload(item_id: int) -> bytes:
 
 
 def _skin_hex_from_draft(draft: bytes) -> str:
-    fields = read_fields(draft)
-    attributes = fields[2][0] if 2 in fields else fields[1][0]
+    attributes = read_fields(draft)[2][0]
     return read_fields(read_fields(attributes)[1][0])[1][0].decode()
 
 
@@ -479,7 +478,8 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                 field(1, identifier(draft_id)),
             )
             assert (status, response_type) == (200, DRAFT + "GetResponse")
-            assert _skin_hex_from_draft(draft)
+            assert _skin_hex_from_draft(draft) == _skin_hex_from_draft(rows[0])
+            assert _skin_hex_from_draft(draft) == _skin_hex_from_draft(saved)
 
             # An SDE-unknown hull is refused, and the existing saved draft remains readable.
             bad_layout = field(2, type_identifier(2_000_000_000))
@@ -509,7 +509,7 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                 channel,
                 "eve_public.cosmetic.ship.skin.thirdparty.api.GetRequest",
                 character,
-                field(1, skin_hex.encode()),
+                field(1, field(1, skin_hex.encode())),
             )
             assert (status, response_type) == (
                 200,
@@ -536,7 +536,7 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                 channel, JOB + "InitiateRequest", character, sequence_payload
             )
             assert (status, response_type, message) == (
-                403, JOB + "InitiateResponse", "SKINR_RUN_LIMIT"
+                495, JOB + "InitiateResponse", "SKINR_RUN_LIMIT"
             )
 
             # A license naming another component cannot pay for the component in this design.
@@ -563,6 +563,15 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                 + field(4, sequence_components)
                 + number_field(5, 1)
             )
+            finite_payload = (
+                field(1, name.encode()) + field(2, updated_line.encode()) + field(3, layout)
+                + field(4, _component_kind(component_id, category, infinite=False))
+                + number_field(5, 1)
+            )
+            status, response_type, _, message = _send_detail(channel, JOB + "InitiateRequest", character, finite_payload)
+            assert (status, response_type, message) == (
+                491, JOB + "InitiateResponse", "COMPONENT_LICENSES_INSUFFICIENT"
+            )
             status, response_type, _, message = _send_detail(
                 channel,
                 JOB + "InitiateRequest",
@@ -571,7 +580,7 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                 sequence_request_id,
             )
             assert (status, response_type, message) == (
-                403, JOB + "InitiateResponse", "SKINR_BINDERS_INSUFFICIENT"
+                492, JOB + "InitiateResponse", "SKINR_BINDERS_INSUFFICIENT"
             )
             assert dbseed.sql(
                 f"select count(*) from {dbseed.schema('SKINR')}.skinr_sequencing_jobs "
@@ -593,7 +602,7 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                 sequence_request_id,
             )
             assert (status, response_type, message) == (
-                403, JOB + "InitiateResponse", "SKINR_PLEX_INSUFFICIENT"
+                494, JOB + "InitiateResponse", "SKINR_PLEX_INSUFFICIENT"
             )
             inventory = dbseed.schema("INVENTORY")
             assert dbseed.sql(
@@ -633,6 +642,12 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
             }
             assert len(job_ids) == 1
             job_id = next(iter(job_ids))
+            for _, _, payload in starts:
+                assert read_fields(read_fields(payload)[2][0])[4] == [1]
+            status, response_type, _, message = _send_detail(channel, JOB + "InitiateRequest", character, valid_sequence_payload)
+            assert (status, response_type, message) == (
+                490, JOB + "InitiateResponse", "SKINR_JOB_LIMIT"
+            )
             job_key = job_id.hex
             skinr = dbseed.schema("SKINR")
             stored_cost = int(dbseed.sql(
@@ -656,6 +671,12 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
             active_rows = read_fields(active).get(1, [])
             assert len(active_rows) == 1
             assert uuid.UUID(bytes=read_fields(read_fields(active_rows[0])[1][0])[1][0]) == job_id
+            assert read_fields(read_fields(active_rows[0])[2][0])[4] == [1]
+            status, response_type, pending = _send(
+                channel, JOB + "GetRequest", character, field(1, identifier(job_id))
+            )
+            assert (status, response_type) == (200, JOB + "GetResponse")
+            assert read_fields(read_fields(pending)[1][0])[4] == [1]
 
             # The saved design can be deleted after start: the durable job carries its authoritative layout.
             status, response_type, _ = _send(
@@ -715,7 +736,7 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                 channel,
                 "eve_public.cosmetic.ship.skin.thirdparty.api.GetRequest",
                 character,
-                field(1, skin_hex.encode()),
+                field(1, field(1, skin_hex.encode())),
             )
             assert (status, response_type) == (
                 200,
@@ -799,9 +820,7 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                     assert read_fields(persisted_attributes).get(2, [0])[0] == 0
 
                     # The selected ship receives the skin presentation from the existing cosmetic owner.
-                    application_payload = field(1, license_id) + field(
-                        2, field(1, type_identifier(ship))
-                    )
+                    application_payload = field(1, license_id) + field(2, type_identifier(ship))
                     apply_request_id = uuid.uuid4()
                     status, response_type, _ = _send(
                         restarted_channel,
@@ -826,6 +845,9 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
                     names = [event["name"] for event in notifications_of(restarted_client)]
                     assert names.count("OnShipCosmeticsChanged") == 1
                     assert names.count("OnCurrentShipSkinChange") == 1
+                    assert _send(
+                        restarted_channel, LICENSE + "UnapplyRequest", character, application_payload
+                    )[:2] == (200, LICENSE + "UnapplyResponse")
                     assert dbseed.sql(
                         f"select activated::text || '|' || unactivated from {skinr}.skinr_ship_licenses "
                         f"where character_id = {character} and skin_hex = '{skin_hex}'"

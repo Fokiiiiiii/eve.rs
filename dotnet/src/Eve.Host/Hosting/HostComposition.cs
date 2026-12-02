@@ -347,7 +347,7 @@ internal static class HostComposition
             foreach (var (name, handler) in PublicGateway.PlexVaultGateway.HistoryHandlers(skinrWallets))
                 gateway[name] = handler;
             var authority = new PublicGateway.GatewayAuthority(
-                async (character, token) => (await gatewayCharacters.GetAsync(character, token))?.AccountId, () => DateTimeOffset.UtcNow,
+                gatewayCharacters.AccountIdAsync, () => DateTimeOffset.UtcNow,
                 Flag("EVE_DEV_PUBLIC_GATEWAY_CLIENT_TOKENS", false));
             publicGateway = new PublicGateway.PublicGatewayRoutes(gateway, notices, authority)
             {

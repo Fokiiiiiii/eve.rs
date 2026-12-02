@@ -3965,8 +3965,10 @@ fn ansiblex_slim_identifies_the_next_system_on_placement_and_refresh() {
     let unlinked = format!("{:?}", changed[0]);
     assert!(unlinked.contains("targetSolarsystemID"), "{unlinked}");
     let index = scene.structure_index(STRUCTURE).unwrap();
-    assert!(crate::slim::body_entries(&scene.system, &scene.system.bodies[index])
-        .contains(&("targetSolarsystemID", eve_marshal::Value::None)));
+    assert!(
+        crate::slim::body_entries(&scene.system, &scene.system.bodies[index])
+            .contains(&("targetSolarsystemID", eve_marshal::Value::None))
+    );
 }
 
 #[test]

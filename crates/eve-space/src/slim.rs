@@ -161,7 +161,13 @@ fn wormhole_fields(body: &Body, entries: &mut Entries) {
 /// `(start, end, paused)`, its unanchoring time and whether it is repaired.
 fn structure_fields(body: &Body, entries: &mut Entries) {
     let Detail::Structure {
-        corporation_id, alliance_id, status, planet_id, modules, closest_moon_id, jump_bridge_destination,
+        corporation_id,
+        alliance_id,
+        status,
+        planet_id,
+        modules,
+        closest_moon_id,
+        jump_bridge_destination,
     } = &body.detail
     else {
         return;

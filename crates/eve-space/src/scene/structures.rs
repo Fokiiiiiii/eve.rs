@@ -196,7 +196,9 @@ impl Scene {
                 *jump_bridge_destination = destination;
             }
             let change = payload::structure_slim_change(stamp, system, index);
-            return self.structure_audience().into_iter()
+            return self
+                .structure_audience()
+                .into_iter()
                 .map(|session| Self::update(session, vec![change.clone()]))
                 .collect();
         }

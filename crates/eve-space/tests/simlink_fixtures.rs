@@ -279,6 +279,12 @@ fn ship_of(case: &Value) -> ShipSpec {
         warp_capacitor_need: case["warpCapacitorNeed"].as_f64().unwrap_or_default(),
         warp_bubble_immune: case["warpBubbleImmune"].as_bool().unwrap_or_default(),
         hull_warp_scramble_status: case["hullWarpScrambleStatus"].as_f64().unwrap_or_default(),
+        range_stack: case.get("rangeStack").map(|s| eve_space::ship::RangeStack {
+            basis: s["basis"].as_f64().unwrap(),
+            floor: s["floor"].as_f64().unwrap(),
+            cap: s["cap"].as_f64().unwrap(),
+            percents: s["percents"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect(),
+        }),
         vitals: vitals_of(&case["vitals"]),
         condition: condition_of(&case["condition"]),
         modules: case["modules"]

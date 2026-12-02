@@ -148,7 +148,7 @@ impl Scene {
             base.max_velocity = numbers.max_velocity;
             base.signature_radius = numbers.signature_radius;
             pilot.incoming.base = Some(base);
-            pilot.incoming.worked(&base)
+            pilot.incoming.worked(&base, pilot.ship.spec.range_stack.as_ref())
         });
         let wanted_velocity = held.map_or(numbers.max_velocity, |worked| worked.max_velocity);
         let wanted_signature = held.map_or(numbers.signature_radius, |worked| worked.signature_radius);
@@ -524,26 +524,7 @@ impl Scene {
             };
             let self_capacitor_boost = matches!(what, Remote::Transfer { .. })
                 && self.pilots.get(&session).is_some_and(|pilot| effect.target_id == pilot.ship.spec.ship_id);
-            let self_sensor_boost =
-                self.pilots.get(&session).is_some_and(|pilot| effect.target_id == pilot.ship.spec.ship_id)
-                    && effect.jam() == Some("remoteSensorBoost")
-                    && matches!(
-                        what,
-                        Remote::Damp {
-                            range_percent,
-                            resolution_percent,
-                            gravimetric_percent,
-                            ladar_percent,
-                            magnetometric_percent,
-                            radar_percent,
-                        } if *range_percent >= 0.0
-                            && *resolution_percent >= 0.0
-                            && (*range_percent > 0.0 || *resolution_percent > 0.0)
-                            && *gravimetric_percent == 0.0
-                            && *ladar_percent == 0.0
-                            && *magnetometric_percent == 0.0
-                            && *radar_percent == 0.0
-                    );
+            let self_sensor_boost = effect.self_sensor_boost(pilot.ship.spec.ship_id);
             if !self_capacitor_boost
                 && !self_sensor_boost
                 && !self.locked_by(session).contains(&effect.target_id)

@@ -75,23 +75,33 @@ public sealed partial class CharacterShips(
     private async Task<ShipSnapshot?> LoadSelectedShipAsync(long characterId, long? shipId, CancellationToken cancellationToken,
         long? shipOwnerIdOverride = null, bool settleTraining = true)
     {
-        if (settleTraining && training is not null && await characters.GetAsync(characterId, cancellationToken) is { } owner)
+        if (settleTraining) await SettleTrainingAsync(characterId, cancellationToken);
+        return await ShipSnapshot.LoadAsync(statics, characters, items, skills, modules, characterId, LearningOf(characterId), cancellationToken, shipId, shipOwnerIdOverride, await GrantsOfAsync(characterId, cancellationToken));
+    }
+
+    private async Task SettleTrainingAsync(long characterId, CancellationToken cancellationToken)
+    {
+        if (training is not null && await characters.GetAsync(characterId, cancellationToken) is { } owner)
         {
             await training.SettleAsync(characterId, owner.AccountId, cancellationToken);
         }
-        return await ShipSnapshot.LoadAsync(statics, characters, items, skills, modules, characterId, LearningOf(characterId), null, cancellationToken, shipId, shipOwnerIdOverride, await GrantsOfAsync(characterId, cancellationToken));
     }
 
     /// <summary>
     /// What changed in the character's ship when its skills went from <paramref name="before"/> to what they are now: the ship's attributes
     /// that differ, in the order of the attributes.
     /// </summary>
-    public async Task<IReadOnlyList<AttributeChanged>> SkillChangesAsync(long characterId, IReadOnlyList<CharacterSkill> before, IReadOnlyDictionary<int, int>? grantsBefore = null, CancellationToken cancellationToken = default)
+    public async Task<(ShipSnapshot? Snapshot, IReadOnlyList<AttributeChanged> Changes)> LoadSkillChangesAsync(long characterId, IReadOnlyList<CharacterSkill> before,
+        IReadOnlyDictionary<int, int>? grantsBefore = null, CancellationToken cancellationToken = default, bool trainingAlreadySettled = false)
     {
+        if (!trainingAlreadySettled) await SettleTrainingAsync(characterId, cancellationToken);
         var grants = await GrantsOfAsync(characterId, cancellationToken);
-        var now = await ShipSnapshot.LoadAsync(statics, characters, items, skills, modules, characterId, LearningOf(characterId), null, cancellationToken, expertGrants: grants);
-        var was = await ShipSnapshot.LoadAsync(statics, characters, items, skills, modules, characterId, LearningOf(characterId), before, cancellationToken, expertGrants: grantsBefore ?? grants);
-        return now is null || was is null ? [] : [.. ShipChanges(now.Ship.Id, was.World.Attributes(was.Ship.Id), now.World.Attributes(now.Ship.Id))];
+        var now = await ShipSnapshot.LoadAsync(statics, characters, items, skills, modules, characterId, LearningOf(characterId), cancellationToken, expertGrants: grants);
+        if (now is null) return (null, []);
+        var previous = (grantsBefore ?? grants) is { Count: > 0 } priorGrants ? ExpertSystemRules.Effective(before, priorGrants) : before;
+        await statics.EnsureTypesAsync(previous.Select(skill => skill.TypeId), cancellationToken);
+        var was = now.WithPreviousSkills(statics, previous);
+        return (now, [.. ShipChanges(now.Ship.Id, was.Attributes(now.Ship.Id), now.World.Attributes(now.Ship.Id))]);
     }
 
     /// <summary>One character's changes to its ships and items happen one after the other.</summary>

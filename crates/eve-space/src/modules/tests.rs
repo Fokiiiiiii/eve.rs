@@ -399,6 +399,26 @@ fn an_effect_the_capacitor_cannot_pay_for_is_refused_and_costs_nothing() {
 }
 
 #[test]
+fn refitting_the_capacitor_changes_module_payments_and_recharge() {
+    let (mut scene, t) = crowd();
+    let cap = scene.pilots.get_mut(&A).unwrap().modules.capacitor.as_mut().unwrap();
+    cap.draw(t, cap.capacity() / 2.0);
+    let mut refit = spec();
+    refit.capacitor_capacity = 80.0;
+    refit.capacitor_recharge_s = 20.0;
+    scene.respec(A, refit.clone(), t);
+    let cap = scene.pilots[&A].modules.capacitor.as_ref().unwrap();
+    assert_eq!(cap.charge_at(t), 40.0);
+    assert_eq!(cap.charge_at(t + SECOND), recharged(40.0, 80.0, 20.0, 1.0));
+    let mut module = afterburner();
+    module.capacitor_need = 60.0;
+    assert_eq!(labels(&scene.activate(A, module.clone(), t)), ["7:refused 17 NOT_ENOUGH_CAPACITOR"]);
+    refit.capacitor_capacity = 160.0;
+    scene.respec(A, refit, t);
+    assert_eq!(labels(&scene.activate(A, module, t))[0], "7:accepted 17");
+}
+
+#[test]
 fn an_effect_with_no_cycle_or_no_cycles_is_not_one() {
     let (mut scene, t) = crowd();
     let mut quick = afterburner();
@@ -1953,6 +1973,79 @@ fn remote_sensor_boost_is_assistance_with_all_percentages_falloff_scaled_and_neg
 }
 
 #[test]
+fn a_refit_during_a_damp_updates_the_live_and_restored_lock_range() {
+    let (mut scene, t) = crowd();
+    let mut refit = other_spec();
+    refit.max_target_range = 50_000.0;
+    scene.respec(B, refit.clone(), t);
+    let damp = crate::ewar::Lasting::Damp {
+        range_percent: -40.0,
+        resolution_percent: 0.0,
+        gravimetric_percent: 0.0,
+        ladar_percent: 0.0,
+        magnetometric_percent: 0.0,
+        radar_percent: 0.0,
+    };
+    scene.hold_for(A, B, MODULE, damp, 5000.0, t);
+    assert_eq!(scene.pilots[&B].ship.spec.max_target_range, 30_000.0);
+    refit.max_target_range = 40_000.0;
+    scene.respec(B, refit.clone(), t + SECOND);
+    assert_eq!(scene.pilots[&B].ship.spec.max_target_range, 24_000.0);
+    assert!(scene.respec(B, refit, t + SECOND).is_empty());
+    scene.release(spec().ship_id, MODULE, other_spec().ship_id, t + 2 * SECOND);
+    assert_eq!(scene.pilots[&B].ship.spec.max_target_range, 40_000.0);
+}
+
+#[test]
+fn remote_sensor_strength_changes_notify_the_hull_attributes_on_start_and_end() {
+    let (mut scene, t) = crowd();
+    scene.pilots.get_mut(&B).unwrap().ship.spec.sensor_strength = [10.0, 20.0, 30.0, 40.0];
+    let boost = crate::ewar::Lasting::Damp {
+        range_percent: 0.0,
+        resolution_percent: 0.0,
+        gravimetric_percent: 50.0,
+        ladar_percent: 50.0,
+        magnetometric_percent: 50.0,
+        radar_percent: 50.0,
+    };
+    let start = scene.hold_for(A, B, MODULE, boost, 5000.0, t);
+    assert_eq!(labels(&start), ["8:attributes[211,209,210,208]"]);
+    assert_eq!(scene.pilots[&B].ship.spec.sensor_strength, [15.0, 30.0, 45.0, 60.0]);
+    let end = scene.release(spec().ship_id, MODULE, other_spec().ship_id, t + SECOND);
+    assert_eq!(labels(&end), ["8:attributes[211,209,210,208]"]);
+    assert_eq!(scene.pilots[&B].ship.spec.sensor_strength, [10.0, 20.0, 30.0, 40.0]);
+}
+
+#[test]
+fn local_sensor_booster_scripts_start_and_repeat_without_a_target_lock() {
+    for (range, resolution, strength) in
+        [(25.0, 25.0, 40.0), (50.0, 0.0, 0.0), (0.0, 50.0, 0.0), (0.0, 0.0, 80.0)]
+    {
+        let (mut scene, t) = crowd();
+        let mut boost = projected(
+            Remote::Damp {
+                range_percent: range,
+                resolution_percent: resolution,
+                gravimetric_percent: strength,
+                ladar_percent: strength,
+                magnetometric_percent: strength,
+                radar_percent: strength,
+            },
+            Applies::CycleStart,
+            spec().ship_id,
+        );
+        if let Some(Action::Remote { jam, .. }) = boost.action.as_mut() {
+            *jam = "remoteSensorBoost".into();
+        }
+        assert_eq!(labels(&scene.activate(A, boost.clone(), t)), ["7:refused 17 TARGET_NOT_LOCKED"]);
+        boost.effect_id = 2670;
+        assert_eq!(labels(&scene.activate(A, boost, t))[0], "7:accepted 17");
+        poll_until(&mut scene, t, 5.1);
+        assert_eq!(scene.pilots[&A].modules.running_count(), 1);
+    }
+}
+
+#[test]
 fn two_local_sensor_boosters_stack_and_stopping_one_keeps_the_other() {
     let (mut scene, t) = crowd();
     let ship_id = spec().ship_id;
@@ -1974,6 +2067,7 @@ fn two_local_sensor_boosters_stack_and_stopping_one_keeps_the_other() {
             ship_id,
         );
         effect.module_id = module_id;
+        effect.effect_id = 2670;
         if let Some(Action::Remote { reach, jam, .. }) = effect.action.as_mut() {
             *reach = Reach { optimal: 1.0, falloff: 0.0 };
             *jam = "remoteSensorBoost".to_string();
@@ -5378,7 +5472,7 @@ fn web_lands_on(scene: &Scene, session: SessionId) -> bool {
         scan_resolution: 100.0,
         sensor_strength: [1.0; 4],
     };
-    scene.pilots[&session].incoming.worked(&base).max_velocity < base.max_velocity
+    scene.pilots[&session].incoming.worked(&base, None).max_velocity < base.max_velocity
 }
 
 #[test]

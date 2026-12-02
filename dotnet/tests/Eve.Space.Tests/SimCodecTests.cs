@@ -50,7 +50,9 @@ public class SimCodecTests
             m["bankMasterId"] is { } master ? long.Parse((string)master!, CultureInfo.InvariantCulture) : 0))],
         VitalsOf(s["vitals"]!), ConditionOf(s["condition"]!), SensorsOf(s), s["droneDamageMultiplier"] is { } drone ? (double)drone : 1d,
         s["stance"] is { } stance ? new SimShipStance((int)stance["oldStance"]!, long.Parse((string)stance["switchedAt"]!, CultureInfo.InvariantCulture), (int)stance["stance"]!) : null,
-        (double?)s["warpCapacitorNeed"] ?? 0d, (bool?)s["warpBubbleImmune"] ?? false, (double?)s["hullWarpScrambleStatus"] ?? 0d);
+        (double?)s["warpCapacitorNeed"] ?? 0d, (bool?)s["warpBubbleImmune"] ?? false, (double?)s["hullWarpScrambleStatus"] ?? 0d,
+        s["rangeStack"] is { } row ? new SimRangeStack((double)row["basis"]!, (double)row["floor"]!, (double)row["cap"]!,
+            ((JsonArray)row["percents"]!).Select(p => (double)p!).ToArray()) : null);
 
     private static SimSensors SensorsOf(JsonNode s)
     {

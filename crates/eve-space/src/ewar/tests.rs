@@ -46,7 +46,7 @@ fn disruptions_of_the_turrets_stack_with_the_penalty_and_lapse_with_their_record
         scan_resolution: 500.0,
         sensor_strength: [10.0, 20.0, 30.0, 40.0],
     };
-    assert_eq!(incoming.worked(&base), base);
+    assert_eq!(incoming.worked(&base, None), base);
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn a_record_is_renewed_by_the_same_module_and_the_numbers_are_worked_from_the_ba
         },
         100,
     );
-    let worked = incoming.worked(&base);
+    let worked = incoming.worked(&base, None);
     assert!((worked.max_velocity - 240.0).abs() < 1e-9, "{worked:?}");
     assert!((worked.signature_radius - 50.0).abs() < 1e-9);
     assert!(
@@ -164,7 +164,7 @@ fn a_positive_remote_sensor_boost_stacks_refreshes_and_expires_across_all_sensor
         let boosts: Vec<_> = incoming.records.iter().filter(|r| r.source == 1 && r.module == 10).collect();
         assert_eq!(boosts.len(), 1);
         assert_eq!(boosts[0].until, 200);
-        let worked = incoming.worked(&base);
+        let worked = incoming.worked(&base, None);
         assert!((worked.max_target_range - 18_750.0).abs() < 1e-9, "{worked:?}");
         assert!((worked.scan_resolution - 405.0).abs() < 1e-9, "{worked:?}");
         let once = [12.0, 26.0, 42.0, 60.0];

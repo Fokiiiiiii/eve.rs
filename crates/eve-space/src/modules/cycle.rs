@@ -321,27 +321,7 @@ impl Scene {
             effect.remote().is_some_and(|(what, ..)| matches!(what, Remote::Transfer { .. }))
                 && self.pilots.get(&session).is_some_and(|pilot| effect.target_id == pilot.ship.spec.ship_id);
         let self_sensor_boost =
-            self.pilots.get(&session).is_some_and(|pilot| effect.target_id == pilot.ship.spec.ship_id)
-                && effect.jam() == Some("remoteSensorBoost")
-                && effect.remote().is_some_and(|(what, ..)| {
-                    matches!(
-                        what,
-                        Remote::Damp {
-                            range_percent,
-                            resolution_percent,
-                            gravimetric_percent,
-                            ladar_percent,
-                            magnetometric_percent,
-                            radar_percent,
-                        } if *range_percent >= 0.0
-                            && *resolution_percent >= 0.0
-                            && (*range_percent > 0.0 || *resolution_percent > 0.0)
-                            && *gravimetric_percent == 0.0
-                            && *ladar_percent == 0.0
-                            && *magnetometric_percent == 0.0
-                            && *radar_percent == 0.0
-                    )
-                });
+            self.pilots.get(&session).is_some_and(|pilot| effect.self_sensor_boost(pilot.ship.spec.ship_id));
         if self_capacitor_boost || self_sensor_boost {
             true
         } else if effect.turret.is_some() {

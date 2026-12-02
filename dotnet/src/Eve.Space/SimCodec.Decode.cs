@@ -419,7 +419,26 @@ public static partial class SimCodec
         {
             throw new SimLinkException(SimLinkError.BadValue, "invalid ship warp attributes");
         }
-        return new SimShip(shipId, characterId, typeId, groupId, categoryId, name, ownerId, corporationId, allianceId, warFactionId, security, radius, mass, maxVelocity, agility, warpSpeed, shieldRecharge, maxTargetRange, scanResolution, signatureRadius, maxLockedTargets, capacitorCapacity, capacitorRecharge, modules, vitals, condition, sensors, droneDamageMultiplier, stance, warpCapacitorNeed, warpBubbleImmune == 1, hullWarpScrambleStatus);
+        SimRangeStack? rangeStack = null;
+        switch (r.U8())
+        {
+            case 0: break;
+            case 1:
+                var basis = r.F64();
+                var floor = r.F64();
+                var cap = r.F64();
+                var length = r.U32();
+                if (length > r.Remaining / 8)
+                    throw new SimLinkException(SimLinkError.Truncated, "truncated targeting range modifiers");
+                var percents = new double[length];
+                for (var i = 0; i < percents.Length; ++i) percents[i] = r.F64();
+                if (!double.IsFinite(basis) || !double.IsFinite(floor) || !double.IsFinite(cap) || floor > cap || percents.Any(p => !double.IsFinite(p)))
+                    throw new SimLinkException(SimLinkError.BadValue, "invalid targeting range modifiers");
+                rangeStack = new(basis, floor, cap, percents);
+                break;
+            default: throw new SimLinkException(SimLinkError.BadValue, "invalid targeting range modifier flag");
+        }
+        return new SimShip(shipId, characterId, typeId, groupId, categoryId, name, ownerId, corporationId, allianceId, warFactionId, security, radius, mass, maxVelocity, agility, warpSpeed, shieldRecharge, maxTargetRange, scanResolution, signatureRadius, maxLockedTargets, capacitorCapacity, capacitorRecharge, modules, vitals, condition, sensors, droneDamageMultiplier, stance, warpCapacitorNeed, warpBubbleImmune == 1, hullWarpScrambleStatus, rangeStack);
     }
 
     private static SimCondition ReadCondition(ref Reader r) => new(r.F64(), r.F64(), r.F64(), r.F64());

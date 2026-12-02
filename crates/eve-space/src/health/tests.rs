@@ -234,14 +234,13 @@ fn a_ship_that_comes_in_hurt_is_as_hurt_as_it_was_told() {
 }
 
 #[test]
-fn new_numbers_keep_absolute_layer_damage_and_capacitor_fraction() {
+fn new_numbers_keep_armor_and_hull_damage_and_charge_fractions() {
     let mut health = health();
     health.apply(0, [0.0, 0.0, 0.0, 1_000.0]);
     let before = health.condition_at(SECOND);
     let old = health.vitals.layers();
     let hull_damage = old.structure * before.damage;
     let armor_damage = old.armor * before.armor_damage;
-    let shield_damage = old.shield * (1.0 - before.shield_charge);
     let capacitor_fraction = before.charge;
     let mut bigger = health.vitals;
     bigger.shield_capacity *= 2.0;
@@ -254,8 +253,21 @@ fn new_numbers_keep_absolute_layer_damage_and_capacitor_fraction() {
     let new = health.vitals.layers();
     assert!((new.structure * after.damage - hull_damage).abs() < 1e-9);
     assert!((new.armor * after.armor_damage - armor_damage).abs() < 1e-9);
-    assert!((new.shield * (1.0 - after.shield_charge) - shield_damage).abs() < 1e-9);
+    assert_eq!(after.shield_charge, before.shield_charge);
     assert_eq!(after.charge, capacitor_fraction);
+}
+
+#[test]
+fn reducing_shield_capacity_preserves_recharged_fraction_and_recharge_continues() {
+    let mut vitals = frigate();
+    vitals.shield_capacity = 750.0;
+    let mut health = Health::new(vitals, 860_000.0, Condition { shield_charge: 0.4, ..Condition::FULL }, 0);
+    let fraction = health.shield_ratio_at(SECOND);
+    assert!(fraction > 0.4);
+    vitals.shield_capacity = 350.0;
+    health.respec(vitals, 860_000.0, SECOND);
+    assert_eq!(health.layers_at(SECOND).shield, 350.0 * fraction);
+    assert!(health.shield_ratio_at(2 * SECOND) > fraction);
 }
 
 #[test]
@@ -602,14 +614,13 @@ fn a_ship_that_docks_hurt_hands_over_what_it_has_taken() {
 }
 
 #[test]
-fn new_numbers_for_a_ship_in_space_keep_absolute_damage_and_capacitor_fraction() {
+fn new_numbers_for_a_ship_in_space_keep_armor_and_hull_damage_and_charge_fractions() {
     let (mut scene, t) = crowd();
     scene.damage(ship_of(&spec()), [0.0, 0.0, 0.0, 1_000.0], t);
     let before = scene.pilots[&A].ship.health.condition_at(t + SECOND);
     let old = scene.pilots[&A].ship.health.vitals.layers();
     let hull_damage = old.structure * before.damage;
     let armor_damage = old.armor * before.armor_damage;
-    let shield_damage = old.shield * (1.0 - before.shield_charge);
     let capacitor_fraction = before.charge;
     let mut bigger = spec();
     bigger.vitals.shield_capacity *= 2.0;
@@ -623,7 +634,7 @@ fn new_numbers_for_a_ship_in_space_keep_absolute_damage_and_capacitor_fraction()
     let new = health.vitals.layers();
     assert!((new.structure * after.damage - hull_damage).abs() < 1e-9);
     assert!((new.armor * after.armor_damage - armor_damage).abs() < 1e-9);
-    assert!((new.shield * (1.0 - after.shield_charge) - shield_damage).abs() < 1e-9);
+    assert_eq!(after.shield_charge, before.shield_charge);
     assert_eq!(after.charge, capacitor_fraction);
 }
 

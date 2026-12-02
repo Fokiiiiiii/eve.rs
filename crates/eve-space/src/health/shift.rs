@@ -44,12 +44,11 @@ impl Health {
         Some(next)
     }
 
-    /// The ship has new numbers: its absolute damage stays the same, while capacitor charge keeps its fraction.
+    /// Armor and hull keep their damage in HP; shield and capacitor keep their charge fractions.
     pub fn respec(&mut self, vitals: Vitals, shield_recharge_ms: f64, now: i64) {
         let condition = self.condition_at(now);
         let before = self.vitals.layers();
         let after = vitals.layers();
-        let shield_damage = (before.shield * (1.0 - condition.shield_charge)).max(0.0);
         let armor_damage = (before.armor * condition.armor_damage).max(0.0);
         let hull_damage = (before.structure * condition.damage).max(0.0);
 
@@ -59,7 +58,7 @@ impl Health {
         self.condition = Condition {
             damage: if after.structure > 0.0 { hull_damage / after.structure } else { 0.0 },
             armor_damage: if after.armor > 0.0 { armor_damage / after.armor } else { 0.0 },
-            shield_charge: if after.shield > 0.0 { 1.0 - shield_damage / after.shield } else { 1.0 },
+            shield_charge: if after.shield > 0.0 { condition.shield_charge } else { 1.0 },
             charge: condition.charge,
         };
         self.at = now;

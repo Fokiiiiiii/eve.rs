@@ -138,7 +138,7 @@ public sealed class ShipSnapshot
     /// </summary>
     internal static async Task<ShipSnapshot?> LoadAsync(
         DogmaStatic statics, PgCharacterStore characters, PgItemStore items, PgSkillStore skills, PgModuleStateStore modules, long characterId,
-        Func<int, double>? learningAttribute, IReadOnlyList<CharacterSkill>? skillsOverride, CancellationToken cancellationToken, long? shipIdOverride = null, long? shipOwnerIdOverride = null,
+        Func<int, double>? learningAttribute, CancellationToken cancellationToken, long? shipIdOverride = null, long? shipOwnerIdOverride = null,
         IReadOnlyDictionary<int, int>? expertGrants = null)
     {
         if (await characters.GetAsync(characterId, cancellationToken) is not { } character)
@@ -157,7 +157,7 @@ public sealed class ShipSnapshot
         var moduleConditions = await modules.ModuleConditionsAsync(fitted.Select(i => i.Id), cancellationToken);
         var weaponBanks = await modules.WeaponBanksAsync(shipId, cancellationToken);
         var condition = await modules.ShipConditionAsync(shipId, cancellationToken);
-        var stored = skillsOverride ?? await skills.ForCharacterAsync(characterId, cancellationToken);
+        var stored = await skills.ForCharacterAsync(characterId, cancellationToken);
         // the levels the character's expert systems grant show in its skills (the training itself runs from the trained levels)
         var trained = expertGrants is { Count: > 0 } ? ExpertSystemRules.Effective(stored, expertGrants) : stored;
         var provenance = await items.Mutations.GetManyAsync([ship.Id, .. contents.Select(i => i.Id)], cancellationToken);
@@ -199,6 +199,22 @@ public sealed class ShipSnapshot
                 world.Add(model);
             }
         }
+        AddSkills(world, trained);
+        return new ShipSnapshot { Character = character, Ship = ship, Fitted = fitted, Charges = charges, Stance = StanceOf(contents), Skills = trained, World = world, Condition = condition, ModuleConditions = moduleConditions, WeaponBanks = weaponBanks };
+    }
+
+    internal DogmaWorld WithPreviousSkills(DogmaStatic statics, IReadOnlyList<CharacterSkill> previous)
+    {
+        var world = new DogmaWorld(statics, Character.Id, Ship.Id);
+        foreach (var item in World.Items.Where(item => item.FlagId != SkillFlag || item.LocationId != Character.Id))
+            world.Add(item);
+        AddSkills(world, previous);
+        return world;
+    }
+
+    private static void AddSkills(DogmaWorld world, IReadOnlyList<CharacterSkill> trained)
+    {
+        var characterId = world.CharacterId;
         foreach (var skill in trained)
         {
             var id = SkillItemId(characterId, skill.TypeId);
@@ -206,7 +222,6 @@ public sealed class ShipSnapshot
             world.SetValue(id, DogmaWorld.SkillLevel, skill.Level);
             world.SetValue(id, SkillPointsAttribute, skill.SkillPoints);
         }
-        return new ShipSnapshot { Character = character, Ship = ship, Fitted = fitted, Charges = charges, Stance = StanceOf(contents), Skills = trained, World = world, Condition = condition, ModuleConditions = moduleConditions, WeaponBanks = weaponBanks };
     }
 }
 

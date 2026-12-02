@@ -469,7 +469,34 @@ public sealed class DogmaWorld
         return _static.Type(baseTypeId) is { } baseType && baseType.Attributes.TryGetValue(attributeId, out var fromBase) ? fromBase : null;
     }
 
-    private double Compute(DogmaItem item, int attributeId)
+    private sealed class SplitRow
+    {
+        public List<double> Percents { get; } = [];
+        public bool Pinned { get; set; }
+    }
+
+    /// <summary>Split a continuous attribute's penalised PostPercent row out of its value so
+    /// a simulation-owned modifier can join that row before the final attribute bounds.</summary>
+    public (double Basis, double? Floor, double? Cap, IReadOnlyList<double> Percents)? PostPercentRow(long itemId, int attributeId)
+    {
+        if (Item(itemId) is not { } item || _static.Attribute(attributeId) is not { Stackable: false } def
+            || !Sources().TryGetValue(attributeId, out var sources)
+            || !sources.Any(source => source.Modifier.Operation == Operation.PostPercent && PenalisedSource(source) && Reaches(source, item)))
+            return null;
+        var row = new SplitRow();
+        var basis = Compute(item, attributeId, row);
+        if (row.Percents.Count == 0) return null;
+        if (row.Pinned)
+        {
+            var value = Get(itemId, attributeId);
+            return (value, value, value, row.Percents);
+        }
+        return (basis,
+            def.MinAttributeId > 0 ? Get(itemId, def.MinAttributeId) : null,
+            def.MaxAttributeId > 0 ? Get(itemId, def.MaxAttributeId) : null, row.Percents);
+    }
+
+    private double Compute(DogmaItem item, int attributeId, SplitRow? splitRow = null)
     {
         var baseValue = BaseValue(item, attributeId);
         if (attributeId == SkillLevel)
@@ -497,7 +524,8 @@ public sealed class DogmaWorld
                 baseValue = Math.Max(baseValue, floor.Value);
             }
 
-            var value = ApplyModifiers(item, attributeId, baseValue, def is null or { Stackable: true });
+            var value = ApplyModifiers(item, attributeId, baseValue, def is null or { Stackable: true }, splitRow);
+            if (splitRow is not null) return value;
             if (cap is not null)
             {
                 value = Math.Min(value, cap.Value);
@@ -522,7 +550,10 @@ public sealed class DogmaWorld
         }
     }
 
-    private double ApplyModifiers(DogmaItem item, int attributeId, double value, bool stackable)
+    private bool PenalisedSource(Source source) =>
+        source.Buff || !UnpenalisedCategories.Contains(_static.Type(source.Item.TypeId)?.CategoryId ?? 0);
+
+    private double ApplyModifiers(DogmaItem item, int attributeId, double value, bool stackable, SplitRow? splitRow)
     {
         if (!Sources().TryGetValue(attributeId, out var candidates))
         {
@@ -536,8 +567,7 @@ public sealed class DogmaWorld
                 continue;
             }
             var op = source.Modifier.Operation;
-            var penalised = !stackable && Operations.IsPenalisable(op)
-                && (source.Buff || !UnpenalisedCategories.Contains(_static.Type(source.Item.TypeId)?.CategoryId ?? 0));
+            var penalised = !stackable && Operations.IsPenalisable(op) && PenalisedSource(source);
             incoming.Add((op, source.Modifier.Literal ?? Get(source.Item.Id, source.Modifier.ModifyingAttributeId), penalised));
         }
         if (incoming.Count == 0)
@@ -556,11 +586,15 @@ public sealed class DogmaWorld
                 }
                 if (penalised)
                 {
-                    factors.Add(Operations.Apply(op, 1d, v));
+                    if (splitRow is not null && op == Operation.PostPercent)
+                        splitRow.Percents.Add(v);
+                    else
+                        factors.Add(Operations.Apply(op, 1d, v));
                 }
                 else
                 {
                     value = Operations.Apply(op, value, v);
+                    if (op == Operation.PostAssign && splitRow is not null) splitRow.Pinned = true;
                 }
             }
             if (factors.Count > 0)

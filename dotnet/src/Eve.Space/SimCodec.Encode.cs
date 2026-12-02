@@ -830,6 +830,15 @@ private static void WriteStructureDamageCorrelation(
         w.F64(s.WarpCapacitorNeed);
         w.U8(s.WarpBubbleImmune ? (byte)1 : (byte)0);
         w.F64(s.HullWarpScrambleStatus);
+        w.U8(s.RangeStack is null ? (byte)0 : (byte)1);
+        if (s.RangeStack is { } stack)
+        {
+            w.F64(stack.Basis);
+            w.F64(stack.Floor);
+            w.F64(stack.Cap);
+            w.U32((uint)stack.Percents.Count);
+            foreach (var percent in stack.Percents) w.F64(percent);
+        }
     }
 
     private static void WriteSceneKey(Writer w, SimSceneKey scene)

@@ -23,6 +23,15 @@ pub struct ShipStance {
     pub stance: i32,
 }
 
+/// The fitted PostPercent row for lock range, before the sim adds cycling modifiers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeStack {
+    pub basis: f64,
+    pub floor: f64,
+    pub cap: f64,
+    pub percents: Vec<f64>,
+}
+
 /// What motion and the slim item need to know of a ship. The host works these out (dogma, skills, fitting); the sim only uses them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShipSpec {
@@ -52,6 +61,7 @@ pub struct ShipSpec {
     pub shield_recharge_ms: f64,
     /// How far the ship can lock a target, in metres, measured between surfaces (`maxTargetRange`).
     pub max_target_range: f64,
+    pub range_stack: Option<RangeStack>,
     /// How many targets it can lock at once (`maxLockedTargets`, the lower of the ship's and the pilot's).
     pub max_locked_targets: i32,
     /// How fast it locks (`scanResolution`, in mm) and how big it looks to a ship that locks it (`signatureRadius`, in metres).

@@ -686,6 +686,11 @@ impl Effect {
         from(self.action.as_ref()?)
     }
 
+    fn self_sensor_boost(&self, ship_id: i64) -> bool {
+        // The SDE's sensorBoosterActivePercentage is a local activation, for every script.
+        self.effect_id == 2670 && self.target_id == ship_id
+    }
+
     pub(crate) fn jam(&self) -> Option<&str> {
         fn from(action: &Action) -> Option<&str> {
             match action {

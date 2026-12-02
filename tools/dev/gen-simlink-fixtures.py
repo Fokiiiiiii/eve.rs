@@ -139,6 +139,11 @@ def ship(m):
     else:
         body += b"\x01" + struct.pack("<i", stance["oldStance"]) + i64(stance["switchedAt"]) + struct.pack("<i", stance["stance"])
     body += struct.pack("<dBd", m.get("warpCapacitorNeed", 0.0), m.get("warpBubbleImmune", False), m.get("hullWarpScrambleStatus", 0.0))
+    row = m.get("rangeStack")
+    body += struct.pack("<B", row is not None)
+    if row is not None:
+        body += struct.pack("<dddI", row["basis"], row["floor"], row["cap"], len(row["percents"]))
+        body += b"".join(struct.pack("<d", p) for p in row["percents"])
     return body
 
 def vitals(v):
@@ -947,8 +952,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
             condition={"damage": 0.0, "armorDamage": 0.0, "shieldCharge": 1.0, "charge": 1.0})
 
 valid = [
-    {"name": "hello", "kind": "Hello", "version": 112},
-    {"name": "hello ack", "kind": "HelloAck", "version": 112, "pollHz": 4},
+    {"name": "hello", "kind": "Hello", "version": 113},
+    {"name": "hello ack", "kind": "HelloAck", "version": 113, "pollHz": 4},
     {"name": "read visible ships in a private scene", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
      "scene": {"locationId": 30000142, "instanceId": "171", "roomIndex": 2}, "shipId": "400000001"},
     {"name": "read ships on the same grid", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
@@ -1174,7 +1179,8 @@ valid = [
      "args": [9988400001941.0]},
     {"name": "new ship numbers", "kind": "ShipSpec", "sessionId": "1790646377000015", "ship": IBIS},
     {"name": "new ship numbers with warp attributes", "kind": "ShipSpec", "sessionId": "1790646377000015",
-     "ship": dict(IBIS, warpCapacitorNeed=0.00002, warpBubbleImmune=True, hullWarpScrambleStatus=-2.0)},
+     "ship": dict(IBIS, warpCapacitorNeed=0.00002, warpBubbleImmune=True, hullWarpScrambleStatus=-2.0,
+                  rangeStack=dict(basis=40000.0, floor=0.0, cap=300000.0, percents=[25.0]))},
     {"name": "new ship numbers with a tactical mode switched", "kind": "ShipSpec", "sessionId": "1790646377000015",
      "ship": dict(IBIS, stance={"oldStance": 1, "switchedAt": "134000000000000000", "stance": 3})},
 {"name": "new ship whose drones deal no damage (a P.A.N.I.C. grant)", "kind": "ShipSpec", "sessionId": "1790646377000015",

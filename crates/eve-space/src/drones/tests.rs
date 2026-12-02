@@ -711,7 +711,7 @@ fn a_web_drone_slows_the_rat_it_is_sent_at_while_its_cycle_lands_and_lets_go_whe
     // the rat's top speed is what it is less the web: 5 % off, as one web stacks
     let pilot = &scene.pilots[&rat];
     let base = pilot.incoming.base.expect("the web landed on the rat");
-    let worked = pilot.incoming.worked(&base);
+    let worked = pilot.incoming.worked(&base, None);
     assert!(
         (worked.max_velocity - base.max_velocity * 0.95).abs() < 1e-6,
         "{} of {}",

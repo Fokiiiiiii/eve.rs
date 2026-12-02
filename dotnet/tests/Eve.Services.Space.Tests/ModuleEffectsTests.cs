@@ -122,6 +122,27 @@ public class ModuleEffectsTests
     }
 
     [Fact]
+    public void The_ship_sends_fitted_range_modifiers_without_counting_the_cycling_booster_twice()
+    {
+        var range = new Modifier(ModifierFunc.Item, "shipID", Operation.PostPercent, 76, 309);
+        var statics = new DogmaStatic([new AttributeDef(76, "maxTargetRange", 0, false, true, 5, MaxAttributeId: 797)],
+            [new EffectDef(1, "fittedRange", EffectDef.Online, [range]), new EffectDef(2670, "sensorBoosterActivePercentage", EffectDef.Activation, [range])],
+            [new TypeDef(1, 1, 6, new Dictionary<int, double> { [76] = 40_000, [797] = 70_000 }, []),
+             new TypeDef(2, 2, 7, new Dictionary<int, double> { [309] = 50 }, [2670]),
+             new TypeDef(3, 3, 7, new Dictionary<int, double> { [309] = 25 }, [1])]);
+        var (snapshot, module) = ModuleRuleTests.FittedModule(statics, 1, 2);
+        snapshot.World.Add(new DogmaItem(module + 1, 3, snapshot.Character.Id, snapshot.Ship.Id, 12, ItemState.Online));
+        snapshot.World.SetState(module, ItemState.Active);
+        Assert.Equal(70_000, snapshot.World.Get(snapshot.Ship.Id, 76));
+        var ship = SimShips.Of(snapshot, statics);
+        Assert.Equal(50_000, ship.MaxTargetRange);
+        var stack = Assert.IsType<Eve.Space.SimRangeStack>(ship.RangeStack);
+        Assert.Equal((40_000d, 70_000d), (stack.Basis, stack.Cap));
+        Assert.Equal(25d, Assert.Single(stack.Percents));
+        Assert.Equal(70_000, snapshot.World.Get(snapshot.Ship.Id, 76));
+    }
+
+    [Fact]
     public void A_sensor_booster_adds_its_sensor_strengths_to_the_ship_as_the_remote_booster_does()
     {
         // the SDE gives Sensor Booster I 40 on each sensor strength (scanGravimetric, Ladar, Magnetometric, Radar StrengthPercent 1027 to 1030); an ECCM charge

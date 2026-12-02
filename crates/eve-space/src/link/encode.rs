@@ -115,6 +115,16 @@ pub(super) fn put_ship(out: &mut Vec<u8>, ship: &ShipSpec) {
     out.extend_from_slice(&ship.warp_capacitor_need.to_le_bytes());
     out.push(u8::from(ship.warp_bubble_immune));
     out.extend_from_slice(&ship.hull_warp_scramble_status.to_le_bytes());
+    out.push(u8::from(ship.range_stack.is_some()));
+    if let Some(stack) = &ship.range_stack {
+        for value in [stack.basis, stack.floor, stack.cap] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(&(stack.percents.len() as u32).to_le_bytes());
+        for percent in &stack.percents {
+            out.extend_from_slice(&percent.to_le_bytes());
+        }
+    }
 }
 
 pub(super) fn put_numbers(out: &mut Vec<u8>, numbers: &Numbers) {

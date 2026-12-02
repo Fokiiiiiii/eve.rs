@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Characters;
 using Eve.Dogma;
 using Eve.Macho;
@@ -485,8 +486,11 @@ public class ShipEventTests
         var (rig, character, session, _, _) = await ReadyAsync();
         await using var owned = rig;
         Events.Of(session);
-        Assert.NotEmpty(await rig.Ships.SkillChangesAsync(character.CharacterId, []));
-        Assert.NotEmpty(await rig.Ships.SkillChangesAsync(character.CharacterId, [], new Dictionary<int, int>()));
+        var (current, gains) = await rig.Ships.LoadSkillChangesAsync(character.CharacterId, []);
+        Assert.NotNull(current);
+        Assert.NotEmpty(gains);
+        Assert.All(gains, change => Assert.Equal(current.World.Get(current.Ship.Id, change.AttributeId), change.New));
+        Assert.Empty((await rig.Ships.LoadSkillChangesAsync(character.CharacterId, current.Skills)).Changes);
 
         var refreshes = 0;
         var sync = new CharacterDogmaSync(rig.Statics, rig.Ships, () => Rig.ClockMs)
@@ -507,6 +511,30 @@ public class ShipEventTests
         await sync.ExpertGrantsChangedAsync(session, character.CharacterId, [], new Dictionary<int, int>());
         Assert.Equal(2, refreshes);
         Assert.Contains(Events.Of(session), notification => notification.Name == "OnModuleAttributeChanges");
+    }
+
+    [PgFact]
+    public async Task A_skill_change_reads_the_fitted_modules_once_for_both_skill_sets_and_the_notification()
+    {
+        var (rig, character, session, _, _) = await ReadyAsync();
+        await using var owned = rig;
+        using var syncCall = new Activity("skill change").Start();
+        var reads = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentId == syncCall.Id && activity.GetTagItem("db.query.text") is string sql
+                    && sql.Contains(".weapon_bank ", StringComparison.Ordinal))
+                    Interlocked.Increment(ref reads);
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        var sync = new CharacterDogmaSync(rig.Statics, rig.Ships, () => Rig.ClockMs);
+        await sync.SkillsChangedAsync(session, character.CharacterId, [], trainingAlreadySettled: true);
+        Assert.Equal(1, reads);
     }
 
     [PgFact]

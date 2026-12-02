@@ -111,7 +111,7 @@ not exist is the scene: which balls a system has, who is where, how commands cha
 
 ## Current SimLink kinds (protocol 112)
 
-The current protocol version is 112 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below. The table gives the protocol version that introduced each kind; the amendments below give the detail.
+The current protocol version is 113 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). A ship ends with an optional lock-range stacking row: a presence byte, then the basis, floor and cap (three f64s), a u32 count and the fitted PostPercent modifiers (f64s). The sim ranks these with cycling range effects. The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
 
 | Kinds | Messages | Introduced in protocol |
 |---|---|---|

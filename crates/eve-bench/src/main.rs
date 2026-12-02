@@ -210,6 +210,7 @@ fn bench_ship(index: u64) -> ShipSpec {
         warp_capacitor_need: 0.0,
         warp_bubble_immune: false,
         hull_warp_scramble_status: 0.0,
+        range_stack: None,
         vitals: eve_space::health::Vitals {
             shield_capacity: 220.0,
             armor_hp: 137.5,

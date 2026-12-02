@@ -57,10 +57,7 @@ const SIGNATURE_RADIUS: i32 = 552;
 const MAX_TARGET_RANGE: i32 = 76;
 const SCAN_RESOLUTION: i32 = 564;
 
-pub(crate) const SCAN_GRAVIMETRIC_STRENGTH_PERCENT: i32 = 1027;
-pub(crate) const SCAN_LADAR_STRENGTH_PERCENT: i32 = 1028;
-pub(crate) const SCAN_MAGNETOMETRIC_STRENGTH_PERCENT: i32 = 1029;
-pub(crate) const SCAN_RADAR_STRENGTH_PERCENT: i32 = 1030;
+const SENSOR_STRENGTH: [i32; 4] = [211, 209, 210, 208];
 
 /// What one module does to the ship it is projected at, already weakened by the distance (percentages of the attribute, the points of a scramble).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,6 +113,38 @@ pub(crate) struct Base {
     pub sensor_strength: [f64; 4],
 }
 
+impl Base {
+    pub(crate) fn of(spec: &crate::ship::ShipSpec) -> Self {
+        Self {
+            max_velocity: spec.max_velocity,
+            signature_radius: spec.signature_radius,
+            max_target_range: spec.max_target_range,
+            scan_resolution: spec.scan_resolution,
+            sensor_strength: spec.sensor_strength,
+        }
+    }
+
+    pub(crate) fn apply_to(self, spec: &mut crate::ship::ShipSpec, in_warp: bool) -> Vec<(i32, f64, f64)> {
+        let mut changes = Vec::new();
+        let mut set = |attribute: i32, old: &mut f64, new: f64| {
+            if (*old - new).abs() > 1e-9 {
+                changes.push((attribute, new, *old));
+                *old = new;
+            }
+        };
+        if !in_warp {
+            set(MAX_VELOCITY, &mut spec.max_velocity, self.max_velocity);
+        }
+        set(SIGNATURE_RADIUS, &mut spec.signature_radius, self.signature_radius);
+        set(MAX_TARGET_RANGE, &mut spec.max_target_range, self.max_target_range);
+        set(SCAN_RESOLUTION, &mut spec.scan_resolution, self.scan_resolution);
+        for (index, attribute) in SENSOR_STRENGTH.into_iter().enumerate() {
+            set(attribute, &mut spec.sensor_strength[index], self.sensor_strength[index]);
+        }
+        changes
+    }
+}
+
 /// What lands on a ship.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Incoming {
@@ -131,11 +160,18 @@ fn penalty(n: usize) -> f64 {
 
 /// The factor percentages of one attribute make together: those that raise it and those that lower it are each worked from the strongest, which counts in full, down.
 fn stacked(percents: impl IntoIterator<Item = f64>) -> f64 {
+    stacked_with_limit(percents, usize::MAX)
+}
+
+fn stacked_with_limit(percents: impl IntoIterator<Item = f64>, limit: usize) -> f64 {
     let (mut up, mut down): (Vec<f64>, Vec<f64>) = percents.into_iter().partition(|p| *p >= 0.0);
     up.sort_by(|a, b| b.total_cmp(a));
     down.sort_by(|a, b| a.total_cmp(b));
     let work = |list: &[f64]| {
-        list.iter().enumerate().fold(1.0, |factor, (n, p)| factor * (1.0 + p / 100.0 * penalty(n)))
+        list.iter()
+            .take(limit)
+            .enumerate()
+            .fold(1.0, |factor, (n, p)| factor * (1.0 + p / 100.0 * penalty(n)))
     };
     work(&up) * work(&down)
 }
@@ -246,7 +282,23 @@ impl Incoming {
     }
 
     /// The numbers of the ship with what lands on it worked into `base`.
-    pub(crate) fn worked(&self, base: &Base) -> Base {
+    pub(crate) fn worked(&self, base: &Base, range_stack: Option<&crate::ship::RangeStack>) -> Base {
+        let mut range_mods = self
+            .records
+            .iter()
+            .filter_map(|record| match record.what {
+                Lasting::Damp { range_percent, .. } if range_percent != 0.0 => Some(range_percent),
+                _ => None,
+            })
+            .peekable();
+        let max_target_range = if range_mods.peek().is_none() {
+            base.max_target_range
+        } else if let Some(row) = range_stack {
+            let factor = stacked_with_limit(row.percents.iter().copied().chain(range_mods), 8);
+            (row.basis * factor).clamp(row.floor, row.cap)
+        } else {
+            base.max_target_range * stacked(range_mods)
+        };
         Base {
             max_velocity: base.max_velocity
                 * self.factor(|w| match w {
@@ -258,11 +310,7 @@ impl Incoming {
                     Lasting::Paint { percent } => Some(*percent),
                     _ => None,
                 }),
-            max_target_range: base.max_target_range
-                * self.factor(|w| match w {
-                    Lasting::Damp { range_percent, .. } => Some(*range_percent),
-                    _ => None,
-                }),
+            max_target_range,
             scan_resolution: base.scan_resolution
                 * self.factor(|w| match w {
                     Lasting::Damp { resolution_percent, .. } => Some(*resolution_percent),
@@ -317,14 +365,7 @@ impl Scene {
         let until = at + (duration_ms * TICKS_PER_SECOND as f64 / 1000.0) as i64 + TICK;
         let Some(pilot) = self.pilots.get_mut(&target) else { return Vec::new() };
         if pilot.incoming.base.is_none() {
-            let spec = &pilot.ship.spec;
-            pilot.incoming.base = Some(Base {
-                max_velocity: spec.max_velocity,
-                signature_radius: spec.signature_radius,
-                max_target_range: spec.max_target_range,
-                scan_resolution: spec.scan_resolution,
-                sensor_strength: spec.sensor_strength,
-            });
+            pilot.incoming.base = Some(Base::of(&pilot.ship.spec));
         }
         pilot.incoming.upsert(source_ship, module_id, what, until);
         let mut out = self.retune(target, at);
@@ -563,28 +604,16 @@ impl Scene {
     pub(crate) fn retune(&mut self, session: SessionId, at: i64) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let Some(base) = pilot.incoming.base else { return Vec::new() };
-        let worked = if pilot.incoming.is_empty() { base } else { pilot.incoming.worked(&base) };
+        let worked = if pilot.incoming.is_empty() {
+            base
+        } else {
+            pilot.incoming.worked(&base, pilot.ship.spec.range_stack.as_ref())
+        };
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
         // a ship in warp keeps the numbers it has until it is out (what it was given is worked in then)
         let in_warp = pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode());
         let spec = &mut pilot.ship.spec;
-        let mut changes = Vec::new();
-        let mut set = |attribute: i32, old: &mut f64, new: f64| {
-            if (*old - new).abs() > 1e-9 {
-                changes.push((attribute, new, *old));
-                *old = new;
-            }
-        };
-        if !in_warp {
-            set(MAX_VELOCITY, &mut spec.max_velocity, worked.max_velocity);
-        }
-        set(SIGNATURE_RADIUS, &mut spec.signature_radius, worked.signature_radius);
-        set(MAX_TARGET_RANGE, &mut spec.max_target_range, worked.max_target_range);
-        set(SCAN_RESOLUTION, &mut spec.scan_resolution, worked.scan_resolution);
-        set(SCAN_GRAVIMETRIC_STRENGTH_PERCENT, &mut spec.sensor_strength[0], worked.sensor_strength[0]);
-        set(SCAN_LADAR_STRENGTH_PERCENT, &mut spec.sensor_strength[1], worked.sensor_strength[1]);
-        set(SCAN_MAGNETOMETRIC_STRENGTH_PERCENT, &mut spec.sensor_strength[2], worked.sensor_strength[2]);
-        set(SCAN_RADAR_STRENGTH_PERCENT, &mut spec.sensor_strength[3], worked.sensor_strength[3]);
+        let changes = worked.apply_to(spec, in_warp);
         let velocity = spec.max_velocity;
         if pilot.incoming.is_empty() {
             pilot.incoming.base = None;

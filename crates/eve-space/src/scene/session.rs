@@ -584,7 +584,7 @@ impl Scene {
     }
 
     /// The numbers of a ship in space changed (a skill finished, a module went on): the client is told the ones that differ.
-    pub fn respec(&mut self, session: SessionId, spec: ShipSpec, now: i64) -> Vec<Out> {
+    pub fn respec(&mut self, session: SessionId, mut spec: ShipSpec, now: i64) -> Vec<Out> {
         if !self.pilots.contains_key(&session) {
             let Some(structure_id) = self.controlled_structure_id(session).filter(|id| *id == spec.ship_id)
             else {
@@ -595,23 +595,16 @@ impl Scene {
             {
                 return Vec::new();
             }
-            if let Some(state) = self.structure_modules.get_mut(&structure_id) {
-                state.modules.respec_capacitor(spec.capacitor_capacity, spec.capacitor_recharge_s, now);
-            } else {
-                self.structure_modules.insert(
-                    structure_id,
-                    ControlledStructureModules {
-                        spec: spec.clone(),
-                        modules: crate::modules::Modules::with_charge(
-                            spec.capacitor_capacity,
-                            spec.capacitor_recharge_s,
-                            1.0,
-                            now,
-                        ),
-                        targeting: crate::targeting::Targeting::default(),
-                    },
-                );
-            }
+            self.structure_modules.entry(structure_id).or_insert_with(|| ControlledStructureModules {
+                spec: spec.clone(),
+                modules: crate::modules::Modules::with_charge(
+                    spec.capacitor_capacity,
+                    spec.capacitor_recharge_s,
+                    1.0,
+                    now,
+                ),
+                targeting: crate::targeting::Targeting::default(),
+            });
             return self.with_controlled_structure_modules(now, |scene| {
                 let mut out = scene.respec(session, spec, now);
                 out.extend(scene.stop_unfitted_structure_modules(session, now));
@@ -623,6 +616,26 @@ impl Scene {
         let shift_attributes = self.shift_attributes(session);
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let armor_before = pilot.ship.health.armor_resonance();
+        let mut changes = Vec::new();
+        if let Some(previous_base) = pilot.incoming.base {
+            let base = crate::ewar::Base::of(&spec);
+            if base == previous_base && spec.range_stack == pilot.ship.spec.range_stack {
+                let current = &pilot.ship.spec;
+                spec.max_velocity = current.max_velocity;
+                spec.signature_radius = current.signature_radius;
+                spec.max_target_range = current.max_target_range;
+                spec.scan_resolution = current.scan_resolution;
+                spec.sensor_strength = current.sensor_strength;
+            } else {
+                pilot.incoming.base = Some(base);
+                let in_warp = pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode());
+                if in_warp {
+                    spec.max_velocity = pilot.ship.spec.max_velocity;
+                }
+                changes =
+                    pilot.incoming.worked(&base, spec.range_stack.as_ref()).apply_to(&mut spec, in_warp);
+            }
+        }
         let old = std::mem::replace(&mut pilot.ship.spec, spec);
         // a switch is from the stance the ship had: the host sends the new one, the simulation knows the old one
         if pilot.ship.spec.stance != old.stance
@@ -631,6 +644,11 @@ impl Scene {
             now.old_stance = before.stance;
         }
         let new = &pilot.ship.spec;
+        if new.capacitor_capacity != old.capacitor_capacity
+            || new.capacitor_recharge_s != old.capacitor_recharge_s
+        {
+            pilot.modules.respec_capacitor(new.capacitor_capacity, new.capacitor_recharge_s, now);
+        }
         let scan_resolution_changed = new.scan_resolution != old.scan_resolution;
         let signature_radius_changed = new.signature_radius != old.signature_radius;
         let max_locked_targets_changed = new.max_locked_targets != old.max_locked_targets;
@@ -642,11 +660,13 @@ impl Scene {
             || new.group_id != old.group_id;
         pilot.ship.health.respec(new.vitals, new.shield_recharge_ms, now);
         // a reactive armor hardener that runs is shown the armor's resonances as they now are (a pin, or a new base, moves them)
-        let armor_changes = shift_attributes
-            .map(|ids| {
-                crate::modules::armor_changes(&ids, &armor_before, &pilot.ship.health.armor_resonance())
-            })
-            .unwrap_or_default();
+        if let Some(ids) = shift_attributes {
+            changes.extend(crate::modules::armor_changes(
+                &ids,
+                &armor_before,
+                &pilot.ship.health.armor_resonance(),
+            ));
+        }
         let security_changed = new.security_status != old.security_status;
         let security_status_loss = (new.character_id > 0 && new.security_status < old.security_status)
             .then_some((new.character_id, new.ship_id));
@@ -674,8 +694,7 @@ impl Scene {
         if new.max_velocity != old.max_velocity {
             actions.push(payload::action(stamp, "SetMaxSpeed", [ship_id, real(new.max_velocity)]));
         }
-        let mut told: Vec<Out> =
-            Self::health_told(session, owner, ship, now, &armor_changes).into_iter().collect();
+        let mut told: Vec<Out> = Self::health_told(session, owner, ship, now, &changes).into_iter().collect();
         if !actions.is_empty() {
             told.extend(self.tell_all(session, actions));
         }

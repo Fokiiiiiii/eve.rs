@@ -125,24 +125,8 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
         SendCharacter(session, snapshot, Py.FileTimeFromUnixMs(nowUnixMs()), NextBrainVersion(characterId));
     }
 
-    public async Task ExpertGrantsChangedAsync(ClientSession session, long characterId, IReadOnlyList<CharacterSkill> trainedSkills, IReadOnlyDictionary<int, int> grantsBefore, CancellationToken cancellationToken = default)
-    {
-        if (await ships.LoadAsync(characterId, cancellationToken) is not { } snapshot)
-        {
-            return;
-        }
-        var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
-        var changes = await ships.SkillChangesAsync(characterId, trainedSkills, grantsBefore, cancellationToken);
-        if (changes.Count > 0)
-        {
-            if (RefreshSpaceShip is { } refresh)
-                await refresh(session, cancellationToken);
-            session.SendNotification(
-                "OnModuleAttributeChanges", "clientID",
-                new PyList([.. changes.Select(c => ShipNotifications.AttributeChange(characterId, c.ItemId, c.AttributeId, fileTime, c.Old, c.New))]));
-        }
-        SendCharacter(session, snapshot, fileTime, NextBrainVersion(characterId));
-    }
+    public Task ExpertGrantsChangedAsync(ClientSession session, long characterId, IReadOnlyList<CharacterSkill> trainedSkills, IReadOnlyDictionary<int, int> grantsBefore, CancellationToken cancellationToken = default) =>
+        SendSkillChangesAsync(session, characterId, trainedSkills, grantsBefore, cancellationToken, false);
 
     public async Task ShipAttributesChangedAsync(ClientSession session, long characterId, CancellationToken cancellationToken = default)
     {
@@ -161,18 +145,19 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
             session.SendNotification("OnModuleAttributeChanges", "clientID", new Eve.Marshal.PyList(changes));
     }
 
-    public async Task SkillsChangedAsync(ClientSession session, long characterId, IReadOnlyList<CharacterSkill> before,
-        CancellationToken cancellationToken = default, bool trainingAlreadySettled = false)
+    public Task SkillsChangedAsync(ClientSession session, long characterId, IReadOnlyList<CharacterSkill> before,
+        CancellationToken cancellationToken = default, bool trainingAlreadySettled = false) =>
+        SendSkillChangesAsync(session, characterId, before, null, cancellationToken, trainingAlreadySettled);
+
+    private async Task SendSkillChangesAsync(ClientSession session, long characterId, IReadOnlyList<CharacterSkill> before,
+        IReadOnlyDictionary<int, int>? grantsBefore, CancellationToken cancellationToken, bool trainingAlreadySettled)
     {
-        var snapshot = trainingAlreadySettled
-            ? await ships.LoadAfterTrainingSettledAsync(characterId, cancellationToken)
-            : await ships.LoadAsync(characterId, cancellationToken);
+        var (snapshot, changes) = await ships.LoadSkillChangesAsync(characterId, before, grantsBefore, cancellationToken, trainingAlreadySettled);
         if (snapshot is null)
         {
             return;
         }
         var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
-        var changes = await ships.SkillChangesAsync(characterId, before, cancellationToken: cancellationToken);
         if (changes.Count > 0)
         {
             if (RefreshSpaceShip is { } refresh)

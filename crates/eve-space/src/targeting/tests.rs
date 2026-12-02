@@ -571,6 +571,39 @@ fn range_is_measured_between_surfaces_and_the_range_itself_is_out() {
 }
 
 #[test]
+fn fitted_and_cycling_range_bonuses_share_one_penalty_at_the_lock_boundary() {
+    let (mut scene, t) = crowd(2);
+    let mut fitted = spec_of(1);
+    fitted.max_target_range = 50_000.0;
+    fitted.range_stack =
+        Some(crate::ship::RangeStack { basis: 40_000.0, floor: 0.0, cap: 300_000.0, percents: vec![25.0] });
+    scene.respec(B, fitted, t);
+    scene.hold_for(
+        B,
+        B,
+        1,
+        crate::ewar::Lasting::Damp {
+            range_percent: 50.0,
+            resolution_percent: 0.0,
+            gravimetric_percent: 0.0,
+            ladar_percent: 0.0,
+            magnetometric_percent: 0.0,
+            radar_percent: 0.0,
+        },
+        5000.0,
+        t,
+    );
+    let source = scene.pilots[&B].ship.position;
+    let gap = |meters| Vec3::new(source.x + meters + 2.0 * spec().radius, source.y, source.z);
+    scene.pilots.get_mut(&A).unwrap().ship.position = gap(74_000.0);
+    let out = scene.target_order(B, Order::Lock(ship_id(A)), t);
+    assert_eq!(refusal(&out).reason, "TARGET_OUT_OF_RANGE");
+    assert!((refusal(&out).desired_range - 73_036.8).abs() < 1.0);
+    scene.pilots.get_mut(&A).unwrap().ship.position = gap(73_000.0);
+    assert!(answer(&scene.target_order(B, Order::Lock(ship_id(A)), t)).0);
+}
+
+#[test]
 fn targeting_range_caps_apply_to_ships_and_structures_but_not_carrier_hulls() {
     let (mut scene, t) = crowd(2);
     scene.pilots.get_mut(&B).unwrap().ship.spec.max_target_range = 600_000.0;

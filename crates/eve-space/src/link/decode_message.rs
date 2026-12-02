@@ -386,7 +386,29 @@ pub(super) fn read_ship(reader: &mut Reader) -> Result<ShipSpec, DecodeError> {
     {
         return Err(DecodeError::BadValue("ship warp attributes"));
     }
+    let range_stack = match reader.u8()? {
+        0 => None,
+        1 => {
+            let (basis, floor, cap) = (reader.f64()?, reader.f64()?, reader.f64()?);
+            let count = reader.u32()? as usize;
+            if count > reader.data.len() / 8 {
+                return Err(DecodeError::Truncated);
+            }
+            let percents: Vec<_> = (0..count).map(|_| reader.f64()).collect::<Result<_, _>>()?;
+            if !basis.is_finite()
+                || !floor.is_finite()
+                || !cap.is_finite()
+                || floor > cap
+                || percents.iter().any(|p| !p.is_finite())
+            {
+                return Err(DecodeError::BadValue("targeting range modifiers"));
+            }
+            Some(crate::ship::RangeStack { basis, floor, cap, percents })
+        }
+        _ => return Err(DecodeError::BadValue("targeting range modifier flag")),
+    };
     Ok(ShipSpec {
+        range_stack,
         stance,
         ship_id,
         character_id,

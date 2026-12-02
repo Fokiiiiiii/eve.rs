@@ -109,18 +109,43 @@ internal static class SimShips
         var ownerId = isStructure ? ship.OwnerId : character.Id;
         var corporationId = isStructure ? checked((int)ship.OwnerId) : (int)character.CorporationId;
         var (bubbleImmune, scrambleStatus) = PassiveInterdictionOf(snapshot);
+        var (range, resolution, sensors, stack) = TargetingBase(snapshot);
         double Attribute(int id) => snapshot.World.Get(ship.Id, id);
         return new SimShip(
             ship.Id, character.Id, ship.TypeId, type?.GroupId ?? 0, type?.CategoryId ?? 0, ship.CustomName ?? type?.Name ?? "", ownerId,
             corporationId, isStructure ? 0 : (int)(character.AllianceId ?? 0), 0, isStructure ? 0 : securityStatus,
             Attribute(Radius), Attribute(Mass), Attribute(MaxVelocity), Attribute(Agility), WarpSpeedAu(Attribute(BaseWarpSpeed), Attribute(WarpSpeedMultiplier)), Attribute(ShieldRechargeRate),
-            Attribute(MaxTargetRange), Attribute(ScanResolution), Attribute(SignatureRadius), LockLimit(Attribute(MaxLockedTargets), snapshot.World.Get(character.Id, MaxLockedTargets)),
+            range, resolution, Attribute(SignatureRadius), LockLimit(Attribute(MaxLockedTargets), snapshot.World.Get(character.Id, MaxLockedTargets)),
             Attribute(CapacitorCapacity), Attribute(RechargeRate) / 1000.0,
             [.. snapshot.Fitted.Select(module => new SimModule(module.Id, module.TypeId, module.Flag,
                 snapshot.WeaponBanks.FirstOrDefault(bank => bank.Key == module.Id || bank.Value.Contains(module.Id)).Key))],
-            VitalsOf(snapshot), ConditionOf(snapshot.Condition), SensorsOf(Attribute, _ => true), DroneDamageMultiplierOf(snapshot), StanceOf(snapshot),
+            VitalsOf(snapshot), ConditionOf(snapshot.Condition), sensors, DroneDamageMultiplierOf(snapshot), StanceOf(snapshot),
             WarpCapacitorNeed: Attribute(WarpCapacitorNeed),
-            WarpBubbleImmune: bubbleImmune, HullWarpScrambleStatus: scrambleStatus);
+            WarpBubbleImmune: bubbleImmune, HullWarpScrambleStatus: scrambleStatus, RangeStack: stack);
+    }
+
+    private static (double Range, double Resolution, SimSensors Sensors, SimRangeStack? Stack) TargetingBase(ShipSnapshot snapshot)
+    {
+        var world = snapshot.World;
+        var ship = snapshot.Ship.Id;
+        List<IDisposable>? scopes = null;
+        try
+        {
+            // The sim already holds each active local booster as a cycling effect.
+            foreach (var module in snapshot.Fitted)
+                if (world.Item(module.Id) is { State: >= ItemState.Active } item
+                    && world.RunningEffects(item).Any(effect => effect.Name == "sensorBoosterActivePercentage"))
+                    (scopes ??= []).Add(world.Assume(item.Id, ItemState.Online));
+            var stack = world.PostPercentRow(ship, MaxTargetRange) is { } row
+                ? new SimRangeStack(row.Basis, row.Floor ?? 0, row.Cap ?? double.MaxValue, row.Percents)
+                : null;
+            return (world.Get(ship, MaxTargetRange), world.Get(ship, ScanResolution), SensorsOf(id => world.Get(ship, id), _ => true), stack);
+        }
+        finally
+        {
+            if (scopes is not null)
+                for (var i = scopes.Count - 1; i >= 0; --i) scopes[i].Dispose();
+        }
     }
 
     private static (bool BubbleImmune, double ScrambleStatus) PassiveInterdictionOf(ShipSnapshot snapshot)

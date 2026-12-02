@@ -1277,7 +1277,8 @@ public class CorporationProtocolTests
                 "019_character_bills",
                 "020_alliance_contact_label_masks",
                 "021_corporation_welcome_mail_metadata",
-                "022_vote_resolution_details"
+                "022_vote_resolution_details",
+                "023_fractional_contact_standings"
             },applied);
 
             await using var read = await rig.Source.OpenConnectionAsync();

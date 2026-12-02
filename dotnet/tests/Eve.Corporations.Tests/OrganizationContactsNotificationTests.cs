@@ -12,6 +12,72 @@ public sealed class OrganizationContactsNotificationTests
         public void Send(PyValue packet) => Packets.Add(packet);
     }
 
+    [PgFact]
+    public Task Corporate_contact_edits_preserve_tenths_and_both_labels() => CheckContactEdits(false);
+
+    [PgFact]
+    public Task Alliance_contact_edits_preserve_tenths_and_both_labels() => CheckContactEdits(true);
+
+    private static async Task CheckContactEdits(bool alliance)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var actor = await rig.CharacterAsync(Guid.NewGuid().ToString("N"),2_000_000_000m);
+        var corp = await rig.Store.CreateAsync(actor,new("Contact Tests","CTEST","","",0),"contacts");
+        long? allianceId = null;
+        if (alliance)
+        {
+            await rig.SetSkillAsync(actor,Rig.EmpireControlSkillId,5);
+            allianceId = (await rig.Store.CreateAllianceAsync(actor,new("Contact Alliance","CTALL","",""),"alliance")).Id;
+        }
+        var sessions = new CharacterSessions();
+        var sender = NewSession(sessions,actor,501,corp.Id,allianceId);
+        var peer = NewSession(sessions,actor+1,502,corp.Id,allianceId);
+        IService Service(CorporationStore store) => alliance
+            ? new AllianceRegistryService(store,rig.Characters,() => rig.Now,characterSessions:sessions)
+            : new CorpRegistryService(store,rig.Characters,() => rig.Now,sessions);
+        var service = Service(rig.Store);
+        ValueTask<PyValue> Rpc(string method,params PyValue[] args) =>
+            service.CallAsync(new ServiceCall { Session=sender.Session,Method=method,Args=args });
+        var id = new PyInt(actor);
+        var ids = new PyList([id]);
+        async Task CheckStanding(string method,double standing)
+        {
+            await Rpc(method,id,new PyReal(standing));
+            sender.Session.RunAfterResponse();
+            var rows = Assert.IsType<PyList>(Arguments(Assert.Single(peer.Sink.Packets)).Items[1]);
+            Assert.Equal(new PyReal(standing),Assert.IsType<PyTuple>(Assert.Single(rows.Items)).Items[1]);
+            peer.Sink.Packets.Clear();
+            var list = Assert.IsType<PyDict>(await Service(rig.ReopenStore()).CallAsync(
+                new ServiceCall { Session=sender.Session,Method="GetContactList",Args=[] }));
+            var row = Assert.IsType<PyObject>(Assert.Single(list.Entries).Value);
+            var fields = Assert.IsType<PyDict>(row.Args);
+            Assert.Equal(new PyReal(standing),fields.Entries.Single(entry => entry.Key == new PyStr("relationshipID")).Value);
+        }
+
+        await CheckStanding(alliance ? "AddAllianceContact" : "AddCorporateContact",5.5);
+        var first = Assert.IsType<PyInt>(await Rpc("CreateLabel",new PyStr("First"),PyNone.Instance));
+        var second = Assert.IsType<PyInt>(await Rpc("CreateLabel",new PyStr("Second"),PyNone.Instance));
+        await Rpc("AssignLabels",ids,new PyInt(first.Value | second.Value));
+        sender.Session.RunAfterResponse();
+        peer.Sink.Packets.Clear();
+        await CheckStanding(alliance ? "EditAllianceContact" : "EditCorporateContact",-2.5);
+        var mask = alliance
+            ? Assert.Single(await rig.ReopenStore().AllianceContactsAsync(allianceId!.Value)).LabelMask
+            : Assert.Single(await rig.ReopenStore().CorporationContactsAsync(corp.Id)).LabelMask;
+        Assert.Equal(first.Value | second.Value,mask);
+
+        await Rpc("AssignLabels",ids,first);
+        sender.Session.RunAfterResponse();
+        Assert.Empty(peer.Sink.Packets);
+        await Rpc("RemoveLabels",ids,first);
+        sender.Session.RunAfterResponse();
+        var labels = Assert.IsType<PyList>(Arguments(Assert.Single(peer.Sink.Packets)).Items[1]);
+        var update = Assert.IsType<PyTuple>(Assert.Single(labels.Items));
+        Assert.Equal(id,update.Items[0]);
+        Assert.Same(PyNone.Instance,update.Items[1]);
+        Assert.Equal(second,update.Items[2]);
+    }
+
     [Fact]
     public void Contact_updates_are_sent_after_the_response_to_only_matching_corporate_and_alliance_sessions()
     {
@@ -21,9 +87,9 @@ public sealed class OrganizationContactsNotificationTests
         var corporationOutsider = NewSession(sessions, 103, 503, corporationId: 9002, allianceId: 8002);
         var alliancePeer = NewSession(sessions, 104, 504, corporationId: 9003, allianceId: 8001);
         var call = new ServiceCall { Session = corporationActor.Session, Method = "AddCorporateContact", Args = [] };
-        var updates = new (long ContactId, long? RelationshipId, long? LabelMask)[]
+        var updates = new (long ContactId, double? RelationshipId, long? LabelMask)[]
         {
-            (7001, 5, null),
+            (7001, 5.5, null),
             (7002, null, null),
         };
 
@@ -38,17 +104,17 @@ public sealed class OrganizationContactsNotificationTests
         Assert.Empty(alliancePeer.Sink.Packets);
         Assert.Equal("corpid", Address(Assert.Single(corporationActor.Sink.Packets)).IdType);
         Assert.Equal("corpid", Address(Assert.Single(corporationPeer.Sink.Packets)).IdType);
-        var payload = Arguments(Assert.Single(corporationActor.Sink.Packets));
+        var payload = Arguments(Assert.Single(corporationPeer.Sink.Packets));
         Assert.Equal(new PyInt(9001), payload.Items[0]);
         Assert.Equal(new PyList([
-            new PyTuple([new PyInt(7001), new PyInt(5), PyNone.Instance]),
+            new PyTuple([new PyInt(7001), new PyReal(5.5), PyNone.Instance]),
             new PyTuple([new PyInt(7002), PyNone.Instance, PyNone.Instance]),
         ]), payload.Items[1]);
 
         var allianceActor = NewSession(sessions, 105, 505, corporationId: 9003, allianceId: 8001);
         var allianceCall = new ServiceCall { Session = allianceActor.Session, Method = "EditContactsRelationshipID", Args = [] };
         CorporationNotificationAdapter.OrganizationContactsUpdated(sessions, allianceCall, 8001, true,
-            [(7003, (long?)8, (long?)null)]);
+            [(7003, (double?)-2.5, (long?)null)]);
         allianceActor.Session.RunAfterResponse();
 
         Assert.Equal(2, corporationActor.Sink.Packets.Count);
@@ -62,10 +128,10 @@ public sealed class OrganizationContactsNotificationTests
         Assert.Equal("allianceid", Address(corporationPeer.Sink.Packets[1]).IdType);
         Assert.Equal("allianceid", Address(Assert.Single(allianceActor.Sink.Packets)).IdType);
         Assert.Equal("allianceid", Address(Assert.Single(alliancePeer.Sink.Packets)).IdType);
-        var alliancePayload = Arguments(Assert.Single(allianceActor.Sink.Packets));
+        var alliancePayload = Arguments(Assert.Single(alliancePeer.Sink.Packets));
         Assert.Equal(new PyInt(8001), alliancePayload.Items[0]);
         Assert.Equal(new PyList([
-            new PyTuple([new PyInt(7003), new PyInt(8), PyNone.Instance]),
+            new PyTuple([new PyInt(7003), new PyReal(-2.5), PyNone.Instance]),
         ]), alliancePayload.Items[1]);
     }
 

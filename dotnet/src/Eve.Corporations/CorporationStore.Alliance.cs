@@ -1,5 +1,6 @@
 using System.Data;
 using Npgsql;
+using ContactUpdates = (long ContactId, double? RelationshipId, long? LabelMask)[];
 
 namespace Eve.Corporations;
 
@@ -7,7 +8,7 @@ public sealed partial class CorporationStore
 {
     private const string AllianceColumns = "id,name,short_name,description,url,executor_corporation_id,creator_corporation_id,creator_character_id,created_ms,deleted,suspended,dictatorial";
     private const string AllianceApplicationColumns = "id,alliance_id,corporation_id,text,status,created_ms,updated_ms,archived,due_ms";
-    public sealed record AllianceContact(long ContactId,long RelationshipId,long LabelMask);
+    public sealed record AllianceContact(long ContactId,double RelationshipId,long LabelMask);
 public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
 
     private static Alliance ReadAlliance(NpgsqlDataReader r) => new(r.GetInt64(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),
@@ -750,10 +751,10 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         return await command.ExecuteScalarAsync(token) is true;
     }
 
-    private async Task<Alliance> RequireAllianceExecutorAsync(NpgsqlConnection connection,NpgsqlTransaction tx,long actor,long alliance,CancellationToken token)
+    private async Task<Alliance> RequireAllianceExecutorAsync(NpgsqlConnection connection,NpgsqlTransaction tx,long actor,long alliance,CancellationToken token,long role = CorporationRoles.Director)
     {
         var character = await _characters.LockAndGetAsync(connection,tx,actor,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
-        var corporation = await RequireRoleAsync(connection,tx,character.CorporationId,actor,CorporationRoles.Director,token);
+        var corporation = await RequireRoleAsync(connection,tx,character.CorporationId,actor,role,token);
         if (corporation.AllianceId != alliance) throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var current = await AllianceAsync(connection,tx,alliance,true,token);
         if (current is not { Deleted:false } || current.ActiveExecutorId != corporation.Id)
@@ -776,7 +777,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         await using var reader = await command.ExecuteReaderAsync(token);
         var contacts = new List<AllianceContact>();
         while (await reader.ReadAsync(token))
-            contacts.Add(new AllianceContact(reader.GetInt64(0),reader.GetInt64(1),reader.GetInt64(2)));
+            contacts.Add(new AllianceContact(reader.GetInt64(0),reader.GetDouble(1),reader.GetInt64(2)));
         return contacts;
     }
 
@@ -791,7 +792,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         return labels;
     }
 
-    public Task AddAllianceContactAsync(long actor,long alliance,long contact,long relationshipId,CancellationToken token = default)
+    public Task AddAllianceContactAsync(long actor,long alliance,long contact,double relationshipId,CancellationToken token = default)
     {
         ValidateAllianceContact(alliance,contact,relationshipId);
         return WriteAsync(async (connection,tx) =>
@@ -803,7 +804,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         },token);
     }
 
-    public Task EditAllianceContactAsync(long actor,long alliance,long contact,long relationshipId,CancellationToken token = default)
+    public Task EditAllianceContactAsync(long actor,long alliance,long contact,double relationshipId,CancellationToken token = default)
     {
         ValidateAllianceContact(alliance,contact,relationshipId);
         return WriteAsync(async (connection,tx) =>
@@ -822,16 +823,16 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         var ids = contacts.Distinct().ToArray();
         return WriteAsync(async (connection,tx) =>
         {
-            await RequireAllianceExecutorAsync(connection,tx,actor,alliance,token);
+            await RequireAllianceExecutorAsync(connection,tx,actor,alliance,token,CorporationRoles.Diplomat);
             await using var command = Command(connection,tx,$"DELETE FROM {_schema}.alliance_contacts WHERE alliance_id=$1 AND contact_id=ANY($2)",alliance,ids);
             await command.ExecuteNonQueryAsync(token);
             return true;
         },token);
     }
 
-    public Task EditAllianceContactsRelationshipAsync(long actor,long alliance,IReadOnlyCollection<long> contacts,long relationshipId,CancellationToken token = default)
+    public Task EditAllianceContactsRelationshipAsync(long actor,long alliance,IReadOnlyCollection<long> contacts,double relationshipId,CancellationToken token = default)
     {
-        if (relationshipId is < -10 or > 10 || contacts.Any(contact => contact <= 0))
+        if (relationshipId is not (>= -10 and <= 10) || contacts.Any(contact => contact <= 0))
             throw new CorporationError("ALLIANCE_CONTACT_INVALID");
         if (contacts.Count == 0) return Task.CompletedTask;
         var ids = contacts.Distinct().ToArray();
@@ -891,16 +892,16 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         },token,IsolationLevel.ReadCommitted);
     }
 
-    public Task AssignAllianceContactLabelsAsync(long actor,long alliance,IReadOnlyCollection<long> contacts,long labelMask,CancellationToken token = default) =>
+    public Task<ContactUpdates> AssignAllianceContactLabelsAsync(long actor,long alliance,IReadOnlyCollection<long> contacts,long labelMask,CancellationToken token = default) =>
         ChangeAllianceContactLabelsAsync(actor,alliance,contacts,labelMask,true,token);
 
-    public Task RemoveAllianceContactLabelsAsync(long actor,long alliance,IReadOnlyCollection<long> contacts,long labelMask,CancellationToken token = default) =>
+    public Task<ContactUpdates> RemoveAllianceContactLabelsAsync(long actor,long alliance,IReadOnlyCollection<long> contacts,long labelMask,CancellationToken token = default) =>
         ChangeAllianceContactLabelsAsync(actor,alliance,contacts,labelMask,false,token);
 
-    private Task ChangeAllianceContactLabelsAsync(long actor,long alliance,IReadOnlyCollection<long> contacts,long labelMask,bool add,CancellationToken token)
+    private Task<ContactUpdates> ChangeAllianceContactLabelsAsync(long actor,long alliance,IReadOnlyCollection<long> contacts,long labelMask,bool add,CancellationToken token)
     {
         if (labelMask < 0 || contacts.Any(contact => contact <= 0)) throw new CorporationError("ALLIANCE_LABEL_INVALID");
-        if (contacts.Count == 0 || labelMask == 0) return Task.CompletedTask;
+        if (contacts.Count == 0 || labelMask == 0) return Task.FromResult<ContactUpdates>([]);
         var ids = contacts.Distinct().ToArray();
         return WriteAsync(async (connection,tx) =>
         {
@@ -908,9 +909,12 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             var allowed = await AllianceContactLabelMaskAsync(connection,tx,alliance,token);
             if ((labelMask & ~allowed) != 0) throw new CorporationError("ALLIANCE_LABEL_NOT_FOUND");
             var operation = add ? "|" : "& ~";
-            await using var command = Command(connection,tx,$"UPDATE {_schema}.alliance_contacts SET label_mask=label_mask {operation} $3 WHERE alliance_id=$1 AND contact_id=ANY($2)",alliance,ids,labelMask);
-            await command.ExecuteNonQueryAsync(token);
-            return true;
+            await using var command = Command(connection,tx,$"""
+                UPDATE {_schema}.alliance_contacts SET label_mask=label_mask {operation} $3
+                WHERE alliance_id=$1 AND contact_id=ANY($2) AND label_mask<>(label_mask {operation} $3)
+                RETURNING contact_id,NULL::double precision,label_mask
+                """,alliance,ids,labelMask);
+            return await ReadLabelChangesAsync(command,token);
         },token,IsolationLevel.ReadCommitted);
     }
 
@@ -924,9 +928,9 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         return mask;
     }
 
-    private static void ValidateAllianceContact(long alliance,long contact,long relationshipId)
+    private static void ValidateAllianceContact(long alliance,long contact,double relationshipId)
     {
-        if (contact <= 0 || contact == alliance || relationshipId is < -10 or > 10)
+        if (contact <= 0 || contact == alliance || relationshipId is not (>= -10 and <= 10))
             throw new CorporationError("ALLIANCE_CONTACT_INVALID");
     }
 
@@ -949,7 +953,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         await using var reader = await command.ExecuteReaderAsync(token);
         var contacts = new List<CorporationContact>();
         while (await reader.ReadAsync(token))
-            contacts.Add(new CorporationContact(reader.GetInt64(0),reader.GetInt32(1),reader.GetInt64(2),reader.GetBoolean(3)));
+            contacts.Add(new CorporationContact(reader.GetInt64(0),reader.GetDouble(1),reader.GetInt64(2),reader.GetBoolean(3)));
         return contacts;
     }
 
@@ -983,21 +987,21 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         return await reader.ReadAsync(token) ? ReadCorpBulletin(reader) : null;
     }
 
-    public Task AddCorporationContactAsync(long corporationId,long contactId,int relationshipId,CancellationToken token = default)
+    public Task AddCorporationContactAsync(long corporationId,long contactId,double relationshipId,CancellationToken token = default)
     {
-        if (corporationId <= 0 || contactId <= 0 || relationshipId is < -10 or > 10)
+        if (corporationId <= 0 || contactId <= 0 || relationshipId is not (>= -10 and <= 10))
             throw new CorporationError("CORPORATION_CONTACT_INVALID");
         return WriteAsync(async (connection,tx) =>
         {
-            await using var command = Command(connection,tx,$"INSERT INTO {_schema}.corporation_contacts(corporation_id,contact_id,relationship_id,label_mask,in_watchlist) VALUES($1,$2,$3,0,false) ON CONFLICT(corporation_id,contact_id) DO UPDATE SET relationship_id=EXCLUDED.relationship_id,label_mask=0,in_watchlist=false",corporationId,contactId,relationshipId);
+            await using var command = Command(connection,tx,$"INSERT INTO {_schema}.corporation_contacts(corporation_id,contact_id,relationship_id,label_mask,in_watchlist) VALUES($1,$2,$3,0,false) ON CONFLICT(corporation_id,contact_id) DO UPDATE SET relationship_id=EXCLUDED.relationship_id,in_watchlist=false",corporationId,contactId,relationshipId);
             await command.ExecuteNonQueryAsync(token);
             return true;
         },token);
     }
 
-    public Task EditCorporationContactRelationshipsAsync(long corporationId,IReadOnlyCollection<long> contactIds,int relationshipId,CancellationToken token = default)
+    public Task EditCorporationContactRelationshipsAsync(long corporationId,IReadOnlyCollection<long> contactIds,double relationshipId,CancellationToken token = default)
     {
-        if (corporationId <= 0 || relationshipId is < -10 or > 10 || contactIds.Any(id => id <= 0))
+        if (corporationId <= 0 || relationshipId is not (>= -10 and <= 10) || contactIds.Any(id => id <= 0))
             throw new CorporationError("CORPORATION_CONTACT_INVALID");
         var ids = contactIds.Distinct().ToArray();
         if (ids.Length == 0) return Task.CompletedTask;
@@ -1075,30 +1079,41 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         },token);
     }
 
-    public Task ChangeCorporationContactLabelsAsync(long corporationId,IReadOnlyCollection<long> contactIds,long labelMask,bool add,CancellationToken token = default)
+    public Task<ContactUpdates> ChangeCorporationContactLabelsAsync(long corporationId,IReadOnlyCollection<long> contactIds,long labelMask,bool add,CancellationToken token = default)
     {
         if (corporationId <= 0 || labelMask < 0 || contactIds.Any(id => id <= 0))
             throw new CorporationError("CORPORATION_LABEL_INVALID");
         var ids = contactIds.Distinct().ToArray();
-        if (ids.Length == 0 || labelMask == 0) return Task.CompletedTask;
+        if (ids.Length == 0 || labelMask == 0) return Task.FromResult<ContactUpdates>([]);
         return WriteAsync(async (connection,tx) =>
         {
             await using var labels = Command(connection,tx,$"SELECT COALESCE(bit_or(label_id),0) FROM {_schema}.corporation_contact_labels WHERE corporation_id=$1",corporationId);
             var allowed = Convert.ToInt64(await labels.ExecuteScalarAsync(token));
             if ((labelMask & ~allowed) != 0)
                 throw new CorporationError("CORPORATION_LABEL_NOT_FOUND");
-            if (add)
-            {
-                await using var command = Command(connection,tx,$"INSERT INTO {_schema}.corporation_contacts(corporation_id,contact_id,relationship_id,label_mask,in_watchlist) SELECT $1,id,0,$3,false FROM unnest($2::bigint[]) AS ids(id) ON CONFLICT(corporation_id,contact_id) DO UPDATE SET label_mask={_schema}.corporation_contacts.label_mask | EXCLUDED.label_mask",corporationId,ids,labelMask);
-                await command.ExecuteNonQueryAsync(token);
-            }
-            else
-            {
-                await using var command = Command(connection,tx,$"UPDATE {_schema}.corporation_contacts SET label_mask=label_mask & ~($3::bigint) WHERE corporation_id=$1 AND contact_id=ANY($2)",corporationId,ids,labelMask);
-                await command.ExecuteNonQueryAsync(token);
-            }
-            return true;
+            var sql = add ? $"""
+                INSERT INTO {_schema}.corporation_contacts AS c (corporation_id,contact_id,relationship_id,label_mask,in_watchlist)
+                SELECT $1,id,0,$3,false FROM unnest($2::bigint[]) AS ids(id)
+                ON CONFLICT(corporation_id,contact_id) DO UPDATE SET label_mask=c.label_mask | EXCLUDED.label_mask
+                WHERE c.label_mask<>(c.label_mask | EXCLUDED.label_mask)
+                RETURNING contact_id,CASE WHEN OLD.contact_id IS NULL THEN relationship_id END,label_mask
+                """ : $"""
+                UPDATE {_schema}.corporation_contacts SET label_mask=label_mask & ~($3::bigint)
+                WHERE corporation_id=$1 AND contact_id=ANY($2) AND (label_mask & $3)<>0
+                RETURNING contact_id,NULL::double precision,label_mask
+                """;
+            await using var command = Command(connection,tx,sql,corporationId,ids,labelMask);
+            return await ReadLabelChangesAsync(command,token);
         },token);
+    }
+
+    private static async Task<ContactUpdates> ReadLabelChangesAsync(NpgsqlCommand command,CancellationToken token)
+    {
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var changes = new List<(long ContactId,double? RelationshipId,long? LabelMask)>();
+        while (await reader.ReadAsync(token))
+            changes.Add((reader.GetInt64(0),reader.IsDBNull(1) ? null : reader.GetDouble(1),reader.GetInt64(2)));
+        return [.. changes.OrderBy(change => change.ContactId)];
     }
 
     public Task<long> AddCorporationBulletinAsync(long corporationId,long actorId,string title,string body,long? bulletinId,long createFiletime,long editFiletime,CancellationToken token = default)

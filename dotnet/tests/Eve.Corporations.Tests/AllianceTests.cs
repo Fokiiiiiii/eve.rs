@@ -49,6 +49,69 @@ public class AllianceTests
     }
 
     [PgFact]
+    public async Task Label_mutations_return_only_changed_targets_and_include_standing_only_on_insert()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (director,corp) = await Founder(rig,"Executor","EXEC");
+        var alliance = await rig.Store.CreateAllianceAsync(director,Request,"contacts");
+        var corpLabel = await rig.Store.CreateCorporationContactLabelAsync(corp.Id,"First",null);
+        var allianceLabel = await rig.Store.CreateAllianceContactLabelAsync(director,alliance.Id,"First",null);
+        long[] contacts = [101,102,103];
+        foreach (var id in contacts)
+        {
+            await rig.Store.AddCorporationContactAsync(corp.Id,id,2.5);
+            await rig.Store.AddAllianceContactAsync(director,alliance.Id,id,2.5);
+        }
+        await rig.Store.ChangeCorporationContactLabelsAsync(corp.Id,[101],corpLabel.LabelId,true);
+        await rig.Store.AssignAllianceContactLabelsAsync(director,alliance.Id,[101],allianceLabel.LabelId);
+
+        long[] selected = [101,102,104,102];
+        var corpChanges = await rig.Store.ChangeCorporationContactLabelsAsync(corp.Id,selected,corpLabel.LabelId,true);
+        Assert.Collection(corpChanges,
+            existing => Assert.Equal((102L,(double?)null,(long?)corpLabel.LabelId),existing),
+            inserted => Assert.Equal((104L,(double?)0,(long?)corpLabel.LabelId),inserted));
+        var allianceChanges = await rig.Store.AssignAllianceContactLabelsAsync(director,alliance.Id,selected,allianceLabel.LabelId);
+        Assert.Equal((102L,(double?)null,(long?)allianceLabel.LabelId),Assert.Single(allianceChanges));
+        Assert.Equal((101L,(double?)null,(long?)0),Assert.Single(
+            await rig.Store.ChangeCorporationContactLabelsAsync(corp.Id,[101,103],corpLabel.LabelId,false)));
+        Assert.Equal((101L,(double?)null,(long?)0),Assert.Single(
+            await rig.Store.RemoveAllianceContactLabelsAsync(director,alliance.Id,[101,103],allianceLabel.LabelId)));
+    }
+
+    [PgFact]
+    public async Task Executor_diplomat_can_remove_alliance_contacts_but_cannot_change_alliance_settings()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (director,corporation) = await Founder(rig,"Executor","EXEC");
+        var alliance = await rig.Store.CreateAllianceAsync(director,Request,"contacts");
+        var member = await rig.CharacterAsync(Guid.NewGuid().ToString("N"));
+        var application = await rig.Store.ApplyAsync(member,corporation.Id,"Join");
+        await rig.Store.RespondAsync(director,application,6,"","");
+        await rig.Store.RespondAsync(member,application,2,"","");
+        await rig.Store.AddAllianceContactAsync(director,alliance.Id,member,5);
+        var service = new Eve.Services.Corporations.AllianceRegistryService(rig.Store,rig.Characters,() => rig.Now);
+        var call = new Eve.Services.ServiceCall
+        {
+            Session = new Eve.Services.ClientSession { CharacterId=member },
+            Method = "RemoveAllianceContacts",Args = [new PyList([new PyInt(member)])]
+        };
+        await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(() => service.RemoveAllianceContacts(call).AsTask());
+        await Assert.ThrowsAsync<CorporationError>(() => rig.Store.RemoveAllianceContactsAsync(member,alliance.Id,[member]));
+        Assert.Single(await rig.Store.AllianceContactsAsync(alliance.Id));
+
+        var record = (await rig.Store.MemberAsync(member))!;
+        await rig.Store.UpdateMemberAsync(director,record with { Masks=record.Masks with { Roles=CorporationRoles.Diplomat } });
+        Assert.IsType<PyNone>(await service.RemoveAllianceContacts(call));
+        Assert.Empty(await rig.ReopenStore().AllianceContactsAsync(alliance.Id));
+        var update = new Eve.Services.ServiceCall
+        {
+            Session=call.Session,Method="UpdateAlliance",Args=[new PyStr("Updated description"),new PyStr("")]
+        };
+        var denied = await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(() => service.UpdateAlliance(update).AsTask());
+        Assert.Equal("CrpAccessDenied",denied.Error.UserErrorMessage);
+    }
+
+    [PgFact]
     public async Task Alliance_contact_label_migration_converts_legacy_indices_to_wire_masks()
     {
         await using var rig = await Rig.CreateAsync();

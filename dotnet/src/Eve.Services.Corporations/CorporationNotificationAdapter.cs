@@ -8,7 +8,7 @@ namespace Eve.Services.Corporations;
 internal static class CorporationNotificationAdapter
 {
     public static void OrganizationContactsUpdated(CharacterSessions? sessions,ServiceCall call,long ownerId,
-        bool allianceOwner,IReadOnlyList<(long ContactId,long? RelationshipId,long? LabelMask)> updates)
+        bool allianceOwner,IReadOnlyList<(long ContactId,double? RelationshipId,long? LabelMask)> updates)
     {
         if (sessions is null || updates.Count == 0) return;
         static PyValue Number(long value) => value is >= int.MinValue and <= int.MaxValue
@@ -16,7 +16,7 @@ internal static class CorporationNotificationAdapter
             : new PyLong(value);
         var rows = new PyList([.. updates.Select(update => (PyValue)Py.Tuple(
             CorporationWire.Id(update.ContactId),
-            update.RelationshipId is { } relationship ? Number(relationship) : PyNone.Instance,
+            update.RelationshipId is { } relationship ? Py.Number(relationship) : PyNone.Instance,
             update.LabelMask is { } labelMask ? Number(labelMask) : PyNone.Instance))]);
         call.Session.AfterResponse(() =>
         {
@@ -32,7 +32,7 @@ internal static class CorporationNotificationAdapter
         });
     }
 
-    public static IReadOnlyList<(long ContactId,long? RelationshipId,long? LabelMask)> ChangedContacts(
+    public static IReadOnlyList<(long ContactId,double? RelationshipId,long? LabelMask)> ChangedContacts(
         IReadOnlyList<CorporationContact> before,IReadOnlyList<CorporationContact> after)
     {
         var previous = before.ToDictionary(contact => contact.ContactId);
@@ -42,13 +42,13 @@ internal static class CorporationNotificationAdapter
             {
                 var existed = previous.TryGetValue(contact.ContactId,out var old);
                 return (contact.ContactId,
-                    existed && old is not null && old.RelationshipId == contact.RelationshipId ? null : (long?)contact.RelationshipId,
+                    existed && old is not null && old.RelationshipId == contact.RelationshipId ? null : (double?)contact.RelationshipId,
                     existed && old is not null && old.LabelMask == contact.LabelMask ? null : (long?)contact.LabelMask);
             })
             .ToArray();
     }
 
-    public static IReadOnlyList<(long ContactId,long? RelationshipId,long? LabelMask)> ChangedContacts(
+    public static IReadOnlyList<(long ContactId,double? RelationshipId,long? LabelMask)> ChangedContacts(
         IReadOnlyList<CorporationStore.AllianceContact> before,IReadOnlyList<CorporationStore.AllianceContact> after)
     {
         var previous = before.ToDictionary(contact => contact.ContactId);
@@ -58,7 +58,7 @@ internal static class CorporationNotificationAdapter
             {
                 var existed = previous.TryGetValue(contact.ContactId,out var old);
                 return (contact.ContactId,
-                    existed && old is not null && old.RelationshipId == contact.RelationshipId ? null : (long?)contact.RelationshipId,
+                    existed && old is not null && old.RelationshipId == contact.RelationshipId ? null : (double?)contact.RelationshipId,
                     existed && old is not null && old.LabelMask == contact.LabelMask ? null : (long?)contact.LabelMask);
             })
             .ToArray();

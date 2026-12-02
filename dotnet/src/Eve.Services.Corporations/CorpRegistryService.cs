@@ -1585,7 +1585,7 @@ private static int MemberFieldInteger(PyValue value)
           return new PyDict(contacts.Select(contact => new KeyValuePair<PyValue,PyValue>(
               CorporationMaskValue(contact.ContactId),Py.KeyVal(
                   ("contactID",CorporationMaskValue(contact.ContactId)),
-                  ("relationshipID",new PyInt(contact.RelationshipId)),
+                  ("relationshipID",Py.Number(contact.RelationshipId)),
                   ("labelMask",CorporationMaskValue(contact.LabelMask)),
                   ("inWatchlist",new PyInt(contact.InWatchlist ? 1 : 0))))).ToArray());
       }
@@ -1593,17 +1593,19 @@ private static int MemberFieldInteger(PyValue value)
       [Method("GetContactList")]
       public ValueTask<PyValue> GetContactList(ServiceCall call) => GetCorporateContacts(call);
 
+      private static double ContactStanding(PyValue value) => value is PyReal real ? real.Value : Number(value);
+
       [Method("AddCorporateContact")]
       public async ValueTask<PyValue> AddCorporateContact(ServiceCall call)
       {
           var corporation = await RequireCorporationSocialRole(call,CorporationRoles.Diplomat);
           var contactId = PositiveId(call.Arg(0));
-          var relationship = Number(call.Arg(1));
-          if (contactId is null || relationship is < -10 or > 10)
+          var relationship = ContactStanding(call.Arg(1));
+          if (contactId is null || relationship is not (>= -10 and <= 10))
               return PyNone.Instance;
-          await store.AddCorporationContactAsync(corporation.Id,contactId.Value,(int)relationship,call.Cancellation);
+          await store.AddCorporationContactAsync(corporation.Id,contactId.Value,relationship,call.Cancellation);
           CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,corporation.Id,false,
-              [(contactId.Value,(long?)relationship,(long?)null)]);
+              [(contactId.Value,(double?)relationship,(long?)null)]);
           return PyNone.Instance;
       }
 
@@ -1617,7 +1619,7 @@ private static int MemberFieldInteger(PyValue value)
           var contactIds = CorporationBulkIds(call.Arg(0));
           await store.RemoveCorporationContactsAsync(corporation.Id,contactIds,call.Cancellation);
           CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,corporation.Id,false,
-              [.. contactIds.Select(contactId => (contactId,(long?)null,(long?)null))]);
+              [.. contactIds.Select(contactId => (contactId,(double?)null,(long?)null))]);
           return PyNone.Instance;
       }
 
@@ -1625,14 +1627,14 @@ private static int MemberFieldInteger(PyValue value)
       public async ValueTask<PyValue> EditContactsRelationshipID(ServiceCall call)
       {
           var corporation = await RequireCorporationSocialRole(call,CorporationRoles.Diplomat);
-          var relationship = Number(call.Arg(1));
-          if (relationship is < -10 or > 10)
+          var relationship = ContactStanding(call.Arg(1));
+          if (relationship is not (>= -10 and <= 10))
               return PyNone.Instance;
           var contactIds = CorporationBulkIds(call.Arg(0));
           await store.EditCorporationContactRelationshipsAsync(corporation.Id,
-              contactIds,(int)relationship,call.Cancellation);
+              contactIds,relationship,call.Cancellation);
           CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,corporation.Id,false,
-              [.. contactIds.Select(contactId => (contactId,(long?)relationship,(long?)null))]);
+              [.. contactIds.Select(contactId => (contactId,(double?)relationship,(long?)null))]);
           return PyNone.Instance;
       }
 
@@ -1700,11 +1702,9 @@ private static int MemberFieldInteger(PyValue value)
       {
           var corporation = await RequireCorporationSocialRole(call,CorporationRoles.Diplomat);
           var contactIds = CorporationBulkIds(call.Arg(0));
-          var before = await store.CorporationContactsAsync(corporation.Id,call.Cancellation);
-          await store.ChangeCorporationContactLabelsAsync(corporation.Id,contactIds,Number(call.Arg(1)),true,call.Cancellation);
-          var after = await store.CorporationContactsAsync(corporation.Id,call.Cancellation);
+          var changes = await store.ChangeCorporationContactLabelsAsync(corporation.Id,contactIds,Number(call.Arg(1)),true,call.Cancellation);
           CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,corporation.Id,false,
-              CorporationNotificationAdapter.ChangedContacts(before,after));
+              changes);
           return PyNone.Instance;
       }
 
@@ -1713,11 +1713,9 @@ private static int MemberFieldInteger(PyValue value)
       {
           var corporation = await RequireCorporationSocialRole(call,CorporationRoles.Diplomat);
           var contactIds = CorporationBulkIds(call.Arg(0));
-          var before = await store.CorporationContactsAsync(corporation.Id,call.Cancellation);
-          await store.ChangeCorporationContactLabelsAsync(corporation.Id,contactIds,Number(call.Arg(1)),false,call.Cancellation);
-          var after = await store.CorporationContactsAsync(corporation.Id,call.Cancellation);
+          var changes = await store.ChangeCorporationContactLabelsAsync(corporation.Id,contactIds,Number(call.Arg(1)),false,call.Cancellation);
           CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,corporation.Id,false,
-              CorporationNotificationAdapter.ChangedContacts(before,after));
+              changes);
           return PyNone.Instance;
       }
 

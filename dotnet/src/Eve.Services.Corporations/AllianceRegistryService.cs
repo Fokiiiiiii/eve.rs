@@ -358,7 +358,10 @@ private static double RelationshipValue(PyValue value)
     private static Exception AllianceAccessDenied() => MachoErrors.ThrowUserError("CrpAccessDenied",
         ("reason",Py.List(new PyInt(101),new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
 
-    private async Task<(long Actor,long Alliance)> RequireAllianceExecutorDirector(ServiceCall call)
+    private Task<(long Actor,long Alliance)> RequireAllianceExecutorDirector(ServiceCall call) =>
+        RequireAllianceExecutorRole(call,CorporationRoles.Director);
+
+    private async Task<(long Actor,long Alliance)> RequireAllianceExecutorRole(ServiceCall call,long role)
     {
         if (call.Session.CharacterId is not { } actor) throw AllianceAccessDenied();
         if (await characters.GetAsync(actor,call.Cancellation) is not { } character) throw AllianceAccessDenied();
@@ -373,7 +376,7 @@ private static double RelationshipValue(PyValue value)
         var member = await store.MemberAsync(actor,call.Cancellation);
         if (member is null || member.CorporationId != corporation.Id ||
             (CorporationRoles.Session(corporation,member,null,
-                await store.TitlesAsync(corporation.Id,call.Cancellation)).AtAll & CorporationRoles.Director) == 0)
+                await store.TitlesAsync(corporation.Id,call.Cancellation)).AtAll & (CorporationRoles.Director | role)) == 0)
             throw AllianceAccessDenied();
         return (actor,allianceId);
     }
@@ -877,7 +880,7 @@ private static double RelationshipValue(PyValue value)
         return new PyDict(contacts.Select(contact => new KeyValuePair<PyValue,PyValue>(
             new PyInt(contact.ContactId),Py.KeyVal(
                 ("contactID",new PyInt(contact.ContactId)),
-                ("relationshipID",new PyInt(contact.RelationshipId)),
+                ("relationshipID",Py.Number(contact.RelationshipId)),
                 ("labelMask",new PyInt(contact.LabelMask))))).ToArray());
     }
 
@@ -887,10 +890,10 @@ private static double RelationshipValue(PyValue value)
         var (actor,alliance) = await RequireAllianceExecutorDirector(call);
         RequireBoundAlliance(call,alliance);
         var contactId = PositiveIntegerId(call.Arg(0));
-        var relationship = IntegerValue(call.Arg(1));
+        var relationship = ContactStanding(call.Arg(1));
         await store.AddAllianceContactAsync(actor,alliance,contactId,relationship,call.Cancellation);
         CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,alliance,true,
-            [(contactId,(long?)relationship,(long?)null)]);
+            [(contactId,(double?)relationship,(long?)null)]);
         return PyNone.Instance;
     }
 
@@ -900,22 +903,22 @@ private static double RelationshipValue(PyValue value)
         var (actor,alliance) = await RequireAllianceExecutorDirector(call);
         RequireBoundAlliance(call,alliance);
         var contactId = PositiveIntegerId(call.Arg(0));
-        var relationship = IntegerValue(call.Arg(1));
+        var relationship = ContactStanding(call.Arg(1));
         await store.EditAllianceContactAsync(actor,alliance,contactId,relationship,call.Cancellation);
         CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,alliance,true,
-            [(contactId,(long?)relationship,(long?)null)]);
+            [(contactId,(double?)relationship,(long?)null)]);
         return PyNone.Instance;
     }
 
     [Method("RemoveAllianceContacts")]
     public async ValueTask<PyValue> RemoveAllianceContacts(ServiceCall call)
     {
-        var (actor,alliance) = await RequireAllianceExecutorDirector(call);
+        var (actor,alliance) = await RequireAllianceExecutorRole(call,CorporationRoles.Diplomat);
         RequireBoundAlliance(call,alliance);
         var contactIds = ContactIds(call.Arg(0));
         await store.RemoveAllianceContactsAsync(actor,alliance,contactIds,call.Cancellation);
         CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,alliance,true,
-            [.. contactIds.Select(contactId => (contactId,(long?)null,(long?)null))]);
+            [.. contactIds.Select(contactId => (contactId,(double?)null,(long?)null))]);
         return PyNone.Instance;
     }
 
@@ -925,10 +928,10 @@ private static double RelationshipValue(PyValue value)
         var (actor,alliance) = await RequireAllianceExecutorDirector(call);
         RequireBoundAlliance(call,alliance);
         var contactIds = ContactIds(call.Arg(0));
-        var relationship = IntegerValue(call.Arg(1));
+        var relationship = ContactStanding(call.Arg(1));
         await store.EditAllianceContactsRelationshipAsync(actor,alliance,contactIds,relationship,call.Cancellation);
         CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,alliance,true,
-            [.. contactIds.Select(contactId => (contactId,(long?)relationship,(long?)null))]);
+            [.. contactIds.Select(contactId => (contactId,(double?)relationship,(long?)null))]);
         return PyNone.Instance;
     }
 
@@ -997,11 +1000,9 @@ private static double RelationshipValue(PyValue value)
         var mask = Number(call.Arg(1));
         if (mask < 0) throw AllianceAccessDenied();
         var contactIds = ContactIds(call.Arg(0));
-        var before = await store.AllianceContactsAsync(alliance,call.Cancellation);
-        await store.AssignAllianceContactLabelsAsync(actor,alliance,contactIds,mask,call.Cancellation);
-        var after = await store.AllianceContactsAsync(alliance,call.Cancellation);
+        var changes = await store.AssignAllianceContactLabelsAsync(actor,alliance,contactIds,mask,call.Cancellation);
         CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,alliance,true,
-            CorporationNotificationAdapter.ChangedContacts(before,after));
+            changes);
         return PyNone.Instance;
     }
 
@@ -1013,11 +1014,9 @@ private static double RelationshipValue(PyValue value)
         var mask = Number(call.Arg(1));
         if (mask < 0) throw AllianceAccessDenied();
         var contactIds = ContactIds(call.Arg(0));
-        var before = await store.AllianceContactsAsync(alliance,call.Cancellation);
-        await store.RemoveAllianceContactLabelsAsync(actor,alliance,contactIds,mask,call.Cancellation);
-        var after = await store.AllianceContactsAsync(alliance,call.Cancellation);
+        var changes = await store.RemoveAllianceContactLabelsAsync(actor,alliance,contactIds,mask,call.Cancellation);
         CorporationNotificationAdapter.OrganizationContactsUpdated(characterSessions,call,alliance,true,
-            CorporationNotificationAdapter.ChangedContacts(before,after));
+            changes);
         return PyNone.Instance;
     }
 
@@ -1048,10 +1047,11 @@ private static double RelationshipValue(PyValue value)
         _ => throw AllianceAccessDenied(),
     };
 
-    private static long IntegerValue(PyValue value) => value switch
+    private static double ContactStanding(PyValue value) => value switch
     {
         PyInt id => id.Value,
         PyLong id => id.Value,
+        PyReal number => number.Value,
         _ => throw AllianceAccessDenied(),
     };
 

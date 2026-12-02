@@ -456,6 +456,10 @@ public sealed partial class CorporationStore
             FROM current_locks l JOIN vote_case_resolutions r ON r.vote_case_id=l.id
             WHERE v.id=l.id AND r.passed AND r.winning_option_id=0;
             """),
+        new Migration("023_fractional_contact_standings", """
+            ALTER TABLE corporation_contacts ALTER COLUMN relationship_id TYPE double precision;
+            ALTER TABLE alliance_contacts ALTER COLUMN relationship_id TYPE double precision;
+            """),
     ];
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);

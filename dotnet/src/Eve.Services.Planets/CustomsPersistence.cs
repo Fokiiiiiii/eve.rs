@@ -145,7 +145,7 @@ public sealed partial class PlanetMgrService
         if (!policy.AllowStandings)
             return null;
 
-        var standing = 0;
+        double standing;
         var contactIds = new[] { characterId, visitorCorporationId, visitorAllianceId }.Where(id => id > 0).ToArray();
         await using (var contacts = new NpgsqlCommand($"""
             SELECT relationship_id FROM {quotedCorporationsSchema}.corporation_contacts
@@ -160,7 +160,7 @@ public sealed partial class PlanetMgrService
             },
         })
         {
-            standing = Convert.ToInt32(await contacts.ExecuteScalarAsync(cancellationToken) ?? 0);
+            standing = Convert.ToDouble(await contacts.ExecuteScalarAsync(cancellationToken) ?? 0);
         }
         if (standing < policy.StandingLevel)
             return null;

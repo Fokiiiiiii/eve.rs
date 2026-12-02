@@ -43,10 +43,12 @@ public sealed class PersistenceCharMgrReadModel(
     Func<string, string, JsonNode?, WriteResult>? writePath = null,
     Func<string, string, WriteResult>? removePath = null,
     Func<string, IReadOnlyList<string>, IReadOnlyList<JsonNode?>?>? readPaths = null,
-    Action<long, long>? watchRemoved = null)
+    Action<long, long>? watchRemoved = null,
+    Func<string, IReadOnlyList<(string Path, JsonNode? Value, bool Remove)>, CancellationToken, Task>? persistPathsAsync = null)
 {
 
     private readonly SemaphoreSlim _updateGate = new(1, 1);
+    private string? _pendingPersonalTable;
 
     public ValueTask<IReadOnlyList<PyValue>> ReadRecentShipKillmailPageAsync(
         long characterId, int num, long beforeKillId, CancellationToken cancellationToken) =>
@@ -154,9 +156,14 @@ public sealed class PersistenceCharMgrReadModel(
         await _updateGate.WaitAsync(cancellationToken);
         try
         {
+            if (persistPathsAsync is not null && _pendingPersonalTable is { } pending)
+            {
+                await persistPathsAsync(pending, [], cancellationToken);
+                _pendingPersonalTable = null;
+            }
             var before = await ReadAsync(characterId, cancellationToken) ?? CharMgrPersonalData.Empty;
             var after = update(before);
-            WriteChanges(characterId, before, after);
+            await WriteChangesAsync(characterId, before, after, cancellationToken);
             if (watchRemoved is not null && !ReferenceEquals(before.Contacts, after.Contacts))
                 foreach (var removed in before.Contacts.Where(c => c.InWatchlist).Select(c => c.ContactId)
                     .Except(after.Contacts.Where(c => c.InWatchlist).Select(c => c.ContactId)))
@@ -194,8 +201,12 @@ public sealed class PersistenceCharMgrReadModel(
         return ValueTask.CompletedTask;
     }
 
-    private void WriteChanges(long characterId, CharMgrPersonalData before, CharMgrPersonalData after)
+    private async Task WriteChangesAsync(long characterId, CharMgrPersonalData before, CharMgrPersonalData after, CancellationToken cancellationToken)
 {
+    var changes = new List<(string Table, string Path, JsonNode? Value, bool Remove)>();
+    void WritePath(string table, string path, JsonNode? value) => changes.Add((table, path, value, false));
+    void RemovePath(string table, string path) => changes.Add((table, path, null, true));
+
     var owner = characterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
     var fileTime = Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
         .ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -353,6 +364,23 @@ public sealed class PersistenceCharMgrReadModel(
         {
             RemovePath("characterNotes", "/_meta/nextNoteID");
         }
+    }
+    if (persistPathsAsync is not null)
+    {
+        if (changes.Count == 0)
+            return;
+        var table = changes[0].Table;
+        if (changes.Any(change => change.Table != table))
+            throw new InvalidOperationException("A CharMgr mutation must belong to one persistence table.");
+        _pendingPersonalTable = table;
+        await persistPathsAsync(table, changes.Select(change => (change.Path, change.Value, change.Remove)).ToArray(), cancellationToken);
+        _pendingPersonalTable = null;
+    }
+    else
+    {
+        foreach (var (table, path, value, remove) in changes)
+            if (remove) this.RemovePath(table, path);
+            else this.WritePath(table, path, value);
     }
 }
 

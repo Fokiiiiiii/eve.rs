@@ -5054,6 +5054,7 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             return Task.FromResult((System.Text.Json.Nodes.JsonObject)committed[table].DeepClone());
         }
 
+        var nextNotificationId = 101L;
         var adapter = new PersistenceMailSendHostAdapter(
             ReadCache,
             Write,
@@ -5089,6 +5090,7 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
                 }
                 liveNotifications.Add((characterId, arguments));
             },
+            _ => Task.FromResult(nextNotificationId++),
             (characterId, arguments, _) => mailSentNotifications.Add((characterId, arguments)));
         var session = new Eve.Services.ClientSession { CharacterId = senderId };
         var request = new Eve.Services.Core.MailSendRequest(

@@ -8,7 +8,8 @@ namespace Eve.Host;
 internal sealed class OnlineStatusNotifications : IAsyncDisposable
 {
     private abstract record Work;
-    private sealed record Changed(long CharacterId, bool Online, IReadOnlyList<(long CharacterId, ClientSession Session)> Recipients, bool RemovedWatch = false) : Work;
+    private sealed record Changed(long CharacterId, bool Online, IReadOnlyList<(long CharacterId, ClientSession Session)> Recipients,
+        long? WatchObserver = null, bool RemovedWatch = false) : Work;
     private sealed record Barrier(TaskCompletionSource Completion) : Work;
     private sealed record Retry : Work;
 
@@ -36,10 +37,16 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
     public void Enqueue(long characterId, bool online, IReadOnlyList<(long CharacterId, ClientSession Session)> recipients) =>
         _queue.Writer.TryWrite(new Changed(characterId, online, recipients));
 
+    internal void WatchAdded(long owner, long observer)
+    {
+        if (owner != observer && _currentSession(owner) is not null && _currentSession(observer) is { } session)
+            _queue.Writer.TryWrite(new Changed(owner, true, [(observer, session)], WatchObserver: observer));
+    }
+
     internal void WatchRemoved(long owner, long observer)
     {
         if (owner != observer && _currentSession(observer) is { } session)
-            _queue.Writer.TryWrite(new Changed(owner, false, [(observer, session)], RemovedWatch: true));
+            _queue.Writer.TryWrite(new Changed(owner, false, [(observer, session)], WatchObserver: observer, RemovedWatch: true));
     }
 
     internal async Task FlushAsync()
@@ -57,7 +64,7 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
 
     private async Task RunAsync()
     {
-        var pending = new Dictionary<(long Owner, long Observer), Changed>();
+        var pending = new Dictionary<(long Owner, long? Observer), Changed>();
         using var timer = new Timer(_ => _queue.Writer.TryWrite(new Retry()));
         var retryScheduled = false;
         await foreach (var work in _queue.Reader.ReadAllAsync())
@@ -99,8 +106,7 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
             if (await NotifyAsync(change, reconcile) is { } failed)
                 pending[Key(change)] = failed;
         }
-        static (long, long) Key(Changed change) =>
-            (change.CharacterId, change.RemovedWatch ? change.Recipients[0].CharacterId : 0);
+        static (long, long?) Key(Changed change) => (change.CharacterId, change.WatchObserver);
     }
 
     private async Task<Changed?> NotifyAsync(Changed change, bool reconcile)
@@ -143,7 +149,11 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
             }
             try
             {
-                var online = !change.RemovedWatch && (reconcile ? _currentSession(change.CharacterId) is not null : change.Online);
+                var online = !change.RemovedWatch && (reconcile || change.WatchObserver is not null
+                    ? _currentSession(change.CharacterId) is { } target && IsCurrent(change.CharacterId, target)
+                    : change.Online);
+                if (change.WatchObserver is not null && !change.RemovedWatch && !online)
+                    continue;
                 session.SendNotification(
                     online ? "OnContactLoggedOn" : "OnContactLoggedOff",
                     "clientID",

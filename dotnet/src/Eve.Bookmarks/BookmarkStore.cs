@@ -27,6 +27,8 @@ public sealed record BookmarkSubfolder(long SubfolderId, long FolderId, string N
 public sealed record Bookmark(long BookmarkId, long FolderId, long? SubfolderId, long? ItemId, int TypeId, long LocationId,
     string Memo, string Note, long CreatorId, long CreatedMs, long? ExpiryMs, double? X = null, double? Y = null, double? Z = null);
 
+public sealed record BookmarkTransfer(IReadOnlyList<Bookmark> Rows, int? CapacityReached = null);
+
 /// <summary>The place a static bookmark points at: a station, a solar system (its own location).</summary>
 public sealed record BookmarkTarget(long? ItemId, int TypeId, long LocationId, double? X = null, double? Y = null, double? Z = null);
 
@@ -121,16 +123,14 @@ public sealed partial class BookmarkStore
     /// <summary>The folders the character has in its list (its personal folders and its shared connections), with their active state.</summary>
     public Task<IReadOnlyList<FolderView>> KnownFoldersAsync(long characterId, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, (connection, tx) =>
-            ViewsAsync(connection, tx, characterId, lists ?? AccessLists.Empty,
-                "(f.is_personal AND f.owner_id=$1 AND f.known) OR c.character_id IS NOT NULL", token), token);
+            KnownViewsAsync(connection, tx, characterId, lists ?? AccessLists.Empty, token), token);
 
     /// <summary>The character's known folders, with contents only from active folders; expired bookmarks are removed first.</summary>
     public Task<ActiveBookmarks> ActiveAsync(long characterId, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
             var expired = await DeleteExpiredAsync(connection, tx, token);
-            var folders = await ViewsAsync(connection, tx, characterId, lists ?? AccessLists.Empty,
-                "(f.is_personal AND f.owner_id=$1 AND f.known) OR c.character_id IS NOT NULL", token);
+            var folders = await KnownViewsAsync(connection, tx, characterId, lists ?? AccessLists.Empty, token);
             var ids = folders.Where(view => view.IsActive).Select(view => view.Folder.FolderId).ToArray();
             return new ActiveBookmarks(folders, await BookmarksInAsync(connection, tx, ids, token), await SubfoldersInAsync(connection, tx, ids, token), expired);
         }, token);
@@ -189,8 +189,8 @@ public sealed partial class BookmarkStore
         {
             if (await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.folders WHERE owner_id=$1", token, characterId) >= BookmarkRules.MaxCreatedFolders)
                 throw new BookmarkError("TooManyCreatedFolders", "You have created too many bookmark folders.");
-            if (await KnownCountAsync(connection, tx, characterId, token) >= BookmarkRules.MaxKnownFolders)
-                throw new BookmarkError("TooManyKnownFolders");
+            var known = await KnownViewsAsync(connection, tx, characterId, access, token, includeHidden: true);
+            await MakeRoomForKnownFolderAsync(connection, tx, characterId, known, token);
             var folderId = await NextIdAsync(connection, tx, token);
             var now = _nowMs();
             var folderName = BookmarkRules.Name(name, BookmarkRules.MaxFolderNameLength, BookmarkRules.DefaultFolderName);
@@ -277,10 +277,12 @@ public sealed partial class BookmarkStore
                 await Execute(connection, tx, $"UPDATE {_schema}.folders SET known=true, is_active=$2 WHERE folder_id=$1", token, folderId, active);
                 return await OpenedAsync(connection, tx, folder with { IsActive = active }, level, active, token);
             }
-            var already = await ConnectionActiveAsync(connection, tx, folderId, characterId, token);
-            if (!already && await KnownCountAsync(connection, tx, characterId, token) >= BookmarkRules.MaxKnownFolders)
-                throw new BookmarkError("TooManyKnownFolders");
-            var connected = isActive && (already || await SharedActiveCountAsync(connection, tx, characterId, lists ?? AccessLists.Empty, token) < BookmarkRules.MaxActiveSharedFolders);
+            var known = await KnownViewsAsync(connection, tx, characterId, lists ?? AccessLists.Empty, token, includeHidden: true);
+            var existing = known.FirstOrDefault(view => view.Folder.FolderId == folderId);
+            if (existing is null)
+                await MakeRoomForKnownFolderAsync(connection, tx, characterId, known, token);
+            var connected = isActive && (existing?.IsActive == true ||
+                known.Count(view => !view.Folder.IsPersonal && view.IsActive && FolderAccess.CanView(view.AccessLevel)) < BookmarkRules.MaxActiveSharedFolders);
             await Execute(connection, tx,
                 $"INSERT INTO {_schema}.connections(folder_id,character_id,is_active) VALUES($1,$2,$3) ON CONFLICT (folder_id, character_id) DO UPDATE SET is_active=EXCLUDED.is_active",
                 token, folderId, characterId, connected);
@@ -367,6 +369,7 @@ public sealed partial class BookmarkStore
         {
             var folder = await FolderOfAsync(connection, tx, folderId, token);
             var level = RequireLevel(folder, characterId, lists ?? AccessLists.Empty, FolderAccess.CanUse);
+            if (!folder.IsPersonal) await LockFolderAsync(connection, tx, _schema, folderId, token);
             var current = await SubfolderAsync(connection, tx, subfolderId, token);
             if (current is null || current.FolderId != folderId) throw new BookmarkError("BookmarkSubfolderNoLongerThere");
             if (!FolderAccess.CanManage(level) && current.CreatorId != characterId) throw new BookmarkError("FolderAccessDenied");
@@ -415,9 +418,10 @@ public sealed partial class BookmarkStore
             RequireEditable(oldFolder, current, characterId, access);
             var newFolder = await FolderOfAsync(connection, tx, newFolderId, token);
             RequireLevel(newFolder, characterId, access, FolderAccess.CanUse);
+            if (!newFolder.IsPersonal && (newFolderId != current.FolderId || subfolderId is not null))
+                await LockFolderAsync(connection, tx, _schema, newFolderId, token);
             if (newFolderId != current.FolderId)
             {
-                if (!newFolder.IsPersonal) await LockFolderAsync(connection, tx, _schema, newFolderId, token);
                 if (await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.bookmarks WHERE folder_id=$1", token, newFolderId) >= CapacityOf(newFolder))
                     throw new BookmarkError("FolderCapacityExceeded", "This folder is full.");
             }
@@ -456,7 +460,7 @@ public sealed partial class BookmarkStore
     /// Moves the listed bookmarks of one folder into another (and a subfolder of it), with the same edit rule as deleting. The target folder
     /// must be one the character can use. Answers the moved bookmarks.
     /// </summary>
-    public Task<IReadOnlyList<Bookmark>> MoveBookmarksAsync(long characterId, long fromFolderId, long toFolderId, long? subfolderId,
+    public Task<BookmarkTransfer> MoveBookmarksAsync(long characterId, long fromFolderId, long toFolderId, long? subfolderId,
         IReadOnlyList<long> bookmarkIds, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
@@ -465,24 +469,24 @@ public sealed partial class BookmarkStore
             var to = await FolderOfAsync(connection, tx, toFolderId, token);
             RequireLevel(to, characterId, access, FolderAccess.CanUse);
             var movable = await DeletableAsync(connection, tx, from, characterId, bookmarkIds, access, token);
-            if (movable.Count == 0) return (IReadOnlyList<Bookmark>)[];
-            if (fromFolderId != toFolderId)
-            {
-                if (!to.IsPersonal) await LockFolderAsync(connection, tx, _schema, toFolderId, token);
-                if (await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.bookmarks WHERE folder_id=$1", token, toFolderId) + movable.Count > CapacityOf(to))
-                    throw new BookmarkError("FolderCapacityExceeded", "This folder is full.");
-            }
+            if (movable.Count == 0) return new BookmarkTransfer([]);
+            if (!to.IsPersonal && (fromFolderId != toFolderId || subfolderId is not null))
+                await LockFolderAsync(connection, tx, _schema, toFolderId, token);
             await RequireSubfolderInAsync(connection, tx, toFolderId, subfolderId, token);
-            return (IReadOnlyList<Bookmark>)await BookmarkRowsAsync(connection, tx,
+            var slots = fromFolderId == toFolderId ? movable.Count : await AvailableSlotsAsync(connection, tx, to, token);
+            var capacityReached = slots < movable.Count ? CapacityOf(to) : (int?)null;
+            if (slots == 0) return new BookmarkTransfer([], capacityReached);
+            var moved = await BookmarkRowsAsync(connection, tx,
                 $"UPDATE {_schema}.bookmarks SET folder_id=$2, subfolder_id=$3 WHERE folder_id=$1 AND bookmark_id = ANY($4) RETURNING {BookmarkColumns}",
-                token, fromFolderId, toFolderId, subfolderId, movable.ToArray());
+                token, fromFolderId, toFolderId, subfolderId, SelectTransferIds(bookmarkIds, movable, slots));
+            return new BookmarkTransfer(moved, capacityReached);
         }, token);
 
     /// <summary>
     /// Copies the listed bookmarks of one folder into another (new ids, made by the character). The source must be viewable and the target
     /// usable. Answers the copies.
     /// </summary>
-    public Task<IReadOnlyList<Bookmark>> CopyBookmarksAsync(long characterId, long fromFolderId, long toFolderId, long? subfolderId,
+    public Task<BookmarkTransfer> CopyBookmarksAsync(long characterId, long fromFolderId, long toFolderId, long? subfolderId,
         IReadOnlyList<long> bookmarkIds, AccessLists? lists = null, CancellationToken token = default) =>
         InTransactionAsync(characterId, async (connection, tx) =>
         {
@@ -495,11 +499,12 @@ public sealed partial class BookmarkStore
             var sources = await IdsAsync(connection, tx,
                 $"SELECT bookmark_id FROM {_schema}.bookmarks WHERE folder_id=$1 AND bookmark_id = ANY($2) ORDER BY bookmark_id FOR SHARE",
                 token, fromFolderId, bookmarkIds.ToArray());
-            if (sources.Count == 0) return (IReadOnlyList<Bookmark>)[];
-            if (await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.bookmarks WHERE folder_id=$1", token, toFolderId) + sources.Count > CapacityOf(to))
-                throw new BookmarkError("FolderCapacityExceeded", "This folder is full.");
+            if (sources.Count == 0) return new BookmarkTransfer([]);
             await RequireSubfolderInAsync(connection, tx, toFolderId, subfolderId, token);
-            return await BookmarkRowsAsync(connection, tx, $"""
+            var slots = await AvailableSlotsAsync(connection, tx, to, token);
+            var capacityReached = slots < sources.Count ? CapacityOf(to) : (int?)null;
+            if (slots == 0) return new BookmarkTransfer([], capacityReached);
+            var copied = await BookmarkRowsAsync(connection, tx, $"""
                 WITH copies AS (
                     INSERT INTO {_schema}.bookmarks({BookmarkColumns})
                     SELECT nextval('{_schema}.bookmark_ids'), $2, $3, item_id, type_id, location_id, memo, note, $4, $5, expiry_ms, x, y, z
@@ -507,7 +512,8 @@ public sealed partial class BookmarkStore
                     RETURNING {BookmarkColumns}
                 )
                 SELECT {BookmarkColumns} FROM copies ORDER BY bookmark_id
-                """, token, sources.ToArray(), toFolderId, subfolderId, characterId, _nowMs());
+                """, token, SelectTransferIds(bookmarkIds, sources, slots), toFolderId, subfolderId, characterId, _nowMs());
+            return new BookmarkTransfer(copied, capacityReached);
         }, token);
 
     /// <summary>

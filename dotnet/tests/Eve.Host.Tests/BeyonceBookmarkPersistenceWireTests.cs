@@ -43,10 +43,10 @@ public partial class HostServerTests
                 new BookmarkTarget(targetItemId, 4, systemId), "Shared wire target", "", BookmarkRules.ExpiryNone, null, lists);
             var movedSource = await store.CreateBookmarkAsync(characterId, folder.Folder.FolderId,
                 new BookmarkTarget(targetItemId, 4, systemId), "Moved into shared", "", BookmarkRules.ExpiryNone, null);
-            var moved = Assert.Single(await store.MoveBookmarksAsync(characterId, folder.Folder.FolderId,
-                sharedFolder.Folder.FolderId, null, [movedSource.BookmarkId], lists));
-            var copied = Assert.Single(await store.CopyBookmarksAsync(characterId, folder.Folder.FolderId,
-                sharedFolder.Folder.FolderId, null, [saved.BookmarkId], lists));
+            var moved = Assert.Single((await store.MoveBookmarksAsync(characterId, folder.Folder.FolderId,
+                sharedFolder.Folder.FolderId, null, [movedSource.BookmarkId], lists)).Rows);
+            var copied = Assert.Single((await store.CopyBookmarksAsync(characterId, folder.Folder.FolderId,
+                sharedFolder.Folder.FolderId, null, [saved.BookmarkId], lists)).Rows);
             Assert.False(store.IsUsable(sharedBookmark, characterId));
             Assert.True(store.IsUsable(moved, characterId));
             Assert.True(store.IsUsable(copied, characterId));

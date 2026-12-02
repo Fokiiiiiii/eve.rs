@@ -144,7 +144,8 @@ internal sealed partial class CharacterServicesComposition
                     return allianceFactionId > 0 ? allianceFactionId : null;
                 },
                 readContactList: charMgrReadModel.ReadContactListAsync,
-                readOwnerNote: charMgrReadModel.ReadOwnerNoteAsync),
+                readOwnerNote: charMgrReadModel.ReadOwnerNoteAsync,
+                watchlistEntryAdded: (owner, observer) => onlineStatusNotifications?.WatchAdded(owner, observer)),
             new Eve.Services.CharacterInfo.HomeStationService(
                 homeStations,
                 characters.TryChangeHomeStationAsync,

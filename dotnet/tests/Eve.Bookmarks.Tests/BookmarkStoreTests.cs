@@ -113,8 +113,8 @@ public sealed class BookmarkStoreTests
         var moved = await rig.Store.MoveBookmarksAsync(CharacterId, home, other, null, [bookmark.BookmarkId]);
         var copies = await rig.Store.CopyBookmarksAsync(CharacterId, other, home, null, [bookmark.BookmarkId]);
 
-        Assert.Equal(other, Assert.Single(moved).FolderId);
-        var copy = Assert.Single(copies);
+        Assert.Equal(other, Assert.Single(moved.Rows).FolderId);
+        var copy = Assert.Single(copies.Rows);
         Assert.NotEqual(bookmark.BookmarkId, copy.BookmarkId);
         Assert.Equal(home, copy.FolderId);
         Assert.Equal(2, (await rig.Store.ActiveAsync(CharacterId)).Bookmarks.Count);

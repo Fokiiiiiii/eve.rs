@@ -231,6 +231,24 @@ public sealed partial class GameStoreCache
         }
     }
 
+    /// <summary>Applies related paths under one table lock, then waits for the durable outbox flush.</summary>
+    public async Task WritePathsAndFlushAsync(string table, IReadOnlyList<(string Path, JsonNode? Value, bool Remove)> changes,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var state = StateOf(table) ?? throw new InvalidOperationException($"Table {table} is not loaded.");
+        lock (state.Gate)
+        {
+            foreach (var (path, value, remove) in changes)
+            {
+                var result = remove ? Remove(table, path) : Write(table, path, value);
+                if (!result.Success && !(remove && result.ErrorMsg == "ENTRY_NOT_FOUND"))
+                    throw new InvalidOperationException($"Could not update {table}{path}: {result.ErrorMsg}");
+            }
+        }
+        await FlushTableAndWaitAsync(table, cancellationToken);
+    }
+
     /// <summary>
     /// Reflects a group row already committed through the store in a caller-owned transaction.
     /// The caller must serialize writes to the table and flush earlier writes before that transaction.

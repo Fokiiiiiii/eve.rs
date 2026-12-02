@@ -83,6 +83,7 @@ public sealed partial class CrimewatchKillRightHostTests
             return Task.FromResult((JsonObject)committed.DeepClone());
         }
 
+        var nextNotificationId = 1L;
         var mail = new PersistenceMailSendHostAdapter(
             ReadCache,
             Write,
@@ -102,7 +103,8 @@ public sealed partial class CrimewatchKillRightHostTests
                     throw new InvalidOperationException("injected live notification failure after persistence");
                 }
                 liveOrder.Add($"mail:{recipientId}:OnNotificationReceived");
-            });
+            },
+            _ => Task.FromResult(nextNotificationId++));
         var sessions = new CharacterSessions();
         var ownerSink = new NotificationSink(name => liveOrder.Add($"client:{owner}:{name}"));
         var targetSink = new NotificationSink(name => liveOrder.Add($"client:{target}:{name}"));

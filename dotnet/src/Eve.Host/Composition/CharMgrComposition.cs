@@ -47,7 +47,8 @@ internal sealed partial class CharacterServicesComposition
             (table, path, data) => mailCache.Write(table, path, data),
             (table, path) => mailCache.Remove(table, path),
             (table, paths) => mailCache.IsLoaded(table) ? mailCache.ReadMany(table, paths) : null,
-            (owner, observer) => onlineStatusNotifications?.WatchRemoved(owner, observer));
+            (owner, observer) => onlineStatusNotifications?.WatchRemoved(owner, observer),
+            mailCache.WritePathsAndFlushAsync);
         return Task.CompletedTask;
     }
 }

@@ -21,6 +21,7 @@ public sealed partial class CharacterHostTests
             (_, _) => throw new InvalidOperationException("Cannot flush a failed write"),
             (_, _) => throw new NotSupportedException(), (_, _, _) => throw new NotSupportedException(),
             () => 0, (_, _) => throw new InvalidOperationException("Unexpected notification"),
+            _ => throw new InvalidOperationException("Unexpected notification ID allocation"),
             writeObjectFields: (table, fields) =>
             {
                 writes++;

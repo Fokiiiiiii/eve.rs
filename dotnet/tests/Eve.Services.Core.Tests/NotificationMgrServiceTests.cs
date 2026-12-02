@@ -149,7 +149,7 @@ public class NotificationMgrServiceTests
     [Fact]
     public async Task Persisted_mailbox_is_reloaded_without_changing_the_saved_records()
     {
-        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), $"eve-notifications-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(Path.GetTempPath(), $"eve-notifications-{Guid.NewGuid():N}.json");
         try
         {
             var box = Box();

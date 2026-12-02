@@ -51,6 +51,66 @@ public sealed class SharedFolderTests
     }
 
     [PgFact]
+    public async Task A_folder_without_view_access_does_not_consume_a_known_slot_after_reload()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var viewer = Lists((ViewList, 0));
+        var folders = new List<long>();
+        for (var i = 0; i < BookmarkRules.MaxKnownFolders - 1; i++)
+        {
+            var folder = await SharedFolderAsync(rig);
+            folders.Add(folder);
+            await rig.Store.AddKnownFolderAsync(Bob, folder, false, viewer);
+        }
+        var replacement = (await rig.Store.AddFolderAsync(Carol, false, "Replacement", "", All(), AliceLists())).Folder.FolderId;
+        var refused = await Assert.ThrowsAsync<BookmarkError>(() => rig.Store.AddKnownFolderAsync(Bob, replacement, false, viewer));
+        Assert.Equal("TooManyKnownFolders", refused.Code);
+
+        await rig.Store.UpdateFolderAsync(Alice, folders[0], null, "", All() with { ViewGroupId = null }, AliceLists());
+        var reopened = rig.Reopen();
+        Assert.Equal(BookmarkRules.MaxKnownFolders - 1, (await reopened.KnownFoldersAsync(Bob, viewer)).Count);
+        await reopened.AddKnownFolderAsync(Bob, replacement, false, viewer);
+        var known = await reopened.KnownFoldersAsync(Bob, viewer);
+        Assert.Equal(BookmarkRules.MaxKnownFolders, known.Count);
+        Assert.Contains(known, view => view.Folder.FolderId == replacement);
+        Assert.DoesNotContain(known, view => view.Folder.FolderId == folders[0]);
+        await rig.Store.UpdateFolderAsync(Alice, folders[0], null, "", All(), AliceLists());
+        Assert.Equal(known, await reopened.KnownFoldersAsync(Bob, viewer));
+    }
+
+    [PgFact]
+    public async Task Shared_subfolder_delete_checks_bookmark_ownership_after_a_waiting_save_commits()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var folder = await SharedFolderAsync(rig);
+        var user = Lists((UseList, 0));
+        var subfolder = await rig.Store.CreateSubfolderAsync(Carol, folder, "Shared locations", user);
+        var bookmark = await rig.Store.CreateBookmarkAsync(Bob, folder, Station, "Location", "", 0, null, user);
+
+        await using var writer = await rig.Source.OpenConnectionAsync();
+        await using var tx = await writer.BeginTransactionAsync();
+        await using var save = writer.CreateCommand();
+        save.Transaction = tx;
+        save.CommandText = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
+        save.Parameters.Add(new() { Value = $"bookmarks:{rig.Schema}:folder:{folder}" });
+        await save.ExecuteNonQueryAsync();
+        save.CommandText = $"UPDATE {rig.Schema}.bookmarks SET subfolder_id=$1 WHERE bookmark_id=$2";
+        save.Parameters.Clear();
+        save.Parameters.Add(new() { Value = subfolder.SubfolderId });
+        save.Parameters.Add(new() { Value = bookmark.BookmarkId });
+        Assert.Equal(1, await save.ExecuteNonQueryAsync());
+
+        var deleting = rig.Store.DeleteSubfolderAsync(Carol, folder, subfolder.SubfolderId, user);
+        await WaitForBlockedWriters(rig, writer.ProcessID, 1);
+        await tx.CommitAsync();
+
+        var refused = await Assert.ThrowsAsync<BookmarkError>(() => deleting);
+        Assert.Equal("CouldNotDeleteBookmarksInSubfolder", refused.Code);
+        var survivor = Assert.Single((await rig.Store.ActiveAsync(Alice, AliceLists())).Bookmarks);
+        Assert.Equal(bookmark with { SubfolderId = subfolder.SubfolderId }, survivor);
+    }
+
+    [PgFact]
     public async Task An_edit_waiting_for_a_move_cannot_restore_the_source_folder()
     {
         await using var rig = await Rig.CreateAsync();
@@ -140,8 +200,9 @@ public sealed class SharedFolderTests
             },
         };
         ActivitySource.AddActivityListener(listener);
-        var copies = await rig.Store.CopyBookmarksAsync(Bob, from, to, sub.SubfolderId,
+        var result = await rig.Store.CopyBookmarksAsync(Bob, from, to, sub.SubfolderId,
             [second.BookmarkId, first.BookmarkId, second.BookmarkId, -1], Lists((ViewList, 0)));
+        var copies = result.Rows;
 
         Assert.Equal(1, writes);
         Assert.Equal(2, copies.Count);
@@ -360,7 +421,7 @@ public sealed class SharedFolderTests
 
         var copies = await rig.Store.CopyBookmarksAsync(Bob, shared, bobPersonal, null, [source.BookmarkId], Lists((ViewList, 0)));
 
-        var copy = Assert.Single(copies);
+        var copy = Assert.Single(copies.Rows);
         Assert.Equal(Bob, copy.CreatorId);
         Assert.Equal(bobPersonal, copy.FolderId);
         Assert.NotEqual(source.BookmarkId, copy.BookmarkId);
@@ -377,6 +438,50 @@ public sealed class SharedFolderTests
 
         var full = await Assert.ThrowsAsync<BookmarkError>(() => rig.Store.CreateBookmarkAsync(Dan, folder, Station, "over", "", 0, null, manager));
         Assert.Equal("FolderCapacityExceeded", full.Code);
+    }
+
+    [PgFact]
+    public async Task Bulk_copy_and_move_return_the_rows_that_fit_and_the_capacity_dialog()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var destination = await SharedFolderAsync(rig);
+        var source = Assert.Single(await rig.Store.KnownFoldersAsync(Alice, AliceLists()), view => view.Folder.IsPersonal).Folder.FolderId;
+        for (var i = 1; i < BookmarkRules.MaxBookmarksInSharedFolder; i++)
+            await rig.Store.CreateBookmarkAsync(Alice, destination, Station, "Location", "", 0, null, AliceLists());
+        var first = await rig.Store.CreateBookmarkAsync(Alice, source, Station, "First", "", 0, null);
+        var second = await rig.Store.CreateBookmarkAsync(Alice, source, Station, "Second", "", 0, null);
+        IService service = new AccessGroupBookmarkMgrService(rig.Store, (_, _) => ValueTask.FromResult<BookmarkTarget?>(null),
+            (_, _) => ValueTask.FromResult(AliceLists()), null);
+        var session = new ClientSession { CharacterId = Alice };
+        async Task<IReadOnlyList<PyValue>> Transfer(string method)
+        {
+            var reply = Assert.IsType<PyList>(await service.CallAsync(new ServiceCall
+            {
+                Method = method,
+                Session = session,
+                Args = [new PyLong(source), new PyLong(destination), PyNone.Instance,
+                    new PyList([new PyLong(first.BookmarkId), new PyLong(second.BookmarkId)])],
+            })).Items;
+            Assert.Equal(2, reply.Count);
+            var notice = Assert.IsType<PyList>(reply[1]).Items;
+            Assert.Equal(new PyStr("CannotCreateMoreBookmarksInFolder"), notice[0]);
+            Assert.Equal(new PyInt(BookmarkRules.MaxBookmarksInSharedFolder), Assert.Single(Assert.IsType<PyDict>(notice[1]).Entries).Value);
+            return reply;
+        }
+
+        var copied = await Transfer("CopyBookmarksToFolderAndSubfolder");
+        Assert.Single(Assert.IsType<PyDict>(copied[0]).Entries);
+        var copiedRow = Assert.Single((await rig.Store.ActiveAsync(Alice, AliceLists())).Bookmarks,
+            bookmark => bookmark.FolderId == destination && bookmark.Memo == "First");
+        Assert.NotEqual(first.BookmarkId, copiedRow.BookmarkId);
+        await rig.Store.DeleteBookmarksAsync(Alice, destination, [copiedRow.BookmarkId], AliceLists());
+
+        var moved = await Transfer("MoveBookmarksToFolderAndSubfolder");
+        Assert.Single(Assert.IsType<PyList>(moved[0]).Items);
+        var saved = (await rig.Store.ActiveAsync(Alice, AliceLists())).Bookmarks;
+        Assert.Equal(first with { FolderId = destination }, Assert.Single(saved, bookmark => bookmark.BookmarkId == first.BookmarkId));
+        Assert.Equal(second, Assert.Single(saved, bookmark => bookmark.BookmarkId == second.BookmarkId));
+        Assert.Empty(Assert.IsType<PyDict>((await Transfer("CopyBookmarksToFolderAndSubfolder"))[0]).Entries);
     }
 
     [PgFact]

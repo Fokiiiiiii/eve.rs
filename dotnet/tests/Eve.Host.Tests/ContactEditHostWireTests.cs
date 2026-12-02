@@ -10,6 +10,38 @@ namespace Eve.Host.Tests;
 public sealed class ContactEditHostWireTests
 {
     [PgFact]
+    public async Task A_recipient_block_suppresses_add_and_edit_notices_without_suppressing_contact_changes()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var sender = new ClientSession { CharacterId = await rig.CreateCharacterAsync(), UserId = 1 };
+        var sink = new Sink();
+        var recipient = new ClientSession { CharacterId = await rig.CreateCharacterAsync(), UserId = 1, Sink = sink };
+        rig.Sessions.Enter(recipient.CharacterId!.Value, recipient);
+        var senderId = new PyLong(sender.CharacterId!.Value);
+        var recipientId = new PyLong(recipient.CharacterId.Value);
+        var charMgr = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("charMgr"));
+        var notificationMgr = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("notificationMgr"));
+        async Task<PyValue> Call(IService service, ClientSession session, string method, params PyValue[] args) =>
+            await service.CallAsync(new ServiceCall { Method = method, Session = session, Args = args });
+        var initialPackets = sink.Packets.Count;
+
+        await Call(charMgr, recipient, "BlockOwners", new PyList([senderId]));
+        await Call(charMgr, sender, "AddContact", recipientId, new PyInt(5), PyBool.False, PyBool.True, new PyStr("Contact request"));
+        await Call(charMgr, sender, "EditContact", recipientId, new PyInt(10), PyBool.False, PyBool.True, new PyStr("Contact edit"));
+        Assert.Equal(initialPackets, sink.Packets.Count);
+        Assert.Empty(Assert.IsType<PyList>(await Call(notificationMgr, recipient, "GetAllNotifications")).Items);
+        var contacts = await Call(charMgr, sender, "GetContactList");
+        Assert.Equal(Py.Rowset(["contactID", "inWatchlist", "relationshipID", "labelMask"],
+            [new PyList([new PyInt(recipient.CharacterId.Value), new PyInt(0), new PyInt(10), new PyInt(0)])]),
+            Field(contacts, "addresses"));
+
+        await Call(charMgr, recipient, "UnblockOwners", new PyList([senderId]));
+        await Call(charMgr, sender, "EditContact", recipientId, new PyInt(5), PyBool.False, PyBool.True, new PyStr("Contact edit"));
+        Assert.Equal(initialPackets + 1, sink.Packets.Count);
+        Assert.Single(Assert.IsType<PyList>(await Call(notificationMgr, recipient, "GetAllNotifications")).Items);
+    }
+
+    [PgFact]
     public async Task EditContact_persists_type_90_and_routes_the_client_notification_to_the_recipient()
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();

@@ -10,6 +10,30 @@ public class TableStoreTests
         await pg.Store.AcquireOwnerAsync("world", "a", new AcquireOptions(LeaseMs: 600_000));
 
     [PgFact]
+    public async Task Notification_ids_start_above_imported_ids_and_are_not_reused_after_rollback_or_restart()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var fence = await World(pg);
+        await pg.Store.ApplyChangesAsync("notifications",
+            [Up("boxes" + GameStoreTables.RowKeySeparator + "1", """{"byID":{"900":{"notificationID":900}}}""")],
+            [], fence);
+        var saved = await pg.Store.LoadTableAsync("notifications");
+        await pg.Store.InitializeNotificationIdsAsync(() => long.Parse(
+            ((JsonObject)saved["boxes"]!["1"]!["byID"]!).Single().Key, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(901L, await pg.Store.NextNotificationIdAsync(CancellationToken.None));
+
+        await using var source = Npgsql.NpgsqlDataSource.Create(pg.ConnectionString);
+        await using var connection = await source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        Assert.Equal(902L, await pg.Store.NextNotificationIdAsync(connection, transaction, CancellationToken.None));
+        await transaction.RollbackAsync();
+
+        await using var restarted = pg.SecondStore();
+        await restarted.InitializeNotificationIdsAsync(() => throw new InvalidOperationException("An existing sequence does not need a scan."));
+        Assert.Equal(903L, await restarted.NextNotificationIdAsync(CancellationToken.None));
+    }
+
+    [PgFact]
     public async Task A_character_lookup_prefers_its_entity_row_and_can_read_a_legacy_group()
     {
         await using var pg = await PgScope.CreateAsync();

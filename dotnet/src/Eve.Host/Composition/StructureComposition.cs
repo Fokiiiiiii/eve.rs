@@ -173,10 +173,7 @@ internal sealed partial class CharacterServicesComposition
         var box = saved is null ? new JsonObject() : JsonNode.Parse(saved)!.AsObject();
         var rows = box["byID"] as JsonObject;
         if (rows is null) box["byID"] = rows = new JsonObject();
-        var boxes = (mailCache.Read("notifications", null).Data as JsonObject)?["boxes"] as JsonObject;
-        var maximum = boxes?.SelectMany(pair => (pair.Value as JsonObject)?["byID"] is JsonObject entries
-            ? entries.Select(entry => long.TryParse(entry.Key, out var id) ? id : 0) : []).DefaultIfEmpty(0).Max() ?? 0;
-        var notificationId = checked(maximum + 1);
+        var notificationId = await mailStore.NextNotificationIdAsync(connection, transaction, token);
         rows[notificationId.ToString(System.Globalization.CultureInfo.InvariantCulture)] = notification.ToRecord(notificationId);
         await mailStore.ApplyChangesAsync(connection, transaction, "notifications",
             [new RowUpsert(rowKey, box.ToJsonString())], [], mailStoreOwner.Fence, token);

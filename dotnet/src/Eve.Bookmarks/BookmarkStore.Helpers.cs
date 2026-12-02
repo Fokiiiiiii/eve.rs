@@ -85,8 +85,12 @@ public sealed partial class BookmarkStore
     }
 
     /// <summary>The folders matching the condition, each with the character's view of it (its connection state included).</summary>
+    private Task<IReadOnlyList<FolderView>> ViewsAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long characterId, AccessLists lists,
+        string where, CancellationToken token, params object?[] more) =>
+        ViewsAsync(connection, tx, characterId, lists, where, includeHidden: false, token, more);
+
     private async Task<IReadOnlyList<FolderView>> ViewsAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long characterId, AccessLists lists,
-        string where, CancellationToken token, params object?[] more)
+        string where, bool includeHidden, CancellationToken token, params object?[] more)
     {
         var args = new object?[] { characterId }.Concat(more).ToArray();
         await using var command = Command(connection, tx,
@@ -99,7 +103,7 @@ public sealed partial class BookmarkStore
             var folder = ReadFolder(reader);
             var connected = !reader.IsDBNull(ConnectionColumn) && reader.GetBoolean(ConnectionColumn);
             var level = FolderAccess.LevelOf(folder, characterId, lists);
-            if (!FolderAccess.CanView(level)) continue;
+            if (!includeHidden && !FolderAccess.CanView(level)) continue;
             views.Add(new FolderView(folder, level, folder.IsPersonal ? folder.IsActive : connected));
         }
         return views;
@@ -163,11 +167,40 @@ public sealed partial class BookmarkStore
     private async Task<int> SharedActiveCountAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long characterId, AccessLists lists, CancellationToken token) =>
         (await ViewsAsync(connection, tx, characterId, lists, "NOT f.is_personal AND c.is_active", token)).Count;
 
-    /// <summary>The folders the character has in its list: its known personal folders and its shared connections.</summary>
-    private async Task<long> KnownCountAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long characterId, CancellationToken token) =>
-        await CountAsync(connection, tx,
-            $"SELECT (SELECT count(*) FROM {_schema}.folders WHERE owner_id=$1 AND is_personal AND known) + (SELECT count(*) FROM {_schema}.connections WHERE character_id=$1)",
-            token, characterId);
+    private Task<IReadOnlyList<FolderView>> KnownViewsAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        long characterId, AccessLists lists, CancellationToken token, bool includeHidden = false) =>
+        ViewsAsync(connection, tx, characterId, lists,
+            "(f.is_personal AND f.owner_id=$1 AND f.known) OR c.character_id IS NOT NULL", includeHidden, token);
+
+    private async Task MakeRoomForKnownFolderAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long characterId,
+        IReadOnlyList<FolderView> known, CancellationToken token)
+    {
+        if (known.Count < BookmarkRules.MaxKnownFolders)
+            return;
+        if (known.Count(view => FolderAccess.CanView(view.AccessLevel)) >= BookmarkRules.MaxKnownFolders)
+            throw new BookmarkError("TooManyKnownFolders");
+
+        // Keep inaccessible connections until their slots are reused. A replaced connection
+        // cannot reappear above the limit if its access later returns.
+        var replaced = known.Where(view => !view.Folder.IsPersonal && !FolderAccess.CanView(view.AccessLevel))
+            .Take(known.Count - BookmarkRules.MaxKnownFolders + 1).Select(view => view.Folder.FolderId).ToArray();
+        await Execute(connection, tx, $"DELETE FROM {_schema}.connections WHERE character_id=$1 AND folder_id=ANY($2)",
+            token, characterId, replaced);
+    }
+
+    private async Task<int> AvailableSlotsAsync(NpgsqlConnection connection, NpgsqlTransaction tx, BookmarkFolder folder, CancellationToken token)
+    {
+        var count = await CountAsync(connection, tx, $"SELECT count(*) FROM {_schema}.bookmarks WHERE folder_id=$1", token, folder.FolderId);
+        return (int)Math.Max(0, CapacityOf(folder) - count);
+    }
+
+    private static long[] SelectTransferIds(IReadOnlyList<long> requested, List<long> eligible, int slots)
+    {
+        if (slots >= eligible.Count)
+            return eligible.ToArray();
+        var remaining = eligible.ToHashSet();
+        return requested.Where(remaining.Remove).Take(slots).ToArray();
+    }
 
     private async Task InsertBookmarkAsync(NpgsqlConnection connection, NpgsqlTransaction tx, Bookmark bookmark, CancellationToken token) =>
         await Execute(connection, tx,

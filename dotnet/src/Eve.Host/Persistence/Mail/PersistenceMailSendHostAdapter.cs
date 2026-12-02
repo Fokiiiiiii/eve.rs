@@ -43,6 +43,7 @@ public sealed class PersistenceMailSendHostAdapter(
     Func<Eve.Services.Core.MailSendRequest, Eve.Services.ClientSession, CancellationToken, Task<PersistenceMailSendRecipients?>> resolveRecipientsAsync,
     Func<long> nowUnixMs,
     Action<long, Eve.Marshal.PyValue[]> sendNotification,
+    Func<CancellationToken, Task<long>> nextNotificationIdAsync,
     Action<long, Eve.Marshal.PyValue[], Eve.Services.ClientSession>? sendMailSentNotification = null,
     Action<string, IReadOnlyDictionary<string, JsonNode>>? writeObjectFields = null)
 {
@@ -353,7 +354,6 @@ public sealed class PersistenceMailSendHostAdapter(
             await flushTableAsync("notifications", cancellationToken);
             var notificationState = await readPersistedTableAsync("notifications", cancellationToken);
             var boxes = notificationState["boxes"] as JsonObject ?? new JsonObject();
-            var nextNotificationId = NextNotificationId(boxes);
             var notificationIds = new Dictionary<long, long>();
             var createdFiletimes = new Dictionary<long, long>();
             foreach (var recipientId in recipients)
@@ -370,7 +370,7 @@ public sealed class PersistenceMailSendHostAdapter(
                     continue;
                 }
 
-                var notificationId = checked(++nextNotificationId);
+                var notificationId = await nextNotificationIdAsync(cancellationToken);
                 var created = sentFiletime;
                 var notificationMessage = (JsonObject)message.DeepClone();
                 var notification = new JsonObject
@@ -504,9 +504,7 @@ public sealed class PersistenceMailSendHostAdapter(
                 Number(savedStatus["statusMask"]) == 0 &&
                 Number(savedStatus["labelMask"]) == 1, cancellationToken);
 
-            var notifications = readCacheTable("notifications");
-            var notificationBoxes = notifications["boxes"] as JsonObject ?? new JsonObject();
-            var notificationId = NextNotificationId(notificationBoxes);
+            var notificationId = await nextNotificationIdAsync(cancellationToken);
             var notification = new JsonObject
             {
                 ["notificationID"] = notificationId,
@@ -686,7 +684,7 @@ public sealed class PersistenceMailSendHostAdapter(
                 return;
             }
 
-            var notificationId = NextNotificationId(boxes);
+            var notificationId = await nextNotificationIdAsync(cancellationToken);
             var created = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
             var notification = new JsonObject
             {
@@ -777,15 +775,6 @@ public sealed class PersistenceMailSendHostAdapter(
             foreach (var (_, mailboxNode) in mailboxes)
                 if (mailboxNode is JsonObject mailbox && mailbox["statuses"] is JsonObject statuses)
                     maximum = Math.Max(maximum, MaximumNumericKey(statuses));
-        return checked(maximum + 1);
-    }
-
-    private static long NextNotificationId(JsonObject boxes)
-    {
-        var maximum = 0L;
-        foreach (var (_, boxNode) in boxes)
-            if (boxNode is JsonObject box && box["byID"] is JsonObject records)
-                maximum = Math.Max(maximum, MaximumNumericKey(records));
         return checked(maximum + 1);
     }
 

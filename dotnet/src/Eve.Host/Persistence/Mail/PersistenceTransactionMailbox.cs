@@ -72,11 +72,7 @@ internal sealed class PersistenceTransactionMailbox
         {
             _owner.AssertHealthy();
             await _cache.LoadAsync(NotificationsTable, cancellationToken);
-            var cacheRead = _cache.Read(NotificationsTable);
-            if (!cacheRead.Success || cacheRead.Data is not JsonObject cachedRoot)
-                throw new InvalidOperationException("The notifications table is not available in the mailbox cache.");
-            var cachedBoxes = cachedRoot["boxes"] as JsonObject;
-            var nextNotificationId = MaximumNotificationId(cachedBoxes);
+            await _store.InitializeNotificationIdsAsync(() => MaximumNotificationId(_cache), cancellationToken);
             var created = createdFileTime ?? ToFileTime(_nowUnixMs());
             if (created <= 0)
                 throw new ArgumentOutOfRangeException(nameof(createdFileTime));
@@ -91,7 +87,7 @@ internal sealed class PersistenceTransactionMailbox
             foreach (var recipientId in recipients)
             {
                 var recipientKey = Key(recipientId);
-                var cachedBox = cachedBoxes?[recipientKey] as JsonObject;
+                var cachedBox = _cache.Read(NotificationsTable, $"/boxes/{recipientKey}").Data as JsonObject;
                 var rowKey = BoxRowKey(recipientKey);
                 var saved = await _store.ReadRowAsync(connection, transaction, NotificationsTable, rowKey, cancellationToken);
                 var persistedBox = saved is null
@@ -113,7 +109,7 @@ internal sealed class PersistenceTransactionMailbox
                     continue;
                 }
 
-                var notificationId = checked(++nextNotificationId);
+                var notificationId = await _store.NextNotificationIdAsync(connection, transaction, cancellationToken);
                 var notificationKey = Key(notificationId);
                 var record = new JsonObject
                 {
@@ -210,10 +206,10 @@ internal sealed class PersistenceTransactionMailbox
         return null;
     }
 
-    private static long MaximumNotificationId(JsonObject? boxes)
+    internal static long MaximumNotificationId(GameStoreCache cache)
     {
         var maximum = 0L;
-        if (boxes is null)
+        if (cache.Read(NotificationsTable, "/boxes").Data is not JsonObject boxes)
             return maximum;
 
         foreach (var (_, boxNode) in boxes)

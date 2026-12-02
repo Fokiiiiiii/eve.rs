@@ -1990,6 +1990,98 @@ public sealed partial class CharacterHostTests
             Notifications(otherSink).Select(n => n.Name));
     }
 
+    [Fact]
+    public async Task An_added_watch_notifies_only_the_online_reciprocal_observer()
+    {
+        var sessions = new CharacterSessions();
+        var reciprocal = new RecordingPacketSink();
+        var oneWay = new RecordingPacketSink();
+        sessions.Enter(1, new ClientSession { CharacterId = 1 });
+        sessions.Enter(2, new ClientSession { CharacterId = 2, Sink = reciprocal });
+        sessions.Enter(3, new ClientSession { CharacterId = 3, Sink = oneWay });
+        await using var notices = new OnlineStatusNotifications(
+            (id, _) => ValueTask.FromResult<IReadOnlyCollection<long>>(id switch
+            {
+                1 => [2, 3],
+                2 => [1],
+                _ => [],
+            }), sessions.Of);
+
+        notices.WatchAdded(1, 2);
+        notices.WatchAdded(1, 3);
+        await notices.FlushAsync();
+
+        var notice = Assert.Single(Notifications(reciprocal));
+        Assert.Equal("OnContactLoggedOn", notice.Name);
+        Assert.Equal(new PyLong(1), Assert.Single(notice.Args));
+        Assert.Empty(Notifications(oneWay));
+    }
+
+    [PgFact]
+    public async Task The_first_watcher_gets_online_status_when_the_other_online_character_reciprocates()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var firstId = await rig.CreateCharacterAsync();
+        var secondId = await rig.CreateCharacterAsync();
+        var sink = new RecordingPacketSink();
+        var first = new ClientSession { CharacterId = firstId, UserId = 1, Sink = sink };
+        var second = new ClientSession { CharacterId = secondId, UserId = 1 };
+        rig.Sessions.Enter(firstId, first);
+        rig.Sessions.Enter(secondId, second);
+        await rig.OnlineStatusNotifications.FlushAsync();
+        var charMgr = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("charMgr"));
+        var onlineStatus = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("onlineStatus"));
+
+        await CallAsync(charMgr, "AddContact", first, new PyLong(secondId), new PyInt(0), PyBool.True, PyBool.False);
+        Assert.Equal(PyBool.False, await CallAsync(onlineStatus, "GetOnlineStatus", first, new PyLong(secondId)));
+        await rig.OnlineStatusNotifications.FlushAsync();
+        Assert.Empty(Notifications(sink));
+
+        await CallAsync(charMgr, "AddContact", second, new PyLong(firstId), new PyInt(0), PyBool.True, PyBool.False);
+        await rig.OnlineStatusNotifications.FlushAsync();
+        var notice = Assert.Single(Notifications(sink));
+        Assert.Equal("OnContactLoggedOn", notice.Name);
+        Assert.Equal(new PyLong(secondId), Assert.Single(notice.Args));
+        Assert.Equal(PyBool.True, await CallAsync(onlineStatus, "GetOnlineStatus", first, new PyLong(secondId)));
+
+        await CallAsync(charMgr, "EditContact", second, new PyLong(firstId), new PyInt(5), PyBool.True, PyBool.False);
+        await rig.OnlineStatusNotifications.FlushAsync();
+        Assert.Single(Notifications(sink));
+    }
+
+    [PgFact]
+    public async Task Personal_notes_and_contact_changes_are_durable_when_the_rpc_returns()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var characterId = await rig.CreateCharacterAsync();
+        var contactId = await rig.CreateCharacterAsync();
+        var ownerKey = characterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var contactKey = contactId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var session = new ClientSession { CharacterId = characterId, UserId = 1 };
+        var charMgr = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("charMgr"));
+        await using var store = new PersistenceStore(rig.Source, rig.GameStoreSchema);
+
+        var noteId = Assert.IsType<PyInt>(await CallAsync(charMgr, "AddOwnerNote", session,
+            new PyStr("N:Reminder"), new PyStr("Text"))).Value;
+        var notes = await store.LoadTableAsync("characterNotes", createIfMissing: false);
+        var noteKey = noteId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal("N:Reminder", notes["characters"]?[ownerKey]?["notes"]?[noteKey]?["label"]?.GetValue<string>());
+        Assert.Equal(noteId + 1, notes["_meta"]?["nextNoteID"]?.GetValue<long>());
+
+        var contact = new PyLong(contactId);
+        await CallAsync(charMgr, "AddContact", session, contact, new PyInt(5), PyBool.True, PyBool.False);
+        await CallAsync(charMgr, "BlockOwners", session, new PyList([contact]));
+        var label = Assert.IsType<PyInt>(await CallAsync(charMgr, "CreateLabel", session, new PyStr("Label"), PyNone.Instance));
+        await CallAsync(charMgr, "AssignLabels", session, new PyList([contact]), label);
+        await CallAsync(charMgr, "DeleteLabel", session, label);
+        var characters = await store.LoadTableAsync("characters", createIfMissing: false);
+        var saved = Assert.IsType<JsonObject>(characters[ownerKey]);
+        Assert.True(saved["personalContacts"]?[contactKey]?["inWatchlist"]?.GetValue<bool>());
+        Assert.Equal(0L, saved["personalContacts"]?[contactKey]?["labelMask"]?.GetValue<long>());
+        Assert.Equal(contactId, saved["blockedOwners"]?[contactKey]?["senderID"]?.GetValue<long>());
+        Assert.Null(saved["personalContactLabels"]?[label.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+    }
+
     [PgFact]
     public async Task Online_status_notifications_follow_reciprocal_watchlists_and_session_lifecycle()
     {

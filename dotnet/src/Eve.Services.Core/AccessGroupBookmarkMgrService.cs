@@ -186,15 +186,16 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     {
         var fromFolder = Integral(call.Arg(0)) ?? 0;
         var toFolder = Integral(call.Arg(1)) ?? 0;
-        var moved = await store.MoveBookmarksAsync(Character(call), fromFolder, toFolder, OptionalPositive(call.Arg(2)), IdsOf(call.Arg(3)),
+        var result = await store.MoveBookmarksAsync(Character(call), fromFolder, toFolder, OptionalPositive(call.Arg(2)), IdsOf(call.Arg(3)),
             await Lists(call), call.Cancellation);
+        var moved = result.Rows;
         if (moved.Count > 0)
         {
             var update = Update(fromFolder, "bookmarksMoved", Moved(moved, fromFolder, toFolder));
             await Publish(call, fromFolder, update);
             if (toFolder != fromFolder) await Publish(call, toFolder, update);
         }
-        return new PyList([new PyList([.. moved.Select(BookmarkPayload)]), PyNone.Instance]);
+        return new PyList([new PyList([.. moved.Select(BookmarkPayload)]), TransferNotice(result)]);
     }
 
     /// <summary>The copies, keyed by their new bookmark ids.</summary>
@@ -202,12 +203,18 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     public async ValueTask<PyValue> CopyBookmarksToFolderAndSubfolder(ServiceCall call)
     {
         var toFolder = Integral(call.Arg(1)) ?? 0;
-        var copies = await store.CopyBookmarksAsync(Character(call), Integral(call.Arg(0)) ?? 0, toFolder, OptionalPositive(call.Arg(2)), IdsOf(call.Arg(3)),
+        var result = await store.CopyBookmarksAsync(Character(call), Integral(call.Arg(0)) ?? 0, toFolder, OptionalPositive(call.Arg(2)), IdsOf(call.Arg(3)),
             await Lists(call), call.Cancellation);
+        var copies = result.Rows;
         if (copies.Count > 0)
             await Publish(call, toFolder, Update(toFolder, "bookmarksAdded", new PyList([.. copies.Select(BookmarkPayload)])));
-        return new PyList([new PyDict([.. copies.Select(copy => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(copy.BookmarkId), BookmarkPayload(copy)))]), PyNone.Instance]);
+        return new PyList([new PyDict([.. copies.Select(copy => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(copy.BookmarkId), BookmarkPayload(copy)))]), TransferNotice(result)]);
     }
+
+    private static PyValue TransferNotice(BookmarkTransfer result) => result.CapacityReached is { } capacity
+        ? new PyList([new PyStr("CannotCreateMoreBookmarksInFolder"),
+            new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("maxBookmarks"), new PyInt(capacity))])])
+        : PyNone.Instance;
 
     [Method("CreateSubfolder")]
     public async ValueTask<PyValue> CreateSubfolder(ServiceCall call)

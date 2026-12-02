@@ -69,7 +69,8 @@ public sealed partial class CharMgrService(
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<Character>>>? readCharactersByIds = null,
     Func<Character, CancellationToken, ValueTask<long?>>? readMilitiaFactionId = null,
     Func<long, CancellationToken, ValueTask<CharMgrPersonalData>>? readContactList = null,
-    Func<long, long, CancellationToken, ValueTask<CharMgrOwnerNote?>>? readOwnerNote = null)
+    Func<long, long, CancellationToken, ValueTask<CharMgrOwnerNote?>>? readOwnerNote = null,
+    Action<long, long>? watchlistEntryAdded = null)
 {
     private const int MaxOrganizationInfoCharacterIds = 500;
     private const int MaxBulkContactOwnerIds = 500;
@@ -77,6 +78,8 @@ public sealed partial class CharMgrService(
     /// <summary>Blocked owner identifiers used by client chat filtering.</summary>
     public async ValueTask<IReadOnlyList<long>> ReadBlockedOwnersAsync(long characterId, CancellationToken cancellationToken = default)
     {
+        if (readContactList is not null)
+            return (await readContactList(characterId, cancellationToken)).BlockedSenders;
         var data = readPersonalData is null
             ? CharMgrPersonalData.Empty
             : await readPersonalData(characterId, cancellationToken) ?? CharMgrPersonalData.Empty;
@@ -759,28 +762,22 @@ public sealed partial class CharMgrService(
         var updated = await UpdatePersonalDataAsync(call, data =>
         {
             var hint = data.NextContactLabelId is > 0 ? data.NextContactLabelId.Value : 1;
+            const long highestLabelId = 1L << 62;
             labelId = 1;
-            while (labelId < hint && labelId <= long.MaxValue / 2)
+            while (labelId < hint && labelId < highestLabelId)
                 labelId <<= 1;
             if (labelId < hint)
+                labelId = 1;
+            var start = labelId;
+            while (data.Labels.ContainsKey(labelId))
             {
-                labelId = 0;
-                return data;
+                labelId = labelId == highestLabelId ? 1 : labelId << 1;
+                if (labelId == start)
+                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("There are no unused contact labels.")));
             }
-            while (labelId > 0 && data.Labels.ContainsKey(labelId))
-            {
-                if (labelId > long.MaxValue / 2)
-                {
-                    labelId = 0;
-                    return data;
-                }
-                labelId <<= 1;
-            }
-            if (labelId <= 0)
-                return data;
             var labels = new Dictionary<long, CharMgrContactLabel>(data.Labels);
             labels[labelId] = new CharMgrContactLabel(name, color);
-            return data with { Labels = labels, NextContactLabelId = labelId <= (1L << 61) ? labelId << 1 : null };
+            return data with { Labels = labels, NextContactLabelId = labelId < highestLabelId ? labelId << 1 : null };
         });
         return updated is not null && labelId > 0 ? new PyInt(labelId) : None;
     }
@@ -990,6 +987,7 @@ public sealed partial class CharMgrService(
         var inWatchlist = call.Args.Count > 2 && NormalizeBoolean(call.Arg(2));
         var sendNotification = call.Args.Count > 3 && NormalizeBoolean(call.Arg(3));
         var message = call.Args.Count > 4 ? OptionalText(call.Arg(4)) ?? "" : "";
+        var watchlistAdded = false;
         var updated = await UpdatePersonalDataAsync(call, data =>
         {
             if (contactId <= 0)
@@ -998,6 +996,7 @@ public sealed partial class CharMgrService(
             }
 
             var existing = data.Contacts.FirstOrDefault(contact => contact.ContactId == contactId);
+            watchlistAdded = inWatchlist && existing?.InWatchlist != true;
             var contact = new CharMgrContact(contactId, inWatchlist, relationshipId, existing?.LabelMask ?? 0);
             return data with
             {
@@ -1006,8 +1005,12 @@ public sealed partial class CharMgrService(
             };
         });
 
+        if (updated is not null && watchlistAdded && contactId != senderId)
+            watchlistEntryAdded?.Invoke(senderId, contactId);
+
         if (updated is not null && sendNotification && contactId >= 90_000_000 && contactId != senderId &&
-            await ReadCharacterByIdAsync(contactId, call.Cancellation) is not null && writeContactNotification is not null)
+            writeContactNotification is not null && await ReadCharacterByIdAsync(contactId, call.Cancellation) is not null &&
+            !(await ReadBlockedOwnersAsync(contactId, call.Cancellation)).Contains(senderId))
         {
             await writeContactNotification(senderId, contactId, notificationType, relationshipId, message, call.Cancellation);
         }

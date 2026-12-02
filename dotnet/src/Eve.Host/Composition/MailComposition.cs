@@ -320,6 +320,8 @@ internal sealed partial class CharacterServicesComposition
                 (await corporations.AllianceMembersAsync(allianceId, ct)).Select(member => member.CorporationId).ToArray(),
             corporations.AllianceMembersByCharacterIdsAsync);
 
+        await mailStore.InitializeNotificationIdsAsync(
+            () => Eve.Host.Persistence.Mail.PersistenceTransactionMailbox.MaximumNotificationId(mailCache), CancellationToken.None);
         mailSendWriter = new PersistenceMailSendHostAdapter(
             table => mailCache.Read(table, null).Data as JsonObject ?? new JsonObject(),
             (table, path, data) => mailCache.Write(table, path, data),
@@ -328,6 +330,7 @@ internal sealed partial class CharacterServicesComposition
             ResolveMailSendRecipientsAsync,
             now,
             (characterId, args) => characterSessions.Of(characterId)?.SendNotification("OnNotificationReceived", "clientID", args),
+            mailStore.NextNotificationIdAsync,
             (characterId, args, requestingSession) =>
             {
                 var recipientSession = characterSessions.Of(characterId);

@@ -17,7 +17,7 @@ public sealed class CrateServicePersistenceTests
     {
         public Task<IReadOnlyDictionary<int, FittingTypeInfo>> TypesAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken) =>
             throw new NotSupportedException("The fitting list read does not request type data.");
-        public Task<bool> HasFittingManagerRoleAsync(long requestedCharacterId, CancellationToken cancellationToken) =>
+        public Task<bool> HasFittingManagerRoleAsync(long requestedCharacterId, long corporationId, CancellationToken cancellationToken) =>
             throw new NotSupportedException("The fitting list read does not check mutation roles.");
         public Task<bool> CanAccessOwnerAsync(long requestedCharacterId, long ownerId, FittingOwnerScope scope, CancellationToken cancellationToken) =>
             Task.FromResult(requestedCharacterId == characterId && ownerId == characterId && scope == FittingOwnerScope.Character);

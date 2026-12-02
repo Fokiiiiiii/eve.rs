@@ -13,7 +13,7 @@ public interface IFittingHost
     Task<IReadOnlyDictionary<int, FittingTypeInfo>> TypesAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken);
 
 
-    Task<bool> HasFittingManagerRoleAsync(long characterId, CancellationToken cancellationToken);
+    Task<bool> HasFittingManagerRoleAsync(long characterId, long corporationId, CancellationToken cancellationToken);
 
 
     Task<bool> CanAccessOwnerAsync(long characterId, long ownerId, FittingOwnerScope scope, CancellationToken cancellationToken);
@@ -219,14 +219,15 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
         {
             return;
         }
-        if (!await host.HasFittingManagerRoleAsync(call.Session.CharacterId ?? 0, call.Cancellation))
+        var corporationId = call.Session.GetInt("corpid") ?? 0;
+        if (!await host.HasFittingManagerRoleAsync(call.Session.CharacterId ?? 0, corporationId, call.Cancellation))
         {
             throw Refusal("FITTING_MANAGER_ROLE_REQUIRED");
         }
         if (scope == FittingOwnerScope.Alliance)
         {
             var executor = await host.AllianceExecutorAsync(owner, call.Cancellation);
-            if (executor is null || executor != (call.Session.GetInt("corpid") ?? 0))
+            if (executor is null || executor != corporationId)
             {
                 throw Refusal("ALLIANCE_EXECUTOR_CORP_REQUIRED");
             }

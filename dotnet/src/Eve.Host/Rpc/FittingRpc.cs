@@ -49,9 +49,8 @@ internal sealed class FittingHost(DogmaStatic dogma, CorporationStore corporatio
         return types;
     }
 
-    public async Task<bool> HasFittingManagerRoleAsync(long characterId, CancellationToken cancellationToken) =>
-        await corporations.MemberAsync(characterId, cancellationToken) is { } member
-        && (member.Masks.Roles & FittingManagerRole) == FittingManagerRole;
+    public Task<bool> HasFittingManagerRoleAsync(long characterId, long corporationId, CancellationToken cancellationToken) =>
+        corporations.HasRoleAsync(characterId, corporationId, FittingManagerRole, cancellationToken);
 
     public async Task<bool> CanAccessOwnerAsync(
         long characterId,

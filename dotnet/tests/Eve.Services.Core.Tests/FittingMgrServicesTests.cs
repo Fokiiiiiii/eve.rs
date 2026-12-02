@@ -47,7 +47,7 @@ public sealed class FittingMgrServicesTests : IAsyncLifetime
                     id == DamageControl ? 7 : 6,
                     id == DamageControl ? "Damage Control I" : id == Tengu ? "Tengu" : "Ibis")));
         }
-        public Task<bool> HasFittingManagerRoleAsync(long characterId, CancellationToken cancellationToken) => Task.FromResult(FittingManager);
+        public Task<bool> HasFittingManagerRoleAsync(long characterId, long corporationId, CancellationToken cancellationToken) => Task.FromResult(FittingManager);
         public Task<bool> CanAccessOwnerAsync(long characterId, long ownerId, FittingOwnerScope scope, CancellationToken cancellationToken) => Task.FromResult(OwnerAccess);
         public Task<long?> AllianceExecutorAsync(long allianceId, CancellationToken cancellationToken) => Task.FromResult(Executor);
         public IReadOnlyList<ClientSession> SessionsOf(FittingOwnerScope scope, long ownerId) => Sessions;

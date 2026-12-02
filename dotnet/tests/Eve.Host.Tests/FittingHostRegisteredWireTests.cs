@@ -1,3 +1,4 @@
+using Eve.Corporations;
 using Eve.Data;
 using Eve.Dogma;
 using Eve.Fitting;
@@ -7,12 +8,53 @@ using Eve.Marshal;
 using Eve.Sde;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Skills;
+using Eve.Wallet;
 using Npgsql;
 
 namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [PgFact]
+    public async Task Corporation_fitting_save_uses_current_director_and_title_roles()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var founder = await rig.CreateCharacterAsync();
+        var pilot = await rig.CreateCharacterAsync();
+        await rig.FundAsync(founder, 3_000_000_000m);
+        await rig.SetSkillLevelAsync(founder, 3363, 1);
+        var corporations = new CorporationStore(rig.Source, rig.Characters, new PgWalletStore(rig.Source, rig.WalletSchema),
+            new WalletTransactions(rig.Source, rig.WalletSchema), new PgSkillStore(rig.Source, rig.SkillsSchema),
+            () => rig.NowUnixMs, rig.CorporationsSchema);
+        var corp = await corporations.CreateAsync(founder, new("Fitting Test", "FTST", "", "", 0), "fitting-test");
+        var invite = await corporations.CreateInvitationAsync(pilot, corp.Id, founder);
+        await corporations.RespondWithOutcomeAsync(pilot, invite.ApplicationId, 2, "", "");
+        var member = Assert.IsType<Member>(await corporations.MemberAsync(pilot));
+        var session = new ClientSession { CharacterId = pilot };
+        session.Set("corpid", new PyLong(corp.Id));
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("corpFittingMgr"));
+        Task<PyValue> Save(string name) => service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "SaveFitting",
+            Args = [new PyLong(corp.Id), Py.KeyVal(("name", new PyStr(name)), ("description", new PyStr("")),
+                ("shipTypeID", new PyInt(601)), ("fitData", new PyList([Py.Tuple(new PyInt(2046), new PyInt(11), new PyInt(1))])))],
+        }).AsTask();
+
+        await corporations.UpdateTitleAsync(founder, corp.Id, new(1, "Fitting Manager", new RoleMasks(1L << 59)));
+        member = await corporations.UpdateMemberAsync(founder, member with { TitleMask = 1 });
+        var titleFit = Assert.IsType<PyLong>(await Save("Title fit"));
+        member = await corporations.UpdateMemberAsync(founder, member with { Masks = new RoleMasks(CorporationRoles.Director) });
+        var directorFit = Assert.IsType<PyLong>(await Save("Director fit"));
+        await corporations.UpdateMemberAsync(founder, member with { Masks = new RoleMasks() });
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Save("Unprivileged fit"));
+        Assert.Equal("CustomNotify", refusal.Error.UserErrorMessage);
+
+        var fittings = new PgSavedFittingStore(rig.Source, rig.FittingSchema);
+        Assert.Equal(new[] { titleFit.Value, directorFit.Value },
+            (await fittings.ListAsync(FittingOwnerScope.Corporation, corp.Id)).Select(f => f.FittingId));
+    }
+
     [PgFact]
     public async Task Invalid_non_ship_fit_type_returns_its_SDE_name_through_the_registered_host_rpc()
     {

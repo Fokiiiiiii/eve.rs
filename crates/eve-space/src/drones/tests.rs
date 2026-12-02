@@ -363,11 +363,13 @@ fn a_drone_whose_controller_deals_no_drone_damage_does_not_kill_the_rat_it_fight
 #[test]
 fn a_drone_brought_to_the_bay_is_scooped_once_it_is_near_and_the_host_is_told() {
     let (mut scene, _, _) = launched();
+    assert!(scene.damage_resolved(DRONE_SHIP, 165.0, LATER).1.is_some());
     let sent = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnBay, LATER);
     assert_eq!(states(&for_the_player(&sent)), [DEPARTING as i64]);
     let told = run(&mut scene, LATER + SECOND / 4, 3);
     assert!(
-        told.iter().any(|o| matches!(o, Out::DroneScooped { drone_id, .. } if *drone_id == DRONE_SHIP)),
+        told.iter().any(|o| matches!(o, Out::DroneScooped { drone_id, condition, .. }
+            if *drone_id == DRONE_SHIP && condition.damage == 0.125 && condition.armor_damage == 1.0)),
         "{told:?}"
     );
     assert!(!names_of(&told).contains(&"RemoveBalls".to_string()));
@@ -926,7 +928,7 @@ fn another_pilot_can_scoop_only_a_nearby_abandoned_drone_and_removal_waits_for_c
     let scooped =
         scene.drone_command(scooper_session, &[DRONE_SHIP], DroneCommand::Scoop, LATER + 2 * SECOND);
     assert_eq!(result_of(&scooped), [(DRONE_SHIP, None)]);
-    assert!(scooped.iter().any(|out| matches!(out, Out::DroneScooped { session, drone_id } if *session == scooper_session && *drone_id == DRONE_SHIP)));
+    assert!(scooped.iter().any(|out| matches!(out, Out::DroneScooped { session, drone_id, .. } if *session == scooper_session && *drone_id == DRONE_SHIP)));
     assert!(!names_of(&scooped).contains(&"RemoveBalls".to_string()));
     let drone = scene.session_of(DRONE_SHIP).unwrap();
     scene.finish_scoop(scooper_session, drone, false, LATER + 2 * SECOND);

@@ -19,7 +19,8 @@ namespace Eve.Services.Station;
 [Service("repairSvc")]
 public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore items, ItemTypeCatalog types, StationCatalog stations, DogmaStatic statics,
     PgModuleStateStore conditions, AdjustedPriceCache prices, WalletTransactions wallets, PgWalletStore balances, Func<long> nowUnixMs, StructureStore? structures = null,
-    Func<long, long, CancellationToken, ValueTask<bool>>? structureRepairAccess = null) : IBoundObjectReleaseHandler
+    Func<long, long, CancellationToken, ValueTask<bool>>? structureRepairAccess = null,
+    Func<long, long, CancellationToken, Task<IReadOnlyDictionary<int, double>?>>? activeShipAttributes = null) : IBoundObjectReleaseHandler
 {
     /// <summary>The ESI wallet ref type <c>repair_bill</c> (CCP eve-glue, <c>JournalRefTypeEnumV2</c>).</summary>
     public const int RepairBillRefType = 15;
@@ -149,6 +150,16 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         if (targets.Count == 0)
             return PyNone.Instance;
 
+        var activeShipId = call.Session.GetInt("shipid");
+        var activeAttributes = activeShipAttributes is not null && activeShipId is { } shipId
+            && targets.Any(target => target.Row.Item.Id == shipId && target.Row.ShipCondition is not null)
+            ? await activeShipAttributes(character, shipId, call.Cancellation).ConfigureAwait(false)
+            : null;
+        double Capacity(long itemId, string name, double fallback) =>
+            itemId == activeShipId && activeAttributes is not null && statics.AttributeId(name) is { } attributeId
+                ? activeAttributes.GetValueOrDefault(attributeId, fallback)
+                : fallback;
+
         var rules = targets.Select(t => new RepairRules.Target(t.Row.Item.Id, t.Row.CategoryId == CategoryModule, t.Row.Health.Damage, t.Row.UnitCost)).ToList();
         var full = RepairRules.Round2(rules.Sum(r => r.FullCost));
         IReadOnlyList<RepairRules.Step> steps;
@@ -188,11 +199,13 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         foreach (var step in steps)
         {
             var target = targets.First(t => t.Row.Item.Id == step.ItemId);
-            var repaired = RepairRules.Apply(target.Row.Health, step.RepairAmount);
+            var itemId = target.Row.Item.Id;
+            var health = target.Row.Health;
+            var repaired = RepairRules.Apply(health, step.RepairAmount);
             repairedItems.Add(target.Row.Item);
-            AddAttributeChange(target.Row.Item.Id, damageAttributeId, target.Row.Health.StructureDamage, repaired.StructureDamage);
-            AddAttributeChange(target.Row.Item.Id, armorDamageAttributeId, target.Row.Health.ArmorDamage, repaired.ArmorDamage);
-            AddAttributeChange(target.Row.Item.Id, shieldChargeAttributeId, target.Row.Health.ShieldCharge, repaired.ShieldCharge);
+            AddHealthChange(damageAttributeId, Capacity(itemId, "hp", health.StructureHp), health.StructureDamage, repaired.StructureDamage);
+            AddHealthChange(armorDamageAttributeId, Capacity(itemId, "armorHP", health.ArmorHp), health.ArmorDamage, repaired.ArmorDamage);
+            AddHealthChange(shieldChargeAttributeId, Capacity(itemId, "shieldCapacity", health.ShieldCapacity), health.ShieldCharge, repaired.ShieldCharge);
             if (target.Row.ShipCondition is { } before)
             {
                 await conditions.SetShipConditionAsync(connection, transaction, target.Row.Item.Id,
@@ -202,6 +215,9 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
             {
                 moduleChanges[target.Row.Item.Id] = new ModuleCondition(repaired.StructureDamage, repaired.ArmorDamage, repaired.ShieldCharge, false);
             }
+
+            void AddHealthChange(int attributeId, double capacity, double before, double after) =>
+                AddAttributeChange(itemId, attributeId, Math.Clamp(before, 0, 1) * capacity, after * capacity);
         }
         if (moduleChanges.Count > 0)
             await conditions.SetModuleConditionsAsync(connection, transaction, moduleChanges, call.Cancellation).ConfigureAwait(false);

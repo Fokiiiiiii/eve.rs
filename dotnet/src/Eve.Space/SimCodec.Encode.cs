@@ -2356,6 +2356,7 @@ private static void WriteStructureDamageCorrelation(
                 w.U8(Kind.DroneScooped);
                 w.U64(m.SessionId);
                 w.I64(m.DroneId);
+                WriteCondition(w, m.Condition);
                 break;
             case SimDroneReleased m:
                 w.U8(Kind.DroneReleased);

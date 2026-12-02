@@ -326,13 +326,18 @@ impl Scene {
         if self.is_fighter(session) {
             self.take_in(session, controller, now)
         } else {
-            self.request_scoop(session, controller)
+            self.request_scoop(session, controller, now)
         }
     }
 
-    pub(super) fn request_scoop(&mut self, session: SessionId, controller: SessionId) -> Vec<Out> {
+    pub(super) fn request_scoop(&mut self, session: SessionId, controller: SessionId, now: i64) -> Vec<Out> {
         self.drones.get_mut(&session).unwrap().task = Task::AwaitingScoop { controller };
-        vec![Out::DroneScooped { session: controller, drone_id: self.pilots[&session].ship.spec.ship_id }]
+        let pilot = &self.pilots[&session];
+        vec![Out::DroneScooped {
+            session: controller,
+            drone_id: pilot.ship.spec.ship_id,
+            condition: Self::condition_of(pilot, now),
+        }]
     }
 
     pub(crate) fn scoop_pending(&self, session: SessionId) -> bool {

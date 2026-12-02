@@ -267,8 +267,8 @@ impl Sim {
             Out::Targets { session, command, pending, targets } => {
                 Message::Targets { session_id: session, command, pending, targets }
             }
-            Out::DroneScooped { session, drone_id } => {
-                Message::DroneScooped { session_id: session, drone_id }
+            Out::DroneScooped { session, drone_id, condition } => {
+                Message::DroneScooped { session_id: session, drone_id, condition }
             }
             Out::DroneReleased { session, drone_id, position } => Message::DroneReleased {
                 session_id: session,

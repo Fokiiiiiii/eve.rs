@@ -109,9 +109,9 @@ not exist is the scene: which balls a system has, who is where, how commands cha
 - **A library called through FFI**: fastest, but couples lifetimes and memory (ADR 0002 rejected the same for
   the front).
 
-## Current SimLink kinds (protocol 107)
+## Current SimLink kinds (protocol 112)
 
-The current protocol version is 107 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below. The table gives the protocol version that introduced each kind; the amendments below give the detail.
+The current protocol version is 112 (`PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below. The table gives the protocol version that introduced each kind; the amendments below give the detail.
 
 | Kinds | Messages | Introduced in protocol |
 |---|---|---|
@@ -126,6 +126,10 @@ The current protocol version is 107 (`PROTOCOL_VERSION` in `crates/eve-space/src
 In version 107, `RemoveSpawnedShip` (195) carries a request ID (`u64`), solar system ID (`i32`), and ship ID (`i64`). The simulation resolves the ship in that system and uses normal departure to notify observers without creating a wreck. `RemoveSpawnedShipReply` (196) echoes the same identity and carries a flag byte (1 removed, 0 no eligible ship) after any departure notifications.
 
 ## Amendments
+
+- Version 112: `DroneScooped` (39) appends the drone's live condition after the session and drone IDs, using the same four fractions as `Condition`. The Host commits armor and hull damage with the bay move before acknowledging the scoop. Both processes must use the same version.
+
+- Drone launch inventory: the Host emits one `OnItemChange` for each committed row change after the simulation launch, including the source stack when it shrinks. EveJS schedules an additional launch inventory refresh (`droneRuntime.js`, `scheduleDroneWindowInventorySettle`); the V24 drone window already reloads from the first change to or from the bay (`dronesWindow.py`, `OnItemChange`). Graphical client behavior has not been tested.
 
 - Version 111: remote drain (kind 3 within an effect) adds a boolean byte after the signature resolution. It carries the fitted module's effective `nosOverride` (SDE attribute 1945), which skips the comparison of source and target capacitor charge without changing the transfer limits. The Host and simulation must be upgraded together.
 

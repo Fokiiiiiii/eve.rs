@@ -346,10 +346,10 @@ public sealed class RepairStructureHostWireTests : IAsyncLifetime
         var fileTime = Py.FileTimeFromUnixMs(repairNow);
         var expectedChanges = new[]
         {
-            (ItemId: shipId, AttributeId: damageAttributeId, Old: 0.5, New: 0.0),
-            (ItemId: shipId, AttributeId: armorDamageAttributeId, Old: 0.2, New: 0.0),
-            (ItemId: shipId, AttributeId: shieldChargeAttributeId, Old: 0.5, New: 1.0),
-            (ItemId: moduleId, AttributeId: damageAttributeId, Old: 0.4, New: 0.0),
+            (ItemId: shipId, AttributeId: damageAttributeId, Old: 175d, New: 0d),
+            (ItemId: shipId, AttributeId: armorDamageAttributeId, Old: 90d, New: 0d),
+            (ItemId: shipId, AttributeId: shieldChargeAttributeId, Old: 225d, New: 450d),
+            (ItemId: moduleId, AttributeId: damageAttributeId, Old: Field(quoteRows.Items[1], "damage"), New: 0d),
         };
         Assert.Equal(expectedChanges.Length, changes.Items.Count);
         foreach (var expected in expectedChanges)

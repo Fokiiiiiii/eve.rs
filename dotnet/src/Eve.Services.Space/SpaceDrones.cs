@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Eve.Dogma;
+using Eve.Fitting;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
@@ -95,7 +96,7 @@ private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
     private readonly ConcurrentDictionary<long, PendingScoop> _pendingScoops = new();
     private readonly ConcurrentDictionary<long, PendingScoop> _returning = new();
     private CancellationTokenSource _sceneLifetime = new();
-    internal Func<long, long, long, int, IReadOnlyCollection<long>, CancellationToken, Task<DroneScoop>> ReturnToBay { get; set; }
+    internal Func<long, long, long, int, IReadOnlyCollection<long>, ModuleCondition?, CancellationToken, Task<DroneScoop>> ReturnToBay { get; set; }
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _scoopLocks = new();
     private readonly ConcurrentDictionary<long, byte> _letGo = new();
     private long _requests;
@@ -209,7 +210,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         var used = alreadyOut.Sum(d => BandwidthOf(d.Attributes));
 
         var answer = new List<KeyValuePair<PyValue, PyValue>>();
-        var launchedNow = new List<(Launched Drone, DroneLaunch Launch)>();
+        var launchedNow = new List<DroneLaunch>();
         foreach (var request in requests)
         {
             var results = new List<PyValue>();
@@ -265,10 +266,10 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 SendPrime(session, InventoryWire.Id(shipId), drone with { LocationId = shipId, Flag = CharacterShips.DroneBayFlag }, effective);
                 var weapon = previewWeapon is null ? null : NpcArmament.HullWeapon(flown, drone.Id, _statics);
                 var remote = RemoteOf(flown, attribute => snapshot.World.Get(drone.Id, attribute));
-                if (!await SpawnAsync(session, snapshot, drone, flown, weapon, remote, cancellationToken).ConfigureAwait(false))
+                if (!await SpawnAsync(session, snapshot, launch, flown, weapon, remote, cancellationToken).ConfigureAwait(false))
                 {
                     results.Add(Refusal("Unable to materialize drone in space."));
-                    await _ships.ScoopDroneAsync(characterId, shipId, drone.Id, system, [], CancellationToken.None).ConfigureAwait(false);
+                    await _ships.ScoopDroneAsync(characterId, shipId, drone.Id, system, [], cancellationToken: CancellationToken.None).ConfigureAwait(false);
                     break;
                 }
                 var entry = new Launched(
@@ -276,35 +277,38 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                     snapshot.Character.CorporationId, snapshot.Character.AllianceId ?? 0, snapshot.Character.FactionId ?? 0,
                     shipId, system, controller, session, effective);
                 _launched[drone.Id] = entry;
-                launchedNow.Add((entry, launch));
+                launchedNow.Add(launch);
                 results.Add(InventoryWire.Id(drone.Id));
                 active++;
                 used += load;
             }
         }
 
-        foreach (var (entry, launch) in launchedNow)
+        foreach (var launch in launchedNow)
         {
-            var changes = launch.Changes.Where(c => c.After.Id != entry.ItemId).ToArray();
-            var droneChange = launch.Changes.First(c => c.After.Id == entry.ItemId);
             Later(() =>
             {
-                foreach (var change in changes)
+                foreach (var change in launch.Changes)
                 {
                     ShipNotifications.SendItemChange(session, change, RowOf);
                 }
-                ShipNotifications.SendItemChange(session, droneChange, RowOf);
-                ShipNotifications.SendItemChange(session, droneChange, RowOf);
             }, LaunchSettle);
         }
         return Dict(answer);
     }
 
-    private async Task<bool> SpawnAsync(ClientSession session, ShipSnapshot snapshot, Item drone, TypeDef type, SimNpcWeapon? weapon, SimDroneEffect? remote, CancellationToken cancellationToken)
+    private async Task<bool> SpawnAsync(ClientSession session, ShipSnapshot snapshot, DroneLaunch launched, TypeDef type, SimNpcWeapon? weapon, SimDroneEffect? remote, CancellationToken cancellationToken)
     {
+        var drone = launched.Drone;
         var character = snapshot.Character;
         var hull = SimShips.OfType(drone.Id, type);
-        var ship = hull with { OwnerId = character.Id, CorporationId = (int)character.CorporationId, AllianceId = (int)(character.AllianceId ?? 0), WarFactionId = (int)(character.FactionId ?? 0) };
+        var ship = hull with
+        {
+            OwnerId = character.Id, CorporationId = (int)character.CorporationId, AllianceId = (int)(character.AllianceId ?? 0), WarFactionId = (int)(character.FactionId ?? 0),
+            Condition = launched.Condition is { } condition
+                ? SimCondition.Full with { Damage = condition.Damage, ArmorDamage = condition.ArmorDamage }
+                : SimCondition.Full,
+        };
         var maxVelocity = type.Attributes.GetValueOrDefault(MaxVelocityAttribute, 0);
         var cruise = type.Attributes.TryGetValue(CruiseSpeedAttribute, out var speed) ? Math.Max(0, speed) : maxVelocity;
         var fraction = maxVelocity > 0 ? Math.Clamp(cruise / maxVelocity, 0, 1) : 0;
@@ -675,10 +679,10 @@ public async Task<PyValue> ReconnectAsync(ClientSession session, CancellationTok
             {
                 case SimDroneScooped scooped when _pendingScoops.TryGetValue(scooped.DroneId, out var pending)
                     && (ulong)pending.Pilot.SessionId == scooped.SessionId:
-                    QueueScoop(pending, abandoned: true);
+                    QueueScoop(pending, scooped.Condition, abandoned: true);
                     break;
                 case SimDroneScooped scooped when _launched.TryGetValue(scooped.DroneId, out var taken) && taken.Controller == scooped.SessionId:
-                    QueueScoop(new PendingScoop(taken, taken.Pilot, taken.CharacterId, taken.ShipId, taken.SolarSystemId), abandoned: false);
+                    QueueScoop(new PendingScoop(taken, taken.Pilot, taken.CharacterId, taken.ShipId, taken.SolarSystemId), scooped.Condition, abandoned: false);
                     break;
                 case SimDroneReleased released when _launched.TryRemove(released.DroneId, out var gone):
                     _letGo.TryRemove(released.DroneId, out _);
@@ -720,17 +724,21 @@ public async Task<PyValue> ReconnectAsync(ClientSession session, CancellationTok
         _launched.Clear();
         _abandoned.Clear();
     }
-    private void QueueScoop(PendingScoop pending, bool abandoned)
+    private void QueueScoop(PendingScoop pending, SimCondition condition, bool abandoned)
     {
         var token = _sceneLifetime.Token;
         if (!pending.Completion.Task.IsCompleted && _returning.TryAdd(pending.Drone.ItemId, pending))
-            _ = Task.Run(() => CompleteScoopAsync(pending, abandoned, token));
+            _ = Task.Run(() => CompleteScoopAsync(pending, condition, abandoned, token));
     }
 
-    private async Task CompleteScoopAsync(PendingScoop pending, bool abandoned, CancellationToken token)
+    private async Task CompleteScoopAsync(PendingScoop pending, SimCondition condition, bool abandoned, CancellationToken token)
     {
         var id = pending.Drone.ItemId;
         var controller = (ulong)pending.Pilot.SessionId;
+        // Stowing a drone restores shields and capacitor; armor and hull still need repair.
+        var stored = condition.Damage == 0 && condition.ArmorDamage == 0
+            ? ModuleCondition.Untouched
+            : new ModuleCondition(condition.Damage, condition.ArmorDamage, 1, false);
         var delay = 100;
         try
         {
@@ -742,8 +750,8 @@ public async Task<PyValue> ReconnectAsync(ClientSession session, CancellationTok
                 {
                     var stillOut = _launched.Values.Where(d => d.Controller == controller && d.ItemId != id).Select(d => d.ItemId).ToArray();
                     outcome = abandoned
-                        ? await _ships.ScoopAbandonedDroneAsync(pending.CharacterId, pending.ShipId, id, pending.SolarSystemId, stillOut, token)
-                        : await ReturnToBay(pending.CharacterId, pending.ShipId, id, pending.SolarSystemId, stillOut, token);
+                        ? await _ships.ScoopAbandonedDroneAsync(pending.CharacterId, pending.ShipId, id, pending.SolarSystemId, stillOut, stored, token)
+                        : await ReturnToBay(pending.CharacterId, pending.ShipId, id, pending.SolarSystemId, stillOut, stored, token);
                     // Commit may have succeeded before the connection reported a failure.
                     if (outcome is DroneNotThere && delay > 100 && await _ships.ItemAsync(id, token) is { } row
                         && row.OwnerId == pending.CharacterId && row.LocationId == pending.ShipId && row.Flag == CharacterShips.DroneBayFlag)

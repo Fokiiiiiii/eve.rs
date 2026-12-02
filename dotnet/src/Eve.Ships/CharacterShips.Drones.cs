@@ -9,7 +9,7 @@ namespace Eve.Ships;
 public sealed record DroneBayCondition(Item Drone, ModuleCondition Condition, IReadOnlyDictionary<int, double> Attributes);
 
 /// <summary>A drone that has left the bay: the item it is in space (a singleton in the solar system) and what the client is told changed, in order.</summary>
-public sealed record DroneLaunch(Item Drone, IReadOnlyList<ItemChanged> Changes, ItemMutationRecord? Mutation = null);
+public sealed record DroneLaunch(Item Drone, IReadOnlyList<ItemChanged> Changes, ItemMutationRecord? Mutation = null, ModuleCondition? Condition = null);
 
 /// <summary>What became of a drone that was to go back into the bay.</summary>
 public abstract record DroneScoop;
@@ -67,10 +67,11 @@ public sealed partial class CharacterShips
         }
         else
         {
+            var condition = (await modules.ModuleConditionsAsync(connection, transaction, [item.Id], cancellationToken)).GetValueOrDefault(item.Id);
             await items.MoveToOwnerAsync(connection, transaction, item.Id, characterId, solarSystemId, InSpaceFlag, cancellationToken);
             await items.MakeSingletonAsync(connection, transaction, item.Id, cancellationToken);
             var drone = item with { LocationId = solarSystemId, Flag = InSpaceFlag, Singleton = true, Quantity = 1 };
-            launched = new DroneLaunch(drone, [new ItemChanged(drone, shipId, DroneBayFlag, item.Quantity)], provenance);
+            launched = new DroneLaunch(drone, [new ItemChanged(drone, shipId, DroneBayFlag, item.Quantity)], provenance, condition);
         }
         await transaction.CommitAsync(cancellationToken);
         return launched;
@@ -80,16 +81,16 @@ public sealed partial class CharacterShips
     /// The drone, in the solar system, goes into the drone bay of the character's ship. The bay keeps room for the drones that are still out (<paramref name="stillOut"/>, their item ids),
     /// as the reference's does, so a drone that was launched always has a berth waiting; one that was not (a drone found, one let go) must find real room.
     /// </summary>
-    internal Task<DroneScoop> ScoopDroneAsync(long characterId, long shipId, long droneId, int solarSystemId, IReadOnlyCollection<long> stillOut, CancellationToken cancellationToken = default) =>
-        ScoopDroneInSpaceAsync(characterId, shipId, droneId, solarSystemId, stillOut, false, false, cancellationToken);
+    internal Task<DroneScoop> ScoopDroneAsync(long characterId, long shipId, long droneId, int solarSystemId, IReadOnlyCollection<long> stillOut, ModuleCondition? condition = null, CancellationToken cancellationToken = default) =>
+        ScoopDroneInSpaceAsync(characterId, shipId, droneId, solarSystemId, stillOut, false, false, condition, cancellationToken);
 
     internal Task<DroneScoop> CheckAbandonedDroneScoopAsync(long characterId, long shipId, long droneId, int solarSystemId, IReadOnlyCollection<long> stillOut, CancellationToken cancellationToken = default) =>
-        ScoopDroneInSpaceAsync(characterId, shipId, droneId, solarSystemId, stillOut, true, true, cancellationToken);
+        ScoopDroneInSpaceAsync(characterId, shipId, droneId, solarSystemId, stillOut, true, true, null, cancellationToken);
 
-    internal Task<DroneScoop> ScoopAbandonedDroneAsync(long characterId, long shipId, long droneId, int solarSystemId, IReadOnlyCollection<long> stillOut, CancellationToken cancellationToken = default) =>
-        ScoopDroneInSpaceAsync(characterId, shipId, droneId, solarSystemId, stillOut, true, false, cancellationToken);
+    internal Task<DroneScoop> ScoopAbandonedDroneAsync(long characterId, long shipId, long droneId, int solarSystemId, IReadOnlyCollection<long> stillOut, ModuleCondition condition, CancellationToken cancellationToken = default) =>
+        ScoopDroneInSpaceAsync(characterId, shipId, droneId, solarSystemId, stillOut, true, false, condition, cancellationToken);
 
-    private async Task<DroneScoop> ScoopDroneInSpaceAsync(long characterId, long shipId, long droneId, int solarSystemId, IReadOnlyCollection<long> stillOut, bool takeOwnership, bool checkOnly, CancellationToken cancellationToken)
+    private async Task<DroneScoop> ScoopDroneInSpaceAsync(long characterId, long shipId, long droneId, int solarSystemId, IReadOnlyCollection<long> stillOut, bool takeOwnership, bool checkOnly, ModuleCondition? condition, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -138,6 +139,8 @@ public sealed partial class CharacterShips
         {
             await items.MoveAsync(connection, transaction, drone.Id, shipId, DroneBayFlag, cancellationToken);
         }
+        if (condition is not null)
+            await modules.SetModuleConditionsAsync(connection, transaction, new Dictionary<long, ModuleCondition> { [drone.Id] = condition }, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new DroneScooped(new ItemChanged(drone with { OwnerId = characterId, LocationId = shipId, Flag = DroneBayFlag }, drone.LocationId, InSpaceFlag, drone.Quantity));
     }
@@ -182,6 +185,7 @@ public sealed partial class CharacterShips
             return null;
         }
         await items.DeleteAsync(connection, transaction, drone.Id, cancellationToken);
+        await modules.SetModuleConditionsAsync(connection, transaction, new Dictionary<long, ModuleCondition> { [drone.Id] = ModuleCondition.Untouched }, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return drone;
     }
@@ -198,10 +202,24 @@ public sealed partial class CharacterShips
             return 0;
         }
         await statics.EnsureTypesAsync(strays.Select(i => i.TypeId), cancellationToken);
+        var drones = strays.Where(i => statics.Type(i.TypeId)?.CategoryId == DroneCategory).OrderBy(i => i.Id).ToArray();
+        if (drones.Length == 0
+            || CapacityAttributeOf(DroneBayFlag) is not { } capacityAttribute
+            || await LoadSelectedShipAsync(characterId, shipId, cancellationToken, settleTraining: false) is not { } snapshot)
+            return 0;
+
+        var contents = (await items.InContainerAsync(shipId, cancellationToken)).Where(i => i.Flag == DroneBayFlag);
+        var room = new Room(snapshot.World.Get(shipId, capacityAttribute), await VolumeOfAsync(contents, cancellationToken));
         var returned = 0;
-        foreach (var drone in strays.Where(i => statics.Type(i.TypeId)?.CategoryId == DroneCategory))
+        foreach (var drone in drones)
         {
+            var type = statics.Type(drone.TypeId)!;
+            var required = ItemVolumes.Of(drone, type.GroupId, ItemVolumeOf(type));
+            if (required > room.Free + RoomTolerance)
+                continue;
+
             await items.MoveAsync(connection, transaction, drone.Id, shipId, DroneBayFlag, cancellationToken);
+            room = room with { Used = room.Used + required };
             returned++;
         }
         return returned;

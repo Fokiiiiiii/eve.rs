@@ -2007,9 +2007,10 @@ impl Message {
                     put_text(&mut out, reason);
                 }
             }
-            Self::DroneScooped { session_id, drone_id } => {
+            Self::DroneScooped { session_id, drone_id, condition } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&drone_id.to_le_bytes());
+                put_condition(&mut out, condition);
             }
             Self::DroneReleased { session_id, drone_id, position } => {
                 out.extend_from_slice(&session_id.to_le_bytes());

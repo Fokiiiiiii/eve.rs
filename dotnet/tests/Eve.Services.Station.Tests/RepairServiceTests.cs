@@ -2,6 +2,7 @@ using Eve.Data;
 using Eve.Dogma;
 using Eve.Fitting;
 using Eve.Inventory;
+using Eve.Macho;
 using Eve.Market;
 using Eve.Marshal;
 using Eve.Sde;
@@ -64,8 +65,10 @@ internal sealed class RepairRig : IAsyncDisposable
             new WalletTransactions(source, wallets), new PgModuleStateStore(source, modules), new AdjustedPriceStore(source, market), statics, new ItemTypeCatalog(sde), stations);
     }
 
-    public RepairService Service(long now = 1_790_000_000_000L) => new(Source, Items, Types, Stations, Statics, Modules,
-        new AdjustedPriceCache(Prices, esi: null, () => now), Transactions, Wallets, () => now);
+    public RepairService Service(long now = 1_790_000_000_000L,
+        Func<long, long, CancellationToken, Task<IReadOnlyDictionary<int, double>?>>? activeShipAttributes = null) =>
+        new(Source, Items, Types, Stations, Statics, Modules,
+            new AdjustedPriceCache(Prices, esi: null, () => now), Transactions, Wallets, () => now, activeShipAttributes: activeShipAttributes);
 
     public async Task SetPriceAsync(int typeId, double price) => await Prices.ReplaceAsync([new AdjustedPriceRow(typeId, price, null)], 1_790_000_000_000L);
 
@@ -136,6 +139,27 @@ public sealed class RepairServiceTests
     }
 
     private static PyList Ids(params long[] ids) => new(ids.Select(id => (PyValue)new PyLong(id)).ToList());
+
+    private static Dictionary<long, (double Before, double After)> DamageNotice(Sink sink, long itemId)
+    {
+        var packet = Assert.Single(sink.Packets.Select(MachoPacket.Decode).OfType<MachoPacket>(),
+            packet => packet.Dest.BroadcastId == "OnModuleAttributeChanges");
+        var wrapped = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(packet.Payload).Items[0]);
+        var buffer = Assert.IsType<PyBuffer>(wrapped.Items[1]);
+        var decoded = Assert.IsType<PyTuple>(MarshalCodec.Decode(buffer.Value));
+        var invocation = Assert.IsType<PyTuple>(decoded.Items[1]);
+        var arguments = Assert.IsType<PyTuple>(invocation.Items[1]);
+        return Assert.IsType<PyList>(Assert.Single(arguments.Items)).Items.ToDictionary(change =>
+        {
+            var entry = Assert.IsType<PyTuple>(change).Items;
+            Assert.Equal(InventoryWire.Id(itemId), entry[2]);
+            return Assert.IsType<PyInt>(entry[3]).Value;
+        }, change =>
+        {
+            var entry = Assert.IsType<PyTuple>(change).Items;
+            return (Assert.IsType<PyReal>(entry[6]).Value, Assert.IsType<PyReal>(entry[5]).Value);
+        });
+    }
 
     private static double Field(PyValue row, string name)
     {
@@ -219,11 +243,27 @@ public sealed class RepairServiceTests
         var ship = await rig.CreateAsync(RepairRig.Character, RepairRig.Rifter);
         await rig.SetShipAsync(ship, Damaged);
 
-        await CallShop(rig.Service(), Session(RepairRig.Character, RepairRig.Station), RepairRig.Station, "RepairItemsInStation", Ids(ship), PyNone.Instance);
+        var sink = new Sink();
+        var session = Session(RepairRig.Character, RepairRig.Station, sink);
+        session.Set("shipid", InventoryWire.Id(ship));
+        var service = rig.Service(activeShipAttributes: (owner, requestedShip, _) =>
+        {
+            Assert.Equal((RepairRig.Character, ship), (owner, requestedShip));
+            return Task.FromResult<IReadOnlyDictionary<int, double>?>(new Dictionary<int, double>
+            {
+                [rig.Statics.AttributeId("shieldCapacity")!.Value] = 540,
+            });
+        });
+        await CallShop(service, session, RepairRig.Station, "RepairItemsInStation", Ids(ship), PyNone.Instance);
 
         Assert.Equal(ShipCondition.Full, await rig.Modules.ShipConditionAsync(ship));
         Assert.Equal(100m - 39.2m, await rig.IskAsync(RepairRig.Character));
         Assert.Equal(1, await rig.JournalCountAsync(RepairService.RepairBillRefType, RepairRig.Character));
+        var notice = DamageNotice(sink, ship);
+        Assert.Equal(3, notice.Count);
+        Assert.Equal((175d, 0d), notice[rig.Statics.AttributeId("damage")!.Value]);
+        Assert.Equal((90d, 0d), notice[rig.Statics.AttributeId("armorDamage")!.Value]);
+        Assert.Equal((270d, 540d), notice[rig.Statics.AttributeId("shieldCharge")!.Value]);
     }
 
     [RepairPgFact]
@@ -236,13 +276,20 @@ public sealed class RepairServiceTests
         await rig.SetShipAsync(ship, Damaged);
 
         // 19.6 ISK buys 245 HP: the 175 HP of structure, then 70 of the 90 HP of armor
-        await CallShop(rig.Service(), Session(RepairRig.Character, RepairRig.Station), RepairRig.Station, "RepairItemsInStation", Ids(ship), new PyReal(19.6));
+        var sink = new Sink();
+        await CallShop(rig.Service(), Session(RepairRig.Character, RepairRig.Station, sink), RepairRig.Station, "RepairItemsInStation", Ids(ship), new PyReal(19.6));
 
         var after = await rig.Modules.ShipConditionAsync(ship);
         Assert.Equal(0.0, after.Damage, 9);
         Assert.Equal(20.0 / 450.0, after.ArmorDamage, 9);
         Assert.Equal(0.5, after.ShieldCharge, 9);
         Assert.Equal(100m - 19.6m, await rig.IskAsync(RepairRig.Character));
+        var notice = DamageNotice(sink, ship);
+        Assert.Equal(2, notice.Count);
+        var armor = notice[rig.Statics.AttributeId("armorDamage")!.Value];
+        Assert.Equal(90d, armor.Before, 9);
+        Assert.Equal(20d, armor.After, 9);
+        Assert.False(notice.ContainsKey(rig.Statics.AttributeId("shieldCharge")!.Value));
     }
 
     [RepairPgFact]

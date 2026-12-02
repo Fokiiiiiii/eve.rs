@@ -892,7 +892,7 @@ def build(m):
                      + b"".join(i64(t["id"]) + bytes([t["kind"]]) + struct.pack("<i", t["typeId"]) + struct.pack("<3d", *t["position"])
                                 for t in m["targets"]))
     if k == "DroneScooped":
-        return frame(k, u64(m["sessionId"]) + i64(m["droneId"]))
+        return frame(k, u64(m["sessionId"]) + i64(m["droneId"]) + condition(m["condition"]))
     if k == "DroneReleased":
         return frame(k, u64(m["sessionId"]) + i64(m["droneId"]) + struct.pack("<3d", *m["position"]))
     if k == "LaunchFighter":
@@ -946,8 +946,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
             condition={"damage": 0.0, "armorDamage": 0.0, "shieldCharge": 1.0, "charge": 1.0})
 
 valid = [
-    {"name": "hello", "kind": "Hello", "version": 111},
-    {"name": "hello ack", "kind": "HelloAck", "version": 111, "pollHz": 4},
+    {"name": "hello", "kind": "Hello", "version": 112},
+    {"name": "hello ack", "kind": "HelloAck", "version": 112, "pollHz": 4},
     {"name": "read visible ships in a private scene", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
      "scene": {"locationId": 30000142, "instanceId": "171", "roomIndex": 2}, "shipId": "400000001"},
     {"name": "visible ships in the ballpark", "kind": "GetVisibleShipsReply", "requestId": "52",
@@ -1590,7 +1590,8 @@ valid = [
      "results": [{"droneId": "9988400003716", "reason": ""}, {"droneId": "9988400003717", "reason": "NOT_CONTROLLED"}]},
     {"name": "what a directional scan can see in the cone", "kind": "DirectionalTargets", "sessionId": "1790646377000015", "command": 28, "targets": [{"id": "9988400003716", "kind": 1, "typeId": 586, "position": [1200.5, -300.0, 45000.25], "radius": 38.0, "cloaked": False, "warping": False}, {"id": "9988400003717", "kind": 7, "typeId": 3802, "position": [-5000.0, 0.0, 9000.0], "radius": 6000.0, "cloaked": False, "warping": True}]},
     {"name": "what a probe scan can find in the system", "kind": "ScanTargets", "sessionId": "1790646377000015", "command": 27, "targets": [{"id": "9988400003716", "kind": 1, "typeId": 586, "position": [1200.5, -300.0, 45000.25]}, {"id": "9988400003717", "kind": 4, "typeId": 12198, "position": [-5000.0, 0.0, 9000.0]}]},
-    {"name": "a drone scooped into the bay", "kind": "DroneScooped", "sessionId": "1790646377000015", "droneId": "9988400003716"},
+    {"name": "a drone scooped into the bay", "kind": "DroneScooped", "sessionId": "1790646377000015", "droneId": "9988400003716",
+     "condition": {"damage": 0.25, "armorDamage": 0.5, "shieldCharge": 0.125, "charge": 0.75}},
     {"name": "a drone let go", "kind": "DroneReleased", "sessionId": "1790646377000015", "droneId": "9988400003716",
      "position": [311989835983.1308, -13069154020.916222, 156646308895.76187]},
     {"name": "launch of a fighter squadron", "kind": "LaunchFighter", "requestId": "13", "sessionId": "1790646377000015",

@@ -2468,7 +2468,11 @@ impl Message {
                     (0..count).map(|_| Ok((r.i64()?, r.text()?))).collect::<Result<Vec<_>, DecodeError>>()?;
                 Message::DroneResults { session_id, command, results }
             }
-            kind::DRONE_SCOOPED => Message::DroneScooped { session_id: r.u64()?, drone_id: r.i64()? },
+            kind::DRONE_SCOOPED => Message::DroneScooped {
+                session_id: r.u64()?,
+                drone_id: r.i64()?,
+                condition: read_condition(&mut r)?,
+            },
             kind::DRONE_RELEASED => Message::DroneReleased {
                 session_id: r.u64()?,
                 drone_id: r.i64()?,

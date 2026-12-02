@@ -94,5 +94,33 @@ public class DroneBayTests
         Assert.Equal((c.ShipId, CharacterShips.DroneBayFlag), (scooped.Change.After.LocationId, scooped.Change.After.Flag));
     }
 
+    [PgFact]
+    public async Task Recovering_an_undocked_ship_returns_only_the_drones_that_fit()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (c, drones) = await WithDronesAsync(rig, quantity: 99_998);
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(
+            c.CharacterId, drones, Rig.Station, c.ShipId, CharacterShips.DroneBayFlag, null));
+        var undocked = Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
+        var system = undocked.Character.SolarSystemId;
+        var first = await rig.GiveAsync(c.CharacterId, Hobgoblin, location: system, flag: CharacterShips.InSpaceFlag);
+        var second = await rig.GiveAsync(c.CharacterId, Hobgoblin, location: system, flag: CharacterShips.InSpaceFlag);
+        var overflow = await rig.GiveAsync(c.CharacterId, Hobgoblin, location: system, flag: CharacterShips.InSpaceFlag);
+
+        Assert.Equal(1, await rig.Ships.RecoverAllFromSpaceAsync(null));
+
+        await AssertLocation(c.ShipId, Rig.Station, ItemFlags.Hangar);
+        await AssertLocation(first, c.ShipId, CharacterShips.DroneBayFlag);
+        await AssertLocation(second, c.ShipId, CharacterShips.DroneBayFlag);
+        await AssertLocation(overflow, system, CharacterShips.InSpaceFlag);
+        var room = Assert.IsType<CharacterShips.Room>(await rig.Ships.RoomAsync(c.CharacterId, c.ShipId, CharacterShips.DroneBayFlag));
+        Assert.Equal(room.Capacity, room.Used);
+
+        async Task AssertLocation(long itemId, long location, int flag)
+        {
+            var item = Assert.IsType<Item>(await rig.Items.GetAsync(itemId));
+            Assert.Equal((location, flag), (item.LocationId, item.Flag));
+        }
+    }
 
 }

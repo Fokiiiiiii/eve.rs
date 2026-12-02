@@ -34,7 +34,7 @@ fn pilot() -> Message {
 
 #[test]
 fn sentry_frames_roundtrip_under_their_kinds_at_the_current_protocol() {
-    assert_eq!(PROTOCOL_VERSION, 111);
+    assert_eq!(PROTOCOL_VERSION, 112);
     let messages = [policy(), battery(), pilot()];
     let kinds: Vec<u8> = messages.iter().map(|message| message.encode()[4]).collect();
     assert_eq!(kinds, vec![kind::SENTRY_POLICY, kind::SENTRY_BATTERY, kind::SENTRY_PILOT]);

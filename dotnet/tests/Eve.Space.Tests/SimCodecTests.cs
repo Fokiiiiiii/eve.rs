@@ -732,7 +732,7 @@ public class SimCodecTests
             "DroneResults" => new SimDroneResults(Session(), (byte)(int)c["command"]!, [.. ((JsonArray)c["results"]!).Select(r => new SimDroneResult(Wide(r!, "droneId"), (string)r!["reason"]!))]),
             "DirectionalTargets" => new SimDirectionalTargets(Session(), (byte)(int)c["command"]!, [.. ((JsonArray)c["targets"]!).Select(t => new SimDirectionalTarget(Wide(t!, "id"), (byte)(int)t!["kind"]!, (int)t!["typeId"]!, VectorOf(t!["position"]!), (double)t!["radius"]!, (bool)t!["cloaked"]!, (bool)t!["warping"]!))]),
             "ScanTargets" => new SimScanTargets(Session(), (byte)(int)c["command"]!, [.. ((JsonArray)c["targets"]!).Select(t => new SimScanTarget(Wide(t!, "id"), (byte)(int)t!["kind"]!, (int)t!["typeId"]!, VectorOf(t!["position"]!)))]),
-            "DroneScooped" => new SimDroneScooped(Session(), Wide(c, "droneId")),
+            "DroneScooped" => new SimDroneScooped(Session(), Wide(c, "droneId"), ConditionOf(c["condition"]!)),
             "DroneReleased" => new SimDroneReleased(Session(), Wide(c, "droneId"), VectorOf(c["position"]!)),
             "LaunchFighter" => new SimLaunchFighter((ulong)Wide(c, "requestId"), Session(), ShipOf(c["ship"]!), (int)c["graphicId"]!, (double)c["cruiseFraction"]!, (int)c["squadronSize"]!),
             "FighterSize" => new SimFighterSize(Session(), Wide(c, "fighterId"), (int)c["size"]!),

@@ -2205,7 +2205,11 @@ fn message_of(case: &Value) -> Message {
                 })
                 .collect(),
         },
-        "DroneScooped" => Message::DroneScooped { session_id: session_id(), drone_id: wide(case, "droneId") },
+        "DroneScooped" => Message::DroneScooped {
+            session_id: session_id(),
+            drone_id: wide(case, "droneId"),
+            condition: condition_of(&case["condition"]),
+        },
         "DroneReleased" => Message::DroneReleased {
             session_id: session_id(),
             drone_id: wide(case, "droneId"),

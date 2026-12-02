@@ -26,7 +26,7 @@ public class DroneHostTests
     /// <summary>A pilot in space with a Hobgoblin I in the drone bay of its ship, and the Drones skill at level 1 unless <paramref name="skill"/> is 0.</summary>
     internal static async Task<Flying> FlyingWithADroneAsync(
         Rig rig, int skill = 1, bool withDroneDamageAmplifier = false, bool withDroneLinkAugmentor = false, int? droneTypeId = null, int? minerTypeId = null,
-        int? solarSystemId = null, string characterName = "Space Tester", int? mutatorTypeId = null, long sessionId = 1, int? shipTypeId = null)
+        int? solarSystemId = null, string characterName = "Space Tester", int? mutatorTypeId = null, long sessionId = 1, int? shipTypeId = null, int droneQuantity = 1)
     {
         var character = await rig.NewCharacterAsync(characterName, shipTypeId: shipTypeId ?? Rig.Cockroach);
         if (solarSystemId is { } system)
@@ -77,7 +77,7 @@ public class DroneHostTests
         }
         var drone = mutatorTypeId is { } mutator
             ? await MutatedDroneAsync(rig, character.CharacterId, mutator)
-            : (await rig.Ships.GrantAsync(character.CharacterId, droneTypeId ?? Hobgoblin, 1, singleton: false))!.Single().After;
+            : (await rig.Ships.GrantAsync(character.CharacterId, droneTypeId ?? Hobgoblin, droneQuantity, singleton: false))!.Single().After;
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(character.CharacterId, drone.Id, Rig.Station, character.ShipId, CharacterShips.DroneBayFlag, null));
         var session = await rig.SessionAsync(character, sessionId);
         var oid = await rig.BindShipAsync(session);
@@ -144,15 +144,36 @@ public class DroneHostTests
         Assert.Equal(((ulong)flying.Session.SessionId, Hobgoblin, 1099, 700.0, 2800.0), (launch.SessionId, launch.Ship.TypeId, launch.GraphicId, launch.OrbitDistance, launch.AttackRange));
         Assert.Equal(10, launch.Weapon.EffectId);
 
-        // the dogma prime is immediate; both item updates follow the simulation's launch actions
+        // The dogma prime is immediate; the item update follows the simulation's launch actions.
         var told = Events.Of(flying.Session, clear: false).Select(e => e.Name).ToArray();
         Assert.Equal(["OnGodmaPrimeItem"], told);
-        for (var attempt = 0; attempt < 20 && told.Length < 3; attempt++)
+        await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false).Any(e => e.Name == "OnItemChange"));
+        Assert.Equal(["OnGodmaPrimeItem", "OnItemChange"], Events.Of(flying.Session).Select(e => e.Name));
+    }
+
+    [PgFact]
+    public async Task Launching_from_a_stack_announces_the_remaining_stack_and_the_new_drone_once_each()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig, droneQuantity: 2);
+        await LaunchAsync(flying);
+        var droneId = Assert.Single(rig.Sim.Heard.OfType<SimLaunchDrone>()).Ship.ShipId;
+        Assert.NotEqual(flying.Drone, droneId);
+
+        await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false)
+            .Count(e => e.Name == "OnItemChange") >= 2);
+        var changes = Events.Of(flying.Session).Where(e => e.Name == "OnItemChange").ToArray();
+        Assert.Collection(changes,
+            stack => Assert.Equal((flying.Drone, CharacterShips.DroneBayFlag, 1L),
+                ItemChangeOf(stack)),
+            drone => Assert.Equal((droneId, CharacterShips.InSpaceFlag, -1L),
+                ItemChangeOf(drone)));
+
+        static (long Id, int Flag, long Quantity) ItemChangeOf(Events.Event change)
         {
-            await Task.Delay(100);
-            told = Events.Of(flying.Session, clear: false).Select(e => e.Name).ToArray();
+            var row = Assert.IsType<PyPackedRow>(change.Args[0]);
+            return (Events.Number(row.Values[0]), (int)Events.Number(row.Values[4]), Events.Number(row.Values[5]));
         }
-        Assert.Equal(["OnGodmaPrimeItem", "OnItemChange", "OnItemChange"], told.Take(3));
     }
 
     [PgFact]
@@ -236,7 +257,7 @@ public class DroneHostTests
             if (command == SimDroneCommands.Scoop)
             {
                 var droneId = Assert.Single(droneIds);
-                rig.Sim.Say(new SimDroneScooped(sessionId, droneId));
+                rig.Sim.Say(new SimDroneScooped(sessionId, droneId, SimCondition.Full));
             }
             return new CommandReply(true, 0, null) { Drones = results };
         };
@@ -585,7 +606,7 @@ public class DroneHostTests
     }
 
     [PgFact]
-    public async Task A_drone_the_simulation_scoops_is_back_in_the_bay_and_one_that_is_destroyed_is_gone()
+    public async Task A_drone_keeps_its_armor_and_hull_damage_through_a_retried_scoop_and_relaunch()
     {
         await using var rig = await Rig.CreateAsync();
         var flying = await FlyingWithADroneAsync(rig);
@@ -598,15 +619,16 @@ public class DroneHostTests
         var retryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var allowCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var attempts = 0;
-        rig.Drones.ReturnToBay = async (owner, ship, drone, system, reserved, token) =>
+        rig.Drones.ReturnToBay = async (owner, ship, drone, system, reserved, condition, token) =>
         {
             if (Interlocked.Increment(ref attempts) == 1)
                 throw new IOException("temporary write failure");
             retryStarted.TrySetResult();
             await allowCommit.Task.WaitAsync(token);
-            return await persist(owner, ship, drone, system, reserved, token);
+            return await persist(owner, ship, drone, system, reserved, condition, token);
         };
-        var ready = new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone);
+        var damage = new SimCondition(0.25, 1, 0, 0.5);
+        var ready = new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone, damage);
         await Task.Run(() => rig.Sim.Say(ready)).WaitAsync(TimeSpan.FromSeconds(5));
         await retryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         rig.Sim.Say(ready);
@@ -620,14 +642,20 @@ public class DroneHostTests
         await Rig.UntilAsync(() => rig.Items.GetAsync(flying.Drone).GetAwaiter().GetResult() is { Flag: CharacterShips.DroneBayFlag });
         var back = (await rig.Items.GetAsync(flying.Drone))!;
         Assert.Equal((flying.Character == back.OwnerId, back.Singleton), (true, true));
+        var stored = (await rig.Modules.ModuleConditionsAsync([flying.Drone]))[flying.Drone];
+        Assert.Equal((damage.Damage, damage.ArmorDamage, 1d), (stored.Damage, stored.ArmorDamage, stored.ShieldCharge));
         await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false).Any(e => e.Name == "OnItemChange"));
         Assert.Contains(Events.Of(flying.Session, clear: false), e => e.Name == "OnItemChange");
 
         // out again, and destroyed: the item is deleted and the client is told it went to the junkyard
         await LaunchAsync(flying);
+        var relaunch = rig.Sim.Heard.OfType<SimLaunchDrone>().Last();
+        Assert.Equal(flying.Drone, relaunch.Ship.ShipId);
+        Assert.Equal(damage with { ShieldCharge = 1, Charge = 1 }, relaunch.Ship.Condition);
         Events.Of(flying.Session);
         rig.Sim.Say(new SimDestroyed(1UL << 62, flying.Drone, 0, [0, 0, 0], [1, 0, 0], 15, 0));
         await Rig.UntilAsync(() => rig.Items.GetAsync(flying.Drone).GetAwaiter().GetResult() is null);
+        Assert.Empty(await rig.Modules.ModuleConditionsAsync([flying.Drone]));
         await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false).Any(e => e.Name == "OnItemChange"));
         Assert.Contains(Events.Of(flying.Session, clear: false), e => e.Name == "OnItemChange");
     }
@@ -659,7 +687,7 @@ public class DroneHostTests
             (command.SessionId, command.Command, command.TargetId, Assert.Single(command.DroneIds)));
         Assert.Equal((flying.System, CharacterShips.InSpaceFlag), ((await rig.Items.GetAsync(flying.Drone))!.LocationId, (await rig.Items.GetAsync(flying.Drone))!.Flag));
 
-        rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone));
+        rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone, SimCondition.Full));
         await Rig.UntilAsync(() => rig.Items.GetAsync(flying.Drone).GetAwaiter().GetResult() is { LocationId: var location, Flag: CharacterShips.DroneBayFlag }
             && location == flying.Session.GetInt("shipid"));
         await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false).Any(e => e.Name == "OnItemChange"));

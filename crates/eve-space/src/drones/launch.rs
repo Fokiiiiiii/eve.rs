@@ -493,7 +493,7 @@ impl Scene {
                     out.extend(self.go_home(session, DEPARTING, now));
                 }
                 DroneCommand::Scoop => {
-                    out.extend(self.request_scoop(session, controller));
+                    out.extend(self.request_scoop(session, controller, now));
                 }
                 DroneCommand::Abandon => out.extend(self.abandon(session, now)),
                 DroneCommand::Assist { character_id } | DroneCommand::Guard { character_id } => {

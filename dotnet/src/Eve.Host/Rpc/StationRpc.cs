@@ -52,7 +52,11 @@ internal sealed partial class CharacterServicesComposition
                 (characterId, structureId, token) => structureDirectoryReadModel.CharacterHasServiceAsync(
                     characterId, structureId, Eve.Structures.StructureServiceIds.Reprocessing, token), solarSystems),
             new Eve.Services.Station.RepairService(source, items, itemTypes, stations, dogma, modules, adjustedPrices, economyWallets, wallets, now, structureStore,
-                (characterId, structureId, token) => structureDirectoryReadModel.CharacterHasSettingAsync(characterId, structureId, 19, token)),
+                (characterId, structureId, token) => structureDirectoryReadModel.CharacterHasSettingAsync(characterId, structureId, 19, token),
+                async (characterId, shipId, token) =>
+                    await ships.LoadAfterTrainingSettledAsync(characterId, token) is { } snapshot && snapshot.Ship.Id == shipId
+                        ? snapshot.World.Attributes(shipId)
+                        : null),
             new Eve.Host.DevIndexManagerRpcService(sovereigntyReadModel.ReadAllDevelopmentIndicesAsync, sovereigntyReadModel.ReadDevelopmentIndicesForSystemAsync),
             new Eve.Host.EjectRpcService(spaceContainers is { } ejectSpace
                 ? (call, sourceId, itemId, cancellationToken) => new ValueTask(

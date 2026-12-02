@@ -1222,7 +1222,7 @@ public sealed record SimPlaceAsteroid(
     IReadOnlyList<double> Position, IReadOnlyList<double> Direction, double Radius, long UnitsRemaining) : SimMessage;
 
 /// <summary>A drone is ready for a bay transaction. The scene removes it only after the host confirms the move.</summary>
-public sealed record SimDroneScooped(ulong SessionId, long DroneId) : SimMessage;
+public sealed record SimDroneScooped(ulong SessionId, long DroneId, SimCondition Condition) : SimMessage;
 
 /// <summary>A drone is let go (abandoned, or its controller left the scene): it is out of the scene and the host decides what becomes of its item.</summary>
 public sealed record SimDroneReleased(ulong SessionId, long DroneId, IReadOnlyList<double> Position) : SimMessage;

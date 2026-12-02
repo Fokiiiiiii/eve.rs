@@ -453,7 +453,7 @@ pub enum Out {
     /// The answer to a question about how far a wreck or can is: metres from the ship's centre to its surface, or `None` when there is no such wreck.
     Measured { session: SessionId, command: u8, distance: Option<f64> },
     /// A drone is in reach and reserved until the host answers its scoop.
-    DroneScooped { session: SessionId, drone_id: i64 },
+    DroneScooped { session: SessionId, drone_id: i64, condition: Condition },
     /// A drone is let go (`Abandon`, or its controller left the scene): it is out of the scene and the host decides what becomes of its item.
     DroneReleased { session: SessionId, drone_id: i64, position: Vec3 },
     /// A fighter squadron came back and landed (within reach of its ship after a recall): the host moves its item into the tube it came from.

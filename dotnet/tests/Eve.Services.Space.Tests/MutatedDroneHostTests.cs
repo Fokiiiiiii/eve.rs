@@ -78,7 +78,7 @@ public class MutatedDroneHostTests
         await LaunchAsync(flying);
         Events.Of(flying.Session);
 
-        rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone));
+        rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone, SimCondition.Full));
         await Rig.UntilAsync(() => rig.Items.GetAsync(flying.Drone).GetAwaiter().GetResult() is { Flag: CharacterShips.DroneBayFlag });
 
         await LaunchAsync(flying);
@@ -93,7 +93,7 @@ public class MutatedDroneHostTests
         await using var rig = await Rig.CreateAsync();
         var flying = await DroneHostTests.FlyingWithADroneAsync(rig, mutatorTypeId: MutatorForDrone);
         await LaunchAsync(flying);
-        rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone));
+        rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone, SimCondition.Full));
         await Rig.UntilAsync(() => rig.Items.GetAsync(flying.Drone).GetAwaiter().GetResult() is { Flag: CharacterShips.DroneBayFlag });
 
         // a host restarted over the same database: new ship and drone services, nothing carried in memory

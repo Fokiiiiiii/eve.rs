@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 111,
-   "hex": "03000000016f00"
+   "version": 112,
+   "hex": "03000000017000"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 111,
+   "version": 112,
    "pollHz": 4,
-   "hex": "07000000026f0004000000"
+   "hex": "0700000002700004000000"
   },
   {
    "name": "read visible ships in a private scene",
@@ -4871,7 +4871,13 @@
    "kind": "DroneScooped",
    "sessionId": "1790646377000015",
    "droneId": "9988400003716",
-   "hex": "11000000274f2c3859955c060084ba089b15090000"
+   "condition": {
+    "damage": 0.25,
+    "armorDamage": 0.5,
+    "shieldCharge": 0.125,
+    "charge": 0.75
+   },
+   "hex": "31000000274f2c3859955c060084ba089b15090000000000000000d03f000000000000e03f000000000000c03f000000000000e83f"
   },
   {
    "name": "a drone let go",

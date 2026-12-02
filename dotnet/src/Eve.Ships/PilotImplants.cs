@@ -9,7 +9,7 @@ namespace Eve.Ships;
 
 /// <summary>
 /// Plugging an implant into the pilot and destroying one (the dogma service's <c>InjectImplant</c> and <c>DestroyImplant</c>). Plugging in moves an implant
-/// from the station hangar or active ship cargo when its slot, skills and clone grade allow it.
+/// from the docked hangar or active ship cargo when its slot, skills and clone grade allow it.
 /// </summary>
 public sealed class PilotImplants(
     NpgsqlDataSource source,
@@ -27,7 +27,7 @@ public sealed class PilotImplants(
     public sealed record Outcome(string? Error, Item? Before = null, Item? After = null, TrainingUpdate? Training = null);
 
     /// <summary>Plugs the implant into the pilot's implant slot.</summary>
-    public async Task<Outcome> InjectAsync(long characterId, long itemId, long? stationId, long? shipId, CancellationToken cancellationToken = default)
+    public async Task<Outcome> InjectAsync(long characterId, long itemId, long? dockedLocationId, long? shipId, CancellationToken cancellationToken = default)
     {
         if (await characters.GetAsync(characterId, cancellationToken) is not { } character)
         {
@@ -37,7 +37,7 @@ public sealed class PilotImplants(
         {
             return new Outcome("ITEM_NOT_OWNED");
         }
-        if (!InPlugInPlace(item, stationId, shipId))
+        if (!InPlugInPlace(item, dockedLocationId, shipId))
         {
             return new Outcome("ITEM_LOCATION_MISMATCH");
         }
@@ -59,7 +59,7 @@ public sealed class PilotImplants(
         {
             return new Outcome("ITEM_NOT_OWNED", Training: rebased);
         }
-        if (!InPlugInPlace(locked, stationId, shipId))
+        if (!InPlugInPlace(locked, dockedLocationId, shipId))
         {
             return new Outcome("ITEM_LOCATION_MISMATCH", Training: rebased);
         }
@@ -67,9 +67,18 @@ public sealed class PilotImplants(
         {
             return new Outcome(raced, Training: rebased);
         }
-        await items.MoveAsync(connection, transaction, itemId, characterId, PilotAugmentations.ImplantFlag, cancellationToken);
+        Item worn;
+        if (!locked.Singleton && locked.Quantity > 1)
+        {
+            worn = await items.MoveStackAsync(connection, transaction, locked, 1, characterId, characterId, PilotAugmentations.ImplantFlag, cancellationToken);
+        }
+        else
+        {
+            await items.MoveAsync(connection, transaction, itemId, characterId, PilotAugmentations.ImplantFlag, cancellationToken);
+            worn = locked with { LocationId = characterId, Flag = PilotAugmentations.ImplantFlag };
+        }
         await transaction.CommitAsync(cancellationToken);
-        return new Outcome(null, locked, await items.GetAsync(itemId, cancellationToken), rebased);
+        return new Outcome(null, locked, worn, rebased);
     }
 
     /// <summary>Destroys an implant the pilot wears.</summary>
@@ -169,8 +178,8 @@ public sealed class PilotImplants(
     private static bool IsWornBy(Item item, long characterId) =>
         item.OwnerId == characterId && item.LocationId == characterId && item.Flag == PilotAugmentations.ImplantFlag;
 
-    private static bool InPlugInPlace(Item item, long? stationId, long? shipId) =>
-        (stationId is { } station && item.LocationId == station && item.Flag == HangarFlag) ||
+    private static bool InPlugInPlace(Item item, long? dockedLocationId, long? shipId) =>
+        (dockedLocationId == item.LocationId && item.Flag == HangarFlag) ||
         (shipId is { } ship && item.LocationId == ship && item.Flag == CargoFlag);
 
     /// <summary>The implant changes of a pilot happen one after the other (the same lock as the ship's changes).</summary>

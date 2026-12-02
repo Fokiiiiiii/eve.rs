@@ -785,6 +785,61 @@ public sealed partial class CharacterHostTests
     }
 
     [PgFact]
+    public async Task Plugging_in_and_destroying_one_implant_preserves_the_rest_of_the_stack()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        await rig.SetSkillLevelAsync(character, 3411, 1);
+        var stack = await PutItemAsync(rig, character, 9941, rig.Station, ItemFlags.Hangar, 2, singleton: false);
+        var sink = new RecordingPacketSink();
+        var session = new ClientSession { CharacterId = character, Sink = sink };
+        session.Set("stationid", new PyInt(rig.Station));
+        var dogma = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("dogmaIM"));
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+
+        await CallAsync(dogma, "InjectImplant", session, new PyLong(stack));
+        var worn = Assert.Single(await items.InLocationAsync(character, character), item => item.Flag == PilotAugmentations.ImplantFlag);
+        Assert.NotEqual(stack, worn.Id);
+        Assert.Equal((9941, 1L), (worn.TypeId, worn.Quantity));
+        var notifications = Notifications(sink);
+        Assert.Equal(["OnItemChange", "OnItemChange", "OnServerImplantsChanged", "OnJumpCloneCacheInvalidated"], notifications.Select(n => n.Name));
+        var remainder = Assert.IsType<PyPackedRow>(notifications[0].Args[0]);
+        Assert.Equal(stack, Integer(remainder.Values[0]));
+        Assert.Equal(1L, Integer(remainder.Values[5]));
+        var previous = Assert.Single(Assert.IsType<PyDict>(notifications[0].Args[1]).Entries);
+        Assert.Equal(new PyInt(9), previous.Key);
+        Assert.Equal(2L, Integer(previous.Value));
+        Assert.Equal(worn.Id, Integer(Assert.IsType<PyPackedRow>(notifications[1].Args[0]).Values[0]));
+
+        await CallAsync(dogma, "DestroyImplant", session, new PyLong(worn.Id));
+        Assert.Null(await items.GetAsync(worn.Id));
+        var spare = Assert.IsType<Item>(await items.GetAsync(stack));
+        Assert.Equal((rig.Station, ItemFlags.Hangar, 1L), (spare.LocationId, spare.Flag, spare.Quantity));
+    }
+
+    [PgFact]
+    public async Task An_implant_in_a_structure_hangar_can_only_be_plugged_in_at_that_structure()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        await rig.SetSkillLevelAsync(character, 3411, 1);
+        const long structure = 1_000_000_000_001;
+        var implant = await GiveItemAsync(rig, character, 9941, structure, ItemFlags.Hangar, singleton: true);
+        var sink = new RecordingPacketSink();
+        var session = new ClientSession { CharacterId = character, Sink = sink };
+        var dogma = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("dogmaIM"));
+        session.Set("structureid", new PyLong(structure + 1));
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => CallAsync(dogma, "InjectImplant", session, new PyLong(implant)));
+        Assert.Equal("That implant is no longer available.", NotifyText(refused));
+        Assert.Empty(Notifications(sink));
+
+        session.Set("structureid", new PyLong(structure));
+        Assert.IsType<PyNone>(await CallAsync(dogma, "InjectImplant", session, new PyLong(implant)));
+        Assert.Equal([9941], await BodyImplantTypesAsync(rig, character));
+        Assert.Equal(["OnItemChange", "OnServerImplantsChanged", "OnJumpCloneCacheInvalidated"], Notifications(sink).Select(n => n.Name));
+    }
+
+    [PgFact]
     public async Task An_Omega_implant_stays_worn_and_active_after_the_account_lapses()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

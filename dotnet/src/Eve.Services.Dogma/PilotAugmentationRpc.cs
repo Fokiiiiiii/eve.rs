@@ -20,11 +20,17 @@ public sealed class PilotAugmentationRpc(
 {
     public async Task InjectImplantAsync(ClientSession session, long characterId, long itemId, CancellationToken cancellationToken)
     {
-        var outcome = await implants.InjectAsync(characterId, itemId, session.GetInt("stationid"), session.GetInt("shipid"), cancellationToken);
+        var outcome = await implants.InjectAsync(characterId, itemId, session.DockedLocationId, session.GetInt("shipid"), cancellationToken);
         Refuse(outcome.Error);
         if (outcome.Before is { } before && outcome.After is { } after)
         {
-            ShipNotifications.SendItemChange(session, new ItemChanged(after, before.LocationId, before.Flag, before.Quantity), RowOf);
+            var split = before.Id != after.Id;
+            if (split)
+            {
+                var remainder = before with { Quantity = before.Quantity - after.Quantity };
+                ShipNotifications.SendItemChange(session, new ItemChanged(remainder, before.LocationId, before.Flag, before.Quantity), RowOf);
+            }
+            ShipNotifications.SendItemChange(session, new ItemChanged(after, before.LocationId, before.Flag, split ? 0 : before.Quantity), RowOf);
         }
         TellImplantsChanged(session);
         await announcer.AnnounceLearningChangedAsync(characterId, outcome.Training);

@@ -43,7 +43,8 @@ public sealed class PersistenceMailSendHostAdapter(
     Func<Eve.Services.Core.MailSendRequest, Eve.Services.ClientSession, CancellationToken, Task<PersistenceMailSendRecipients?>> resolveRecipientsAsync,
     Func<long> nowUnixMs,
     Action<long, Eve.Marshal.PyValue[]> sendNotification,
-    Action<long, Eve.Marshal.PyValue[], Eve.Services.ClientSession>? sendMailSentNotification = null)
+    Action<long, Eve.Marshal.PyValue[], Eve.Services.ClientSession>? sendMailSentNotification = null,
+    Action<string, IReadOnlyDictionary<string, JsonNode>>? writeObjectFields = null)
 {
     private readonly SemaphoreSlim _sendGate = new(1, 1);
 
@@ -77,10 +78,18 @@ public sealed class PersistenceMailSendHostAdapter(
             null, null, request.SaveSenderCopy), session, cancellationToken);
     }
 
-    public async Task<long?> SendAsync(
+    public Task<long?> SendAsync(
         Eve.Services.Core.MailSendRequest request,
         Eve.Services.ClientSession session,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) => SendCoreAsync(request, session, cancellationToken, null);
+
+    internal Task<long?> JoinWithWelcomeAsync(long listId, JsonObject joinedList, long memberId, string title, string body,
+        ClientSession session, CancellationToken token) =>
+        SendCoreAsync(new MailSendRequest(memberId, [], listId, null, title, body, null, null,
+            SaveSenderCopy: false, MailingListWelcomeRecipientId: memberId), session, token, joinedList);
+
+    private async Task<long?> SendCoreAsync(MailSendRequest request, ClientSession session,
+        CancellationToken cancellationToken, JsonObject? joinedList)
     {
         var gmChatPoke = IsGmChatPoke(request, session);
         if (request.SenderCharacterId <= 0 || session.CharacterId != request.SenderCharacterId && !gmChatPoke)
@@ -89,14 +98,17 @@ public sealed class PersistenceMailSendHostAdapter(
         await _sendGate.WaitAsync(cancellationToken);
         try
         {
-            var recipients = await resolveRecipientsAsync(request, session, cancellationToken);
+            var recipients = joinedList is null
+                ? await resolveRecipientsAsync(request, session, cancellationToken)
+                : new PersistenceMailSendRecipients([request.SenderCharacterId], Text(joinedList["displayName"]), 0,
+                    new Dictionary<long, int> { [request.SenderCharacterId] = 0 });
             if (recipients is null)
                 return null;
 
             var mailState = readCacheTable("mail");
             var messages = mailState["messages"] as JsonObject ?? new JsonObject();
             var mailboxes = mailState["mailboxes"] as JsonObject ?? new JsonObject();
-            var messageId = ReserveMailId(mailState);
+            var messageId = joinedList is null ? ReserveMailId(mailState) : NextMailId(mailState);
             var sentFiletime = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
             var messageKey = Key(messageId);
             var directRecipients = request.CharacterRecipientIds.Distinct().ToArray();
@@ -128,7 +140,7 @@ public sealed class PersistenceMailSendHostAdapter(
             };
 
             var statuses = new Dictionary<(long CharacterId, long MessageId), JsonObject>();
-            foreach (var recipientId in recipients.CharacterIds.Distinct().Where(id => id != mailSenderId))
+            foreach (var recipientId in recipients.CharacterIds.Distinct().Where(id => joinedList is not null || id != mailSenderId))
             {
                 statuses[(recipientId, messageId)] = new JsonObject
                 {
@@ -166,32 +178,48 @@ public sealed class PersistenceMailSendHostAdapter(
                 statuses[(request.SenderCharacterId, sourceId)] = updated;
             }
 
-            RequireWrite("mail", $"/messages/{messageKey}", message);
-            foreach (var ((characterId, statusMessageId), status) in statuses)
-                RequireWrite("mail", $"/mailboxes/{Key(characterId)}/statuses/{Key(statusMessageId)}", status);
-
-            await FlushUntilVisibleAsync("mail", persisted =>
+            if (joinedList is not null)
             {
-                var persistedMessages = persisted["messages"] as JsonObject;
-                if (persistedMessages?[messageKey] is not JsonObject savedMessage ||
-                    Number(savedMessage["senderID"]) != mailSenderId ||
-                    !string.Equals(Text(savedMessage["title"]), request.Title, StringComparison.Ordinal) ||
-                    !string.Equals(Text(savedMessage["body"]), request.Body, StringComparison.Ordinal))
-                    return false;
-
-                var persistedMailboxes = persisted["mailboxes"] as JsonObject;
-                foreach (var ((characterId, statusMessageId), expected) in statuses)
+                var save = writeObjectFields ?? throw new InvalidOperationException("Atomic mail storage is required.");
+                var member = request.SenderCharacterId;
+                save("mail", new Dictionary<string, JsonNode>
                 {
-                    var actual = (persistedMailboxes?[Key(characterId)] as JsonObject)?["statuses"] is JsonObject rows
-                        ? rows[Key(statusMessageId)] as JsonObject
-                        : null;
-                    if (actual is null ||
-                        Number(actual["statusMask"]) != Number(expected["statusMask"]) ||
-                        Number(actual["labelMask"]) != Number(expected["labelMask"]))
+                    ["/_meta/nextMessageID"] = JsonValue.Create(checked(messageId + 1)),
+                    [$"/mailingLists/{Key(mailSenderId)}"] = joinedList,
+                    [$"/messages/{messageKey}"] = message,
+                    [$"/mailboxes/{Key(member)}/statuses/{messageKey}"] = statuses[(member, messageId)],
+                });
+                await flushTableAsync("mail", cancellationToken);
+            }
+            else
+            {
+                RequireWrite("mail", $"/messages/{messageKey}", message);
+                foreach (var ((characterId, statusMessageId), status) in statuses)
+                    RequireWrite("mail", $"/mailboxes/{Key(characterId)}/statuses/{Key(statusMessageId)}", status);
+
+                await FlushUntilVisibleAsync("mail", persisted =>
+                {
+                    var persistedMessages = persisted["messages"] as JsonObject;
+                    if (persistedMessages?[messageKey] is not JsonObject savedMessage ||
+                        Number(savedMessage["senderID"]) != mailSenderId ||
+                        !string.Equals(Text(savedMessage["title"]), request.Title, StringComparison.Ordinal) ||
+                        !string.Equals(Text(savedMessage["body"]), request.Body, StringComparison.Ordinal))
                         return false;
-                }
-                return true;
-            }, cancellationToken);
+
+                    var persistedMailboxes = persisted["mailboxes"] as JsonObject;
+                    foreach (var ((characterId, statusMessageId), expected) in statuses)
+                    {
+                        var actual = (persistedMailboxes?[Key(characterId)] as JsonObject)?["statuses"] is JsonObject rows
+                            ? rows[Key(statusMessageId)] as JsonObject
+                            : null;
+                        if (actual is null ||
+                            Number(actual["statusMask"]) != Number(expected["statusMask"]) ||
+                            Number(actual["labelMask"]) != Number(expected["labelMask"]))
+                            return false;
+                    }
+                    return true;
+                }, cancellationToken);
+            }
 
             foreach (var recipientId in recipients.CharacterIds.Distinct())
                 if (statuses.TryGetValue((recipientId, messageId), out var recipientStatus))
@@ -733,12 +761,12 @@ public sealed class PersistenceMailSendHostAdapter(
 
     private long ReserveMailId(JsonObject mail)
     {
-        var id = NextStoredMailId(mail);
-        if (id <= 0)
-            id = NextExistingMailId(mail);
+        var id = NextMailId(mail);
         RequireWrite("mail", "/_meta/nextMessageID", checked(id + 1));
         return id;
     }
+
+    private static long NextMailId(JsonObject mail) => NextStoredMailId(mail) is > 0 and var id ? id : NextExistingMailId(mail);
 
     private static long NextStoredMailId(JsonObject mail) => Number((mail["_meta"] as JsonObject)?["nextMessageID"]);
 

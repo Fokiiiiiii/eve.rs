@@ -243,20 +243,67 @@ public sealed class LocalChatGatewayTests
     }
 
     [Fact]
-    public async Task Broadcast_enforces_a_shared_per_system_flood_limit()
+    public async Task Only_moderators_can_mute_local_speech_until_expiry_in_their_system()
     {
         var sessions = new ConnectedSessions();
-        sessions.Add(Session(1001, 2001, 30_000_001, 0));
-        sessions.Add(Session(1002, 2002, 30_000_001, 0));
-        var gateway = new LocalChatGateway(sessions, new NoticeHub()).Handlers();
+        var member = Session(1001, 0, 30_000_001, 0);
+        sessions.Add(member);
+        sessions.Add(Session(1002, 0, 30_000_001, GameMasterRoles.Gml));
+        var mutes = new Dictionary<(string, long), long>();
+        long now = 5000;
+        var gateway = new LocalChatGateway(sessions, new NoticeHub(), () => now,
+            (room, id) => mutes.TryGetValue((room, id), out var expiry) ? expiry : null,
+            (room, id, actor, until, reason, _) =>
+            {
+                Assert.Equal(1002, actor);
+                Assert.Equal("test reason", reason);
+                mutes[(room, id)] = until;
+                return Task.CompletedTask;
+            }).Handlers();
+        const string mute = Prefix + "admin.MuteRequest";
+        var target = new ProtoWriter();
+        target.Uint(1, 1001);
+        var duration = new ProtoWriter();
+        duration.Uint(1, 60);
+        var command = new ProtoWriter();
+        command.Message(1, target.ToArray());
+        command.Message(2, duration.ToArray());
+        command.String(3, "test reason");
+        Assert.Equal(403U, (await gateway[mute](Request(mute, 1001, command.ToArray()), default)).StatusCode);
+        Assert.Empty(mutes);
+        Assert.Equal(200U, (await gateway[mute](Request(mute, 1002, command.ToArray()), default)).StatusCode);
+        var body = new ProtoWriter();
+        body.String(1, "message");
+        Task<GatewayAnswer> Send() => gateway[BroadcastRequest](Request(BroadcastRequest, 1001, body.ToArray()), default);
+        Assert.Equal(403U, (await Send()).StatusCode);
+        member.Set("solarsystemid2", new PyLong(30_000_002));
+        Assert.Equal(200U, (await Send()).StatusCode);
+        member.Set("solarsystemid2", new PyLong(30_000_001));
+        now += 60_000;
+        Assert.Equal(200U, (await Send()).StatusCode);
+    }
+
+    [Fact]
+    public async Task Local_delivers_one_message_from_each_of_31_speakers()
+    {
+        var sessions = new ConnectedSessions();
+        foreach (var id in Enumerable.Range(1001, 31))
+            sessions.Add(Session(id, 2001, 30_000_001, 0));
+        var notices = new NoticeHub();
+        var gateway = new LocalChatGateway(sessions, notices, () => 1000).Handlers();
+        var listener = notices.Subscribe(9001);
+        listener.Character = 1001;
         var body = new ProtoWriter();
         body.String(1, "hello");
 
-        for (var i = 0; i < 3; i++)
-            Assert.Equal(200U, (await gateway[BroadcastRequest](Request(BroadcastRequest, 1001, body.ToArray()), CancellationToken.None)).StatusCode);
-        for (var i = 0; i < 3; i++)
-            Assert.Equal(200U, (await gateway[BroadcastRequest](Request(BroadcastRequest, 1002, body.ToArray()), CancellationToken.None)).StatusCode);
-        Assert.Equal(429U, (await gateway[BroadcastRequest](Request(BroadcastRequest, 1001, body.ToArray()), CancellationToken.None)).StatusCode);
+        foreach (var id in Enumerable.Range(1001, 31))
+        {
+            Assert.Equal(200U, (await gateway[BroadcastRequest](Request(BroadcastRequest, id, body.ToArray()), CancellationToken.None)).StatusCode);
+            Assert.True(listener.Frames.Reader.TryRead(out var frame));
+            var notice = await ReadNoticeAsync(new MemoryStream(frame));
+            Assert.Equal(MessageNotice, notice.Type);
+            Assert.Equal(id, IdentifierValue(ProtoReader.Fields(notice.Payload).Single(field => field.Number == 1).Bytes));
+        }
     }
 
     [Fact]

@@ -12,6 +12,31 @@ namespace Eve.Host.Tests;
 
 public sealed partial class CharacterHostTests
 {
+    [Fact]
+    public async Task Welcome_join_submits_membership_message_inbox_and_next_id_to_one_atomic_write()
+    {
+        var writes = 0;
+        var adapter = new PersistenceMailSendHostAdapter(_ => new JsonObject(),
+            (_, _, _) => throw new InvalidOperationException("Unexpected separate write"),
+            (_, _) => throw new InvalidOperationException("Cannot flush a failed write"),
+            (_, _) => throw new NotSupportedException(), (_, _, _) => throw new NotSupportedException(),
+            () => 0, (_, _) => throw new InvalidOperationException("Unexpected notification"),
+            writeObjectFields: (table, fields) =>
+            {
+                writes++;
+                Assert.Equal("mail", table);
+                Assert.Equal(2L, fields["/_meta/nextMessageID"].GetValue<long>());
+                Assert.Equal(1, fields["/mailingLists/500"]["members"]!["42"]!.GetValue<int>());
+                Assert.Equal("Body", fields["/messages/1"]["body"]!.GetValue<string>());
+                Assert.Equal(32, fields["/mailboxes/42/statuses/1"]["statusMask"]!.GetValue<long>());
+                throw new IOException("Simulated storage failure");
+            });
+        await Assert.ThrowsAsync<IOException>(() => adapter.JoinWithWelcomeAsync(500,
+            new JsonObject { ["displayName"] = "List", ["members"] = new JsonObject { ["42"] = 1 } },
+            42, "Subject", "Body", new ClientSession { CharacterId = 42 }, default));
+        Assert.Equal(1, writes);
+    }
+
     [PgFact]
     public async Task Body_lookup_checks_the_receiving_mailbox_and_persists_its_read_bit()
     {

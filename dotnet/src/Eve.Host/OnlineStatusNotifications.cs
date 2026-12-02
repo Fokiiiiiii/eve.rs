@@ -8,7 +8,7 @@ namespace Eve.Host;
 internal sealed class OnlineStatusNotifications : IAsyncDisposable
 {
     private abstract record Work;
-    private sealed record Changed(long CharacterId, bool Online, IReadOnlyList<(long CharacterId, ClientSession Session)> Recipients) : Work;
+    private sealed record Changed(long CharacterId, bool Online, IReadOnlyList<(long CharacterId, ClientSession Session)> Recipients, bool RemovedWatch = false) : Work;
     private sealed record Barrier(TaskCompletionSource Completion) : Work;
     private sealed record Retry : Work;
 
@@ -36,6 +36,12 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
     public void Enqueue(long characterId, bool online, IReadOnlyList<(long CharacterId, ClientSession Session)> recipients) =>
         _queue.Writer.TryWrite(new Changed(characterId, online, recipients));
 
+    internal void WatchRemoved(long owner, long observer)
+    {
+        if (owner != observer && _currentSession(observer) is { } session)
+            _queue.Writer.TryWrite(new Changed(owner, false, [(observer, session)], RemovedWatch: true));
+    }
+
     internal async Task FlushAsync()
     {
         var barrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,7 +57,7 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
 
     private async Task RunAsync()
     {
-        var pending = new Dictionary<long, Changed>();
+        var pending = new Dictionary<(long Owner, long Observer), Changed>();
         using var timer = new Timer(_ => _queue.Writer.TryWrite(new Retry()));
         var retryScheduled = false;
         await foreach (var work in _queue.Reader.ReadAllAsync())
@@ -60,7 +66,7 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
             {
                 if (work is Changed changed)
                 {
-                    pending.Remove(changed.CharacterId);
+                    pending.Remove(Key(changed));
                     await DeliverAsync(changed, reconcile: false);
                 }
                 else if (work is Retry)
@@ -68,7 +74,7 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
                     retryScheduled = false;
                     foreach (var change in pending.Values.ToArray())
                     {
-                        pending.Remove(change.CharacterId);
+                        pending.Remove(Key(change));
                         await DeliverAsync(change, reconcile: true);
                     }
                 }
@@ -91,8 +97,10 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
         async Task DeliverAsync(Changed change, bool reconcile)
         {
             if (await NotifyAsync(change, reconcile) is { } failed)
-                pending[change.CharacterId] = failed;
+                pending[Key(change)] = failed;
         }
+        static (long, long) Key(Changed change) =>
+            (change.CharacterId, change.RemovedWatch ? change.Recipients[0].CharacterId : 0);
     }
 
     private async Task<Changed?> NotifyAsync(Changed change, bool reconcile)
@@ -121,7 +129,8 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
         {
             try
             {
-                if (!targetWatchlist.Contains(observerId) ||
+                var expectsWatch = !change.RemovedWatch;
+                if (targetWatchlist.Contains(observerId) != expectsWatch ||
                     !(await _readWatchlist(observerId, CancellationToken.None)).Contains(change.CharacterId) ||
                     !IsCurrent(observerId, session))
                     continue;
@@ -134,7 +143,7 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
             }
             try
             {
-                var online = reconcile ? _currentSession(change.CharacterId) is not null : change.Online;
+                var online = !change.RemovedWatch && (reconcile ? _currentSession(change.CharacterId) is not null : change.Online);
                 session.SendNotification(
                     online ? "OnContactLoggedOn" : "OnContactLoggedOff",
                     "clientID",

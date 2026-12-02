@@ -1304,6 +1304,24 @@ public partial class HostServerTests : IAsyncLifetime
 
 
     [Fact]
+    public async Task Personal_contact_and_note_reads_request_only_the_selected_paths()
+    {
+        var paths = new List<(string, string)>();
+        var model = new PersistenceCharMgrReadModel((_, _) => throw new InvalidOperationException("Unexpected table scan"),
+            (_, _, _, _) => throw new NotSupportedException(), (_, _) => throw new NotSupportedException(),
+            (_, _, _) => throw new NotSupportedException(), readPaths: (table, requested) =>
+            {
+                paths.AddRange(requested.Select(path => (table, path)));
+                return requested.Select(path => path.EndsWith("/4", StringComparison.Ordinal)
+                    ? System.Text.Json.Nodes.JsonNode.Parse("""{"label":"Entry","note":"Body"}""") : null).ToArray();
+            });
+        Assert.Equal(new CharMgrOwnerNote(4, "Entry", "Body"), await model.ReadOwnerNoteAsync(1001, 4, default));
+        Assert.Empty((await model.ReadContactListAsync(1001, default)).Contacts);
+        Assert.Equal(new[] { ("characterNotes", "/characters/1001/notes/4"),
+            ("characters", "/1001/personalContacts"), ("characters", "/1001/blockedOwners") }, paths);
+    }
+
+    [Fact]
     public async Task Character_personal_rpc_writes_use_the_existing_owner_scoped_tables()
     {
         var tables = new Dictionary<string, System.Text.Json.Nodes.JsonObject>

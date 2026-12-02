@@ -67,7 +67,9 @@ public sealed partial class CharMgrService(
     Func<long, long, int, long, string, CancellationToken, ValueTask>? writeContactNotification = null,
     Func<long, CancellationToken, ValueTask<Character?>>? readCharacterById = null,
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<Character>>>? readCharactersByIds = null,
-    Func<Character, CancellationToken, ValueTask<long?>>? readMilitiaFactionId = null)
+    Func<Character, CancellationToken, ValueTask<long?>>? readMilitiaFactionId = null,
+    Func<long, CancellationToken, ValueTask<CharMgrPersonalData>>? readContactList = null,
+    Func<long, long, CancellationToken, ValueTask<CharMgrOwnerNote?>>? readOwnerNote = null)
 {
     private const int MaxOrganizationInfoCharacterIds = 500;
     private const int MaxBulkContactOwnerIds = 500;
@@ -703,7 +705,8 @@ public sealed partial class CharMgrService(
 
     public async ValueTask<PyValue> GetContactList(ServiceCall call)
     {
-        var data = await ReadPersonalDataAsync(call);
+        var data = readContactList is not null && call.Session.CharacterId is > 0 and var owner
+            ? await readContactList(owner, call.Cancellation) : await ReadPersonalDataAsync(call);
         var addresses = data.Contacts
             .Where(contact => contact.ContactId > 0)
             .OrderBy(contact => contact.ContactId)
@@ -873,8 +876,9 @@ public sealed partial class CharMgrService(
     public async ValueTask<PyValue> GetOwnerNote(ServiceCall call)
     {
         var noteId = IdOf(call.Arg(0)) ?? 0;
-        var data = await ReadPersonalDataAsync(call);
-        var note = data.OwnerNotes.FirstOrDefault(entry => entry.NoteId == noteId);
+        var note = readOwnerNote is not null && call.Session.CharacterId is > 0 and var owner
+            ? await readOwnerNote(owner, noteId, call.Cancellation)
+            : (await ReadPersonalDataAsync(call)).OwnerNotes.FirstOrDefault(entry => entry.NoteId == noteId);
 
         return new PyList([Py.KeyVal(
             ("noteID", new PyInt(noteId)),

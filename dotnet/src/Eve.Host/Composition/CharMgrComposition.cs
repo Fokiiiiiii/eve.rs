@@ -40,18 +40,14 @@ internal sealed partial class CharacterServicesComposition
     private Task CharMgrReadModel()
     {
         charMgrReadModel = new PersistenceCharMgrReadModel(
-            (table, cancellationToken) =>
-            {
-                var cached = mailCache.Read(table);
-                return cached.Success && cached.Data is System.Text.Json.Nodes.JsonObject row
-                    ? Task.FromResult(row)
-                    : ReadGameStoreTableAsync(table, cancellationToken);
-            },
+            ReadGameStoreTableAsync,
             ReadRecentShipKillmailPageAsync,
             ReadCharacterDescriptionAsync,
             WriteCharacterDescriptionAsync,
             (table, path, data) => mailCache.Write(table, path, data),
-            (table, path) => mailCache.Remove(table, path));
+            (table, path) => mailCache.Remove(table, path),
+            (table, paths) => mailCache.IsLoaded(table) ? mailCache.ReadMany(table, paths) : null,
+            (owner, observer) => onlineStatusNotifications?.WatchRemoved(owner, observer));
         return Task.CompletedTask;
     }
 }

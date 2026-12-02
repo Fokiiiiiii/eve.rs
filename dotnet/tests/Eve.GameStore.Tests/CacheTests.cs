@@ -55,6 +55,34 @@ public class CacheTests
     private static async Task<string> Stored(PgScope pg, string table) => Fixtures.Canon(await pg.Store.LoadTableAsync(table));
 
     [PgFact]
+    public async Task A_journaled_welcome_join_recovers_membership_and_inbox_together()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        await using var h = await Harness.StartAsync(pg);
+        await h.Cache.LoadAsync("mail");
+        h.Cache.WriteObjectFields("mail", new Dictionary<string, JsonNode>
+        {
+            ["/mailingLists/10/members/42"] = J("1"),
+            ["/messages/7"] = J("""{"body":"Welcome"}"""),
+            ["/mailboxes/42/statuses/7"] = J("""{"statusMask":32}"""),
+        });
+        pg.Store.AfterEnqueueCommitAsync = (_, _) => throw new IOException("Interrupted after journal commit");
+        await Assert.ThrowsAsync<IOException>(() => h.Cache.FlushTableAsync("mail"));
+        pg.Store.AfterEnqueueCommitAsync = null;
+        Assert.Single(await pg.Store.ListOperationsAsync(h.Session!.Fence));
+        var before = await pg.Store.LoadTableAsync("mail");
+        Assert.Null(before["mailingLists"]?["10"]);
+        Assert.Null(before["messages"]?["7"]);
+        Assert.Null(before["mailboxes"]?["42"]);
+        await h.Cache.FlushTableAndWaitAsync("mail");
+        var saved = await pg.Store.LoadTableAsync("mail");
+        Assert.Equal(1, (int)saved["mailingLists"]!["10"]!["members"]!["42"]!);
+        Assert.Equal("Welcome", (string?)saved["messages"]!["7"]!["body"]);
+        Assert.Equal(32, (int)saved["mailboxes"]!["42"]!["statuses"]!["7"]!["statusMask"]!);
+        Assert.Empty(await pg.Store.ListAllOperationsAsync());
+    }
+
+    [PgFact]
     public async Task Writes_are_readable_at_once_and_persist_on_flush()
     {
         await using var pg = await PgScope.CreateAsync();

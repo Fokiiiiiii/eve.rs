@@ -5,7 +5,7 @@ namespace Eve.Host.Xmpp;
 
 public sealed partial class XmppChatHub
 {
-    private readonly Dictionary<(string Room, XmppLink Invitee, long InviterId), XmppLink> _pendingRoomInvites = [];
+    private readonly Dictionary<(string Room, XmppLink Invitee, long InviterId), (XmppLink Inviter, long? HistoryStart)> _pendingRoomInvites = [];
 
     private bool HasPrivateRoomAccess(ClientSession? session, string room)
     {
@@ -19,15 +19,21 @@ public sealed partial class XmppChatHub
                 && _pendingRoomInvites.Keys.Any(key => key.Room == room && ReferenceEquals(key.Invitee, link));
     }
 
-    private void AcceptRoomInvite(string room, XmppLink invitee)
+    private long? AcceptRoomInvite(string room, XmppLink invitee)
     {
         if (_pendingRoomInvites.Count == 0)
-            return;
-        if (TryPrivateRoomMembers(room, out var first, out var second)
+            return null;
+        long? start = null;
+        foreach (var key in _pendingRoomInvites.Keys.Where(key => key.Room == room && ReferenceEquals(key.Invitee, invitee)).ToArray())
+        {
+            if (_pendingRoomInvites.Remove(key, out var invite) && invite.HistoryStart is { } sequence
+                && (start is null || sequence < start))
+                start = sequence;
+        }
+        if (start is not null && TryPrivateRoomMembers(room, out var first, out var second)
             && invitee.CharacterId != first && invitee.CharacterId != second)
             GetRoomHistory(room, DateTimeOffset.UtcNow).PrivateParticipants.Add(invitee.CharacterId);
-        foreach (var key in _pendingRoomInvites.Keys.Where(key => key.Room == room && ReferenceEquals(key.Invitee, invitee)).ToArray())
-            _pendingRoomInvites.Remove(key);
+        return start;
     }
 
     internal async ValueTask<string?> RoomInviteRefusalAsync(XmppLink inviter, string room, long targetCharacterId,
@@ -82,7 +88,9 @@ public sealed partial class XmppChatHub
             if (!CanSendRoomInvite(inviter, room, SessionOf(inviter.CharacterId))
                 || !ReferenceEquals(_linkByCharacter.GetValueOrDefault(targetCharacterId), invitee))
                 return "room invitation could no longer be delivered";
-            _pendingRoomInvites[(room, invitee, inviter.CharacterId)] = inviter;
+            var key = (room, invitee, inviter.CharacterId);
+            _pendingRoomInvites.TryAdd(key, (inviter,
+                privateRoom && !_occupants.ContainsKey((room, targetCharacterId)) ? _messageSequence : null));
             SendInviteStanza(room, invitee, inviter.CharacterId, "invite", reason);
         }
         return null;
@@ -98,15 +106,15 @@ public sealed partial class XmppChatHub
             return;
         lock (_gate)
             if (ReferenceEquals(_linkByCharacter.GetValueOrDefault(invitee.CharacterId), invitee)
-                && _pendingRoomInvites.Remove((room, invitee, inviterId), out var inviter)
-                && ReferenceEquals(_linkByCharacter.GetValueOrDefault(inviterId), inviter))
-                SendInviteStanza(room, inviter, invitee.CharacterId, "decline", reason);
+                && _pendingRoomInvites.Remove((room, invitee, inviterId), out var invite)
+                && ReferenceEquals(_linkByCharacter.GetValueOrDefault(inviterId), invite.Inviter))
+                SendInviteStanza(room, invite.Inviter, invitee.CharacterId, "decline", reason);
     }
 
     private void ForgetRoomInvites(XmppLink link)
     {
-        foreach (var (key, inviter) in _pendingRoomInvites)
-            if (ReferenceEquals(key.Invitee, link) || ReferenceEquals(inviter, link))
+        foreach (var (key, invite) in _pendingRoomInvites)
+            if (ReferenceEquals(key.Invitee, link) || ReferenceEquals(invite.Inviter, link))
                 _pendingRoomInvites.Remove(key);
     }
 

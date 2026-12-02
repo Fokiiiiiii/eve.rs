@@ -199,6 +199,7 @@ internal static class HostComposition
                 hangarAccess: HostInventoryServiceFactory.HangarAccessOf(contractCorporations));
             contractWriteModel = contractWriter;
             legacy = await LegacyGameStoreComposition.OpenAsync(source, foundations.Events);
+            var chatState = legacy.Cache;
             var notices = new PublicGateway.NoticeHub();
             Eve.FactionWarfare.FwService? factionWarfare = null;
             PublicGateway.SovHubGateway? sovHubGateway = null;
@@ -369,7 +370,20 @@ internal static class HostComposition
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.TitleGateway.Handlers(titleStore, titles, notices))
                 gateway[name] = handler;
-            var localChat = new PublicGateway.LocalChatGateway(connected, notices);
+            static string MutePath(string room, long id) => $"/channels/{room}/mutedCharacters/{id}";
+            var localChat = new PublicGateway.LocalChatGateway(connected, notices, clock,
+                (room, id) => chatState.Read("chatState", MutePath(room, id) + "/untilMs").Data?.GetValue<long>(),
+                async (room, id, actor, until, reason, token) =>
+                {
+                    var row = new JsonObject
+                    {
+                        ["characterID"] = id, ["byCharacterID"] = actor, ["untilMs"] = until,
+                        ["reason"] = reason, ["createdAtMs"] = clock(),
+                    };
+                    var write = chatState.Write("chatState", MutePath(room, id), row);
+                    if (!write.Success) throw new InvalidOperationException(write.ErrorMsg);
+                    await chatState.FlushTableAndWaitAsync("chatState", token);
+                });
             foreach (var (name, handler) in localChat.Handlers())
                 gateway[name] = handler;
             gateway["eve_public.plex.vault.api.BalanceRequest"] = PublicGateway.ClientReadGateway.PlexBalance(async (account, token) =>

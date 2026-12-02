@@ -36,6 +36,7 @@ internal sealed record XmppPlayerChannel(
     bool AllowInvites)
 {
     public string RoomName => $"player_{Id.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+    public string Subject { get; init; } = "";
 
     public bool IsOwner(long characterId) => OwnerCharacterId == characterId || OwnerCharacterIds.Contains(characterId);
 
@@ -57,7 +58,7 @@ internal sealed record XmppPlayerChannel(
 internal sealed class XmppPlayerChannelStore
 {
     public const int MaxDisplayNameBytes = 128;
-    private const string ChannelColumns = "channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default,allow_invites";
+    private const string ChannelColumns = "channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default,allow_invites,subject";
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
     private readonly object _gate = new();
@@ -84,6 +85,7 @@ internal sealed class XmppPlayerChannelStore
         // Older clients set members-only and disable member invites together.
         await using (var invitePolicy = source.CreateCommand($"""
             ALTER TABLE {schema}.player_channels ADD COLUMN IF NOT EXISTS allow_invites boolean;
+            ALTER TABLE {schema}.player_channels ADD COLUMN IF NOT EXISTS subject text NOT NULL DEFAULT '';
             UPDATE {schema}.player_channels SET allow_invites = NOT members_only WHERE allow_invites IS NULL;
             ALTER TABLE {schema}.player_channels ALTER COLUMN allow_invites SET DEFAULT true, ALTER COLUMN allow_invites SET NOT NULL;
             """))
@@ -137,6 +139,22 @@ internal sealed class XmppPlayerChannelStore
         lock (_gate)
             _channels.Add(channel.RoomName, channel);
         return channel;
+    }
+
+    public async Task<bool> SetSubjectAsync(string roomName, long actor, string subject, CancellationToken cancellationToken)
+    {
+        if (!TryId(roomName, out var id)) return false;
+        await using var command = _source.CreateCommand($"UPDATE {_schema}.player_channels SET subject=$3 WHERE channel_id=$1 AND (owner_character_id=$2 OR $2=ANY(owner_character_ids) OR $2=ANY(admin_character_ids))");
+        command.Parameters.AddWithValue(id);
+        command.Parameters.AddWithValue(actor);
+        command.Parameters.AddWithValue(subject);
+        if (await command.ExecuteNonQueryAsync(cancellationToken) != 1) return false;
+        lock (_gate)
+        {
+            if (!_channels.TryGetValue(roomName, out var channel)) return false;
+            _channels[roomName] = channel with { Subject = subject };
+        }
+        return true;
     }
 
     public async Task<bool> SetOwnerAsync(string roomName, long ownerCharacterId, CancellationToken cancellationToken = default)
@@ -232,7 +250,7 @@ internal sealed class XmppPlayerChannelStore
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         lock (_gate)
         {
-            _channels[roomName] = channel;
+            CacheAffiliationChange(roomName, channel);
             if (restriction is not null) _restrictions[(id, characterId, "ban")] = restriction;
             else _restrictions.Remove((id, characterId, "ban"));
         }
@@ -272,7 +290,7 @@ internal sealed class XmppPlayerChannelStore
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return null;
         var channel = ReadChannel(reader);
-        lock (_gate) _channels[roomName] = channel;
+        lock (_gate) CacheAffiliationChange(roomName, channel);
         return channel;
     }
 
@@ -313,7 +331,7 @@ internal sealed class XmppPlayerChannelStore
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         lock (_gate)
         {
-            _channels[roomName] = channel;
+            CacheAffiliationChange(roomName, channel);
             if (restriction is not null) _restrictions[(id, characterId, "mute")] = restriction;
             else _restrictions.Remove((id, characterId, "mute"));
         }
@@ -634,6 +652,13 @@ internal sealed class XmppPlayerChannelStore
             .OrderBy(channel => channel.Id).ToArray();
     }
 
+    // A role update that committed earlier can finish after a newer subject change.
+    private void CacheAffiliationChange(string roomName, XmppPlayerChannel changed)
+    {
+        if (_channels.TryGetValue(roomName, out var current))
+            _channels[roomName] = changed with { Subject = current.Subject };
+    }
+
     private XmppPlayerChannel WithActiveRestrictions(XmppPlayerChannel channel)
     {
         var nowUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -656,7 +681,7 @@ internal sealed class XmppPlayerChannelStore
         reader.GetFieldValue<long[]>(9).ToHashSet(), reader.GetFieldValue<long[]>(10).ToHashSet(),
         reader.GetFieldValue<long[]>(11).ToHashSet(), new HashSet<long>(), new HashSet<long>(),
         reader.GetString(12), reader.GetString(13), reader.GetBoolean(14), reader.GetBoolean(15), reader.GetBoolean(16),
-        reader.GetBoolean(17));
+        reader.GetBoolean(17)) { Subject = reader.GetString(18) };
 
     private static bool TryId(string roomName, out long id)
     {

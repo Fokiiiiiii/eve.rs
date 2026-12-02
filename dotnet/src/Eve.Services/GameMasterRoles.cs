@@ -11,6 +11,7 @@ public static class GameMasterRoles
     public const long PinkChat = 1L << 6;      // ROLE_PINKCHAT
     public const long ChatAdministrator = 1L << 21; // ROLE_CHTADMINISTRATOR
     public const long Centurion = 1L << 11;    // ROLE_CENTURION
+    public const long WorldMod = 1L << 12;    // ROLE_WORLDMOD
     public const long ChtInvisible = 1L << 20; // ROLE_CHTINVISIBLE
     public const long Legioneer = 1L << 18;    // ROLE_LEGIONEER
     public const long Gms = 1L << 38;          // ROLE_GMS

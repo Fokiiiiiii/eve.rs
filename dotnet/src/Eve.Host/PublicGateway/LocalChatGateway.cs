@@ -25,6 +25,7 @@ internal sealed class LocalChatGateway
     private const string GetMembersResponse = Prefix + "GetMembershipListResponse";
     private const string BroadcastRequest = Prefix + "BroadcastMessageRequest";
     private const string BroadcastResponse = Prefix + "BroadcastMessageResponse";
+    private const string MuteResponse = Prefix + "admin.MuteResponse";
     private const string MembershipNotice = Prefix + "MembershipListNotice";
     private const string JoinNotice = Prefix + "JoinNotice";
     private const string LeaveNotice = Prefix + "LeaveNotice";
@@ -38,6 +39,9 @@ internal sealed class LocalChatGateway
 
     private readonly ConnectedSessions _sessions;
     private readonly NoticeHub _notices;
+    private readonly Func<long> _nowMs;
+    private readonly Func<string, long, long?>? _muteExpiry;
+    private readonly Func<string, long, long, long, string, CancellationToken, Task>? _storeMute;
     private readonly ConditionalWeakTable<ClientSession, Queue<DateTimeOffset>> _messageTimes = new();
     private readonly Dictionary<ChannelAddress, Queue<DateTimeOffset>> _channelMessageTimes = [];
     private readonly object _gate = new();
@@ -46,10 +50,15 @@ internal sealed class LocalChatGateway
     private readonly Dictionary<long, long> _systemByCharacter = [];
     private readonly Dictionary<ClientSession, long> _characterBySession = new(ReferenceEqualityComparer.Instance);
 
-    public LocalChatGateway(ConnectedSessions sessions, NoticeHub notices)
+    public LocalChatGateway(ConnectedSessions sessions, NoticeHub notices, Func<long>? nowMs = null,
+        Func<string, long, long?>? muteExpiry = null,
+        Func<string, long, long, long, string, CancellationToken, Task>? storeMute = null)
     {
         _sessions = sessions;
         _notices = notices;
+        _nowMs = nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        _muteExpiry = muteExpiry;
+        _storeMute = storeMute;
         sessions.Added += Track;
         sessions.Removed += Untrack;
         foreach (var session in sessions.Snapshot()) Track(session);
@@ -59,7 +68,31 @@ internal sealed class LocalChatGateway
     {
         [GetMembersRequest] = GetMembershipListAsync,
         [BroadcastRequest] = BroadcastAsync,
+        [Prefix + "admin.MuteRequest"] = MuteAsync,
     };
+
+    private async Task<GatewayAnswer> MuteAsync(GatewayRequest request, CancellationToken token)
+    {
+        var session = ActiveCharacter(request.CharacterId);
+        var system = session is null ? 0 : CurrentSystem(session);
+        if (session?.CharacterId is not { } actor || system <= 0)
+            return new(409, "no active local channel", MuteResponse, []);
+        if (!GameMasterRoles.Has(session, GameMasterRoles.Gml | GameMasterRoles.WorldMod))
+            return new(403, "local moderation role required", MuteResponse, []);
+        var fields = ProtoReader.Fields(request.Payload);
+        ulong NestedValue(int field) => ProtoReader.Fields(fields.FirstOrDefault(f => f.Number == field && f.WireType == 2).Bytes)
+            .FirstOrDefault(f => f.Number == 1 && f.WireType == 0).Scalar;
+        var target = NestedValue(1);
+        var seconds = NestedValue(2);
+        var now = _nowMs();
+        if (target is 0 or > long.MaxValue || !fields.Any(f => f.Number == 2 && f.WireType == 2)
+            || seconds > (ulong)((long.MaxValue - now) / 1000))
+            return new(400, "invalid mute target or duration", MuteResponse, []);
+        if (_storeMute is null) return new(503, "mute storage unavailable", MuteResponse, []);
+        await _storeMute(LocalChannelName(system), (long)target, actor,
+            seconds == 0 ? 0 : now + (long)seconds * 1000, ReadString(request.Payload, 3), token);
+        return new(200, "", MuteResponse, []);
+    }
 
     private Task<GatewayAnswer> GetMembershipListAsync(GatewayRequest request, CancellationToken cancellationToken)
     {
@@ -96,11 +129,15 @@ internal sealed class LocalChatGateway
         var message = ReadString(request.Payload, 1).Trim();
         if (message.Length == 0 || Encoding.UTF8.GetByteCount(message) > MaxMessageBytes)
             return Task.FromResult(new GatewayAnswer(400, "chat message is empty or too long", BroadcastResponse, []));
-        var sentAt = DateTimeOffset.UtcNow;
-        if (!PermitMessage(session, sentAt) || !PermitChannelMessage(channel.Value, sentAt))
+        var characterId = session.CharacterId!.Value;
+        var now = _nowMs();
+        if (kind == ChannelKind.Local && _muteExpiry?.Invoke(LocalChannelName(channel.Value.Id), characterId)
+            is { } until && (until == 0 || until > now))
+            return Task.FromResult(new GatewayAnswer(403, "character is muted in this local channel", BroadcastResponse, []));
+        var sentAt = DateTimeOffset.FromUnixTimeMilliseconds(now);
+        if (!PermitMessage(session, sentAt) || kind != ChannelKind.Local && !PermitChannelMessage(channel.Value, sentAt))
             return Task.FromResult(new GatewayAnswer(429, "chat message rate limit exceeded", BroadcastResponse, []));
 
-        var characterId = session.CharacterId!.Value;
         var safeMessage = WebUtility.HtmlEncode(message);
         if (kind == ChannelKind.Local)
         {

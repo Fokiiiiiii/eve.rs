@@ -159,6 +159,43 @@ public sealed partial class GameStoreCache
         }
     }
 
+    /// <summary>Applies disjoint object fields together so the outbox flush takes all of them or none.</summary>
+    public void WriteObjectFields(string table, IReadOnlyDictionary<string, JsonNode> fields)
+    {
+        RequireWriter(table, "write");
+        var state = StateOf(table) ?? throw new InvalidOperationException($"Table {table} is not loaded.");
+        var changes = fields.Select(pair => (Path: Segments(pair.Key), Value: pair.Value.DeepClone()))
+            .OrderBy(change => change.Path.Length).ToArray();
+        lock (state.Gate)
+        {
+            // Prepare new parents off-tree; a malformed path cannot leave a partial update.
+            var assignments = new Dictionary<(JsonObject Parent, string Key), JsonNode>();
+            var leaves = new HashSet<(JsonObject, string)>();
+            foreach (var (path, value) in changes)
+            {
+                if (path.Length == 0) throw new ArgumentException("Expected an object field.", nameof(fields));
+                var parent = state.Root;
+                foreach (var segment in path.AsSpan(0, path.Length - 1))
+                {
+                    var key = (parent, segment);
+                    if (leaves.Contains(key)) throw new ArgumentException("Overlapping fields.", nameof(fields));
+                    var child = parent[segment];
+                    if (child is null && !assignments.TryGetValue(key, out child))
+                        assignments[key] = child = new JsonObject();
+                    parent = child as JsonObject ?? throw new InvalidOperationException("Expected an object parent.");
+                }
+                var leaf = (parent, path[^1]);
+                if (!assignments.TryAdd(leaf, value)) throw new ArgumentException("Overlapping fields.", nameof(fields));
+                leaves.Add(leaf);
+            }
+            foreach (var ((parent, key), value) in assignments)
+                parent[key] = value;
+            foreach (var (path, _) in changes)
+                MarkRowDirty(state, path);
+            ScheduleFlush(state);
+        }
+    }
+
     public WriteResult Remove(string table, string? path)
     {
         RequireWriter(table, "remove from");

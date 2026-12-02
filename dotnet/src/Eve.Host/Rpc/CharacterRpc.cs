@@ -142,7 +142,9 @@ internal sealed partial class CharacterServicesComposition
                     var allianceFactionId = await factionWarfare.FactionOfAsync(
                         Eve.FactionWarfare.FwStore.AllianceKind, allianceId, now(), token);
                     return allianceFactionId > 0 ? allianceFactionId : null;
-                }),
+                },
+                readContactList: charMgrReadModel.ReadContactListAsync,
+                readOwnerNote: charMgrReadModel.ReadOwnerNoteAsync),
             new Eve.Services.CharacterInfo.HomeStationService(
                 homeStations,
                 characters.TryChangeHomeStationAsync,

@@ -699,7 +699,52 @@ public sealed class XmppOrganizationRoomTests
         }
     }
 
-    [Fact]
+    [PgFact]
+    public async Task Player_room_subject_requires_room_authority_and_survives_restart()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(url));
+        var schema = "xmpp_subject_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            var store = await XmppPlayerChannelStore.OpenAsync(source, schema);
+            var channel = Assert.IsType<XmppPlayerChannel>(await store.CreateAsync(42, "Test room"));
+            var sessions = new ConnectedSessions();
+            sessions.Add(Character(42, "owner-token", 100, 200, 300));
+            sessions.Add(Character(77, "member-token", 100, 200, 301));
+            XmppChatHub Hub(XmppPlayerChannelStore channels) => new(sessions,
+                new XmppChatSettings("chat.example", "127.0.0.1"), motdStore: null, readBlockedOwners: null, playerChannelStore: channels);
+            var hub = Hub(store);
+            var ownerOutput = new List<string>();
+            var memberOutput = new List<string>();
+            var owner = Connect(hub, 42, "owner-token", ownerOutput);
+            var member = Connect(hub, 77, "member-token", memberOutput);
+            var room = channel.RoomName + "@conference.chat.example";
+            owner.OnStanza(Parse($"<presence to='{room}/42'/>"));
+            member.OnStanza(Parse($"<presence to='{room}/77'/>"));
+            XmppElement Subject(string value) => Parse($"<message type='groupchat' to='{room}'><subject>{value}</subject></message>");
+            await owner.OnStanzaAsync(Subject("First"), default);
+            Assert.Contains(memberOutput, item => item.Contains("<subject>First</subject>", StringComparison.Ordinal));
+            await member.OnStanzaAsync(Subject("Refused"), default);
+            Assert.DoesNotContain(ownerOutput, item => item.Contains("<subject>Refused</subject>", StringComparison.Ordinal));
+            Assert.Equal("First", store.Get(channel.RoomName)?.Subject);
+            Assert.NotNull(await store.SetAffiliationAsync(channel.RoomName, 77, "admin"));
+            var fullSubject = new string('\u3042', 4000);
+            await member.OnStanzaAsync(Subject(fullSubject), default);
+            Assert.Contains(ownerOutput, item => item.Contains($"<subject>{fullSubject}</subject>", StringComparison.Ordinal));
+            var output = new List<string>();
+            var later = Connect(Hub(await XmppPlayerChannelStore.OpenAsync(source, schema)), 42, "owner-token", output);
+            later.OnStanza(Parse($"<presence to='{room}/42'/>"));
+            Assert.Contains(output, item => item.Contains($"<subject>{fullSubject}</subject>", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Player_room_affiliation_changes_persist_access_rules_and_disconnect_banned_members()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
@@ -760,7 +805,11 @@ public sealed class XmppOrganizationRoomTests
             await owner.OnStanzaAsync(Parse($"<iq type='set' id='unban' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='77@chat.example' affiliation='none'/></query></iq>"), default);
             Assert.True(store.CanJoin(channel.RoomName, 77));
             member.OnStanza(Parse($"<presence to='{channel.RoomName}@conference.chat.example/Member'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+            ownerOutput.Clear();
+            memberOutput.Clear();
             await owner.OnStanzaAsync(Parse($"<iq type='set' id='mute' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item nick='77' role='visitor'><reason>spam</reason></item></query></iq>"), default);
+            foreach (var output in new[] { ownerOutput, memberOutput })
+                Assert.Contains("/77'", Assert.Single(output, item => item.StartsWith("<presence", StringComparison.Ordinal)), StringComparison.Ordinal);
             Assert.Contains(ownerOutput, item => item.Contains("type='result' id='mute'", StringComparison.Ordinal));
             Assert.Contains(memberOutput, item => item.Contains("affiliation='member' role='visitor'", StringComparison.Ordinal));
             await owner.OnStanzaAsync(Parse($"<iq type='get' id='muted' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item role='visitor'/></query></iq>"), default);

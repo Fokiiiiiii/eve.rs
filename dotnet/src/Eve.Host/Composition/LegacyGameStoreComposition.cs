@@ -70,6 +70,7 @@ internal static class LegacyGameStoreComposition
         });
         await mailCache.RecoverAsync();
         await mailCache.LoadAsync("mail");
+        await mailCache.LoadAsync("chatState");
         await mailCache.LoadAsync("dungeonRuntimeState");
         await mailCache.LoadAsync("notifications");
         await mailCache.LoadAsync("crimewatchRuntime");

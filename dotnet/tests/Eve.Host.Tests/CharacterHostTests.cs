@@ -2075,6 +2075,60 @@ public sealed partial class CharacterHostTests
         }
     }
 
+    [Fact]
+    public async Task A_removed_watch_hides_the_online_character_only_from_a_reciprocal_observer()
+    {
+        var sessions = new CharacterSessions();
+        var mutual = new RecordingPacketSink();
+        var oneWay = new RecordingPacketSink();
+        sessions.Enter(1, new ClientSession { CharacterId = 1 });
+        sessions.Enter(2, new ClientSession { CharacterId = 2, Sink = mutual });
+        sessions.Enter(3, new ClientSession { CharacterId = 3, Sink = oneWay });
+        await using var notices = new OnlineStatusNotifications(
+            (id, _) => ValueTask.FromResult<IReadOnlyCollection<long>>(id == 2 ? [1] : []), sessions.Of);
+        notices.WatchRemoved(1, 2);
+        notices.WatchRemoved(1, 3);
+        await notices.FlushAsync();
+        var off = Assert.Single(Notifications(mutual));
+        Assert.Equal("OnContactLoggedOff", off.Name);
+        Assert.Equal(new PyLong(1), Assert.Single(off.Args));
+        Assert.Empty(Notifications(oneWay));
+    }
+
+    [PgFact]
+    public Task Deleting_a_mutual_contact_updates_the_other_online_client_once() =>
+        CheckWatchRemovalAsync(deleteContact: true);
+
+    [PgFact]
+    public Task Clearing_a_mutual_watch_updates_the_other_online_client_once() =>
+        CheckWatchRemovalAsync(deleteContact: false);
+
+    private static async Task CheckWatchRemovalAsync(bool deleteContact)
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var a = await rig.CreateCharacterAsync();
+        var b = await rig.CreateCharacterAsync();
+        var charMgr = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("charMgr"));
+        var first = new ClientSession { CharacterId = a, UserId = 1 };
+        var sink = new RecordingPacketSink();
+        var second = new ClientSession { CharacterId = b, UserId = 1, Sink = sink };
+        await CallAsync(charMgr, "AddContact", first, new PyLong(b), new PyInt(0), PyBool.True);
+        await CallAsync(charMgr, "AddContact", second, new PyLong(a), new PyInt(0), PyBool.True);
+        rig.Sessions.Enter(b, second);
+        rig.Sessions.Enter(a, first);
+        await rig.OnlineStatusNotifications.FlushAsync();
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (deleteContact)
+                await CallAsync(charMgr, "DeleteContacts", first, new PyList([new PyLong(b)]));
+            else
+                await CallAsync(charMgr, "EditContact", first, new PyLong(b), new PyInt(0), PyBool.False);
+        }
+        await rig.OnlineStatusNotifications.FlushAsync();
+        Assert.Equal(new[] { "OnContactLoggedOn", "OnContactLoggedOff" }, Notifications(sink).Select(n => n.Name));
+        Assert.Same(first, rig.Sessions.Of(a));
+    }
+
     [PgFact]
     public async Task Contact_add_persists_and_routes_the_recipient_notification()
     {

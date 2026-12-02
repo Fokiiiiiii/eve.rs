@@ -41,7 +41,9 @@ public sealed class PersistenceCharMgrReadModel(
     Func<long, CancellationToken, ValueTask<string?>> readCharacterDescriptionAsync,
     Func<long, string, CancellationToken, ValueTask> writeCharacterDescriptionAsync,
     Func<string, string, JsonNode?, WriteResult>? writePath = null,
-    Func<string, string, WriteResult>? removePath = null)
+    Func<string, string, WriteResult>? removePath = null,
+    Func<string, IReadOnlyList<string>, IReadOnlyList<JsonNode?>?>? readPaths = null,
+    Action<long, long>? watchRemoved = null)
 {
 
     private readonly SemaphoreSlim _updateGate = new(1, 1);
@@ -100,12 +102,10 @@ public sealed class PersistenceCharMgrReadModel(
         }
 
         var key = characterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var characterTable = await ReadOptionalTableAsync("characters", cancellationToken);
-        var notesTable = await ReadOptionalTableAsync("characterNotes", cancellationToken);
-        var character = characterTable[key] as JsonObject;
-        var notes = (notesTable["characters"] as JsonObject)?[key] as JsonObject;
-
-        var nextNoteId = Number((notesTable["_meta"] as JsonObject)?["nextNoteID"]);
+        var character = (await ReadPathsAsync("characters", [$"/{key}"], cancellationToken))[0] as JsonObject;
+        var noteFields = await ReadPathsAsync("characterNotes", [$"/characters/{key}", "/_meta/nextNoteID"], cancellationToken);
+        var notes = noteFields[0] as JsonObject;
+        var nextNoteId = Number(noteFields[1]);
         return new CharMgrPersonalData(
             ReadContacts(character?["personalContacts"]),
             ReadBlockedSenders(character?["blockedOwners"]),
@@ -117,6 +117,28 @@ public sealed class PersistenceCharMgrReadModel(
             CharacterSettings = ReadCharacterSettings(character?["characterSettings"]),
             NextContactLabelId = Number((character?["personalContactLabelMeta"] as JsonObject)?["nextLabelID"]),
         };
+    }
+
+    public async ValueTask<CharMgrPersonalData> ReadContactListAsync(long owner, CancellationToken token)
+    {
+        var fields = await ReadPathsAsync("characters", [$"/{owner}/personalContacts", $"/{owner}/blockedOwners"], token);
+        return CharMgrPersonalData.Empty with
+        {
+            Contacts = ReadContacts(fields[0]),
+            BlockedSenders = ReadBlockedSenders(fields[1]),
+        };
+    }
+
+    public async ValueTask<CharMgrOwnerNote?> ReadOwnerNoteAsync(long owner, long noteId, CancellationToken token)
+    {
+        if (noteId <= 0) return null;
+        var path = $"/characters/{owner}/notes";
+        if (readPaths is not null && (await ReadPathsAsync("characterNotes", [$"{path}/{noteId}"], token))[0]
+            is JsonObject row && Number(row["noteID"], noteId) == noteId)
+            return new CharMgrOwnerNote(noteId, Text(row["label"]), Text(row["note"]));
+        // Legacy notes can use an array or a key that differs from the note ID.
+        var notes = (await ReadPathsAsync("characterNotes", [path], token))[0];
+        return ReadOwnerNotes(notes).FirstOrDefault(note => note.NoteId == noteId);
     }
 
     public async ValueTask<CharMgrPersonalData?> UpdateAsync(
@@ -135,6 +157,10 @@ public sealed class PersistenceCharMgrReadModel(
             var before = await ReadAsync(characterId, cancellationToken) ?? CharMgrPersonalData.Empty;
             var after = update(before);
             WriteChanges(characterId, before, after);
+            if (watchRemoved is not null && !ReferenceEquals(before.Contacts, after.Contacts))
+                foreach (var removed in before.Contacts.Where(c => c.InWatchlist).Select(c => c.ContactId)
+                    .Except(after.Contacts.Where(c => c.InWatchlist).Select(c => c.ContactId)))
+                    watchRemoved(characterId, removed);
             return after;
         }
         finally
@@ -395,8 +421,20 @@ public sealed class PersistenceCharMgrReadModel(
         return result;
     }
 
-    private Task<JsonObject> ReadOptionalTableAsync(string table, CancellationToken cancellationToken) =>
-        PersistenceReadHelpers.ReadOptionalTableAsync(readTableAsync, table, cancellationToken);
+    private async ValueTask<IReadOnlyList<JsonNode?>> ReadPathsAsync(string table, IReadOnlyList<string> paths, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (readPaths?.Invoke(table, paths) is { } values)
+            return values;
+        var root = await PersistenceReadHelpers.ReadOptionalTableAsync(readTableAsync, table, token);
+        return paths.Select(path =>
+        {
+            JsonNode? node = root;
+            foreach (var key in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+                node = (node as JsonObject)?[key];
+            return node;
+        }).ToArray();
+    }
 
     internal static ValueTask<IReadOnlyDictionary<long, IReadOnlyList<long>>> ReadChatBlocksAsync(
         GameStoreCache cache, IReadOnlyList<long> characterIds, CancellationToken cancellationToken)

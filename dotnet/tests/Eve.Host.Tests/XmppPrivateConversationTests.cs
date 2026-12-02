@@ -69,7 +69,8 @@ public sealed class XmppPrivateConversationTests
         var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
         var firstOutput = new List<string>();
         var first = Connect(hub, 42, "first-token", firstOutput);
-        var second = Connect(hub, 77, "second-token", []);
+        var output = new List<string>();
+        var second = Connect(hub, 77, "second-token", output);
         const string room = "private_42_77@conference.chat.example";
         var decline = Parse($"<message to='{room}'><x xmlns='http://jabber.org/protocol/muc#user'><decline to='42@chat.example'><reason>rejected_and_blocked</reason></decline></x></message>");
 
@@ -77,8 +78,11 @@ public sealed class XmppPrivateConversationTests
         second.OnStanza(decline);
         Assert.DoesNotContain(firstOutput, item => item.Contains("<decline", StringComparison.Ordinal));
         first.OnStanza(Parse($"<message to='{room}'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='77@chat.example'/></x></message>"));
+        first.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>declined message</body></message>"));
         second.OnStanza(decline);
         second.OnStanza(decline);
+        second.OnStanza(Parse($"<presence to='{room}/77'/>"));
+        Assert.DoesNotContain(output, item => item.Contains("<body>declined message</body>", StringComparison.Ordinal));
 
         var message = Parse(Assert.Single(firstOutput, item => item.Contains("<decline", StringComparison.Ordinal)));
         Assert.Equal(room, message.Attribute("from"));
@@ -109,10 +113,32 @@ public sealed class XmppPrivateConversationTests
         second.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>before invitation</body></message>"));
         first.OnStanza(Parse($"<message to='{room}'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='88@chat.example'/></x></message>"));
         Assert.Contains(output, item => item.Contains("<invite from='42@chat.example'", StringComparison.Ordinal));
-        third.OnStanza(Parse($"<presence to='{room}/88'><x xmlns='http://jabber.org/protocol/muc'><history seconds='60'/></x></presence>"));
         first.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>after invitation</body></message>"));
+        Assert.DoesNotContain(output, item => item.Contains("<body>", StringComparison.Ordinal));
+        third.OnStanza(Parse($"<presence to='{room}/88'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        third.OnStanza(Parse($"<presence to='{room}/88'><x xmlns='http://jabber.org/protocol/muc'><history seconds='60'/></x></presence>"));
         Assert.DoesNotContain(output, item => item.Contains("<body>before invitation</body>", StringComparison.Ordinal));
-        Assert.Contains(output, item => item.Contains("<body>after invitation</body>", StringComparison.Ordinal));
+        Assert.Single(output, item => item.Contains("<body>after invitation</body>", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData('a')]
+    [InlineData('\u3042')]
+    public void Full_input_field_is_delivered_in_any_script(char letter)
+    {
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "first-token"));
+        sessions.Add(Character(77, "second-token"));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var first = Connect(hub, 42, "first-token", []);
+        var output = new List<string>();
+        var second = Connect(hub, 77, "second-token", output);
+        const string room = "private_42_77@conference.chat.example";
+        first.OnStanza(Parse($"<presence to='{room}/42'/>"));
+        second.OnStanza(Parse($"<presence to='{room}/77'/>"));
+        var body = new string(letter, 1024);
+        first.OnStanza(Parse($"<message to='{room}' type='groupchat'><body>{body}</body></message>"));
+        Assert.Single(output, item => item.Contains($"<body>{body}</body>", StringComparison.Ordinal));
     }
 
     private static ClientSession Character(long characterId, string token)

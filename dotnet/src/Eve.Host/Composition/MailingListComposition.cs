@@ -186,7 +186,11 @@ internal sealed partial class CharacterServicesComposition
                         var memberKey = MailingListKey(characterId);
                         var role = MailingListRole(list, characterId);
                         if (members.ContainsKey(memberKey))
+                        {
+                            // A cancelled response can be retried while its original batch is still flushing.
+                            await mailCache.FlushTableAndWaitAsync("mail", cancellationToken);
                             return MailingListJoinValue(id, list, characterId, role);
+                        }
 
                         var explicitAccess = list["access"] as JsonObject;
                         var corporationId = session.GetInt("corpid") ?? 0;
@@ -209,19 +213,18 @@ internal sealed partial class CharacterServicesComposition
                         var memberRole = MailingListJsonLong(updated["defaultMemberAccess"]);
                         updatedMembers[memberKey] = memberRole;
                         updated["members"] = updatedMembers;
-                        await PersistMailingListRowAsync(id, updated, cancellationToken);
                         if (updated["welcomeMail"] is JsonObject welcome)
                         {
                             var title = MailingListJsonText(welcome["title"]);
                             var body = MailingListJsonText(welcome["body"]);
                             if (title.Length > 0 || body.Length > 0)
-                                await mailSendWriter.SendAsync(
-                                    new Eve.Services.Core.MailSendRequest(
-                                        characterId, [], id, null, title, body, null, null,
-                                        SaveSenderCopy: false, MailingListWelcomeRecipientId: characterId),
-                                    session,
-                                    cancellationToken);
+                            {
+                                if (await mailSendWriter.JoinWithWelcomeAsync(id, updated, characterId, title, body, session, cancellationToken) is null)
+                                    throw new InvalidOperationException("Could not persist the mailing list join.");
+                                return MailingListJoinValue(id, updated, characterId, memberRole);
+                            }
                         }
+                        await PersistMailingListRowAsync(id, updated, cancellationToken);
                         return MailingListJoinValue(id, updated, characterId, memberRole);
                     }
 

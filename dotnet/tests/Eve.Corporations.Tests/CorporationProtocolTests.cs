@@ -372,6 +372,151 @@ public class CorporationProtocolTests
     }
 
     private static ServiceCall Call(ClientSession session,string method,params PyValue[] args) => new() { Session=session,Method=method,Args=args };
+
+    [Fact]
+    public void Character_entry_time_survives_repeat_presence_registration()
+    {
+        var sessions = new CharacterSessions();
+        var session = new ClientSession { CharacterId = 1 };
+        Assert.Null(session.CharacterEnteredFiletime);
+        var before = DateTimeOffset.UtcNow.ToFileTime();
+        sessions.Enter(1,session);
+        var entered = Assert.IsType<long>(sessions.Of(1)?.CharacterEnteredFiletime);
+        Assert.InRange(entered,before,DateTimeOffset.UtcNow.ToFileTime());
+        sessions.Enter(1,session);
+        Assert.Equal(entered,sessions.Of(1)?.CharacterEnteredFiletime);
+        sessions.Leave(1,session);
+        Assert.Null(sessions.Of(1));
+    }
+
+    [PgFact]
+    public async Task Title_rowset_grants_application_notifications_to_an_online_title_holder()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var founder = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var officer = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var applicant = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var corp = await rig.Store.CreateAsync(founder,new("Title Works","TITLE","","",0m),"titles");
+        var join = await rig.Store.ApplyAsync(officer,corp.Id,"");
+        await rig.Store.RespondAsync(founder,join,6,"","");
+        await rig.Store.RespondAsync(officer,join,2,"","");
+        var sink = new PacketSink();
+        var sessions = new CharacterSessions();
+        var officerSession = new ClientSession(sink) { CharacterId = officer, ClientId = officer };
+        officerSession.Set("corpid",new PyInt(corp.Id));
+        sessions.Enter(officer,officerSession);
+        var registry = new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now,sessions);
+        var founderSession = new ClientSession { CharacterId = founder };
+        await registry.UpdateTitles(Call(founderSession,"UpdateTitles",TitleUpdateBatch()));
+        var title = Assert.Single(await rig.ReopenStore().TitlesAsync(corp.Id),t => t.Id == 1);
+        Assert.Equal("Recruitment",title.Name);
+        Assert.Equal(CorporationRoles.PersonnelManager,title.Masks.Roles);
+        var member = (await rig.Store.MemberAsync(officer))!;
+        await rig.Store.UpdateMemberAsync(founder,member with { TitleMask = 1 });
+        var submitter = new ClientSession { CharacterId = applicant };
+        await registry.InsertApplication(Call(submitter,"InsertApplication",new PyInt(corp.Id),new PyWString("")));
+        submitter.RunAfterResponse();
+        AssertApplicationNotice(Assert.Single(sink.Packets,p => NotificationName(p) == "OnCorporationApplicationChanged"),
+            corp.Id,applicant,0);
+    }
+
+    private static PyValue TitleUpdateBatch(bool omitLastValue = false)
+    {
+        var columns = new[] { "titleID","titleName","roles","grantableRoles","rolesAtHQ","grantableRolesAtHQ",
+            "rolesAtBase","grantableRolesAtBase","rolesAtOther","grantableRolesAtOther" };
+        var row = new PyList([new PyInt(1),new PyWString("Recruitment"),new PyLong(CorporationRoles.PersonnelManager),
+            .. Enumerable.Repeat<PyValue>(new PyLong(0),omitLastValue ? 6 : 7)]);
+        var batch = new PyObject(new PyStr("eve.common.script.sys.rowset.Rowset"),Py.Dict(
+            ("header",new PyList(columns.Select(s => (PyValue)new PyStr(s)).ToArray())),("lines",new PyList([row]))));
+        return MarshalCodec.Decode(MarshalCodec.Encode(batch));
+    }
+
+    [Fact]
+    public void Title_batch_reads_the_client_rowset_and_rejects_truncated_rows()
+    {
+        var title = Assert.Single(CorpRegistryService.ParseTitleUpdates(TitleUpdateBatch()));
+        Assert.Equal(new CorporationTitle(1,"Recruitment",new RoleMasks(CorporationRoles.PersonnelManager)),title);
+        Assert.Equal("CORPORATION_BULK_ARGUMENT_INVALID",Assert.Throws<CorporationError>(
+            () => CorpRegistryService.ParseTitleUpdates(TitleUpdateBatch(omitLastValue:true))).Code);
+    }
+
+    [PgFact]
+    public async Task Corporation_can_revoke_direct_and_accepted_invitations()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var founder = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var candidate = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var corp = await rig.Store.CreateAsync(founder,new("Offer Works","OFFER","","",0m),"offers");
+        var registry = new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now);
+        var applicant = new ClientSession { CharacterId = candidate };
+        var officer = new ClientSession { CharacterId = founder };
+        foreach (var direct in new[] { false,true })
+        {
+            var id = await rig.Store.ApplyAsync(candidate,corp.Id,"",direct,founder);
+            if (!direct) await rig.Store.RespondAsync(founder,id,6,"","");
+            await registry.UpdateApplicationOffer(Call(officer,"UpdateApplicationOffer",new PyInt(id),new PyInt(candidate),
+                new PyInt(corp.Id),new PyWString(""),new PyInt(4),new PyWString("Revoked")));
+            Assert.Empty(Assert.IsType<PyList>(await registry.GetMyOpenInvitations(Call(applicant,"GetMyOpenInvitations"))).Items);
+            var archived = Assert.Single(await rig.Store.ApplicationsAsync(corporation:corp.Id,archived:true),a => a.Id == id);
+            Assert.Equal(4,archived.Status);
+            await Assert.ThrowsAsync<CorporationError>(() => rig.Store.RespondAsync(candidate,id,2,"",""));
+        }
+    }
+
+    [PgFact]
+    public async Task Division_rename_notifies_another_member_once_with_the_committed_change()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var founder = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var other = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var corp = await rig.Store.CreateAsync(founder,new("Division Works","DIVIS","","",0m),"divisions");
+        var application = await rig.Store.ApplyAsync(other,corp.Id,"");
+        await rig.Store.RespondAsync(founder,application,6,"","");
+        await rig.Store.RespondAsync(other,application,2,"","");
+        var sink = new PacketSink();
+        var sessions = new CharacterSessions();
+        var viewer = new ClientSession(sink) { CharacterId = other,ClientId = other };
+        viewer.Set("corpid",new PyInt(corp.Id));
+        sessions.Enter(other,viewer);
+        var registry = new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now,sessions);
+        var editor = new ClientSession { CharacterId = founder };
+        var rename = Call(editor,"UpdateDivisionNames",new PyStr("Assembly"));
+        await registry.UpdateDivisionNames(rename);
+        Assert.Empty(sink.Packets);
+        editor.RunAfterResponse();
+        var notice = Assert.Single(sink.Packets);
+        Assert.Equal("OnCorporationChanged",NotificationName(notice));
+        var field = Assert.Single(Assert.IsType<PyDict>(NotificationArgs(notice)[1]).Entries);
+        Assert.Equal(new PyStr("division1"),field.Key);
+        Assert.Equal(new PyValue[] { new PyStr("Division 1"),new PyStr("Assembly") },Assert.IsType<PyList>(field.Value).Items);
+        await registry.UpdateDivisionNames(rename);
+        editor.RunAfterResponse();
+        Assert.Single(sink.Packets);
+    }
+
+    [PgFact]
+    public async Task Detailed_tracking_uses_character_entry_and_recorded_logoff_times()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var actor = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        await rig.Store.CreateAsync(actor,new("Tracking Works","TRACK","","",0m),"tracking");
+        var previous = DateTimeOffset.FromUnixTimeMilliseconds(rig.Now-86_400_000);
+        await rig.Characters.SetLastLogoffAsync(actor,previous);
+        var sessions = new CharacterSessions();
+        var session = new ClientSession { CharacterId = actor };
+        sessions.Enter(actor,session);
+        var entered = Assert.IsType<long>(session.CharacterEnteredFiletime);
+        var registry = new CorpRegistryService(rig.Store,rig.Characters,() => rig.Now,sessions);
+        for (var i = 0; i < 2; i++)
+        {
+            var rows = CheckCRowset(await registry.GetMemberTrackingInfo(Call(session,"GetMemberTrackingInfo")));
+            var row = Assert.IsType<PyPackedRow>(Assert.Single(rows.List));
+            Assert.Equal(new PyLong(entered),MemberTrackingField(row,"logonDateTime"));
+            Assert.Equal(new PyLong(previous.ToFileTime()),MemberTrackingField(row,"logoffDateTime"));
+            rig.Now += 3_600_000;
+            sessions.Enter(actor,session);
+        }
+    }
     private static PyValue Field(PyValue value,string key) => Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries.Single(e => e.Key == new PyStr(key)).Value;
 
     private static (IReadOnlyList<PyValue> Header, IReadOnlyList<PyValue> Values) DecodeRow(PyValue value)
@@ -2943,6 +3088,11 @@ public class CorporationProtocolTests
             var cappedClosed = Assert.IsType<PyDict>(await MemberRpc(
                 "GetVoteCasesByCorporation",new PyInt(corporation.Id),new PyInt(1)));
             Assert.Equal(20,Lines(Assert.Single(cappedClosed.Entries).Value).Count);
+            var (openPage,closedPage) = await store.VoteCasePageAsync(corporation.Id,member,true);
+            Assert.Empty(openPage);
+            Assert.Equal(20,closedPage.Count);
+            Assert.All(closedPage,vote => Assert.True(vote.EndDateTime <= store.VoteNowFiletime));
+            Assert.Equal(closedPage.OrderByDescending(vote => vote.VoteCaseId),closedPage.AsEnumerable());
         }
         finally
         {
@@ -3166,9 +3316,8 @@ public class CorporationProtocolTests
         Assert.Equal(beforeFirst,await rig.Transactions.AccountBalanceAsync(firstWallet));
         Assert.Equal(beforeSecond,await rig.Transactions.AccountBalanceAsync(secondWallet));
 
-        var mixedShareError = await Assert.ThrowsAsync<Eve.Corporations.CorporationError>(async () =>
+        await Assert.ThrowsAsync<Eve.Wallet.InsufficientFundsException>(async () =>
             await Rpc("ExecuteActions",targets,mixedActions));
-        Assert.Equal("CORPORATION_ACCESS_DENIED",mixedShareError.Code);
         Assert.Equal(beforeCorp,await rig.Transactions.AccountBalanceAsync(fromCorpWallet));
         Assert.Equal(beforeFirst,await rig.Transactions.AccountBalanceAsync(firstWallet));
         Assert.Equal(beforeSecond,await rig.Transactions.AccountBalanceAsync(secondWallet));
@@ -3798,8 +3947,29 @@ public class CorporationProtocolTests
         Assert.Single(Assert.IsType<PyList>(firstPage.Items[0]).Items);
         Assert.Equal(new PyInt(1),firstPage.Items[1]);
 
+        var other = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var join = await rig.Store.ApplyAsync(other,corp.Id,"");
+        await rig.Store.RespondAsync(founder,join,6,"","");
+        await rig.Store.RespondAsync(other,join,2,"","");
+        var owners = Assert.IsType<PyList>(await registry.CallAsync(Call(session,"GetEveOwners")));
+        Assert.Equal(new[] { founder,other },owners.Items.Select(v => Assert.IsType<PyInt>(Assert.IsType<PyPackedRow>(v).Values[0]).Value));
+        var second = await rig.Store.MemberPageAsync(corp,1,1,default);
+        Assert.Equal(2,second.Total);
+        Assert.Equal(other,Assert.Single(second.Rows).Member.CharacterId);
+
+        var npcMember = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var npcId = (await rig.Characters.GetAsync(npcMember))!.CorporationId;
+        await rig.SeedNpcCorporationAsync(npcId);
+        var npcSession = new ClientSession { CharacterId = npcMember };
+        var npcOwners = Assert.IsType<PyList>(await registry.CallAsync(Call(npcSession,"GetEveOwners")));
+        Assert.Equal(new PyInt(npcMember),Assert.IsType<PyPackedRow>(Assert.Single(npcOwners.Items)).Values[0]);
+        var npcPage = PageData(await registry.CallAsync(Call(npcSession,"GetMembersPaged",new PyInt(1))));
+        Assert.Equal(new PyInt(1),npcPage.Items[1]);
+        Assert.Equal(new PyInt(npcMember),Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyList>(npcPage.Items[0]).Items)).Values[0]);
+
         var hugePage = PageData(await registry.CallAsync(Call(session,"GetMembersPaged",new PyInt(long.MaxValue))));
         Assert.Empty(Assert.IsType<PyList>(hugePage.Items[0]).Items);
+        Assert.Equal(new PyInt(2),hugePage.Items[1]);
         Assert.Equal(new PyInt(long.MaxValue-1),hugePage.Items[2]);
     }
 

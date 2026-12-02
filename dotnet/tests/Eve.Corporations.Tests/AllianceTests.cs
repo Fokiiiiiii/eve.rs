@@ -206,7 +206,9 @@ public class AllianceTests
         var (a, corpA) = await Founder(rig, "Founder A", "AAAAA");
         var (b, corpB) = await Founder(rig, "Founder B", "BBBBB");
         var alliance = await rig.Store.CreateAllianceAsync(a, Request, "first");
-        var app = await rig.Store.ApplyToAllianceAsync(b, alliance.Id, "Join us");
+        var inserted = await rig.Store.ApplyToAllianceRowAsync(b, alliance.Id, "Join us",true,true);
+        var app = inserted.Id;
+        Assert.Equal(inserted,Assert.Single(await rig.Store.AllianceApplicationsAsync(alliance.Id)));
         Assert.Equal(app, await rig.Store.ApplyToAllianceAsync(b, alliance.Id, "Join us"));
         await Assert.ThrowsAsync<CorporationError>(() => rig.Store.RespondToAllianceAsync(b, app, 2));
         var accepted = await AcceptAllianceApplicationAsync(rig.Store, a, app);
@@ -227,7 +229,9 @@ public class AllianceTests
         Assert.Equal(3, (await rig.Store.AllianceApplicationsAsync(alliance.Id)).Single().Status);
         await rig.Store.ChooseExecutorAsync(b, corpB.Id);
         Assert.Equal(corpA.Id, (await rig.Store.AllianceAsync(alliance.Id))!.ActiveExecutorId);
-        await rig.Store.ChooseExecutorAsync(a, corpB.Id);
+        var (before,after) = await rig.Store.ChooseExecutorAsync(a, corpB.Id);
+        Assert.Equal(corpA.Id,before.ChosenExecutorId);
+        Assert.Equal(before with { ChosenExecutorId = corpB.Id },after);
         Assert.Equal(corpB.Id, (await rig.Store.AllianceAsync(alliance.Id))!.ActiveExecutorId);
     }
 

@@ -31,9 +31,12 @@ public sealed class CharacterSessions
 
             var wasPresent = _byCharacter.TryGetValue(characterId, out var current) && current.CharacterId == characterId;
             var alreadyRegistered = wasPresent && ReferenceEquals(current, session);
-            _byCharacter[characterId] = session;
             if (!alreadyRegistered)
+            {
+                session.CharacterEnteredFiletime = DateTimeOffset.UtcNow.ToFileTime();
                 session.Closed += () => OnClosed(characterId, session);
+            }
+            _byCharacter[characterId] = session;
 
             if (session.IsClosed)
             {

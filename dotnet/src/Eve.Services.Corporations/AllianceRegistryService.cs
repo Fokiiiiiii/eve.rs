@@ -560,19 +560,13 @@ private static double RelationshipValue(PyValue value)
     public async ValueTask<PyValue> DeclareExecutorSupport(ServiceCall call)
     {
         var (actor, allianceId) = await RequireAllianceDirector(call);
-        var corporationId = (await characters.GetAsync(actor, call.Cancellation))?.CorporationId
-            ?? throw AllianceAccessDenied();
-        var beforeMember = (await store.AllianceMembersAsync(allianceId, call.Cancellation))
-            .SingleOrDefault(member => member.CorporationId == corporationId);
         var beforeAlliance = await AllianceNotificationFieldsAsync(allianceId, call.Cancellation);
 
-        await store.ChooseExecutorAsync(actor, Number(call.Arg(0)), call.Cancellation);
+        var (beforeMember,afterMember) = await store.ChooseExecutorAsync(actor, Number(call.Arg(0)), call.Cancellation);
 
-        var afterMember = (await store.AllianceMembersAsync(allianceId, call.Cancellation))
-            .SingleOrDefault(member => member.CorporationId == corporationId);
         var afterAlliance = await AllianceNotificationFieldsAsync(allianceId, call.Cancellation);
         CorporationNotificationAdapter.AllianceMemberChanged(
-            characterSessions, call, allianceId, corporationId, beforeMember, afterMember);
+            characterSessions, call, allianceId, beforeMember.CorporationId, beforeMember, afterMember);
         CorporationNotificationAdapter.AllianceChanged(
             characterSessions, call, allianceId, beforeAlliance, afterAlliance);
         return PyNone.Instance;

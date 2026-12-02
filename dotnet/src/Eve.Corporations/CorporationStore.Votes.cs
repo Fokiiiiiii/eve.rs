@@ -151,16 +151,32 @@ public sealed partial class CorporationStore
         },token);
     }
 
-    public async Task<IReadOnlyList<CorporationVoteCase>> VoteCasesAsync(long corporationId,long actorId,CancellationToken token = default)
+    public async Task<(IReadOnlyList<CorporationVoteCase> Open,IReadOnlyList<CorporationVoteCase> Closed)> VoteCasePageAsync(
+        long corporationId,long actorId,bool? closed,CancellationToken token = default)
     {
         await ResolveExpiredVotesAsync(corporationId,actorId,token);
-        if (!await CanViewVotesAsync(corporationId,actorId,token)) return [];
+        if (!await CanViewVotesAsync(corporationId,actorId,token)) return ([],[]);
         await using var connection = await _source.OpenConnectionAsync(token);
-        await using var command = Command(connection,null,$"SELECT {VoteCaseColumns} FROM {_schema}.vote_cases WHERE corporation_id=$1 ORDER BY id DESC",corporationId);
+        var select = $"SELECT {VoteCaseColumns} FROM {_schema}.vote_cases WHERE corporation_id=$1 AND end_filetime";
+        var openCases = select + " > $2 ORDER BY id DESC";
+        var closedCases = select + " <= $2 ORDER BY id DESC LIMIT 20";
+        var query = closed switch
+        {
+            true => closedCases,
+            false => openCases,
+            null => $"({openCases}) UNION ALL ({closedCases}) ORDER BY id DESC"
+        };
+        var cutoff = VoteNowFiletime;
+        await using var command = Command(connection,null,query,corporationId,cutoff);
         await using var reader = await command.ExecuteReaderAsync(token);
-        var cases = new List<CorporationVoteCase>();
-        while (await reader.ReadAsync(token)) cases.Add(ReadVoteCase(reader));
-        return cases;
+        var open = new List<CorporationVoteCase>();
+        var ended = new List<CorporationVoteCase>();
+        while (await reader.ReadAsync(token))
+        {
+            var vote = ReadVoteCase(reader);
+            (vote.EndDateTime > cutoff ? open : ended).Add(vote);
+        }
+        return (open,ended);
     }
 
     public async Task<CorporationVoteCase?> VoteCaseAsync(long corporationId,long voteCaseId,long actorId,

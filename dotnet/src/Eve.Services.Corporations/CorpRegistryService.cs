@@ -63,12 +63,10 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         if (applicationText.Length > 1000)
             throw new CorporationError("ALLIANCE_APPLICATION_TEXT_TOO_LONG");
         var alliance = Number(call.Arg(0));
-        var previousApplication = (await store.AllianceApplicationsAsync(alliance,call.Cancellation))
-            .LastOrDefault(item => item.CorporationId == corporation.Id && !item.Archived);
-        long applicationId;
+        AllianceApplication application;
         try
         {
-            applicationId = await store.ApplyToAllianceAsync(actor,alliance,applicationText,true,true,call.Cancellation);
+            application = await store.ApplyToAllianceRowAsync(actor,alliance,applicationText,true,true,call.Cancellation);
         }
         catch (CorporationError error) when (error.Code is "CORPORATION_ACCESS_DENIED" or "CHARACTER_NOT_FOUND" or "ALLIANCE_NOT_FOUND" or "CORPORATION_ALREADY_IN_ALLIANCE")
         {
@@ -78,15 +76,10 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         {
             throw MachoErrors.ThrowUserError("CantApplyTwiceToAlliance");
         }
-        var application = (await store.AllianceApplicationsAsync(alliance,call.Cancellation))
-            .FirstOrDefault(item => item.Id == applicationId);
-        if (application is not null)
-        {
-            var recipients = await CorporationNotificationAdapter.AllianceApplicationRecipientCharacterIdsAsync(
-                store,alliance,corporation.Id,call.Cancellation);
-            CorporationNotificationAdapter.AllianceApplicationChanged(
-                characterSessions,call,alliance,corporation.Id,previousApplication,application,recipients);
-        }
+        var recipients = await CorporationNotificationAdapter.AllianceApplicationRecipientCharacterIdsAsync(
+            store,alliance,application.CorporationId,call.Cancellation);
+        CorporationNotificationAdapter.AllianceApplicationChanged(
+            characterSessions,call,alliance,application.CorporationId,null,application,recipients);
         return PyNone.Instance;
     }
 
@@ -206,16 +199,14 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             return Py.List([]);
 
         var rows = new List<PyValue>();
-        foreach (var member in await store.MembersAsync(corporation.Id,call.Cancellation))
+        foreach (var owner in await store.MemberOwnersAsync(corporation,call.Cancellation))
         {
-            var character = await characters.GetAsync(member.CharacterId,call.Cancellation);
-            var ownerName = string.IsNullOrEmpty(character?.Name) ? $"Character {member.CharacterId}" : character.Name;
+            var ownerName = string.IsNullOrEmpty(owner.Name) ? $"Character {owner.Id}" : owner.Name;
             // The client reads both owner.ownerID and the five values in column order.
             rows.Add(new PyPackedRow(EveOwnerDescriptor,
             [
-                new PyInt(member.CharacterId),new PyWString(ownerName),
-                new PyInt(character is { TypeId: > 0 } ? character.TypeId : 1373),
-                new PyInt(character?.Gender ?? 0),PyNone.Instance
+                new PyInt(owner.Id),new PyWString(ownerName),
+                new PyInt(owner.TypeId > 0 ? owner.TypeId : 1373),new PyInt(owner.Gender),PyNone.Instance
             ]));
         }
         return Py.List([.. rows]);
@@ -274,7 +265,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             foreach (var action in actions)
             {
                 var property = Number(action.Property);
-                if (action.Verb != ctvGive || property != 6 ||
+                if (action.Verb != ctvGive || property is not (6 or 7) ||
                     action.Value is not PyInt and not PyLong and not PyReal)
                     throw new CorporationError("CORPORATION_ACCESS_DENIED");
                 if (action.Value is PyReal real && !double.IsFinite(real.Value))
@@ -406,18 +397,16 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     [Method("GetMembersPaged")]
     public async ValueTask<PyValue> GetMembersPaged(ServiceCall call)
     {
-        var members = await Current(call) is { } c ? await store.MembersAsync(c.Id,call.Cancellation) : [];
         var page = call.Arg(0) is PyInt n ? Math.Max(1,n.Value) : 1;
         const int perPage = 50;
         var pageOffset = page - 1;
-        var skip = pageOffset > members.Count / perPage
-            ? members.Count
-            : (int)(pageOffset * perPage);
-        var rows = new List<PyValue>();
-        foreach (var m in members.Skip(skip).Take(perPage))
-            rows.Add(CorporationWire.Member(m,(await characters.GetAsync(m.CharacterId,call.Cancellation))!.Name));
+        var skip = pageOffset > long.MaxValue / perPage ? long.MaxValue : pageOffset * perPage;
+        var (members,total) = await Current(call) is { } c
+            ? await store.MemberPageAsync(c,skip,perPage,call.Cancellation)
+            : (Array.Empty<(Member Member,string Name)>(),0L);
+        var rows = members.Select(m => CorporationWire.Member(m.Member,m.Name)).ToArray();
         return new PyObjectEx(ObjectExKind.Ex1,Py.Tuple(new PyToken("eve.common.script.util.pagedCollection.PagedResultSet"),
-            Py.Tuple(new PyList(rows),new PyInt(members.Count),new PyInt(page-1),new PyInt(perPage))),[],[]);
+            Py.Tuple(new PyList(rows),new PyInt(total),new PyInt(page-1),new PyInt(perPage))),[],[]);
     }
 
     [Method("GetMemberIDsByQuery")]
@@ -800,9 +789,9 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         {
             if (!charactersById.TryGetValue(member.CharacterId,out var character))
                 continue;
-            var online = characterSessions?.Of(member.CharacterId) is not null;
+            var session = characterSessions?.Of(member.CharacterId);
             var lastOnline = PyValue.None;
-            if (online)
+            if (session is not null)
                 lastOnline = new PyInt(-1);
             else if (character.LastLogoffAt is { } lastLogoff)
                 lastOnline = new PyInt(Math.Max(0,(nowFileTime-lastLogoff.ToFileTime())/fileTimeTicksPerHour));
@@ -815,7 +804,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                 CorporationWire.Id(member.CharacterId),CorporationWire.Id(member.CorporationId),
                 new PyWString(member.Title),new PyLong(member.Masks.Roles),new PyLong(member.Masks.GrantableRoles),
                 CorporationWire.Id(member.BaseId),CorporationWire.Time(member.StartedMs),
-                includePrivateDetails && online ? CorporationWire.Time(now()) : PyValue.None,PyValue.None,lastOnline,
+                includePrivateDetails && session?.CharacterEnteredFiletime is { } entered ? new PyLong(entered) : PyValue.None,
+                includePrivateDetails && character.LastLogoffAt is { } ended ? new PyLong(ended.ToFileTime()) : PyValue.None,lastOnline,
                 includePrivateDetails && character.SolarSystemId > 0 ? new PyLong(character.SolarSystemId) : PyValue.None,shipTypeId,
                 VisibleRole(member.Masks.AtHq),VisibleRole(member.Masks.GrantableHq),
                 VisibleRole(member.Masks.AtBase),VisibleRole(member.Masks.GrantableBase),
@@ -1023,10 +1013,15 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         if (characterSessions is null) return;
         var corporation = application.CorporationId;
         var recipients = new HashSet<long> { application.CharacterId, actor };
-        if (await store.GetAsync(corporation,call.Cancellation) is { } corp) recipients.Add(corp.CeoId);
-        foreach (var member in await store.MembersAsync(corporation,call.Cancellation))
-            if ((member.Masks.Roles & (CorporationRoles.Director | CorporationRoles.PersonnelManager)) != 0)
-                recipients.Add(member.CharacterId);
+        if (await store.GetAsync(corporation,call.Cancellation) is { } corp)
+        {
+            recipients.Add(corp.CeoId);
+            var titles = await store.TitlesAsync(corporation,call.Cancellation);
+            foreach (var member in await store.MembersAsync(corporation,call.Cancellation))
+                if (characterSessions.Of(member.CharacterId) is not null &&
+                    (CorporationRoles.Session(corp,member,null,titles).AtAll & CorporationRoles.PersonnelManager) != 0)
+                    recipients.Add(member.CharacterId);
+        }
         CorporationNotificationAdapter.ApplicationChanged(characterSessions,call,corporation,application.CharacterId,
             application.Id,ApplicationRow(application),recipients);
     }
@@ -1115,7 +1110,17 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var names = new Dictionary<string,string>();
         for (var i = 0; i < 14; i++)
             if (call.Arg(i) is not PyNone) names[(i+1).ToString(System.Globalization.CultureInfo.InvariantCulture)] = Text(call.Arg(i));
-        await store.UpdateDivisionNamesAsync(actor,corp.Id,System.Text.Json.JsonSerializer.Serialize(names),call.Cancellation);
+        var before = await store.UpdateDivisionNamesAsync(actor,corp.Id,System.Text.Json.JsonSerializer.Serialize(names),call.Cancellation);
+        var changes = new List<KeyValuePair<PyValue,PyValue>>();
+        for (var i = 1; i <= 7; i++)
+        {
+            if (!names.TryGetValue(i.ToString(System.Globalization.CultureInfo.InvariantCulture),out var name)) continue;
+            var old = CorporationWire.Division(before,i);
+            var updated = new PyStr(name);
+            if (!old.Equals(updated))
+                changes.Add(new(new PyStr($"division{i}"),new PyList([old,updated])));
+        }
+        CorporationNotificationAdapter.CorporationChanged(characterSessions,call,corp.Id,new PyDict(changes));
         return PyNone.Instance;
     }
 
@@ -1301,7 +1306,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var batch = call.Arg(0);
         var rowset = batch is PyObject value && MemberUpdateText(value.Name) == "eve.common.script.sys.rowset.Rowset" ? value : null;
-        var requested = rowset is null ? RequiredBatchItems(batch) : MemberUpdateRowsetLines(rowset);
+        var requested = rowset is null ? RequiredBatchItems(batch) : UpdateRowsetLines(rowset,MemberUpdateHeader);
         if (requested.Count > MaxBulkMemberIds)
             throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
         List<IReadOnlyList<PyValue>> memberRows = [];
@@ -1338,13 +1343,13 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     private static string? MemberUpdateText(PyValue value) => value is PyStr or PyBytes or PyWString
         ? JsSemantics.StringValue(value) : null;
 
-    private static IReadOnlyList<PyValue> MemberUpdateRowsetLines(PyObject rowset)
+    private static IReadOnlyList<PyValue> UpdateRowsetLines(PyObject rowset,string[] header)
     {
         if (rowset.Args is not PyDict state)
             throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
         PyValue Field(string name) => state.Entries.FirstOrDefault(field => MemberUpdateText(field.Key) == name)
             .Value ?? PyNone.Instance;
-        if (!Items(Field("header")).Select(MemberUpdateText).SequenceEqual(MemberUpdateHeader))
+        if (!Items(Field("header")).Select(MemberUpdateText).SequenceEqual(header))
             throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
         return RequiredBatchItems(Field("lines"));
     }
@@ -1364,16 +1369,24 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         return PyNone.Instance;
     }
 
+    internal static CorporationTitle[] ParseTitleUpdates(PyValue batch)
+    {
+        var rowset = batch is PyObject value && MemberUpdateText(value.Name) == "eve.common.script.sys.rowset.Rowset" ? value : null;
+        var requested = rowset is null ? RequiredBatchItems(batch) : UpdateRowsetLines(rowset,CorporationWire.TitleHeader);
+        if (requested.Count > MaxBulkCorporationActions)
+            throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
+        if (rowset is not null && requested.Any(row => Items(row).Count != CorporationWire.TitleHeader.Length))
+            throw new CorporationError("CORPORATION_BULK_ARGUMENT_INVALID");
+        return requested.Select(row => Title(Items(row)))
+            .Select(title => title with { Name=title.Name.Length > 100 ? title.Name[..100] : title.Name }).ToArray();
+    }
+
     [Method("UpdateTitles")]
     public async ValueTask<PyValue> UpdateTitles(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } actor || await Current(call) is not { } corp)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        var requested = RequiredBatchItems(call.Arg(0));
-        if (requested.Count > MaxBulkCorporationActions)
-            throw new CorporationError("CORPORATION_BULK_LIMIT_EXCEEDED");
-        var titles = requested.Select(row => Title(Items(row)))
-            .Select(title => title with { Name=title.Name.Length > 100 ? title.Name[..100] : title.Name }).ToArray();
+        var titles = ParseTitleUpdates(call.Arg(0));
         var before = await store.TitlesAsync(corp.Id,call.Cancellation);
         await store.UpdateTitlesAsync(actor,corp.Id,titles,call.Cancellation);
         foreach (var title in titles)

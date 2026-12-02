@@ -289,7 +289,7 @@ public class MembershipTests
     }
 
     [PgFact]
-    public async Task Execute_actions_reject_duplicate_foreign_and_give_batches_without_partial_changes()
+    public async Task Execute_actions_rejects_invalid_batches_and_transfers_whole_shares_to_a_member()
     {
         const long ctvAdd = 1;
         const long ctvGive = 4;
@@ -343,11 +343,12 @@ public class MembershipTests
                 new Eve.Marshal.PyInt(ctvGive),new Eve.Marshal.PyInt(ctpgShares),new Eve.Marshal.PyInt(1)
             ])
         ]));
-        var shares = await Assert.ThrowsAsync<Eve.Corporations.CorporationError>(
-            () => service.ExecuteActions(sharesCall).AsTask());
-        Assert.Equal("CORPORATION_ACCESS_DENIED",shares.Code);
+        await service.ExecuteActions(sharesCall);
         Assert.Equal(before,(await rig.Store.MemberAsync(member))!);
-        Assert.Equal(holdingsBeforeShareGive,await rig.Store.ShareholdersAsync(corp.Id));
+        var holdings = await rig.Store.ShareholdersAsync(corp.Id);
+        Assert.Equal(holdingsBeforeShareGive.Single(h => h.ShareholderId == corp.Id).Shares-1,
+            holdings.Single(h => h.ShareholderId == corp.Id).Shares);
+        Assert.Equal(1,holdings.Single(h => h.ShareholderId == member).Shares);
     }
 
     [PgFact]

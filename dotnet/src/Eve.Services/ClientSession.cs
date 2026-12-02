@@ -29,6 +29,7 @@ public sealed class ClientSession
     public IPacketSink? Sink { get; set; }
 
     public long SessionId { get; init; }
+    public long? CharacterEnteredFiletime { get; internal set; }
 
     /// <summary>The client's id on the network (the address session notifications are sent to).</summary>
     public long ClientId { get; init; }

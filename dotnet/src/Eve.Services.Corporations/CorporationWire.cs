@@ -67,7 +67,7 @@ public static class CorporationWire
             (app.ValueKind == System.Text.Json.JsonValueKind.False || app.ValueKind == System.Text.Json.JsonValueKind.Number && app.GetInt32() == 0) ? 0 : 1)),
     ];
 
-    private static PyValue Division(Corporation c,int index) =>
+    internal static PyValue Division(Corporation c,int index) =>
         c.Settings.TryGetProperty("divisionNames",out var names) && names.TryGetProperty(index.ToString(),out var name)
             ? new PyStr(name.GetString() ?? "") : new PyStr(index <= 7 ? $"Division {index}" : $"Wallet Division {index-7}");
 
@@ -221,6 +221,7 @@ private static readonly (string Name,int Type)[] MemberTrackingColumns =
     private static readonly Descriptor TitleDescriptor = DescriptorOf(("titleID",3),("titleName",130),
         ("roles",20),("grantableRoles",20),("rolesAtHQ",20),("grantableRolesAtHQ",20),
         ("rolesAtBase",20),("grantableRolesAtBase",20),("rolesAtOther",20),("grantableRolesAtOther",20));
+    internal static readonly string[] TitleHeader = TitleDescriptor.Columns.Select(column => column.Name).ToArray();
     private static PyValue[] Masks(RoleMasks m) => [.. new[]{m.Roles,m.GrantableRoles,m.AtHq,m.GrantableHq,m.AtBase,m.GrantableBase,m.AtOther,m.GrantableOther}.Select(v => (PyValue)new PyLong(v))];
     public static PyValue Member(Member m,string name) => new PyPackedRow(MemberDescriptor,[
         new PyInt(m.CharacterId),new PyInt(m.CorporationId),new PyInt(m.DivisionId),new PyInt(m.SquadronId),new PyWString(m.Title),
@@ -253,12 +254,10 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
         var requestedStatus = call.Args.Count > 1 && call.Arg(1) is not PyNone
             ? Number(call.Arg(1))
             : VoteCaseStatusAll;
-        IReadOnlyList<Eve.Corporations.CorporationStore.CorporationVoteCase> cases = corporationId > 0
-            ? await store.VoteCasesAsync(corporationId,actorId,call.Cancellation)
-            : Array.Empty<Eve.Corporations.CorporationStore.CorporationVoteCase>();
-        var now = store.VoteNowFiletime;
-        var open = cases.Where(vote => vote.EndDateTime > now).ToArray();
-        var closed = cases.Where(vote => vote.EndDateTime <= now).Take(20).ToArray();
+        bool? closedOnly = requestedStatus switch { VoteCaseStatusOpen => false, VoteCaseStatusClosed => true, _ => null };
+        (IReadOnlyList<Eve.Corporations.CorporationStore.CorporationVoteCase> open,
+            IReadOnlyList<Eve.Corporations.CorporationStore.CorporationVoteCase> closed) = corporationId > 0
+            ? await store.VoteCasePageAsync(corporationId,actorId,closedOnly,call.Cancellation) : ([],[]);
         if (requestedStatus == VoteCaseStatusOpen)
             return new PyDict([new(new PyInt(VoteCaseStatusOpen),VoteCasesRowset(open))]);
         if (requestedStatus == VoteCaseStatusClosed)

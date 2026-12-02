@@ -49,6 +49,45 @@ public sealed partial class PgCharacterStore
         return characters;
     }
 
+    public async Task<IReadOnlyList<(long Id,string Name,int TypeId,int Gender)>> CorporationOwnersAsync(
+        long corporationId,long[]? memberIds,CancellationToken token)
+    {
+        var query = memberIds is null
+            ? $"SELECT id,name,type_id,gender FROM {_schema}.characters WHERE corporation_id=$1 ORDER BY id"
+            : $"SELECT member_id,name,type_id,gender FROM unnest($1::bigint[]) AS ids(member_id) LEFT JOIN {_schema}.characters ON id=member_id ORDER BY member_id";
+        await using var command = _source.CreateCommand(query);
+        command.Parameters.Add(new NpgsqlParameter { Value = (object?)memberIds ?? corporationId });
+        var rows = new List<(long,string,int,int)>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+            rows.Add((reader.GetInt64(0),reader.IsDBNull(1) ? "" : reader.GetString(1),
+                reader.IsDBNull(2) ? 0 : reader.GetInt32(2),reader.IsDBNull(3) ? 0 : reader.GetInt16(3)));
+        return rows;
+    }
+
+    public async Task<(IReadOnlyList<Character> Rows,long Total)> CorporationPageAsync(
+        long corporationId,long offset,int limit,CancellationToken token)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT page.*, totals.total FROM
+              (SELECT count(*) AS total FROM {_schema}.characters WHERE corporation_id=$1) totals
+            LEFT JOIN (SELECT {Columns} FROM {_schema}.characters WHERE corporation_id=$1
+                       ORDER BY id LIMIT $2 OFFSET $3) page ON true ORDER BY page.id
+            """);
+        command.Parameters.AddWithValue(corporationId);
+        command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(offset);
+        var rows = new List<Character>();
+        long total = 0;
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            total = reader.GetInt64(reader.FieldCount-1);
+            if (!reader.IsDBNull(0)) rows.Add(Read(reader));
+        }
+        return (rows,total);
+    }
+
     public const int CorporationAffiliationPageSize = 256;
 
     public async Task<IReadOnlyList<(long CharacterId, long CorporationId)>> AffiliationsAfterAsync(

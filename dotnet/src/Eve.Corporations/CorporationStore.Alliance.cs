@@ -56,7 +56,7 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
         await using var connection = await _source.OpenConnectionAsync(token);
         return await AllianceMembersAsync(connection,null,alliance,token);
     }
-    private async Task<IReadOnlyList<AllianceMember>> AllianceMembersAsync(NpgsqlConnection connection,NpgsqlTransaction? tx,long alliance,CancellationToken token)
+    private async Task<List<AllianceMember>> AllianceMembersAsync(NpgsqlConnection connection,NpgsqlTransaction? tx,long alliance,CancellationToken token)
     {
         await using var command = Command(connection,tx,$"SELECT alliance_id,corporation_id,started_ms,chosen_executor_id FROM {_schema}.alliance_members WHERE alliance_id=$1 ORDER BY corporation_id",alliance);
         var rows = new List<AllianceMember>();
@@ -172,7 +172,10 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
     public Task<long> ApplyToAllianceAsync(long actor,long alliance,string text,CancellationToken token = default) =>
         ApplyToAllianceAsync(actor,alliance,text,false,false,token);
 
-    public Task<long> ApplyToAllianceAsync(long actor,long alliance,string text,bool requireCeo,bool rejectExisting,CancellationToken token = default)
+    public async Task<long> ApplyToAllianceAsync(long actor,long alliance,string text,bool requireCeo,bool rejectExisting,CancellationToken token = default) =>
+        (await ApplyToAllianceRowAsync(actor,alliance,text,requireCeo,rejectExisting,token)).Id;
+
+    public Task<AllianceApplication> ApplyToAllianceRowAsync(long actor,long alliance,string text,bool requireCeo,bool rejectExisting,CancellationToken token = default)
     {
         if (text.Length > 1000) throw new CorporationError("ALLIANCE_APPLICATION_TEXT_TOO_LONG");
         return WriteAsync(async (connection,tx) =>
@@ -194,9 +197,11 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
                 INSERT INTO {_schema}.alliance_applications(alliance_id,corporation_id,text,status,created_ms,updated_ms)
                 VALUES($1,$2,$3,1,$4,$4)
                 ON CONFLICT(alliance_id,corporation_id) WHERE NOT archived DO UPDATE SET text=$3,updated_ms=CASE WHEN alliance_applications.status=1 THEN $4 ELSE alliance_applications.updated_ms END
-                RETURNING id
+                RETURNING {AllianceApplicationColumns}
                 """,alliance,corp.Id,text,now);
-            return (long)(await command.ExecuteScalarAsync(token))!;
+            await using var reader = await command.ExecuteReaderAsync(token);
+            if (!await reader.ReadAsync(token)) throw new InvalidOperationException("Application insert returned no row.");
+            return ReadAllianceApplication(reader);
         },token);
     }
 
@@ -424,27 +429,33 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
         return new(true, null);
     }
 
-    private async Task ReelectAsync(NpgsqlConnection connection,NpgsqlTransaction tx,Alliance alliance,CancellationToken token)
+    private async Task ReelectAsync(NpgsqlConnection connection,NpgsqlTransaction tx,Alliance alliance,CancellationToken token,
+        IReadOnlyList<AllianceMember>? members = null)
     {
-        var members = await AllianceMembersAsync(connection,tx,alliance.Id,token);
+        members ??= await AllianceMembersAsync(connection,tx,alliance.Id,token);
         var election = AllianceRules.Elect(members,alliance.ExecutorCorporationId,alliance.Dictatorial);
         await using var command = Command(connection,tx,$"UPDATE {_schema}.alliances SET executor_corporation_id=$2,suspended=$3 WHERE id=$1",
             alliance.Id,election.Executor,election.Suspended);
         await command.ExecuteNonQueryAsync(token);
     }
 
-    public Task ChooseExecutorAsync(long actor,long chosen,CancellationToken token = default) =>
+    public Task<(AllianceMember Before,AllianceMember After)> ChooseExecutorAsync(long actor,long chosen,CancellationToken token = default) =>
         WriteAsync(async (connection,tx) =>
         {
             var character = await _characters.LockAndGetAsync(connection,tx,actor,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
             var corp = await RequireRoleAsync(connection,tx,character.CorporationId,actor,CorporationRoles.Director,token);
             if (corp.AllianceId is not { } id) throw new CorporationError("ALLIANCE_NOT_FOUND");
             var alliance = await AllianceAsync(connection,tx,id,true,token) ?? throw new CorporationError("ALLIANCE_NOT_FOUND");
-            if (alliance.Dictatorial && chosen != alliance.ExecutorCorporationId || !(await AllianceMembersAsync(connection,tx,id,token)).Any(m => m.CorporationId == chosen)) throw new CorporationError("INVALID_EXECUTOR_CORPORATION");
+            var members = await AllianceMembersAsync(connection,tx,id,token);
+            if (alliance.Dictatorial && chosen != alliance.ExecutorCorporationId || !members.Any(m => m.CorporationId == chosen)) throw new CorporationError("INVALID_EXECUTOR_CORPORATION");
+            var voter = members.FindIndex(m => m.CorporationId == corp.Id);
+            if (voter < 0) throw new CorporationError("ALLIANCE_NOT_FOUND");
+            var before = members[voter];
+            members[voter] = before with { ChosenExecutorId = chosen };
             await using (var update = Command(connection,tx,$"UPDATE {_schema}.alliance_members SET chosen_executor_id=$3 WHERE alliance_id=$1 AND corporation_id=$2",id,corp.Id,chosen))
                 await update.ExecuteNonQueryAsync(token);
-            await ReelectAsync(connection,tx,alliance,token);
-            return 0;
+            await ReelectAsync(connection,tx,alliance,token,members);
+            return (before,members[voter]);
         },token);
 
     public async Task<IReadOnlyList<Alliance>> RankedAlliancesAsync(long? limit,CancellationToken token = default)

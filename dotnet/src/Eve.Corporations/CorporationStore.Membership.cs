@@ -197,7 +197,8 @@ public sealed partial class CorporationStore
             }
             else if (status is 4 or 5 or 6)
             {
-                if (application.Status is not (0 or 1 or 5) || !await HasRoleAsync(connection,tx,corp,actor,CorporationRoles.PersonnelManager,token))
+                var canRespond = application.Status is 0 or 1 or 5 || (status == 4 && application.Status is 6 or 8);
+                if (!canRespond || !await HasRoleAsync(connection,tx,corp,actor,CorporationRoles.PersonnelManager,token))
                     throw new CorporationError("CORPORATION_ACCESS_DENIED");
             }
             else throw new CorporationError("CORPORATION_ACCESS_DENIED");

@@ -580,6 +580,47 @@ public sealed partial class CorporationStore
         return result;
     }
 
+    public async Task<IReadOnlyList<(long Id,string Name,int TypeId,int Gender)>> MemberOwnersAsync(
+        Corporation corporation,CancellationToken token)
+    {
+        if (corporation.IsNpc) return await _characters.CorporationOwnersAsync(corporation.Id,null,token);
+        await using var command = _source.CreateCommand($"SELECT character_id FROM {_schema}.members WHERE corporation_id=$1 ORDER BY character_id");
+        command.Parameters.AddWithValue(corporation.Id);
+        var ids = new List<long>();
+        await using (var reader = await command.ExecuteReaderAsync(token))
+            while (await reader.ReadAsync(token)) ids.Add(reader.GetInt64(0));
+        return await _characters.CorporationOwnersAsync(corporation.Id,ids.ToArray(),token);
+    }
+
+    public async Task<(IReadOnlyList<(Member Member,string Name)> Rows,long Total)> MemberPageAsync(
+        Corporation corporation,long offset,int limit,CancellationToken token)
+    {
+        if (corporation.IsNpc)
+        {
+            var (characters,total) = await _characters.CorporationPageAsync(corporation.Id,offset,limit,token);
+            return (characters.Select(c => (NpcMember(c),c.Name)).ToArray(),total);
+        }
+        await using var command = _source.CreateCommand($"""
+            SELECT page.*, totals.total FROM
+              (SELECT count(*) AS total FROM {_schema}.members WHERE corporation_id=$1) totals
+            LEFT JOIN (SELECT {MemberColumns} FROM {_schema}.members WHERE corporation_id=$1
+                       ORDER BY character_id LIMIT $2 OFFSET $3) page ON true ORDER BY page.character_id
+            """);
+        command.Parameters.AddWithValue(corporation.Id);
+        command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(offset);
+        var members = new List<Member>();
+        long count = 0;
+        await using (var reader = await command.ExecuteReaderAsync(token))
+            while (await reader.ReadAsync(token))
+            {
+                count = reader.GetInt64(reader.FieldCount-1);
+                if (!reader.IsDBNull(0)) members.Add(ReadMember(reader));
+            }
+        var names = (await _characters.GetManyAsync(members.Select(m => m.CharacterId),token)).ToDictionary(c => c.Id,c => c.Name);
+        return (members.Select(m => (m,names[m.CharacterId])).ToArray(),count);
+    }
+
     public async Task<IReadOnlyList<Member>> MembersByIdsAsync(long corporation, IReadOnlyCollection<long> characterIds, CancellationToken token = default)
     {
         var result = new List<Member>();
@@ -828,17 +869,17 @@ public sealed partial class CorporationStore
             return true;
         },token);
 
-    public Task UpdateDivisionNamesAsync(long actor,long corporation,string jsonPatch,CancellationToken token = default) =>
+    public Task<Corporation> UpdateDivisionNamesAsync(long actor,long corporation,string jsonPatch,CancellationToken token = default) =>
         WriteAsync(async (connection,tx) =>
         {
-            await RequireRoleAsync(connection,tx,corporation,actor,CorporationRoles.Director,token);
+            var before = await RequireRoleAsync(connection,tx,corporation,actor,CorporationRoles.Director,token);
             await using var update = Command(connection,tx,$$"""
                 UPDATE {{_schema}}.corporations
                 SET settings=jsonb_set(settings,'{divisionNames}',COALESCE(settings->'divisionNames','{}'::jsonb) || $2::jsonb,true)
                 WHERE id=$1
                 """,corporation,jsonPatch);
             await update.ExecuteNonQueryAsync(token);
-            return 0;
+            return before;
         },token);
 
     public async Task<CorporationWelcomeMail> GetCorpWelcomeMailAsync(long corporation,CancellationToken token = default)

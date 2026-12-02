@@ -140,7 +140,12 @@ internal static class CorporationNotificationAdapter
         string name,PyValue before,PyValue after)
     {
         if (sessions is null || before.Equals(after)) return;
-        var change = Py.Dict((name,new PyList([before,after])));
+        CorporationChanged(sessions,call,corporationId,Py.Dict((name,new PyList([before,after]))));
+    }
+
+    public static void CorporationChanged(CharacterSessions? sessions,ServiceCall call,long corporationId,PyDict change)
+    {
+        if (sessions is null || change.Entries.Count == 0) return;
         PyValue[] payload = [CorporationWire.Id(corporationId),change];
         call.Session.AfterResponse(() =>
         {

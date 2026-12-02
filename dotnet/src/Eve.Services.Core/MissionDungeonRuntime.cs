@@ -212,6 +212,19 @@ public sealed class MissionDungeonRuntime(
     }
 
 
+    /// <summary>
+    /// Whether the acceptance a dungeon was started for (its <see cref="AgentMissionRecord.MissionKey"/>) is still accepted: a quit, expired, failed, completed or
+    /// re-accepted mission no longer needs its pocket. A key this runtime did not make is kept.
+    /// </summary>
+    public async Task<bool> MissionStillNeedsDungeonAsync(long owner, string missionKey, CancellationToken cancellationToken = default)
+    {
+        var parts = missionKey.Split(':');
+        if (parts.Length != 3 || !long.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var agentId))
+            return true;
+        var record = await store.ReadAsync(owner, agentId, cancellationToken);
+        return record is { State: AgentMissionState.Accepted } && record.MissionKey == missionKey;
+    }
+
     public async Task OnAcceptedAsync(long owner, long agentId, CancellationToken cancellationToken = default)
     {
         var record = await store.ReadAsync(owner, agentId, cancellationToken);

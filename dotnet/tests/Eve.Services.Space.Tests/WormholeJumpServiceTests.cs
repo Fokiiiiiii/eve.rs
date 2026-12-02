@@ -140,13 +140,14 @@ public sealed class WormholeJumpServiceTests
 
         var slowLoad = rig.Space.PlaceWormholeEndsAsync(KSystem, CancellationToken.None);
         using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var isWaiting = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND NOT granted)", blocker, transaction)
+        {
+            Parameters = { new() { Value = $"{world.Schema}.wormhole_connections" } },
+        };
         while (true)
         {
-            await using var command = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND NOT granted)",
-                blocker);
-            command.Parameters.AddWithValue("relation", $"{world.Schema}.wormhole_connections");
-            if ((bool)(await command.ExecuteScalarAsync(wait.Token))!)
+            if ((bool)(await isWaiting.ExecuteScalarAsync(wait.Token))!)
                 break;
             await Task.Yield();
         }

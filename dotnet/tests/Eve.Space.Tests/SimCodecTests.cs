@@ -780,6 +780,18 @@ public class SimCodecTests
     private static double? OptionalNumber(JsonNode? node) => node is null ? null : (double)node;
 
     [Fact]
+    public void The_shared_handshake_fixtures_use_the_current_protocol_version()
+    {
+        Assert.Equal((ushort)115, SimCodec.ProtocolVersion);
+
+        var hello = Assert.IsType<SimHello>(SimCodec.Decode(Hex((string)Case("valid", "hello")["hex"]!).AsMemory(4)));
+        var ack = Assert.IsType<SimHelloAck>(SimCodec.Decode(Hex((string)Case("valid", "hello ack")["hex"]!).AsMemory(4)));
+
+        Assert.Equal(SimCodec.ProtocolVersion, hello.Version);
+        Assert.Equal(SimCodec.ProtocolVersion, ack.Version);
+    }
+
+    [Fact]
     public void The_fixtures_cover_every_message_kind()
     {
         var kinds = ((JsonArray)Fixtures["valid"]!).Select(c => (string)c!["kind"]!).Distinct().Order().ToArray();

@@ -164,7 +164,18 @@ public class SpaceTests
         }
         var nextShipId = await rig.GiveAsync(c.CharacterId, Rig.Cockroach, location: structureId);
 
-        Assert.True((await rig.Ships.BoardDockedAsync(c.CharacterId, structureId, c.ShipId, nextShipId, CancellationToken.None)).Changed);
+        const int polaris = 9955;
+        var refused = await rig.Ships.BoardDockedAsync(c.CharacterId, structureId, c.ShipId, nextShipId, CancellationToken.None);
+        Assert.False(refused.Changed);
+        var missing = Assert.IsType<BoardingSkillDeficit>(refused.MissingSkills);
+        Assert.Equal(Rig.Cockroach, missing.ShipTypeId);
+        Assert.Equal((polaris, 5), Assert.Single(missing.Missing));
+        Assert.Equal(c.ShipId, (await rig.Characters.GetAsync(c.CharacterId))!.ShipId);
+
+        await rig.SetSkillAsync(c.CharacterId, polaris, 5);
+        var boarded = await rig.Ships.BoardDockedAsync(c.CharacterId, structureId, c.ShipId, nextShipId, CancellationToken.None);
+        Assert.True(boarded.Changed);
+        Assert.Null(boarded.MissingSkills);
         Assert.Equal(nextShipId, (await rig.Characters.GetAsync(c.CharacterId))!.ShipId);
 
         var capsule = Assert.IsType<Item>(await rig.Ships.LeaveShipAsync(c.CharacterId, structureId, nextShipId));

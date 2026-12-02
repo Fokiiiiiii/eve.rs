@@ -517,7 +517,7 @@ public class PlayerDeathTests
 
         var woke = (await rig.Characters.GetAsync(c.CharacterId))!;
         var ship = (await rig.Items.GetAsync(woke.ShipId!.Value))!;
-        Assert.Equal((structure, (long?)structure, structure), (woke.StationId, woke.StructureId, ship.LocationId));
+        Assert.Equal((character.StationId, (long?)structure, structure), (woke.StationId, woke.StructureId, ship.LocationId));
         Assert.Equal(ItemFlags.Hangar, ship.Flag);
         Assert.Null(await rig.Items.GetAsync(capsule));
         Assert.Null(session.GetInt("stationid"));

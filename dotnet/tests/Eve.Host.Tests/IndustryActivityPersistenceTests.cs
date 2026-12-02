@@ -19,6 +19,35 @@ public sealed class IndustryActivityPersistenceTests
     private const int ReactionBlueprint = 45732;
     private const int ReactionProduct = 16672;
 
+    [Theory]
+    [InlineData(IndustryRules.Copying, 466)]
+    [InlineData(IndustryRules.ResearchMaterial, 204)]
+    [InlineData(IndustryRules.ResearchTime, 204)]
+    [InlineData(IndustryRules.Invention, 61983)]
+    public async Task Advanced_Industry_science_quote_matches_the_saved_deadline(int activity, int quotedSeconds)
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var invention = activity == IndustryRules.Invention;
+        var type = invention ? InventionBlueprint : Blueprint;
+        var blueprint = await rig.Give(owner, type, 1, blueprint: true, copy: invention, runs: 1);
+        await rig.Grant(owner, (3388, 1));
+        if (invention)
+        {
+            await rig.Give(owner, 20416, 2);
+            await rig.Give(owner, 25887, 2);
+            await rig.Grant(owner, (11442, 1), (11454, 1), (21790, 1));
+        }
+
+        var jobId = await rig.Install(owner, blueprint, activity, blueprintType: type, copy: invention,
+            productTypeId: invention ? InventionProduct : null, quote: new(0, 0, quotedSeconds, null));
+
+        Assert.Equal(quotedSeconds, (await rig.JobRow(jobId)).Seconds);
+        var ready = await rig.Scheduler.FindAsync(IndustryReadyJobs.ReadyKind, IndustryReadyJobs.KeyFor(jobId));
+        Assert.NotNull(ready);
+        Assert.Equal(rig.Now + quotedSeconds * 1000L, ready.RunAtMs);
+    }
+
     [Fact]
     public async Task Copying_charges_the_licensed_runs_and_delivers_one_copy_per_run_with_the_source_efficiencies()
     {
@@ -124,7 +153,7 @@ public sealed class IndustryActivityPersistenceTests
         Assert.Equal(IndustryReadyJobs.StatusReady, (await rig.JobRow(jobId)).Status);
         await rig.Complete(owner, jobId);
 
-        Assert.Equal(100, (await rig.JobRow(jobId)).Status);
+        Assert.Equal(101, (await rig.JobRow(jobId)).Status);
         Assert.Equal((copy, (long)expectedSuccesses), await rig.JobResult(jobId));
         Assert.Empty(await rig.Items(owner, InventionBlueprint));
         var outputs = await rig.Items(owner, InventionProduct);
@@ -178,6 +207,47 @@ public sealed class IndustryActivityPersistenceTests
             blueprintType: InventionBlueprint, copy: false, productTypeId: InventionProduct));
     }
 
+    [PgFact]
+    public async Task Relic_invention_reserves_one_relic_per_attempt_and_delivers_the_selected_blueprint()
+    {
+        const int relic = 30187;
+        const int product = 45706;
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var stack = await rig.Give(owner, relic, 3);
+        await rig.Give(owner, 20114, 6);
+        await rig.Give(owner, 20420, 6);
+        await rig.Grant(owner, (3408, 1), (11449, 1), (30788, 1));
+
+        var job = await rig.Install(owner, stack, IndustryRules.Invention, blueprintType: relic, runs: 2,
+            productTypeId: product, quote: new(0, 0, 3600 * 2, null));
+
+        var (reserved, _) = await rig.JobResult(job);
+        Assert.NotEqual(stack, reserved);
+        Assert.Equal(1, (await rig.Blueprint(stack)).Quantity);
+        Assert.True((await rig.Blueprint(reserved)).BlueprintLocked);
+        Assert.Equal(2, (await rig.Blueprint(reserved)).Quantity);
+        Assert.Equal(0, await rig.Quantity(owner, 20114));
+        Assert.Equal(0, await rig.Quantity(owner, 20420));
+        await rig.SetInventionRollSeed(job, 1);
+        var expected = IndustryRules.SuccessfulAttempts(2, await rig.Probability(job), 1);
+        Assert.True(expected > 0);
+        rig.Now += 7200_000L;
+
+        await rig.Complete(owner, job);
+
+        Assert.Equal((reserved, (long)expected), await rig.JobResult(job));
+        Assert.Equal(1, (await rig.Blueprint(stack)).Quantity);
+        Assert.Null(await rig.ItemStore.GetAsync(reserved));
+        var results = await rig.Items(owner, product);
+        Assert.Equal(expected, results.Count);
+        Assert.All(results, item =>
+        {
+            Assert.True(item.BlueprintCopy);
+            Assert.Equal(20, item.BlueprintRuns);
+        });
+    }
+
     [Fact]
     public async Task A_reaction_is_refused_at_an_npc_station_and_runs_in_a_structure_for_the_formula_quote()
     {
@@ -209,5 +279,38 @@ public sealed class IndustryActivityPersistenceTests
 
         Assert.Equal(20, await rig.Quantity(owner, ReactionProduct));
         Assert.False((await rig.Blueprint(formula)).BlueprintLocked);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 1)]
+    [InlineData(1, 1, 3)]
+    public async Task Concurrent_reaction_installs_share_the_Dogma_slot_limit(int mass, int advanced, int slots)
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        rig.Structure = true;
+        var owner = await rig.Owner();
+        await rig.Grant(owner, (45746, 1), (45748, mass), (45749, advanced));
+        await rig.Give(owner, 16657, 100 * (slots + 1));
+        await rig.Give(owner, 16661, 100 * (slots + 1));
+        var formulas = new List<long>();
+        for (var i = 0; i <= slots; i++)
+            formulas.Add(await rig.Give(owner, ReactionBlueprint, 1, blueprint: true));
+
+        var results = await Task.WhenAll(formulas.Select(async formula =>
+        {
+            try
+            {
+                await rig.Install(owner, formula, IndustryRules.Reaction, blueprintType: ReactionBlueprint);
+                return (IndustryJobValidationCode?)null;
+            }
+            catch (IndustryJobUserErrorException error)
+            {
+                return error.ValidationCode;
+            }
+        }));
+
+        Assert.Equal(IndustryJobValidationCode.SlotsFull, Assert.Single(results.OfType<IndustryJobValidationCode>()));
+        Assert.Equal(slots, await rig.JobCount());
+        Assert.Equal(100, await rig.Quantity(owner, 16657));
     }
 }

@@ -46,7 +46,26 @@ internal static class IndustryJobClientNotifications
 
     internal static void Send(CharacterSessions characterSessions, IndustryJobChangedEvent change)
     {
-        var recipients = new List<ClientSession>();
+        foreach (var session in Recipients(characterSessions, change))
+            SendJob(session, change);
+    }
+
+    internal static void SendFacilityChange(CharacterSessions characterSessions, IndustryReadyJobs.FacilityJobsChanged change)
+    {
+        var refreshed = new HashSet<ClientSession>();
+        foreach (var job in change.Jobs)
+            foreach (var session in Recipients(characterSessions, job))
+            {
+                // The status notice carries no dates. Refresh the facility to reload the saved dates.
+                if (refreshed.Add(session))
+                    session.SendNotification("OnFacilitiesUpdated", "clientID", new PyList([new PyLong(change.FacilityId)]));
+                SendJob(session, job);
+            }
+    }
+
+    private static HashSet<ClientSession> Recipients(CharacterSessions characterSessions, IndustryJobChangedEvent change)
+    {
+        var recipients = new HashSet<ClientSession>();
         foreach (var characterId in new[] { change.OwnerId, change.InstallerId }.Distinct())
             if (characterSessions.Of(characterId) is { } owned)
                 recipients.Add(owned);
@@ -54,11 +73,17 @@ internal static class IndustryJobClientNotifications
             if (((member.GetInt("corprole") ?? 0) & ViewCorporationJobsRoles) != 0)
                 recipients.Add(member);
 
-        foreach (var session in recipients.Distinct())
-            session.SendNotification(
-                "OnIndustryJob", "charid",
-                new PyInt(change.JobId), new PyInt(change.OwnerId), new PyInt(change.BlueprintId),
-                new PyInt(change.InstallerId), new PyInt(change.Status),
-                change.SuccessfulRuns is { } runs ? new PyInt(runs) : PyNone.Instance);
+        return recipients;
+    }
+
+    private static void SendJob(ClientSession session, IndustryJobChangedEvent change)
+    {
+        if (change.BlueprintsChanged)
+            session.SendNotification("OnBlueprintsUpdated", "charid", new PyInt(change.OwnerId));
+        session.SendNotification(
+            "OnIndustryJob", "charid",
+            new PyInt(change.JobId), new PyInt(change.OwnerId), new PyInt(change.BlueprintId),
+            new PyInt(change.InstallerId), new PyInt(change.Status),
+            change.SuccessfulRuns is { } runs ? new PyInt(runs) : PyNone.Instance);
     }
 }

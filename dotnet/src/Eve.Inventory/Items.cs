@@ -531,11 +531,13 @@ public sealed class PgItemStore
         int flag,
         bool blueprintCopy,
         bool locked,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool relicStack = false)
     {
         var item = await LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         if (item is null || item.OwnerId != ownerId || item.TypeId != typeId ||
-            item.LocationId != locationId || item.Flag != flag || !item.Singleton || item.BlueprintCopy != blueprintCopy)
+            item.LocationId != locationId || item.Flag != flag || item.BlueprintCopy != blueprintCopy ||
+            (relicStack ? item.Singleton || item.Quantity <= 0 : !item.Singleton))
             throw new InvalidOperationException("INDUSTRY_BLUEPRINT_CHANGED");
         if (item.BlueprintLocked == locked)
             throw new InvalidOperationException(locked ? "INDUSTRY_BLUEPRINT_ALREADY_LOCKED" : "INDUSTRY_BLUEPRINT_NOT_LOCKED");

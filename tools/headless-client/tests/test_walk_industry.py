@@ -28,6 +28,7 @@ BLUEPRINT = 681  # the original of the manufacturing formula (sde.blueprints): 8
 MATERIAL = 38
 PRODUCT = 165
 MANUFACTURING, RESEARCH_MATERIAL, RESEARCH_TIME, COPYING, INVENTION = 1, 4, 3, 5, 8  # the client's activity ids
+STATUS_DELIVERED = 101
 INVENTION_BLUEPRINT = 683  # an original that invents 39581 (sde.blueprints); its 2 x 20416 and 2 x 25887 are the materials
 INVENTION_PRODUCT = 39581
 ACCELERANT = 21574  # Esoteric Accelerant (a decryptor): probability x1.2, +1 run, ME +2, TE +10
@@ -154,7 +155,7 @@ def test_a_pilot_delivers_a_manufacturing_job_and_gets_the_product():
         ready_now(job)
         who.call("industryManager", "CompleteJob", job, system)
 
-        assert job_status(job) == 100
+        assert job_status(job) == STATUS_DELIVERED
         assert dbseed.items_of(character, PRODUCT), "the product is delivered to the output hangar"
         assert dbseed.sql(f"select count(*) from {dbseed.schema('INDUSTRY')}.jobs where job_id = {int(job)} and output_item_ids <> '{{}}'") == "1"
 
@@ -173,13 +174,13 @@ def test_research_raises_material_efficiency_then_time_efficiency_by_two():
         me = number(who.call("industryManager", "InstallJob", job_dump(character, blueprint, RESEARCH_MATERIAL, lab_system, facility=lab)))
         ready_now(me)
         who.call("industryManager", "CompleteJob", me, lab_system)
-        assert job_status(me) == 100, "material research is delivered before its efficiency is read"
+        assert job_status(me) == STATUS_DELIVERED, "material research is delivered before its efficiency is read"
         assert efficiencies(who, blueprint) == (1, 0)
 
         te = number(who.call("industryManager", "InstallJob", job_dump(character, blueprint, RESEARCH_TIME, lab_system, facility=lab)))
         ready_now(te)
         who.call("industryManager", "CompleteJob", te, lab_system)
-        assert job_status(te) == 100, "time research is delivered before manufacturing"
+        assert job_status(te) == STATUS_DELIVERED, "time research is delivered before manufacturing"
         assert efficiencies(who, blueprint) == (1, 2)
 
         # The researched original can immediately start manufacturing, whose product is delivered to the station hangar.
@@ -187,7 +188,7 @@ def test_research_raises_material_efficiency_then_time_efficiency_by_two():
         manufacturing = number(who.call("industryManager", "InstallJob", job_dump(character, blueprint, MANUFACTURING, system)))
         ready_now(manufacturing)
         who.call("industryManager", "CompleteJob", manufacturing, system)
-        assert job_status(manufacturing) == 100
+        assert job_status(manufacturing) == STATUS_DELIVERED
         assert dbseed.items_of(character, PRODUCT), "manufacturing after research delivers its product"
 
 def grant_skills(character: int, skills: list[tuple[int, int]]) -> None:
@@ -211,7 +212,7 @@ def test_a_pilot_copies_a_blueprint_at_a_laboratory_and_receives_the_copy():
         ready_now(job)
         who.call("industryManager", "CompleteJob", job, lab_system)
 
-        assert job_status(job) == 100
+        assert job_status(job) == STATUS_DELIVERED
         copies = dbseed.sql(f"select count(*) from {dbseed.schema('INVENTORY')}.items "
                             f"where owner_id = {int(character)} and type_id = {BLUEPRINT} and blueprint_copy")
         assert copies == "1", copies
@@ -244,7 +245,7 @@ def test_an_invention_uses_the_decryptor_the_client_lists_and_its_skills():
 
         ready_now(job)
         who.call("industryManager", "CompleteJob", job, lab_system)
-        assert job_status(job) == 100
+        assert job_status(job) == STATUS_DELIVERED
         outputs = dbseed.sql(f"select blueprint_runs, material_efficiency, time_efficiency from {dbseed.schema('INVENTORY')}.items "
                              f"where owner_id = {int(character)} and type_id = {INVENTION_PRODUCT} and blueprint_copy")
         for row in [line for line in outputs.splitlines() if line]:

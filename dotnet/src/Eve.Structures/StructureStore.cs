@@ -236,6 +236,13 @@ public sealed partial class StructureStore
         return services;
     }
 
+    /// <summary>Holds an online service open for an install transaction, allowing other installs to share the lock.</summary>
+    public async Task<bool> LockOnlineServiceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long structureId, int serviceId, CancellationToken cancellationToken = default) =>
+        await Sql.ScalarAsync(connection, transaction,
+            Q("SELECT 1 FROM {schema}.structure_services WHERE structure_id = $1 AND service_id = $2 AND state = 1 FOR SHARE"),
+            cancellationToken, structureId, serviceId) is int;
+
     // ---- writing --------------------------------------------------------------------------------------------------------------------------------
 
     /// <summary>Inserts a fresh structure in the Unanchored state. Returns false when the id is taken.</summary>

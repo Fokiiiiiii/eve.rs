@@ -16,8 +16,8 @@ internal sealed partial class CharacterServicesComposition
         var item = await items.GetAsync(itemId, cancellationToken);
         if (item is null) return null;
         var type = await itemTypes.GetAsync(item.TypeId, cancellationToken);
-        if (type?.CategoryId != BlueprintCategoryId) return null;
-        return ToBlueprintRecord(item, await BlueprintLocationAsync(item.LocationId, cancellationToken));
+        if (!IsIndustryBlueprint(item, type?.CategoryId)) return null;
+        return ToBlueprintRecord(item, await BlueprintLocationAsync(item.LocationId, cancellationToken), type?.CategoryId);
     }
 
 
@@ -28,11 +28,11 @@ internal sealed partial class CharacterServicesComposition
         foreach (var item in await items.OwnedByAsync(ownerId, cancellationToken))
         {
             var type = await itemTypes.GetAsync(item.TypeId, cancellationToken);
-            if (type?.CategoryId == BlueprintCategoryId)
+            if (IsIndustryBlueprint(item, type?.CategoryId))
             {
                 if (!locations.TryGetValue(item.LocationId, out var location))
                     locations[item.LocationId] = location = await BlueprintLocationAsync(item.LocationId, cancellationToken);
-                records.Add(ToBlueprintRecord(item, location));
+                records.Add(ToBlueprintRecord(item, location, type?.CategoryId));
             }
         }
         return records;
@@ -56,10 +56,15 @@ internal sealed partial class CharacterServicesComposition
 
     private readonly record struct BlueprintLocation(int TypeId, long SystemId, long? FacilityId);
 
-    private static BlueprintRecord ToBlueprintRecord(Eve.Inventory.Item item, BlueprintLocation location) =>
+    private static bool IsIndustryBlueprint(Eve.Inventory.Item item, int? category) =>
+        category == BlueprintCategoryId ||
+        category == IndustryRules.AncientRelicCategoryId && !item.Singleton && item.Quantity > 0;
+
+    private static BlueprintRecord ToBlueprintRecord(Eve.Inventory.Item item, BlueprintLocation location, int? category) =>
         new(item.Id, item.TypeId, item.OwnerId, item.LocationId, location.TypeId, item.Flag, item.BlueprintCopy,
             item.BlueprintRuns, item.MaterialEfficiency, item.TimeEfficiency, location.SystemId,
-            item.Flag == CorporationOfficeStore.ImpoundedFlag, location.FacilityId);
+            item.Flag == CorporationOfficeStore.ImpoundedFlag, location.FacilityId,
+            category == IndustryRules.AncientRelicCategoryId ? item.Quantity : null);
 
     private async ValueTask<BlueprintLocation> BlueprintLocationAsync(long locationId, CancellationToken cancellationToken)
     {

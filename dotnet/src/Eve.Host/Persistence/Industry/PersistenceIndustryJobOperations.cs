@@ -1,5 +1,6 @@
 using System.Net;
 using IR = Eve.Services.Core.IndustryRules;
+using Validation = Eve.Services.Core.IndustryJobValidationCode;
 using System.Net.Sockets;
 using Eve.Characters;
 using Eve.Data;
@@ -58,6 +59,10 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     private const int MetallurgySkillId = 3409;
     private const int ReactionsSkillId = 45746;
     private const int ResearchSkillId = 3403;
+    private const int MassReactionsSkillId = 45748;
+    private const int AdvancedMassReactionsSkillId = 45749;
+    private const int ReactionSlotsPerLevelAttribute = 2661;
+    private const int AdvancedIndustryTimeBonusAttribute = 1961;
     private const int ScmSkillId = 24268;
     private const int ScientificNetworkingSkillId = 24270;
     private const int RemoteReactionsSkillId = 45750;
@@ -85,6 +90,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     private readonly IIndustryCostIndexSource _costIndexes;
     private readonly Func<long, CancellationToken, ValueTask<long?>> _installerSystem;
     private readonly IndustryReadyJobs _readyJobs;
+    private readonly Eve.Structures.StructureStore? _structureStore;
     private Task<IReadOnlyDictionary<long, long[]>>? _jumpGraph;
 
     public PersistenceIndustryJobOperations(
@@ -103,7 +109,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         Func<long, CancellationToken, ValueTask<long?>> installerSystem,
         IndustryReadyJobs readyJobs,
         Func<long> nowUnixMs,
-        Func<long, long, long, CancellationToken, ValueTask<IReadOnlyList<Eve.Services.Core.IndustryJobLocation>>>? resolveIndustryLocations = null)
+        Func<long, long, long, CancellationToken, ValueTask<IReadOnlyList<Eve.Services.Core.IndustryJobLocation>>>? resolveIndustryLocations = null,
+        Eve.Structures.StructureStore? structureStore = null)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z_][a-z0-9_]*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
             throw new ArgumentException("Not a valid industry schema.", nameof(schema));
@@ -123,6 +130,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         _readyJobs = readyJobs ?? throw new ArgumentNullException(nameof(readyJobs));
         _nowUnixMs = nowUnixMs ?? throw new ArgumentNullException(nameof(nowUnixMs));
         _resolveIndustryLocations = resolveIndustryLocations;
+        _structureStore = structureStore;
     }
 
     private async Task<long> CreateOutputsAsync(
@@ -131,6 +139,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         System.Text.Json.Nodes.JsonObject job,
         System.Text.Json.Nodes.JsonArray products,
         List<long> outputIds,
+        long characterId,
         CancellationToken cancellationToken)
     {
         var activityId = Int(job["activityID"]);
@@ -149,6 +158,10 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var successes = activityId == InventionActivity
             ? IR.SuccessfulAttempts(runs, Double(job["probability"], 1), RollSeed(snapshot))
             : runs;
+        if (successes == 0 || selectedProducts.Length == 0)
+            return successes;
+        var outputLocation = await ResolveDeliveryLocationAsync(
+            connection, transaction, job, snapshot, characterId, cancellationToken);
         foreach (var product in selectedProducts)
         {
             var typeId = Int(product["typeID"]);
@@ -176,7 +189,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 {
                     var id = await _items.CreateAsync(connection, transaction,
                         new Eve.Inventory.NewItem(
-                            typeId, ownerId, OutputInventoryLocationId(job, snapshot), OutputInventoryFlagId(job, snapshot),
+                            typeId, ownerId, outputLocation.EffectiveInventoryLocationId, outputLocation.EffectiveInventoryFlagId,
                             1, true, BlueprintCopy: true, BlueprintRuns: blueprintRuns,
                             MaterialEfficiency: materialEfficiency, TimeEfficiency: timeEfficiency),
                         cancellationToken);
@@ -189,7 +202,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 if (quantity <= 0)
                     continue;
                 var id = await _items.CreateAsync(connection, transaction,
-                    new Eve.Inventory.NewItem(typeId, ownerId, OutputInventoryLocationId(job, snapshot), OutputInventoryFlagId(job, snapshot), quantity),
+                    new Eve.Inventory.NewItem(typeId, ownerId, outputLocation.EffectiveInventoryLocationId, outputLocation.EffectiveInventoryFlagId, quantity),
                     cancellationToken);
                 outputIds.Add(id);
             }
@@ -206,15 +219,41 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         return bytes.Length >= sizeof(int) ? BitConverter.ToInt32(bytes, 0) : 0;
     }
 
-    private static long OutputInventoryLocationId(
-        System.Text.Json.Nodes.JsonObject job,
-        System.Text.Json.Nodes.JsonObject? snapshot) =>
-        Long(snapshot?["outputInventoryLocationID"], Long(job["outputLocationID"]));
+    private async Task<Eve.Services.Core.IndustryJobLocation> ResolveDeliveryLocationAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        JsonObject job,
+        JsonObject? snapshot,
+        long characterId,
+        CancellationToken cancellationToken)
+    {
+        var locationId = Long(job["outputLocationID"]);
+        var flag = Int(job["outputFlagID"]);
+        var owner = Long(job["ownerID"]);
+        var inventoryId = Long(snapshot?["outputInventoryLocationID"], locationId);
+        var inventoryFlag = Int(snapshot?["outputInventoryFlagID"], flag);
+        var requested = new Eve.Services.Core.IndustryJobLocation(locationId, flag, inventoryId, owner, InventoryFlagId: inventoryFlag);
+        if (flag == inventoryFlag || _resolveIndustryLocations is null)
+            return requested;
 
-    private static int OutputInventoryFlagId(
-        System.Text.Json.Nodes.JsonObject job,
-        System.Text.Json.Nodes.JsonObject? snapshot) =>
-        Int(snapshot?["outputInventoryFlagID"], Int(job["outputFlagID"]));
+        // A nested container has a distinct contents flag. Hold its item row while checking that it
+        // is still assembled and in the facility, so a concurrent move or repackage cannot strand the output.
+        var container = await _items.LockAndGetAsync(connection, transaction, inventoryId, cancellationToken);
+        var locations = await _resolveIndustryLocations(Long(job["facilityID"]), owner, characterId, cancellationToken);
+        if (container is { Singleton: true, Quantity: 1 } && container.OwnerId == owner &&
+            ResolveRequestedIndustryLocation(locations, requested) is { } authorized)
+            return authorized;
+
+        // Keep the original corporation division (or the personal hangar) and let its normal
+        // visibility rules govern access to the delivered items.
+        var hangar = locations.FirstOrDefault(location => location.CanView && location.OwnerId == owner &&
+            location.FlagId == flag && location.EffectiveInventoryFlagId == flag);
+        if (hangar is null)
+            throw new Eve.Services.Core.IndustryJobUserErrorException(Validation.InvalidOutputLocation);
+        job["outputLocationID"] = hangar.LocationId;
+        job["outputFlagID"] = hangar.FlagId;
+        return hangar;
+    }
 
     private async Task<ActivityRecipe> ReadRecipeAsync(
         int blueprintTypeId,
@@ -339,14 +378,14 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         return null;
     }
 
-    /// <summary>The job's security class: the rounded security status of high security space (0.5 and up).</summary>
-    private async Task<bool> IsHighSecurityAsync(long solarSystemId, CancellationToken cancellationToken)
+    /// <summary>The client's SafeSec class used for the separate industry security tax.</summary>
+    private async Task<bool> IsSafeSecurityAsync(long solarSystemId, CancellationToken cancellationToken)
     {
         var rows = await _sde.ReadAsync("mapSolarSystems", [solarSystemId], cancellationToken);
         if (rows.Count == 0 || !rows[0].Doc.TryGetProperty("securityStatus", out var status) ||
             status.ValueKind != System.Text.Json.JsonValueKind.Number)
             return false;
-        return Math.Round(status.GetDouble(), 1, MidpointRounding.AwayFromZero) >= 0.5;
+        return status.GetDouble() >= 0.95;
     }
 
     private async Task<decimal> ReadCostIndexAsync(
@@ -470,7 +509,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 seconds = recipe.TimeSeconds * job.Runs;
                 modifiers.Add(IR.TimeEfficiencyModifier(blueprint.TimeEfficiency));
                 // Each industry skill is its own PostPercent modifier of the time attribute, so the bonuses multiply (dogma stacking).
-                foreach (var (skillId, attributeId) in new[] { (IndustrySkillId, 440), (AdvancedIndustrySkillId, 1961) })
+                foreach (var (skillId, attributeId) in new[] { (IndustrySkillId, 440), (AdvancedIndustrySkillId, AdvancedIndustryTimeBonusAttribute) })
                 {
                     var perLevel = await ReadTypeAttributeAsync(skillId, attributeId, cancellationToken) ?? 0;
                     if (perLevel != 0)
@@ -504,6 +543,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 seconds = recipe.TimeSeconds * job.Runs;
                 break;
         }
+        // The Advanced Industry effects also apply this same source attribute to each science time multiplier.
+        if (IR.IsScience(job.ActivityId))
+            await AddSkillModifierAsync(modifiers, AdvancedIndustrySkillId, AdvancedIndustryTimeBonusAttribute, LevelOf, cancellationToken);
         var duration = IR.DurationSeconds(seconds, modifiers);
         if (!double.IsFinite(duration) || duration < 1 || duration > int.MaxValue)
             throw InvalidJob();
@@ -698,12 +740,14 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         string operationId,
         CancellationToken cancellationToken,
         long[]? outputItemIds = null,
-        long? facilityId = null) =>
+        long? facilityId = null,
+        bool blueprintsChanged = false) =>
         _events.PublishAsync(
             connection, transaction,
             Eve.Services.Core.IndustryJobEvents.Changed,
             new Eve.Services.Core.IndustryJobChangedEvent(
-                jobId, ownerId, blueprintId, installerId, status, successfulRuns, operationId, outputItemIds, facilityId),
+                jobId, ownerId, blueprintId, installerId, status, successfulRuns, operationId, outputItemIds, facilityId,
+                blueprintsChanged),
             operationId,
             cancellationToken);
 

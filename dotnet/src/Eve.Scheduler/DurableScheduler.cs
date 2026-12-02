@@ -152,6 +152,32 @@ public sealed class DurableScheduler : IAsyncDisposable
             Key = key, Payload = payload, EveryMs = (long)every.TotalMilliseconds, OnDuplicate = OnDuplicate.Keep,
         }, cancellationToken);
 
+    /// <summary>Restores missing one-shot jobs in one statement without rewriting jobs that are waiting or running.</summary>
+    public async Task EnsureScheduledAsync<TPayload>(
+        string kind, IReadOnlyCollection<(string Key, long RunAtMs, TPayload Payload)> jobs, CancellationToken cancellationToken = default)
+    {
+        if (jobs.Count == 0)
+            return;
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        var candidates = JsonSerializer.Serialize(jobs.Select(job => new
+        {
+            key = job.Key, run_at_ms = job.RunAtMs, payload = job.Payload,
+        }), Json);
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        var inserted = await Sql.ExecuteAsync(connection, null, Q("""
+            INSERT INTO {schema}.jobs (kind, key, payload, run_at_ms, created_ms, updated_ms)
+            SELECT $1, candidate.key, candidate.payload, candidate.run_at_ms, $3, $3
+              FROM jsonb_to_recordset($2::text::jsonb) AS candidate(key text, run_at_ms bigint, payload jsonb)
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM {schema}.jobs scheduled
+                  WHERE scheduled.kind = $1 AND scheduled.key = candidate.key
+                    AND scheduled.state IN ('pending', 'running'))
+            ON CONFLICT (kind, key) WHERE key IS NOT NULL AND state = 'pending' DO NOTHING
+            """), cancellationToken, kind, candidates, _now());
+        if (inserted > 0)
+            Wake();
+    }
+
     /// <summary>Cancels the waiting job of a kind and key. Returns whether there was one. A job that is running right now finishes.</summary>
     public async Task<bool> CancelAsync(string kind, string key, CancellationToken cancellationToken = default)
     {

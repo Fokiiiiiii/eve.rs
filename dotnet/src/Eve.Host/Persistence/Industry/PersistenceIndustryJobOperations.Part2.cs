@@ -197,6 +197,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             throw new IndustryJobUserErrorException(Validation.FacilityOffline);
 
         var recipe = await ReadRecipeAsync(job.BlueprintTypeId, job.ActivityId, cancellationToken);
+        var relic = job.ActivityId == InventionActivity &&
+            (await ReadProductContextAsync(job.BlueprintTypeId, cancellationToken)).CategoryId == IR.AncientRelicCategoryId;
         if (facility.StationServices is { } services && !StationRunsActivity(services, job.ActivityId) ||
             facility.Activities is { } supported && !supported.Contains(job.ActivityId))
             throw new IndustryJobUserErrorException(Validation.FacilityActivity, new PyInt(job.ActivityId));
@@ -205,17 +207,19 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         if (job.ActivityId == InventionActivity && products.Count != 1)
             throw InvalidJob();
         var costIndex = await ReadCostIndexAsync(job.SolarSystemId, job.ActivityId, cancellationToken);
-        var highSecurity = await IsHighSecurityAsync(job.SolarSystemId, cancellationToken);
+        var safeSecurity = await IsSafeSecurityAsync(job.SolarSystemId, cancellationToken);
         // The facility's rig and role bonuses: the product's category and group decide the manufacturing and reaction targets.
         var (productCategory, productGroup) = job.ActivityId is ManufacturingActivity or ReactionActivity && products.Count > 0
             ? await ReadProductContextAsync(products[0].TypeId, cancellationToken)
             : ((int?)null, (int?)null);
         var taxRate = facility.TaxRate;
+        int? structureServiceId = null;
         if (facility.ServiceTaxRates is { } serviceTaxRates)
         {
             var serviceId = StructureServiceForActivity(job.ActivityId, productGroup);
             if (serviceId <= 0 || !serviceTaxRates.TryGetValue(serviceId, out taxRate))
                 throw InvalidJob();
+            structureServiceId = serviceId;
         }
         var bonuses = facility.ModifierBonuses;
         var materialBonus = IndustryBonuses.Multiplier(bonuses, IndustryBonusKind.Material, job.ActivityId, productCategory, productGroup);
@@ -234,6 +238,10 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             return replay.Value.JobId;
         }
 
+        if (structureServiceId is { } requiredService && _structureStore is { } structures &&
+            !await structures.LockOnlineServiceAsync(connection, transaction, job.FacilityId, requiredService, cancellationToken))
+            throw new IndustryJobUserErrorException(Validation.FacilityOffline);
+
         var blueprint = await _items.LockAndGetAsync(connection, transaction, job.BlueprintId, cancellationToken);
         // The blueprint's own location and copy flag are authoritative; a client value of zero means the client did not send it.
         if (blueprint is null)
@@ -241,7 +249,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         if ((job.OwnerId != 0 && blueprint.OwnerId != job.OwnerId) || blueprint.TypeId != job.BlueprintTypeId ||
             _resolveIndustryLocations is null && job.BlueprintLocationId > 0 && blueprint.LocationId != job.BlueprintLocationId ||
             _resolveIndustryLocations is null && job.BlueprintLocationFlagId > 0 && blueprint.Flag != job.BlueprintLocationFlagId ||
-            !blueprint.Singleton)
+            (relic ? blueprint.Singleton || blueprint.BlueprintCopy : !blueprint.Singleton))
             throw InvalidJob();
         var corporate = blueprint.OwnerId != actor.CharacterId;
         job = job with
@@ -258,11 +266,13 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         await ValidateActorAsync(actor, job.OwnerId, job.Wallet, job.StationId, job.ActivityId, cancellationToken);
         if (blueprint.BlueprintLocked)
             throw new IndustryJobUserErrorException(Validation.BlueprintInstalled);
+        if (relic && blueprint.Quantity < job.Runs)
+            throw new IndustryJobUserErrorException(Validation.InvalidRuns, new PyInt(blueprint.Quantity));
         if (blueprint.BlueprintCopy &&
             (blueprint.BlueprintRuns is not { } remainingRuns || remainingRuns < job.Runs))
             throw new IndustryJobUserErrorException(Validation.InvalidRuns, new PyInt(blueprint.BlueprintRuns ?? 0));
         // The client's activity compatibility: invention needs a copy; copying, research and reactions need an original.
-        if (job.ActivityId == InventionActivity && !blueprint.BlueprintCopy)
+        if (job.ActivityId == InventionActivity && !relic && !blueprint.BlueprintCopy)
             throw new IndustryJobUserErrorException(Validation.IncompatibleActivity);
         if (job.ActivityId is CopyingActivity or TimeResearchActivity or MaterialResearchActivity or ReactionActivity &&
             blueprint.BlueprintCopy)
@@ -350,7 +360,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         // The blueprint's own job cost multiplier (dogma 1954) applies to every activity (the client's BLUEPRINT_MODIFIERS).
         var blueprintCostMultiplier = await ReadTypeAttributeAsync(job.BlueprintTypeId, JobCostMultiplierAttribute, cancellationToken) ?? 1d;
         var parts = IR.CostParts(
-            baseCost, (double)costIndex * costBonus * blueprintCostMultiplier, (double)taxRate, highSecurity, job.ActivityId,
+            baseCost, (double)costIndex * costBonus * blueprintCostMultiplier, (double)taxRate, safeSecurity, job.ActivityId,
             alphaClone: job.IsAlphaClone);
         job.Quote?.Validate(parts, duration, requiredMaterials);
         var cost = IR.Total(parts);
@@ -375,15 +385,20 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
 
         await ConsumeMaterialsAsync(
             connection, transaction, job, blueprint.Id, requiredMaterials, cancellationToken);
+        if (relic && blueprint.Quantity > job.Runs)
+            blueprint = await _items.MoveStackAsync(connection, transaction, blueprint, job.Runs,
+                blueprint.OwnerId, blueprint.LocationId, blueprint.Flag, cancellationToken);
         await _items.SetJobBlueprintLockedAsync(
             connection, transaction, job.OwnerId, blueprint.Id, blueprint.TypeId,
-            blueprint.LocationId, blueprint.Flag, blueprint.BlueprintCopy, true, cancellationToken);
+            blueprint.LocationId, blueprint.Flag, blueprint.BlueprintCopy, true, cancellationToken, relicStack: relic);
 
         var now = _nowUnixMs();
         var startFileTime = FileTime(now);
         var endFileTime = FileTime(checked(now + (long)duration * 1000));
         var snapshot = ActivitySnapshot(job, blueprint, recipe, requiredMaterials, products, cost, duration,
             facility with { TaxRate = taxRate }, invention);
+        if (relic)
+            snapshot["blueprintRelic"] = true;
         var snapshotJson = snapshot.ToJsonString();
         Eve.Wallet.WalletSettlement? settlement = null;
         if (cost > 0)
@@ -413,11 +428,11 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 input_location_id, input_flag_id, output_location_id, output_flag_id, status,
                 start_date_filetime, end_date_filetime, runs, licensed_runs, successful_runs, cost_isk,
                 time_in_seconds, probability, product_type_id, optional_type_id, optional_type_id2,
-                payment_owner_id, payment_account_key, activity_snapshot
+                payment_owner_id, payment_account_key, activity_snapshot, structure_service_id
             )
             VALUES (
                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,$12,$13,$14,$15,$16,$17,1,
-                $18,$19,$20,$21,0,$22,$23,$24,$25,$26,$27,$28,$29,$30::jsonb
+                $18,$19,$20,$21,0,$22,$23,$24,$25,$26,$27,$28,$29,$30::jsonb,$31
             )
             RETURNING job_id
             """, connection, transaction);
@@ -432,11 +447,11 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             (object?)job.ProductTypeId ?? DBNull.Value,
             (object?)job.OptionalTypeId ?? DBNull.Value,
             (object?)job.OptionalTypeId2 ?? DBNull.Value,
-            job.Wallet.OwnerId, job.Wallet.AccountKey, snapshotJson);
+            job.Wallet.OwnerId, job.Wallet.AccountKey, snapshotJson, (object?)structureServiceId ?? DBNull.Value);
         var jobId = (long)(await insert.ExecuteScalarAsync(cancellationToken))!;
         await _readyJobs.ScheduleAsync(connection, transaction, jobId, endFileTime, cancellationToken);
         await PublishChangedAsync(connection, transaction, jobId, job.OwnerId, blueprint.Id,
-            actor.CharacterId, 1, 0, request.Context.OperationId, cancellationToken);
+            actor.CharacterId, 1, 0, request.Context.OperationId, cancellationToken, blueprintsChanged: relic);
         await transaction.CommitAsync(cancellationToken);
         Announce(settlement);
         return jobId;
@@ -539,7 +554,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     private static int StructureServiceForActivity(int activityId, int? productGroup) => activityId switch
     {
         ManufacturingActivity when productGroup is 659 or 30 => Eve.Structures.StructureServiceIds.ManufacturingSupercapital,
-        ManufacturingActivity when productGroup is 1538 or 547 or 485 or 883 or 4594 => Eve.Structures.StructureServiceIds.ManufacturingCapital,
+        ManufacturingActivity when productGroup is 1538 or 547 or 485 or 883 or 4594 or 5120 => Eve.Structures.StructureServiceIds.ManufacturingCapital,
         ManufacturingActivity => Eve.Structures.StructureServiceIds.ManufacturingBasic,
         ReactionActivity when productGroup is 712 or 4096 => Eve.Structures.StructureServiceIds.ReactionsBiochemical,
         ReactionActivity when productGroup == 974 => Eve.Structures.StructureServiceIds.ReactionsHybrid,
@@ -551,6 +566,62 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         InventionActivity => Eve.Structures.StructureServiceIds.LaboratoryInvention,
         _ => 0,
     };
+
+    /// <summary>Assigns the required service to Upwell jobs installed before it was persisted.</summary>
+    internal async Task RestoreStructureJobServicesAsync(CancellationToken token)
+    {
+        if (_structureStore is not { } structures)
+            return;
+
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        var active = new List<(long JobId, long Facility, int Activity, int? ProductType)>();
+        await using (var read = new NpgsqlCommand($"""
+            SELECT job_id, facility_id, activity_id, (activity_snapshot->'products'->0->>'typeID')::integer
+              FROM {_schema}.jobs
+             WHERE structure_service_id IS NULL AND status = {IndustryReadyJobs.StatusInstalled} AND station_id = 0
+               AND NOT (activity_snapshot ? 'starbaseTowerID')
+            """, connection, transaction))
+        await using (var reader = await read.ExecuteReaderAsync(token))
+            while (await reader.ReadAsync(token))
+                active.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2),
+                    reader.IsDBNull(3) ? null : reader.GetInt32(3)));
+
+        var productGroups = new Dictionary<int, int?>();
+        foreach (var facility in active.GroupBy(job => job.Facility))
+        {
+            if (await structures.GetAsync(connection, transaction, facility.Key, true, token) is not { Snapshot.DestroyedMs: 0 })
+                continue;
+            var ids = new List<long>();
+            var required = new List<int>();
+            foreach (var job in facility)
+            {
+                int? group = null;
+                if (job.ProductType is { } type && job.Activity is ManufacturingActivity or ReactionActivity)
+                {
+                    if (!productGroups.TryGetValue(type, out group))
+                        productGroups[type] = group = (await ReadProductContextAsync(type, token)).GroupId;
+                }
+                var service = StructureServiceForActivity(job.Activity, group);
+                if (service <= 0)
+                    continue;
+                ids.Add(job.JobId);
+                required.Add(service);
+            }
+            await using var write = new NpgsqlCommand($"""
+                UPDATE {_schema}.jobs AS job SET structure_service_id = legacy.service_id
+                 FROM unnest($1::bigint[], $2::integer[]) AS legacy(job_id, service_id)
+                 WHERE job.job_id = legacy.job_id AND job.structure_service_id IS NULL
+                """, connection, transaction);
+            Add(write, ids.ToArray(), required.ToArray());
+            await write.ExecuteNonQueryAsync(token);
+            var states = await structures.ServicesAsync(connection, transaction, facility.Key, token);
+            foreach (var service in required.Distinct())
+                if (states.GetValueOrDefault(service) != Eve.Structures.ServiceState.Online)
+                    await _readyJobs.ChangeStructureServiceAsync(connection, transaction, facility.Key, service, false, _nowUnixMs(), token);
+        }
+        await transaction.CommitAsync(token);
+    }
 
     /// <summary>
     /// The decryptor of an invention: its probability multiplier (dogma 1112), the extra runs (1124) and the ME
@@ -582,7 +653,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
 
     /// <summary>
     /// The job slots of an installer: manufacturing has one base slot plus Mass Production and Advanced Mass
-    /// Production; the science activities share one base slot plus Laboratory Operation (one slot per level each).
+    /// Production; science has its Laboratory Operation slots and reactions have their own Mass Reactions slots.
     /// </summary>
     private async Task CheckSlotsAsync(
         Npgsql.NpgsqlConnection connection,
@@ -604,6 +675,12 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             activities = [TimeResearchActivity, MaterialResearchActivity, CopyingActivity, InventionActivity];
             slots = 1 + await SlotBonusAsync(connection, transaction, characterId, LaboratoryOperationSkillId, 471, cancellationToken)
                       + await SlotBonusAsync(connection, transaction, characterId, AdvancedLaboratoryOperationSkillId, 471, cancellationToken);
+        }
+        else if (activityId == ReactionActivity)
+        {
+            activities = [ReactionActivity];
+            slots = 1 + await SlotBonusAsync(connection, transaction, characterId, MassReactionsSkillId, ReactionSlotsPerLevelAttribute, cancellationToken)
+                      + await SlotBonusAsync(connection, transaction, characterId, AdvancedMassReactionsSkillId, ReactionSlotsPerLevelAttribute, cancellationToken);
         }
         else
         {
@@ -776,7 +853,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             throw InvalidJob();
         await _items.SetJobBlueprintLockedAsync(
             connection, transaction, ownerId, blueprint.Id, blueprint.TypeId, blueprint.LocationId,
-            blueprint.Flag, blueprint.BlueprintCopy, false, cancellationToken);
+            blueprint.Flag, blueprint.BlueprintCopy, false, cancellationToken, relicStack: IsRelicJob(row));
         await using var update = new Npgsql.NpgsqlCommand($"""
             UPDATE {_schema}.jobs
                SET status = 102, completed_character_id = $2, completed_at = clock_timestamp()
@@ -786,8 +863,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw InvalidJob();
         await PublishChangedAsync(connection, transaction, request.JobId, ownerId, blueprintId,
-            request.Context.Actor.CharacterId, 102, Long(row["successfulRuns"]),
-            request.Context.OperationId + ":" + request.JobId, cancellationToken);
+            installerId, 102, Long(row["successfulRuns"]),
+            request.Context.OperationId + ":" + request.JobId, cancellationToken, blueprintsChanged: IsRelicJob(row));
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -801,10 +878,10 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         if (row is null)
             throw InvalidJob();
         var status = Int(row["status"]);
-        if (status == 100)
+        if (status == IndustryReadyJobs.StatusDelivered)
             return;
         if (status >= 100 || Long(row["solarSystemID"]) != request.SolarSystemId ||
-            Long(row["endDate"]) > FileTime(_nowUnixMs()))
+            status != IndustryReadyJobs.StatusPaused && Long(row["endDate"]) > FileTime(_nowUnixMs()))
             throw InvalidJob();
 
         var ownerId = Long(row["ownerID"]);
@@ -813,6 +890,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         if (!await CanManageExistingJobAsync(request.Context.Actor, ownerId, installerId,
                 Int(row["stationID"]), cancellationToken))
             throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
+        if (status == IndustryReadyJobs.StatusPaused)
+            throw new IndustryJobUserErrorException("IndustryJobPaused");
         var facility = await _resolveFacility(
             Long(row["facilityID"]), Long(row["stationID"]), request.SolarSystemId,
             request.Context.Actor.CharacterId, cancellationToken);
@@ -823,15 +902,16 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var blueprint = await _items.LockAndGetAsync(connection, transaction, blueprintId, cancellationToken);
         if (blueprint is null || !blueprint.BlueprintLocked)
             throw InvalidJob();
+        var relic = IsRelicJob(row);
         await _items.SetJobBlueprintLockedAsync(
             connection, transaction, ownerId, blueprint.Id, blueprint.TypeId, blueprint.LocationId,
-            blueprint.Flag, blueprint.BlueprintCopy, false, cancellationToken);
+            blueprint.Flag, blueprint.BlueprintCopy, false, cancellationToken, relicStack: relic);
 
         var runs = Int(row["runs"]);
         var licensedRuns = Int(row["licensedRuns"]);
         var productRows = (row["activitySnapshot"] as System.Text.Json.Nodes.JsonObject)?["products"] as System.Text.Json.Nodes.JsonArray ?? [];
         var outputIds = new List<long>();
-        var consumeBlueprint = false;
+        var consumeBlueprint = relic;
         long successfulRuns = runs;
         var nextMaterialEfficiency = blueprint.MaterialEfficiency;
         var nextTimeEfficiency = blueprint.TimeEfficiency;
@@ -854,7 +934,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             }
 
             successfulRuns = await CreateOutputsAsync(
-                connection, transaction, row, productRows, outputIds, cancellationToken);
+                connection, transaction, row, productRows, outputIds, request.Context.Actor.CharacterId, cancellationToken);
         }
 
         if (blueprint.BlueprintCopy && activityId is MaterialResearchActivity or TimeResearchActivity)
@@ -881,8 +961,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         };
         await using var update = new Npgsql.NpgsqlCommand($"""
             UPDATE {_schema}.jobs
-               SET status = 100, completed_character_id = $2, successful_runs = $3,
-                   output_item_ids = $4, result_snapshot = $5::jsonb, completed_at = clock_timestamp()
+               SET status = {IndustryReadyJobs.StatusDelivered}, completed_character_id = $2, successful_runs = $3,
+                    output_item_ids = $4, result_snapshot = $5::jsonb, completed_at = clock_timestamp(),
+                    output_location_id = $6, output_flag_id = $7
              WHERE job_id = $1 AND status < 100
             """, connection, transaction);
         update.Parameters.Add(new Npgsql.NpgsqlParameter { Value = request.JobId });
@@ -899,6 +980,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 ["outputItemIDs"] = new System.Text.Json.Nodes.JsonArray(outputIds.Select(id => (System.Text.Json.Nodes.JsonNode?)System.Text.Json.Nodes.JsonValue.Create(id)).ToArray()),
             }.ToJsonString(),
         });
+        Add(update, Long(row["outputLocationID"]), Int(row["outputFlagID"]));
         if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw InvalidJob();
 
@@ -906,8 +988,11 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             await _items.DeleteAsync(connection, transaction, blueprint.Id, cancellationToken);
 
         await PublishChangedAsync(connection, transaction, request.JobId, ownerId, blueprintId,
-            request.Context.Actor.CharacterId, 100, successfulRuns,
+            installerId, IndustryReadyJobs.StatusDelivered, successfulRuns,
             request.Context.OperationId + ":" + request.JobId, cancellationToken,
-            outputIds.ToArray(), Long(row["facilityID"]));
+            outputIds.ToArray(), Long(row["facilityID"]), blueprintsChanged: relic);
     }
+
+    private static bool IsRelicJob(JsonObject job) =>
+        (job["activitySnapshot"] as JsonObject)?["blueprintRelic"]?.GetValue<bool>() == true;
 }

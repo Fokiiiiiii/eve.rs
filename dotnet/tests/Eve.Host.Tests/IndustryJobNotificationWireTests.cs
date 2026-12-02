@@ -15,8 +15,11 @@ public sealed class IndustryJobNotificationWireTests
         public void Send(PyValue packet) => Packets.Add(packet);
     }
 
-    [Fact]
-    public void Industry_job_change_broadcasts_six_client_arguments_to_installer_and_authorized_corporation_sessions()
+    [Theory]
+    [InlineData(3, null)]
+    [InlineData(101, 0)]
+    public void Industry_job_change_broadcasts_six_client_arguments_to_installer_and_authorized_corporation_sessions(
+        int status, int? successfulRuns)
     {
         var sessions = new CharacterSessions();
         var installer = Session(1002, 5001, 0);
@@ -28,11 +31,30 @@ public sealed class IndustryJobNotificationWireTests
 
         IndustryJobClientNotifications.Send(
             sessions,
-            new IndustryJobChangedEvent(42001, 5001, 65001, 1002, 3, null, "industry-op-1"));
+            new IndustryJobChangedEvent(42001, 5001, 65001, 1002, status, successfulRuns, "industry-op-1"));
 
-        AssertIndustryJobNotification(installer.Capture, 42001, 5001, 65001, 1002, 3, PyNone.Instance);
-        AssertIndustryJobNotification(factoryManager.Capture, 42001, 5001, 65001, 1002, 3, PyNone.Instance);
+        var runs = successfulRuns is { } count ? (PyValue)new PyInt(count) : PyNone.Instance;
+        AssertIndustryJobNotification(installer.Capture, 42001, 5001, 65001, 1002, status, runs);
+        AssertIndustryJobNotification(factoryManager.Capture, 42001, 5001, 65001, 1002, status, runs);
         Assert.Empty(unrelatedMember.Capture.Packets);
+    }
+
+    [Fact]
+    public void Service_transition_refreshes_the_facility_once_for_each_job_recipient()
+    {
+        var sessions = new CharacterSessions();
+        var owner = Session(1002, 5001, 0);
+        var other = Session(1003, 5001, 0);
+        sessions.Enter(1002, owner.Session);
+        sessions.Enter(1003, other.Session);
+        var first = new IndustryJobChangedEvent(1, 1002, 3, 1002, 2, 0, "pause");
+
+        IndustryJobClientNotifications.SendFacilityChange(sessions,
+            new IndustryReadyJobs.FacilityJobsChanged(60_000_001, [first, first with { JobId = 2 }]));
+
+        Assert.Equal(new[] { "OnFacilitiesUpdated", "OnIndustryJob", "OnIndustryJob" },
+            owner.Capture.Packets.Select(packet => MachoPacket.Decode(packet)?.Dest.BroadcastId));
+        Assert.Empty(other.Capture.Packets);
     }
 
     [Fact]
@@ -49,7 +71,7 @@ public sealed class IndustryJobNotificationWireTests
         }
 
         await IndustryJobClientNotifications.SendOutputsAsync(sessions,
-            new IndustryJobChangedEvent(1, corporation, 2, 1003, 100, 1, "delivery", [3], facility),
+            new IndustryJobChangedEvent(1, corporation, 2, 1003, 101, 1, "delivery", [3], facility),
             [new ItemRow(3, 34, corporation, destination, 116, 100, 18, 4)],
             (_, _, character, _) => ValueTask.FromResult<IReadOnlyList<IndustryJobLocation>>(
                 [new IndustryJobLocation(facility, 116, destination, corporation, CanView: character == 1002)]),

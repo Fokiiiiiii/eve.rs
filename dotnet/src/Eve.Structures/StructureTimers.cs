@@ -52,6 +52,9 @@ public sealed class StructureTimers
     private readonly Func<NpgsqlConnection, NpgsqlTransaction, StructureRecord, CancellationToken, Task<StructureUnanchorDrop>>? _completeUnanchor;
     private readonly Func<NpgsqlConnection, NpgsqlTransaction, StructureRecord, CancellationToken, Task<StructureUnanchorDrop?>>? _completeDestruction;
 
+    /// <summary>Updates dependents in the same transaction as a service state change.</summary>
+    public Func<NpgsqlConnection, NpgsqlTransaction, long, int, bool, long, CancellationToken, Task>? ChangeServiceDependentsAsync { get; set; }
+
     public StructureTimers(
         StructureStore store,
         DurableScheduler scheduler,
@@ -267,20 +270,25 @@ public sealed class StructureTimers
     public async Task<StructureTransition?> SetServiceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, int serviceId, bool online, CancellationToken cancellationToken = default, bool manageFuelCycle = true)
     {
         var state = online ? ServiceState.Online : ServiceState.Offline;
-        await _store.SetServiceAsync(connection, transaction, structureId, serviceId, state, online ? _scheduler.Now : 0, cancellationToken, manageFuelCycle);
-        await PublishServiceAsync(connection, transaction, structureId, serviceId, state, online ? _scheduler.Now : 0, cancellationToken);
+        var onlineSinceMs = online ? _scheduler.Now : 0;
+        await _store.SetServiceAsync(connection, transaction, structureId, serviceId, state, onlineSinceMs, cancellationToken, manageFuelCycle);
+        await PublishServiceAsync(connection, transaction, structureId, serviceId, state,
+            online ? onlineSinceMs : _scheduler.Now, cancellationToken);
         return await ApplyAsync(connection, transaction, structureId, online ? new ServiceOnline() : new ServiceOffline(), cancellationToken);
     }
 
     /// <summary>Announces a service's change in the caller's transaction (the cyno jammer's notice is one of its subscribers).</summary>
-    private async Task PublishServiceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, int serviceId, int state, long onlineSinceMs, CancellationToken cancellationToken)
+    private async Task PublishServiceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, int serviceId, int state, long changedMs, CancellationToken cancellationToken)
     {
         if (await _store.GetAsync(connection, transaction, structureId, false, cancellationToken) is not { } record)
         {
             return;
         }
+        var online = state == ServiceState.Online;
         await _events.PublishInTransactionAsync(connection, transaction, ServiceChangedTopic,
-            new StructureServiceChanged(structureId, record.SolarSystemId, serviceId, state, onlineSinceMs), $"structure:{structureId}", cancellationToken);
+            new StructureServiceChanged(structureId, record.SolarSystemId, serviceId, state, online ? changedMs : 0), $"structure:{structureId}", cancellationToken);
+        if (ChangeServiceDependentsAsync is { } change)
+            await change(connection, transaction, structureId, serviceId, online, changedMs, cancellationToken);
     }
 
     /// <summary>The fuel ran out: every service goes offline and the structure goes into Low Power.</summary>
@@ -290,9 +298,10 @@ public sealed class StructureTimers
         var online = (await _store.ServicesAsync(connection, transaction, structureId, cancellationToken))
             .Where(service => service.Value == ServiceState.Online).Select(service => service.Key).ToList();
         await _store.TakeServicesOfflineAsync(connection, transaction, structureId, cancellationToken);
+        var changedMs = _scheduler.Now;
         foreach (var serviceId in online)
         {
-            await PublishServiceAsync(connection, transaction, structureId, serviceId, ServiceState.Offline, 0, cancellationToken);
+            await PublishServiceAsync(connection, transaction, structureId, serviceId, ServiceState.Offline, changedMs, cancellationToken);
         }
         return await ApplyAsync(connection, transaction, structureId, new FuelOut(shortfallAtMs), cancellationToken);
     }

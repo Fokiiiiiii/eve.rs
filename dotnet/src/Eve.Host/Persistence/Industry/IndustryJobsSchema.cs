@@ -74,4 +74,14 @@ public static class IndustryJobsSchema
         CREATE INDEX industry_jobs_active_blueprint ON jobs (active_blueprint_item_id)
             WHERE active_blueprint_item_id IS NOT NULL;
         """);
+
+    public static Migration DeliveredStatus() => new("004_delivered_status", $"""
+        UPDATE jobs SET status = {IndustryReadyJobs.StatusDelivered}
+         WHERE status = 100 AND completed_at IS NOT NULL
+           AND completed_character_id > 0 AND result_snapshot IS NOT NULL;
+        """);
+
+    public static Migration StructureService() => new("005_structure_service", """
+        ALTER TABLE jobs ADD COLUMN structure_service_id integer NULL;
+        """);
 }

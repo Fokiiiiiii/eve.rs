@@ -1231,12 +1231,14 @@ internal sealed partial class CharacterServicesComposition
         industryCostIndexes = IndustryCostIndexSetup();
         industryReady = new IndustryReadyJobs(source, industrySchema, foundations.Events, foundations.Scheduler, () => now());
         industryReady.Register();
-        await industryReady.StartAsync();
+        structureTimers.ChangeServiceDependentsAsync = industryReady.ChangeStructureServiceAsync;
         industryJobOperations = new PersistenceIndustryJobOperations(
             source, industrySchema, items, economyWallets, skills, sde, adjustedPrices, corporations,
             foundations.Events, stations, ResolveIndustryFacilityAsync, industryCostIndexes,
             async (characterId, token) => (await characters.GetAsync(characterId, token)) is { } character ? (long?)character.SolarSystemId : null,
-            industryReady, now, ResolveIndustryJobLocationsAsync);
+            industryReady, now, ResolveIndustryJobLocationsAsync, structureStore);
+        await industryJobOperations.RestoreStructureJobServicesAsync(CancellationToken.None);
+        await industryReady.StartAsync();
 
     }
 
@@ -1290,6 +1292,17 @@ internal sealed partial class CharacterServicesComposition
         mapIndustrySystems = new Lazy<Task<IReadOnlyList<Eve.Sde.SdeRow>>>(() =>
             sde.ReadAsync("mapSolarSystems", cancellationToken: CancellationToken.None));
         foundations.Events.Subscribe(
+            "industry.facility.client-notifications", [IndustryReadyJobs.FacilityJobsChangedTopic], (context, _) =>
+            {
+                if (context.Event.Payload<IndustryReadyJobs.FacilityJobsChanged>() is { } change)
+                    context.AfterCommit(_ =>
+                    {
+                        IndustryJobClientNotifications.SendFacilityChange(characterSessions, change);
+                        return Task.CompletedTask;
+                    });
+                return Task.CompletedTask;
+            });
+        foundations.Events.Subscribe(
             "industry.jobs.client-notifications",
             [Eve.Services.Core.IndustryJobEvents.Changed],
             async (context, token) =>
@@ -1299,8 +1312,12 @@ internal sealed partial class CharacterServicesComposition
                 if (change is null)
                     return;
 
+                // Outbox entries written before the delivered-status migration can still be waiting for dispatch.
+                if (change.Status == 100 && change.OutputItemIds is not null)
+                    change = change with { Status = IndustryReadyJobs.StatusDelivered };
+
                 ItemRow[] rows = [];
-                if (change.Status == 100 && change.OutputItemIds is { Length: > 0 } ids)
+                if (change.Status == IndustryReadyJobs.StatusDelivered && change.OutputItemIds is { Length: > 0 } ids)
                 {
                     var created = (await items.GetManyAsync(ids, token))
                         .Where(item => item.OwnerId == change.OwnerId).ToArray();

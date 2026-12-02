@@ -2,6 +2,7 @@ using System.Globalization;
 using Eve.Events;
 using Eve.Scheduler;
 using Eve.Services.Core;
+using Eve.Structures;
 using Npgsql;
 
 namespace Eve.Host;
@@ -10,18 +11,22 @@ namespace Eve.Host;
 /// The readiness of installed industry jobs (EVE.js industryRuntimeState.js: a durable job per installed job, due at its end
 /// date, that moves it to ready and publishes the change). The job is scheduled in the install transaction; its handler is
 /// idempotent (a conditional update), so a retry or a restart changes nothing twice. A recurring sweep readies every installed
-/// job whose end has passed and re-registers the ones still waiting, which covers a job whose durable entry was lost.
+/// job whose end has passed and restores only missing durable entries for the ones still waiting.
 /// Client status 3 is READY (industry/const.py STATUS_READY); the client's OnIndustryJob is sent by the change subscriber.
 /// </summary>
 public sealed class IndustryReadyJobs(NpgsqlDataSource source, string schema, EventBus events, DurableScheduler scheduler, Func<long> nowMs)
 {
     public const string ReadyKind = "industry.job.ready";
     public const string SweepKind = "industry.job.sweep";
+    internal const string FacilityJobsChangedTopic = "industry.facility.jobs_changed";
     public const int StatusInstalled = 1;
+    public const int StatusPaused = 2;
     public const int StatusReady = 3;
+    public const int StatusDelivered = 101;
     private const long FileTimeEpochOffset = 116444736000000000L;
 
     public sealed record ReadyPayload(long JobId);
+    internal sealed record FacilityJobsChanged(long FacilityId, IndustryJobChangedEvent[] Jobs);
 
     public static string KeyFor(long jobId) => "job:" + jobId.ToString(CultureInfo.InvariantCulture);
 
@@ -41,7 +46,7 @@ public sealed class IndustryReadyJobs(NpgsqlDataSource source, string schema, Ev
         scheduler.Register(SweepKind, async (_, token) => await SweepAsync(token));
     }
 
-    /// <summary>Starts the recurring sweep (the first run is due at once, so a restart readies overdue jobs).</summary>
+    /// <summary>Starts the recurring recovery sweep; existing durable timers survive restart.</summary>
     public async Task StartAsync() =>
         await scheduler.EnsureRecurringAsync(SweepKind, "industry-jobs", TimeSpan.FromMinutes(1));
 
@@ -52,6 +57,54 @@ public sealed class IndustryReadyJobs(NpgsqlDataSource source, string schema, Ev
             Key = KeyFor(jobId),
             Payload = new ReadyPayload(jobId),
         }, token);
+
+    /// <summary>Pauses or resumes jobs in the transaction that changes their required Upwell service.</summary>
+    public async Task ChangeStructureServiceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long facilityId, int serviceId, bool online, long changedMs, CancellationToken token)
+    {
+        if (serviceId is not (>= StructureServiceIds.ManufacturingBasic and <= StructureServiceIds.ManufacturingSupercapital or
+            >= StructureServiceIds.LaboratoryResearchTime and <= StructureServiceIds.LaboratoryInvention or
+            >= StructureServiceIds.Reactions and <= StructureServiceIds.ReactionsHybrid))
+            return;
+
+        var time = FileTimeOf(changedMs);
+        var status = online ? StatusInstalled : StatusPaused;
+        var update = online
+            ? $"""
+                UPDATE {schema}.jobs
+                   SET status = {StatusInstalled}, end_date_filetime = $3 + end_date_filetime - pause_date_filetime,
+                       pause_date_filetime = NULL
+                 WHERE facility_id = $1 AND structure_service_id = $2 AND status = {StatusPaused}
+                """
+            : $"""
+                UPDATE {schema}.jobs SET status = {StatusPaused}, pause_date_filetime = $3
+                 WHERE facility_id = $1 AND structure_service_id = $2 AND status = {StatusInstalled} AND end_date_filetime > $3
+                """;
+        var jobs = new List<IndustryJobChangedEvent>();
+        var timers = new List<(long JobId, long EndDate)>();
+        var key = "industry-facility:" + facilityId.ToString(CultureInfo.InvariantCulture);
+        await using (var command = new NpgsqlCommand(update +
+            " RETURNING job_id, owner_id, blueprint_item_id, installer_id, successful_runs, end_date_filetime", connection, transaction))
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = facilityId });
+            command.Parameters.Add(new NpgsqlParameter { Value = serviceId });
+            command.Parameters.Add(new NpgsqlParameter { Value = time });
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+            {
+                var jobId = reader.GetInt64(0);
+                jobs.Add(new IndustryJobChangedEvent(jobId, reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
+                    status, reader.GetInt64(4), key));
+                if (online)
+                    timers.Add((jobId, reader.GetInt64(5)));
+            }
+        }
+        foreach (var (jobId, endDate) in timers)
+            await ScheduleAsync(connection, transaction, jobId, endDate, token);
+        if (jobs.Count != 0)
+            await events.PublishInTransactionAsync(connection, transaction, FacilityJobsChangedTopic,
+                new FacilityJobsChanged(facilityId, jobs.ToArray()), key, token);
+    }
 
     /// <summary>
     /// Moves one installed job whose end has passed to ready and publishes the change in the same transaction. Returns false
@@ -109,6 +162,7 @@ public sealed class IndustryReadyJobs(NpgsqlDataSource source, string schema, Ev
                 installed.Add((reader.GetInt64(0), reader.GetInt64(1)));
 
         var readied = 0;
+        var waiting = new List<(string Key, long RunAtMs, ReadyPayload Payload)>();
         foreach (var (jobId, endFileTime) in installed)
         {
             if (endFileTime <= now)
@@ -117,13 +171,9 @@ public sealed class IndustryReadyJobs(NpgsqlDataSource source, string schema, Ev
                     readied++;
                 continue;
             }
-            await scheduler.ScheduleAsync(new JobSpec(ReadyKind, UnixMsOfFileTime(endFileTime))
-            {
-                Key = KeyFor(jobId),
-                Payload = new ReadyPayload(jobId),
-                OnDuplicate = OnDuplicate.Keep,
-            }, token);
+            waiting.Add((KeyFor(jobId), UnixMsOfFileTime(endFileTime), new ReadyPayload(jobId)));
         }
+        await scheduler.EnsureScheduledAsync(ReadyKind, waiting, token);
         return readied;
     }
 }

@@ -258,6 +258,12 @@ Tests: `IndustryRulesTests` 35 of 35; `dotnet test tests/Eve.Host.Tests --filter
 
 ## Facility manager and industry location paths
 
+Delivery rechecks a saved container under its inventory row lock. If that container is no longer usable,
+eve.rs delivers to the original hangar division at the same facility when that division is authorized.
+The job history and inventory notice identify the actual destination. EveJS rejects the invalid container
+in `industryRuntimeState.js` (`resolveSavedIndustryJobOutputLocation`); the narrower fallback keeps these
+jobs deliverable without moving corporate output to a different division.
+
 As of 2026-11-13, `GetMaxActivityModifiers` returns the maximum saved system cost index per client activity, with the configured fallback when an activity has no rows. `GetFacilities` includes eligible NPC stations and online deployed Upwell structures in the caller's region. Structure facility locations preserve both client-facing IDs and backing inventory IDs/flags. `GetFacilityTaxes` and `SetFacilityTaxes` read and persist on the authoritative structure record; the write enforces corporation ownership and factory-manager access, then publishes `OnFacilitiesUpdated` after commit. See [deepfix-industry.md](deepfix-industry.md) for source evidence, Host/PostgreSQL coverage and unverified gaps.
 
 POS assembly arrays remain unsupported because eve.rs has no authoritative persisted array anchor state or array-to-control-tower association in the industry facility model. The graphical client was not run.

@@ -6,7 +6,8 @@ namespace Eve.Services.Core;
 
 /// <summary>One blueprint item as the client's blueprint instance is built from it.</summary>
 public sealed record BlueprintRecord(long ItemId, int TypeId, long OwnerId, long LocationId, int LocationTypeId, int Flag, bool IsCopy,
-    int? Runs, int MaterialEfficiency, int TimeEfficiency, long SolarSystemId, bool IsImpounded, long? FacilityId = null);
+    int? Runs, int MaterialEfficiency, int TimeEfficiency, long SolarSystemId, bool IsImpounded, long? FacilityId = null,
+    long? RelicQuantity = null);
 
 /// <summary>
 /// The client's <c>blueprintManager</c>: the blueprints a character or corporation holds, for the industry windows. The answers are the
@@ -99,8 +100,8 @@ public sealed partial class BlueprintManagerService(
         ("itemID", InventoryWire.Id(blueprint.ItemId)),
         ("timeEfficiency", new PyInt(blueprint.TimeEfficiency)),
         ("materialEfficiency", new PyInt(blueprint.MaterialEfficiency)),
-        ("runs", new PyInt(blueprint.Runs ?? (blueprint.IsCopy ? 0 : -1))),
-        ("quantity", new PyInt(blueprint.IsCopy ? QuantityCopy : QuantitySingletonOriginal)),
+        ("runs", new PyInt(blueprint.RelicQuantity ?? blueprint.Runs ?? (blueprint.IsCopy ? 0 : -1))),
+        ("quantity", new PyInt(blueprint.RelicQuantity ?? (blueprint.IsCopy ? QuantityCopy : QuantitySingletonOriginal))),
         ("locationID", InventoryWire.Id(blueprint.LocationId)),
         ("locationTypeID", new PyInt(blueprint.LocationTypeId)),
         ("locationFlagID", new PyInt(blueprint.Flag)),
@@ -109,7 +110,7 @@ public sealed partial class BlueprintManagerService(
         ("ownerID", InventoryWire.Id(blueprint.OwnerId)),
         ("jobID", jobId is { } job ? InventoryWire.Id(job) : PyNone.Instance),
         ("isImpounded", PyValue.Of(blueprint.IsImpounded)),
-        ("original", PyValue.Of(!blueprint.IsCopy)),
+        ("original", PyValue.Of(!blueprint.IsCopy && blueprint.RelicQuantity is null)),
         ("solarSystemID", InventoryWire.Id(blueprint.SolarSystemId)));
 
     private static long? Integral(PyValue? value) => value switch

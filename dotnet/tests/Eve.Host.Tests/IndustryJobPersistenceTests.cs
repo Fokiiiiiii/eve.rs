@@ -26,6 +26,55 @@ public sealed class IndustryJobPersistenceTests
     private const int Product = 165;
     private const int ManufacturingTimeSeconds = 600;
 
+    [Theory]
+    [InlineData(30000142, 0)]
+    [InlineData(30100032, 43)]
+    public async Task Industry_security_tax_debits_only_in_safe_security(int system, int securityTax)
+    {
+        await using var rig = await IndustryRig.CreateAsync(solarSystemId: system);
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var before = await rig.Balance(owner);
+
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing,
+            quote: new(0, 86, ManufacturingTimeSeconds, null));
+
+        var baseCharge = IndustryRules.Total(IndustryRules.CostParts(860, 0, 0.10, false, IndustryRules.Manufacturing));
+        Assert.Equal(baseCharge + securityTax, (await rig.JobRow(jobId)).Cost);
+        Assert.Equal(before - baseCharge - securityTax, await rig.Balance(owner));
+    }
+
+    [PgFact]
+    public async Task Command_carrier_install_uses_the_capital_service_tax()
+    {
+        const int typeId = 94073;
+        await using var rig = await IndustryRig.CreateAsync(solarSystemId: 30000142);
+        rig.Structure = true;
+        rig.ServiceTaxRates = new Dictionary<int, decimal>
+        {
+            [Eve.Structures.StructureServiceIds.ManufacturingBasic] = 0.01m,
+            [Eve.Structures.StructureServiceIds.ManufacturingCapital] = 0.20m,
+        };
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, typeId, 1, blueprint: true);
+        var recipe = Assert.Single(await rig.Sde.ReadAsync("blueprints", [typeId])).Doc
+            .GetProperty("activities").GetProperty("manufacturing");
+        foreach (var material in recipe.GetProperty("materials").EnumerateArray())
+            await rig.Give(owner, material.GetProperty("typeID").GetInt32(), material.GetProperty("quantity").GetInt64());
+        await rig.Grant(owner, recipe.GetProperty("skills").EnumerateArray().Select(skill =>
+            (skill.GetProperty("typeID").GetInt32(), skill.GetProperty("level").GetInt32())).ToArray());
+        await rig.SetAdjustedPrice(3828, 10);
+        var before = await rig.Balance(owner);
+
+        var job = await rig.Install(owner, blueprint, IndustryRules.Manufacturing, blueprintType: typeId,
+            quote: new(0, 4000, 0, null));
+
+        var cost = IndustryRules.Total(IndustryRules.CostParts(20_000, 0, 0.20, false, IndustryRules.Manufacturing));
+        Assert.Equal(cost, (await rig.JobRow(job)).Cost);
+        Assert.Equal(before - cost, await rig.Balance(owner));
+    }
+
     [Fact]
     public async Task Job_reads_filter_owner_installer_and_completed_rows_in_storage()
     {
@@ -133,7 +182,7 @@ public sealed class IndustryJobPersistenceTests
         rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
         await rig.Complete(owner, jobId);
 
-        Assert.Equal(100, (await rig.JobRow(jobId)).Status);
+        Assert.Equal(101, (await rig.JobRow(jobId)).Status);
         Assert.Equal(1, await rig.Quantity(owner, Product));
         Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);
     }
@@ -150,7 +199,7 @@ public sealed class IndustryJobPersistenceTests
         rig.Now += ((await rig.JobRow(jobId)).Seconds + 1) * 1000L;
         await rig.Complete(owner, jobId);
 
-        Assert.Equal(100, (await rig.JobRow(jobId)).Status);
+        Assert.Equal(101, (await rig.JobRow(jobId)).Status);
         Assert.Equal(1, await rig.Quantity(owner, Product));
         Assert.Empty(await rig.Items(owner, Blueprint));
     }
@@ -176,7 +225,7 @@ public sealed class IndustryJobPersistenceTests
         await rig.DeleteItem(blueprint);
 
         Assert.Empty(await rig.Items(owner, Blueprint));
-        Assert.Equal(100, (await rig.JobRow(jobId)).Status);
+        Assert.Equal(101, (await rig.JobRow(jobId)).Status);
         Assert.Equal((blueprint, 1L), await rig.JobResult(jobId));
     }
 
@@ -352,14 +401,14 @@ internal sealed class IndustryRig : IAsyncDisposable
     private readonly CorporationStore _corporations;
     private readonly CorporationOfficeStore _offices;
 
-    private IndustryRig(NpgsqlDataSource source, SdeReader sde, StationCatalog stations)
+    private IndustryRig(NpgsqlDataSource source, SdeReader sde, StationCatalog stations, int? solarSystemId)
     {
         var id = Guid.NewGuid().ToString("N")[..12];
         _schemas = ["ij_mk_" + id, "ij_ch_" + id, "ij_wa_" + id, "ij_in_" + id, "ij_sk_" + id,
                     "ij_co_" + id, "ij_sc_" + id, "ij_ev_" + id, "ij_id_" + id];
         _source = source;
         _sde = sde;
-        _station = stations.All.First();
+        _station = stations.All.First(station => solarSystemId is null || station.SolarSystemId == solarSystemId);
         _characters = new PgCharacterStore(source, _schemas[1]);
         _walletStore = new PgWalletStore(source, _schemas[2]);
         _wallets = new WalletTransactions(source, _schemas[2]);
@@ -369,7 +418,7 @@ internal sealed class IndustryRig : IAsyncDisposable
         _corporations = corporations;
         _offices = new CorporationOfficeStore(source, _schemas[5]);
         var scheduler = new DurableScheduler(source, () => Now, null, _schemas[6]);
-        var events = new EventBus(source, scheduler, null, _schemas[7]);
+        var events = Events = new EventBus(source, scheduler, null, _schemas[7]);
         Scheduler = scheduler;
         ReadyJobs = new IndustryReadyJobs(source, _schemas[8], events, scheduler, () => Now);
         ReadyJobs.Register();
@@ -382,7 +431,7 @@ internal sealed class IndustryRig : IAsyncDisposable
                 new PersistenceIndustryJobOperations.IndustryFacility(
                     station.Id, station.SolarSystemId, station.OwnerId, 0.10m, 1d, true, null,
                     Structure ? null : new HashSet<int> { 14, 15 }, Structure ? Activities : null,
-                    Structure ? Bonuses : null)),
+                     Structure ? Bonuses : null, Structure ? ServiceTaxRates : null)),
             new FixedCostIndexes(0m),
             (characterId, token) => ValueTask.FromResult<long?>(InstallerSystem ?? station.SolarSystemId),
             ReadyJobs,
@@ -401,6 +450,10 @@ internal sealed class IndustryRig : IAsyncDisposable
 
     /// <summary>The durable scheduler the readiness jobs wait in (the rig's host, before any restart).</summary>
     public DurableScheduler Scheduler { get; }
+    public EventBus Events { get; }
+    public string IndustrySchema => _schemas[8];
+    public string SchedulerSchema => _schemas[6];
+    public IReadOnlyDictionary<int, decimal>? ServiceTaxRates { get; set; }
 
     /// <summary>The readiness jobs of the rig's host.</summary>
     public IndustryReadyJobs ReadyJobs { get; }
@@ -432,12 +485,12 @@ internal sealed class IndustryRig : IAsyncDisposable
         return gates[0].Doc.GetProperty("destination").GetProperty("solarSystemID").GetInt64();
     }
 
-    public static async Task<IndustryRig> CreateAsync(bool includeOffices = false)
+    public static async Task<IndustryRig> CreateAsync(bool includeOffices = false, int? solarSystemId = null)
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         var sde = new SdeReader(source);
         var stations = await StationCatalog.LoadAsync(sde);
-        var rig = new IndustryRig(source, sde, stations);
+        var rig = new IndustryRig(source, sde, stations, solarSystemId);
         await MarketStore.MigrateAsync(source, rig._schemas[0]);
         await PgCharacterStore.MigrateAsync(source, rig._schemas[1]);
         await PgWalletStore.MigrateAsync(source, rig._schemas[2]);
@@ -449,10 +502,14 @@ internal sealed class IndustryRig : IAsyncDisposable
         await DurableScheduler.MigrateAsync(source, rig._schemas[6]);
         await EventBus.MigrateAsync(source, rig._schemas[7]);
         await Migrations.ApplyAsync(source, rig._schemas[8],
-            [IndustryJobsSchema.Jobs(rig._schemas[3]), IndustryJobsSchema.BlueprintHistory(rig._schemas[3])]);
+            [IndustryJobsSchema.Jobs(rig._schemas[3]), IndustryJobsSchema.BlueprintHistory(rig._schemas[3]),
+                IndustryJobsSchema.DeliveredStatus(), IndustryJobsSchema.StructureService()]);
         await rig._prices.ReplaceAsync([new AdjustedPriceRow(Material, 10.0, 10.0), new AdjustedPriceRow(16657, 2.0, 2.0), new AdjustedPriceRow(16661, 3.0, 3.0)], rig.Now);
         return rig;
     }
+
+    public Task SetAdjustedPrice(int typeId, double price) =>
+        _prices.ReplaceAsync([new AdjustedPriceRow(typeId, price, price)], Now);
 
     public async Task<long> Owner(decimal isk = 1_000_000m)
     {
@@ -578,13 +635,13 @@ internal sealed class IndustryRig : IAsyncDisposable
         return await _operations.InstallJobAsync(request, default);
     }
 
-    public Task Complete(long owner, long jobId) =>
+    public Task Complete(long owner, long jobId, long corporation = 0) =>
         _operations.CompleteJobAsync(new IndustryJobAction(
-            new IndustryJobOperationContext(new IndustryJobActor(owner, 0, 0, 1000), "complete-" + jobId), jobId, _station.SolarSystemId), default).AsTask();
+            new IndustryJobOperationContext(new IndustryJobActor(owner, corporation, 0, 1000), "complete-" + jobId), jobId, _station.SolarSystemId), default).AsTask();
 
-    public Task Cancel(long owner, long jobId) =>
+    public Task Cancel(long owner, long jobId, long corporation = 0) =>
         _operations.CancelJobAsync(new IndustryJobAction(
-            new IndustryJobOperationContext(new IndustryJobActor(owner, 0, 0, 1000), "cancel-" + jobId), jobId, _station.SolarSystemId), default).AsTask();
+            new IndustryJobOperationContext(new IndustryJobActor(owner, corporation, 0, 1000), "cancel-" + jobId), jobId, _station.SolarSystemId), default).AsTask();
 
     /// <summary>The items of a type in the station hangar that the owner holds (the outputs and inputs of the jobs).</summary>
     public async Task<List<Item>> Items(long owner, int typeId)
@@ -663,7 +720,7 @@ internal sealed class IndustryRig : IAsyncDisposable
     {
         var rows = await _sde.ReadAsync("mapSolarSystems", [_station.SolarSystemId]);
         var status = rows[0].Doc.GetProperty("securityStatus").GetDouble();
-        return Math.Round(status, 1, MidpointRounding.AwayFromZero) >= 0.5;
+        return status >= 0.95;
     }
 
     public async Task<Item> Blueprint(long itemId)

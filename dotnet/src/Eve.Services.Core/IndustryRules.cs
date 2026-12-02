@@ -51,6 +51,7 @@ public static class IndustryRules
     public static bool IsCorporationOutputFlag(int flag) =>
         flag == CorporationDeliveriesFlag || flag is >= CorporationHangarFirstFlag and <= CorporationHangarLastFlag;
     public const int ResearchTime = 3;
+    public const int AncientRelicCategoryId = 34;
     public const int ResearchMaterial = 4;
     public const int Copying = 5;
     public const int Invention = 8;

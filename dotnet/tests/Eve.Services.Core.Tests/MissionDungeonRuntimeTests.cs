@@ -175,6 +175,34 @@ public class MissionDungeonRuntimeTests
         Assert.Single(host.Credits);
     }
 
+    [AgentsPgFact]
+    public async Task A_dungeon_is_needed_only_by_the_acceptance_it_was_started_for()
+    {
+        var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "mdr_" + Guid.NewGuid().ToString("N")[..12];
+        await using var cleanup = new Cleanup(source, schema);
+        await AgentMissionStore.MigrateAsync(source, schema);
+        var store = new AgentMissionStore(source, schema);
+        var runtime = new MissionDungeonRuntime(store, Catalog(), new FakeHost { Store = store }, agent => agent == Agent ? new MissionAgentPlace(System, Corporation) : null, () => Start);
+        await store.OfferAsync(Pilot, Agent, new AgentMissionContent(9101, 1234, "Kill Step", "", false), Start, "offer:1");
+        await store.AcceptAsync(Pilot, Agent, Start, "accept:1");
+        var first = (await store.ReadAsync(Pilot, Agent))!;
+
+        Assert.True(await runtime.MissionStillNeedsDungeonAsync(Pilot, first.MissionKey));
+        Assert.True(await runtime.MissionStillNeedsDungeonAsync(Pilot, "not a key"));   // a key this runtime did not make is kept
+
+        await store.QuitAsync(Pilot, Agent, Start.AddMinutes(1), "quit:1");
+        Assert.False(await runtime.MissionStillNeedsDungeonAsync(Pilot, first.MissionKey));
+
+        // the same mission accepted again is another acceptance: the earlier dungeon is not its own
+        await store.OfferAsync(Pilot, Agent, new AgentMissionContent(9101, 1234, "Kill Step", "", false), Start.AddHours(5), "offer:2");
+        await store.AcceptAsync(Pilot, Agent, Start.AddHours(5), "accept:2");
+        var second = (await store.ReadAsync(Pilot, Agent))!;
+        Assert.NotEqual(first.MissionKey, second.MissionKey);
+        Assert.False(await runtime.MissionStillNeedsDungeonAsync(Pilot, first.MissionKey));
+        Assert.True(await runtime.MissionStillNeedsDungeonAsync(Pilot, second.MissionKey));
+    }
+
     private const string BonusKillMission = """
         {"_key": 9104, "name": {"en": "Bonus Kill Step"}, "nameID": 1238, "hasStandingRewards": false,
          "killMission": {"dungeonID": 3509, "objectiveQuantity": 0},

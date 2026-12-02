@@ -70,6 +70,13 @@ public sealed class DungeonWaveDirector
     public const string KillSubscriber = "dungeon.waves.kills";
     public const string NpcKilledTopic = "npc.killed";
     public const string AbandonReason = "the pilot left the system";
+    public const string MissionEndedReason = "the mission of the dungeon is over";
+
+    /// <summary>
+    /// Whether the mission a pilot-owned dungeon was started for (owner and mission key) still needs it. The sweep ends the dungeon of a mission that does not. Null: no
+    /// mission is checked.
+    /// </summary>
+    public Func<long, string, CancellationToken, Task<bool>>? MissionStillNeeds { get; set; }
 
     /// <summary>How long a dungeon lasts when it is not finished (its content expires then, and its NPCs are taken out by the sweep).</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
@@ -493,6 +500,18 @@ public sealed class DungeonWaveDirector
         foreach (ContentInstance instance in await _content.ActiveByKindAsync(Kind, cancellationToken))
         {
             if (instance.Owner == NoPilotOwner || instance.Data<DungeonInstanceData>() is not { } data) continue;
+            // A mission that was quit, expired, failed or turned in no longer needs its pocket: it must not keep its NPCs in space or hold the unique key
+            // that a later acceptance of the same dungeon starts under.
+            if (data.MissionKey is { } missionKey && MissionStillNeeds is { } stillNeeds && !await stillNeeds(instance.Owner, missionKey, cancellationToken))
+            {
+                if (await _content.AbandonAsync(context.Connection, context.Transaction, instance.Id, MissionEndedReason, cancellationToken))
+                {
+                    abandoned.Add(instance.Id);
+                    _absentSince.TryRemove(instance.Id, out _);
+                    _log?.Invoke($"dungeon {instance.Definition} (instance {instance.Id}) of pilot {instance.Owner} abandoned: its mission {missionKey} is over");
+                }
+                continue;
+            }
             if (_spawner.IsPilotInSystem(instance.Owner, data.SolarSystemId))
             {
                 _absentSince.TryRemove(instance.Id, out _);

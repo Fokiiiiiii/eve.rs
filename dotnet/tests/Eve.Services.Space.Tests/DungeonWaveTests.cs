@@ -277,6 +277,38 @@ public sealed class DungeonWaveTests
     }
 
     [PgFact]
+    public async Task A_mission_dungeon_whose_mission_is_over_is_ended_with_its_NPCs_and_the_dungeon_can_start_again()
+    {
+        await using var rig = await WaveRig.CreateAsync();
+        var needed = true;
+        rig.Director.MissionStillNeeds = (_, key, _) => Task.FromResult(needed || key != "9101:77:1");
+        var first = await rig.Director.StartAsync(Pilot, SystemId, Origin, 2173, missionKey: "9101:77:1");
+        Assert.True(first.Started, first.Refusal);
+        await rig.RunDueAndDeliverAsync();
+        var ships = Assert.Single(rig.Spawner.Batches).Ships;
+
+        // the mission is still accepted: the sweep leaves its dungeon and its NPCs alone, and a second start is the same instance
+        rig.Advance(DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Empty(rig.Completions);
+        Assert.Empty(rig.Spawner.Removed);
+        Assert.False((await rig.Director.StartAsync(Pilot, SystemId, Origin, 2173, missionKey: "9101:77:2")).Started);
+
+        // the mission was quit: the pilot is still in the system, yet the dungeon ends and its NPCs leave space
+        needed = false;
+        rig.Advance(DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Equal(new[] { "content.dungeon.abandoned" }, rig.Completions.Select(completion => completion.Topic).ToArray());
+        Assert.Equal(ships.OrderBy(ship => ship), rig.Spawner.Removed.OrderBy(ship => ship));
+        Assert.Empty(await rig.Content.ActiveByKindAsync(DungeonWaveDirector.Kind));
+
+        // the next acceptance of the same mission starts its own dungeon
+        var second = await rig.Director.StartAsync(Pilot, SystemId, Origin, 2173, missionKey: "9101:77:2");
+        Assert.True(second.Started, second.Refusal);
+        Assert.NotEqual(first.InstanceId, second.InstanceId);
+    }
+
+    [PgFact]
     public async Task A_pilot_who_returns_within_the_absence_grace_keeps_the_dungeon_running()
     {
         await using var rig = await WaveRig.CreateAsync();

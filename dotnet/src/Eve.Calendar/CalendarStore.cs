@@ -282,25 +282,19 @@ public sealed class CalendarStore : ICalendarStore
 
         var activeInvitees = new HashSet<long>();
         await using (var responses = Command(connection, transaction,
-            Q("SELECT character_id, status FROM {schema}.responses WHERE event_id=$1"), eventId))
+            Q("SELECT character_id FROM {schema}.responses WHERE event_id=$1 AND character_id <> $2 AND status <> 0"),
+            eventId, creatorId))
         await using (var reader = await responses.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
-            {
-                var characterId = reader.GetInt64(0);
-                if (characterId != creatorId && reader.GetInt16(1) != CalendarResponseStates.Uninvited)
-                    activeInvitees.Add(characterId);
-            }
+                activeInvitees.Add(reader.GetInt64(0));
         }
 
-        var existingActive = activeInvitees.ToHashSet();
         var removed = remove.Where(id => id > 0 && id != creatorId).ToHashSet();
         var actuallyRemoved = activeInvitees.Where(removed.Contains).ToArray();
-        activeInvitees.ExceptWith(removed);
-        var additions = add.Where(id => id > 0 && id != creatorId && !removed.Contains(id)).Distinct().ToArray();
-        var newlyAdded = additions.Where(id => !existingActive.Contains(id)).ToArray();
-        activeInvitees.UnionWith(additions);
-        if (activeInvitees.Count > CalendarLimits.MaxInvitees)
+        var newlyAdded = add.Where(id => id > 0 && id != creatorId && !removed.Contains(id) && !activeInvitees.Contains(id))
+            .Distinct().ToArray();
+        if (activeInvitees.Count - actuallyRemoved.Length + newlyAdded.Length > CalendarLimits.MaxInvitees)
             return new(CalendarParticipantUpdateResult.TooManyInvitees, null, [], []);
 
         if (beforeCommitAsync is not null)

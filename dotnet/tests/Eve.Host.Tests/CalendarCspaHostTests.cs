@@ -205,6 +205,45 @@ public partial class HostServerTests
         Assert.Equal(2, announcements);
     }
 
+    [PgFact]
+    public async Task Calendar_reinvitation_charges_the_newly_approved_cost_once()
+    {
+        var ownerId = Random.Shared.NextInt64(6_000_000_000_000L, 9_000_000_000_000_000L);
+        var inviteeId = ownerId + 1;
+        await using var source = Npgsql.NpgsqlDataSource.Create(
+            PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await CalendarStore.MigrateAsync(source);
+        await PgWalletStore.MigrateAsync(source);
+        var store = new CalendarStore(source);
+        var wallets = await SeedWalletAsync(source, ownerId);
+        var cost = 500;
+        var billing = new CalendarCspaBilling(
+            (_, _) => ValueTask.FromResult<int?>(Volatile.Read(ref cost)),
+            (_, _, _) => ValueTask.FromResult(CalendarCspaRecipientRule.Charge), wallets);
+        Start(strictRpc: true, configure: registry => registry.Register(new CalendarMgrService(store, cspaBilling: billing)),
+            sessionOpened: session => session.Set("charid", new PyLong(ownerId)));
+
+        var (front, open) = await OpenCalendarFrontAsync(407);
+        var eventId = WireInteger(await HostRpcAsync(front, open, 1, "calendarMgr", "CreatePersonalEvent",
+            CreatePersonalEventArgs(DateTime.UtcNow.AddDays(2))));
+        const string method = "UpdateEventParticipants";
+        PyValue[] add = [new PyLong(eventId), new PyTuple([new PyLong(inviteeId)]), new PyTuple([])];
+        PyValue[] remove = [add[0], add[2], add[1]];
+        await HostRpcWithKwargsAsync(front, open, 2, method, new PyInt(500), add);
+        await HostRpcAsync(front, open, 3, "calendarMgr", method, remove);
+        Volatile.Write(ref cost, 750);
+        AssertContactCostNotApproved(await SendCalendarCallWithKwargsAsync(front, open, 4, method, new PyInt(500), add), 750);
+        Assert.Contains(new CalendarResponse(eventId, inviteeId, CalendarResponseStates.Uninvited),
+            await store.GetResponsesToEventAsync(eventId, ownerId));
+        await HostRpcWithKwargsAsync(front, open, 5, method, new PyInt(750), add);
+        await HostRpcWithKwargsAsync(front, open, 6, method, new PyInt(750), add);
+
+        Assert.Contains(new CalendarResponse(eventId, inviteeId, CalendarResponseStates.Undecided),
+            await store.GetResponsesToEventAsync(eventId, ownerId));
+        Assert.Equal(new[] { -750m, -500m }, (await CspaJournalAsync(wallets, ownerId)).Select(entry => entry.Amount).Order());
+        Assert.Equal(998_750m, await ReadWalletBalanceAsync(source, ownerId));
+    }
+
     private static PyValue[] CreatePersonalEventArgs(DateTime date, params long[] invitees) =>
     [
         new PyLong(date.ToFileTimeUtc()),

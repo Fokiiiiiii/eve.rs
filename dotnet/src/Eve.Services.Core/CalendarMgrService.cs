@@ -207,17 +207,6 @@ public sealed partial class CalendarMgrService
         remove = remove.Where(id => id != calendarEvent.CreatorId).ToArray();
         if (add.Count > 50 || remove.Count > 50) throw CalendarWire.TooManyInvitees();
 
-        if (calendarEvent.Tag == CalendarTags.Personal)
-        {
-            var current = await Store.GetResponsesToEventAsync(eventId, calendarEvent.OwnerId, call.Cancellation);
-            var active = new HashSet<long>(current
-                .Where(row => row.Status != CalendarResponseStates.Uninvited && row.CharacterId != calendarEvent.CreatorId)
-                .Select(row => row.CharacterId));
-            active.ExceptWith(remove);
-            active.UnionWith(add.Where(id => !remove.Contains(id)));
-            if (active.Count > CalendarLimits.MaxInvitees) throw CalendarWire.TooManyInvitees();
-        }
-
         decimal? chargedBalance = null;
         var update = add.Count > 0
             ? await Store.UpdateParticipantsAsync(eventId, calendarEvent.OwnerId, add, remove, call.Cancellation,
@@ -286,12 +275,14 @@ public sealed partial class CalendarMgrService
 
         var wallets = billing.Wallets ?? throw new InvalidOperationException("CSPA charges require the wallet transaction provider.");
         decimal balance = 0;
-        var callId = Eve.Macho.JsSemantics.StringValue(call.CallId);
+        // Only newly invited recipients reach billing under the event lock. A later
+        // reinvitation is a separate debit even if its RPC number or price is reused.
+        var invitationBatch = Guid.NewGuid();
         foreach (var charge in charges)
         {
             balance = await wallets.AdjustAsync(
                 connection, transaction, senderId, -charge.Cost, 0, CspaWalletRefType, string.Empty,
-                _nowUnixMs(), $"calendar-cspa:{operation}:{callId}:{eventId}:{charge.RecipientId}",
+                _nowUnixMs(), $"calendar-cspa:{operation}:{invitationBatch:N}:{eventId}:{charge.RecipientId}",
                 cancellationToken, referenceId: charge.RecipientId);
         }
         return balance;

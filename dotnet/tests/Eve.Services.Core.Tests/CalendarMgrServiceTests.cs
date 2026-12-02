@@ -183,6 +183,19 @@ public class CalendarMgrServiceTests
     }
 
     [Fact]
+    public async Task Removing_a_participant_does_not_request_the_response_history()
+    {
+        var calendarEvent = Event(101, CharacterId, CalendarTags.Personal, FutureFileTime(), "Personal");
+        var (services, store) = CalendarServices(calendarEvent);
+        store.Responses.Add(new(calendarEvent.EventId, OtherCharacterId, CalendarResponseStates.Accepted));
+        await services.Lookup("calendarMgr")!.CallAsync(Request("UpdateEventParticipants", Session(),
+            new PyLong(calendarEvent.EventId), new PyList([]), new PyList([new PyInt(OtherCharacterId)])));
+
+        Assert.Equal(CalendarResponseStates.Uninvited, ResponseStatus(store, calendarEvent.EventId, OtherCharacterId));
+        Assert.Equal(0, store.ResponseHistoryReads);
+    }
+
+    [Fact]
     public async Task Personal_event_create_edit_invite_response_and_delete_persist_their_effects()
     {
         var (services, store) = CalendarServices();
@@ -322,10 +335,11 @@ public class CalendarMgrServiceTests
     [Fact]
     public void Native_calendar_migration_is_embedded_in_the_domain_project()
     {
-        var migration = Assert.Single(CalendarStore.MigrationSet());
-        Assert.Equal("0001_calendar", migration.Name);
+        var migrations = CalendarStore.MigrationSet();
+        var migration = Assert.Single(migrations, item => item.Name == "0001_calendar");
         Assert.Contains("CREATE TABLE events", migration.Sql, StringComparison.Ordinal);
         Assert.Contains("CREATE TABLE responses", migration.Sql, StringComparison.Ordinal);
+        Assert.Contains(migrations, item => item.Name == "0002_active_responses");
     }
 
     [Fact]
@@ -497,6 +511,7 @@ public class CalendarMgrServiceTests
         private long _nextEventId = 500;
         public List<CalendarEvent> Events { get; } = [];
         public List<CalendarResponse> Responses { get; } = [];
+        public int ResponseHistoryReads { get; private set; }
 
         public Task<IReadOnlyList<CalendarEvent>> ListMonthAsync(
             long characterId, long corporationId, long allianceId, int month, int year, CancellationToken cancellationToken = default)
@@ -536,10 +551,13 @@ public class CalendarMgrServiceTests
         }
 
         public Task<IReadOnlyList<CalendarResponse>> GetResponsesToEventAsync(
-            long eventId, long ownerId, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<CalendarResponse>>(Events.Any(row => row.EventId == eventId && row.OwnerId == ownerId)
+            long eventId, long ownerId, CancellationToken cancellationToken = default)
+        {
+            ResponseHistoryReads++;
+            return Task.FromResult<IReadOnlyList<CalendarResponse>>(Events.Any(row => row.EventId == eventId && row.OwnerId == ownerId)
                 ? Responses.Where(row => row.EventId == eventId).OrderBy(row => row.CharacterId).ToArray()
                 : []);
+        }
 
         public async Task<long> CreateEventAsync(
             CalendarEventInput input, IReadOnlyCollection<long> invitees, CancellationToken cancellationToken = default,
@@ -604,6 +622,8 @@ public class CalendarMgrServiceTests
             var actuallyRemoved = active.Where(removed.Contains).ToArray();
             var newlyAdded = add.Where(id => id > 0 && id != calendarEvent.CreatorId && !removed.Contains(id))
                 .Distinct().Where(id => !active.Contains(id)).ToArray();
+            if (active.Count - actuallyRemoved.Length + newlyAdded.Length > CalendarLimits.MaxInvitees)
+                return new(CalendarParticipantUpdateResult.TooManyInvitees, null, [], []);
             if (beforeCommitAsync is not null)
                 await beforeCommitAsync(null!, null!, eventId, newlyAdded, cancellationToken);
             foreach (var id in newlyAdded) Upsert(eventId, id, CalendarResponseStates.Undecided);

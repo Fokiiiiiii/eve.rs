@@ -24,6 +24,12 @@ public sealed record LookupLocation(
 
 public sealed record LookupType(int Id, string Name);
 
+public sealed record LookupAgent(long Id, string Name);
+
+public sealed record LookupStructure(long Id, long TypeId, string Name);
+
+public sealed record LookupCorporationName(long Id, string Name, string? TickerName, bool IsNpc);
+
 public sealed record LookupSearchSources(
     Func<CancellationToken, Task<IReadOnlyList<LookupEntity>>> Characters,
     Func<CancellationToken, Task<IReadOnlyList<LookupEntity>>> Corporations,

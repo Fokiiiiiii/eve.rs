@@ -2,11 +2,15 @@ namespace Eve.Services.Core;
 using Eve.Marshal;
 using Eve.Macho;
 
-public sealed class SearchQueryService(ILookupDirectory directory) : IService
+public sealed class SearchQueryService(
+    ILookupDirectory directory,
+    IReadOnlyList<LookupAgent>? agents = null,
+    Func<CancellationToken, ValueTask<IReadOnlyList<LookupStructure>>>? structures = null) : IService
 {
     private const string QueryMethod = "Query";
     private const string QuickQueryMethod = "QuickQuery";
     private const int MaxSearchLength = 256;
+    private const int StructureWithInlinedData = 13;
 
     public string Name => "search";
 
@@ -21,7 +25,7 @@ public sealed class SearchQueryService(ILookupDirectory directory) : IService
         if (search.Length > MaxSearchLength)
             throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("Lookup text is too long.")));
 
-        var exactMode = ReadExactMode(call.Kwarg("exact"));
+        var matchesName = MatchName(search, ReadExactMode(call.Kwarg("exact")));
         var resultTypes = ReadGroupIds(call.Arg(1));
         var entries = new List<KeyValuePair<PyValue, PyValue>>(resultTypes.Count);
         foreach (var resultType in resultTypes)
@@ -29,12 +33,15 @@ public sealed class SearchQueryService(ILookupDirectory directory) : IService
             PyValue[] matches = search.Length == 0
                 ? []
                 : (await EntriesAsync(resultType, call.Cancellation).ConfigureAwait(false))
-                    .Where(entry => entry.Id > 0 && !string.IsNullOrWhiteSpace(entry.Name) && Matches(entry.Name, search, exactMode))
+                    .Where(entry => entry.Id > 0 && !string.IsNullOrWhiteSpace(entry.Name) && matchesName(entry.Name))
                     .OrderBy(entry => Rank(entry.Name, search))
                     .ThenBy(entry => entry.Name, StringComparer.CurrentCulture)
                     .ThenBy(entry => entry.Id)
                     .Take(500)
-                    .Select(entry => (PyValue)new PyInt(entry.Id))
+                    .Select(entry => resultType == StructureWithInlinedData
+                        ? Py.KeyVal(("structureID", InventoryWire.Id(entry.Id)), ("typeID", InventoryWire.Id(entry.TypeId)),
+                            ("itemName", new PyWString(entry.Name)))
+                        : (PyValue)new PyInt(entry.Id))
                     .ToArray();
             entries.Add(new KeyValuePair<PyValue, PyValue>(new PyInt(resultType), new PyList(matches)));
         }
@@ -50,18 +57,20 @@ public sealed class SearchQueryService(ILookupDirectory directory) : IService
         if (search.Length == 0)
             return new PyList([]);
 
-        var exactMode = ReadExactMode(call.Kwarg("exact"));
+        var matchesName = MatchName(search, ReadExactMode(call.Kwarg("exact")));
         var hideNpc = JsSemantics.Truthy(call.Kwarg("hideNPC") ?? PyNone.Instance);
         var onlyAltName = JsSemantics.Truthy(call.Kwarg("onlyAltName") ?? PyNone.Instance);
         var seen = new HashSet<long>();
         var matches = new List<PyValue>();
         foreach (var resultType in ReadGroupIds(call.Arg(1)))
         {
+            if (resultType == StructureWithInlinedData)
+                continue;
             var entries = await EntriesAsync(resultType, call.Cancellation).ConfigureAwait(false);
             var ranked = entries
                 .Select(entry => (Entry: entry, Name: onlyAltName ? entry.AlternateName : entry.Name))
                 .Where(row => row.Entry.Id > 0 && !(hideNpc && row.Entry.IsNpc) && !string.IsNullOrWhiteSpace(row.Name) &&
-                    Matches(row.Name!, search, exactMode))
+                    matchesName(row.Name!))
                 .OrderBy(row => Rank(row.Name!, search))
                 .ThenBy(row => row.Name, StringComparer.CurrentCulture)
                 .ThenBy(row => row.Entry.Id)
@@ -79,11 +88,13 @@ public sealed class SearchQueryService(ILookupDirectory directory) : IService
     {
         switch (resultType)
         {
+            case 1:
+                return agents?.Select(row => new SearchEntry(row.Id, row.Name, IsNpc: true)).ToArray() ?? [];
             case 2:
                 return (await directory.CharactersAsync(cancellationToken).ConfigureAwait(false))
                     .Select(row => new SearchEntry(row.Id, row.Name)).ToArray();
             case 3:
-                return (await directory.CorporationsAsync(cancellationToken).ConfigureAwait(false))
+                return (await directory.CorporationNamesAsync(cancellationToken).ConfigureAwait(false))
                     .Select(row => new SearchEntry(row.Id, row.Name, row.TickerName, row.IsNpc)).ToArray();
             case 4:
                 return (await directory.AlliancesAsync(cancellationToken).ConfigureAwait(false))
@@ -102,6 +113,9 @@ public sealed class SearchQueryService(ILookupDirectory directory) : IService
             case 10:
                 return (await directory.TypesAsync(cancellationToken).ConfigureAwait(false))
                     .Select(row => new SearchEntry(row.Id, row.Name)).ToArray();
+            case StructureWithInlinedData when structures is not null:
+                return (await structures(cancellationToken).ConfigureAwait(false))
+                    .Select(row => new SearchEntry(row.Id, row.Name, TypeId: row.TypeId)).ToArray();
             default:
                 return [];
         }
@@ -141,26 +155,41 @@ public sealed class SearchQueryService(ILookupDirectory directory) : IService
             : 0;
     }
 
-    private static bool Matches(string name, string search, int exactMode)
+    private static Func<string, bool> MatchName(string search, int exactMode)
     {
-        var normalizedName = Normalize(name);
         var normalizedSearch = Normalize(search);
-        var collapsedName = Collapse(normalizedName);
+        if (exactMode == 3)
+            return name => Normalize(name) == normalizedSearch;
+
+        var terms = Words(normalizedSearch);
+        if (exactMode == 1)
+            return name =>
+            {
+                var nameWords = Words(Normalize(name));
+                return terms.All(term => nameWords.Contains(term, StringComparer.Ordinal));
+            };
+        if (exactMode == 2)
+            return name =>
+            {
+                var nameWords = Words(Normalize(name)).AsSpan();
+                for (var start = 0; start <= nameWords.Length - terms.Length; start++)
+                    if (nameWords.Slice(start, terms.Length).SequenceEqual(terms))
+                        return true;
+                return false;
+            };
+
         var collapsedSearch = Collapse(normalizedSearch);
         if (collapsedSearch.Length == 0)
-            return false;
-
-        if (exactMode is 1 or 2 or 3)
-            return normalizedName == normalizedSearch || collapsedName == collapsedSearch;
-
-        var terms = normalizedSearch.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-            .Select(Collapse)
-            .Where(term => term.Length > 0)
-            .ToArray();
-        return terms.Length == 0
-            ? collapsedName.Contains(collapsedSearch, StringComparison.Ordinal)
-            : terms.All(term => collapsedName.Contains(term, StringComparison.Ordinal));
+            return _ => false;
+        var partialTerms = terms.Select(Collapse).Where(term => term.Length > 0).ToArray();
+        return name =>
+        {
+            var collapsedName = Collapse(Normalize(name));
+            return partialTerms.All(term => collapsedName.Contains(term, StringComparison.Ordinal));
+        };
     }
+
+    private static string[] Words(string value) => value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
     private static int Rank(string name, string search)
     {
@@ -189,5 +218,5 @@ public sealed class SearchQueryService(ILookupDirectory directory) : IService
         return result.ToString();
     }
 
-    private sealed record SearchEntry(long Id, string Name, string? AlternateName = null, bool IsNpc = false);
+    private sealed record SearchEntry(long Id, string Name, string? AlternateName = null, bool IsNpc = false, long TypeId = 0);
 }

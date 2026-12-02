@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Data;
 using Eve.Dogma;
 using Eve.Fitting;
@@ -195,6 +196,76 @@ public sealed class RepairServiceTests
         Assert.Equal(490.0, Field(row, "damage"), 6);
         Assert.Equal(1250.0, Field(row, "maxHealth"), 6);
         Assert.Equal(0.08, Field(row, "costToRepairOneUnitOfDamage"), 6);
+    }
+
+    [RepairPgFact]
+    public async Task A_quote_returns_every_key_in_a_selection_of_more_than_500_items()
+    {
+        await using var rig = await RepairRig.CreateAsync();
+        await rig.SetPriceAsync(RepairRig.Rifter, 1000);
+        var first = await rig.CreateAsync(RepairRig.Character, RepairRig.Rifter);
+        var last = await rig.CreateAsync(RepairRig.Character, RepairRig.Rifter);
+        await rig.SetShipAsync(first, Damaged);
+        await rig.SetShipAsync(last, Damaged);
+        var ids = Enumerable.Range(1, 499).Select(i => long.MaxValue - i).Prepend(first).Append(last).ToArray();
+
+        var quotes = Assert.IsType<PyDict>(await CallShop(rig.Service(), Session(RepairRig.Character, RepairRig.Station),
+            RepairRig.Station, "GetRepairQuotes", Ids(ids)));
+
+        Assert.Equal(ids.Select(InventoryWire.Id), quotes.Entries.Select(entry => entry.Key));
+        Assert.Equal((double)first, Field(Assert.Single(Assert.IsType<PyList>(quotes.Entries[0].Value).Items), "itemID"));
+        Assert.Equal((double)last, Field(Assert.Single(Assert.IsType<PyList>(quotes.Entries[^1].Value).Items), "itemID"));
+        Assert.Empty(Assert.IsType<PyList>(quotes.Entries[1].Value).Items);
+    }
+
+    [RepairPgFact]
+    public async Task A_ship_quote_reads_fitted_module_conditions_once_and_keeps_damage_and_price()
+    {
+        await using var rig = await RepairRig.CreateAsync();
+        await rig.SetPriceAsync(RepairRig.Afterburner, 2000);
+        var ship = await rig.CreateAsync(RepairRig.Character, RepairRig.Rifter);
+        long damaged;
+        long cargo;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Task<long> AddAsync(int flag) => rig.Items.CreateAsync(connection, transaction,
+                new NewItem(RepairRig.Afterburner, RepairRig.Character, ship, flag, 1, Singleton: true));
+            damaged = await AddAsync(27);
+            _ = await AddAsync(28);
+            _ = await AddAsync(29);
+            cargo = await AddAsync(5);
+            await transaction.CommitAsync();
+        }
+        var condition = new ModuleCondition(0.5, 0, 0, false);
+        await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [damaged] = condition, [cargo] = condition });
+        var service = rig.Service();
+        var session = Session(RepairRig.Character, RepairRig.Station);
+        var direct = Assert.IsType<PyDict>(await CallShop(service, session, RepairRig.Station, "GetRepairQuotes", Ids(damaged)));
+        var directRow = Assert.Single(Assert.IsType<PyList>(Assert.Single(direct.Entries).Value).Items);
+
+        using var quote = new Activity("ship repair quote").Start();
+        var conditionReads = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentId == quote.Id && activity.GetTagItem("db.query.text") is string sql &&
+                    sql.StartsWith("SELECT", StringComparison.Ordinal) && sql.Contains(".module_condition ", StringComparison.Ordinal))
+                    Interlocked.Increment(ref conditionReads);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var result = Assert.IsType<PyDict>(await CallShop(service, session, RepairRig.Station, "GetRepairQuotes", Ids(ship)));
+        var fittedRow = Assert.Single(Assert.IsType<PyList>(Assert.Single(result.Entries).Value).Items);
+
+        Assert.Equal(1, conditionReads);
+        Assert.Equal((double)damaged, Field(fittedRow, "itemID"));
+        Assert.Equal(Field(directRow, "damage"), Field(fittedRow, "damage"));
+        Assert.Equal(Field(directRow, "maxHealth"), Field(fittedRow, "maxHealth"));
+        Assert.Equal(Field(directRow, "costToRepairOneUnitOfDamage"), Field(fittedRow, "costToRepairOneUnitOfDamage"));
     }
 
     [RepairPgFact]

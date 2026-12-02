@@ -39,8 +39,34 @@ public sealed class SearchQueryServiceTests
         Assert.Equal([1001L], Ids(roundTrip, 10));
 
         var exact = Assert.IsType<PyDict>(await service.CallAsync(Request("alpha", groups, exact: 2)));
-        Assert.Equal([202L], Ids(exact, 2));
-        Assert.Empty(Ids(exact, 3));
+        Assert.Equal([202L, 201L], Ids(exact, 2));
+        Assert.Equal([301L], Ids(exact, 3));
+    }
+
+    [Theory]
+    [InlineData(1, "Depot Orbital", true)]
+    [InlineData(1, "Dep", false)]
+    [InlineData(2, "service\tDEPOT", true)]
+    [InlineData(2, "Depot Service", false)]
+    [InlineData(2, "Orbital Depot", false)]
+    [InlineData(3, "  ORBITAL Service Depot ", true)]
+    [InlineData(3, "Service Depot", false)]
+    [InlineData(3, "OrbitalServiceDepot", false)]
+    public async Task Search_exact_modes_use_whole_terms_ordered_phrases_or_the_entire_name(int exact, string search, bool matches)
+    {
+        var directory = new LookupSearchSources(
+            Characters: _ => Task.FromResult<IReadOnlyList<LookupEntity>>([]),
+            Corporations: _ => Task.FromResult<IReadOnlyList<LookupEntity>>([new(301, "Orbital Service Depot")]),
+            Alliances: _ => Task.FromResult<IReadOnlyList<LookupEntity>>([]),
+            Factions: _ => Task.FromResult<IReadOnlyList<LookupEntity>>([]));
+        var service = new SearchQueryService(directory);
+        var groups = new PyList([new PyInt(3)]);
+        long[] expected = matches ? [301] : [];
+
+        var grouped = Assert.IsType<PyDict>(await service.CallAsync(Request(search, groups, exact)));
+        Assert.Equal(expected, Ids(grouped, 3));
+        var flat = Assert.IsType<PyList>(await service.CallAsync(Request(search, groups, exact, "QuickQuery")));
+        Assert.Equal(expected, flat.Items.Select(value => Assert.IsType<PyInt>(value).Value));
     }
 
     [Fact]
@@ -79,9 +105,9 @@ public sealed class SearchQueryServiceTests
         static long Id(PyValue value) => Assert.IsType<PyInt>(value).Value;
     }
 
-    private static ServiceCall Request(string search, PyList groups, int exact = 0) => new()
+    private static ServiceCall Request(string search, PyList groups, int exact = 0, string method = "Query") => new()
     {
-        Method = "Query",
+        Method = method,
         Args = [new PyStr(search), groups],
         Kwargs = new PyDict([
             new KeyValuePair<PyValue, PyValue>(new PyStr("exact"), new PyInt(exact)),

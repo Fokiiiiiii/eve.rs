@@ -39,6 +39,10 @@ public sealed class PersistenceLookupDirectory(
         }).ToArray();
     }
 
+    public async ValueTask<IReadOnlyList<Eve.Services.Core.LookupCorporationName>> CorporationNamesAsync(CancellationToken cancellationToken) =>
+        (await corporations.NamesAsync(cancellationToken))
+        .Select(row => new Eve.Services.Core.LookupCorporationName(row.Id, row.Name, row.Ticker, row.IsNpc)).ToArray();
+
     internal static Eve.Services.Core.LookupCorporation MapCorporation(
         Eve.Corporations.Corporation corporation,
         long? factionId) =>

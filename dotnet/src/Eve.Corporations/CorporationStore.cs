@@ -545,6 +545,16 @@ public sealed partial class CorporationStore
         return result;
     }
 
+    public async Task<IReadOnlyList<(long Id, string Name, string Ticker, bool IsNpc)>> NamesAsync(CancellationToken token = default)
+    {
+        await using var command = _source.CreateCommand($"SELECT id,name,ticker,is_npc FROM {_schema}.corporations WHERE deleted=FALSE ORDER BY id");
+        var result = new List<(long Id, string Name, string Ticker, bool IsNpc)>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+            result.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetBoolean(3)));
+        return result;
+    }
+
     public async Task<Member?> MemberAsync(long character,CancellationToken token = default)
     {
         await using var command = _source.CreateCommand($"SELECT {MemberColumns} FROM {_schema}.members WHERE character_id=$1");

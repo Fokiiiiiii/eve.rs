@@ -30,7 +30,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
     private const int CategoryModule = 7;
     private const int FlagHangar = ItemFlags.Hangar;
     private const int FlagDroneBay = 87;
-    private const int MaxRepairItemIds = 500;
+    private const int MaxRepairMutationItemIds = 500;
 
     private static readonly HashSet<int> RepairableGroups = [12, 332, 340, 448, 649];
     private static readonly HashSet<int> RepairableCategories = [6, 7, 18, 22, 23, 66];
@@ -97,7 +97,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         await using var connection = await source.OpenConnectionAsync(call.Cancellation).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation).ConfigureAwait(false);
-        foreach (var id in ItemIdsOf(call.Arg(0)))
+        foreach (var id in ItemIdsOf(call.Arg(0), enforceMutationLimit: false))
         {
             var rows = new List<PyValue>();
             if (await items.LockAndGetAsync(connection, transaction, id, call.Cancellation).ConfigureAwait(false) is { } item
@@ -137,7 +137,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         await using var connection = await source.OpenConnectionAsync(call.Cancellation).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation).ConfigureAwait(false);
         var targets = new List<Damaged>();
-        foreach (var id in ItemIdsOf(call.Arg(0)))
+        foreach (var id in ItemIdsOf(call.Arg(0), enforceMutationLimit: true))
         {
             if (await items.LockAndGetAsync(connection, transaction, id, call.Cancellation).ConfigureAwait(false) is not { } item
                 || !await AccessibleAsync(connection, transaction, item, character, facilityId, call.Cancellation).ConfigureAwait(false))
@@ -264,7 +264,8 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
 
     private sealed record Damaged(Quoted Row);
 
-    private async Task<Quoted> QuoteRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item item, CancellationToken cancellationToken, bool isStructure = false)
+    private async Task<Quoted> QuoteRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item item,
+        CancellationToken cancellationToken, bool isStructure, ModuleCondition? moduleCondition = null)
     {
         var type = await types.GetAsync(item.TypeId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"type {item.TypeId} is not in the static data");
@@ -289,7 +290,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         }
         else
         {
-            var module = (await conditions.ModuleConditionsAsync(connection, transaction, [item.Id], cancellationToken).ConfigureAwait(false))
+            var module = moduleCondition ?? (await conditions.ModuleConditionsAsync(connection, transaction, [item.Id], cancellationToken).ConfigureAwait(false))
                 .GetValueOrDefault(item.Id, ModuleCondition.Untouched);
             health = new RepairRules.Health(shieldCapacity, armorHp, structureHp, module.ShieldCharge, module.ArmorDamage, module.Damage);
         }
@@ -305,12 +306,20 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         var rows = new List<Quoted> { own };
         if (own.CategoryId == CategoryShip && item.Flag == FlagHangar)
         {
+            var children = new List<(Item Item, bool IsShip)>();
             foreach (var inside in await items.InLocationAsync(item.Id, character, cancellationToken).ConfigureAwait(false))
             {
                 if (!(IsFittedFlag(inside.Flag) || inside.Flag == FlagDroneBay)) continue;
                 var type = await types.GetAsync(inside.TypeId, cancellationToken).ConfigureAwait(false);
                 if (type is null || !IsRepairableType(type.GroupId, type.CategoryId) || !inside.Singleton) continue;
-                rows.Add(await QuoteRowAsync(connection, transaction, inside, cancellationToken, isStructure).ConfigureAwait(false));
+                children.Add((inside, type.CategoryId == CategoryShip));
+            }
+            var moduleConditions = await conditions.ModuleConditionsAsync(connection, transaction,
+                children.Where(child => !child.IsShip).Select(child => child.Item.Id), cancellationToken).ConfigureAwait(false);
+            foreach (var (child, isShip) in children)
+            {
+                var condition = isShip ? null : moduleConditions.GetValueOrDefault(child.Id, ModuleCondition.Untouched);
+                rows.Add(await QuoteRowAsync(connection, transaction, child, cancellationToken, isStructure, condition).ConfigureAwait(false));
             }
         }
         return rows;
@@ -375,7 +384,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         _ => null,
     };
 
-    private static IReadOnlyList<long> ItemIdsOf(PyValue value)
+    private static IReadOnlyList<long> ItemIdsOf(PyValue value, bool enforceMutationLimit)
     {
         var isSet = value is PyObjectEx ex
             && ex.Header is PyTuple { Items.Count: 2 } header
@@ -385,18 +394,25 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         if (value is not (PyList or PyTuple) && !isSet)
             throw MachoErrors.ThrowUserError("REPAIR_ITEM_LIST_INVALID");
 
-        var raw = ArgsOf(value).Take(MaxRepairItemIds + 1).ToArray();
-        if (raw.Length > MaxRepairItemIds)
-            throw MachoErrors.ThrowUserError("REPAIR_BULK_LIMIT_EXCEEDED");
+        var raw = ArgsOf(value);
+        if (enforceMutationLimit)
+        {
+            var bounded = raw.Take(MaxRepairMutationItemIds + 1).ToArray();
+            if (bounded.Length > MaxRepairMutationItemIds)
+                throw MachoErrors.ThrowUserError("REPAIR_BULK_LIMIT_EXCEEDED");
+            raw = bounded;
+        }
 
-        var ids = new List<long>(raw.Length);
+        var ids = new List<long>();
+        var seen = new HashSet<long>();
         foreach (var item in raw)
         {
             if (IdOf(item) is not { } id || id <= 0)
                 throw MachoErrors.ThrowUserError("REPAIR_ITEM_ID_INVALID");
-            ids.Add(id);
+            if (seen.Add(id))
+                ids.Add(id);
         }
-        return ids.Distinct().ToArray();
+        return ids;
     }
 
     private static IEnumerable<PyValue> ArgsOf(PyValue value) => value switch

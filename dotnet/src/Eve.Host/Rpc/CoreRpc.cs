@@ -123,7 +123,11 @@ internal sealed partial class CharacterServicesComposition
                         .ToDictionary(entry => entry.Key, entry => entry.Value.ItemName!);
                 }),
             Eve.Services.Core.CoreServices.CreateLookupService(LookupDirectory),
-            new Eve.Services.Core.SearchQueryService(LookupDirectory),
+            new Eve.Services.Core.SearchQueryService(LookupDirectory,
+                agentMissionAgentRows.Where(agent => agentOwnerById.ContainsKey(agent.AgentId))
+                    .Select(agent => new LookupAgent(agent.AgentId, agentOwnerById[agent.AgentId].Name)).ToArray(),
+                async token => (await structureStore.SearchNamesAsync(token))
+                    .Select(row => new LookupStructure(row.Id, row.TypeId, row.Name)).ToArray()),
             new Eve.Services.Core.SecurityMgrService(),
             new Eve.Services.Core.RWManagerService(),
             new Eve.Services.Core.FwCharacterEnlistmentMgrService(new Eve.Services.Core.FwCharacterEnlistmentRpcCallbacks(

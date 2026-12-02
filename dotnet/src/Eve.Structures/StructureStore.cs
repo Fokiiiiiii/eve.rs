@@ -141,6 +141,21 @@ public sealed partial class StructureStore
         return list;
     }
 
+    /// <summary>Reads the public name and type of deployed structures without loading service state.</summary>
+    public async Task<IReadOnlyList<(long Id, int TypeId, string Name)>> SearchNamesAsync(CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand(Q("""
+            SELECT structure_id, type_id, COALESCE(NULLIF(name, ''), doc->>'itemName', doc->>'name', '')
+            FROM {schema}.structures
+            WHERE destroyed_ms = 0 AND structure_id > 0 AND type_id > 0 AND solar_system_id > 0 AND owner_corporation_id > 0
+            """));
+        var result = new List<(long Id, int TypeId, string Name)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            result.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2)));
+        return result;
+    }
+
     public async Task<IReadOnlyList<StructureRecord>> ListInSystemAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int solarSystemId,
         CancellationToken cancellationToken = default)

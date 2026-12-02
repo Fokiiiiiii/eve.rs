@@ -10,6 +10,9 @@ public interface ILookupDirectory
 {
     ValueTask<IReadOnlyList<LookupCharacter>> CharactersAsync(CancellationToken cancellationToken);
     ValueTask<IReadOnlyList<LookupCorporation>> CorporationsAsync(CancellationToken cancellationToken);
+    async ValueTask<IReadOnlyList<LookupCorporationName>> CorporationNamesAsync(CancellationToken cancellationToken) =>
+        (await CorporationsAsync(cancellationToken).ConfigureAwait(false))
+        .Select(row => new LookupCorporationName(row.Id, row.Name, row.TickerName, row.IsNpc)).ToArray();
     ValueTask<IReadOnlyList<LookupAlliance>> AlliancesAsync(CancellationToken cancellationToken);
     ValueTask<IReadOnlyList<LookupFaction>> FactionsAsync(CancellationToken cancellationToken);
     ValueTask<IReadOnlyList<LookupLocation>> LocationsByGroupAsync(int groupId, CancellationToken cancellationToken) =>

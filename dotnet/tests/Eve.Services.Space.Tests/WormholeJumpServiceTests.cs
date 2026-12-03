@@ -573,7 +573,13 @@ public sealed class WormholeJumpServiceTests
         await rig.Space.WormholeJumpAsync(session, end.BodyId, oid, CancellationToken.None);
         Assert.NotNull(await rig.Space.PolarizationOfAsync(end.BodyId, character.CharacterId));
 
-        rig.Now += (long)WormholeRules.Polarization.TotalMilliseconds + 1_000;
+        // two minutes in, the client's timer still runs over the whole five minutes, ending where the polarization ends
+        rig.Now += 120_000;
+        var midway = await rig.Space.PolarizationOfAsync(end.BodyId, character.CharacterId);
+        Assert.Equal(300, midway?.DurationSeconds);
+        Assert.Equal(rig.Now + 180_000, midway?.EndAtUnixMs);
+
+        rig.Now += (long)WormholeRules.Polarization.TotalMilliseconds - 120_000 + 1_000;
 
         Assert.Null(await rig.Space.PolarizationOfAsync(end.BodyId, character.CharacterId));
     }

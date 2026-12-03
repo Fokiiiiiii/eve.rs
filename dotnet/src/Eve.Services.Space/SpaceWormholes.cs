@@ -301,7 +301,8 @@ public sealed partial class SpaceSessions
             ? await world.PolarizedUntilAsync(endId, characterId, now, cancellationToken)
             : null;
         return until is > 0
-            ? new WormholePolarization(until.Value, (int)Math.Ceiling((until.Value - now) / 1000.0))
+            // the client's timer counts the end time down over this duration, so it is the whole polarization and not what is left of it
+            ? new WormholePolarization(until.Value, (int)WormholeRules.Polarization.TotalSeconds)
             : null;
     }
 

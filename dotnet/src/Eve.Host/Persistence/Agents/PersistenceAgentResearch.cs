@@ -80,7 +80,8 @@ public sealed class PersistenceAgentResearch(
         var accrued = ResearchProjectStore.AccruedPoints(project, DateTimeOffset.FromUnixTimeMilliseconds(now));
         if (accrued < rpCost) return new AgentDatacorePurchase(AgentDatacoreRefusal.NotEnoughRp, 0);
 
-        var reference = $"research-datacore:{characterId}:{agentId}:{now}";
+        // Every purchase is its own operation: a key made of the millisecond alone would replay the first debit for a second purchase made in the same millisecond.
+        var reference = $"research-datacore:{characterId}:{agentId}:{now}:{Guid.NewGuid():N}";
         WalletSettlement settlement;
         try
         {

@@ -578,6 +578,55 @@ public sealed class AgentMissionDispatchTests
     }
 
     [PgFact]
+    public async Task Two_datacore_purchases_in_one_millisecond_are_each_charged()
+    {
+        const int datacore = 20410;
+        const long skill = 11433, station = 60000111;
+        const decimal openingIsk = 1_000_000m;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var researchSchema = "datacore_twice_research_" + suffix;
+        var walletSchema = "datacore_twice_wallet_" + suffix;
+        var itemSchema = "datacore_twice_items_" + suffix;
+        try
+        {
+            await ResearchProjectStore.MigrateAsync(source, researchSchema);
+            await PgWalletStore.MigrateAsync(source, walletSchema);
+            await PgItemStore.MigrateAsync(source, itemSchema);
+            var projects = new ResearchProjectStore(source, researchSchema);
+            var balanceStore = new PgWalletStore(source, walletSchema);
+            var wallets = new WalletTransactions(source, walletSchema);
+            var items = new PgItemStore(source, itemSchema);
+            await projects.StartAsync(new ResearchProject(Pilot, Agent, skill, Start, 1, 2 * ResearchRules.DatacoreResearchPoints), 1);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await balanceStore.OpenAsync(connection, transaction, Pilot, openingIsk, 0);
+                await transaction.CommitAsync();
+            }
+
+            // The clock does not move, so both purchases carry the same millisecond.
+            var research = new PersistenceAgentResearch(source, projects, wallets, items, new ItemTypeCatalog(new SdeReader(source)),
+                new CharacterSessions(), new Dictionary<long, IReadOnlyList<AgentResearchField>> { [Agent] = [new(skill, datacore, "Datacore")] },
+                Start.ToUnixTimeMilliseconds);
+            Assert.Equal(new AgentDatacorePurchase(AgentDatacoreRefusal.None, 1), await research.BuyDatacoresAsync(Pilot, Agent, skill, 1, station, default));
+            Assert.Equal(new AgentDatacorePurchase(AgentDatacoreRefusal.None, 1), await research.BuyDatacoresAsync(Pilot, Agent, skill, 1, station, default));
+
+            Assert.Equal(openingIsk - 2 * ResearchRules.DatacoreIsk, (await balanceStore.GetAsync(Pilot))!.Isk);
+            Assert.Equal(2, (await wallets.JournalAsync(Pilot)).Count);
+            Assert.Equal(2L, (await items.InLocationAsync(station, Pilot)).Sum(item => item.Quantity));
+        }
+        finally
+        {
+            foreach (var schema in new[] { researchSchema, walletSchema, itemSchema })
+            {
+                await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+                await drop.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [PgFact]
     public async Task Bound_RemoveOffer_dispatch_commits_once_survives_restart_and_preserves_an_accepted_mission()
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));

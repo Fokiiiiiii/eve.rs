@@ -56,7 +56,8 @@ internal sealed class PersistenceAgentLocator(
         JsonObject result, CancellationToken cancellationToken)
     {
         var now = nowMs();
-        var reference = $"locate:{characterId}:{agentId}:{now}";
+        // The target and a fresh id keep two locates of one agent in one millisecond from replaying each other's debit.
+        var reference = $"locate:{characterId}:{agentId}:{targetCharacterId}:{now}:{Guid.NewGuid():N}";
         WalletSettlement settlement;
         await using (var connection = await source.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))

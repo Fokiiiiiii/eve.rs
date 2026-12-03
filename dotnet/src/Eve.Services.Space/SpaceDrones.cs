@@ -312,9 +312,10 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 SendPrime(session, InventoryWire.Id(shipId), drone with { LocationId = shipId, Flag = CharacterShips.DroneBayFlag }, effective);
                 var weapon = previewWeapon is null ? null : NpcArmament.HullWeapon(flown, drone.Id, _statics);
                 var remote = RemoteOf(flown, attribute => snapshot.World.Get(drone.Id, attribute));
-                if (!await SpawnAsync(session, snapshot, launch, flown, weapon, remote, cancellationToken).ConfigureAwait(false))
+                if (await SpawnAsync(session, snapshot, launch, flown, weapon, remote, cancellationToken).ConfigureAwait(false) is { } failure)
                 {
-                    results.Add(Refusal("Unable to materialize drone in space."));
+                    // a ship in warp launches no drone: the client's own notice, not the generic one
+                    results.Add(failure == "IN_WARP" ? Py.Tuple(new PyStr("ShipInWarp"), new PyDict([])) : Refusal("Unable to materialize drone in space."));
                     await _ships.ScoopDroneAsync(characterId, shipId, drone.Id, system, [], cancellationToken: CancellationToken.None).ConfigureAwait(false);
                     break;
                 }
@@ -343,7 +344,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         return Dict(answer);
     }
 
-    private async Task<bool> SpawnAsync(ClientSession session, ShipSnapshot snapshot, DroneLaunch launched, TypeDef type, SimNpcWeapon? weapon, SimDroneEffect? remote, CancellationToken cancellationToken)
+    /// <summary>Asks the simulation for the drone's ball: null when it came out, else why it did not (the simulation's reason, empty when it was not given).</summary>
+    private async Task<string?> SpawnAsync(ClientSession session, ShipSnapshot snapshot, DroneLaunch launched, TypeDef type, SimNpcWeapon? weapon, SimDroneEffect? remote, CancellationToken cancellationToken)
     {
         var drone = launched.Drone;
         var character = snapshot.Character;
@@ -369,15 +371,15 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             var reply = await _sim.LaunchDroneAsync(launch, cancellationToken).ConfigureAwait(false);
             if (reply.Session is not null)
             {
-                return true;
+                return null;
             }
             _log?.Invoke($"drones: the simulation refused drone {drone.Id}: {reply.Error}");
-            return false;
+            return reply.Error ?? string.Empty;
         }
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"drones: {error.Message}");
-            return false;
+            return string.Empty;
         }
     }
 

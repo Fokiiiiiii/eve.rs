@@ -31,6 +31,15 @@ impl Scene {
             return Err("CLOAKED");
         }
         let fighter = kind == CompanionKind::Fighter;
+        // a ship in warp launches no drone (the client's ShipInWarp); one still lining up for a warp does, as in the reference
+        if !fighter
+            && self
+                .pilots
+                .get(&controller)
+                .is_some_and(|pilot| pilot.flight.as_ref().is_some_and(|flight| flight.is_warping()))
+        {
+            return Err("IN_WARP");
+        }
         let DroneFlight { weapon, graphic_id, orbit_distance, attack_range, cruise_fraction, work, effect } =
             flight;
         self.settle_pilot(controller, now);

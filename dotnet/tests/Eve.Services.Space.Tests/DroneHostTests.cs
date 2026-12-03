@@ -152,6 +152,24 @@ public class DroneHostTests
     }
 
     [PgFact]
+    public async Task A_ship_in_warp_launches_no_drone_and_the_client_gets_its_own_ShipInWarp_notice()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig);
+        rig.Sim.LaunchAnswer = new SimSpawnReply(0, null, "IN_WARP");
+
+        var answer = await LaunchAsync(flying);
+
+        var entry = Assert.Single(Assert.IsType<PyDict>(answer).Entries);
+        var refusal = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(entry.Value).Items));
+        Assert.Equal(new PyStr("ShipInWarp"), refusal.Items[0]);
+        Assert.Empty(Assert.IsType<PyDict>(refusal.Items[1]).Entries);
+        // the drone is where it was: in the bay of the ship
+        var item = (await rig.Items.GetAsync(flying.Drone))!;
+        Assert.Equal((flying.Session.GetInt("shipid")!.Value, CharacterShips.DroneBayFlag), (item.LocationId, item.Flag));
+    }
+
+    [PgFact]
     public async Task Launching_from_a_stack_announces_the_remaining_stack_and_the_new_drone_once_each()
     {
         await using var rig = await Rig.CreateAsync();

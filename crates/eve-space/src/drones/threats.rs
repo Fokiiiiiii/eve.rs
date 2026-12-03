@@ -280,12 +280,13 @@ impl Scene {
 
     /// The drones of a pilot that has left the scene (docked, jumped, gone offline or been destroyed) are let go: they are taken out of the scene and the host is told of each.
     ///
-    /// When the pilot logs off (`logoff_at`: where its ship was), a squadron within the recovery distance of that place lands in its tube instead, as the
-    /// reference's `attemptFighterTubeRecovery` does on a logoff (the host moves its item in).
+    /// When the pilot logs off (`logoff_at`: where its ship was, and how big), a squadron within the recovery distance of that place lands in its tube instead, as the
+    /// reference's `attemptFighterTubeRecovery` does on a logoff (the host moves its item in), and a drone within the scoop distance is taken into the bay as the
+    /// reference's `handleControllerLost` does (the host moves its item in when the bay has room for it, and the drone is let go when it has not).
     pub(crate) fn release_drones(
         &mut self,
         controller: SessionId,
-        logoff_at: Option<Vec3>,
+        logoff_at: Option<(Vec3, f64)>,
         now: i64,
     ) -> Vec<Out> {
         let sessions: Vec<SessionId> = self
@@ -296,18 +297,24 @@ impl Scene {
             .collect();
         let mut out = Vec::new();
         for session in sessions {
-            let recovered = logoff_at.is_some_and(|at| {
-                self.is_fighter(session) && {
-                    let p = self.pilots[&session].ship.position;
-                    ((p.x - at.x).powi(2) + (p.y - at.y).powi(2) + (p.z - at.z).powi(2)).sqrt()
-                        <= FIGHTER_RECOVERY_DISTANCE
+            let fighter = self.is_fighter(session);
+            let recovered = logoff_at.is_some_and(|(at, radius)| {
+                let ship = &self.pilots[&session].ship;
+                let p = ship.position;
+                let centres = ((p.x - at.x).powi(2) + (p.y - at.y).powi(2) + (p.z - at.z).powi(2)).sqrt();
+                if fighter {
+                    centres <= FIGHTER_RECOVERY_DISTANCE
+                } else {
+                    centres - radius.max(0.0) - ship.spec.radius.max(0.0) <= SCOOP_DISTANCE
                 }
             });
             if self.scoop_pending(session) {
                 continue;
             }
-            if recovered {
+            if recovered && fighter {
                 out.extend(self.take_in(session, controller, now));
+            } else if recovered {
+                out.extend(self.request_scoop(session, controller, now));
             } else {
                 out.extend(self.abandon(session, now));
             }

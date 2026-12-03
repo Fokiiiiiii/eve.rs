@@ -725,6 +725,32 @@ fn a_cloaked_ship_launches_no_drone_and_orders_none_to_engage() {
 }
 
 #[test]
+fn a_ship_in_warp_launches_no_drone_but_one_still_aligning_does() {
+    let mut scene = scene_with_a_player();
+    let flight = || DroneFlight {
+        weapon: Some(laser()),
+        graphic_id: 1_099,
+        orbit_distance: 700.0,
+        attack_range: 2_800.0,
+        cruise_fraction: 0.25,
+        work: DroneWorkProfile::default(),
+        effect: None,
+    };
+    let pilot = scene.pilots.get_mut(&PLAYER).unwrap();
+    pilot.flight = Some(crate::flight::Flight::begin(LATER, Vec3::new(1.0e9, 0.0, 0.0), 0.0));
+    assert!(scene.launch_drone(PLAYER, hobgoblin(), flight(), LATER).is_ok(), "aligning is not warping");
+    assert_eq!(scene.drones_of(PLAYER), [DRONE_SHIP]);
+    let mut second = hobgoblin();
+    second.ship_id = DRONE_SHIP + 1;
+    let pilot = scene.pilots.get_mut(&PLAYER).unwrap();
+    pilot.flight =
+        Some(crate::flight::Flight::begin_gate(LATER, Vec3::new(1.0e9, 0.0, 0.0), &mut pilot.ship));
+    assert!(pilot.flight.as_ref().is_some_and(|flight| flight.is_warping()));
+    assert_eq!(scene.launch_drone(PLAYER, second, flight(), LATER).err(), Some("IN_WARP"));
+    assert_eq!(scene.drones_of(PLAYER), [DRONE_SHIP], "no second drone came out");
+}
+
+#[test]
 fn a_web_drone_slows_the_rat_it_is_sent_at_while_its_cycle_lands_and_lets_go_when_called_home() {
     let mut scene = scene_with_a_player();
     scene.pilots.get_mut(&PLAYER).unwrap().ship.spec.corporation_id = 1_000_006;
@@ -867,6 +893,57 @@ fn the_drones_of_a_pilot_that_leaves_are_let_go_and_the_host_is_told_of_each() {
     assert_eq!(scene.controller_of_drone(drone), Some(0));
     assert!(scene.drones_of(PLAYER).is_empty());
     assert_eq!(scene.drones.len(), 1);
+}
+
+#[test]
+fn a_pilot_that_logs_off_has_the_drones_near_its_ship_scooped_and_the_others_let_go() {
+    let (mut scene, _, _) = launched();
+    let mut far = hobgoblin();
+    far.ship_id = DRONE_SHIP + 1;
+    let flight = DroneFlight {
+        weapon: Some(laser()),
+        graphic_id: 1_099,
+        orbit_distance: 700.0,
+        attack_range: 2_800.0,
+        cruise_fraction: 660.0 / 2_800.0,
+        work: DroneWorkProfile::default(),
+        effect: None,
+    };
+    let (far_session, _) = scene.launch_drone(PLAYER, far, flight, LATER).unwrap();
+    scene.pilots.get_mut(&far_session).unwrap().ship.position.x += SCOOP_DISTANCE + 5_000.0;
+    let told = scene.leave(PLAYER, Departure::LoggedOff, LATER + SECOND).unwrap();
+    assert!(
+        told.iter().any(|o| matches!(o, Out::DroneScooped { session, drone_id, .. } if *session == PLAYER && *drone_id == DRONE_SHIP)),
+        "the near drone is asked to be taken into the bay: {told:?}"
+    );
+    assert!(
+        !told.iter().any(|o| matches!(o, Out::DroneReleased { drone_id, .. } if *drone_id == DRONE_SHIP)),
+        "{told:?}"
+    );
+    assert!(
+        told.iter().any(|o| matches!(o, Out::DroneReleased { drone_id, .. } if *drone_id == DRONE_SHIP + 1)),
+        "the far drone is let go: {told:?}"
+    );
+    // a pilot that docks leaves its drones in space whatever their distance (the reference recovers on a disconnect only)
+    let (mut docked, _, _) = launched();
+    let told = docked.leave(PLAYER, Departure::Docked, LATER + SECOND).unwrap();
+    assert!(told.iter().any(|o| matches!(o, Out::DroneReleased { .. })));
+    assert!(!told.iter().any(|o| matches!(o, Out::DroneScooped { .. })));
+
+    // the bay had no room: the drone is let go once the host says so, and the scene does not send it round a ship that is gone
+    let near = scene.session_of(DRONE_SHIP).unwrap();
+    let refused = scene.finish_scoop(PLAYER, near, false, LATER + 2 * SECOND);
+    assert!(
+        refused.iter().any(|o| matches!(o, Out::DroneReleased { drone_id, .. } if *drone_id == DRONE_SHIP)),
+        "{refused:?}"
+    );
+    assert_eq!(scene.controller_of_drone(near), Some(0));
+    // and when the host moved the item in, the ball is gone
+    let (mut taken, _, _) = launched();
+    taken.leave(PLAYER, Departure::LoggedOff, LATER + SECOND).unwrap();
+    let drone = taken.session_of(DRONE_SHIP).unwrap();
+    taken.finish_scoop(PLAYER, drone, true, LATER + 2 * SECOND);
+    assert!(taken.session_of(DRONE_SHIP).is_none());
 }
 
 #[test]

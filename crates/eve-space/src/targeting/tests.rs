@@ -168,6 +168,8 @@ fn a_lock_takes_forty_million_over_the_scan_resolution_over_the_square_of_the_ar
     assert_eq!(lock_duration_ms(0.0, 52.0), 2_000.0);
     assert_eq!(lock_duration_ms(0.001, 52.0), 180_000.0);
     assert_eq!(lock_duration_ms(1.0e12, 52.0), 1.0);
+    // a scan resolution that is not a number is none (the reference's fallback), not a lock that completes at once
+    assert_eq!(lock_duration_ms(f64::NAN, 52.0), 2_000.0);
 }
 
 #[test]

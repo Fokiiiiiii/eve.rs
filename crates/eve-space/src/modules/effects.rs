@@ -279,7 +279,15 @@ impl Scene {
     /// A passive targeter's cycle starts: its target is locked through the one lock path, with the target not told (EVE.js `suppressTargetNotice`). A lock the
     /// pilot has already is answered as it is; a refusal (range, capacity, a target that is not there) is told to the pilot as any lock's is.
     pub(super) fn passive_lock(&mut self, session: SessionId, target: i64, at: i64) -> Vec<Out> {
-        self.lock(session, target, &Order::Lock(target), LockOrigin::Passive { suppress_notice: true }, at)
+        let mut out = self.lock(
+            session,
+            target,
+            &Order::Lock(target),
+            LockOrigin::Passive { suppress_notice: true },
+            at,
+        );
+        Self::drop_order_replies(&mut out);
+        out
     }
 
     /// The attributes a running reactive armor hardener tells the armor's resonances as, if one runs.

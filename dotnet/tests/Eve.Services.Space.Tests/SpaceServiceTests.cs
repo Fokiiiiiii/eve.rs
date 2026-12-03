@@ -618,6 +618,35 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task A_pending_lock_the_simulation_gives_up_stops_blocking_safe_logoff_for_both_pilots()
+    {
+        var (rig, _, source) = await DockedAsync();
+        await using var _ = rig;
+        await InSpaceAsync(rig, source);
+        var targetCharacter = await rig.NewCharacterAsync("Targeted Pilot");
+        var target = await rig.SessionAsync(targetCharacter, id: 2);
+        await InSpaceAsync(rig, target);
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
+        var sourceOid = await rig.BindShipInSpaceAsync(source);
+        var targetOid = await rig.BindShipInSpaceAsync(target);
+
+        var accepted = await rig.Space.OrderAsync(source, TargetingOrder.Lock, [targetCharacter.ShipId], CancellationToken.None);
+        Assert.True(accepted!.Ok);
+        Assert.True(accepted.Pending);
+        Assert.NotEmpty(Assert.IsType<PyList>(await rig.ShipCallAsync(source, "SafeLogoff", sourceOid)).Items);
+        Assert.NotEmpty(Assert.IsType<PyList>(await rig.ShipCallAsync(target, "SafeLogoff", targetOid)).Items);
+
+        // the pending lock is dropped (the ship warped, the lock window broke): the simulation says it by this service notification alone, with no OnTarget
+        rig.Sim.Say(new SimServiceNotify((ulong)source.SessionId, "target", "FailLockTarget",
+            MarshalCodec.Encode(Py.Tuple(new PyLong(targetCharacter.ShipId)))));
+
+        Assert.Empty(Assert.IsType<PyList>(await rig.ShipCallAsync(source, "SafeLogoff", sourceOid)).Items);
+        Assert.Empty(Assert.IsType<PyList>(await rig.ShipCallAsync(target, "SafeLogoff", targetOid)).Items);
+        await rig.ShipCallAsync(source, "AbortSafeLogoff", sourceOid);
+        await rig.ShipCallAsync(target, "AbortSafeLogoff", targetOid);
+    }
+
+    [PgFact]
     public async Task Ejecting_in_space_leaves_the_hull_and_boards_it_back()
     {
         var sessionChangeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -100,6 +100,13 @@ impl Scene {
         Ok(())
     }
 
+    /// A lock the module path starts (a passive lock, an auto-target sweep) answers no `AddTarget` call: the pilot asked nothing. The reply-shaped outputs
+    /// are dropped, because the host matches them to the pilot's pending order by command and a stray one would answer a real lock order that races it.
+    /// The notifications (`OnTarget`, `FailLockTarget`) stay.
+    pub(crate) fn drop_order_replies(out: &mut Vec<Out>) {
+        out.retain(|o| !matches!(o, Out::Targets { .. } | Out::TargetRefused { .. }));
+    }
+
     /// The one lock path: every origin is checked the same way; the origin only decides who is told (see `finish_lock`).
     /// The auto-target sweep of an activation or a cycle (EVE.js `executeAutoTargetingCycle`): each ship that has this pilot locked, within `range` of it and not
     /// locked by the pilot yet, is locked with the origin `Auto` (the ship is told, as any lock tells it). A ship the lock would refuse, and any ship beyond a
@@ -124,7 +131,9 @@ impl Scene {
             if !in_range(apart, range) || self.check_lock(session, &subject, true).is_err() {
                 continue;
             }
-            out.extend(self.lock(session, candidate, &Order::Lock(candidate), LockOrigin::Auto, now));
+            let mut locking = self.lock(session, candidate, &Order::Lock(candidate), LockOrigin::Auto, now);
+            Self::drop_order_replies(&mut locking);
+            out.extend(locking);
         }
         out
     }

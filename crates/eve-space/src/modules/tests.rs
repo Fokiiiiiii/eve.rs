@@ -3260,6 +3260,38 @@ fn an_auto_targeter_locks_the_ship_that_targets_its_pilot_within_its_range() {
     }
 }
 
+/// A lock a module starts answers no `AddTarget` call: the host matches a `Targets` or `TargetRefused` output to the pilot's pending lock order by command,
+/// so a stray one would answer a real order that races the module's cycle.
+fn is_order_reply(out: &Out) -> bool {
+    matches!(out, Out::Targets { .. } | Out::TargetRefused { .. })
+}
+
+#[test]
+fn a_passive_or_auto_targeter_sends_no_order_reply() {
+    // a passive lock that is accepted (and finishes later), then one on a target that is not there (it is refused)
+    for target in [partner(), 987_654_321] {
+        let (mut scene, t) = crowd();
+        let mut passive = afterburner();
+        passive.action = Some(Action::PassiveLock);
+        passive.target_id = target;
+        let mut out = scene.activate(A, passive, t);
+        out.extend(poll_until(&mut scene, t, 6.0).0);
+        assert!(!out.iter().any(is_order_reply), "passive lock on {target}: {out:?}");
+        assert_eq!(scene.locked_by(A), if target == partner() { vec![partner()] } else { Vec::new() });
+    }
+    // an auto-target sweep that locks the ship targeting the pilot
+    let (mut scene, t) = crowd();
+    let a_ship = scene.pilots[&A].ship.spec.ship_id;
+    scene.target_order(B, Order::Lock(a_ship), t);
+    let (_, t) = poll_until(&mut scene, t, 6.0);
+    let mut auto = afterburner();
+    auto.action = Some(Action::AutoTarget { range: 50_000.0 });
+    let mut out = scene.activate(A, auto, t);
+    out.extend(poll_until(&mut scene, t, 6.0).0);
+    assert!(!out.iter().any(is_order_reply), "{out:?}");
+    assert_eq!(scene.locked_by(A), vec![scene.pilots[&B].ship.spec.ship_id]);
+}
+
 #[test]
 fn an_auto_targeter_is_told_nothing_and_locks_nothing_when_nothing_targets_its_pilot() {
     let (mut scene, t) = crowd();

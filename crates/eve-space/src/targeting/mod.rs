@@ -168,7 +168,7 @@ impl Refusal {
 
 /// How long a ship takes to lock a target: `40 000 000 / scan resolution / asinh(signature radius)²` milliseconds.
 pub(crate) fn lock_duration_ms(scan_resolution: f64, signature_radius: f64) -> f64 {
-    if scan_resolution <= 0.0 {
+    if scan_resolution.is_nan() || scan_resolution <= 0.0 {
         return FALLBACK_LOCK_MS;
     }
     let signature = signature_radius.max(1.0);

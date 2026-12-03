@@ -1179,6 +1179,22 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
     }
 
+    /// <summary>
+    /// A lock the simulation gave up while it was pending (<c>target.FailLockTarget</c>: the lock window broke, the ship warped, the target went) is told by that service
+    /// notification alone, with no <c>OnTarget</c> (nothing was held). The target was counted as locked when the order was accepted, so it is let go of here, or the pilot (and the
+    /// ship it was locking) would be kept from a safe logoff and a hacking analyzer would see a lock that never was.
+    /// </summary>
+    private void TrackFailedLock(SimServiceNotify notify)
+    {
+        if (notify.Service != "target" || notify.Method != "FailLockTarget"
+            || MarshalCodec.Decode(notify.Args.ToArray()) is not PyTuple { Items.Count: > 0 } args
+            || !TryTargetId(args.Items[0], out var targetId))
+        {
+            return;
+        }
+        RemoveLockedTarget(notify.SessionId, targetId);
+    }
+
     private void TrackHackingReach(SimNotify notify, Pilot pilot)
     {
         if (notify.Name is not ("DoDestinyUpdate" or "OnTarget")
@@ -1351,6 +1367,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     RecordNpcCombatTimer(notify, pilot);
                     break;
                 case SimServiceNotify serviceNotify when _pilots.TryGetValue(serviceNotify.SessionId, out var servicePilot):
+                    TrackFailedLock(serviceNotify);
                     Forward(servicePilot.Session, serviceNotify);
                     break;
                 case SimAccepted accepted when accepted.Command is not (SimCommands.ControlStructure or SimCommands.DockingReady)

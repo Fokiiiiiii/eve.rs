@@ -97,6 +97,33 @@ public sealed class DungeonWaveSpaceTests
     }
 
     [PgFact]
+    public async Task A_wave_that_meets_a_broken_simulation_link_waits_for_it_instead_of_failing_the_dungeon()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        await rig.UseBusAsync();
+        var waves = await WaveRuntime.CreateAsync(rig);
+        var systemId = (int)session.GetInt("solarsystemid2")!.Value;
+
+        var start = await waves.Director.StartAsync(character.CharacterId, systemId, [0, 0, 0], 2173);
+        Assert.True(start.Started, start.Refusal);
+        rig.Sim.SpawnUnavailable = true;
+        await waves.RunAsync();
+
+        // the link was down when the wave came: nothing was made, and the dungeon is still running
+        Assert.Empty(rig.Sim.Heard.OfType<SimSpawn>());
+        Assert.Empty(Announced(rig, "content.dungeon.failed"));
+        Assert.Single(await waves.Director.ActivePocketsAsync());
+
+        rig.Sim.SpawnUnavailable = false;
+        rig.Now += 15_000;
+        await waves.RunAsync();
+        Assert.Equal(8, rig.Sim.Heard.OfType<SimSpawn>().Count());
+        Assert.Empty(Announced(rig, "content.dungeon.failed"));
+        Assert.Single(await waves.Director.ActivePocketsAsync());
+    }
+
+    [PgFact]
     public async Task A_new_wave_spawns_and_completes_with_a_legacy_npc_from_an_ended_instance_still_recorded()
     {
         var (rig, _, session) = await InSpaceAsync();

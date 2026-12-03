@@ -155,6 +155,8 @@ public sealed partial class SpaceSessions
             if (tracked)
                 RollBackUnconfirmedSpawn(systemId, shipId);
             _log?.Invoke($"{what}: {error.Message}");
+            // a link that is down is a scene that is not there (yet): a caller that waits for the scene waits for the link too
+            sceneUnavailable?.Invoke();
             throw Notify("Space is not available right now. Try again in a moment.");
         }
         catch (OperationCanceledException) when (tracked)

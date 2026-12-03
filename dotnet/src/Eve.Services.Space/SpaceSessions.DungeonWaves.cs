@@ -47,7 +47,7 @@ public sealed partial class SpaceSessions
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            return new DungeonSpawnResult(ships, error.Message);
+            return new DungeonSpawnResult(ships, error.Message, sceneUnavailable);
         }
     }
 

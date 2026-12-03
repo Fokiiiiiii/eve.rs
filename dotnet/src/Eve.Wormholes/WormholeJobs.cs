@@ -187,16 +187,18 @@ public sealed class WormholeJobs
         if (!await acceptInSimulation(cancellationToken).ConfigureAwait(false))
             return new WormholeJumpAttempt(WormholeJumpRejection.SimulationRefused, transit);
 
+        // The simulation has taken the jump: the debit, the polarization and a collapse are written even if the caller has gone away since, or the ship
+        // would pass for nothing (the caller commits with the same rule).
         await _store.SetPolarizationAsync(connection, transaction, characterId, connectionId,
-            nowMs + (long)WormholeRules.Polarization.TotalMilliseconds, cancellationToken);
+            nowMs + (long)WormholeRules.Polarization.TotalMilliseconds, CancellationToken.None);
         if (transit.Outcome == TransitOutcome.Passed)
         {
-            await _store.UpdateAsync(connection, transaction, stored with { MassKg = transit.MassKg }, cancellationToken);
+            await _store.UpdateAsync(connection, transaction, stored with { MassKg = transit.MassKg }, CancellationToken.None);
         }
         else
         {
-            await CollapseAsync(connection, transaction, stored with { MassKg = 0 }, stored.Seed, nowMs, cancellationToken, sink);
-            await _scheduler.CancelAsync(connection, transaction, ExpireKind, connectionId.ToString(), cancellationToken);
+            await CollapseAsync(connection, transaction, stored with { MassKg = 0 }, stored.Seed, nowMs, CancellationToken.None, sink);
+            await _scheduler.CancelAsync(connection, transaction, ExpireKind, connectionId.ToString(), CancellationToken.None);
         }
         return new WormholeJumpAttempt(WormholeJumpRejection.None, transit);
     }

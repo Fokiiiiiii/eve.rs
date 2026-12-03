@@ -52,6 +52,26 @@ public sealed class WormholeWorldTests
         Assert.Equal(0.4, world.EndOf((await rig.ActiveFromAsync(31000001)).Single(connection => connection.Id == low), far: false).Size);
     }
 
+    [PgFact]
+    public async Task A_jump_the_simulation_took_is_debited_and_polarized_even_when_the_caller_goes_away_after_it()
+    {
+        await using var rig = await Rig.CreateAsync(WormholePlannerTests.Types(), WormholePlannerTests.Classes());
+        var world = WorldOf(rig);
+        var id = await rig.OpenAsync(new PlannedConnection(31000001, 30000001, "AAA", 1001, 9e8, 1), isStatic: true);
+        using var caller = new CancellationTokenSource();
+
+        var attempt = await world.AttemptJumpAsync(id * 2, 31000001, 90_000_001, 4e7, rig.Now, _ =>
+        {
+            caller.Cancel();
+            return Task.FromResult(true);
+        }, caller.Token);
+
+        Assert.Equal(WormholeJumpRejection.None, attempt.Rejection);
+        var stored = (await rig.ActiveFromAsync(31000001)).Single();
+        Assert.Equal(9e8 - 4e7, stored.MassKg);
+        Assert.NotNull(await world.PolarizedUntilAsync(id * 2 + 1, 90_000_001, rig.Now));
+    }
+
     [Fact]
     public void The_positions_are_fifty_kilometres_from_the_centre_on_the_seeded_bearing_and_the_far_end_uses_another_bearing()
     {

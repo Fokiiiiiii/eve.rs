@@ -44,17 +44,21 @@ public static class WormholeLifecycle
     /// <summary>When a wormhole opened at <paramref name="createdMs"/> expires (SDE <c>wormholeMaxStableTime</c>, minutes).</summary>
     public static long ExpiresAt(long createdMs, WormholeType type) => createdMs + type.MaxStableMinutes * 60_000L;
 
-    /// <summary>The mass accounting of one transit (kg): refused over the individual limit, otherwise the ship's mass comes off the wormhole.</summary>
-    public static TransitResult Transit(WormholeType type, double remainingMassKg, double shipMassKg)
+    /// <summary>
+    /// The mass accounting of one transit (kg): refused over the individual limit, otherwise the ship's mass comes off the wormhole. The mass states are
+    /// fractions of the wormhole's own total (<paramref name="totalMassKg"/>, the mass it opened with); without it the type's stable mass is the total.
+    /// </summary>
+    public static TransitResult Transit(WormholeType type, double remainingMassKg, double shipMassKg, double? totalMassKg = null)
     {
+        var total = totalMassKg is > 0 ? totalMassKg.Value : type.MaxStableMassKg;
         if (!WormholeRules.MassAllowsTransit(type, shipMassKg))
         {
-            return new TransitResult(TransitOutcome.Refused, remainingMassKg, WormholeRules.MassStateOf(remainingMassKg, type.MaxStableMassKg));
+            return new TransitResult(TransitOutcome.Refused, remainingMassKg, WormholeRules.MassStateOf(remainingMassKg, total));
         }
         var after = WormholeRules.MassAfterTransit(remainingMassKg, shipMassKg);
         return after <= 0
             ? new TransitResult(TransitOutcome.Collapsed, 0, WormholeMassState.Collapsed)
-            : new TransitResult(TransitOutcome.Passed, after, WormholeRules.MassStateOf(after, type.MaxStableMassKg));
+            : new TransitResult(TransitOutcome.Passed, after, WormholeRules.MassStateOf(after, total));
     }
 
     /// <summary>The client's wormholeAge slim value, derived from the stored expiry time (EveJS resolveWormholeAge).</summary>

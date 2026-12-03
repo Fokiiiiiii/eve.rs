@@ -100,4 +100,27 @@ public sealed class TheraConnectionsTests
         Assert.Equal(TheraConnections.SystemId, replacement.DestinationSystemId);
         Assert.Contains(Classes()[replacement.SourceSystemId], TheraConnections.TypeOf("F135")!.FreeClasses);
     }
+
+    [PgFact]
+    public async Task A_collapsed_thera_connection_is_replaced_although_another_thera_connection_has_the_same_code()
+    {
+        // the dozen are drawn from eight codes, so Thera often holds two connections of one type at once
+        var types = new Dictionary<int, WormholeType> { [34370] = new(34370, 9, 60, 1e9, 0, 1e8, 0) };
+        await using var rig = await Rig.CreateAsync(types, Classes());
+        var first = await rig.OpenAsync(new PlannedConnection(TheraConnections.SystemId, 30001000, "E587", 34370, 5e7, 3), isStatic: true);
+        var second = await rig.OpenAsync(new PlannedConnection(TheraConnections.SystemId, 30001001, "E587", 34370, 5e8, 4), isStatic: true);
+
+        Assert.Equal(TransitOutcome.Collapsed, (await rig.TransitAsync(first, 6e7)).Outcome);
+        rig.Now += WormholeJobs.StaticRespawnDelayMs;
+        await rig.Scheduler.RunDueAsync();
+
+        var active = await rig.ActiveFromAsync(TheraConnections.SystemId);
+        Assert.Equal(2, active.Count);
+        Assert.Contains(active, connection => connection.Id == second);
+        var replacement = Assert.Single(active, connection => connection.Id != second);
+        Assert.NotEqual(first, replacement.Id);
+        Assert.Equal("E587", replacement.Code);
+        Assert.Equal(9, Classes()[replacement.DestinationSystemId]);
+        Assert.NotEqual(30001001, replacement.DestinationSystemId);
+    }
 }

@@ -116,7 +116,7 @@ public sealed class WormholeJobs
     {
         var type = _types[planned.TypeId];
         return new StoredConnection(0, planned.SourceSystemId, planned.DestinationSystemId, planned.TypeId, planned.Code, isStatic, planned.MassKg,
-            type.MaxStableMassKg, nowMs, WormholeLifecycle.ExpiresAt(nowMs, type), true, planned.Seed);
+            planned.MassKg, nowMs, WormholeLifecycle.ExpiresAt(nowMs, type), true, planned.Seed);
     }
 
     /// <summary>
@@ -132,7 +132,7 @@ public sealed class WormholeJobs
         {
             return new TransitResult(TransitOutcome.Refused, 0, WormholeMassState.Collapsed);
         }
-        var result = WormholeLifecycle.Transit(_types[stored.TypeId], stored.MassKg, shipMassKg);
+        var result = WormholeLifecycle.Transit(_types[stored.TypeId], stored.MassKg, shipMassKg, stored.MaxStableMassKg);
         if (result.Outcome == TransitOutcome.Refused)
         {
             return result;
@@ -181,7 +181,7 @@ public sealed class WormholeJobs
         if (await _store.PolarizedUntilAsync(connection, transaction, characterId, connectionId, nowMs, cancellationToken) is not null)
             return new WormholeJumpAttempt(WormholeJumpRejection.Polarized, null);
 
-        var transit = WormholeLifecycle.Transit(_types[stored.TypeId], stored.MassKg, shipMassKg);
+        var transit = WormholeLifecycle.Transit(_types[stored.TypeId], stored.MassKg, shipMassKg, stored.MaxStableMassKg);
         if (transit.Outcome == TransitOutcome.Refused)
             return new WormholeJumpAttempt(WormholeJumpRejection.ShipTooMassive, transit);
         if (!await acceptInSimulation(cancellationToken).ConfigureAwait(false))
@@ -267,7 +267,11 @@ public sealed class WormholeJobs
     {
         var job = context.Payload<StaticRespawnJob>() ?? throw new InvalidDataException("wormhole static respawn job has no payload");
         var current = await _store.ActiveFromAsync(context.Connection, context.Transaction, job.SourceSystemId, cancellationToken);
-        if (current.Any(connection => connection.IsStatic && connection.Code == job.Code))
+        var isThera = TheraConnections.TypeOf(job.Code) is not null &&
+            (job.SourceSystemId == TheraConnections.SystemId || job.DestinationSystemId == TheraConnections.SystemId);
+        // A system's own static is replaced once. Thera holds several connections of one type (the dozen are drawn from eight codes), so
+        // another active connection of the same code is not this one's replacement: each collapse has its own respawn job.
+        if (!isThera && current.Any(connection => connection.IsStatic && connection.Code == job.Code))
         {
             return;
         }
@@ -275,8 +279,7 @@ public sealed class WormholeJobs
         var type = _types[job.TypeId];
         var random = new SeededRandom(WormholeLifecycle.ReplacementSeed(job.Seed));
         PlannedConnection? replacement;
-        if (TheraConnections.TypeOf(job.Code) is { } theraType &&
-            (job.SourceSystemId == TheraConnections.SystemId || job.DestinationSystemId == TheraConnections.SystemId))
+        if (isThera && TheraConnections.TypeOf(job.Code) is { } theraType)
         {
             // a Thera connection: the free end is drawn among the systems of its classes, not connected to Thera yet
             var touching = await _store.ActiveAtAsync(context.Connection, context.Transaction, TheraConnections.SystemId, cancellationToken);

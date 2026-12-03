@@ -28,6 +28,30 @@ public sealed class WormholeWorldTests
         Assert.Equal(WormholeWorld.EndPosition(42, far: false), far.DestinationPosition);
     }
 
+    [PgFact]
+    public async Task A_new_wormhole_is_full_size_whatever_mass_it_rolled_and_shrinks_against_its_own_total()
+    {
+        await using var rig = await Rig.CreateAsync(WormholePlannerTests.Types(), WormholePlannerTests.Classes());
+        var world = WorldOf(rig);
+        // 90% and 110% of the type's 1e9 stable mass, the two ends of the planner's roll
+        var low = await rig.OpenAsync(new PlannedConnection(31000001, 30000001, "AAA", 1001, 9e8, 1), isStatic: true);
+        var high = await rig.OpenAsync(new PlannedConnection(31000001, 30000002, "AAA", 1001, 1.1e9, 2), isStatic: false);
+        var stored = (await rig.ActiveFromAsync(31000001)).ToDictionary(connection => connection.Id);
+
+        Assert.Equal(9e8, stored[low].MaxStableMassKg);
+        Assert.Equal(1.1e9, stored[high].MaxStableMassKg);
+        Assert.Equal(1.0, world.EndOf(stored[low], far: false).Size);
+        Assert.Equal(1.0, world.EndOf(stored[high], far: true).Size);
+
+        // 1e8 is the individual limit; 9e8 - 1e8 is under 1 but over half of its own total
+        Assert.Equal(TransitOutcome.Passed, (await rig.TransitAsync(low, 1e8)).Outcome);
+        Assert.Equal(0.7, world.EndOf((await rig.ActiveFromAsync(31000001)).Single(connection => connection.Id == low), far: false).Size);
+        for (var i = 0; i < 4; i++)
+            await rig.TransitAsync(low, 1e8);
+        // 4e8 left of 9e8 is under half
+        Assert.Equal(0.4, world.EndOf((await rig.ActiveFromAsync(31000001)).Single(connection => connection.Id == low), far: false).Size);
+    }
+
     [Fact]
     public void The_positions_are_fifty_kilometres_from_the_centre_on_the_seeded_bearing_and_the_far_end_uses_another_bearing()
     {

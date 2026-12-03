@@ -116,6 +116,24 @@ public static class ProbeScanMath
         return Math.Clamp(separations.Average() / 0.2, 0, 1);
     }
 
+    /// <summary>
+    /// Where the signal tracker tells the client a cosmic signature is: not its own place but a point 35 to 100 percent of <paramref name="deviationMeters"/> away from it,
+    /// on a bearing fixed by the signature's key (EVE.js <c>buildSignaturePosition</c>; the client's <c>SignalTracker</c> offsets the true position by a random vector inside
+    /// the deviation and keeps it). The sphere the client draws around the hint holds the signature, so it still has to be probed down; the hint never gives its place away.
+    /// </summary>
+    public static double[] SignatureHint(double[] position, string key, double deviationMeters)
+    {
+        var yaw = Sites.SiteSeed.Fraction(key + ":yaw") * Math.PI * 2;
+        var pitch = (Sites.SiteSeed.Fraction(key + ":pitch") - 0.5) * (Math.PI / 2);
+        var distance = deviationMeters * (0.35 + Sites.SiteSeed.Fraction(key + ":magnitude") * 0.65);
+        return
+        [
+            position[0] + Math.Cos(pitch) * Math.Cos(yaw) * distance,
+            position[1] + Math.Sin(pitch) * distance,
+            position[2] + Math.Cos(pitch) * Math.Sin(yaw) * distance,
+        ];
+    }
+
     public static double Distance(double[] a, double[] b) =>
         Math.Sqrt(Math.Pow(a[0] - b[0], 2) + Math.Pow(a[1] - b[1], 2) + Math.Pow(a[2] - b[2], 2));
 }

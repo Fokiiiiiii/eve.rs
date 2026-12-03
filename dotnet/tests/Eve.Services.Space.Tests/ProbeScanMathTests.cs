@@ -89,4 +89,41 @@ public class ProbeScanMathTests
         Assert.Equal(0.75, ProbeScanMath.Coverage(500, 1_000, 0, 0), 9);
         Assert.Equal(0, ProbeScanMath.Coverage(1_500, 1_000, 0, 0), 9);
     }
+
+    private sealed class FixedSites(params ScanTargetSite[] sites) : ICosmicSiteSource
+    {
+        public Task<IReadOnlyList<ScanTargetSite>> SitesInAsync(int solarSystemId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ScanTargetSite>>(sites);
+    }
+
+    private static double[] Vector(Eve.Marshal.PyValue value) =>
+        [.. Assert.IsType<Eve.Marshal.PyTuple>(value).Items.Select(item => Assert.IsType<Eve.Marshal.PyReal>(item).Value)];
+
+    [Fact]
+    public async Task The_signal_tracker_tells_the_client_a_hint_inside_the_deviation_and_never_the_signatures_own_place()
+    {
+        double[] first = [1.5e11, -2.0e10, 3.5e11], second = [-4.0e11, 1.0e9, 7.0e10];
+        var scans = new Eve.Services.Space.SpaceProbeScans(null!, null!, null!, null!, null!, null!, null!, null!, () => 0,
+            new FixedSites(
+                new ScanTargetSite(7001, 19728, 502, 3, first, 0, true, Code: "ABC-123"),
+                new ScanTargetSite(7002, 19728, 502, 3, second, 0, true, Code: "XYZ-987")));
+
+        var state = await scans.ReadSignalTrackerSignaturesAsync(30_000_142, CancellationToken.None);
+        var again = await scans.ReadSignalTrackerSignaturesAsync(30_000_142, CancellationToken.None);
+
+        double[] Told(Eve.Marshal.PyDict dict, long id) =>
+            Vector(((Eve.Marshal.PyDict)((Eve.Marshal.PyObject)dict.Entries.Single(entry => ((Eve.Marshal.PyLong)entry.Key).Value == id).Value).Args)
+                .Entries.Single(field => ((Eve.Marshal.PyStr)field.Key).Value == "position").Value);
+        foreach (var (id, place) in new[] { (7001L, first), (7002L, second) })
+        {
+            var hint = Told(state, id);
+            var away = ProbeScanMath.Distance(hint, place);
+            Assert.InRange(away, 0.35 * 4 * Au - 1, 4 * Au + 1);
+            Assert.Equal(hint, Told(again, id));
+        }
+        Assert.NotEqual(Told(state, 7001), Told(state, 7002));
+        Assert.NotEqual(
+            ProbeScanMath.Distance(Told(state, 7001), first).ToString("R"),
+            ProbeScanMath.Distance(Told(state, 7002), second).ToString("R"));
+    }
 }

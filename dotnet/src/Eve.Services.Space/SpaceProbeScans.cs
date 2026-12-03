@@ -108,16 +108,19 @@ public sealed class SpaceProbeScans
             return new PyDict([]);
 
         var sites = await _sites.SitesInAsync((int)solarSystemId, cancellationToken);
+        const double deviation = 4 * ProbeScanMath.AuMeters;
         return new PyDict([.. sites.Where(site => site.IsSignature && site.TargetId > 0).Select(site =>
             new KeyValuePair<PyValue, PyValue>(
                 new PyLong(site.TargetId),
                 Py.KeyVal(
-                    ("position", new PyTuple([.. site.Position.Select(value => (PyValue)new PyReal(value))])),
+                    // the hint, not the signature's own place: the client draws the deviation sphere around it
+                    ("position", new PyTuple([.. ProbeScanMath.SignatureHint(site.Position, site.Code ?? site.TargetId.ToString(System.Globalization.CultureInfo.InvariantCulture), deviation)
+                        .Select(value => (PyValue)new PyReal(value))])),
                     ("targetID", new PyStr(site.Code ?? "")),
                     ("difficulty", new PyInt(site.Difficulty)),
                     ("dungeonID", PyNone.Instance),
                     ("archetypeID", PyNone.Instance),
-                    ("deviation", new PyReal(4 * ProbeScanMath.AuMeters)))))]);
+                    ("deviation", new PyReal(deviation)))))]);
     }
 
     private async ValueTask<PyValue> OverrideProbeExpiryAsync(ClientSession session, PyValue duration, CancellationToken cancellationToken)

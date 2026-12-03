@@ -107,4 +107,17 @@ public sealed class WormholePlannerTests
     {
         Assert.Equal(1_000_000 + 60 * 60_000L, WormholeLifecycle.ExpiresAt(1_000_000, JSpaceType));
     }
+
+    [Fact]
+    public void The_mass_states_are_fractions_of_the_total_the_wormhole_opened_with()
+    {
+        // opened at 90% of the type's stable mass: 460 Mkg left is above half of its own 900 Mkg total, though under half of the type's
+        var type = JSpaceType;
+
+        var own = WormholeLifecycle.Transit(type, 470_000_000, 10_000_000, totalMassKg: 900_000_000);
+        var byType = WormholeLifecycle.Transit(type, 470_000_000, 10_000_000);
+
+        Assert.Equal(WormholeMassState.Stable, own.State);
+        Assert.Equal(WormholeMassState.Shrunk, byType.State);
+    }
 }

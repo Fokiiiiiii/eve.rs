@@ -133,7 +133,7 @@ public sealed class WormholeWorld
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         var stored = await Store.GetAsync(connection, null, connectionId, forUpdate: false, cancellationToken);
         return stored is { Active: true } && stored.ExpiresMs > _scheduler.Now
-            ? WormholeLifecycle.Transit(_types[stored.TypeId], stored.MassKg, shipMassKg)
+            ? WormholeLifecycle.Transit(_types[stored.TypeId], stored.MassKg, shipMassKg, stored.MaxStableMassKg)
             : null;
     }
 

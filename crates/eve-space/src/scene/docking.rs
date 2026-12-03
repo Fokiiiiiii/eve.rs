@@ -128,7 +128,8 @@ impl Scene {
         }
         let ship_id = pilot.ship.spec.ship_id;
         out.extend(self.drop_targeting(ship_id, &pilot.targeting, None, now));
-        let logoff_at = matches!(why, Departure::LoggedOff).then_some(pilot.ship.position);
+        let logoff_at =
+            matches!(why, Departure::LoggedOff).then_some((pilot.ship.position, pilot.ship.spec.radius));
         out.extend(self.release_drones(session, logoff_at, now));
 
         if leaves_hull {

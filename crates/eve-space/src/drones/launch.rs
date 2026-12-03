@@ -31,6 +31,15 @@ impl Scene {
             return Err("CLOAKED");
         }
         let fighter = kind == CompanionKind::Fighter;
+        // a ship in warp launches no drone (the client's ShipInWarp); one still lining up for a warp does, as in the reference
+        if !fighter
+            && self
+                .pilots
+                .get(&controller)
+                .is_some_and(|pilot| pilot.flight.as_ref().is_some_and(|flight| flight.is_warping()))
+        {
+            return Err("IN_WARP");
+        }
         let DroneFlight { weapon, graphic_id, orbit_distance, attack_range, cruise_fraction, work, effect } =
             flight;
         self.settle_pilot(controller, now);
@@ -286,6 +295,10 @@ impl Scene {
         else {
             return Vec::new();
         };
+        // a drone that is coming back to the bay flies at its ship (the reference approaches at 0 m): it circles at its own distance for any other order, which can lie beyond the
+        // scoop distance (a drone of the SDE circles up to 5 km out) and would never be taken in
+        let distance =
+            if self.drones.get(&session).is_some_and(|ai| ai.task == Task::Bay) { 0.0 } else { distance };
         // a drone that is coming back flies at its full speed; one that has only nothing to do again keeps pace with its controller
         let speed = if activity == IDLE { cruise } else { 1.0 };
         let mut out = self.circle(session, controller_ship, distance, speed, now);

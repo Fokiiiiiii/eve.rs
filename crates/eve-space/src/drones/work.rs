@@ -374,7 +374,10 @@ impl Scene {
             self.take_in(session, controller, now)
         } else {
             ai.task = Task::Idle;
-            if self.controller_of_drone(session) == Some(controller) {
+            if !self.pilots.contains_key(&controller) {
+                // its controller left the scene (a logoff) while the host was deciding: nobody is left to come home to
+                self.abandon(session, now)
+            } else if self.controller_of_drone(session) == Some(controller) {
                 self.go_home(session, IDLE, now)
             } else {
                 Vec::new()

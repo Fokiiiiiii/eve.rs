@@ -175,7 +175,8 @@ public sealed class WormholeWorld
         var changes = new List<WormholeChange>();
         var attempt = await Jobs.AttemptJumpAsync(connection, transaction, endId, currentSystemId, characterId, shipMassKg, nowMs,
             acceptInSimulation, cancellationToken, changes.Add);
-        await transaction.CommitAsync(cancellationToken);
+        // an accepted jump is committed whatever the caller does; a refused one has nothing to keep
+        await transaction.CommitAsync(attempt.Accepted ? CancellationToken.None : cancellationToken);
         foreach (var change in changes)
             await Jobs.PublishAsync(change, CancellationToken.None);
         if (attempt.Accepted && attempt.Transit?.Outcome == TransitOutcome.Passed)

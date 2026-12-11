@@ -52,6 +52,7 @@ POLARIS, POLARIS_LEVEL5_POINTS = 9955, 128000
 HANGAR, SPACE_FLAG = 4, 0
 FAR_FUTURE_MS = 4_102_444_800_000
 REWARD_REF_TYPE = 33
+COMPLETE = 380  # the dialogue's Complete Mission token (AgentDialogueToken.Complete, the reference's value)
 COMPLETED, ACCEPTED = 4, 2  # AgentMissionState
 
 Step = namedtuple("Step", "mission agent system in_space station kind dungeon objective quantity reward next_agents drop_off", defaults=((), None))
@@ -183,6 +184,11 @@ def mission_state(character: int, agent: int):
     row = sql(f"SELECT state, mission_id FROM {schema('AGENTS')}.missions WHERE character_id = {character} AND agent_id = {agent}")
     return tuple(int(x) for x in row.split("|")) if row else None
 
+def objective_done(character: int, step: Step) -> bool:
+    """Whether the server recorded the kill's objective as done: the pilot still turns the mission in at the agent (AgentMissionStore)."""
+    return sql(f"SELECT objective_completed FROM {schema('AGENTS')}.missions WHERE character_id = {character} AND agent_id = {step.agent} "
+               f"AND mission_id = {step.mission}") == "t"
+
 def completed(character: int, mission: int) -> int:
     return int(sql(f"SELECT count(*) FROM {schema('AGENTS')}.journal WHERE character_id = {character} AND mission_id = {mission} AND action = 'completed'"))
 
@@ -278,7 +284,7 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
         assert error is None, f"mission {step.mission}: bringing the smartbomb online: {error}"
         started = time.time()
         while time.time() - started < 900:
-            done = held(character, step.objective) >= step.quantity if fetch else completed(character, step.mission) >= 1
+            done = held(character, step.objective) >= step.quantity if fetch else objective_done(character, step)
             if done:
                 break
             fire(who, dogma, bomb, step.mission)
@@ -296,6 +302,8 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
         assert held(character, step.objective) >= step.quantity, f"mission {step.mission}: the objective item was not granted"
         assert completed(character, step.mission) == 0, f"mission {step.mission}: a fetch step completed without the turn-in"
     else:
+        assert completed(character, step.mission) == 0, f"mission {step.mission}: a kill step completed without the turn-in"
+        complete_at_agent(character, ship, step)
         assert completed(character, step.mission) == 1, f"mission {step.mission}: the kill did not complete"
         paid = reward_total(character) - reward_before
         expected = step.reward - int(mission_reward_tax(character, step.reward))
@@ -367,6 +375,7 @@ def turn_in(character: int, ship: int, step: Step) -> None:
     with session(character, ship, step, "turn-in") as who:
         reward_before = reward_total(character)
         said = do(who, step.agent, None)
+        said += do(who, step.agent, COMPLETE)
     deadline = time.time() + 10
     while completed(character, step.mission) == 0 and time.time() < deadline:
         time.sleep(1)
@@ -378,6 +387,18 @@ def turn_in(character: int, ship: int, step: Step) -> None:
     paid = reward_total(character) - reward_before
     expected = step.reward - int(mission_reward_tax(character, step.reward))
     assert paid == expected, (step.mission, paid, expected)
+
+def complete_at_agent(character: int, ship: int, step: Step) -> None:
+    """A cleared kill step is turned in where the agent is: the pilot greets the agent and presses Complete Mission (AgentDialogue's Complete
+    needs the objective done and the pilot at the agent's place)."""
+    with session(character, ship, step, "complete") as who:
+        do(who, step.agent, None)
+        said = do(who, step.agent, COMPLETE)
+    deadline = time.time() + 10
+    while completed(character, step.mission) == 0 and time.time() < deadline:
+        time.sleep(1)
+    assert completed(character, step.mission) == 1, (f"mission {step.mission}: Complete Mission did not complete the cleared kill; "
+                                                     f"agent said {said[:200]!r}; state {mission_state(character, step.agent)}")
 
 def outcome(call):
     try:

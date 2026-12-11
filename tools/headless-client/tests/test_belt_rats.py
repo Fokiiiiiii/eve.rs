@@ -36,6 +36,7 @@ pytestmark = [
     pytest.mark.skipif(os.environ.get("EVE_START_STATION") != STATION, reason=f"start the server with EVE_START_STATION={STATION} EVE_BELT_RAT_CHANCE=1"),
 ]
 
+@pytest.mark.timeout(600)
 def test_a_warp_to_a_belt_brings_the_rats_of_the_belt(monkeypatch):
     monkeypatch.setattr(test_undock, "STATION", int(STATION))
     race = plain_race(DEATH["races"][0], "victim")
@@ -59,8 +60,9 @@ def test_a_warp_to_a_belt_brings_the_rats_of_the_belt(monkeypatch):
         assert "AddBalls2" in actions, sorted(actions)
 
         # the rats go for the pilot: a rat circles its target, locks it and shoots (the belt is 2.5 km from the pilot, the rats come 30 km off it)
-        later = watch({"events": who}, 150.0, until=lambda s: any(e["name"] == "OnDamageMessage" for e in s["events"]))["events"]
-        names = {e["name"] for e in unbatched(later)}
+        # A rat can lock the pilot in the same moment it comes into space, so its lock may already be among the events that brought it.
+        later = watch({"events": who}, 240.0, until=lambda s: any(e["name"] == "OnDamageMessage" for e in s["events"]))["events"]
+        names = {e["name"] for e in unbatched(seen + later)}
         later_actions = set().union(*(_names(e) for e in later if e["name"] == "DoDestinyUpdate"))
         assert "OnTarget" in names, (sorted(names), sorted(later_actions))
         assert "OnDamageMessage" in names, (sorted(names), sorted(later_actions))

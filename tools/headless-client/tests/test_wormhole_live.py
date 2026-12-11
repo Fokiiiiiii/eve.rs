@@ -74,6 +74,8 @@ def bind_arrival(who, system: int):
     assert who.call_bound(dogma[0], "GetAllInfo", False, True, False) is not None
     return ballpark
 
+# the far end stays polarized for five minutes (WormholeRules.Polarization) before the pilot can jump back: more than the default 300 s limit
+@pytest.mark.timeout(900)
 def test_a_pilot_jumps_through_a_static_wormhole_and_back_through_its_far_end():
     run = uuid.uuid4().hex[:10]
     with base.connect(f"wormhole-{run}") as who:

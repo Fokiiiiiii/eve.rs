@@ -26,23 +26,19 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
     /// <summary>The next version of a character's brain.</summary>
     public int NextBrainVersion(long characterId) => _brainVersions.AddOrUpdate(characterId, 1, (_, version) => version + 1);
 
-    /// <summary>
-    /// The character's attributes as two batches of changes, then the brain: what the client is sent after it asks for the character. The
-    /// reference addresses the brain that follows <c>GetAllInfo</c> to the client (<c>clientID</c>: ammo, dogma, reload and the other recordings)
-    /// and the one that follows a skill change to the character (<c>charid</c>: the health and training recordings).
-    /// </summary>
-    public void SendCharacter(ClientSession session, ShipSnapshot snapshot, long fileTime, int version, Brain? brain = null, string brainIdType = "charid")
+    /// <summary>The character's attributes as two batches of changes, then the brain: what the client is sent after it asks for the character.</summary>
+    public void SendCharacter(ClientSession session, ShipSnapshot snapshot, long fileTime, int version, Brain? brain = null)
     {
         foreach (var events in Info.CharacterAttributeEvents(snapshot, fileTime))
         {
             session.SendNotification("OnModuleAttributeChanges", "clientID", events);
         }
-        SendBrain(session, snapshot, version, brain, brainIdType);
+        SendBrain(session, snapshot, version, brain);
     }
 
-    private void SendBrain(ClientSession session, ShipSnapshot snapshot, int version, Brain? brain, string idType)
+    private void SendBrain(ClientSession session, ShipSnapshot snapshot, int version, Brain? brain = null)
     {
-        session.SendNotification("OnServerBrainUpdated", idType, Info.BrainUpdate(snapshot, version, brain));
+        session.SendNotification("OnServerBrainUpdated", "charid", Info.BrainUpdate(snapshot, version, brain));
     }
 
     private const string FittingBootstrapShipId = "loginFittingBootstrapShipId";

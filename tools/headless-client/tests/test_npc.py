@@ -26,7 +26,7 @@ from tests.test_module import CAPACITOR, changes_of
 from tests.test_others import hold_still, watch
 from tests.test_target import plain_race, unbatched
 from tests.test_weapon import shots_of, slims_in
-from tests.test_undock import STATION, SYSTEM, arrive, args_of, number
+from tests.test_undock import STATION, SYSTEM, actions_of, arrive, args_of, number
 
 pytestmark = [
     pytest.mark.skipif(not base.LIVE, reason="set EVE_LIVE_HOST=host:port to test against a running server"),
@@ -39,6 +39,16 @@ def _target_update_is(event: dict, what: str, item: int) -> bool:
         return False
     args = args_of(event)["$tuple"]
     return len(args) > 1 and args[0] == what and number(args[1]) == item
+
+def _expanded(event: dict) -> tuple[set, str]:
+    """The names of a Destiny update's actions and their text, with a `PackagedAction` opened as the client opens it (the ball of a rat that
+    comes into space beside a ship in motion is packaged)."""
+    try:
+        actions, _ = actions_of(event)
+    except (KeyError, TypeError, ValueError):
+        return _names(event), str(event)
+    return {name for _, name, _ in actions}, str(actions)
+
 
 def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
     race = plain_race(DEATH["races"][0], "victim")
@@ -66,7 +76,7 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
         flow = seen
         spawn_index = next(
             (i for i, event in enumerate(flow)
-             if event["name"] == "DoDestinyUpdate" and "AddBalls2" in _names(event) and str(rat) in str(event)),
+             if event["name"] == "DoDestinyUpdate" and "AddBalls2" in _expanded(event)[0] and str(rat) in _expanded(event)[1]),
             None,
         )
         assert spawn_index is not None, [(event["name"], sorted(_names(event)) if event["name"] == "DoDestinyUpdate" else None) for event in flow]
@@ -95,7 +105,7 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
         assert damage_state_index is not None, "the client's ship damage state did not update after the rat hit it"
         assert lock_index < damage_state_index < incoming_index, [event["name"] for event in flow]
         names = [e["name"] for e in seen]
-        actions = set().union(*(_names(e) for e in seen if e["name"] == "DoDestinyUpdate"))
+        actions = set().union(*(_expanded(e)[0] for e in seen if e["name"] == "DoDestinyUpdate"))
         # the ball comes into space, the rat orbits the pilot, locks it and shoots it
         assert "AddBalls2" in actions, sorted(actions)
         assert "Orbit" in actions, sorted(actions)
@@ -154,7 +164,7 @@ def test_a_pilot_who_shoots_a_rat_dead_is_told_of_its_bounty():
         hits = [str(shot.get("damage")) for shot in shots_of(seen)]
         assert hits, "the client did not receive a player weapon damage message"
         assert "OnBountyAddedToPayout" in names, (counts, hits[:12], sorted(set().union(*(_names(e) for e in seen if e["name"] == "DoDestinyUpdate"))))
-        actions = set().union(*(_names(e) for e in seen if e["name"] == "DoDestinyUpdate"))
+        actions = set().union(*(_expanded(e)[0] for e in seen if e["name"] == "DoDestinyUpdate"))
         assert "RemoveBalls" in actions, sorted(actions)
         activation_index = next(
             i for i, event in enumerate(seen)

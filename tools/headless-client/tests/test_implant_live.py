@@ -3,7 +3,7 @@
     EVE_LIVE_HOST=host:port EVE_PG_URL=postgres://... EVE_RUN=... tools/dev/run-eve-live.sh (or pytest tests/test_implant_live.py)
 
 A new pilot docked at the start station trains Gunnery. A Standard Cerebral Accelerator (SDE 49539: +10 on every learning attribute, booster slot 10, one day) consumed from the
-station hangar raises the rate of that training by (30 + 30/2) / (20 + 20/2) = 1.5; the queue the client reads shows it. An attribute enhancer
+station hangar raises the rate of that training by (30 + 30/2) / (20 + 20/2) = 1.5 for the day it lasts; the queue the client reads shows it. An attribute enhancer
 (SDE 9941, Memory Augmentation - Basic, which needs Cybernetics I) plugged in from the hangar moves to the pilot's implant slot: the implant list
 has it, the client is told the list, the attributes and the brain, in the reference's order. A second implant for the same slot is refused with the
 client's label. Unplugging destroys it. Skipped unless EVE_LIVE_HOST is set.
@@ -35,6 +35,7 @@ MEMORY_AUGMENTATION_BASIC = 9941
 PILOT_IMPLANT_FLAG = 89
 BOOSTER_FLAG = 88
 HANGAR_FLAG = 4
+ACCELERATOR_TICKS = 24 * 3600 * 10_000_000  # the Standard Cerebral Accelerator lasts a day (SDE boosterDuration), in FILETIME ticks
 
 def queue_lines(client) -> list[dict]:
     """The skill queue as the client reads it: each line is a util.KeyVal of the training fields."""
@@ -90,10 +91,16 @@ def test_a_booster_speeds_the_training_then_an_implant_is_plugged_in_refused_twi
         assert int(psql(f"SELECT flag FROM {schema('EVE_INVENTORY_SCHEMA')}.items WHERE id = {accelerator}")) == BOOSTER_FLAG
         assert contains(m.plain(client.call("skillHandler", "GetBoosters")), CEREBRAL_ACCELERATOR), "the client reads the active booster by its type"
         assert names_in_order(client, ["OnServerBoostersChanged", "OnServerBrainUpdated"])
-        after = training_rate(client)
-        assert abs(after / before - 1.5) < 0.02, (
-            f"the rate of the running training is the base plus the +10 of the accelerator: {before} -> {after}, "
-            f"line {queue_lines(client)[0]}, attributes {m.plain(client.call('skillHandler', 'GetAttributes'))}")
+        # the accelerator lasts a day: the line runs at 1.5 times the rate until it is gone, then at the rate before (a line longer than a day ends
+        # later than one at 1.5 times the rate throughout)
+        line = queue_lines(client)[0]
+        remaining = line["trainingDestinationSP"] - line["trainingStartSP"]
+        boosted = 1.5 * before
+        length = remaining / boosted if remaining <= boosted * ACCELERATOR_TICKS else ACCELERATOR_TICKS + (remaining - boosted * ACCELERATOR_TICKS) / before
+        took = line["trainingEndTime"] - line["trainingStartTime"]
+        assert abs(took / length - 1) < 0.02, (
+            f"the running training gets the +10 of the accelerator for its day: {remaining} SP in {took} ticks in place of {length:.0f}, "
+            f"line {line}, attributes {m.plain(client.call('skillHandler', 'GetAttributes'))}")
 
         # an attribute enhancer from the hangar: it moves into the implant slot and the client is told in the reference's order
         implant = dbseed.new_item(MEMORY_AUGMENTATION_BASIC, owner=character, location=STATION, singleton=True)

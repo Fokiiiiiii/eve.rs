@@ -539,6 +539,9 @@ def compare_events(recorded: list[dict], ours: list[dict], where: str, mapping: 
     # DEVIATION #16: the reference sends the props of the stations one stamp after the state
     recorded = [e for e in recorded if not _is_props(e, mapping)]
     ours = [e for e in ours if not _is_props(e, mapping)]
+    # DEVIATION #145: recordings made before reference 261108.1 address the brain to clientID and give the character's
+    # industry multipliers as integers; that reference and the server send the brain to charid and the multipliers as floats
+    recorded = [_as_reference_261108(e) for e in recorded]
     if [(e["name"], e["idType"]) for e in recorded] != [(e["name"], e["idType"]) for e in ours]:
         if [e["name"] for e in recorded] == [e["name"] for e in ours]:
             return [f"{where}: events sent to {[e['idType'] for e in ours]} in place of {[e['idType'] for e in recorded]}"]
@@ -552,6 +555,35 @@ def compare_events(recorded: list[dict], ours: list[dict], where: str, mapping: 
         for index, (a, b) in enumerate(zip(recorded_timer, ours_timer)):
             out += compare_event(a, b, f"{where}: timer event {index} {a['name']}", mapping)
     return out
+
+# The character attributes GetAllInfo sends first (DogmaServiceTests: 196 to 2664)
+INDUSTRY_MULTIPLIERS = {196, 219, 385, 387, 398, 467, 1959, 2662, 2664}
+
+
+def _as_reference_261108(event: dict) -> dict:
+    """An event of an older recording as reference 261108.1 sends it (DEVIATION #145)."""
+    if event["name"] == "OnServerBrainUpdated":
+        return {**event, "idType": "charid"}
+    if event["name"] != "OnModuleAttributeChanges":
+        return event
+    try:
+        rows = event["args"]["$tuple"][1]["$tuple"][1]["$tuple"][0]
+    except (KeyError, IndexError, TypeError):
+        return event
+    if not isinstance(rows, list):
+        return event
+    changed = []
+    for row in rows:
+        items = row.get("$tuple") if isinstance(row, dict) else None
+        if (isinstance(items, list) and len(items) >= 6 and type(items[1]) is int and items[2] == items[1]
+                and items[3] in INDUSTRY_MULTIPLIERS and type(items[5]) is int):
+            row = {"$tuple": [*items[:5], float(items[5]), *items[6:]]}
+        changed.append(row)
+    args = event["args"]
+    outer, inner = args["$tuple"][1], args["$tuple"][1]["$tuple"][1]
+    rebuilt = {"$tuple": [args["$tuple"][0], {"$tuple": [outer["$tuple"][0], {"$tuple": [changed, *inner["$tuple"][1:]]}, *outer["$tuple"][2:]]}, *args["$tuple"][2:]]}
+    return {**event, "args": rebuilt}
+
 
 def _is_props(event: dict, mapping: dict) -> bool:
     if event["name"] != "DoDestinyUpdate":

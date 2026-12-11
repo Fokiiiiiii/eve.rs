@@ -245,6 +245,22 @@ def stop(who, dogma, bomb: int) -> None:
 def _has_table(module: str, table: str) -> bool:
     return sql(f"SELECT to_regclass('{schema(module)}.{table}') IS NOT NULL") == "t"
 
+def outcome_trace(character: int, step: Step) -> str:
+    """What the server holds between a cleared dungeon and its mission: the mission row, the pocket's data, the outcome events and how the
+    mission's outcome subscribers stand (a failing handler is retried, then set aside as a dead letter)."""
+    agents, content = schema("AGENTS"), schema("CONTENT")
+    queries = [("mission row", f"SELECT state, objective_completed, dungeon_instance_id, accepted_at FROM {agents}.missions WHERE character_id = {character}")]
+    if _has_table("CONTENT", "instances"):
+        queries.append(("pockets", f"SELECT id, state, data::text FROM {content}.instances WHERE kind = 'dungeon' AND owner = {character}"))
+    if os.environ.get("EVE_EVENTS_SCHEMA") and _has_table("EVENTS", "outbox"):
+        events = schema("EVENTS")
+        queries += [
+            ("outcome events", f"SELECT id, payload::text FROM {events}.outbox WHERE topic = 'content.dungeon.completed' ORDER BY id DESC LIMIT 2"),
+            ("subscribers", f"SELECT name, cursor_id, failures, last_error FROM {events}.subscribers WHERE name LIKE 'mission.dungeons.%'"),
+            ("dead letters", f"SELECT subscriber, topic, error FROM {events}.dead_letters ORDER BY id DESC LIMIT 3"),
+        ]
+    return "; ".join(f"{name} {sql(query)[:800]!r}" for name, query in queries)
+
 def fire(who, dogma, bomb: int, mission: int) -> None:
     """One activation of the smartbomb. A refusal for range or lock waits and tries again (as in_range); any other refusal fails the walk
     with what the server said."""
@@ -296,7 +312,7 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
             contents = sql(f"SELECT kind, state, count(*) FROM {schema('CONTENT')}.instances GROUP BY kind, state") if _has_table("CONTENT", "instances") else "n/a"
             sample = sql(f"SELECT definition, state, result FROM {schema('CONTENT')}.instances WHERE kind = 'dungeon' AND owner = {character} ORDER BY id")
             raise AssertionError(f"mission {step.mission}: the dungeon {step.dungeon} was not cleared in 900 s; NPC rows {alive!r}; content {contents!r}; "
-                                 f"failed sample {sample!r}; character {character}")
+                                 f"failed sample {sample!r}; character {character}; {outcome_trace(character, step)}")
         stop(who, dogma, bomb)  # the repeating bomb is left off, so the next session can start it
     if fetch:
         assert held(character, step.objective) >= step.quantity, f"mission {step.mission}: the objective item was not granted"

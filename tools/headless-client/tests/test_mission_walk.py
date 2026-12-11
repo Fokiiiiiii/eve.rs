@@ -11,6 +11,7 @@ checked to be unchanged (owner decision D-R1). Needs EVE_SDE_DIR on the host; th
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -85,6 +86,7 @@ def fly(who, ship_id: int, system: int, hops, *, post_jump_quiet_s: float = 3.0,
         who.call_bound(ballpark[0], "CmdWarpToStuff", "item", gate, minRange=0)
         until_stopped(who)
         jump_started = time.monotonic()
+        tries = 0
         while True:
             try:
                 who.call_bound(ballpark[0], "CmdStargateJump", gate, dest_gate, ship_id)
@@ -101,6 +103,10 @@ def fly(who, ship_id: int, system: int, hops, *, post_jump_quiet_s: float = 3.0,
                     raise
                 if time.monotonic() - jump_started >= 240.0:
                     raise AssertionError(f"gate {gate} stayed outside jump range after its warp was requested") from error
+                tries += 1
+                if tries % 10 == 0:
+                    # a warp asked while the jump's session change still held the ship may not have started: it is asked again
+                    who.call_bound(ballpark[0], "CmdWarpToStuff", "item", gate, minRange=0)
                 watch({"events": who}, 3.0)
         wait_quietly(who, 6.0)
         ballpark = who.call("beyonce", "MachoBindObject", dest_system, None)
@@ -164,6 +170,41 @@ def in_range(who, call, what: str, limit: int = 60):
                 raise AssertionError(f"{what}: {base.brief(error.payload)}") from error
             watch({"events": who}, 5.0)
     raise AssertionError(f"{what}: still out of range after {limit * 5} s")
+
+def fire_bomb(who, dogma, bomb: int) -> None:
+    """One activation of the repeating smartbomb. A bomb whose cycle still runs (EffectAlreadyActive2) is left running; a shot refused for
+    range or lock waits as in `in_range`."""
+    try:
+        who.call_bound(dogma[0], "Activate", bomb, "empWave", None, 1000)
+    except packet.MachoError as error:
+        if "EffectAlreadyActive2" in repr(error.payload):
+            return
+        in_range(who, lambda: who.call_bound(dogma[0], "Activate", bomb, "empWave", None, 1000), "the smartbomb")
+
+def objective_cleared(actions: list[str]) -> bool:
+    """Whether the journal records the kill's objective as done (the dungeon cleared) or the mission as completed."""
+    return "objective_completed" in actions or "completed" in actions
+
+def turn_in_station(agent: int) -> int:
+    """The agent's station (the SDE's npcCharacters locationID)."""
+    from tests import test_arc29_walk as arc  # imported here: that walk imports this module
+    return int(json.loads(arc.sql(f"SELECT doc::text FROM sde.\"npcCharacters\" WHERE key = '{agent}'"))["locationID"])
+
+def turn_in(account: str, character: int, ship_id: int, agent: int) -> str:
+    """A cleared kill is completed at the agent: the pilot, docked at the agent's station, greets the agent and presses Complete Mission
+    (AgentDialogue's Complete needs the objective done and the pilot at the agent's place). The pilot is seeded docked there as a pilot who
+    logged off there keeps it (test_arc29_walk.seed_place), and the account selects it again. Returns the agent's last reply."""
+    from tests import test_arc29_walk as arc  # imported here: that walk imports this module
+    station = turn_in_station(agent)
+    system = int(json.loads(arc.sql(f"SELECT doc::text FROM sde.\"npcStations\" WHERE key = '{station}'"))["solarSystemID"])
+    time.sleep(3.0)  # the server still closes the previous session: a pose seeded before that can be removed by it
+    arc.seed_place(character, ship_id, arc.Step(0, agent, system, False, station, "kill", None, None, None, 0, ()))
+    with base.connect(account) as who:
+        who.call("charUnboundMgr", "SelectCharacterID", charID=character, secondChoiceID=None, skipTutorial=False)
+        wait_quietly(who, 1.0)
+        arc.do(who, agent, None)
+        said = arc.do(who, agent, arc.COMPLETE)
+    return said
 
 def removed(event: dict, ball: int) -> bool:
     """Whether the event takes the ball out of space (RemoveBalls naming it)."""
@@ -246,11 +287,14 @@ def test_a_basic_level_4_kill_mission_is_offered_accepted_and_its_dungeon_comes_
 @pytest.mark.timeout(1800)
 def test_the_pilot_clears_the_dungeon_and_is_paid():
     """The owner's standard test ship (the Cockroach, effectively invulnerable) with the QA Smartbomb clears the dungeon: each cycle hits every NPC
-    of the dungeon in its 250 km field, until the last NPC is gone; the mission is then complete and paid."""
+    of the dungeon in its 250 km field, until the last NPC is gone; the journal then records the objective done, and the pilot is paid when it
+    turns the mission in at the agent (Complete Mission at the agent's station)."""
     race = plain_race(DEATH["races"][0], "victim")
     run = uuid.uuid4().hex[:10]
-    with base.connect(f"walk-mission-kill-{run}") as who:
+    account = f"walk-mission-kill-{run}"
+    with base.connect(account) as who:
         ship_id, bomb, next_ballpark, dogma, arrived, arrived_types = walk_into_dungeon(who, race, run)
+        character = who.session.session_init["charid"]
         cash_before = cash(who)
         # the smartbomb is refused within max(5 km, its own range) of a station or gate (SMARTBOMB_NEAR_STATION, DEVIATIONS): the QA bomb's range is
         # its 250 km field, so the pilot flies 260 km from the gate at full speed (1,000 m/s, about 260 s), still within the field of the dungeon (+x)
@@ -259,33 +303,39 @@ def test_the_pilot_clears_the_dungeon_and_is_paid():
         # the module is fitted offline: the client switches it on with SetModuleOnline(shipID, moduleID)
         _, error = outcome(lambda: who.call_bound(dogma[0], "SetModuleOnline", ship_id, bomb))
         assert error is None, f"bringing the smartbomb online: {base.brief(error)}"
-        # the dungeon's waves come one after another: the bomb fires until the journal records the mission completed (the dungeon's last wave is down)
+        # the dungeon's waves come one after another: the bomb fires until the journal records the objective done (the dungeon's last wave is down)
         started = time.time()
-        while "completed" not in journal_of(ship_id) and time.time() - started < 900:
-            in_range(who, lambda: who.call_bound(dogma[0], "Activate", bomb, "empWave", None, 1000), "the smartbomb")
+        while not objective_cleared(journal_of(ship_id)) and time.time() - started < 900:
+            fire_bomb(who, dogma, bomb)
             seen = watch({"events": who}, 8.0)["events"]
             if any(removed(e, ship_id) for e in seen):
                 hits = sum(1 for e in seen if e["name"] == "OnDamageMessage")
                 raise AssertionError(f"the pilot's ship was destroyed ({hits} damage messages in 8 s); journal {journal_of(ship_id)}")
         actions = journal_of(ship_id)
-        assert "completed" in actions, f"the mission did not complete in {int(time.time() - started)} s: journal {actions}"
-        watch({"events": who}, 10.0)
+        assert objective_cleared(actions), f"the dungeon was not cleared in {int(time.time() - started)} s: journal {actions}"
+    said = turn_in(account, character, ship_id, AGENT)
+    actions = journal_of(ship_id)
+    assert "completed" in actions, f"Complete Mission did not complete the cleared kill: journal {actions}; agent said {said[:200]!r}"
+    with base.connect(account) as who:
+        who.call("charUnboundMgr", "SelectCharacterID", charID=character, secondChoiceID=None, skipTutorial=False)
+        wait_quietly(who, 1.0)
         assert cash(who) > cash_before, (cash_before, cash(who), actions, ledger_of(ship_id))
 
 @pytest.mark.timeout(1800)
 def test_arc_29_steps_1_and_2_are_completed_in_space():
     """Arc 29 (The Blood-Stained Stars), steps 1 and 2 on the owner's test ship: the entry agent at Arnon offers the arc's first mission (14117,
-    a kill in dungeon 3509), the pilot accepts it and clears the dungeon with the QA Smartbomb; then it flies to Tar, where step 2 (14118) is
-    completed by talking, in space, to the agent of the next step (3019369)."""
+    a kill in dungeon 3509), the pilot accepts it, clears the dungeon with the QA Smartbomb and turns it in at the agent's station; then it flies
+    to Tar, where step 2 (14118) is completed by talking, in space, to the agent of the next step (3019369)."""
     race = plain_race(DEATH["races"][0], "victim")
     run = uuid.uuid4().hex[:10]
-    with base.connect(f"walk-arc29-{run}") as who:
+    account = f"walk-arc29-{run}"
+    with base.connect(account) as who:
         _, ship_id, _, _ = arrive(who, race, run)
         bomb = seed_cockroach(ship_id) if "EVE_INVENTORY_SCHEMA" in os.environ else None  # the fixture needs eve.rs's database
         service = who.call("ship", "MachoBindObject", (STATION, 15), None)
         who.call_bound(service[0], "Undock", ship_id, False)
         wait_quietly(who, 2.0)
-        ballpark, dogma = fly(who, ship_id, SYSTEM, MANIFEST_TO_ARNON)
+        ballpark, dogma = fly(who, ship_id, SYSTEM, MANIFEST_TO_ARNON, retry_temporary_gate_refusals=True)
 
         agent = who.call("agentMgr", "MachoBindObject", ARC_ENTRY_AGENT, None)
         for label, action in (("greeting", None), ("request", OFFER), ("accept", ACCEPT)):
@@ -300,18 +350,28 @@ def test_arc_29_steps_1_and_2_are_completed_in_space():
         _, error = outcome(lambda: who.call_bound(dogma[0], "SetModuleOnline", ship_id, bomb))
         assert error is None, f"bringing the smartbomb online: {base.brief(error)}"
         started = time.time()
-        while journal_of(ship_id).count("completed") < 1 and time.time() - started < 900:
-            in_range(who, lambda: who.call_bound(dogma[0], "Activate", bomb, "empWave", None, 1000), "the smartbomb")
+        while not objective_cleared(journal_of(ship_id)) and time.time() - started < 900:
+            fire_bomb(who, dogma, bomb)
             seen = watch({"events": who}, 8.0)["events"]
             if any(removed(e, ship_id) for e in seen):
                 raise AssertionError(f"the pilot's ship was destroyed; journal {journal_of(ship_id)}")
-        assert journal_of(ship_id).count("completed") >= 1, f"step 1 did not complete in {int(time.time() - started)} s: {journal_of(ship_id)}"
-
+        assert objective_cleared(journal_of(ship_id)), f"step 1's dungeon was not cleared in {int(time.time() - started)} s: {journal_of(ship_id)}"
+        character = who.session.session_init["charid"]
+    # the cleared kill is turned in at the entry agent's station; the next step is taken there and the pilot undocks for Tar
+    said = turn_in(account, character, ship_id, ARC_ENTRY_AGENT)
+    assert journal_of(ship_id).count("completed") >= 1, f"step 1 did not complete at the agent: {journal_of(ship_id)}; agent said {said[:200]!r}"
+    with base.connect(account) as who:
+        who.call("charUnboundMgr", "SelectCharacterID", charID=character, secondChoiceID=None, skipTutorial=False)
+        wait_quietly(who, 1.0)
+        agent = who.call("agentMgr", "MachoBindObject", ARC_ENTRY_AGENT, None)
         for label, action in ("greeting", None), ("request", OFFER), ("accept", ACCEPT):
             raw, error = outcome(lambda: who.call_bound(agent[0], "DoAction", action))
             assert error is None, f"arc 29 next step, {label}: {base.brief(error)}"
         assert "14118" in reply_text(who.call("agentMgr", "GetMyJournalDetails")), "the journal does not name mission 14118"
-        ballpark, dogma = fly(who, ship_id, ARNON, ARNON_TO_TAR)
+        service = who.call("ship", "MachoBindObject", (turn_in_station(ARC_ENTRY_AGENT), 15), None)
+        who.call_bound(service[0], "Undock", ship_id, False)
+        wait_quietly(who, 2.0)
+        ballpark, dogma = fly(who, ship_id, ARNON, ARNON_TO_TAR, retry_temporary_gate_refusals=True)
         talk = who.call("agentMgr", "MachoBindObject", ARC_TALK_AGENT, None)
         raw, error = outcome(lambda: who.call_bound(talk[0], "DoAction", None))
         assert error is None, f"the talk in Tar: {base.brief(error)}"

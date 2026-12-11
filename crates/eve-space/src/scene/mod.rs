@@ -1333,6 +1333,13 @@ impl Scene {
     }
 
     /// The next stamp a change can carry: one after the last, but never more than two ahead of the clock, and never behind it.
+    /// The stamp of the last change, or the clock's when it has moved past it: what a change that belongs with the one before it carries (the
+    /// reference tells the slim item of a can it has just jettisoned, and the end of a can it has just emptied, at the stamp of the change before).
+    pub(crate) fn current_stamp(&mut self, now: i64) -> u32 {
+        self.next_stamp = self.next_stamp.max(stamp_at(now));
+        self.next_stamp
+    }
+
     pub(crate) fn next_stamp(&mut self, now: i64) -> u32 {
         let current = stamp_at(now);
         self.next_stamp = if self.next_stamp < current {

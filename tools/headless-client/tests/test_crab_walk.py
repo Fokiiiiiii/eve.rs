@@ -61,12 +61,18 @@ def fly_from(who, ship_id: int, ballpark):
         who.call_bound(ballpark[0], "CmdWarpToStuff", "item", gate, minRange=0)
         until_stopped(who)
         # the session change of the last jump (or the undock) lasts 10 s; a short warp to the next gate can end inside it, and the client
-        # waits it out as a pilot does
-        for _ in range(15):
+        # waits it out as a pilot does. The Stop the walk waits for can also be the one that ends the jump-in, before the warp has begun: then the
+        # gate is still out of jump range, and the pilot waits for the warp to land (and warps again if it never began)
+        for attempt in range(60):
             _, error = outcome(lambda: who.call_bound(ballpark[0], "CmdStargateJump", gate, dest_gate, ship_id))
-            if error is None or "session change timer is active" not in repr(error):
+            if error is not None and "session change timer is active" in repr(error):
+                wait_quietly(who, 1.0)
+            elif error is not None and "NotWithingMaxJumpDist" in repr(error):
+                if attempt % 10 == 9:
+                    who.call_bound(ballpark[0], "CmdWarpToStuff", "item", gate, minRange=0)
+                wait_quietly(who, 3.0)
+            else:
                 break
-            wait_quietly(who, 1.0)
         assert error is None, f"the jump through {gate}: {error!r}"
         # the jump lands in the next system a few seconds on: the system binds once the ship is there (checked for a minute)
         for _ in range(12):

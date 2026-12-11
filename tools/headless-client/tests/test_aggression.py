@@ -23,7 +23,7 @@ from tests import test_login_to_character as base
 from tests.test_others import watch
 from tests.test_projected import fitted
 from tests.test_target import compare_answer, only, plain_race, unbatched
-from tests.test_undock import STATION, SYSTEM, arrive, compare_events, ids, outcome
+from tests.test_undock import STATION, SYSTEM, arrive, compare_event, compare_events, ids, outcome
 
 AGGRESSION = base.load("aggression.json")
 GUN = 3638
@@ -34,7 +34,11 @@ pytestmark = [
 ]
 
 SECURITY_STATUS_ATTRIBUTE = 2610
-NAMED = only("OnWeaponsTimerUpdate", "OnPvpTimerUpdate", "OnNpcTimerUpdate", "OnCriminalTimerUpdate", "OnDisapprovalTimerUpdate", "OnSystemCriminalFlagUpdates", "OnSecurityStatusUpdate")
+# The NPC timer is left out: the station's Empire sentries engage a criminal and start it, which the reference never did (see npc_timer_idle)
+NAMED = only("OnWeaponsTimerUpdate", "OnPvpTimerUpdate", "OnCriminalTimerUpdate", "OnDisapprovalTimerUpdate", "OnSystemCriminalFlagUpdates", "OnSecurityStatusUpdate")
+TIMERS = {"OnWeaponsTimerUpdate", "OnPvpTimerUpdate", "OnCriminalTimerUpdate", "OnDisapprovalTimerUpdate"}
+PVP_TIMER = 1
+PVP_TIMER_TIMER = 202  # crimewatch/const.py pvpTimerStateTimer
 
 def changes_security_status(event: dict) -> bool:
     """Whether an `OnModuleAttributeChanges` is about the pilot's security status (the other attributes of a fight are not crimewatch's)."""
@@ -86,6 +90,23 @@ def npc_timer_idle(described):
     return described
 
 
+def victim_pvp_countdown(described):
+    """A described `GetClientStates` answer of the victim with its PvP timer counting down. Reference 261108.1, which the server follows
+    (docs/project/evejs-261108-port-concord-crimewatch.md), keeps the PvP timer of both pilots of an attack running while the gun runs and counts it
+    down after; the older recording left the victim's idle."""
+    try:
+        timers = described["$tuple"][0]["$tuple"]
+        timers[PVP_TIMER] = {"$tuple": [PVP_TIMER_TIMER, "$time"]}
+    except (IndexError, KeyError, TypeError):
+        pass
+    return described
+
+
+def last_timers(events: list) -> dict:
+    """The last update of each timer among events: what the client is left showing."""
+    return {e["name"]: e for e in events if e["name"] in TIMERS}
+
+
 def flags_of(events: list, keep: set) -> list:
     """The crimewatch events, with the pilots of other runs left out of the flag updates (an update that is only about them is no event of this run)."""
     kept = []
@@ -128,11 +149,11 @@ def test_an_attack_on_another_pilot_starts_the_timers_and_flags_the_attacker_as_
                 if slim_changes(steps[label][key]) != slim_changes(got[key]):
                     problems.append(f"{label} ({who}): the slim item was told {slim_changes(got[key])} times in place of {slim_changes(steps[label][key])}")
 
-        def step(label: str, call, seconds: float = 2.0, until=None, exact: bool = False) -> object:
+        def step(label: str, call, seconds: float = 2.0, until=None, exact: bool = False, expected=lambda described: described) -> object:
             """A call and what it was sent; the answer is compared by shape, or (the states) value by value with only the times left out."""
             raw, error = outcome(call)
             if exact and error is None:
-                problems.extend(differences(base.blank_times(mine(ids(steps[label]["ok"], mapping), pilots)), base.blank_times(npc_timer_idle(mine(describe(raw), pilots))), label))
+                problems.extend(differences(expected(base.blank_times(mine(ids(steps[label]["ok"], mapping), pilots))), base.blank_times(npc_timer_idle(mine(describe(raw), pilots))), label))
             else:
                 problems.extend(compare_answer(label, steps[label], raw, error, mapping))
             compared(label, watch(both, seconds, until))
@@ -170,9 +191,31 @@ def test_an_attack_on_another_pilot_starts_the_timers_and_flags_the_attacker_as_
         step("the aggressor fires at the victim with the safety full", fire, 2.0)
         step("the aggressor asks for its states with nothing started", lambda: b.call_bound(b_crime[0], "GetClientStates"), 1.0, exact=True)
         step("the aggressor makes its ship safety none", lambda: b.call_bound(b_crime[0], "SetSafetyLevel", 0), 1.0, exact=True)
-        step("the aggressor fires at the victim with the safety none", fire, 4.0)
+        # Reference 261108.1, which the server follows, holds the timers active (101, 201, 301, no expiry) while the gun runs and starts the
+        # countdowns the older recording shows at once (102, 202, 303) when the gun stops, for the victim's PvP timer too
+        # (docs/project/evejs-261108-port-concord-crimewatch.md). So the gun is stopped, and each pilot's timers are compared as the client is
+        # left showing them, apart from the flags, which are compared in order.
+        label = "the aggressor fires at the victim with the safety none"
+        raw, error = outcome(fire)
+        problems.extend(compare_answer(label, steps[label], raw, error, mapping))
+        got = watch(both, 2.0)
+        outcome(lambda: b.call_bound(b_dogma[0], "Deactivate", gun, "targetAttack"))
+        later = watch(both, 4.0)
+        recorded_timers = last_timers(steps[label]["events"])
+        expected_timers = {"events": recorded_timers, "seen": {"OnPvpTimerUpdate": recorded_timers["OnPvpTimerUpdate"]}}
+        for who, key in (("the aggressor", "events"), ("the victim", "seen")):
+            theirs = flags_of(CRIMEWATCH(steps[label][key]), recorded_pilots)
+            ours = flags_of(CRIMEWATCH(got[key] + later[key]), pilots)
+            problems.extend(compare_events([e for e in theirs if e["name"] not in TIMERS], [e for e in ours if e["name"] not in TIMERS], f"{label} ({who})", mapping))
+            told = last_timers(ours)
+            if set(told) != set(expected_timers[key]):
+                problems.append(f"{label} ({who}): timers {sorted(told)} in place of {sorted(expected_timers[key])}")
+            for name in set(told) & set(expected_timers[key]):
+                problems.extend(compare_event(expected_timers[key][name], {**told[name], "idType": expected_timers[key][name]["idType"]}, f"{label} ({who}): {name}", mapping))
+            if slim_changes(steps[label][key]) != slim_changes(got[key] + later[key]):
+                problems.append(f"{label} ({who}): the slim item was told {slim_changes(got[key] + later[key])} times in place of {slim_changes(steps[label][key])}")
         states = describe(step("the aggressor asks for its states with the timers running", lambda: b.call_bound(b_crime[0], "GetClientStates"), 1.0, exact=True))
-        step("the victim asks for its states while the aggressor is flagged", lambda: a.call_bound(a_crime[0], "GetClientStates"), 8.0, exact=True)
+        step("the victim asks for its states while the aggressor is flagged", lambda: a.call_bound(a_crime[0], "GetClientStates"), 8.0, exact=True, expected=victim_pvp_countdown)
         step("the aggressor asks for its states after the response", lambda: b.call_bound(b_crime[0], "GetClientStates"), 1.0, exact=True)
 
         # the durations the reference had: weapons a minute, pvp and criminal a quarter of an hour (the times themselves are the run's)

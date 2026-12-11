@@ -170,7 +170,7 @@ impl Scene {
                 wreck.war_faction_id = 0;
             }
         }
-        let stamp = self.next_stamp(now);
+        let stamp = self.current_stamp(now);
         let Some(wreck) = self.wrecks.get(&wreck_id) else { return Vec::new() };
         let changed = payload::slim_item_change(stamp, wreck);
         self.wreck_view_sessions()
@@ -203,7 +203,7 @@ impl Scene {
         if watchers.is_empty() {
             return Vec::new();
         }
-        let stamp = self.next_stamp(now);
+        let stamp = self.current_stamp(now);
         let mut actions = Vec::new();
         if effect != 0 {
             actions.push(payload::action(

@@ -188,7 +188,7 @@ public sealed partial class DogmaIMService(
         {
             // sent after the answer: the client has the character before it is told how the character's attributes came to be
             var version = _sync.NextBrainVersion(character);
-            call.Session.AfterResponse(() => _sync.SendCharacter(call.Session, snapshot, fileTime, version, brain, "clientID"));
+            call.Session.AfterResponse(() => _sync.SendCharacter(call.Session, snapshot, fileTime, version, brain));
         }
         return answer;
     }

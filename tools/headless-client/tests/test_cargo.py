@@ -26,6 +26,8 @@ from tests.test_undock import STATION, SYSTEM, arrive, compare_events, compare_e
 from tests.test_weapon import slims_in
 
 CARGO = base.load("cargo.json")
+REFERENCE_CAN_CORPORATION = 1000006
+PILOT_CORPORATION = 1000045  # the corporation the recording's new pilot and its ship are in (Science and Trade Institute)
 pytestmark = pytest.mark.skipif(not base.LIVE, reason="set EVE_LIVE_HOST=host:port to test against a running server")
 
 TRITANIUM = 34
@@ -41,6 +43,9 @@ def test_a_pilot_fills_and_empties_its_hold_as_in_the_reference():
     with base.connect(f"walk-cargo-{run}") as who:
         _, ship, _, mapping = arrive(who, plain_race({"pilot": race}, "pilot"), run)
         known = dict(mapping)
+        # the reference gives a jettisoned can corporation 1000006 whatever its owner's corporation is (the pilot's ship carries 1000045 in the same
+        # recording); eve.rs gives the can its owner's corporation, as the ship has it
+        known[REFERENCE_CAN_CORPORATION] = known.get(PILOT_CORPORATION, PILOT_CORPORATION)
         only = {"events": who}
         last: dict = {"events": []}
         manager = who.call("invbroker", "MachoBindObject", (STATION, 15), None)[0]

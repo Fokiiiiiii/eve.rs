@@ -27,6 +27,8 @@ from tests.test_undock import STATION, SYSTEM, arrive, compare_events_by_source,
 from tests.test_weapon import slims_in
 
 LOOT = base.load("loot.json")
+REFERENCE_CAN_CORPORATION = 1000006
+PILOT_CORPORATION = 1000045  # the corporation the recording's new pilot and its ship are in (Science and Trade Institute)
 pytestmark = [
     pytest.mark.skipif(not base.LIVE, reason="set EVE_LIVE_HOST=host:port to test against a running server"),
     pytest.mark.skipif(os.environ.get("EVE_LIVE_SLOW") != "1", reason="a minute: set EVE_LIVE_SLOW=1"),
@@ -47,6 +49,9 @@ def test_a_pilot_loots_a_can_as_in_the_reference():
     with base.connect(f"walk-loot-{run}") as who:
         _, ship, _, mapping = arrive(who, plain_race({"pilot": race}, "pilot"), run)
         known = dict(mapping)
+        # the reference gives a jettisoned can corporation 1000006 whatever its owner's corporation is (the pilot's ship carries 1000045 in the same
+        # recording); eve.rs gives the can its owner's corporation, as the ship has it
+        known[REFERENCE_CAN_CORPORATION] = known.get(PILOT_CORPORATION, PILOT_CORPORATION)
         only = {"events": who}
         last: dict = {"events": []}
         manager = who.call("invbroker", "MachoBindObject", (STATION, 15), None)[0]

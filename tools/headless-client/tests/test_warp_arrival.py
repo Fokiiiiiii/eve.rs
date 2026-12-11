@@ -54,8 +54,7 @@ def wait_for_warp_arrival(who, ballpark, target_id, ship_id, *, kind="item", min
             kwargs["fleet"] = fleet
         who.call_bound(ballpark, "CmdWarpToStuff", kind, target_id, **kwargs)
         expected_range = min_range
-    if during_warp is not None:
-        during_warp()
+    early = during_warp() or [] if during_warp is not None else []
     def arrived_after_this_warp(seen):
         started = False
         for event in seen:
@@ -69,7 +68,7 @@ def wait_for_warp_arrival(who, ballpark, target_id, ship_id, *, kind="item", min
                 started = True
         return False
 
-    events = wait_quietly(who, 150.0, arrived_after_this_warp)
+    events = early + wait_quietly(who, 150.0, lambda seen: arrived_after_this_warp(early + seen))
     actions = [
         action
         for event in events
@@ -243,8 +242,26 @@ def test_autopilot_warp_to_a_gate_arrives_then_accepts_another_warp_and_dock():
         assert math.dist(gate_position, initial[2]) > 150_000
 
         def stop_and_align_during_warp():
+            # A stop while the ship still lines up cancels the warp, as in the game; the orders this test sends have to come once the ship is in
+            # warp, which the client sees as its ball covering more than 100 km between two states a second apart.
+            seen, last = [], None
+            deadline = time.monotonic() + 60.0
+            while time.monotonic() < deadline:
+                who.call_bound(ballpark, "UpdateStateRequest")
+                got = wait_quietly(who, 1.0)
+                seen += got
+                try:
+                    position = ego_ball(got, ship_id)[2]
+                except AssertionError:
+                    continue
+                if last is not None and math.dist(position, last) > 100_000:
+                    break
+                last = position
+            else:
+                raise AssertionError(f"the ship did not enter warp to {gate} within a minute")
             who.call_bound(ballpark, "CmdStop")
             who.call_bound(ballpark, "CmdAlignTo", gate)
+            return seen
 
         wait_for_warp_arrival(who, ballpark, gate, ship_id, kind="autopilot", during_warp=stop_and_align_during_warp)
         wait_for_warp_arrival(who, ballpark, STATION, ship_id)

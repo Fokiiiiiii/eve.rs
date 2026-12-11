@@ -90,7 +90,10 @@ def test_a_booster_speeds_the_training_then_an_implant_is_plugged_in_refused_twi
         assert int(psql(f"SELECT flag FROM {schema('EVE_INVENTORY_SCHEMA')}.items WHERE id = {accelerator}")) == BOOSTER_FLAG
         assert contains(m.plain(client.call("skillHandler", "GetBoosters")), CEREBRAL_ACCELERATOR), "the client reads the active booster by its type"
         assert names_in_order(client, ["OnServerBoostersChanged", "OnServerBrainUpdated"])
-        assert abs(training_rate(client) / before - 1.5) < 0.02, "the rate of the running training is the base plus the +10 of the accelerator"
+        after = training_rate(client)
+        assert abs(after / before - 1.5) < 0.02, (
+            f"the rate of the running training is the base plus the +10 of the accelerator: {before} -> {after}, "
+            f"line {queue_lines(client)[0]}, attributes {m.plain(client.call('skillHandler', 'GetAttributes'))}")
 
         # an attribute enhancer from the hangar: it moves into the implant slot and the client is told in the reference's order
         implant = dbseed.new_item(MEMORY_AUGMENTATION_BASIC, owner=character, location=STATION, singleton=True)

@@ -3,7 +3,8 @@
     EVE_LIVE_HOST=host:port [EVE_LIVE_SERVER=reference] pytest tests/test_walk_war_registry.py
 
 The calls are the client's (eveMoniker.py:197 IsAllianceOrCorpLocal; war_cso.py reads GetWars and the negotiations).
-Negotiations are a cut on eve.rs (DEVIATIONS.md), so only the read calls are walked.
+Only the read calls are walked. The new pilot is no war director of its corporation: GetNegotiations lists nothing for it, and
+GetWarNegotiation refuses it (CrpAccessDenied, NotDirector), as WarRegistryNegotiations.cs rules since war negotiations were built.
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ import uuid
 
 import pytest
 
+from evecli import packet as p
 from tests import test_login_to_character as base
+from tests.test_market import _label_and_arguments
 from tests.test_health import HEALTH
 from tests.test_undock import arrive
 
@@ -28,4 +31,6 @@ def test_a_pilot_reads_its_wars_and_the_negotiations():
         assert isinstance(wars, list), wars
         assert who.call(SERVICE, "IsAllianceOrCorpLocal", 1) in (0, 1)
         assert who.call(SERVICE, "GetNegotiations") == []
-        assert who.call(SERVICE, "GetWarNegotiation", 1) is None
+        with pytest.raises(p.MachoError) as refused:
+            who.call(SERVICE, "GetWarNegotiation", 1)
+        assert _label_and_arguments(refused.value) == ("CrpAccessDenied", {"reason": "UI/Corporations/AccessRestrictions/NotDirector"})

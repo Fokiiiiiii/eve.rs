@@ -20,6 +20,7 @@ from evecli import packet
 
 from tests import dbseed
 from tests import test_login_to_character as base
+from tests.test_belt_rats import NPC_FIRST
 from tests.test_death import DEATH, _names
 from tests.test_module import CAPACITOR, changes_of
 from tests.test_others import hold_still, watch
@@ -59,13 +60,16 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
         assert text.startswith("Spawned 1 hull from Blood Visionary: 1x Blood Visionary."), text
 
         seen = unbatched(watch({"events": who}, 60.0, until=lambda s: any(e["name"] == "OnDamageMessage" for e in s["events"]))["events"])
-        rat = next((item for item, _ in slims_in(seen) if item != ship_id), 0)
-        assert rat, "the rat did not come into space"
+        # the rat is the ball of an NPC (the simulation's NPC ids start at NPC_FIRST); other item rows (the ship's modules) carry slims too
+        rat = next((item for item, _ in slims_in(seen) if item >= NPC_FIRST), 0)
+        assert rat, f"the rat did not come into space: {[event['name'] for event in seen]}"
         flow = seen
         spawn_index = next(
-            i for i, event in enumerate(flow)
-            if event["name"] == "DoDestinyUpdate" and "AddBalls2" in _names(event) and str(rat) in str(event)
+            (i for i, event in enumerate(flow)
+             if event["name"] == "DoDestinyUpdate" and "AddBalls2" in _names(event) and str(rat) in str(event)),
+            None,
         )
+        assert spawn_index is not None, [(event["name"], sorted(_names(event)) if event["name"] == "DoDestinyUpdate" else None) for event in flow]
         lock_index = next(
             i for i, event in enumerate(flow)
             if _target_update_is(event, "otheradd", rat)

@@ -55,8 +55,9 @@ def test_two_pilots_exchange_local_and_private_messages_over_xmpp():
 
         with _connect_chat(first, first_character, "FirstPilot", domain) as first_chat, \
                 _connect_chat(second, second_character, "SecondPilot", domain) as second_chat:
-            first_chat.join(room, "FirstPilot")
-            second_chat.join(room, "SecondPilot")
+            # the V24 client joins a room with its character ID as the nickname, and the server names occupants by it whatever was asked
+            first_chat.join(room, str(first_character))
+            second_chat.join(room, str(second_character))
             first_chat.send_groupchat(room, "headless Local check")
             second_chat.wait_for_message(room, "headless Local check")
 
@@ -68,17 +69,17 @@ def test_two_pilots_exchange_local_and_private_messages_over_xmpp():
             shared_corporations = sorted(first_corporations & second_corporations)
             assert shared_corporations, "the two live pilots must share a corporation room for this walk"
             corporation_room = shared_corporations[0]
-            first_chat.join(corporation_room, "FirstPilot")
-            second_chat.join(corporation_room, "SecondPilot")
+            first_chat.join(corporation_room, str(first_character))
+            second_chat.join(corporation_room, str(second_character))
             time.sleep(0.8)
             first_chat.send_groupchat(corporation_room, "headless corporation check")
             second_chat.wait_for_message(corporation_room, "headless corporation check")
 
             private_room = _text(first.call("XmppChatMgr", "CreatePrivateChannel", second_character))
-            first_chat.join(private_room, "FirstPilot")
+            first_chat.join(private_room, str(first_character))
             first_chat.invite(private_room, second_character, "headless private check")
             second_chat.wait_for_invite(private_room, first_character)
-            second_chat.join(private_room, "SecondPilot")
+            second_chat.join(private_room, str(second_character))
 
             time.sleep(0.8)
             first_chat.send_groupchat(private_room, "headless private check")

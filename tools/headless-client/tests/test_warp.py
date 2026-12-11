@@ -21,7 +21,7 @@ import uuid
 import pytest
 
 from evecli.describe import describe, destiny_state_fields
-from evecli.observe import timed_events, wait_quietly
+from evecli.observe import _notification_call_args, timed_events, wait_quietly
 from tests import test_login_to_character as base
 from tests.test_undock import (
     STATION, SYSTEM, UNDOCK, actions_of, arrive,
@@ -62,6 +62,23 @@ def milestones(events: list) -> dict:
             if name == "Stop":
                 out["rest"] = event["at"]
     return out
+
+CAPACITOR_CHARGE = 18
+
+
+def is_own_charge(event: dict, ship_id: int) -> bool:
+    """An `OnModuleAttributeChanges` that only tells the charge of the pilot's own ship (DEVIATION #144: a warp takes capacitor, the reference's took none)."""
+    if event["name"] != "OnModuleAttributeChanges":
+        return False
+    try:
+        changes = _notification_call_args(event["args"])[0]
+    except (IndexError, KeyError, TypeError):
+        return False
+    rows = [change.get("$tuple", change) if isinstance(change, dict) else change for change in changes] if isinstance(changes, list) else []
+    return bool(rows) and all(
+        isinstance(row, list) and len(row) >= 4 and number(row[2]) == ship_id and number(row[3]) == CAPACITOR_CHARGE for row in rows
+    )
+
 
 def without_ballpark_noise(events: list) -> list:
     """The events without the state the polling asks for and its packaged-action wrapper."""
@@ -319,7 +336,7 @@ def test_a_ship_warps_to_a_planet_as_the_reference_did(race):
         )
         problems += compare_events(
             [event for event in recorded_after if event["name"] != "DoDestinyUpdate"],
-            [event for event in actual_after if event["name"] != "DoDestinyUpdate"],
+            [event for event in actual_after if event["name"] != "DoDestinyUpdate" and not is_own_charge(event, ship_id)],
             f"{where} (notifications after the warp order)",
             mapping,
         )

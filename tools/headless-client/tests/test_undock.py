@@ -258,7 +258,8 @@ def compare_actions(recorded: list, ours: list, where: str, mapping: dict, state
         recorded_groups = [i for i, action in enumerate(recorded) if i == 0 or action[0] != recorded[i - 1][0]]
         actual_groups = [i for i, action in enumerate(ours) if i == 0 or action[0] != ours[i - 1][0]]
         if recorded_groups != actual_groups:
-            out.append(f"{where}: stamp groups {actual_groups} in place of {recorded_groups}")
+            out.append(f"{where}: stamp groups {actual_groups} in place of {recorded_groups} "
+                       f"(actions {[a[1] for a in ours]}, stamps {[a[0] for a in ours]}; recorded stamps {[a[0] for a in recorded]})")
         else:
             recorded_stamps = [recorded[i][0] for i in recorded_groups]
             actual_stamps = [ours[i][0] for i in actual_groups]

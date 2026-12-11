@@ -91,8 +91,8 @@ def job_dump(character: int, blueprint: int, activity: int, system: int, runs: i
         "tax": 0,
         "time": 0,
         "materials": materials or {},
-        "inputLocation": {"itemID": STATION, "flagID": flag},
-        "outputLocation": {"itemID": STATION, "flagID": flag if output_flag is None else output_flag},
+        "inputLocation": {"itemID": facility, "flagID": flag},
+        "outputLocation": {"itemID": facility, "flagID": flag if output_flag is None else output_flag},
         "licensedRuns": 1,
         "productTypeID": None,
     }
@@ -165,9 +165,9 @@ def test_research_raises_material_efficiency_then_time_efficiency_by_two():
     system = station_system()
     with base.connect(f"walk-industry-{run}") as who:
         character, _, _, _ = arrive(who, race, run)
-        blueprint = dbseed.new_item(BLUEPRINT, owner=character, location=STATION, singleton=True, quantity=-1)
-
         lab, lab_system, jumps = nearest_laboratory(system)
+        # a job's blueprint and materials are in the facility it runs at; Scientific Networking lets the pilot install it from afar
+        blueprint = dbseed.new_item(BLUEPRINT, owner=character, location=lab, singleton=True, quantity=-1)
         levels = max(1, -(-jumps // 5))  # the Scientific Networking level that reaches the laboratory's jumps
         dbseed.sql(f"insert into {dbseed.schema('SKILLS')}.character_skills (character_id, type_id, level, skill_points) "
                    f"values ({int(character)}, {SCIENTIFIC_NETWORKING}, {levels}, 1000)")
@@ -183,7 +183,9 @@ def test_research_raises_material_efficiency_then_time_efficiency_by_two():
         assert job_status(te) == STATUS_DELIVERED, "time research is delivered before manufacturing"
         assert efficiencies(who, blueprint) == (1, 2)
 
-        # The researched original can immediately start manufacturing, whose product is delivered to the station hangar.
+        # The researched original can immediately start manufacturing, whose product is delivered to the station hangar: the pilot brings it
+        # back from the laboratory first (a fixture move, not a server path)
+        dbseed.sql(f"update {dbseed.schema('INVENTORY')}.items set location_id = {STATION} where id = {int(blueprint)}")
         dbseed.new_item(MATERIAL, owner=character, location=STATION, quantity=86)
         manufacturing = number(who.call("industryManager", "InstallJob", job_dump(character, blueprint, MANUFACTURING, system)))
         ready_now(manufacturing)
@@ -202,8 +204,8 @@ def test_a_pilot_copies_a_blueprint_at_a_laboratory_and_receives_the_copy():
     system = station_system()
     with base.connect(f"walk-industry-{run}") as who:
         character, _, _, _ = arrive(who, race, run)
-        original = dbseed.new_item(BLUEPRINT, owner=character, location=STATION, singleton=True, quantity=-1)
         lab, lab_system, jumps = nearest_laboratory(system)
+        original = dbseed.new_item(BLUEPRINT, owner=character, location=lab, singleton=True, quantity=-1)
         grant_skills(character, [(SCIENTIFIC_NETWORKING, max(1, -(-jumps // 5)))])
 
         job = number(who.call("industryManager", "InstallJob",
@@ -223,13 +225,13 @@ def test_an_invention_uses_the_decryptor_the_client_lists_and_its_skills():
     system = station_system()
     with base.connect(f"walk-industry-{run}") as who:
         character, _, _, _ = arrive(who, race, run)
-        copy = dbseed.new_item(INVENTION_BLUEPRINT, owner=character, location=STATION, singleton=True, quantity=1)
+        lab, lab_system, jumps = nearest_laboratory(system)
+        copy = dbseed.new_item(INVENTION_BLUEPRINT, owner=character, location=lab, singleton=True, quantity=1)
         dbseed.sql(f"update {dbseed.schema('INVENTORY')}.items set blueprint_copy = true, blueprint_runs = 10, "
                    f"material_efficiency = 0, time_efficiency = 0 where id = {int(copy)}")
-        dbseed.new_item(20416, owner=character, location=STATION, quantity=2)
-        dbseed.new_item(25887, owner=character, location=STATION, quantity=2)
-        dbseed.new_item(ACCELERANT, owner=character, location=STATION, quantity=1)
-        lab, lab_system, jumps = nearest_laboratory(system)
+        dbseed.new_item(20416, owner=character, location=lab, quantity=2)
+        dbseed.new_item(25887, owner=character, location=lab, quantity=2)
+        dbseed.new_item(ACCELERANT, owner=character, location=lab, quantity=1)
         grant_skills(character, [(skill, 1) for skill in INVENTION_SKILLS] + [(SCIENTIFIC_NETWORKING, max(1, -(-jumps // 5)))])
 
         payload = job_dump(character, copy, INVENTION, lab_system, runs=1,
@@ -323,13 +325,23 @@ def test_a_corporation_job_without_a_selected_output_uses_corp_deliveries():
         dbseed.join_corporation(director, corporation, 1)  # Director (the chief executive holds every role)
         dbseed.join_corporation(manager_character, corporation, FACTORY_MANAGER)
         dbseed.join_corporation(plain_character, corporation, 0)
-        dbseed.fund_account(corporation, 1_000_000)
+        dbseed.fund_account(corporation, 100_000_000)  # the office rent and the job
         for client, character in ((who, director), (manager, manager_character), (plain, plain_character)):
             reenter(client, character)
 
-        blueprint = dbseed.new_item(BLUEPRINT, owner=corporation, location=STATION, flag=CORPORATION_HANGAR_1, singleton=True, quantity=-1)
-        dbseed.new_item(MATERIAL, owner=corporation, location=STATION, flag=CORPORATION_HANGAR_1, quantity=86)
+        # a corporation's hangars at a station are its office's: the director rents one (the client's officeManager moniker on the station),
+        # and the blueprint and materials are put in the first division of that office
+        office_manager = who.call("officeManager", "MachoBindObject", STATION, None)
+        who.call_bound(office_manager[0], "RentOffice", 0)
+        office, folder = (int(value) for value in dbseed.sql(
+            f"select office_id, office_folder_id from {dbseed.schema('CORPORATIONS')}.office_rentals "
+            f"where corporation_id = {int(corporation)} and station_id = {STATION} and active").split("|"))
+        funded = dbseed.account_of(corporation)
+        blueprint = dbseed.new_item(BLUEPRINT, owner=corporation, location=folder, flag=CORPORATION_HANGAR_1, singleton=True, quantity=-1)
+        dbseed.new_item(MATERIAL, owner=corporation, location=folder, flag=CORPORATION_HANGAR_1, quantity=86)
         dump = job_dump(director, blueprint, MANUFACTURING, system, corporation=corporation, flag=CORPORATION_HANGAR_1)
+        # the client's industry location of an office division is the office (itemID), not the station
+        dump["inputLocation"] = {"itemID": office, "flagID": CORPORATION_HANGAR_1}
         # With no output choice, the client's MatchLocation default is Corp Deliveries (flag 62).
         dump.pop("outputLocation")
         job = number(who.call("industryManager", "InstallJob", dump))
@@ -338,7 +350,7 @@ def test_a_corporation_job_without_a_selected_output_uses_corp_deliveries():
         assert dbseed.sql(f"select owner_id from {dbseed.schema('INDUSTRY')}.jobs where job_id = {job}") == str(corporation)
         assert dbseed.items_of(corporation, MATERIAL) == [], "the corporation's 86 units are consumed at install"
         cost = float(dbseed.sql(f"select cost_isk from {dbseed.schema('INDUSTRY')}.jobs where job_id = {job}"))
-        assert dbseed.account_of(corporation) == 1_000_000 - cost, "the job is paid from the corporation's division"
+        assert dbseed.account_of(corporation) == funded - cost, "the job is paid from the corporation's division"
 
         assert wait_for_notification(who, "OnIndustryJob"), "the installer hears of the job"
         assert wait_for_notification(manager, "OnIndustryJob"), "a member who holds Factory Manager hears of the corporation's job"

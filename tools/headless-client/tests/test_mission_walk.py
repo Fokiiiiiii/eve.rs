@@ -21,6 +21,7 @@ import pytest
 from evecli import marshal as m, packet
 from evecli.observe import timed_events, wait_quietly
 from tests import test_login_to_character as base
+from tests.test_belt_rats import NPC_FIRST
 from tests.test_death import DEATH
 from tests.test_target import plain_race
 from tests.test_others import watch
@@ -90,6 +91,12 @@ def fly(who, ship_id: int, system: int, hops, *, post_jump_quiet_s: float = 3.0,
                 break
             except packet.MachoError as error:
                 too_far = "UI/Menusvc/MenuHints/NotWithingMaxJumpDist" in repr(error.payload)
+                # the session change of the last jump (or the undock) lasts 10 s; a short warp to the next gate can end inside it, and the
+                # client waits it out as a pilot does
+                session_timer = "session change timer is active" in repr(error.payload)
+                if session_timer and time.monotonic() - jump_started < 15.0:
+                    watch({"events": who}, 1.0)
+                    continue
                 if not retry_temporary_gate_refusals or not too_far:
                     raise
                 if time.monotonic() - jump_started >= 240.0:
@@ -204,7 +211,7 @@ def walk_into_dungeon(who, race, run: str):
     started = time.time()
     while time.time() - started < 90 and not arrived:
         for item, type_id in slims_in(timed_events(who, 3.0)):
-            if item != ship_id:
+            if item >= NPC_FIRST:  # an NPC's ball; the pilot's own ship and modules carry slims too
                 arrived.add(item)
                 arrived_types[item] = type_id
     assert arrived, "the mission's dungeon did not bring any NPC into space"

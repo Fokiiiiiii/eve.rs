@@ -60,7 +60,14 @@ def fly_from(who, ship_id: int, ballpark):
     for gate, dest_gate, dest_system in LOW_HOPS:
         who.call_bound(ballpark[0], "CmdWarpToStuff", "item", gate, minRange=0)
         until_stopped(who)
-        who.call_bound(ballpark[0], "CmdStargateJump", gate, dest_gate, ship_id)
+        # the session change of the last jump (or the undock) lasts 10 s; a short warp to the next gate can end inside it, and the client
+        # waits it out as a pilot does
+        for _ in range(15):
+            _, error = outcome(lambda: who.call_bound(ballpark[0], "CmdStargateJump", gate, dest_gate, ship_id))
+            if error is None or "session change timer is active" not in repr(error):
+                break
+            wait_quietly(who, 1.0)
+        assert error is None, f"the jump through {gate}: {error!r}"
         # the jump lands in the next system a few seconds on: the system binds once the ship is there (checked for a minute)
         for _ in range(12):
             wait_quietly(who, 5.0)

@@ -231,10 +231,11 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                         if (stationId == destination && sources.OnCourierTurnIn is { } deliver)
                             completed = await deliver(mission, stationId, cancellationToken);
                     }
-                    else if (atAgentLocation && sources.OnMissionTurnIn is { } turnIn &&
-                        (sources.IsFetchMission?.Invoke(mission.Content.MissionId) == true
-                            ? stationId > 0 && stationId == agent.BaseLocationId
-                            : mission.ObjectiveCompleted))
+                    // a fetch is turned in where its items are, docked at the agent's base station; for an agent in space that is not
+                    // where the agent is, so the agent's place is asked only of the other missions
+                    else if (sources.OnMissionTurnIn is { } turnIn && (IsFetch(mission)
+                        ? stationId > 0 && stationId == agent.BaseLocationId
+                        : atAgentLocation && mission.ObjectiveCompleted))
                     {
                         completed = await turnIn(characterId, agent.AgentId, cancellationToken);
                     }
@@ -343,6 +344,9 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
             new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1))]),
             answer => then(answer is PyBool { Value: true }));
 
+    /// <summary>Whether the mission's objective is items brought to the agent (a fetch).</summary>
+    private bool IsFetch(AgentMissionRecord mission) => sources.IsFetchMission?.Invoke(mission.Content.MissionId) == true;
+
     private static bool CanQuit(AgentMissionRecord mission, bool atAgentLocation) =>
         atAgentLocation || AgentMissionKindRules.MissionKindOf(mission.Content.MissionTypeLabel) == "courier";
 
@@ -387,7 +391,9 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
             var heldActions = new List<(long ActionId, int ButtonType)>();
             var canAttemptTurnIn = sources.CourierTurnInStation?.Invoke(mission) is { } destination
                 ? stationId == destination && sources.OnCourierTurnIn is not null
-                : atAgentLocation && sources.OnMissionTurnIn is not null;
+                : sources.OnMissionTurnIn is not null && (IsFetch(mission)
+                    ? stationId > 0 && stationId == agent.BaseLocationId
+                    : atAgentLocation);
             if (actionResponse || canAttemptTurnIn)
                 heldActions.Add((actionResponse ? AgentDialogueToken.Complete : AgentDialogueToken.CompleteReady, AgentDialogueButton.Complete));
             if (CanQuit(mission, atAgentLocation))

@@ -387,7 +387,11 @@ def deliver(character: int, ship: int, step: Step, pickup_check: bool) -> None:
     assert paid == expected, (step.mission, paid, expected)
 
 def turn_in(character: int, ship: int, step: Step) -> None:
-    """The fetch step's turn-in: the pilot talks to the step's agent with the objective items held; the step completes and the items go."""
+    """The fetch step's turn-in: the pilot, docked at the agent's base station where the objective items were granted, talks to the step's
+    agent and presses Complete Mission; the step completes and the items go. An agent in space is turned in from its base station too."""
+    if step.in_space:
+        station_system = int(json.loads(sql(f"SELECT doc::text FROM sde.\"npcStations\" WHERE key = '{step.station}'"))["solarSystemID"])
+        step = step._replace(in_space=False, system=station_system)
     with session(character, ship, step, "turn-in") as who:
         reward_before = reward_total(character)
         said = do(who, step.agent, None)

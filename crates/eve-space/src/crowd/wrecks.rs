@@ -133,6 +133,7 @@ impl Scene {
                 reason: "BAD_BALL",
             }];
         };
+        self.wreck_stamps.insert(id, (stamp, true));
         let played = payload::jettison_effect(stamp, id);
         let watchers = self.watchers_of(wreck);
         let mut out = Vec::new();
@@ -170,7 +171,15 @@ impl Scene {
                 wreck.war_faction_id = 0;
             }
         }
-        let stamp = self.current_stamp(now);
+        // what is put in a can as it is jettisoned is told at the can's own stamp (cargo.json, loot.json: the ball, the effect and the slim item
+        // share one), even when other ships' changes have been told since
+        let stamp = match self.wreck_stamps.get(&wreck_id) {
+            Some(&(placed, true)) if is_empty == Some(false) && placed + 1 >= crate::scene::stamp_at(now) => {
+                placed
+            }
+            _ => self.next_stamp(now),
+        };
+        self.wreck_stamps.insert(wreck_id, (stamp, false));
         let Some(wreck) = self.wrecks.get(&wreck_id) else { return Vec::new() };
         let changed = payload::slim_item_change(stamp, wreck);
         self.wreck_view_sessions()
@@ -185,6 +194,7 @@ impl Scene {
         if self.wrecks.remove(&wreck_id).is_none() {
             return Vec::new();
         }
+        let told = self.wreck_stamps.remove(&wreck_id);
         let watchers: Vec<SessionId> = self
             .wreck_view_sessions()
             .into_iter()
@@ -203,7 +213,11 @@ impl Scene {
         if watchers.is_empty() {
             return Vec::new();
         }
-        let stamp = self.current_stamp(now);
+        // the end of a can just emptied is told at the stamp of its last slim item (loot.json)
+        let stamp = match told {
+            Some((last, false)) if last + 1 >= crate::scene::stamp_at(now) => last,
+            _ => self.next_stamp(now),
+        };
         let mut actions = Vec::new();
         if effect != 0 {
             actions.push(payload::action(
@@ -242,6 +256,7 @@ impl Scene {
         let mut out = Vec::new();
         for id in gone {
             self.wrecks.remove(&id);
+            self.wreck_stamps.remove(&id);
             let watchers: Vec<SessionId> =
                 self.wreck_view_sessions().into_iter().filter(|s| self.sees_wreck(*s, id)).collect();
             let viewers: Vec<_> = self

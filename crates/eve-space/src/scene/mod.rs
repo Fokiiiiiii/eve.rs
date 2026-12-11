@@ -952,6 +952,8 @@ pub struct Scene {
     pub(crate) warped_last: bool,
     pub(crate) ship_points: HashMap<SessionId, crate::crowd::view_changes::ViewPoint>,
     pub(crate) wreck_views: crate::crowd::view_changes::ObjectViews,
+    /// The stamp each wreck or can was last told at, and whether that was the can being jettisoned (nothing put in it yet).
+    pub(crate) wreck_stamps: HashMap<i64, (u32, bool)>,
     pub(crate) asteroid_views: crate::crowd::view_changes::ObjectViews,
     /// What happened to ships while their motion was worked out (a ship dropped out of warp), to be told with the next call.
     backlog: Vec<Out>,
@@ -1080,6 +1082,7 @@ impl Scene {
             warped_last: false,
             ship_points: Default::default(),
             wreck_views: Default::default(),
+            wreck_stamps: HashMap::new(),
             asteroid_views: Default::default(),
             backlog: Vec::new(),
             target_sequence: 0,
@@ -1333,13 +1336,6 @@ impl Scene {
     }
 
     /// The next stamp a change can carry: one after the last, but never more than two ahead of the clock, and never behind it.
-    /// The stamp of the last change, or the clock's when it has moved past it: what a change that belongs with the one before it carries (the
-    /// reference tells the slim item of a can it has just jettisoned, and the end of a can it has just emptied, at the stamp of the change before).
-    pub(crate) fn current_stamp(&mut self, now: i64) -> u32 {
-        self.next_stamp = self.next_stamp.max(stamp_at(now));
-        self.next_stamp
-    }
-
     pub(crate) fn next_stamp(&mut self, now: i64) -> u32 {
         let current = stamp_at(now);
         self.next_stamp = if self.next_stamp < current {

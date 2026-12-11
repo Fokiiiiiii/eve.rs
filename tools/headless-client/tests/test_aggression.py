@@ -107,6 +107,17 @@ def last_timers(events: list) -> dict:
     return {e["name"]: e for e in events if e["name"] in TIMERS}
 
 
+def counting_down(events: list) -> bool:
+    """Whether the timers among events were last told with an expiry: the countdowns the client is shown once the gun has stopped."""
+    def counts(event: dict) -> bool:
+        try:
+            return event["args"][1] is not None
+        except (IndexError, KeyError, TypeError):
+            return False
+    told = last_timers(events)
+    return bool(told) and all(counts(event) for event in told.values())
+
+
 def flags_of(events: list, keep: set) -> list:
     """The crimewatch events, with the pilots of other runs left out of the flag updates (an update that is only about them is no event of this run)."""
     kept = []
@@ -200,7 +211,8 @@ def test_an_attack_on_another_pilot_starts_the_timers_and_flags_the_attacker_as_
         problems.extend(compare_answer(label, steps[label], raw, error, mapping))
         got = watch(both, 2.0)
         outcome(lambda: b.call_bound(b_dogma[0], "Deactivate", gun, "targetAttack"))
-        later = watch(both, 4.0)
+        # the gun stops at the end of its cycle, and only then do the countdowns start
+        later = watch(both, 30.0, until=lambda seen: counting_down(seen["events"]) and counting_down(seen["seen"]))
         recorded_timers = last_timers(steps[label]["events"])
         expected_timers = {"events": recorded_timers, "seen": {"OnPvpTimerUpdate": recorded_timers["OnPvpTimerUpdate"]}}
         for who, key in (("the aggressor", "events"), ("the victim", "seen")):

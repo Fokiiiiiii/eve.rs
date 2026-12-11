@@ -270,6 +270,27 @@ public class AgentDialogueTests
     }
 
     [AgentsPgFact]
+    public async Task A_fetch_for_an_agent_in_space_is_turned_in_docked_at_the_agents_base_station()
+    {
+        await using var world = await World.CreateAsync();
+        await world.MigrateAsync();
+        var machine = new AgentDialogueMachine(world.Sources() with { IsFetchMission = _ => true });
+        await world.Store.OfferAsync(Pilot, Agent, Courier with { MissionTypeLabel = "encounter" }, Start, "offer:fetch");
+        await world.Store.AcceptAsync(Pilot, Agent, Start, "accept:fetch");
+        // the agent is in space, and the objective items were granted at its base station: the pilot docked there is not beside the agent
+        var inSpace = Basic() with { IsInSpace = true, StationId = null, BaseLocationId = 60000001 };
+
+        await machine.StepAsync(Pilot, inSpace, Button(AgentDialogueToken.CompleteReady), false, default, 60000002);
+        Assert.Equal(0, world.TurnIns);
+
+        var docked = (await machine.StepAsync(Pilot, inSpace, PyNone.Instance, false, default, 60000001)).Reply!;
+        Assert.Contains((AgentDialogueToken.CompleteReady, AgentDialogueButton.Complete), docked.Actions);
+        await machine.StepAsync(Pilot, inSpace, Button(AgentDialogueToken.CompleteReady), false, default, 60000001);
+        Assert.Equal(1, world.TurnIns);
+        Assert.Equal(AgentMissionState.Completed, (await world.Store.ReadAsync(Pilot, Agent))!.State);
+    }
+
+    [AgentsPgFact]
     public async Task A_no_to_the_quit_confirmation_keeps_the_mission()
     {
         await using var world = await World.CreateAsync();

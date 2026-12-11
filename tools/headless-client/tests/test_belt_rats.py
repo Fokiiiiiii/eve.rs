@@ -64,5 +64,8 @@ def test_a_warp_to_a_belt_brings_the_rats_of_the_belt(monkeypatch):
         later = watch({"events": who}, 240.0, until=lambda s: any(e["name"] == "OnDamageMessage" for e in s["events"]))["events"]
         names = {e["name"] for e in unbatched(seen + later)}
         later_actions = set().union(*(_names(e) for e in later if e["name"] == "DoDestinyUpdate"))
-        assert "OnTarget" in names, (sorted(names), sorted(later_actions))
-        assert "OnDamageMessage" in names, (sorted(names), sorted(later_actions))
+        # what the rats were and what they were told to do, so that a rat that never locks shows which rat and which order
+        rat_kinds = sorted({(item, kind) for item, kind in slims_in(seen) if item >= NPC_FIRST})
+        orders = [str(e)[:600] for e in later if e["name"] == "DoDestinyUpdate"][:8]
+        assert "OnTarget" in names, (sorted(names), sorted(later_actions), rat_kinds, orders)
+        assert "OnDamageMessage" in names, (sorted(names), sorted(later_actions), rat_kinds, orders)

@@ -743,17 +743,20 @@ fn a_jettisoned_can_comes_ahead_of_the_ship_and_the_pilot_is_told_the_ball_then_
 }
 
 #[test]
-fn what_is_put_in_a_can_in_the_second_it_is_jettisoned_and_the_end_of_a_can_just_emptied_are_told_at_the_stamp_before()
- {
-    // cargo.json and loot.json: the ball, the effect and the slim item with the rights share one stamp; the last slim item of a can and its end share one
+fn what_is_put_in_a_can_as_it_is_jettisoned_and_the_end_of_a_can_just_emptied_are_told_at_the_stamp_before() {
+    // cargo.json and loot.json: the ball, the effect and the slim item with the rights share one stamp, even with other changes told between; the
+    // two slim items of a can emptied are told one after the other, and its end with the last of them
     let mut scene = watcher();
     let id = 9_988_400_002_948;
     let placed = scene.place_container(A, can_for(A, id, 275.0), NOON);
+    scene.next_stamp(NOON);
     let filled = scene.change_wreck(id, Some(false), None, NOON);
     assert_eq!(stamps(&filled[0]), stamps(&placed[0]));
 
+    let first = scene.change_wreck(id, Some(true), None, NOON + 3 * SECOND);
+    assert!(stamps(&first[0]) > stamps(&placed[0]));
     let emptied = scene.change_wreck(id, Some(true), None, NOON + 3 * SECOND);
-    assert!(stamps(&emptied[0]) > stamps(&placed[0]));
+    assert_eq!(stamps(&emptied[0]), vec![stamps(&first[0])[0] + 1]);
     let gone = scene.remove_wreck(id, 3, NOON + 3 * SECOND);
     assert_eq!(stamps(&gone[0]), vec![stamps(&emptied[0])[0]; 2]);
 }

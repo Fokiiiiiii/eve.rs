@@ -93,17 +93,20 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
             if event["name"] == "OnDamageMessage" and "otherPlayerWeapons" in str(event)
         )
         assert spawn_index < lock_index < fx_index < incoming_index, [event["name"] for event in flow]
+        # the ship's damage state is told after the rat has locked and hit it: the reference tells the damage message first and the damage state with
+        # the next destiny update (loot.json, the rat's first laser hit)
         damage_state_index = next(
             (
                 i for i, event in enumerate(flow)
-                if event["name"] == "DoDestinyUpdate"
+                if i > lock_index
+                and event["name"] == "DoDestinyUpdate"
                 and "OnDamageStateChange" in _names(event)
                 and str(ship_id) in str(event)
             ),
             None,
         )
         assert damage_state_index is not None, "the client's ship damage state did not update after the rat hit it"
-        assert lock_index < damage_state_index < incoming_index, [event["name"] for event in flow]
+        assert incoming_index < damage_state_index, [event["name"] for event in flow]
         names = [e["name"] for e in seen]
         actions = set().union(*(_expanded(e)[0] for e in seen if e["name"] == "DoDestinyUpdate"))
         # the ball comes into space, the rat orbits the pilot, locks it and shoots it

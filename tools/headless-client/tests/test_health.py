@@ -68,6 +68,11 @@ def compare_health(label: str, recorded: dict, ours: dict, mapping: dict) -> lis
         for item in a[part]:
             for key, expected in a[part][item].items():
                 got = b[part][item].get(key)
+                if part == "state" and key == "damage" and 3 in a["attributes"].get(item, {}):
+                    # a state row is the item's instance row, which V24 builds from the godma attribute values
+                    # (clientDogmaLocation.GetInstance): a module's damage is its attribute 3, in hit points. The reference
+                    # gives modules a fraction there while its own attribute 3 is in hit points.
+                    expected = a["attributes"][item][3]
                 if part == "attributes" and got is None and expected == 0:
                     # the reference lists every health attribute of a module at 0; eve.rs sends only the attributes the module's
                     # type has, and V24 dogma reads an attribute the item does not carry as 0

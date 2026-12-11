@@ -74,7 +74,18 @@ def about_the_drone(events: list, drone: int, window: float | None = None, balls
                 out.append({"name": f"destiny {action}", "at": event["at"], "args": None})
     return out
 
+def without_repeats(events: list) -> list:
+    """The events with an OnItemChange that repeats the one just before it left out: the reference sends the launched drone's row
+    twice with the same change; eve.rs sends it once, and the second copy carries nothing the first did not."""
+    out: list = []
+    for event in events:
+        if out and event["name"] == "OnItemChange" and out[-1]["name"] == "OnItemChange" and out[-1]["args"] == event["args"]:
+            continue
+        out.append(event)
+    return out
+
 def compare(recorded: list, ours: list, where: str, mapping: dict) -> list[str]:
+    recorded, ours = without_repeats(recorded), without_repeats(ours)
     wanted = [e["name"] for e in recorded]
     got = [e["name"] for e in ours]
     if wanted != got:

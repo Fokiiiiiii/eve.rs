@@ -24,7 +24,7 @@ from evecli import marshal as m
 from evecli.describe import describe, differences
 from tests import dbseed
 from tests import test_login_to_character as base
-from tests.test_ammo import ANTIMATTER, RAILGUN, canon, canon_events, of_the_gun
+from tests.test_ammo import ANTIMATTER, RAILGUN, canon, canon_events, landed_or_none, of_the_gun
 from tests.test_others import hold_still, watch
 from tests.test_target import compare_answer, plain_race, timing
 from tests.test_undock import STATION, SYSTEM, arrive, compare_events, ids, number, outcome
@@ -178,6 +178,8 @@ def test_a_pilot_loads_a_gun_in_space_and_waits_for_the_reload_as_in_the_referen
         def space_step(label: str, call, seconds: float = 1.0, until=None, answer: bool = True, events: bool = True):
             """What the pilot is answered, and what it is told of the gun and of the hold, in order, with the moments of what is told."""
             raw, error = outcome(call)
+            if label.startswith("the pilot unloads") and steps[label].get("ok") is None:
+                raw = landed_or_none(raw)
             recorded = steps[label]
             if "error" in recorded or error is not None:
                 problems.extend(compare_answer(label, recorded, raw, error, mapping))

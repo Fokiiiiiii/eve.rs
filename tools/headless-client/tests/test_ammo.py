@@ -27,7 +27,7 @@ from tests import test_login_to_character as base
 from tests.test_others import watch
 from tests.test_target import compare_answer, plain_race, timing
 from tests.test_undock import STATION, SYSTEM, arrive, args_of, compare_events, ids, number, outcome
-from tests.test_weapon import effect_of, fx_actions, shots_of, slims_in
+from tests.test_weapon import ATTACKER_ONLY_KEYS, effect_of, fx_actions, shots_of, slims_in
 
 AMMO = base.load("ammo.json")
 pytestmark = [
@@ -81,6 +81,13 @@ def hull_free(events: list) -> list:
 CHARISMA = 164
 EVEJS_CHARISMA, TQ_CHARISMA = 20, 19
 
+# V24 reads UnloadAmmo's answer as the ids of the charges that landed (fittingSlotController.FitCharges, eve-logic
+# fittingSlotController.py:152); the reference answers None. A list of item ids stands for that None.
+def landed_or_none(raw):
+    if isinstance(raw, list) and raw and all(isinstance(i, int) and not isinstance(i, bool) for i in raw):
+        return None
+    return raw
+
 def tq_charisma(described):
     """The recording with a new character's Charisma at the TQ base: EveJS seeds all five attributes to 20
     (charService.js:1342) where its own client note and eve.rs give a no-implant character Charisma 19
@@ -91,6 +98,9 @@ def tq_charisma(described):
             and number(described[3]) == CHARISMA and described[5] == EVEJS_CHARISMA
         ):
             return described[:5] + [TQ_CHARISMA] + [tq_charisma(v) for v in described[6:]]
+        if len(described) == 2 and described[0] == "attributes" and isinstance(described[1], dict) and "$dict" in described[1]:
+            # a KeyVal's field, told as a ["attributes", {"$dict": ...}] pair
+            return ["attributes", tq_charisma({"attributes": described[1]})["attributes"]]
         return [tq_charisma(v) for v in described]
     if isinstance(described, dict):
         out = {}
@@ -200,10 +210,10 @@ def test_a_pilot_loads_and_fires_a_gun_as_it_did_in_the_reference():
         only = {"events": who}
         slash = lambda command: (lambda: who.call("slash", "SlashCmd", command))  # noqa: E731
 
-        def docked_step(label: str, call, seconds: float = 1.5, events: bool = True):
+        def docked_step(label: str, call, seconds: float = 1.5, events: bool = True, unload: bool = False):
             """A step in the station: the answer and every event the client hears, in order (`events=False`: the answer only)."""
             raw, error = outcome(call)
-            problems.extend(compare_answer(label, steps[label], raw, error, mapping))
+            problems.extend(compare_answer(label, steps[label], landed_or_none(raw) if unload else raw, error, mapping))
             got = watch(only, seconds)["events"]
             if events:
                 recorded = canon_events(steps[label]["events"], seen_recorded, known)
@@ -260,7 +270,7 @@ def test_a_pilot_loads_and_fires_a_gun_as_it_did_in_the_reference():
         docked_step("the pilot loads the railgun again", load(antimatter), 2.0)
         docked_step("the pilot lists its hangar with the railgun loaded", lambda: rows_call(who), 0.5)
         info_step("the pilot asks for its ship with the railgun loaded", lambda: who.call_bound(bound[0], "GetAllInfo", True, True, None), 1.5)
-        docked_step("the pilot unloads the railgun", lambda: who.call_bound(bound[0], "UnloadAmmo", ship, m.List([gun]), STATION, None), 2.0)
+        docked_step("the pilot unloads the railgun", lambda: who.call_bound(bound[0], "UnloadAmmo", ship, m.List([gun]), STATION, None), 2.0, unload=True)
         docked_step("the pilot loads the railgun for the flight", load(antimatter), 2.0)
         docked_step("the pilot is given three rounds of iron", slash("/giveitem Iron Charge S 3"))
         iron = stacks()[IRON]
@@ -319,7 +329,8 @@ def test_a_pilot_loads_and_fires_a_gun_as_it_did_in_the_reference():
             if abs(len(recorded_shots) - len(our_shots)) > 1:
                 problems.append(f"{label}: {len(our_shots)} shots in the combat log in place of {len(recorded_shots)}")
             for index, (a, b) in enumerate(zip(recorded_shots, our_shots)):
-                if list(a) != list(b):
+                # the pilot's own combat-log lines leave out source and owner (test_weapon.ATTACKER_ONLY_KEYS)
+                if [k for k in a if k not in ATTACKER_ONLY_KEYS] != [k for k in b if k not in ATTACKER_ONLY_KEYS] or ATTACKER_ONLY_KEYS & set(b):
                     problems.append(f"{label}: shot {index} has {list(b)} in place of {list(a)}")
                 elif number(a["weapon"]) != number(b["weapon"]) or number(b["target"]) != mapping.get(number(a["target"]), number(a["target"])):
                     problems.append(f"{label}: shot {index} of {number(b['weapon'])} at {number(b['target'])}")

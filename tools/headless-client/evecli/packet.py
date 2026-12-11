@@ -261,7 +261,8 @@ class MachoError(Exception):
     """An ERRORRESPONSE from the server."""
 
     def __init__(self, code, payload=None, original_command=None):
-        super().__init__(f"macho error {code!r}")
+        # the payload (the exception the server wrapped) goes into the text so a failing live test shows why
+        super().__init__(f"macho error {code!r}: {str(payload)[:600]}")
         self.code = code
         self.payload = payload
         self.original_command = original_command

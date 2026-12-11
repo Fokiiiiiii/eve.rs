@@ -22,7 +22,7 @@ from tests.runid import run_token
 from evecli import marshal as m
 from evecli import packet as p
 from evecli.describe import describe, differences, shape
-from evecli.observe import _expand_destiny_actions, collection_items, wait_quietly
+from evecli.observe import _expand_destiny_actions, _notification_call_args, collection_items, wait_quietly
 from tests import test_login_to_character as base
 
 UNDOCK = base.load("undock.json")
@@ -265,7 +265,7 @@ def compare_actions(recorded: list, ours: list, where: str, mapping: dict, state
             expected_gaps = [b - a for a, b in zip(recorded_stamps, recorded_stamps[1:])]
             actual_gaps = [b - a for a, b in zip(actual_stamps, actual_stamps[1:])]
             if any(abs(a - b) > 1 for a, b in zip(expected_gaps, actual_gaps)):
-                out.append(f"{where}: stamp gaps {actual_gaps} in place of {expected_gaps}")
+                out.append(f"{where}: stamp gaps {actual_gaps} in place of {expected_gaps} (actions {[a[1] for a in ours]}, stamps {actual_stamps})")
     for (_, name, expected), (_, _, actual) in zip(recorded, ours):
         expected = ids(expected, mapping)
         if name in POSITION_ACTIONS:
@@ -435,7 +435,9 @@ def compare_add_balls(recorded: dict, ours: dict, where: str, mapping: dict) -> 
         )
         if not is_sentry_slim(slim)
         and (
-            number(keyval(slim)["itemID"]) < FIRST_BALL_ID
+            # a placeholder id ('#n', from callers that canonicalize both sides) is a per-run ball kept on the expected side too
+            not isinstance(number(keyval(slim)["itemID"]), int)
+            or number(keyval(slim)["itemID"]) < FIRST_BALL_ID
             or number(keyval(slim)["itemID"]) in mapped_ball_ids
         )
     }
@@ -509,6 +511,22 @@ def compare_events_by_source(
     return problems
 
 
+def _attribute_changes(events: list[dict]) -> str:
+    """The (item, attribute, value) of the first few OnModuleAttributeChanges, to say what an unexpected one told."""
+    told = []
+    for event in events:
+        if event["name"] != "OnModuleAttributeChanges":
+            continue
+        try:
+            changes = _notification_call_args(event["args"])[0]
+        except (IndexError, KeyError, TypeError):
+            continue
+        for change in changes if isinstance(changes, list) else []:
+            row = change.get("$tuple", change) if isinstance(change, dict) else change
+            if isinstance(row, list) and len(row) >= 6:
+                told.append((number(row[2]), number(row[3]), number(row[5]) if not isinstance(row[5], dict) else row[5]))
+    return f" (attribute changes {told[:12]})" if told else ""
+
 def compare_events(recorded: list[dict], ours: list[dict], where: str, mapping: dict) -> list[str]:
     recorded, ours = collapse(recorded), collapse(ours)
     # The simulation and the invulnerability timer publish independently. Keep checking the timer
@@ -521,7 +539,9 @@ def compare_events(recorded: list[dict], ours: list[dict], where: str, mapping: 
     recorded = [e for e in recorded if not _is_props(e, mapping)]
     ours = [e for e in ours if not _is_props(e, mapping)]
     if [(e["name"], e["idType"]) for e in recorded] != [(e["name"], e["idType"]) for e in ours]:
-        return [f"{where}: events {[e['name'] for e in ours]} in place of {[e['name'] for e in recorded]}"]
+        if [e["name"] for e in recorded] == [e["name"] for e in ours]:
+            return [f"{where}: events sent to {[e['idType'] for e in ours]} in place of {[e['idType'] for e in recorded]}"]
+        return [f"{where}: events {[e['name'] for e in ours]} in place of {[e['name'] for e in recorded]}{_attribute_changes(ours)}"]
     out: list[str] = []
     for index, (a, b) in enumerate(zip(recorded, ours)):
         out += compare_event(a, b, f"{where}: event {index} {a['name']}", mapping)

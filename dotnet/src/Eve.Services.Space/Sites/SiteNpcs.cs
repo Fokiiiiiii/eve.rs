@@ -46,7 +46,7 @@ public sealed class SiteNpcs
         var data = context.Event.Json();
         if (context.Event.Topic is "content.anomaly.objective_completed" or "content.signature.objective_completed")
             await OnObjectiveCompletedAsync(data, cancellationToken);
-        else if (data.TryGetProperty("instanceId", out var instance) && instance.TryGetInt64(out var siteId))
+        else if (data.TryGetProperty("instanceId", out var instance) && instance.ValueKind == JsonValueKind.Number && instance.TryGetInt64(out var siteId))
         {
             await _gate.WaitAsync(cancellationToken);
             try { await _space.RemoveSiteNpcsAsync(siteId, cancellationToken); }
@@ -129,8 +129,9 @@ public sealed class SiteNpcs
     private async Task RecordNpcTypeKillAsync(EventContext context, CancellationToken cancellationToken)
     {
         var payload = context.Event.Json();
-        if (!payload.TryGetProperty("site", out var siteValue) || !siteValue.TryGetInt64(out var siteId)
-            || !payload.TryGetProperty("typeId", out var typeValue) || !typeValue.TryGetInt32(out var typeId)
+        // a kill outside a site carries "site": null, and TryGetInt64 throws on a value that is not a number
+        if (!payload.TryGetProperty("site", out var siteValue) || siteValue.ValueKind != JsonValueKind.Number || !siteValue.TryGetInt64(out var siteId)
+            || !payload.TryGetProperty("typeId", out var typeValue) || typeValue.ValueKind != JsonValueKind.Number || !typeValue.TryGetInt32(out var typeId)
             || siteId <= 0 || typeId <= 0)
         {
             return;

@@ -162,6 +162,7 @@ def test_an_attack_on_another_pilot_starts_the_timers_and_flags_the_attacker_as_
 
         # the durations the reference had: weapons a minute, pvp and criminal a quarter of an hour (the times themselves are the run's)
         weapons, pvp, npc, criminal, disapproval = timer_expiries(states)
+        assert weapons is not None and pvp is not None, "\n".join([str(states)] + problems[:40])
         assert npc is None and disapproval is None, states
         assert (pvp - weapons) // FILETIME_SECOND == 840, (weapons, pvp)
         assert criminal == pvp, (criminal, pvp)

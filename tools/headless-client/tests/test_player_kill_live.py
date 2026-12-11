@@ -3,7 +3,9 @@
     EVE_LIVE_HOST=host:port EVE_LIVE_SLOW=1 EVE_PG_URL=... EVE_RUN='pytest tests/test_player_kill_live.py' tools/dev/run-eve-live.sh
 
 Two pilots are made from the death walk's recorded race and their location is seeded to Futzchag (30000017, security 0.17, with an NPC
-station): no CONCORD answers there, so the shots are the pilots' own. The victim flies the SDE Rifter (type 587, base price 400,000 ISK),
+station): no CONCORD answers there, so the shots are the pilots' own. The victim is an outlaw (security status -10, seeded): shooting it is
+lawful (`Aggression.Attack`, `TargetIsOutlaw`), so the hunter takes no criminal flag and the station's Empire sentries, which acquire only a
+criminal or a pilot that lost security status, leave the fight alone. The victim flies the SDE Rifter (type 587, base price 400,000 ISK),
 which gives the kill a priced loss. A third pilot places its bounty (`bountyProxy.AddToBounty`, 2,000,000 ISK). The victim's ship is damaged
 through the host's `/dmg heavy` repair-test command before undocking.
 The hunter is given the skills for a real 125mm Railgun I, loaded with Antimatter Charge S, and closes on the stopped victim during its
@@ -46,6 +48,7 @@ pytestmark = [
 # Futzchag: a low-security system (0.17) with an NPC station (sde.npcStations), its constellation and region (sde.mapSolarSystems)
 LOW_STATION, LOW_SYSTEM, LOW_CONSTELLATION, LOW_REGION = 60014071, 30000017, 20000003, 10000001
 PLACED = 2_000_000
+OUTLAW = -10.0  # the lowest security status: at or below -5 a pilot may be shot by anyone without a crime
 SAFETY_NONE = 0  # the client's red safety: the pilots may shoot each other in low-security space
 RAILGUN, ANTIMATTER, MINER = 10678, 222, 3651
 RIFTER = 587
@@ -194,6 +197,10 @@ def test_a_pilot_that_shoots_a_pilot_dead_in_low_security_has_the_kill_claimed_a
         victim, victim_ship, _ = arrive_low(victim_client, race, run_token(), hull_type_id=RIFTER, implant_type_ids=(IMPLANT_TYPE,))
         hunter, hunter_ship, _ = arrive_low(hunter_client, race, run_token())
         assert victim != hunter
+        # An unlawful kill makes the hunter a criminal, and the station's sentries (1,000 km reach) then destroy it before its shots land.
+        dbseed.sql(f"INSERT INTO {dbseed.schema('RELATIONS')}.relations (kind, subject, object, value, since_ms, updated_ms) "
+                   f"VALUES ('security_status', {victim}, 0, {OUTLAW}, 0, 0) "
+                   f"ON CONFLICT (kind, subject, object) DO UPDATE SET value = EXCLUDED.value")
         damaged = m.plain(victim_client.call("slash", "SlashCmd", "/dmg heavy"))
         assert isinstance(damaged, str) and damaged.startswith("Applied heavy test damage to your active ship"), damaged
         victim_ballpark, _ = undock_low(victim_client, victim_ship, stop=True)

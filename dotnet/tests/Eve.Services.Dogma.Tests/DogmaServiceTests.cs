@@ -415,7 +415,7 @@ public class ShipEventTests
 
         var events = Events.Of(session);
         Assert.Equal(["OnModuleAttributeChanges", "OnModuleAttributeChanges", "OnServerBrainUpdated"], events.Select(e => e.Name));
-        Assert.Equal(["clientID", "clientID", "charid"], events.Select(e => e.IdType));
+        Assert.Equal(["clientID", "clientID", "clientID"], events.Select(e => e.IdType)); // the reference sends the brain that follows GetAllInfo to the client (ammo.json, dogma.json)
         var industry = ((PyList)events[0].Args[0]).Items.Cast<PyTuple>().ToArray();
         Assert.Equal([196L, 219, 385, 387, 398, 467, 1959, 2662, 2664], industry.Select(t => Events.Number(t.Items[3])));
         Assert.All(industry, t => Assert.Equal((new PyStr("OnModuleAttributeChange"), (PyValue)PyNone.Instance), (t.Items[0], t.Items[6])));

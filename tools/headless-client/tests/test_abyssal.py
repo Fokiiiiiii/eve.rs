@@ -1000,8 +1000,10 @@ def _complete_three_rooms(client, ship_id, system_id, ballpark, modules, content
         names = [event.get("name") for event in transition]
         assert "OnAddExpiryDurationForAbyssalContent" not in names, "room transfer extended the deadline"
         if room < 3:
-            assert names.index("OnEnteringDungeonRoom") < names.index("OnExitingDungeon")
-            assert names.index("OnExitingDungeon") < names.index("OnAbyssalLocationEntered") < names.index("OnAbyssalLocationExited")
+            # the client's OnExitingDungeon clears the room whatever dungeon it names (environmentSvc.py:254-257), so the old dungeon is left
+            # before the next room is entered
+            assert names.index("OnExitingDungeon") < names.index("OnEnteringDungeonRoom"), names
+            assert names.index("OnExitingDungeon") < names.index("OnAbyssalLocationEntered") < names.index("OnAbyssalLocationExited"), names
             fields = _fields_with_keys(_event(transition, "OnAbyssalLocationEntered")["args"], {"content_id", "location_id"})
             assert fields["content_id"] == content_id and _integer(fields["location_id"]) == room + 1
             assert m.plain(client.call("abyssalMgr", "ClientIsReady")) is None

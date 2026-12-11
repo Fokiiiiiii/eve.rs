@@ -71,6 +71,21 @@ def mine(described, keep: set):
         return out
     return described
 
+NPC_TIMER = 2  # the third of the five timers of GetClientStates (crimewatchSvc.py: weapons, pvp, npc, criminal, disapproval)
+NPC_TIMER_IDLE = 400  # crimewatch/const.py npcTimerStateIdle
+
+
+def npc_timer_idle(described):
+    """A described `GetClientStates` answer with its NPC timer idle: the station's Empire sentries engage a criminal and their fire starts its NPC
+    timer, which the reference, with no sentry engagement, never did (DEVIATIONS: sentries engage security-status offenders)."""
+    try:
+        timers = described["$tuple"][0]["$tuple"]
+        timers[NPC_TIMER] = {"$tuple": [NPC_TIMER_IDLE, None]}
+    except (IndexError, KeyError, TypeError):
+        pass
+    return described
+
+
 def flags_of(events: list, keep: set) -> list:
     """The crimewatch events, with the pilots of other runs left out of the flag updates (an update that is only about them is no event of this run)."""
     kept = []
@@ -117,7 +132,7 @@ def test_an_attack_on_another_pilot_starts_the_timers_and_flags_the_attacker_as_
             """A call and what it was sent; the answer is compared by shape, or (the states) value by value with only the times left out."""
             raw, error = outcome(call)
             if exact and error is None:
-                problems.extend(differences(base.blank_times(mine(ids(steps[label]["ok"], mapping), pilots)), base.blank_times(mine(describe(raw), pilots)), label))
+                problems.extend(differences(base.blank_times(mine(ids(steps[label]["ok"], mapping), pilots)), base.blank_times(npc_timer_idle(mine(describe(raw), pilots))), label))
             else:
                 problems.extend(compare_answer(label, steps[label], raw, error, mapping))
             compared(label, watch(both, seconds, until))
@@ -163,7 +178,9 @@ def test_an_attack_on_another_pilot_starts_the_timers_and_flags_the_attacker_as_
         # the durations the reference had: weapons a minute, pvp and criminal a quarter of an hour (the times themselves are the run's)
         weapons, pvp, npc, criminal, disapproval = timer_expiries(states)
         assert weapons is not None and pvp is not None, "\n".join([str(states)] + problems[:40])
-        assert npc is None and disapproval is None, states
+        # the station's Empire sentries engage the criminal and their fire starts its NPC timer (DEVIATIONS: sentries engage security-status
+        # offenders, which the reference has no path for), so only the disapproval timer has to stay idle
+        assert disapproval is None, states
         assert (pvp - weapons) // FILETIME_SECOND == 840, (weapons, pvp)
         assert criminal == pvp, (criminal, pvp)
     assert problems == [], "\n".join(problems[:40])

@@ -24,6 +24,7 @@ from evecli.observe import events_of
 from tests.test_agents_live import names, psql, run_id, schema, seed_ship
 from tests.test_login_to_character import WALK, connect, revive
 from tests.test_login_to_character import LIVE
+from tests.test_target import unbatched
 
 PG_URL = os.environ.get("EVE_PG_URL", "")
 
@@ -69,7 +70,8 @@ def test_a_cockroach_logs_into_a_pochven_system_in_space():
         print("POCHVEN_BIND", type(ballpark).__name__)
         time.sleep(25)  # the scene's population is sent once the pilot is in the system: the walk waits for it
         events = events_of(client)
-        notes = collections.Counter(event.get("name") for event in events)
+        # the NPC's lock comes batched in OnMultiEvent, as the client's godma.OnMultiEvent dispatches it
+        notes = collections.Counter(event.get("name") for event in unbatched(events))
         actions = collections.Counter()
         added = []
         for event in events:
@@ -86,7 +88,8 @@ def test_a_cockroach_logs_into_a_pochven_system_in_space():
         pairs = collections.Counter()
         for event in events:
             for action in (event.get("destiny") or {}).get("actions", []):
-                if action.get("name") == "AddBalls2":
+                # the balls already in the scene when the pilot logs in come in its first SetState, later ones in AddBalls2
+                if action.get("name") in ("AddBalls2", "SetState"):
                     pairs.update(re.findall(r'\["typeID", (\d+)\]', json.dumps(action.get("args"))))
         print("POCHVEN_BALL_TYPES", dict(pairs))
         assert TRIGLAVIAN_TYPES & set(pairs), "no Triglavian ball was added to the pilot's scene in the system"

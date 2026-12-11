@@ -67,5 +67,8 @@ def test_a_warp_to_a_belt_brings_the_rats_of_the_belt(monkeypatch):
         # what the rats were and what they were told to do, so that a rat that never locks shows which rat and which order
         rat_kinds = sorted({(item, kind) for item, kind in slims_in(seen) if item >= NPC_FIRST})
         orders = [str(e)[:600] for e in later if e["name"] == "DoDestinyUpdate"][:8]
-        assert "OnTarget" in names, (sorted(names), sorted(later_actions), rat_kinds, orders)
-        assert "OnDamageMessage" in names, (sorted(names), sorted(later_actions), rat_kinds, orders)
+        if "OnTarget" not in names or "OnDamageMessage" not in names:
+            print("rats:", rat_kinds)
+            print("orders:", *orders, sep="\n")
+        assert "OnTarget" in names, (sorted(names), sorted(later_actions))
+        assert "OnDamageMessage" in names, (sorted(names), sorted(later_actions))

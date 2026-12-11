@@ -351,6 +351,21 @@ def drop_off_of(who, agent: int, cargo: int, quantity: int) -> int:
     assert len(found) >= 2, f"the transport objective names no pickup and drop-off: {text[start:start + 300]}"
     return found[1]
 
+def dock_trace(events: list) -> str:
+    """What a pilot asked to dock was told: how many of each notification and destiny action, in the order each was first told."""
+    from tests.test_undock import actions_of
+
+    counted: collections.Counter = collections.Counter()
+    for event in events:
+        if event["name"] == "DoDestinyUpdate":
+            try:
+                counted.update(name for _, name, _ in actions_of(event)[0])
+                continue
+            except (KeyError, TypeError, ValueError):
+                pass
+        counted[event["name"]] += 1
+    return ", ".join(f"{name} x{count}" for name, count in counted.items()) or "nothing"
+
 def deliver(character: int, ship: int, step: Step, pickup_check: bool) -> None:
     """A courier: the cargo is held (taken at the agent's station when the mission was accepted), the pilot flies to the drop-off station's
     system (seeded in space 20 km from the station) and docks there; docking completes the mission and takes the cargo."""
@@ -378,9 +393,12 @@ def deliver(character: int, ship: int, step: Step, pickup_check: bool) -> None:
         else:
             raise AssertionError(f"mission {step.mission}: the ship did not reach {drop} to dock")
         deadline = time.time() + 240
+        told: list = []
         while completed(character, step.mission) == 0 and time.time() < deadline:
-            timed_events(who, 3.0)
-    assert completed(character, step.mission) == 1, f"mission {step.mission}: the delivery at {drop} did not complete the courier mission"
+            told.extend(timed_events(who, 3.0))
+    assert completed(character, step.mission) == 1, (
+        f"mission {step.mission}: the delivery at {drop} did not complete the courier mission; told {dock_trace(told)}; the ship is at "
+        f"{sql(f'SELECT x, y, z FROM {poses} WHERE item_id = {ship}')}, the station at {x}|{y}|{z}")
     assert held(character, step.objective) == 0, f"mission {step.mission}: the cargo was not taken at the drop-off"
     paid = reward_total(character) - reward_before
     expected = step.reward - int(mission_reward_tax(character, step.reward))

@@ -70,6 +70,8 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
         assert text.startswith("Spawned 1 hull from Blood Visionary: 1x Blood Visionary."), text
 
         seen = unbatched(watch({"events": who}, 60.0, until=lambda s: any(e["name"] == "OnDamageMessage" for e in s["events"]))["events"])
+        # the damage state of the hit comes with the destiny update after the damage message
+        seen += unbatched(watch({"events": who}, 3.0)["events"])
         # the rat is the ball of an NPC (the simulation's NPC ids start at NPC_FIRST); other item rows (the ship's modules) carry slims too
         rat = next((item for item, _ in slims_in(seen) if item >= NPC_FIRST), 0)
         assert rat, f"the rat did not come into space: {[event['name'] for event in seen]}"

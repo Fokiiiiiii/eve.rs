@@ -374,13 +374,16 @@ def deliver(character: int, ship: int, step: Step, pickup_check: bool) -> None:
     system, x, y, z = sql(f"SELECT doc->>'solarSystemID', doc->'position'->>'x', doc->'position'->>'y', doc->'position'->>'z' "
                           f"FROM sde.\"npcStations\" WHERE key = '{drop}'").split("|")
     reward_before = reward_total(character)
+    time.sleep(3.0)  # the server still closes the previous session: a pose seeded before that can be removed by it (as `session` waits)
     seed_place(character, ship, step._replace(system=int(system), in_space=True))
     poses = f"{schema('SPACE')}.space_items"
     sql(f"UPDATE {poses} SET x = {float(x) + 20_000.0}, y = {float(y)}, z = {float(z)} WHERE item_id = {ship}")
     with base.connect(ACCOUNT) as who:
         who.call("charUnboundMgr", "SelectCharacterID", charID=character, secondChoiceID=None, skipTutorial=False)
         ballpark = who.call("beyonce", "MachoBindObject", int(system), None)
-        wait_quietly(who, 2.0)
+        # a dock asked before the ship is in space is answered with nothing and does nothing: the ballpark's first state says it is there
+        timed_events(who, 30.0, until=lambda seen: any(e["name"] == "DoDestinyUpdate" for e in seen))
+        wait_quietly(who, 1.0)
         # the ship approaches the station first: while it is on its way the dock answers DockingApproach (with the distance), and it is asked again
         for _ in range(60):
             try:

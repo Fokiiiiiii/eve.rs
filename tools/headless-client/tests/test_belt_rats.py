@@ -69,6 +69,15 @@ def test_a_warp_to_a_belt_brings_the_rats_of_the_belt(monkeypatch):
         orders = [str(e)[:600] for e in later if e["name"] == "DoDestinyUpdate"][:8]
         if "OnTarget" not in names or "OnDamageMessage" not in names:
             print("rats:", rat_kinds)
+            # the rat's own lock and attack figures (SDE typeDogma: maxTargetRange 76, entityAttackRange 247, maxLockedTargets 192, maxRange 54, falloff 158)
+            from tests import dbseed
+            for _, kind in rat_kinds:
+                try:
+                    print("rat type", kind, dbseed.sql("select elem->>'attributeID', elem->>'value' from sde.\"typeDogma\", "
+                                                       "jsonb_array_elements(doc->'dogmaAttributes') elem where key::text = "
+                                                       f"'{int(kind)}' and elem->>'attributeID' in ('76', '247', '192', '54', '158')").split())
+                except Exception as failure:  # the figures only explain a failure; a missing database does not hide it
+                    print("rat type", kind, "not read:", failure)
             print("orders:", *orders, sep="\n")
         assert "OnTarget" in names, (sorted(names), sorted(later_actions))
         assert "OnDamageMessage" in names, (sorted(names), sorted(later_actions))

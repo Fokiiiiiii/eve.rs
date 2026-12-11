@@ -49,7 +49,7 @@ pytestmark = [
 COCKROACH = 11019
 QA_SMARTBOMB = 18642
 POLARIS, POLARIS_LEVEL5_POINTS = 9955, 128000
-HANGAR, SPACE_FLAG = 4, 0
+HANGAR, CARGO, SPACE_FLAG = 4, 5, 0
 FAR_FUTURE_MS = 4_102_444_800_000
 REWARD_REF_TYPE = 33
 COMPLETE = 380  # the dialogue's Complete Mission token (AgentDialogueToken.Complete, the reference's value)
@@ -351,6 +351,21 @@ def drop_off_of(who, agent: int, cargo: int, quantity: int) -> int:
     assert len(found) >= 2, f"the transport objective names no pickup and drop-off: {text[start:start + 300]}"
     return found[1]
 
+def load_cargo(who, character: int, ship: int, step: Step) -> None:
+    """The pilot puts the courier's cargo, handed over in the pickup station's hangar, in the ship's hold (the client's invCache Add with the
+    cargo flag): the delivery counts only what is in the drop-off station's hangar or the hold of the ship docked there."""
+    items = f"{schema('INVENTORY')}.items"
+    stacks = [row.split("|") for row in sql(f"SELECT id, quantity FROM {items} WHERE owner_id = {character} AND type_id = {step.objective} "
+                                            f"AND location_id = {step.station} AND flag = {HANGAR}").split()]
+    assert stacks, f"mission {step.mission}: the cargo is not in the hangar of the pickup {step.station}"
+    hold = who.call("invbroker", "MachoBindObject", (step.station, 15), ("GetInventoryFromId", (ship, 0), None))[1]
+    for item, quantity in stacks:
+        who.call_bound(hold, "Add", int(item), step.station, qty=int(float(quantity)), flag=CARGO)
+    wait_quietly(who, 1.0)
+    loaded = int(float(sql(f"SELECT coalesce(sum(quantity), 0) FROM {items} WHERE owner_id = {character} AND type_id = {step.objective} "
+                           f"AND location_id = {ship} AND flag = {CARGO}")))
+    assert loaded >= step.quantity, f"mission {step.mission}: only {loaded} of {step.quantity} of the cargo is in the hold"
+
 def dock_trace(events: list) -> str:
     """What a pilot asked to dock was told: how many of each notification and destiny action, in the order each was first told."""
     from tests.test_undock import actions_of
@@ -487,5 +502,8 @@ def test_arc_is_walked_step_by_step_in_the_order_the_server_offers_it():
         if step.kind == "kill":
             fight(character, ship, step, bomb)
         if step.kind == "courier":
+            # the cargo waits in the hangar of the agent's station: the pilot docked there puts it in the hold
+            with session(character, ship, step._replace(in_space=False), "load") as who:
+                load_cargo(who, character, ship, step)
             deliver(character, ship, step, pickup_check=True)
         print(f"ARC29 step {index} mission {step.mission} {step.kind} ok in {time.time() - started:.0f} s")

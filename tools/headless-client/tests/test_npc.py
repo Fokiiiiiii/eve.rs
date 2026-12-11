@@ -107,7 +107,10 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
             ),
             None,
         )
-        assert damage_state_index is not None, "the client's ship damage state did not update after the rat hit it"
+        assert damage_state_index is not None, (
+            "the client's ship damage state did not update after the rat hit it; after the lock the client was told "
+            f"{[(e['name'], sorted(_names(e)) if e['name'] == 'DoDestinyUpdate' else None) for e in flow[lock_index:]]}; "
+            f"the hit was {str(flow[incoming_index])[:600]}")
         assert incoming_index < damage_state_index, [event["name"] for event in flow]
         names = [e["name"] for e in seen]
         actions = set().union(*(_expanded(e)[0] for e in seen if e["name"] == "DoDestinyUpdate"))

@@ -22,7 +22,7 @@ from evecli.describe import describe, differences
 from tests import dbseed
 from tests import test_login_to_character as base
 from tests.test_others import hold_still, watch
-from tests.test_target import plain_race
+from tests.test_target import plain_race, unbatched
 from tests.test_undock import STATION, SYSTEM, actions_of, arrive, args_of, ids, number, outcome
 from tests.test_weapon import slims_in
 
@@ -183,7 +183,7 @@ def test_a_pilot_flies_a_drone_as_in_the_reference():
             mapping[roles["rat"]] = rat
         # the rat is locked, the drone is sent at it and goes on until the rat is dead (the pilot is healed as the rat shoots)
         who.call_bound(space[0], "AddTarget", rat)
-        lock_events = watch(only, 20.0, until=lambda seen: any(e["name"] == "OnTarget" and "otheradd" not in str(e) for e in seen["events"]))["events"]
+        lock_events = unbatched(watch(only, 20.0, until=lambda seen: any(e["name"] == "OnTarget" and "otheradd" not in str(e) for e in unbatched(seen["events"])))["events"])
         already_engaged = any(
             event["name"] == "OnDroneStateChange" and rat in numbers_in(args_of(event)["$tuple"])
             for event in lock_events

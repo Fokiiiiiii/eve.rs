@@ -19,7 +19,7 @@ from tests import test_login_to_character as base
 from tests import test_undock
 from tests.test_death import DEATH, _names
 from tests.test_others import watch
-from tests.test_target import plain_race
+from tests.test_target import plain_race, unbatched
 from tests.test_undock import arrive
 from tests.test_weapon import slims_in
 
@@ -60,7 +60,7 @@ def test_a_warp_to_a_belt_brings_the_rats_of_the_belt(monkeypatch):
 
         # the rats go for the pilot: a rat circles its target, locks it and shoots (the belt is 2.5 km from the pilot, the rats come 30 km off it)
         later = watch({"events": who}, 150.0, until=lambda s: any(e["name"] == "OnDamageMessage" for e in s["events"]))["events"]
-        names = {e["name"] for e in later}
+        names = {e["name"] for e in unbatched(later)}
         later_actions = set().union(*(_names(e) for e in later if e["name"] == "DoDestinyUpdate"))
         assert "OnTarget" in names, (sorted(names), sorted(later_actions))
         assert "OnDamageMessage" in names, (sorted(names), sorted(later_actions))

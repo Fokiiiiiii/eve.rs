@@ -22,7 +22,7 @@ from evecli.describe import describe, differences
 from tests import test_login_to_character as base
 from tests.test_others import watch
 from tests.test_projected import fitted
-from tests.test_target import compare_answer, only, plain_race
+from tests.test_target import compare_answer, only, plain_race, unbatched
 from tests.test_undock import STATION, SYSTEM, arrive, compare_events, ids, outcome
 
 AGGRESSION = base.load("aggression.json")
@@ -149,7 +149,7 @@ def test_an_attack_on_another_pilot_starts_the_timers_and_flags_the_attacker_as_
         watch(both, 8.0, until=lambda seen: any(e["name"] == "OnInvulnCancelled" for e in seen["events"]))
         raw, error = outcome(lambda: b.call_bound(b_dogma[0], "AddTarget", a_ship))
         assert error is None, base.brief(error)
-        watch(both, 20.0, until=lambda seen: any(e["name"] == "OnTarget" for e in seen["events"]))
+        watch(both, 20.0, until=lambda seen: any(e["name"] == "OnTarget" for e in unbatched(seen["events"])))
 
         fire = lambda: b.call_bound(b_dogma[0], "Activate", gun, "targetAttack", a_ship, 1000)  # noqa: E731
         step("the aggressor fires at the victim with the safety full", fire, 2.0)

@@ -19,6 +19,7 @@ from evecli.observe import notifications_of, wait_for_events
 from tests import dbseed, gm
 from tests import test_login_to_character as base
 from tests.test_health import HEALTH
+from tests.test_target import unbatched
 from tests.test_undock import STATION, SYSTEM, arrive, number
 
 pytestmark = pytest.mark.skipif(not base.LIVE, reason="set EVE_LIVE_HOST=host:port to test against a running server")
@@ -104,8 +105,8 @@ def test_a_loaded_burst_changes_a_fleet_members_dogma_until_its_buff_expires():
         assert named(owner_safe, "OnInvulnCancelled"), "pilot A remained protected after undocking"
         owner_ballpark = owner.call("beyonce", "MachoBindObject", SYSTEM, None)
         owner.call_bound(owner_dogma[0], "AddTarget", member_ship)
-        targeting = wait_for_events(owner, lambda events: named(events, "OnTarget"), timeout=90)
-        assert named(targeting, "OnTarget"), "pilot A did not acquire pilot B"
+        targeting = wait_for_events(owner, lambda events: named(unbatched(events), "OnTarget"), timeout=90)
+        assert named(unbatched(targeting), "OnTarget"), "pilot A did not acquire pilot B"
         owner.call_bound(owner_ballpark[0], "CmdWarpToStuff", "item", WARP["races"][0]["planetID"], minRange=0, fleet=True)
         owner_warp_stop = wait_for_events(owner, lambda events: named(events, "Stop"), timeout=120)
         member_warp_stop = wait_for_events(member, lambda events: named(events, "Stop"), timeout=120)

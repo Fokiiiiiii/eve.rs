@@ -71,6 +71,10 @@ def of_the_gun(events: list, gun: int) -> list:
             out.append(event)
     return out
 
+# The pilot's own combat-log lines leave out `source` and `owner`: V24 godma.OnDamageMessage files a line that has either
+# key under the enemy damage setting and scatters OnShipDamage for it (eve-logic godma.py:539-549). The reference sends them.
+ATTACKER_ONLY_KEYS = {"source", "owner"}
+
 def shots_of(events: list) -> list:
     """The combat-log messages of the shots the pilot fired (`attackType` `me`), as `{key: value}`."""
     out = []
@@ -117,7 +121,7 @@ def test_a_pilot_fires_its_gun_as_it_did_in_the_reference():
             if abs(len(recorded_shots) - len(our_shots)) > 1:
                 problems.append(f"{label}: {len(our_shots)} shots in the combat log in place of {len(recorded_shots)}")
             for index, (a, b) in enumerate(zip(recorded_shots, our_shots)):
-                if list(a) != list(b):
+                if [k for k in a if k not in ATTACKER_ONLY_KEYS] != [k for k in b if k not in ATTACKER_ONLY_KEYS] or ATTACKER_ONLY_KEYS & set(b):
                     problems.append(f"{label}: shot {index} has {list(b)} in place of {list(a)}")
                 elif (number(a["weapon"]), number(b["weapon"])) != (3638, 3638) or number(b["target"]) != mapping.get(number(a["target"]), number(a["target"])):
                     problems.append(f"{label}: shot {index} of {number(b['weapon'])} at {number(b['target'])}")

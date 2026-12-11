@@ -62,6 +62,25 @@ def sequence(value):
         return value["$tuple"]
     return None
 
+def unbatched(events: list) -> list:
+    """The events with each `OnTarget` that came batched in an `OnMultiEvent` put in its place as a plain `OnTarget` event.
+
+    eve.rs batches the target events through `OnMultiEvent`, as TQ does, and V24 godma.OnMultiEvent dispatches them
+    (eve-logic godma.py:208-226); only the exploding locker's `otherlost` comes as a plain notification. The rest of the
+    batch is kept as it came."""
+    out = []
+    for event in events:
+        out.append(event)
+        if event.get("name") != "OnMultiEvent":
+            continue
+        args = _notification_call_args(event["args"])
+        for pair in (sequence(args[0]) if args else None) or []:
+            timed = sequence(pair)
+            words = sequence(timed[0]) if timed else None
+            if words and words[0] == "OnTarget":
+                out.append({**event, "name": "OnTarget", "args": {"$tuple": [0, {"$tuple": [1, {"$tuple": list(words[1:])}]}]}})
+    return out
+
 def dogma_event_names(event: dict) -> list[str]:
     if event["name"] == "OnTarget":
         return ["OnTarget"]

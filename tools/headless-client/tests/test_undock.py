@@ -423,6 +423,7 @@ def compare_add_balls(recorded: dict, ours: dict, where: str, mapping: dict) -> 
         if (
             item_id not in mapping
             and item_id not in mapped_ball_ids
+            and isinstance(mapped_id, int)
             and mapped_id >= FIRST_BALL_ID
         ):
             continue

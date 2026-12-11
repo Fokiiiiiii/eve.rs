@@ -163,6 +163,9 @@ def victim_view(events: list) -> list:
             view.append((name, tuple(acts)))
         else:
             view.append((name, event["idType"]))
+    # eve.rs releases only the lost ship's inventory binding: the ballpark and the location's inventory stay bound because the
+    # client keeps calling them from the capsule (commit 1171b37a); the reference lets every binding go here.
+    view = [v for v in view if v[0] != "OnMachoObjectDisconnect"]
     explosion = [v for v in view if v[1] and v[1][0] == "TerminalPlayDestructionEffect"]
     return explosion + [v for v in view if v not in explosion]
 
@@ -242,12 +245,18 @@ def _row(event: dict) -> dict:
     row, changed, _ = event["args"]["$tuple"][1]["$tuple"][1]["$tuple"]
     return row["$row"], dict(tuple(pair) for pair in changed["$dict"])
 
+# eve.rs also tells the pilot whose capsule dies OnPlayerPodDeath (V24 evespacescene/playerdeath.py) and OnPodKilled
+# (V24 gameui.py OnPodKilled); the reference sends neither.
+POD_DEATH_NOTICES = {"OnPlayerPodDeath", "OnPodKilled"}
+
 def pod_view(events: list) -> list:
     """What a pilot whose capsule is destroyed was told, with what is per run made the same: the session change by the names it changes, the items by what they
     are (the type, the group, the place as `space`, the junkyard or a number) and where they came from."""
     view = []
     for event in events:
         name = event["name"]
+        if name in POD_DEATH_NOTICES:
+            continue
         if name == "DoDestinyUpdate" and set(names(event)) <= KEEP_ALIVE:
             # the capsule's and the watchers' position repeats are left out, as in the ship's view (DEVIATIONS #50)
             continue

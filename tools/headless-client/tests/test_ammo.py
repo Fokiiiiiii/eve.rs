@@ -78,9 +78,37 @@ def hull_free(events: list) -> list:
         out.append(event)
     return out
 
+CHARISMA = 164
+EVEJS_CHARISMA, TQ_CHARISMA = 20, 19
+
+def tq_charisma(described):
+    """The recording with a new character's Charisma at the TQ base: EveJS seeds all five attributes to 20
+    (charService.js:1342) where its own client note and eve.rs give a no-implant character Charisma 19
+    (dogmaService/itemInfo.js:727; see test_health.reference_character_training_attributes)."""
+    if isinstance(described, list):
+        if (
+            len(described) >= 6 and described[0] == "OnModuleAttributeChange"
+            and number(described[3]) == CHARISMA and described[5] == EVEJS_CHARISMA
+        ):
+            return described[:5] + [TQ_CHARISMA] + [tq_charisma(v) for v in described[6:]]
+        return [tq_charisma(v) for v in described]
+    if isinstance(described, dict):
+        out = {}
+        for key, value in described.items():
+            if key == "attributes" and isinstance(value, dict) and "$dict" in value:
+                value = {**value, "$dict": [
+                    [k, TQ_CHARISMA if number(k) == CHARISMA and v == EVEJS_CHARISMA else tq_charisma(v)]
+                    for k, v in value["$dict"]
+                ]}
+                out[key] = value
+            else:
+                out[key] = tq_charisma(value)
+        return out
+    return described
+
 def canon_events(events: list, table: dict, mapping: dict | None = None) -> list:
     """The events with the ids of the recording changed to this run's where they are known, and the ids of items by the order they appear in."""
-    return [{**e, "args": canon(ids(e["args"], mapping or {}), table)} for e in hull_free(events)]
+    return [{**e, "args": canon(ids(tq_charisma(e["args"]), mapping or {}), table)} for e in hull_free(events)]
 
 def tolerated(answer: dict, drop: tuple = ()) -> dict:
     """The recorded `GetAllInfo` with what the deviations settle: the drone limits are not on the ship (DEVIATIONS #12), the trade premium of the character is what its
@@ -97,7 +125,7 @@ def tolerated(answer: dict, drop: tuple = ()) -> dict:
         for entry in dict(kv["shipModifiedCharAttribs"]["args"]["$dict"])["attributes"]["$dict"]:
             if entry[0] == 443:
                 entry[1] = 0.9
-    return answer
+    return tq_charisma(answer)
 
 def without(answer: dict, drop: tuple) -> dict:
     """Our `GetAllInfo` without the attributes of the gun that are not compared."""

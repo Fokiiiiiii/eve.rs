@@ -56,6 +56,7 @@ def test_an_alpha_account_injects_once_per_downtime_and_the_clock_shows_the_next
             client.call("skillHandler", "InjectSkillpoints", second, 1)
         except p.MachoError as error:  # the server answers a user error (CustomNotify)
             refused = repr(error.payload)
-        assert refused is not None and "once per day" in refused, refused
+        # V24 shows its own text for this user error (skillInjectorWindow.py, UI/SkillTrading/ErrorMessages/AlreadyInjectedToday)
+        assert refused is not None and "AlreadyInjectedToday" in refused, refused
         assert clock() == next_at, "a refused injection changes nothing"
         assert int(psql(f"SELECT count(*) FROM {schema('EVE_INVENTORY_SCHEMA')}.items WHERE id = {second}")) == 1

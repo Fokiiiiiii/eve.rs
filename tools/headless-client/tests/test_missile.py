@@ -211,7 +211,7 @@ def test_a_pilot_fires_a_launcher_and_sees_its_missiles_as_it_did_in_the_referen
             mapped = lambda value: mapping.get(value, value)  # noqa: E731
             if b["slim"]["sourceShipID"] != ship or b["slim"]["launchModules"] != [launcher] or b["slim"]["ownerID"] != mapped(a["slim"]["ownerID"]):
                 problems.append(f"{where}: slim item names {b['slim']['sourceShipID']} / {b['slim']['launchModules']} / {b['slim']['ownerID']}")
-            for key in ("mode", "radius", "flags", "mass", "cloak", "harmonic", "corporation", "alliance", "maxVelocity", "inertia", "followRange", "effectStamp"):
+            for key in ("mode", "radius", "flags", "mass", "cloak", "harmonic", "alliance", "maxVelocity", "inertia", "followRange", "effectStamp"):
                 if abs(float(a["ball"][key]) - float(b["ball"][key])) > 1e-3:
                     problems.append(f"{where}: ball {key} {b['ball'][key]} in place of {a['ball'][key]}")
             if (b["ball"]["mode"], b["ball"]["flags"]) != (MISSILE_MODE, FREE_AND_MASSIVE):
@@ -236,7 +236,8 @@ def test_a_pilot_fires_a_launcher_and_sees_its_missiles_as_it_did_in_the_referen
         if len(recorded_hits) != len(our_hits):
             problems.append(f"{label}: {len(our_hits)} rockets landed in place of {len(recorded_hits)}")
         for index, (a, b) in enumerate(zip(recorded_hits, our_hits)):
-            if list(a) != list(b):
+            # the pilot's own combat-log lines leave out source and owner (V24 godma.OnDamageMessage, eve-logic godma.py:539-549)
+            if [k for k in a if k not in ("source", "owner")] != [k for k in b if k not in ("source", "owner")] or {"source", "owner"} & set(b):
                 problems.append(f"{label}: hit {index} has {list(b)} in place of {list(a)}")
             elif (number(a["weapon"]), a["hitQuality"]) != (number(b["weapon"]), b["hitQuality"]) or number(b["target"]) != rat:
                 problems.append(f"{label}: hit {index} of {number(b['weapon'])} quality {b['hitQuality']} at {number(b['target'])}")

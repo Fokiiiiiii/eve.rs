@@ -68,6 +68,10 @@ def compare_health(label: str, recorded: dict, ours: dict, mapping: dict) -> lis
         for item in a[part]:
             for key, expected in a[part][item].items():
                 got = b[part][item].get(key)
+                if part == "attributes" and got is None and expected == 0:
+                    # the reference lists every health attribute of a module at 0; eve.rs sends only the attributes the module's
+                    # type has, and V24 dogma reads an attribute the item does not carry as 0
+                    continue
                 same = abs(got - expected) <= TOLERANCE if isinstance(expected, float) and isinstance(got, (int, float)) else got == expected
                 if not same:
                     out.append(f"{label}: {part} of {item}: {key} is {got} in place of {expected}")

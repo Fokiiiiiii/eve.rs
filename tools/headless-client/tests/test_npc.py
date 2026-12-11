@@ -23,7 +23,7 @@ from tests import test_login_to_character as base
 from tests.test_death import DEATH, _names
 from tests.test_module import CAPACITOR, changes_of
 from tests.test_others import hold_still, watch
-from tests.test_target import plain_race
+from tests.test_target import plain_race, unbatched
 from tests.test_weapon import shots_of, slims_in
 from tests.test_undock import STATION, SYSTEM, arrive, args_of, number
 
@@ -58,7 +58,7 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
         text = text.decode() if isinstance(text, bytes) else str(text)
         assert text.startswith("Spawned 1 hull from Blood Visionary: 1x Blood Visionary."), text
 
-        seen = watch({"events": who}, 60.0, until=lambda s: any(e["name"] == "OnDamageMessage" for e in s["events"]))["events"]
+        seen = unbatched(watch({"events": who}, 60.0, until=lambda s: any(e["name"] == "OnDamageMessage" for e in s["events"]))["events"])
         rat = next((item for item, _ in slims_in(seen) if item != ship_id), 0)
         assert rat, "the rat did not come into space"
         flow = seen
@@ -128,7 +128,7 @@ def test_a_pilot_who_shoots_a_rat_dead_is_told_of_its_bounty():
         locked = watch({"events": who}, 20.0, until=lambda seen: rat in [t if not isinstance(t, dict) else t["$long"] for t in map(lambda x: getattr(x, "value", x), who.call_bound(dogma[0], "GetTargets"))])["events"]
         assert any(
             _target_update_is(event, "add", rat)
-            for event in locked
+            for event in unbatched(locked)
         ), "the client did not receive the pilot's completed target lock"
         # a rat circles its target at ten kilometres (the client's own default for a fighting NPC) and the gun reaches seven: the pilot goes to the rat
         who.call_bound(ballpark[0], "CmdOrbit", rat, 2000)

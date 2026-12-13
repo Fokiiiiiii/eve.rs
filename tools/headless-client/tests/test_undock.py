@@ -26,6 +26,7 @@ from evecli.observe import _expand_destiny_actions, _notification_call_args, col
 from tests import test_login_to_character as base
 
 UNDOCK = base.load("undock.json")
+STAMP_LEAD = 2  # MAX_STAMP_LEAD of the scene's stamps
 REFERENCE = base.REFERENCE
 pytestmark = pytest.mark.skipif(not base.LIVE, reason="set EVE_LIVE_HOST=host:port to test against a running server")
 
@@ -265,7 +266,10 @@ def compare_actions(recorded: list, ours: list, where: str, mapping: dict, state
             actual_stamps = [ours[i][0] for i in actual_groups]
             expected_gaps = [b - a for a, b in zip(recorded_stamps, recorded_stamps[1:])]
             actual_gaps = [b - a for a, b in zip(actual_stamps, actual_stamps[1:])]
-            if any(abs(a - b) > 1 for a, b in zip(expected_gaps, actual_gaps)):
+            # The scene gives each change the stamp after the last one, up to two ahead of the clock
+            # (MAX_STAMP_LEAD in crates/eve-space/src/scene/mod.rs). A group that follows other changes
+            # in the same second can lead the clock by two, so a gap may differ from the recording by two.
+            if any(abs(a - b) > STAMP_LEAD for a, b in zip(expected_gaps, actual_gaps)):
                 out.append(f"{where}: stamp gaps {actual_gaps} in place of {expected_gaps} (actions {[a[1] for a in ours]}, stamps {actual_stamps})")
     for (_, name, expected), (_, _, actual) in zip(recorded, ours):
         expected = ids(expected, mapping)

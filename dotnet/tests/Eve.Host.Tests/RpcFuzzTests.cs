@@ -104,6 +104,7 @@ public sealed class RpcFuzzTests
             var dispatchStarted = elapsed.ElapsedMilliseconds;
             foreach (var service in services)
             {
+                var serviceStarted = elapsed.ElapsedMilliseconds;
                 var methods = RegisteredMethods(service);
                 Assert.True(methods.Count > 0, $"No registered method names found for {service.Name} ({service.GetType().FullName}).");
                 foreach (var method in methods)
@@ -133,12 +134,16 @@ public sealed class RpcFuzzTests
                         bool handled;
                         try
                         {
-                            handled = await dispatcher.DispatchAsync(
-                                CallPacket(service.Name, method, arguments), session)
+                            // Run the dispatch on the pool so a handler that blocks before its first await
+                            // still meets the timeout and is named, in place of holding the run until the job's limit.
+                            var packet = CallPacket(service.Name, method, arguments);
+                            handled = await Task.Run(() => dispatcher.DispatchAsync(packet, session))
                                 .WaitAsync(DispatchTimeout);
                         }
                         catch (TimeoutException error)
                         {
+                            // Written at once: a stuck handler can also hold the Host's shutdown in the finally below.
+                            Console.Error.WriteLine($"rpc-fuzz: {service.Name}.{method} input {index} timed out");
                             throw new Xunit.Sdk.XunitException($"{service.Name}.{method} input {index} timed out: {error.Message}");
                         }
 
@@ -156,8 +161,12 @@ public sealed class RpcFuzzTests
                         total++;
                     }
                 }
+                var serviceElapsed = elapsed.ElapsedMilliseconds - serviceStarted;
+                if (serviceElapsed >= 5_000)
+                    Console.Error.WriteLine($"rpc-fuzz: {service.Name} took {serviceElapsed} ms for {methods.Count} methods");
             }
             dispatchElapsed = elapsed.ElapsedMilliseconds - dispatchStarted;
+            Console.Error.WriteLine($"rpc-fuzz: {total} dispatches to {methodCount} methods in {dispatchElapsed} ms");
 
             Assert.True(total > 0);
             _output.WriteLine($"seed={Seed}; services={services.Count}; methods={methodCount}; dispatches={total}; long={longMode}; compositionMs={compositionElapsed}; snapshotBeforeMs={snapshotBeforeElapsed}; dispatchMs={dispatchElapsed}");

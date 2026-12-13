@@ -338,8 +338,24 @@ public sealed partial class ConfigService(
         return ids.Distinct().ToArray();
     }
 
-    private static void LogRejectedIdentifiers(string method, IEnumerable<PyValue> values) =>
-        Console.Error.WriteLine($"config.{method}: unusable identifiers: {string.Join(", ", values.Select(value => value.ToString()?.Replace("\r", "\\r").Replace("\n", "\\n")))}");
+    private const int LoggedIdentifierCount = 16;
+    private const int LoggedIdentifierLength = 120;
+
+    // A client chooses these values, so the line shows only the first few, each cut short:
+    // echoing a megabyte string or a list of thousands of ids floods the host's log.
+    private static void LogRejectedIdentifiers(string method, IEnumerable<PyValue> values)
+    {
+        var all = values.ToList();
+        var shown = all.Take(LoggedIdentifierCount).Select(value =>
+        {
+            var text = (value.ToString() ?? string.Empty).Replace("\r", "\\r").Replace("\n", "\\n");
+            return text.Length <= LoggedIdentifierLength
+                ? text
+                : $"{text[..LoggedIdentifierLength]}... ({text.Length} chars)";
+        });
+        var more = all.Count > LoggedIdentifierCount ? $" and {all.Count - LoggedIdentifierCount} more" : string.Empty;
+        Console.Error.WriteLine($"config.{method}: unusable identifiers: {string.Join(", ", shown)}{more}");
+    }
 
     private static PyTuple LocationRow(long id, string name, int? solarSystemId, double x = 0, double y = 0, double z = 0, int? nameId = null) =>
         Row(

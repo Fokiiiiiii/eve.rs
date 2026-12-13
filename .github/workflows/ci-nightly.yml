@@ -212,12 +212,16 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p .nightly-logs/rpc-fuzz
-          dotnet test dotnet/tests/Eve.Host.Tests/Eve.Host.Tests.csproj -c Release -nologo --verbosity normal -nodeReuse:false -p:UseSharedCompilation=false --filter FullyQualifiedName~Registered_rpcs_refuse_seeded_hostile_arguments_through_dispatcher --results-directory .nightly-logs/rpc-fuzz --logger "trx;LogFileName=rpc-fuzz.trx" 2>&1 | tee .nightly-logs/rpc-fuzz/rpc-fuzz.log
+          # The console gets each line cut to 2000 characters; the whole line stays in rpc-fuzz.log.
+          # A line of a megabyte stalled the runner's log stream and with it the whole job.
+          dotnet test dotnet/tests/Eve.Host.Tests/Eve.Host.Tests.csproj -c Release -nologo --verbosity normal -nodeReuse:false -p:UseSharedCompilation=false --filter FullyQualifiedName~Registered_rpcs_refuse_seeded_hostile_arguments_through_dispatcher --results-directory .nightly-logs/rpc-fuzz --logger "trx;LogFileName=rpc-fuzz.trx" 2>&1 | tee .nightly-logs/rpc-fuzz/rpc-fuzz.log | cut -c1-2000
       - name: Show RPC fuzz progress
         if: always()
         run: |
           free -m
           tail -n 400 .nightly-logs/rpc-fuzz/progress.txt || true
+          echo "Log lines over 2000 characters:"
+          awk 'length($0) > 2000 { print NR ": " length($0) " chars: " substr($0, 1, 200) }' .nightly-logs/rpc-fuzz/rpc-fuzz.log | head -n 50 || true
       - name: Upload RPC fuzz logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

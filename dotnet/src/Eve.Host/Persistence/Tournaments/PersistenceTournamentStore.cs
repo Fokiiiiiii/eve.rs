@@ -99,10 +99,11 @@ public sealed class PersistenceTournamentStore(NpgsqlDataSource source, SdeReade
         if (request.Query == TourneyQuery.GetTourneySetup)
         {
             var entries = new List<KeyValuePair<PyValue, PyValue>>();
-            await using var cmd = new NpgsqlCommand(Q("SELECT id,name FROM {schema}.tournaments ORDER BY id"), connection);
-            await using var reader = await cmd.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct)) entries.Add(new(Wire(reader.GetInt64(0)), new PyStr(reader.GetString(1))));
-            await reader.CloseAsync();
+            // Npgsql reuses a connector's reader for its next command. Dispose this one before the
+            // connection goes back to the pool, or disposing it later closes another caller's reader.
+            await using (var cmd = new NpgsqlCommand(Q("SELECT id,name FROM {schema}.tournaments ORDER BY id"), connection))
+            await using (var reader = await cmd.ExecuteReaderAsync(ct))
+                while (await reader.ReadAsync(ct)) entries.Add(new(Wire(reader.GetInt64(0)), new PyStr(reader.GetString(1))));
             var active = new List<PyValue>();
             if (includeActiveMatches)
             {

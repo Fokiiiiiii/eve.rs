@@ -57,6 +57,16 @@ def _actions(event: dict) -> list:
         return []
 
 
+def leave_station(who, ballpark) -> None:
+    """The pilot flies on out of the station's sphere before a rat is called: the undock point lies inside the sphere (a ship leaving its station
+    is not bumped by it, a rat is), so a rat that orbits a ship still inside it is held off at the sphere's surface, out of its weapon's reach."""
+    radius = float(dbseed.sql(f"select doc->>'radius' from sde.types where key = "
+                              f"(select doc->>'typeID' from sde.\"npcStations\" where key = '{STATION}')") or 0)
+    who.call_bound(ballpark, "CmdSetSpeedFraction", 1.0)
+    # the Cockroach flies at up to 1 km/s: out of the sphere and 15 km past it
+    watch({"events": who}, min(150.0, (radius + 15_000.0) / 800.0))
+
+
 def hurt(event) -> bool:
     """A damage message of another's weapon that did damage (a miss is told with a damage of 0)."""
     if event["name"] != "OnDamageMessage" or "otherPlayerWeapons" not in str(event):
@@ -76,6 +86,7 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
         watch({"events": who}, 3.0)
         who.call("dogmaIM", "MachoBindObject", (SYSTEM, 5), None)
         watch({"events": who}, 45.0, until=lambda seen: any(e["name"] == "OnInvulnCancelled" for e in seen["events"]))
+        leave_station(who, ballpark[0])
         hold_still(who, ballpark[0])
 
         reply = who.call("slash", "SlashCmd", "/npc 1 Blood Visionary")

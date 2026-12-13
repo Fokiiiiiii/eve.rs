@@ -972,12 +972,5 @@ fn a_blood_visionary_orbiting_a_still_cockroach_hits_it() {
     assert_eq!(scene.brains().unwrap().faults(rat), []);
     let shots = notified(&told, "OnDamageMessage");
     let hit = shots.iter().filter(|m| field(&m[0], "hitQuality") != &Value::Int(0)).count();
-    let me = scene.ship(PLAYER, LATER + 120 * SECOND).unwrap().position;
-    let them = scene.ship(rat, LATER + 120 * SECOND).map(|s| s.position);
-    eprintln!(
-        "orbit {:?} shots {} hit {hit} me {me:?} rat {them:?}",
-        actions_named(&told, "Orbit"),
-        shots.len()
-    );
     assert!(hit > 0, "{} shots, none hit", shots.len());
 }

@@ -151,6 +151,10 @@ public sealed class RpcFuzzTests
                 Assert.True(methods.Count > 0, $"No registered method names found for {service.Name} ({service.GetType().FullName}).");
                 foreach (var method in methods)
                 {
+                    // One line per method before its inputs run: a run that takes the whole runner down
+                    // (as the extended job did after charUnboundMgr) still shows the method it reached.
+                    if (longMode)
+                        Report($"rpc-fuzz: starting {service.Name}.{method}");
                     methodCount++;
                     for (var index = 0; index < casesPerMethod; index++)
                     {

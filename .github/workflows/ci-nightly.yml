@@ -166,7 +166,10 @@ jobs:
           POSTGRES_INITDB_ARGS: "-c max_connections=400 -c shared_buffers=512MB -c fsync=off -c full_page_writes=off -c synchronous_commit=off"
         ports:
           - 5432:5432
+        # A runaway query fails on its own limits instead of taking the runner's memory or disk.
         options: >-
+          --memory 6g
+          --memory-swap 6g
           --health-cmd "pg_isready -U postgres -d eve"
           --health-interval 5s
           --health-timeout 5s
@@ -205,6 +208,7 @@ jobs:
           # Cap the test host's managed heap at 6 GiB, so a call that allocates without bound fails with
           # OutOfMemoryException instead of exhausting the runner, which then stops answering at all.
           DOTNET_GCHeapHardLimit: "0x180000000"
+          EVE_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/eve?Options=-c%20statement_timeout%3D60000%20-c%20temp_file_limit%3D2GB
         run: |
           set -o pipefail
           mkdir -p .nightly-logs/rpc-fuzz

@@ -229,7 +229,12 @@ def compare_ballpark_removals(
         if known_ids is None:
             out.append(f"warp to a planet: {side} initial SetState ball IDs could not be decoded")
         if len(removed) != 1:
-            out.append(f"warp to a planet: {side} sent {len(removed)} RemoveBalls actions, expected one")
+            detail = "; ".join(
+                f"at {event['at']} s stamp {stamp} ids {ids[:8]}{'...' if len(ids) > 8 else ''}"
+                f" ({len(set(ids) & (known_ids or set()))} of {len(ids)} in the initial SetState)"
+                for event, stamp, _, ids in removed
+            )
+            out.append(f"warp to a planet: {side} sent {len(removed)} RemoveBalls actions, expected one: {detail}")
         elif known_ids is not None:
             event, _, _, ids = removed[0]
             missing = sorted(set(ids) - known_ids)

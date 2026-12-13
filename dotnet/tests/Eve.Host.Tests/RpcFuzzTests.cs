@@ -108,6 +108,18 @@ public sealed class RpcFuzzTests
             var current = "(none yet)";
             var finished = 0L;
             Volatile.Write(ref sweeping, true);
+            // EVE_RPC_FUZZ_PROGRESS names a file the watchdog appends to directly, so its lines survive
+            // even when the test host's output stops reaching the runner's log.
+            var progressPath = Environment.GetEnvironmentVariable("EVE_RPC_FUZZ_PROGRESS");
+            void Report(string line)
+            {
+                var stamped = $"{DateTime.UtcNow:HH:mm:ss} {line}; managed {GC.GetTotalMemory(false) / 1_048_576} MiB, " +
+                    $"working set {Environment.WorkingSet / 1_048_576} MiB, threads {System.Diagnostics.Process.GetCurrentProcess().Threads.Count}, " +
+                    $"pool pending {ThreadPool.PendingWorkItemCount}";
+                if (progressPath is { Length: > 0 })
+                    File.AppendAllText(progressPath, stamped + Environment.NewLine);
+                Console.Error.WriteLine(stamped);
+            }
             var watchdog = new Thread(() =>
             {
                 var seen = Interlocked.Read(ref finished);
@@ -118,7 +130,7 @@ public sealed class RpcFuzzTests
                     var now = Interlocked.Read(ref finished);
                     if (now != seen)
                     {
-                        Console.Error.WriteLine($"rpc-fuzz: {now} dispatches finished; now at {Volatile.Read(ref current)}");
+                        Report($"rpc-fuzz: {now} dispatches finished; now at {Volatile.Read(ref current)}");
                         seen = now;
                         stuckSince.Restart();
                         continue;
@@ -126,7 +138,7 @@ public sealed class RpcFuzzTests
                     if (!Volatile.Read(ref sweeping))
                         break;
                     var where = Volatile.Read(ref current);
-                    Console.Error.WriteLine($"rpc-fuzz: no dispatch finished for {stuckSince.Elapsed.TotalSeconds:0} s; the last started is {where}");
+                    Report($"rpc-fuzz: no dispatch finished for {stuckSince.Elapsed.TotalSeconds:0} s; the last started is {where}");
                     if (stuckSince.Elapsed >= TimeSpan.FromMinutes(5))
                         Environment.FailFast($"rpc-fuzz: the sweep has been stuck for five minutes at {where}");
                 }
@@ -174,7 +186,7 @@ public sealed class RpcFuzzTests
                         catch (TimeoutException error)
                         {
                             // Written at once: a stuck handler can also hold the Host's shutdown in the finally below.
-                            Console.Error.WriteLine($"rpc-fuzz: {service.Name}.{method} input {index} timed out");
+                            Report($"rpc-fuzz: {service.Name}.{method} input {index} timed out");
                             throw new Xunit.Sdk.XunitException($"{service.Name}.{method} input {index} timed out: {error.Message}");
                         }
 
@@ -195,7 +207,7 @@ public sealed class RpcFuzzTests
                 }
                 var serviceElapsed = elapsed.ElapsedMilliseconds - serviceStarted;
                 if (serviceElapsed >= 1_000)
-                    Console.Error.WriteLine($"rpc-fuzz: {service.Name} took {serviceElapsed} ms for {methods.Count} methods");
+                    Report($"rpc-fuzz: {service.Name} took {serviceElapsed} ms for {methods.Count} methods");
             }
             Volatile.Write(ref sweeping, false);
             dispatchElapsed = elapsed.ElapsedMilliseconds - dispatchStarted;

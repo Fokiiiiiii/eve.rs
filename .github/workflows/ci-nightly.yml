@@ -199,10 +199,18 @@ jobs:
           cargo run -q -p eve-sde -- ensure --pg "$EVE_PG_URL"
           cargo run -q -p eve-sde -- ensure --missions --pg "$EVE_PG_URL"
       - name: Run the extended Host RPC fuzz case
+        timeout-minutes: 45
+        env:
+          EVE_RPC_FUZZ_PROGRESS: ${{ github.workspace }}/.nightly-logs/rpc-fuzz/progress.txt
         run: |
           set -o pipefail
           mkdir -p .nightly-logs/rpc-fuzz
           dotnet test dotnet/tests/Eve.Host.Tests/Eve.Host.Tests.csproj -c Release -nologo --verbosity normal -nodeReuse:false -p:UseSharedCompilation=false --filter FullyQualifiedName~Registered_rpcs_refuse_seeded_hostile_arguments_through_dispatcher --results-directory .nightly-logs/rpc-fuzz --logger "trx;LogFileName=rpc-fuzz.trx" 2>&1 | tee .nightly-logs/rpc-fuzz/rpc-fuzz.log
+      - name: Show RPC fuzz progress
+        if: always()
+        run: |
+          free -m
+          tail -n 400 .nightly-logs/rpc-fuzz/progress.txt || true
       - name: Upload RPC fuzz logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

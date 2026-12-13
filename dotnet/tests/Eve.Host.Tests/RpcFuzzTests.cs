@@ -118,6 +118,7 @@ public sealed class RpcFuzzTests
                     var now = Interlocked.Read(ref finished);
                     if (now != seen)
                     {
+                        Console.Error.WriteLine($"rpc-fuzz: {now} dispatches finished; now at {Volatile.Read(ref current)}");
                         seen = now;
                         stuckSince.Restart();
                         continue;
@@ -193,7 +194,7 @@ public sealed class RpcFuzzTests
                     }
                 }
                 var serviceElapsed = elapsed.ElapsedMilliseconds - serviceStarted;
-                if (serviceElapsed >= 5_000)
+                if (serviceElapsed >= 1_000)
                     Console.Error.WriteLine($"rpc-fuzz: {service.Name} took {serviceElapsed} ms for {methods.Count} methods");
             }
             Volatile.Write(ref sweeping, false);

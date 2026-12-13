@@ -48,6 +48,7 @@ public sealed class RpcFuzzTests
         var saved = new Dictionary<string, string?>();
         var schemas = new List<string>();
         HostRuntime? runtime = null;
+        var sweeping = false;
         NpgsqlDataSource? snapshotSource = null;
         try
         {
@@ -102,6 +103,34 @@ public sealed class RpcFuzzTests
                 Assert.Equal(MachoMessage.CallRsp, Assert.Single(warmResponses)!.Type);
             }
             var dispatchStarted = elapsed.ElapsedMilliseconds;
+            // A dedicated thread, outside the thread pool and the test's synchronization context, reports a sweep
+            // that stops moving and ends the process after five minutes, so a stuck run names its call.
+            var current = "(none yet)";
+            var finished = 0L;
+            Volatile.Write(ref sweeping, true);
+            var watchdog = new Thread(() =>
+            {
+                var seen = Interlocked.Read(ref finished);
+                var stuckSince = Stopwatch.StartNew();
+                while (Volatile.Read(ref sweeping))
+                {
+                    Thread.Sleep(TimeSpan.FromSeconds(30));
+                    var now = Interlocked.Read(ref finished);
+                    if (now != seen)
+                    {
+                        seen = now;
+                        stuckSince.Restart();
+                        continue;
+                    }
+                    if (!Volatile.Read(ref sweeping))
+                        break;
+                    var where = Volatile.Read(ref current);
+                    Console.Error.WriteLine($"rpc-fuzz: no dispatch finished for {stuckSince.Elapsed.TotalSeconds:0} s; the last started is {where}");
+                    if (stuckSince.Elapsed >= TimeSpan.FromMinutes(5))
+                        Environment.FailFast($"rpc-fuzz: the sweep has been stuck for five minutes at {where}");
+                }
+            }) { IsBackground = true, Name = "rpc-fuzz watchdog" };
+            watchdog.Start();
             foreach (var service in services)
             {
                 var serviceStarted = elapsed.ElapsedMilliseconds;
@@ -136,6 +165,7 @@ public sealed class RpcFuzzTests
                         {
                             // Run the dispatch on the pool so a handler that blocks before its first await
                             // still meets the timeout and is named, in place of holding the run until the job's limit.
+                            Volatile.Write(ref current, $"{service.Name}.{method} input {index}");
                             var packet = CallPacket(service.Name, method, arguments);
                             handled = await Task.Run(() => dispatcher.DispatchAsync(packet, session))
                                 .WaitAsync(DispatchTimeout);
@@ -159,12 +189,14 @@ public sealed class RpcFuzzTests
                         Assert.True(allocated <= 64L * 1024 * 1024,
                             $"{service.Name}.{method} input {index} allocated {allocated} bytes during dispatch.");
                         total++;
+                        Interlocked.Increment(ref finished);
                     }
                 }
                 var serviceElapsed = elapsed.ElapsedMilliseconds - serviceStarted;
                 if (serviceElapsed >= 5_000)
                     Console.Error.WriteLine($"rpc-fuzz: {service.Name} took {serviceElapsed} ms for {methods.Count} methods");
             }
+            Volatile.Write(ref sweeping, false);
             dispatchElapsed = elapsed.ElapsedMilliseconds - dispatchStarted;
             Console.Error.WriteLine($"rpc-fuzz: {total} dispatches to {methodCount} methods in {dispatchElapsed} ms");
 
@@ -184,6 +216,7 @@ public sealed class RpcFuzzTests
         }
         finally
         {
+            Volatile.Write(ref sweeping, false);
             try
             {
                 if (snapshotSource is not null)

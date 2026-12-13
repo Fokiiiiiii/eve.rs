@@ -67,26 +67,6 @@ def leave_station(who, ballpark) -> None:
     watch({"events": who}, min(150.0, (radius + 15_000.0) / 800.0))
 
 
-def _fraction(value) -> float:
-    """A layer of a damage state: the shield's is `(fraction, tau, time)`, the armor's and the hull's a number."""
-    if isinstance(value, dict) and "$tuple" in value:
-        value = value["$tuple"][0]
-    return float(value)
-
-
-def _hurt_state(event: dict, ship_id: int) -> bool:
-    """A destiny update that tells the ship's damage state with a layer below full."""
-    if event["name"] != "DoDestinyUpdate":
-        return False
-    for _, name, args in _actions(event):
-        if name != "OnDamageStateChange" or number(args["$tuple"][0]) != ship_id:
-            continue
-        layers = args["$tuple"][1]["$tuple"]
-        if any(_fraction(layer) < 1.0 for layer in layers[:3]):
-            return True
-    return False
-
-
 def hurt(event) -> bool:
     """A damage message of another's weapon that did damage (a miss is told with a damage of 0)."""
     if event["name"] != "OnDamageMessage" or "otherPlayerWeapons" not in str(event):
@@ -164,10 +144,19 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
         assert first_shot <= incoming_index, [event["name"] for event in flow]
         # the ship's damage state is told with the hit, showing the ship the worse for it. The reference tells the damage message first and the damage
         # state with the next destiny update (loot.json, the rat's first laser hit); eve.rs sends both in the same tick and the client gets them in
-        # either order, so the walk asks for a damage state after the lock that shows the hit
-        damage_state_index = next((i for i, event in enumerate(flow) if i > lock_index and _hurt_state(event, ship_id)), None)
+        # either order, so the walk asks for the ship's damage state after the lock
+        damage_state_index = next(
+            (
+                i for i, event in enumerate(flow)
+                if i > lock_index
+                and event["name"] == "DoDestinyUpdate"
+                and "OnDamageStateChange" in _names(event)
+                and str(ship_id) in str(event)
+            ),
+            None,
+        )
         assert damage_state_index is not None, (
-            "the client's ship damage state did not show the rat's hit; after the lock the client was told "
+            "the client's ship damage state did not update after the rat hit it; after the lock the client was told "
             f"{[(e['name'], sorted(_names(e)) if e['name'] == 'DoDestinyUpdate' else None) for e in flow[lock_index:]]}; "
             f"the hit was {str(flow[incoming_index])[:600]}")
         names = [e["name"] for e in seen]

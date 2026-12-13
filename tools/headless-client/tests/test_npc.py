@@ -98,7 +98,21 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
             i for i, event in enumerate(flow)
             if event["name"] == "DoDestinyUpdate" and "OnSpecialFX" in _names(event) and str(rat) in str(event)
         )
-        incoming_index = next(i for i, event in enumerate(flow) if hurt(event))
+        incoming_index = next((i for i, event in enumerate(flow) if hurt(event)), None)
+        if incoming_index is None:
+            # every shot missed: what the shots were, what the rat was told to do and the figures the chance to hit is made of
+            kind = next((k for item, k in slims_in(flow) if item == rat), 0)
+            figures = {}
+            for type_id in (kind, dbseed.COCKROACH):
+                try:
+                    figures[type_id] = dbseed.sql("select elem->>'attributeID', elem->>'value' from sde.\"typeDogma\", "
+                                                  "jsonb_array_elements(doc->'dogmaAttributes') elem where key::text = "
+                                                  f"'{int(type_id)}' and elem->>'attributeID' in ('37', '54', '158', '160', '552', '620', '508', '51')").split()
+                except Exception as failure:  # the figures only explain the failure
+                    figures[type_id] = f"not read: {failure}"
+            shots = [str(e)[:300] for e in flow if e["name"] == "OnDamageMessage"][:4]
+            orders = [str(_expanded(e)[1])[:500] for e in flow if e["name"] == "DoDestinyUpdate" and str(rat) in str(e)][:6]
+            pytest.fail(f"no shot of the rat hurt the ship in 120 s; rat {rat} type {kind}; figures {figures}; shots {shots}; orders {orders}")
         assert spawn_index < lock_index < fx_index < incoming_index, [event["name"] for event in flow]
         # the ship's damage state is told after the rat has locked and hit it: the reference tells the damage message first and the damage state with
         # the next destiny update (loot.json, the rat's first laser hit)

@@ -945,3 +945,39 @@ fn a_ship_that_is_not_destroyed_by_a_shot_that_leaves_hull() {
     assert!(!told.iter().any(|out| matches!(out, Out::Destroyed { .. })));
     assert!(scene.contains(PLAYER));
 }
+
+#[test]
+fn a_blood_visionary_orbiting_a_still_cockroach_hits_it() {
+    // the figures the live npc walk read (SDE typeDogma 23245 and 11019)
+    let mut scene = Scene::new(system());
+    let mut player = spec();
+    player.signature_radius = 30.0;
+    player.max_velocity = 1_000.0;
+    player.vitals.shield_capacity = 50_000.0;
+    scene.undock(PLAYER, player, STATION, NOON).unwrap();
+    scene.bind(PLAYER, NOON);
+    let place = place_near(&mut scene, 8_000.0);
+    let mut hull = rat_spec();
+    hull.max_velocity = 1_600.0;
+    hull.signature_radius = 83.0;
+    let mut identity = rat_identity(15_000.0);
+    let weapon = &mut identity.combat.weapons[0];
+    weapon.cycle_ms = 2_500.0;
+    weapon.turret.optimal_range = 7_500.0;
+    weapon.turret.falloff = 2_000.0;
+    weapon.turret.tracking_speed = 0.197;
+    weapon.turret.signature_resolution = 40.0;
+    let (rat, _) = scene.spawn_npc_with_behavior(hull, identity, place, BELT_RAT, LATER).unwrap();
+    let told = run(&mut scene, LATER, 120);
+    assert_eq!(scene.brains().unwrap().faults(rat), []);
+    let shots = notified(&told, "OnDamageMessage");
+    let hit = shots.iter().filter(|m| field(&m[0], "hitQuality") != &Value::Int(0)).count();
+    let me = scene.ship(PLAYER, LATER + 120 * SECOND).unwrap().position;
+    let them = scene.ship(rat, LATER + 120 * SECOND).map(|s| s.position);
+    eprintln!(
+        "orbit {:?} shots {} hit {hit} me {me:?} rat {them:?}",
+        actions_named(&told, "Orbit"),
+        shots.len()
+    );
+    assert!(hit > 0, "{} shots, none hit", shots.len());
+}

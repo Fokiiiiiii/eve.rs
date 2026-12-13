@@ -452,7 +452,11 @@ def turn_in(character: int, ship: int, step: Step) -> None:
 
 def complete_at_agent(character: int, ship: int, step: Step) -> None:
     """A cleared kill step is turned in where the agent is: the pilot greets the agent and presses Complete Mission (AgentDialogue's Complete
-    needs the objective done and the pilot at the agent's place)."""
+    needs the objective done and the pilot at the agent's place). An agent in space is met at its base station, as for a turn-in (the server
+    counts a pilot docked in the agent's station as at the agent's place)."""
+    if step.in_space:
+        station_system = int(json.loads(sql(f"SELECT doc::text FROM sde.\"npcStations\" WHERE key = '{step.station}'"))["solarSystemID"])
+        step = step._replace(in_space=False, system=station_system)
     with session(character, ship, step, "complete") as who:
         do(who, step.agent, None)
         said = do(who, step.agent, COMPLETE)

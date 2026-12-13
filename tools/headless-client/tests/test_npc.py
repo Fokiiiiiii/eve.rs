@@ -50,6 +50,13 @@ def _expanded(event: dict) -> tuple[set, str]:
     return {name for _, name, _ in actions}, str(actions)
 
 
+def _actions(event: dict) -> list:
+    try:
+        return actions_of(event)[0]
+    except (KeyError, TypeError, ValueError):
+        return []
+
+
 def hurt(event) -> bool:
     """A damage message of another's weapon that did damage (a miss is told with a damage of 0)."""
     if event["name"] != "OnDamageMessage" or "otherPlayerWeapons" not in str(event):
@@ -110,9 +117,14 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
                                                   f"'{int(type_id)}' and elem->>'attributeID' in ('37', '54', '158', '160', '552', '620', '508', '51')").split()
                 except Exception as failure:  # the figures only explain the failure
                     figures[type_id] = f"not read: {failure}"
-            shots = [str(e)[:300] for e in flow if e["name"] == "OnDamageMessage"][:4]
-            orders = [str(_expanded(e)[1])[:500] for e in flow if e["name"] == "DoDestinyUpdate" and str(rat) in str(e)][:6]
-            pytest.fail(f"no shot of the rat hurt the ship in 120 s; rat {rat} type {kind}; figures {figures}; shots {shots}; orders {orders}")
+            shots = [re.findall(r"'(hitQuality|damage)', (\d+(?:\.\d+)?)", str(e)) for e in flow if e["name"] == "OnDamageMessage"]
+            # where the two ships were and how they moved: the chance to hit is made of their distance and of how fast the rat crosses the ship's sight
+            moves = [str(action)[:200] for e in flow if e["name"] == "DoDestinyUpdate"
+                     for action in _actions(e)
+                     if action[1] in ("SetBallPosition", "SetBallVelocity", "Orbit", "Stop", "SetSpeedFraction")
+                     and any(str(i) in str(action) for i in (rat, ship_id))]
+            pytest.fail(f"no shot of the rat hurt the ship in 120 s; rat {rat} type {kind}; ship {ship_id}; figures {figures}; "
+                        f"{len(shots)} shots {shots[:6]}; moves {moves[:12]} ... {moves[-12:]}")
         assert spawn_index < lock_index < fx_index < incoming_index, [event["name"] for event in flow]
         # the ship's damage state is told after the rat has locked and hit it: the reference tells the damage message first and the damage state with
         # the next destiny update (loot.json, the rat's first laser hit)

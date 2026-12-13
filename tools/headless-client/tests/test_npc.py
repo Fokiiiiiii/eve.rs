@@ -50,6 +50,13 @@ def _expanded(event: dict) -> tuple[set, str]:
     return {name for _, name, _ in actions}, str(actions)
 
 
+def hurt(event) -> bool:
+    """A damage message of another's weapon that did damage (a miss is told with a damage of 0)."""
+    if event["name"] != "OnDamageMessage" or "otherPlayerWeapons" not in str(event):
+        return False
+    return re.search(r"\['damage', 0(\.0)?\]", str(event)) is None
+
+
 def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
     race = plain_race(DEATH["races"][0], "victim")
     run = uuid.uuid4().hex[:10]
@@ -69,7 +76,8 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
         text = text.decode() if isinstance(text, bytes) else str(text)
         assert text.startswith("Spawned 1 hull from Blood Visionary: 1x Blood Visionary."), text
 
-        seen = unbatched(watch({"events": who}, 60.0, until=lambda s: any(e["name"] == "OnDamageMessage" for e in s["events"]))["events"])
+        # a shot that misses is told as a damage message of 0 and changes no damage state: the walk waits for a shot that hurts
+        seen = unbatched(watch({"events": who}, 120.0, until=lambda s: any(hurt(e) for e in unbatched(s["events"])))["events"])
         # the damage state of the hit comes with the destiny update after the damage message
         seen += unbatched(watch({"events": who}, 3.0)["events"])
         # the rat is the ball of an NPC (the simulation's NPC ids start at NPC_FIRST); other item rows (the ship's modules) carry slims too
@@ -90,10 +98,7 @@ def test_a_spawned_rat_locks_the_pilot_and_shoots_it():
             i for i, event in enumerate(flow)
             if event["name"] == "DoDestinyUpdate" and "OnSpecialFX" in _names(event) and str(rat) in str(event)
         )
-        incoming_index = next(
-            i for i, event in enumerate(flow)
-            if event["name"] == "OnDamageMessage" and "otherPlayerWeapons" in str(event)
-        )
+        incoming_index = next(i for i, event in enumerate(flow) if hurt(event))
         assert spawn_index < lock_index < fx_index < incoming_index, [event["name"] for event in flow]
         # the ship's damage state is told after the rat has locked and hit it: the reference tells the damage message first and the damage state with
         # the next destiny update (loot.json, the rat's first laser hit)

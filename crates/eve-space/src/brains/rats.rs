@@ -30,14 +30,14 @@ pub const RAT_TAG: &str = "belt_rat";
 /// The speed a rat orbits its target at, m/s.
 const ORBIT_VELOCITY: i64 = 300;
 
-/// A rat: say what its role is, pick the target that threatens it most, fight what came into its sensor's range or shot at it, otherwise wait.
+/// A rat: say what its role is, pick the target that threatens it most, fight what came into its sensor's range or shot at it, otherwise wait. Its orbit
+/// and attack range come from its weapon's optimal and falloff (`GetCombatOrbitAndAttackRange`, the client's `CreateEntityCombatBehavior` passes none):
+/// a fixed orbit of 10 km would keep a rat whose lock reaches 4.5 km (a Cyber Hijacker) out of its own lock range.
 pub fn create_belt_rat_behavior_tree() -> BehaviorTree {
     fighter(
         "Belt Rat",
         Combat {
             orbit_velocity: Value::Int(ORBIT_VELOCITY),
-            orbit_range: Value::Float(DEFAULT_COMBAT_ORBIT_RANGE),
-            attack_range: Value::Float(DEFAULT_COMBAT_ATTACK_RANGE),
             proximity_sensor_tags: Value::Tuple(vec![Value::Str(RAT_TAG.to_string())]),
             ..Combat::default()
         },

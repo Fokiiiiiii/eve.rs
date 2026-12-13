@@ -293,6 +293,31 @@ fn a_rat_notices_a_player_further_off_than_it_attacks_and_goes_for_the_player() 
 }
 
 #[test]
+fn a_rat_that_locks_only_close_orbits_inside_its_weapon_reach_and_locks_the_player() {
+    // a Cyber Hijacker's figures (SDE typeDogma 22012): no maxTargetRange of its own, so it locks as far as it attacks (entityAttackRange 4.5 km),
+    // and a weapon of 500 m optimal and 4 km falloff: a fixed orbit of 10 km would keep it out of its own lock range
+    let mut scene = scene_with_a_player();
+    let place = place_near(&mut scene, 20_000.0);
+    let mut short = rat_spec();
+    short.max_target_range = 4_500.0;
+    let mut identity = rat_identity(15_000.0);
+    identity.combat.weapons[0].turret.optimal_range = 500.0;
+    identity.combat.weapons[0].turret.falloff = 4_000.0;
+    let (rat, _) = scene.spawn_npc_with_behavior(short, identity, place, BELT_RAT, LATER).unwrap();
+    let told = run(&mut scene, LATER, 90);
+    assert_eq!(scene.brains().unwrap().faults(rat), []);
+    assert!(!notified(&told, "OnTarget").is_empty(), "the rat never locked the player");
+    let orbit = actions_named(&told, "Orbit");
+    assert!(!orbit.is_empty(), "{told:?}");
+    assert!(
+        matches!(orbit[0][2], Value::Int(range) if range < 4_500)
+            || matches!(orbit[0][2], Value::Real(range) if range < 4_500.0),
+        "the rat orbits at {:?}",
+        orbit[0][2]
+    );
+}
+
+#[test]
 fn a_player_who_has_just_undocked_is_not_attacked_while_the_protection_lasts_and_is_when_it_is_over() {
     let mut scene = scene_with_a_player();
     let place = place_near(&mut scene, 8_000.0);

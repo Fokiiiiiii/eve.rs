@@ -55,7 +55,7 @@ REWARD_REF_TYPE = 33
 COMPLETE = 380  # the dialogue's Complete Mission token (AgentDialogueToken.Complete, the reference's value)
 COMPLETED, ACCEPTED = 4, 2  # AgentMissionState
 
-Step = namedtuple("Step", "mission agent system in_space station kind dungeon objective quantity reward next_agents drop_off", defaults=((), None))
+Step = namedtuple("Step", "mission agent system in_space station kind dungeon objective quantity reward next_agents drop_off branches", defaults=((), None, ()))
 
 # its station, the kind (kill, talk or courier), the kill's dungeon, the objective item and quantity (fetch), the ISK reward (SDE)
 ARC = int(os.environ.get("EVE_WALK_ARC", "29"))  # the epic arc walked (29: The Blood-Stained Stars)
@@ -108,8 +108,14 @@ def arc_path(arc: int) -> list:
             objective, quantity = kill.get("objectiveTypeID"), kill.get("objectiveQuantity")
         else:
             objective, quantity = None, None
-        next_agents = tuple(sorted({steps[nxt]["agentID"] for nxt in steps[key].get("nextMissions", []) if nxt in steps}))
-        path.append(Step(key, agent, system, in_space, station, kind, kill.get("dungeonID"), objective, quantity, reward, next_agents))
+        following = [nxt for nxt in steps[key].get("nextMissions", []) if nxt in steps]
+        next_agents = tuple(sorted({steps[nxt]["agentID"] for nxt in following}))
+        # a talk whose successors are two or more of its own agent's missions is a choice the pilot makes in the conversation (the server's
+        # MissionStaticCatalog.DialogueBranches): the mission completes only once one of them is chosen
+        branches = tuple(sorted(following)) if (kind == "talk" and len(following) >= 2
+                                                and all(steps[nxt]["agentID"] == agent for nxt in following)) else ()
+        path.append(Step(key, agent, system, in_space, station, kind, kill.get("dungeonID"), objective, quantity, reward, next_agents,
+                         None, branches))
     return path
 
 ARC_WALK_RUN = uuid.uuid4().hex[:10]
@@ -492,6 +498,9 @@ def test_arc_is_walked_step_by_step_in_the_order_the_server_offers_it():
         with session(character, ship, step, "offer") as who:
             do(who, step.agent, None)
             for talk in [t for t in pending_talks if step.agent in t.next_agents]:
+                if step.mission in talk.branches:
+                    # the conversation's choice: the branch's action is its mission ID negated (AgentDialogue's BranchActions)
+                    do(who, step.agent, -step.mission)
                 check_talk_done(character, talk)
                 pending_talks.remove(talk)
             offer(who, character, step)

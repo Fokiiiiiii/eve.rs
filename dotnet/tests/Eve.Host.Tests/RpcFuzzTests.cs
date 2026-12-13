@@ -183,6 +183,11 @@ public sealed class RpcFuzzTests
                             handled = await Task.Run(() => dispatcher.DispatchAsync(packet, session))
                                 .WaitAsync(DispatchTimeout);
                         }
+                        catch (OutOfMemoryException error)
+                        {
+                            Report($"rpc-fuzz: {service.Name}.{method} input {index} ran out of memory");
+                            throw new Xunit.Sdk.XunitException($"{service.Name}.{method} input {index} ran out of memory: {error.Message}");
+                        }
                         catch (TimeoutException error)
                         {
                             // Written at once: a stuck handler can also hold the Host's shutdown in the finally below.

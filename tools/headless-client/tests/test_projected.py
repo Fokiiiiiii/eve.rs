@@ -23,6 +23,7 @@ from tests import dbseed
 from tests import test_login_to_character as base
 from tests.test_death import DEATH
 from tests.test_health import own_damage_state
+from tests.test_npc import leave_station
 from tests.test_others import hold_still, watch
 from tests.test_repair import armors_of, text_of
 from tests.test_target import plain_race
@@ -183,6 +184,8 @@ def fight(name: str, skills: tuple, module_type: int):
         who.call_bound(dogma[0], "GetAllInfo", True, True, None)
         watch(only, 1.0)
         watch(only, 45.0, until=lambda seen: any(e["name"] == "OnInvulnCancelled" for e in seen["who"]))
+        # out of the station's sphere first: a rat orbiting a pilot inside it is held at its surface, where a smartbomb is refused
+        leave_station(who, beyonce[0])
         hold_still(who, beyonce[0])
         # a rat comes into space
         assert slash("/npc 1 Blood Visionary").startswith("Spawned 1 hull from Blood Visionary")

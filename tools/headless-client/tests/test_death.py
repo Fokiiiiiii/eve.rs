@@ -152,6 +152,11 @@ def _names(event: dict) -> set:
 
 KEEP_ALIVE = {"SetBallPosition", "SetBallVelocity", "SetSpeedFraction", "Stop"}
 
+# eve.rs tells the victim of a ship or capsule loss about its killmail (OnNotificationReceived, OnKillNotification, OnShipDeath) once the
+# killmail is written, from its event bus, so they come at no fixed time after the death and can land in the next step's window; the
+# reference recording has none of them in either window (DEVIATIONS #146). Both views leave them out.
+KILLMAIL_NOTICES = {"OnNotificationReceived", "OnKillNotification", "OnShipDeath"}
+
 def victim_view(events: list) -> list:
     """What the pilot was told, as both servers can be compared: the events in order but for what a server may do differently (docs/reference/compat/DEVIATIONS.md
     #50): the reference lets go of the bound objects and announces the capsule before it sends the explosion, eve.rs after (the explosion goes first
@@ -159,6 +164,8 @@ def victim_view(events: list) -> list:
     view = []
     for event in collapse(without_protection(events)):
         name = event["name"]
+        if name in KILLMAIL_NOTICES:
+            continue
         if name == "DoDestinyUpdate":
             acts = names(event)
             if set(acts) <= KEEP_ALIVE:
@@ -258,7 +265,7 @@ def pod_view(events: list) -> list:
     view = []
     for event in events:
         name = event["name"]
-        if name in POD_DEATH_NOTICES:
+        if name in POD_DEATH_NOTICES or name in KILLMAIL_NOTICES:
             continue
         if name == "DoDestinyUpdate" and set(names(event)) <= KEEP_ALIVE:
             # the capsule's and the watchers' position repeats are left out, as in the ship's view (DEVIATIONS #50)

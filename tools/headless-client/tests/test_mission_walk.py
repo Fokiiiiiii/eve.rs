@@ -25,7 +25,7 @@ from tests import test_login_to_character as base
 from tests.test_belt_rats import NPC_FIRST
 from tests.test_death import DEATH
 from tests.test_target import plain_race
-from tests.test_others import watch
+from tests.test_others import hold_still, watch
 from tests.test_undock import STATION, SYSTEM, arrive, outcome
 from tests.test_weapon import slims_in
 
@@ -214,9 +214,20 @@ def reply_text(raw) -> str:
     value = getattr(raw, "value", raw)
     return value.decode() if isinstance(value, bytes) else str(value)
 
-def walk_into_dungeon(who, race, run: str):
+def fly_out_of_gate_range(who, ballpark) -> None:
+    """The smartbomb is refused within max(5 km, its own range) of a station or gate (SMARTBOMB_NEAR_STATION, DEVIATIONS): the QA bomb's range is
+    its 250 km field, so the pilot flies 260 km from the gate at full speed (1,000 m/s, about 260 s). It does so before it takes the offer: the
+    dungeon comes 20 km in front of the pilot (MissionDungeonOffsetMetres), so every NPC of every wave is in the field. Taken at the gate, the
+    dungeon lay about 250 km behind the pilot, still flying away, and a wave's NPCs that waited there stayed out of the field, the objective never done."""
+    who.call_bound(ballpark[0], "CmdGotoDirection", 1.0, 0.0, 0.0)
+    wait_quietly(who, 270.0)
+    # stopped, or it flies on past the dungeon and out of reach of the NPCs that wait there
+    hold_still(who, ballpark[0])
+
+def walk_into_dungeon(who, race, run: str, fly_out_first: bool = False):
     """The pilot undocks, goes through the gate, takes the level 4 kill offer in the next system and the mission's dungeon comes into space
-    around it. Returns what the kill needs: the ship, the gun, the ballpark and dogma of the system, and the NPCs (with their types)."""
+    around it. Returns what the kill needs: the ship, the gun, the ballpark and dogma of the system, and the NPCs (with their types).
+    With `fly_out_first` the pilot flies away from the gate before it takes the offer (see `fly_out_of_gate_range`)."""
     character, ship_id, modules, _ = arrive(who, race, run)
     give_standing(character)
     bomb = seed_cockroach(ship_id) if "EVE_INVENTORY_SCHEMA" in os.environ else None  # the fixture needs eve.rs's database
@@ -234,6 +245,8 @@ def walk_into_dungeon(who, race, run: str):
     next_ballpark = who.call("beyonce", "MachoBindObject", NEXT_SYSTEM, None)
     dogma = who.call("dogmaIM", "MachoBindObject", (NEXT_SYSTEM, 5), None)
     wait_quietly(who, 3.0)
+    if fly_out_first:
+        fly_out_of_gate_range(who, next_ballpark)
 
     agent = who.call("agentMgr", "MachoBindObject", AGENT, None)
     replies = {}
@@ -293,13 +306,9 @@ def test_the_pilot_clears_the_dungeon_and_is_paid():
     run = uuid.uuid4().hex[:10]
     account = f"walk-mission-kill-{run}"
     with base.connect(account) as who:
-        ship_id, bomb, next_ballpark, dogma, arrived, arrived_types = walk_into_dungeon(who, race, run)
+        ship_id, bomb, next_ballpark, dogma, arrived, arrived_types = walk_into_dungeon(who, race, run, fly_out_first=True)
         character = who.session.session_init["charid"]
         cash_before = cash(who)
-        # the smartbomb is refused within max(5 km, its own range) of a station or gate (SMARTBOMB_NEAR_STATION, DEVIATIONS): the QA bomb's range is
-        # its 250 km field, so the pilot flies 260 km from the gate at full speed (1,000 m/s, about 260 s), still within the field of the dungeon (+x)
-        who.call_bound(next_ballpark[0], "CmdGotoDirection", 1.0, 0.0, 0.0)
-        wait_quietly(who, 270.0)
         # the module is fitted offline: the client switches it on with SetModuleOnline(shipID, moduleID)
         _, error = outcome(lambda: who.call_bound(dogma[0], "SetModuleOnline", ship_id, bomb))
         assert error is None, f"bringing the smartbomb online: {base.brief(error)}"

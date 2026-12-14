@@ -674,13 +674,20 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
     # and `TargetLost`); a pilot locks again and starts it again, so these are kept apart from the guns that ran out of rounds.
     stopped_guns: set = set()
     restarts = {"lock": 0, "gun": 0, "refused": 0}
+    separations = []
+    started = time.monotonic()
+    target_type = None
     events = arming_events
     while time.monotonic() < deadline:
         stopped_guns |= _guns_stopped_without_error(events, modules["guns"])
         entities, events = _room_snapshot(client, ballpark)
         shot_events.extend(event for event in events if event.get("name") == "OnDamageMessage")
         arming_events.extend(events)
+        if target in entities:
+            target_type = _integer(entities[target].get("typeID"))
+            separations.append(round(ball_separation(events, modules["ship"], target)["surface_m"]))
         if target not in entities:
+            print("ABYSSAL_KILL " + json.dumps(_kill_summary(target, target_type, shot_events, separations, started)), flush=True)
             assert any(
                 fields.get("attackType") == "me" and _integer(fields.get("target")) == target
                 for event in shot_events for fields in _dicts(event.get("args"))
@@ -778,15 +785,24 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
         if loaded_guns:
             pending_activation.update(loaded_guns)
             continue
-    hits = [
+    pytest.fail(
+        f"normal weapons did not destroy Abyssal entity {target} before the combat deadline: "
+        f"{json.dumps(_kill_summary(target, target_type, shot_events, separations, started))}, guns stopped at the end {sorted(stopped_guns)}, "
+        f"restarts {restarts}, {max(0.0, filetime_to_unix(expiry_time) - time.time()):.0f} s left of the run"
+    )
+
+def _kill_summary(target, target_type, shot_events, separations, started):
+    """How a fight with one entity went: its type, the shots and hits told, the seconds and the surface distances seen (every few seconds)."""
+    shots = [
         fields for event in shot_events for fields in _dicts(event.get("args"))
         if fields.get("attackType") == "me" and _integer(fields.get("target")) == target
     ]
-    pytest.fail(
-        f"normal weapons did not destroy Abyssal entity {target} before the combat deadline: {len(hits)} shots told, "
-        f"{sum(1 for fields in hits if (fields.get('damage') or 0) > 0)} of them hits, guns stopped at the end {sorted(stopped_guns)}, "
-        f"restarts {restarts}, {max(0.0, filetime_to_unix(expiry_time) - time.time()):.0f} s left of the run"
-    )
+    return {
+        "target": target, "typeID": target_type, "seconds": round(time.monotonic() - started),
+        "shots": len(shots), "hits": sum(1 for fields in shots if (fields.get("damage") or 0) > 0),
+        "surface_m": sorted(separations)[len(separations) // 2] if separations else None,
+        "surface_m_range": [min(separations), max(separations)] if separations else None,
+    }
 
 def _guns_stopped_without_error(events, guns):
     """The guns the server stopped with no error (`OnGodmaShipEffect` with start and active 0 and no error tuple)."""

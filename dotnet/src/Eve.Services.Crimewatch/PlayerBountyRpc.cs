@@ -29,6 +29,7 @@ public sealed class PlayerBountyRpc(
 
     private const int BountyJournalEntryType = 16;
     private const int RankedRows = 10;
+    private const decimal MaximumBountyAmount = 100_000_000_000m;
 
     public static decimal MinimumFor(BountyOwnerKind kind) => kind switch
     {
@@ -69,6 +70,8 @@ public sealed class PlayerBountyRpc(
         var minimum = MinimumFor(owner.Kind);
         if (!(amount > 0) || amount < minimum)
             throw Custom($"Bounty must be at least {minimum:0} ISK for this target.");
+        if (amount > MaximumBountyAmount)
+            throw Custom($"Bounty cannot exceed {MaximumBountyAmount:0} ISK.");
 
         var key = OperationKey(placer, call.Session.SessionId, call.CallId, targetId, amount);
         await using var connection = await source.OpenConnectionAsync(call.Cancellation);
@@ -212,7 +215,7 @@ public sealed class PlayerBountyRpc(
     {
         PyInt integer => integer.Value,
         PyLong integer => integer.Value,
-        PyReal real when double.IsFinite(real.Value) => (decimal)real.Value,
+        PyReal real when double.IsFinite(real.Value) && Math.Abs(real.Value) <= (double)MaximumBountyAmount => decimal.Round((decimal)real.Value, 2),
         _ => 0m,
     };
 

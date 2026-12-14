@@ -181,6 +181,59 @@ public sealed class PlayerBountyHostTests : IAsyncLifetime
         }
     }
 
+    [PgFact]
+    public async Task Bounty_amounts_round_fractional_reals_and_refuse_out_of_range_values()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
+        var host = await HostComposition.BuildAsync(Settings());
+        try
+        {
+            var characters = new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
+            var fractionalTarget = await InsertPilotAsync(source, characters, "Bounty Fractional Target");
+            var integerTarget = await InsertPilotAsync(source, characters, "Bounty Integer Target");
+            var invalidTarget = await InsertPilotAsync(source, characters, "Bounty Invalid Target");
+            var placer = await InsertPilotAsync(source, characters, "Bounty Amount Placer");
+            await OpenWalletAsync(source, placer, 10_000_000m);
+
+            var bounty = host.Registry.Lookup("bountyProxy")!;
+            ServiceCall Place(long target, PyValue amount, int callId) => new()
+            {
+                Args = [new PyInt(target), amount],
+                Method = "AddToBounty",
+                Session = new ClientSession { CharacterId = placer },
+                CallId = new PyInt(callId),
+            };
+
+            var fractional = await bounty.CallAsync(Place(fractionalTarget, new PyReal(1_234_567.891), 1));
+            Assert.Equal(new PyReal(1_234_567.89), Field(fractional, "bounty"));
+            Assert.Equal(8_765_432.11m, await WalletIskAsync(source, placer));
+
+            var integer = await bounty.CallAsync(Place(integerTarget, new PyLong(1_000_001), 2));
+            Assert.Equal(new PyReal(1_000_001), Field(integer, "bounty"));
+            Assert.Equal(7_765_431.11m, await WalletIskAsync(source, placer));
+
+            async Task AssertInvalidAmount(PyValue amount, int callId)
+            {
+                var error = await Assert.ThrowsAsync<MachoWrappedException>(() => bounty.CallAsync(Place(invalidTarget, amount, callId)).AsTask());
+                Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+            }
+
+            await AssertInvalidAmount(new PyReal(1e30), 3);
+            await AssertInvalidAmount(new PyLong(100_000_000_001L), 4);
+            await AssertInvalidAmount(new PyReal(double.NaN), 5);
+            await AssertInvalidAmount(new PyReal(double.PositiveInfinity), 6);
+            await AssertInvalidAmount(new PyReal(double.NegativeInfinity), 7);
+
+            Assert.Equal(7_765_431.11m, await WalletIskAsync(source, placer));
+            Assert.Equal(0L, await ScalarAsync<long>(source,
+                $"SELECT count(*) FROM {Schema("EVE_CRIMEWATCH_SCHEMA")}.player_bounty_pools WHERE target_id = {invalidTarget}"));
+        }
+        finally
+        {
+            await host.ShutdownAsync();
+        }
+    }
+
     private sealed class BountyWireSink : IPacketSink
     {
         public List<PyValue> Packets { get; } = [];

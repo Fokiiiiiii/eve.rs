@@ -35,7 +35,7 @@ DOGMA_EFFECT_ID_MODULE_BONUS_AFTERBURNER = 6731
 # Light combat drones for what the railguns cannot reach or follow: a room's spawn family is drawn at random, and some hold a frigate that
 # orbits inside the guns' tracking or a missile boat that keeps beyond their range (the Thorax's bandwidth takes five). The fastest light
 # drone: the Attacker Pacifier Disparu Troop (56170) circles 27 km out at about 3,560 m/s, which a Hobgoblin I cannot catch.
-COMBAT_DRONE_TYPE_ID = 2203
+COMBAT_DRONE_TYPE_ID = 2486
 COMBAT_DRONES = 5
 DRONE_BAY_FLAG = 87
 CATEGORY_DRONE = 18

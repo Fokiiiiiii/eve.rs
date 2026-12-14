@@ -833,20 +833,25 @@ def _launch_drones(client, system_id, ship_id):
     client.call_bound(ship, "LaunchDrones", m.List(stacks), None, False)
     timed_events(client, 3.0)
 
-def _recall_drones(client, ballpark, entity, expiry_time):
-    """Every drone of the pilot back in the bay before the cache and the gate (one left in space would stay behind in the pocket)."""
+def _recall_drones(client, ballpark, entity, ship_id, expiry_time):
+    """Every drone of the pilot back in the bay before the cache and the gate (one left in space would stay behind in the pocket). The
+    ship stops first: a drone is taken in only once it is close to the ship, and the ship still flies on after the last rat."""
+    client.call_bound(ballpark, "CmdStop")
     deadline = min(time.monotonic() + 90.0, time.monotonic() + filetime_to_unix(expiry_time) - time.time())
     ordered_at = None
+    seen = []
     while time.monotonic() < deadline:
-        entities, _ = _room_snapshot(client, ballpark)
+        entities, events = _room_snapshot(client, ballpark)
         drones = _drones_in_space(entities)
         if not drones:
             return
         if ordered_at is None or time.monotonic() - ordered_at > 20.0:
             client.call_bound(entity, "CmdReturnBay", m.List(drones))
             ordered_at = time.monotonic()
-        timed_events(client, 2.0)
-    pytest.fail(f"the drones {drones} did not come back into the bay")
+        seen += events + timed_events(client, 2.0)
+    distances = {drone: round(ball_separation(events, ship_id, drone)["surface_m"]) for drone in drones}
+    told = sorted({event.get("name") for event in seen if "Drone" in str(event.get("name")) or event.get("name") == "OnItemChange"})
+    pytest.fail(f"the drones {drones} did not come back into the bay: surface distances {distances}, drone events {told}")
 
 def _speeds(motion, which):
     """Median speed (m/s) of the pilot (1) or the target (2) between the snapshots of a fight."""
@@ -1085,7 +1090,7 @@ def _complete_three_rooms(client, ship_id, system_id, ballpark, modules, content
             item_id for item_id, fields in entities.items()
             if _integer(fields["categoryID"]) == 11 and _integer(fields["groupID"]) != 2009
         ], f"room {room} still has living combat NPCs"
-        _recall_drones(client, ballpark, entity, expiry_time)
+        _recall_drones(client, ballpark, entity, ship_id, expiry_time)
         caches = [item_id for item_id, fields in entities.items() if _integer(fields["groupID"]) == 2009]
         assert len(caches) == 1, f"room {room} did not expose its damageable main cache"
         _approach_static_entity(client, ballpark, ship_id, caches[0], expiry_time)

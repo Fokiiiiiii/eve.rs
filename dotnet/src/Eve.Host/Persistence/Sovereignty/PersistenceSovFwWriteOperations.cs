@@ -337,6 +337,10 @@ public sealed class PersistenceSovFwWriteOperations(
                 }
             }
 
+            // A declined request moved no money: a later identical request (after the corporation is funded) starts afresh.
+            if (receipt?["state"]?.ToString() == "declined")
+                receipt = null;
+
             if (receipt is not null &&
                 (!string.Equals(receipt["requestFingerprint"]?.ToString(), fingerprint, StringComparison.Ordinal) ||
                  Positive(Integer(receipt["corporationID"])) != hub.CorporationId ||
@@ -505,8 +509,11 @@ public sealed class PersistenceSovFwWriteOperations(
                     charge["operationKey"]!.ToString()));
             }
 
-            if (receiptCharges.Count > 0 && !await chargeSkyhooksAsync(receiptCharges, call.Cancellation))
+            if (receiptCharges.Count > 0 && !await TryChargeSkyhooksAsync(receiptCharges, call.Cancellation))
+            {
+                await DeclineSkyhookAcquisitionAsync(receiptKey, receipt);
                 return Array.Empty<long>();
+            }
 
             var desired = receipt["desiredSkyhooks"] as JsonObject ?? new JsonObject();
             var cacheRows = (readCacheTable("sovereignty")["skyhooks"] as JsonObject) ??
@@ -552,7 +559,34 @@ public sealed class PersistenceSovFwWriteOperations(
         }
     }
 
-public async Task ReplayPendingSkyhookAcquisitionsAsync(CancellationToken cancellationToken)
+    private async ValueTask<bool> TryChargeSkyhooksAsync(
+        IReadOnlyList<SovSkyhookAcquisitionCharge> charges, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await chargeSkyhooksAsync(charges, cancellationToken);
+        }
+        catch (InsufficientFundsException)
+        {
+            return false;
+        }
+    }
+
+    private async Task DeclineSkyhookAcquisitionAsync(string receiptKey, JsonObject receipt)
+    {
+        var declined = (JsonObject)receipt.DeepClone();
+        declined["state"] = "declined";
+        declined["resolvedAtUnixMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var result = write("sovereignty", $"/skyhookAcquisitionSettlements/{receiptKey}", declined);
+        if (!result.Success)
+            throw new InvalidOperationException($"Could not decline Skyhook acquisition receipt {receiptKey}: {result.ErrorMsg}");
+        await flushTableAsync("sovereignty", CancellationToken.None);
+        var root = await readPersistedTableAsync("sovereignty", CancellationToken.None);
+        if ((root["skyhookAcquisitionSettlements"] as JsonObject)?[receiptKey]?["state"]?.ToString() != "declined")
+            throw new InvalidOperationException($"Skyhook acquisition receipt {receiptKey} decline was not durable.");
+    }
+
+    public async Task ReplayPendingSkyhookAcquisitionsAsync(CancellationToken cancellationToken)
     {
         await writeGate.WaitAsync(cancellationToken);
         try
@@ -676,8 +710,11 @@ public async Task ReplayPendingSkyhookAcquisitionsAsync(CancellationToken cancel
                     continue;
                 }
 
-                if (charges.Count > 0 && !await chargeSkyhooksAsync(charges, cancellationToken))
+                if (charges.Count > 0 && !await TryChargeSkyhooksAsync(charges, cancellationToken))
+                {
+                    await DeclineSkyhookAcquisitionAsync(receiptKey, receipt);
                     continue;
+                }
 
                 var cacheRows = (readCacheTable("sovereignty")["skyhooks"] as JsonObject) ??
                     throw new InvalidOperationException("Skyhook table disappeared during acquisition recovery.");

@@ -13,7 +13,14 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
-    public async Task Sov_mgr_reads_and_skyhook_and_fuel_access_writes_round_trip_through_host_and_postgres()
+    public Task Sov_mgr_reads_and_skyhook_and_fuel_access_writes_round_trip_through_host_and_postgres() =>
+        RunSovMgrRoundTripAsync(insufficientFunds: false);
+
+    [PgFact]
+    public Task Skyhook_acquisition_with_insufficient_funds_is_declined_and_goes_through_when_asked_again_once_funded() =>
+        RunSovMgrRoundTripAsync(insufficientFunds: true);
+
+    private async Task RunSovMgrRoundTripAsync(bool insufficientFunds)
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL is required.");
@@ -124,7 +131,7 @@ public partial class HostServerTests
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
-                await wallets.OpenAsync(connection, transaction, corporationId, 10_000_000m, 0);
+                await wallets.OpenAsync(connection, transaction, corporationId, insufficientFunds ? 1_000m : 10_000_000m, 0);
                 await transaction.CommitAsync();
             }
 
@@ -201,6 +208,35 @@ public partial class HostServerTests
                     session.Set("solarsystemid2", new PyLong(systemId));
                 });
             var (front, open) = await OpenFrontAsync();
+
+            if (insufficientFunds)
+            {
+                var request = new PyList([new PyLong(acquiredSkyhookId)]);
+                Assert.Equal(new PyList([]), await HostRpcAsync(front, open, 1, "sovMgr", "AcquireSkyhooks", request, new PyLong(initialGroupId)));
+                var declined = await store.LoadTableAsync("sovereignty", createIfMissing: false);
+                Assert.Equal("declined", Assert.Single(declined["skyhookAcquisitionSettlements"]!.AsObject()).Value!["state"]!.GetValue<string>());
+                Assert.Equal(corporationId + 1, declined["skyhooks"]![acquiredSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["corporationID"]!.GetValue<long>());
+                Assert.Equal(1_000m, (await wallets.GetAsync(corporationId))!.Isk);
+
+                await using (var connection = await source.OpenConnectionAsync())
+                await using (var transaction = await connection.BeginTransactionAsync())
+                {
+                    await walletTransactions.AdjustAsync(connection, transaction, corporationId, 10_000m, 0, 184,
+                        "Test funding", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), "test-funding");
+                    await transaction.CommitAsync();
+                }
+                // The scheduled replay leaves a declined request alone: no charge is taken behind the corporation's back.
+                await writer.ReplayPendingSkyhookAcquisitionsAsync(CancellationToken.None);
+                Assert.Equal(11_000m, (await wallets.GetAsync(corporationId))!.Isk);
+                // Asked again once funded, the same request goes through.
+                var acquired = Assert.IsType<PyList>(await HostRpcAsync(front, open, 2, "sovMgr", "AcquireSkyhooks", request, new PyLong(initialGroupId)));
+                Assert.Equal(acquiredSkyhookId, Assert.IsType<PyInt>(Assert.Single(acquired.Items)).Value);
+                var afterRetry = await store.LoadTableAsync("sovereignty", createIfMissing: false);
+                Assert.Equal("completed", Assert.Single(afterRetry["skyhookAcquisitionSettlements"]!.AsObject()).Value!["state"]!.GetValue<string>());
+                Assert.Equal(corporationId, afterRetry["skyhooks"]![acquiredSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["corporationID"]!.GetValue<long>());
+                Assert.True((await wallets.GetAsync(corporationId))!.Isk < 11_000m);
+                return;
+            }
 
             var localStructures = Assert.IsType<PyList>(
                 await HostRpcAsync(front, open, 1, "sovMgr", "GetSovStructuresInfoForLocalSolarSystem"));

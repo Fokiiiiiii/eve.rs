@@ -670,7 +670,13 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
         if _destroyed_on_wire(arming_events, target):
             break
     deadline = min(time.monotonic() + 240.0, time.monotonic() + filetime_to_unix(expiry_time) - time.time())
+    # A gun also stops with no error when the capacitor is short at the start of a cycle or the lock is lost (the sim's `Ending::Done`
+    # and `TargetLost`); a pilot locks again and starts it again, so these are kept apart from the guns that ran out of rounds.
+    stopped_guns: set = set()
+    restarts = {"lock": 0, "gun": 0, "refused": 0}
+    events = arming_events
     while time.monotonic() < deadline:
+        stopped_guns |= _guns_stopped_without_error(events, modules["guns"])
         entities, events = _room_snapshot(client, ballpark)
         shot_events.extend(event for event in events if event.get("name") == "OnDamageMessage")
         arming_events.extend(events)
@@ -682,6 +688,32 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
             return
         if _destroyed_on_wire(arming_events, target):
             continue
+        stopped_guns |= _guns_stopped_without_error(events, modules["guns"])
+        if stopped_guns:
+            if target not in [int(value) for value in client.call_bound(dogma, "GetTargets")]:
+                restarts["lock"] += 1
+                try:
+                    client.call_bound(dogma, "AddTarget", target)
+                except packet.MachoError:
+                    restarts["refused"] += 1
+                events = timed_events(client, 1.0)
+                arming_events.extend(events)
+                shot_events.extend(event for event in events if event.get("name") == "OnDamageMessage")
+                continue
+            for gun in sorted(stopped_guns):
+                try:
+                    activation = client.call_bound(dogma, "Activate", gun, "targetAttack", target, 1000)
+                except packet.MachoError:
+                    activation = None
+                if activation == 1:
+                    restarts["gun"] += 1
+                    stopped_guns.discard(gun)
+                else:
+                    restarts["refused"] += 1
+            armed = timed_events(client, 0.5)
+            arming_events.extend(armed)
+            shot_events.extend(event for event in armed if event.get("name") == "OnDamageMessage")
+            events = events + armed
         events_to_check = list(events)
         if pending_activation:
             for gun in sorted(pending_activation):
@@ -746,7 +778,36 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
         if loaded_guns:
             pending_activation.update(loaded_guns)
             continue
-    pytest.fail(f"normal weapons did not destroy Abyssal entity {target} before the combat deadline")
+    hits = [
+        fields for event in shot_events for fields in _dicts(event.get("args"))
+        if fields.get("attackType") == "me" and _integer(fields.get("target")) == target
+    ]
+    pytest.fail(
+        f"normal weapons did not destroy Abyssal entity {target} before the combat deadline: {len(hits)} shots told, "
+        f"{sum(1 for fields in hits if (fields.get('damage') or 0) > 0)} of them hits, guns stopped at the end {sorted(stopped_guns)}, "
+        f"restarts {restarts}, {max(0.0, filetime_to_unix(expiry_time) - time.time()):.0f} s left of the run"
+    )
+
+def _guns_stopped_without_error(events, guns):
+    """The guns the server stopped with no error (`OnGodmaShipEffect` with start and active 0 and no error tuple)."""
+    stopped = set()
+    for event in events:
+        if event.get("name") != "OnGodmaShipEffect":
+            continue
+        effect = undock.args_of(event).get("$tuple", [])
+        if not isinstance(effect, (list, tuple)) or len(effect) < 10:
+            continue
+        gun = undock.number(effect[0])
+        # SDE: effect 10 is targetAttack, the turret's firing effect (its online effect stops for other reasons)
+        if gun not in guns or undock.number(effect[1]) not in (None, 10):
+            continue
+        if effect[3] != 0 or effect[4] != 0:
+            stopped.discard(gun)
+            continue
+        error = effect[9].get("$tuple") if isinstance(effect[9], dict) else None
+        if not isinstance(error, (list, tuple)) or not error:
+            stopped.add(gun)
+    return stopped
 
 def _approach_static_entity(client, ballpark, ship_id, item_id, expiry_time):
     client.call_bound(ballpark, "CmdSetSpeedFraction", 1.0)

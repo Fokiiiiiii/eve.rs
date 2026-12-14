@@ -266,4 +266,6 @@ jobs deliverable without moving corporate output to a different division.
 
 As of 2026-11-13, `GetMaxActivityModifiers` returns the maximum saved system cost index per client activity, with the configured fallback when an activity has no rows. `GetFacilities` includes eligible NPC stations and online deployed Upwell structures in the caller's region. Structure facility locations preserve both client-facing IDs and backing inventory IDs/flags. `GetFacilityTaxes` and `SetFacilityTaxes` read and persist on the authoritative structure record; the write enforces corporation ownership and factory-manager access, then publishes `OnFacilitiesUpdated` after commit. See [deepfix-industry.md](deepfix-industry.md) for source evidence, Host/PostgreSQL coverage and unverified gaps.
 
+Blueprint payloads now project a corporation office's client-facing location separately from its backing inventory folder. The Core service regression passed; a PostgreSQL Host regression for single and owner-list blueprint reads was added but not run in the local environment.
+
 POS assembly arrays remain unsupported because eve.rs has no authoritative persisted array anchor state or array-to-control-tower association in the industry facility model. The graphical client was not run.

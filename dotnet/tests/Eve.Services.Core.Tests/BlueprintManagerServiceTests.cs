@@ -13,7 +13,9 @@ public sealed class BlueprintManagerServiceTests
 
     private static readonly BlueprintRecord Original = new(1_000_000_000_001, 681, Owner, Station, 1529, 4, false, null, 10, 20, 30000142, false, Station);
     private static readonly BlueprintRecord Copy = new(1_000_000_000_002, 681, Owner, Station, 1529, 4, true, 5, 3, 4, 30000142, false, Station);
-    private static readonly BlueprintRecord CorpOwned = new(1_000_000_000_003, 681, Corporation, 1_000_000_000_004, 26, 116, false, null, 0, 0, 30000142, false, Station);
+    private static readonly BlueprintRecord CorpOwned = new(
+        1_000_000_000_003, 681, Corporation, 1_000_000_000_004, 27, 116, false, null, 0, 0, 30000142, false, Station,
+        ClientLocationId: 1_000_000_000_005);
 
     [Fact]
     public async Task The_limit_is_the_reference_number()
@@ -83,6 +85,23 @@ public sealed class BlueprintManagerServiceTests
         Assert.Empty(Assert.IsType<PyList>(other.Items[0]).Items);
     }
 
+    [Fact]
+    public async Task Corporation_office_blueprints_use_the_client_office_location()
+    {
+        var service = Service(corporationRoles: CorporationRoles(1L << 21));
+        var session = Session(Owner);
+        session.Set("corpid", new PyInt(Corporation));
+        session.Set("corprole", new PyLong(Eve.Corporations.CorporationRoles.FactoryManager));
+
+        var result = Assert.IsType<PyTuple>(await service.CallAsync(Call("GetBlueprintDataByOwner", session,
+            new PyLong(Corporation), PyNone.Instance)));
+        var blueprint = Fields(Assert.Single(Assert.IsType<PyList>(result.Items[0]).Items));
+
+        Assert.Equal(InventoryWire.Id(CorpOwned.ClientLocationId!.Value), blueprint["locationID"]);
+        Assert.Equal(new PyInt(27), blueprint["locationTypeID"]);
+        Assert.Equal(InventoryWire.Id(Station), blueprint["facilityID"]);
+    }
+
     [Theory]
     [InlineData(1024L)]
     [InlineData(1L << 50)]
@@ -126,7 +145,7 @@ public sealed class BlueprintManagerServiceTests
             new PyLong(Corporation), new PyLong(Station))));
         var rows = Assert.IsType<PyList>(result.Items[0]).Items;
         if (canQueryHq)
-            Assert.Equal(InventoryWire.Id(CorpOwned.LocationId), Fields(Assert.Single(rows))["locationID"]);
+            Assert.Equal(InventoryWire.Id(CorpOwned.ClientLocationId!.Value), Fields(Assert.Single(rows))["locationID"]);
         else
             Assert.Empty(rows);
     }

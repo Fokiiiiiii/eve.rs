@@ -7,7 +7,7 @@ namespace Eve.Services.Core;
 /// <summary>One blueprint item as the client's blueprint instance is built from it.</summary>
 public sealed record BlueprintRecord(long ItemId, int TypeId, long OwnerId, long LocationId, int LocationTypeId, int Flag, bool IsCopy,
     int? Runs, int MaterialEfficiency, int TimeEfficiency, long SolarSystemId, bool IsImpounded, long? FacilityId = null,
-    long? RelicQuantity = null);
+    long? RelicQuantity = null, long? ClientLocationId = null);
 
 /// <summary>
 /// The client's <c>blueprintManager</c>: the blueprints a character or corporation holds, for the industry windows. The answers are the
@@ -102,7 +102,7 @@ public sealed partial class BlueprintManagerService(
         ("materialEfficiency", new PyInt(blueprint.MaterialEfficiency)),
         ("runs", new PyInt(blueprint.RelicQuantity ?? blueprint.Runs ?? (blueprint.IsCopy ? 0 : -1))),
         ("quantity", new PyInt(blueprint.RelicQuantity ?? (blueprint.IsCopy ? QuantityCopy : QuantitySingletonOriginal))),
-        ("locationID", InventoryWire.Id(blueprint.LocationId)),
+        ("locationID", InventoryWire.Id(blueprint.ClientLocationId ?? blueprint.LocationId)),
         ("locationTypeID", new PyInt(blueprint.LocationTypeId)),
         ("locationFlagID", new PyInt(blueprint.Flag)),
         ("flagID", new PyInt(blueprint.Flag)),

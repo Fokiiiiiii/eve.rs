@@ -551,7 +551,17 @@ public sealed class IndustryFacilityHostFlowTests
         var blueprintId = await inventory.CreateAsync(blueprintConnection, transaction, new NewItem(BlueprintTypeId,
             CorporationId, office.OfficeFolderId, ItemFlags.CorpSAG1, Singleton: true));
         await transaction.CommitAsync();
-        await AssertBlueprintAtFacilityAsync(fixture, blueprintId, CorporationId, rig.Station, office.OfficeFolderId);
+        await AssertBlueprintAtFacilityAsync(fixture, blueprintId, CorporationId, rig.Station, office.OfficeId);
+        var blueprintData = await CallAsync(fixture, "blueprintManager", "GetBlueprintData", new PyLong(blueprintId));
+        Assert.Equal(InventoryWire.Id(office.OfficeId), Field(blueprintData, "locationID"));
+        Assert.Equal(new PyInt(27), Field(blueprintData, "locationTypeID"));
+
+        var listing = Assert.IsType<PyTuple>(await CallAsync(fixture, "blueprintManager", "GetBlueprintDataByOwner",
+            new PyLong(CorporationId), new PyLong(rig.Station)));
+        var listedBlueprint = Assert.Single(Assert.IsType<PyList>(listing.Items[0]).Items,
+            item => Field(item, "itemID") == InventoryWire.Id(blueprintId));
+        Assert.Equal(InventoryWire.Id(office.OfficeId), Field(listedBlueprint, "locationID"));
+        Assert.Equal(new PyInt(27), Field(listedBlueprint, "locationTypeID"));
     }
 
     [PgFact]

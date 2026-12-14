@@ -17,7 +17,9 @@ internal sealed partial class CharacterServicesComposition
         if (item is null) return null;
         var type = await itemTypes.GetAsync(item.TypeId, cancellationToken);
         if (!IsIndustryBlueprint(item, type?.CategoryId)) return null;
-        return ToBlueprintRecord(item, await BlueprintLocationAsync(item.LocationId, cancellationToken), type?.CategoryId);
+        var officeLocations = new BlueprintOfficeLocations(corporationOfficeStore, item.OwnerId);
+        return ToBlueprintRecord(item,
+            await BlueprintLocationAsync(item.LocationId, officeLocations, cancellationToken), type?.CategoryId);
     }
 
 
@@ -25,13 +27,15 @@ internal sealed partial class CharacterServicesComposition
     {
         var records = new List<BlueprintRecord>();
         var locations = new Dictionary<long, BlueprintLocation>();
+        var officeLocations = new BlueprintOfficeLocations(corporationOfficeStore, ownerId);
         foreach (var item in await items.OwnedByAsync(ownerId, cancellationToken))
         {
             var type = await itemTypes.GetAsync(item.TypeId, cancellationToken);
             if (IsIndustryBlueprint(item, type?.CategoryId))
             {
                 if (!locations.TryGetValue(item.LocationId, out var location))
-                    locations[item.LocationId] = location = await BlueprintLocationAsync(item.LocationId, cancellationToken);
+                    locations[item.LocationId] = location = await BlueprintLocationAsync(
+                        item.LocationId, officeLocations, cancellationToken);
                 records.Add(ToBlueprintRecord(item, location, type?.CategoryId));
             }
         }
@@ -54,7 +58,25 @@ internal sealed partial class CharacterServicesComposition
         return result;
     }
 
-    private readonly record struct BlueprintLocation(int TypeId, long SystemId, long? FacilityId);
+    private readonly record struct BlueprintLocation(
+        int TypeId, long SystemId, long? FacilityId, long? ClientLocationId = null);
+
+    private sealed class BlueprintOfficeLocations(CorporationOfficeStore store, long corporationId)
+    {
+        private Task<IReadOnlyList<CorporationOffice>>? offices;
+
+        public async ValueTask<CorporationOffice?> ByFolderIdAsync(long folderId, CancellationToken cancellationToken) =>
+            (await GetOfficesAsync(cancellationToken)).FirstOrDefault(office => office.OfficeFolderId == folderId);
+
+        public async ValueTask<CorporationOffice?> ByOfficeIdAsync(long officeId, CancellationToken cancellationToken) =>
+            (await GetOfficesAsync(cancellationToken)).FirstOrDefault(office => office.OfficeId == officeId);
+
+        private async ValueTask<IReadOnlyList<CorporationOffice>> GetOfficesAsync(CancellationToken cancellationToken)
+        {
+            var officesTask = offices ??= store.ForCorporationAsync(corporationId, cancellationToken);
+            return await officesTask;
+        }
+    }
 
     private static bool IsIndustryBlueprint(Eve.Inventory.Item item, int? category) =>
         category == BlueprintCategoryId ||
@@ -64,9 +86,10 @@ internal sealed partial class CharacterServicesComposition
         new(item.Id, item.TypeId, item.OwnerId, item.LocationId, location.TypeId, item.Flag, item.BlueprintCopy,
             item.BlueprintRuns, item.MaterialEfficiency, item.TimeEfficiency, location.SystemId,
             item.Flag == CorporationOfficeStore.ImpoundedFlag, location.FacilityId,
-            category == IndustryRules.AncientRelicCategoryId ? item.Quantity : null);
+            category == IndustryRules.AncientRelicCategoryId ? item.Quantity : null, location.ClientLocationId);
 
-    private async ValueTask<BlueprintLocation> BlueprintLocationAsync(long locationId, CancellationToken cancellationToken)
+    private async ValueTask<BlueprintLocation> BlueprintLocationAsync(
+        long locationId, BlueprintOfficeLocations officeLocations, CancellationToken cancellationToken)
     {
         var current = locationId;
         var locationType = 0;
@@ -81,8 +104,23 @@ internal sealed partial class CharacterServicesComposition
                 await deployedStore.GetAsync(current, cancellationToken) is { Kind: "starbase_module", ControlTowerId: > 0 } module &&
                 StarbaseAssemblyProfiles.TryGet(module.TypeId, out _))
                 return new(depth == 0 ? module.TypeId : locationType, module.SolarSystemId, current);
+            if (depth == 0 && container is not null)
+                locationType = container.TypeId;
+            var office = container is null
+                ? await officeLocations.ByOfficeIdAsync(current, cancellationToken)
+                : container.TypeId == CorporationOfficeStore.OfficeFolderTypeId
+                    ? await officeLocations.ByFolderIdAsync(container.Id, cancellationToken)
+                    : null;
+            if (office is not null)
+            {
+                if (depth == 0 && stations.Get(office.StationId) is { } officeStation)
+                    return new(IndustryOfficeTypeId, officeStation.SolarSystemId, office.StationId, office.OfficeId);
+                if (depth == 0 && await structureStore.GetAsync(office.StationId, cancellationToken) is
+                    { Snapshot.DestroyedMs: 0 } officeStructure)
+                    return new(officeStructure.TypeId, officeStructure.SolarSystemId, office.StationId, office.StationId);
+                return new(locationType, office.SolarSystemId, office.StationId);
+            }
             if (container is null) break;
-            if (depth == 0) locationType = container.TypeId;
             current = container.LocationId;
         }
         return new(locationType, 0, null);

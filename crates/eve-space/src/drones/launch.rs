@@ -294,6 +294,26 @@ impl Scene {
         out
     }
 
+    /// A drone out of reach stops what it is doing and heads straight for its controller at full speed, to be scooped once it is in reach.
+    /// It does not circle the controller as a drone going home does: a fast drone circling at its orbit distance settles wider
+    /// than the reach it is scooped at, and is never taken in.
+    fn go_to_bay(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        let Some(controller_ship) = self
+            .pilots
+            .get(&session)
+            .and_then(|pilot| pilot.ship.npc.as_ref())
+            .and_then(|npc| npc.drone.as_ref())
+            .map(|link| link.controller_ship_id)
+        else {
+            return Vec::new();
+        };
+        let mut out = self.stop_remote(session, now);
+        out.extend(self.follow(session, controller_ship, 0.0, now));
+        self.set_activity(session, DEPARTING);
+        out.extend(self.told_state(session));
+        out
+    }
+
     /// A pilot gives its drones an order at the current 20 km base control range.
     pub fn drone_command(
         &mut self,
@@ -461,7 +481,12 @@ impl Scene {
                         ai.task = Task::Bay;
                         ai.follow = None;
                     }
-                    out.extend(self.go_home(session, DEPARTING, now));
+                    // one already in reach is taken in where it is; one further out flies straight in
+                    if self.apart(session, controller).is_some_and(|gap| gap <= SCOOP_DISTANCE) {
+                        out.extend(self.go_home(session, DEPARTING, now));
+                    } else {
+                        out.extend(self.go_to_bay(session, now));
+                    }
                 }
                 DroneCommand::Reconnect => {
                     let Some(controller_ship) =

@@ -385,6 +385,34 @@ fn a_drone_brought_to_the_bay_is_scooped_once_it_is_near_and_the_host_is_told() 
 }
 
 #[test]
+fn a_fast_drone_brought_to_the_bay_flies_into_reach_and_is_scooped() {
+    // a drone this fast circling its controller at 700 m settles wider than the 2,500 m it is scooped at
+    let mut scene = scene_with_a_player();
+    let mut drone = hobgoblin();
+    drone.max_velocity = 3_500.0;
+    let flight = DroneFlight {
+        weapon: Some(laser()),
+        graphic_id: 1_099,
+        orbit_distance: 700.0,
+        attack_range: 2_800.0,
+        cruise_fraction: 660.0 / 3_500.0,
+        work: DroneWorkProfile::default(),
+        effect: None,
+    };
+    scene.launch_drone(PLAYER, drone, flight, LATER).unwrap();
+    scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnHome, LATER);
+    let session = scene.session_of(DRONE_SHIP).unwrap();
+    let sent = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnBay, LATER + 20 * SECOND);
+    assert!(names_of(&sent).contains(&"FollowBall".to_string()), "{sent:?}");
+    let told = run(&mut scene, LATER + 20 * SECOND, 20);
+    assert!(
+        told.iter().any(|o| matches!(o, Out::DroneScooped { drone_id, .. } if *drone_id == DRONE_SHIP)),
+        "the drone stayed {:?} m off its controller",
+        scene.apart(session, PLAYER)
+    );
+}
+
+#[test]
 fn an_order_to_a_ship_that_is_not_a_drone_of_the_pilot_is_refused_for_that_ship_alone() {
     let (mut scene, _, _) = launched();
     let place = place_near(&mut scene, 1_500.0);

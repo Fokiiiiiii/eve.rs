@@ -720,9 +720,16 @@ public sealed partial class CorporationStore
         return await command.ExecuteScalarAsync(token) is null ? ticker : null;
     }
 
+    private static void ValidateTaxRates(decimal taxRate,decimal loyaltyPointTaxRate)
+    {
+        if (taxRate is < 0m or > 1m || loyaltyPointTaxRate is < 0m or > 1m)
+            throw new CorporationError("CORPORATION_TAX_RATE_INVALID");
+    }
+
     public async Task<Corporation> CreateAsync(long founder,NewCorporation request,string operationKey,CancellationToken token = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationKey);
+        ValidateTaxRates(request.TaxRate,request.LoyaltyPointTaxRate);
         var name = request.Name.Normalize(NormalizationForm.FormC).Trim();
         var ticker = request.Ticker.Normalize(NormalizationForm.FormC).Trim();
         if (name.Length == 0) throw new CorporationError("CORPORATION_NAME_REQUIRED");
@@ -818,10 +825,13 @@ public sealed partial class CorporationStore
             await writeMemberAffiliation(connection,tx,character.Id,corporation,token);
     }
 
-    public Task UpdateCorporationAsync(long actor,long corporation,string description,string url,decimal taxRate,decimal loyaltyPointTaxRate,bool applicationsEnabled,CancellationToken token = default) =>
-        WriteAsync(async (connection,tx) =>
+    /// Returns the corporation as it was before the update.
+    public Task<Corporation> UpdateCorporationAsync(long actor,long corporation,string description,string url,decimal taxRate,decimal loyaltyPointTaxRate,bool applicationsEnabled,CancellationToken token = default)
+    {
+        ValidateTaxRates(taxRate,loyaltyPointTaxRate);
+        return WriteAsync(async (connection,tx) =>
         {
-            await RequireRoleAsync(connection,tx,corporation,actor,CorporationRoles.Director,token);
+            var before = await RequireRoleAsync(connection,tx,corporation,actor,CorporationRoles.Director,token);
             await using var update = Command(connection,tx,$"""
                 UPDATE {_schema}.corporations
                 SET description=$2,url=$3,tax_rate=$4,lp_tax_rate=$5,
@@ -829,8 +839,9 @@ public sealed partial class CorporationStore
                 WHERE id=$1
                 """,corporation,description,url,taxRate,loyaltyPointTaxRate,applicationsEnabled);
             await update.ExecuteNonQueryAsync(token);
-            return 0;
+            return before;
         },token);
+    }
 
     public Task<(int PreviousLimit,int NewLimit)> UpdateMemberLimitAsync(long actor,long corporation,CancellationToken token = default) =>
         WriteAsync(async (connection,tx) =>
@@ -851,13 +862,14 @@ public sealed partial class CorporationStore
             return (corp.MemberLimit,memberLimit);
         },token);
 
-    public Task UpdateSettingsAsync(long actor,long corporation,string jsonPatch,CancellationToken token = default) =>
+    /// Returns the corporation as it was before the update.
+    public Task<Corporation> UpdateSettingsAsync(long actor,long corporation,string jsonPatch,CancellationToken token = default) =>
         WriteAsync(async (connection,tx) =>
         {
-            await RequireRoleAsync(connection,tx,corporation,actor,CorporationRoles.Director,token);
+            var before = await RequireRoleAsync(connection,tx,corporation,actor,CorporationRoles.Director,token);
             await using var update = Command(connection,tx,$"UPDATE {_schema}.corporations SET settings=settings || $2::jsonb WHERE id=$1",corporation,jsonPatch);
             await update.ExecuteNonQueryAsync(token);
-            return 0;
+            return before;
         },token);
 
     public Task UpdateAggressionSettingsAsync(long actor,long corporation,string jsonPatch,bool friendlyFire,CancellationToken token = default) =>

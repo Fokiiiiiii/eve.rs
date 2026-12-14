@@ -156,7 +156,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         IReadOnlyList<CorporationShareholding> holdings;
         if (corporation.Id == corporationId)
         {
-            if (!await CanAdminister(call)) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            if (!await CanReadShares(call)) throw new CorporationError("CORPORATION_ACCESS_DENIED");
             holdings = await store.ShareholdersAsync(corporationId,call.Cancellation);
         }
         else
@@ -177,7 +177,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         if (call.Args.Count > 0 && Number(call.Arg(0)) == 1)
         {
             if (await Current(call) is not { IsNpc:false,Deleted:false } corporation ||
-                !await CanAdminister(call))
+                !await CanReadShares(call))
                 throw new CorporationError("CORPORATION_ACCESS_DENIED");
             ownerId = corporation.Id;
             corporationFilter = null;
@@ -432,6 +432,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             criteria.Add((offset == 0 || values[0] is PyNone ? null : Number(values[0]),
                 Text(values[offset]),operation,value));
         }
+        if (criteria.Count == 0)
+            return new PyList([]);
 
         var members = await store.MembersAsync(corporation.Id,call.Cancellation);
         var includeImplied = Truth(call.Arg(1));
@@ -1082,9 +1084,23 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     {
         if (call.Session.CharacterId is not { } actor || await Current(call) is not { } corp)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        await store.UpdateCorporationAsync(actor,corp.Id,Text(call.Arg(0)),Text(call.Arg(1)),DecimalValue(call.Arg(2)),
+        var before = await store.UpdateCorporationAsync(actor,corp.Id,Text(call.Arg(0)),Text(call.Arg(1)),DecimalValue(call.Arg(2)),
             DecimalValue(call.Arg(4)),Truth(call.Arg(3)),call.Cancellation);
+        await NotifyCorporationRowChangedAsync(call,before,
+            ["description","url","taxRate","loyaltyPointTaxRate","applicationsEnabled","isRecruiting"]);
         return PyNone.Instance;
+    }
+
+    /// The client caches the corporation row and refreshes it only from OnCorporationChanged.
+    private async Task NotifyCorporationRowChangedAsync(ServiceCall call,Corporation before,string[] columns)
+    {
+        if (characterSessions is null || await store.GetAsync(before.Id,call.Cancellation) is not { } after) return;
+        var previous = CorporationWire.Fields(before,0).ToDictionary(field => field.Key,field => field.Value);
+        var changes = CorporationWire.Fields(after,0)
+            .Where(field => columns.Contains(field.Key) && previous.TryGetValue(field.Key,out var old) && !old.Equals(field.Value))
+            .Select(field => new KeyValuePair<PyValue,PyValue>(new PyStr(field.Key),new PyList([previous[field.Key],field.Value])))
+            .ToList();
+        CorporationNotificationAdapter.CorporationChanged(characterSessions,call,before.Id,new PyDict(changes));
     }
 
     [Method("UpdateLogo")]
@@ -1098,7 +1114,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             ["color1"] = PositiveId(call.Arg(3)),["color2"] = PositiveId(call.Arg(4)),["color3"] = PositiveId(call.Arg(5)),
             ["typeface"] = PositiveId(call.Arg(6))
         };
-        await store.UpdateSettingsAsync(actor,corp.Id,System.Text.Json.JsonSerializer.Serialize(patch),call.Cancellation);
+        var before = await store.UpdateSettingsAsync(actor,corp.Id,System.Text.Json.JsonSerializer.Serialize(patch),call.Cancellation);
+        await NotifyCorporationRowChangedAsync(call,before,["shape1","shape2","shape3","color1","color2","color3","typeface"]);
         return PyNone.Instance;
     }
 
@@ -1112,13 +1129,14 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             if (call.Arg(i) is not PyNone) names[(i+1).ToString(System.Globalization.CultureInfo.InvariantCulture)] = Text(call.Arg(i));
         var before = await store.UpdateDivisionNamesAsync(actor,corp.Id,System.Text.Json.JsonSerializer.Serialize(names),call.Cancellation);
         var changes = new List<KeyValuePair<PyValue,PyValue>>();
-        for (var i = 1; i <= 7; i++)
+        // Names 1-7 are the hangar divisions, 8-14 the wallet divisions (columns walletDivision1-7).
+        for (var i = 1; i <= 14; i++)
         {
             if (!names.TryGetValue(i.ToString(System.Globalization.CultureInfo.InvariantCulture),out var name)) continue;
             var old = CorporationWire.Division(before,i);
             var updated = new PyStr(name);
             if (!old.Equals(updated))
-                changes.Add(new(new PyStr($"division{i}"),new PyList([old,updated])));
+                changes.Add(new(new PyStr(i <= 7 ? $"division{i}" : $"walletDivision{i-7}"),new PyList([old,updated])));
         }
         CorporationNotificationAdapter.CorporationChanged(characterSessions,call,corp.Id,new PyDict(changes));
         return PyNone.Instance;
@@ -1457,14 +1475,21 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         ("rolesAtOther",m.Masks.AtOther),("grantableRolesAtOther",m.Masks.GrantableOther),
     ];
 
-    private async Task<bool> CanAdminister(ServiceCall call)
+    private Task<bool> CanAdminister(ServiceCall call) => CanAdminister(call,0);
+
+    /// The corporation shares panels are shown to Accountants and Junior Accountants as well as to the CEO and Directors.
+    private Task<bool> CanReadShares(ServiceCall call) =>
+        CanAdminister(call,CorporationRoles.Accountant | CorporationRoles.JuniorAccountant);
+
+    private async Task<bool> CanAdminister(ServiceCall call,long alsoAllowed)
     {
         if (call.Session.CharacterId is not { } actor || await characters.GetAsync(actor,call.Cancellation) is not { } character ||
             await store.GetAsync(character.CorporationId,call.Cancellation) is not { IsNpc: false,Deleted: false } corp ||
             await store.MemberAsync(actor,call.Cancellation) is not { } member || member.CorporationId != corp.Id)
             return false;
         if (corp.CeoId == actor && !corp.CeoRolesSuspended) return true;
-        return (CorporationRoles.Session(corp,member,character.StationId,await store.TitlesAsync(corp.Id,call.Cancellation)).AtAll & CorporationRoles.Director) != 0;
+        return (CorporationRoles.Session(corp,member,character.StationId,await store.TitlesAsync(corp.Id,call.Cancellation)).AtAll &
+            (CorporationRoles.Director | alsoAllowed)) != 0;
     }
 
     private static long StarterCorporation(Eve.Characters.Character character) =>

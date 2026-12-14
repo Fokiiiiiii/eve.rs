@@ -834,20 +834,28 @@ def _launch_drones(client, system_id, ship_id):
     timed_events(client, 3.0)
 
 def _recall_drones(client, ballpark, entity, ship_id, expiry_time):
-    """Every drone of the pilot back in the bay before the cache and the gate (one left in space would stay behind in the pocket). The
-    ship stops first: a drone is taken in only once it is close to the ship, and the ship still flies on after the last rat."""
+    """Every drone of the pilot back in the bay before the cache and the gate (one left in space would stay behind in the pocket). A drone
+    is taken in once it is within 2,500 m of the ship, but at full speed a fast drone circles the ship a little wider than that (about
+    2,580 m from a Thorax, the sim's orbit of a drone with the pilot's skills), so the ship stops and then goes at the nearest drone, as a
+    pilot does to scoop drones that hang just outside reach."""
     client.call_bound(ballpark, "CmdStop")
     deadline = min(time.monotonic() + 90.0, time.monotonic() + filetime_to_unix(expiry_time) - time.time())
     ordered_at = None
+    chasing = None
     seen = []
     while time.monotonic() < deadline:
         entities, events = _room_snapshot(client, ballpark)
         drones = _drones_in_space(entities)
         if not drones:
+            client.call_bound(ballpark, "CmdStop")
             return
         if ordered_at is None or time.monotonic() - ordered_at > 20.0:
             client.call_bound(entity, "CmdReturnBay", m.List(drones))
             ordered_at = time.monotonic()
+        elif time.monotonic() - ordered_at > 6.0 and chasing not in drones:
+            chasing = min(drones, key=lambda drone: ball_separation(events, ship_id, drone)["surface_m"])
+            client.call_bound(ballpark, "CmdSetSpeedFraction", 1.0)
+            client.call_bound(ballpark, "CmdFollowBall", chasing, 0)
         seen += events + timed_events(client, 2.0)
     distances = {drone: round(ball_separation(events, ship_id, drone)["surface_m"]) for drone in drones}
     told = sorted({event.get("name") for event in seen if "Drone" in str(event.get("name")) or event.get("name") == "OnItemChange"})

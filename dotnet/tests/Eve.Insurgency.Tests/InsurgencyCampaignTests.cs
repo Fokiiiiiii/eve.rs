@@ -32,7 +32,7 @@ public sealed class InsurgencyCampaignTests
     {
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        var outcome = await rig.Campaigns.ScorePointAsync(connection, transaction, campaignId, side, system);
+        var outcome = await rig.Campaigns.ScorePointAsync(connection, transaction, campaignId, side, system, static _ => { });
         await transaction.CommitAsync();
         return outcome;
     }
@@ -120,10 +120,10 @@ public sealed class InsurgencyCampaignTests
         // reaching the count exposes the FOB: the campaign is still active, and it is the destruction that ends it
         Assert.Equal(CampaignStates.Active, (await rig.Get(campaign.CampaignId))!.State);
 
-        Assert.True(await rig.Commit((c, t) => rig.Campaigns.FobDestroyedAsync(c, t, campaign.StructureId)));
+        Assert.True(await rig.Commit((c, t) => rig.Campaigns.FobDestroyedAsync(c, t, campaign.StructureId, static _ => { })));
         Assert.Equal(CampaignStates.AntipirateWin, (await rig.Get(campaign.CampaignId))!.State);
         Assert.Equal((0, 1), await rig.Commit((c, t) => rig.Store.AmbitionAsync(c, t, 8)));
-        Assert.False(await rig.Commit((c, t) => rig.Campaigns.FobDestroyedAsync(c, t, campaign.StructureId)));
+        Assert.False(await rig.Commit((c, t) => rig.Campaigns.FobDestroyedAsync(c, t, campaign.StructureId, static _ => { })));
     }
 
     [PgFact]
@@ -137,7 +137,7 @@ public sealed class InsurgencyCampaignTests
         // Let the deadline pass without running its durable job, then let the FOB event acquire the campaign row first.
         rig.Now = maximumEnd + 1;
         Assert.False(await rig.Commit((connection, transaction) =>
-            rig.Campaigns.FobDestroyedAsync(connection, transaction, campaign.StructureId)));
+            rig.Campaigns.FobDestroyedAsync(connection, transaction, campaign.StructureId, static _ => { })));
 
         var ended = await rig.Get(campaign.CampaignId);
         Assert.Equal(CampaignStates.NoWinner, ended!.State);
@@ -161,7 +161,7 @@ public sealed class InsurgencyCampaignTests
         {
             await start.Task;
             return await rig.Commit((connection, transaction) =>
-                rig.Campaigns.FobDestroyedAsync(connection, transaction, campaign.StructureId));
+                rig.Campaigns.FobDestroyedAsync(connection, transaction, campaign.StructureId, static _ => { }));
         });
         var deadline = Task.Run(async () =>
         {

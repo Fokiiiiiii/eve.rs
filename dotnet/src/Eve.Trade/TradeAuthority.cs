@@ -388,11 +388,14 @@ public sealed class TradeAuthority
         {
             return await OfferTransactionAsync(tradeId, characterId, manifestMoney, manifestItems, cancellationToken);
         }
-        catch (InsufficientFundsException)
+        catch (Exception error) when (error is InsufficientFundsException or MoneyLimitException)
         {
             // the transaction above rolled back: clear the acceptances and report the refusal with the trade as it stands
             var change = await ClearAcceptanceChangeAsync(tradeId, cancellationToken);
-            return new TradeOfferResult(TradeOfferOutcome.Refused, change, "One pilot no longer has enough ISK to complete the trade.");
+            var reason = error is MoneyLimitException
+                ? "The receiving pilot's wallet cannot hold that much ISK to complete the trade."
+                : "One pilot no longer has enough ISK to complete the trade.";
+            return new TradeOfferResult(TradeOfferOutcome.Refused, change, reason);
         }
     }
 

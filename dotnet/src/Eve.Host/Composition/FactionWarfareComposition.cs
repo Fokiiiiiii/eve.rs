@@ -254,7 +254,7 @@ internal sealed partial class CharacterServicesComposition
         foundations.Events.Subscribe("factionwarfare.complex-capture", [FwComplexDirector.CaptureStateTopic],
             (context, cancellation) => NotifyComplexCaptureAsync(sites, captureTypes, context.Event.Payload<FwComplexCaptureState>()!, cancellation));
         var complexes = new FwComplexDirector(factionWarfareStore, foundations.Scheduler, foundations.Events, sites,
-            new FwLoyaltyRewards(() => loyaltyPoints, MemberLpTermsAsync));
+            new FwLoyaltyRewards(() => loyaltyPoints, MemberLpTermsAsync), loyaltyPoints);
         await complexes.AttachAsync();
         foundations.Events.Subscribe("factionwarfare.complex-notices", [FwComplexDirector.ResolvedTopic],
             (context, cancellation) =>
@@ -370,11 +370,11 @@ internal sealed partial class CharacterServicesComposition
     /// </summary>
     private sealed class FwLoyaltyRewards(Func<LoyaltyPointStore> loyalty, Func<long, CancellationToken, ValueTask<(long CorporationId, decimal TaxRate)>> termsOf) : IFwRewards
     {
-        public async Task CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
+        public async Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
             CancellationToken cancellationToken)
         {
             var (corporationId, taxRate) = await termsOf(characterId, cancellationToken);
-            await loyalty().CreditMemberAsync(connection, transaction, characterId, corporationId, taxRate, issuerCorpId, amount, "factionwarfare_battlefield", reference,
+            return await loyalty().CreditMemberAsync(connection, transaction, characterId, corporationId, taxRate, issuerCorpId, amount, "factionwarfare_battlefield", reference,
                 cancellationToken);
         }
     }

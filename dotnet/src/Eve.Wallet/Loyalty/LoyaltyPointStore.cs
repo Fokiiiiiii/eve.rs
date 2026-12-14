@@ -166,13 +166,20 @@ public sealed class LoyaltyPointStore
     {
         if (amount <= 0) throw new ArgumentOutOfRangeException(nameof(amount), "a credit is positive");
         var tax = LoyaltyTax.TaxOf(amount, corporationTaxRate, corporationId);
+        var changes = new List<LoyaltyPointChange>(2);
         if (amount - tax > 0)
-            await ApplyAsync(connection, transaction, new LoyaltyHolder(LoyaltyHolderKind.Character, characterId), issuerCorpId, amount - tax, reason,
-                reference + ":member", cancellationToken);
+        {
+            if (await ApplyAsync(connection, transaction, new LoyaltyHolder(LoyaltyHolderKind.Character, characterId), issuerCorpId, amount - tax, reason,
+                    reference + ":member", cancellationToken) is { } memberChange)
+                changes.Add(memberChange);
+        }
         if (tax > 0)
-            await ApplyAsync(connection, transaction, new LoyaltyHolder(LoyaltyHolderKind.Corporation, corporationId), issuerCorpId, tax, reason,
-                reference + ":corporation", cancellationToken);
-        return new LoyaltyMemberCredit(amount - tax, tax);
+        {
+            if (await ApplyAsync(connection, transaction, new LoyaltyHolder(LoyaltyHolderKind.Corporation, corporationId), issuerCorpId, tax, reason,
+                    reference + ":corporation", cancellationToken) is { } corporationChange)
+                changes.Add(corporationChange);
+        }
+        return new LoyaltyMemberCredit(amount - tax, tax, changes.ToArray());
     }
 
     public async Task<LoyaltyPointChange?> ApplyAndCommitAsync(

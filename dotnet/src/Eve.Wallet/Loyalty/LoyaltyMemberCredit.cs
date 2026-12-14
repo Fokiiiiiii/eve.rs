@@ -1,7 +1,7 @@
 namespace Eve.Wallet;
 
 /// <summary>What a member credit gave each side: the member's share and the corporation's loyalty point tax.</summary>
-public sealed record LoyaltyMemberCredit(long MemberAmount, long CorporationTax);
+public sealed record LoyaltyMemberCredit(long MemberAmount, long CorporationTax, IReadOnlyList<LoyaltyPointChange> Changes);
 
 /// <summary>The corporation loyalty point tax of a credit (the Viridian expansion notes: corporation tax on member LP from factional warfare, incursions and missions).</summary>
 public static class LoyaltyTax

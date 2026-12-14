@@ -263,7 +263,7 @@ public partial class HostServerTests
     {
         public static NoopFwRewards Instance { get; } = new();
 
-        public Task CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
-            CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
+            CancellationToken cancellationToken) => Task.FromResult(new LoyaltyMemberCredit(amount, 0, []));
     }
 }

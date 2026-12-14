@@ -171,6 +171,37 @@ public class LoyaltyPointStoreTests
     }
 
     [PgFact]
+    public async Task A_member_credit_returns_both_applied_changes_for_announcement_after_commit()
+    {
+        await using var rig = await LoyaltyRig.CreateAsync();
+        var store = rig.Store();
+        var corporation = new LoyaltyHolder(LoyaltyHolderKind.Corporation, 98000001);
+        var announced = new List<LoyaltyPointChange>();
+        store.BalanceCommitted += announced.Add;
+
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var credit = await store.CreditMemberAsync(connection, transaction, Pilot.Id, corporation.Id, 0.2m, IssuerA, 100,
+            "factionwarfare_battlefield", "battlefield:1:pilot:1");
+
+        Assert.Equal(80, credit.MemberAmount);
+        Assert.Equal(20, credit.CorporationTax);
+        Assert.Equal(
+            [
+                new LoyaltyPointChange(Pilot, IssuerA, 0, 80, "factionwarfare_battlefield"),
+                new LoyaltyPointChange(corporation, IssuerA, 0, 20, "factionwarfare_battlefield"),
+            ],
+            credit.Changes);
+        Assert.Empty(announced);
+
+        await transaction.CommitAsync();
+        foreach (var change in credit.Changes)
+            store.AnnounceCommitted(change);
+
+        Assert.Equal(credit.Changes, announced);
+    }
+
+    [PgFact]
     public async Task Corporation_balances_are_separate_from_the_character_and_survive_a_restart()
     {
         await using var rig = await LoyaltyRig.CreateAsync();

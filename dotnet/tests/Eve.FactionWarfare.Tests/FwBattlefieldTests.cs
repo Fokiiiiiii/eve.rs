@@ -1,3 +1,4 @@
+using Eve.Wallet;
 using Npgsql;
 
 namespace Eve.FactionWarfare.Tests;
@@ -181,7 +182,7 @@ public sealed class FwBattlefieldTickerTests
         rig.Now += 10_000;
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        var (_, wins) = await FwBattlefieldTicker.TickAsync(rig.Store, sites, rewards, connection, transaction, rig.Now, CancellationToken.None);
+        var (_, wins, _) = await FwBattlefieldTicker.TickAsync(rig.Store, sites, rewards, connection, transaction, rig.Now, CancellationToken.None);
         await transaction.CommitAsync();
         return wins;
     }
@@ -230,11 +231,11 @@ public sealed class FwBattlefieldTickerTests
     {
         public List<(long CharacterId, long Issuer, long Amount, string Reference)> Credits { get; } = [];
 
-        public Task CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
+        public Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
             CancellationToken cancellationToken)
         {
             Credits.Add((characterId, issuerCorpId, amount, reference));
-            return Task.CompletedTask;
+            return Task.FromResult(new LoyaltyMemberCredit(amount, 0, []));
         }
     }
 }

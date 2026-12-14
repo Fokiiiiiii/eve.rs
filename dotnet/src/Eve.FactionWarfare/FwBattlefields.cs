@@ -1,3 +1,4 @@
+using Eve.Wallet;
 using Npgsql;
 
 namespace Eve.FactionWarfare;
@@ -125,7 +126,7 @@ public sealed record FwBattlefieldWon(long BattlefieldId, long SolarSystemId, lo
 /// <summary>Pays the loyalty points of a battlefield in the caller's transaction (the host credits them through the loyalty store, with the corporation tax).</summary>
 public interface IFwRewards
 {
-    Task CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
+    Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
         CancellationToken cancellationToken);
 }
 
@@ -136,7 +137,7 @@ public interface IFwRewards
 /// </summary>
 public static class FwBattlefieldTicker
 {
-    public static async Task<(IReadOnlyList<FwBattlefieldState> States, IReadOnlyList<FwBattlefieldWon> Wins)> TickAsync(FwStore store, IFwComplexSites sites,
+    public static async Task<(IReadOnlyList<FwBattlefieldState> States, IReadOnlyList<FwBattlefieldWon> Wins, IReadOnlyList<LoyaltyPointChange> LoyaltyChanges)> TickAsync(FwStore store, IFwComplexSites sites,
         IFwRewards rewards, NpgsqlConnection connection, NpgsqlTransaction transaction, long nowMs, CancellationToken cancellationToken)
     {
         var systems = await store.SystemsAsync(connection, transaction, cancellationToken);
@@ -152,6 +153,7 @@ public static class FwBattlefieldTicker
 
         var states = new List<FwBattlefieldState>();
         var wins = new List<FwBattlefieldWon>();
+        var loyaltyChanges = new List<LoyaltyPointChange>();
         foreach (var open0 in open.OrderBy(battlefield => battlefield.BattlefieldId))
         {
             var battlefield = open0;
@@ -220,8 +222,11 @@ public static class FwBattlefieldTicker
             var winners = await store.BattlefieldPilotsAsync(connection, transaction, id, winner, cancellationToken);
             var recipients = FwBattlefields.LpRecipients(winners.Select(pilot => pilot.CharacterId));
             foreach (long characterId in recipients)
-                await rewards.CreditLpAsync(connection, transaction, characterId, FwFactions.MilitiaCorporationOf(winner), FwBattlefields.LpEach,
+            {
+                var credit = await rewards.CreditLpAsync(connection, transaction, characterId, FwFactions.MilitiaCorporationOf(winner), FwBattlefields.LpEach,
                     $"factionwarfare:battlefield:{id}:{characterId}", cancellationToken);
+                loyaltyChanges.AddRange(credit.Changes);
+            }
             long share = winners.Count == 0 ? 0 : Math.Abs(victoryPoints) / winners.Count;
             if (share > 0)
             {
@@ -240,7 +245,7 @@ public static class FwBattlefieldTicker
             wins.Add(new FwBattlefieldWon(id, battlefield.SolarSystemId, scoreboard, winner, victoryPoints, attackerPoints, recipients.Count,
                 previousAttackerPoints, attacker, occupier));
         }
-        return (states, wins);
+        return (states, wins, loyaltyChanges);
     }
 
     private static async Task<bool> SpawnAllowedAsync(FwStore store, NpgsqlConnection connection, NpgsqlTransaction transaction, long nowMs,

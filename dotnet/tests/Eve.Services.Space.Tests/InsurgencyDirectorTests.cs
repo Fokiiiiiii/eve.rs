@@ -155,6 +155,8 @@ public sealed class InsurgencyDirectorTests
     public async Task A_pirate_win_pays_each_contributor_the_victory_points_and_ends_the_other_sites()
     {
         await using var rig = await InsurgencyRig.CreateAsync();
+        var announced = new List<LoyaltyPointChange>();
+        rig.Loyalty.BalanceCommitted += announced.Add;
         await rig.RunDueAsync();
         rig.Advance(Forecast + TimeSpan.FromMinutes(1));
         await rig.RunDueAsync();
@@ -174,6 +176,10 @@ public sealed class InsurgencyDirectorTests
         var balance = Assert.Single(await rig.Loyalty.ReadAsync(new LoyaltyHolder(LoyaltyHolderKind.Character, Contributor)));
         Assert.Equal(Ins.InsurgencyRules.VictoryLp, balance.Amount);
         Assert.Equal(InsurgencyWarzoneCorporation(campaign.WarzoneId), balance.IssuerCorpId);
+        Assert.Equal(
+            [new LoyaltyPointChange(new LoyaltyHolder(LoyaltyHolderKind.Character, Contributor), balance.IssuerCorpId, 0,
+                Ins.InsurgencyRules.VictoryLp, "insurgency_victory")],
+            announced);
         // the sites that were still running when the pirates won are abandoned (a site that completed in time is finished)
         foreach (var site in mine)
             Assert.NotEqual("active", (await rig.Content.GetAsync(site.Instance))!.State);
@@ -302,7 +308,7 @@ public sealed class InsurgencyDirectorTests
         {
             await using var connection = await _source.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
-            await Campaigns.ScorePointAsync(connection, transaction, campaignId, side, system);
+            await Campaigns.ScorePointAsync(connection, transaction, campaignId, side, system, static _ => { });
             await transaction.CommitAsync();
             await RunDueAsync();
         }

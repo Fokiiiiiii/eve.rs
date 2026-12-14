@@ -87,7 +87,8 @@ public sealed class InsurgencyCampaigns
     /// A system scores a point for a side. The timers are run to now first, so a point never lands on a campaign whose deadline has passed. Accepted points are
     /// stored, announced, and may win the campaign (the ambition of both sides is then updated in the same transaction).
     /// </summary>
-    public async Task<ScoreOutcome> ScorePointAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long campaignId, Side side, long solarSystemId, CancellationToken cancellationToken = default)
+    public async Task<ScoreOutcome> ScorePointAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long campaignId, Side side, long solarSystemId,
+        Action<Func<CancellationToken, Task>> afterCommit, CancellationToken cancellationToken = default)
     {
         var current = await _store.GetAsync(connection, transaction, campaignId, true, cancellationToken);
         if (current is null)
@@ -111,7 +112,7 @@ public sealed class InsurgencyCampaigns
         }
         if (step.Transitions.Count > 0 || outcome == ScoreOutcome.Scored)
             await _store.UpdateAsync(connection, transaction, step.Campaign, cancellationToken);
-        await ApplyTransitionsAsync(connection, transaction, step, cancellationToken);
+        await ApplyTransitionsAsync(connection, transaction, step, cancellationToken, afterCommit);
         if (outcome == ScoreOutcome.Scored)
             await _events.PublishInTransactionAsync(connection, transaction, PointScoredTopic,
                 new PointScored(campaignId, side, solarSystemId, step.Campaign), KeyOf(campaignId), cancellationToken);
@@ -126,7 +127,8 @@ public sealed class InsurgencyCampaigns
     /// The FOB of a campaign was destroyed (the structure timeline announced it): an active campaign of that FOB ends in the empire's win. Returns false
     /// when no active campaign has the FOB.
     /// </summary>
-    public async Task<bool> FobDestroyedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken = default)
+    public async Task<bool> FobDestroyedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
+        Action<Func<CancellationToken, Task>> afterCommit, CancellationToken cancellationToken = default)
     {
         var open = (await _store.OpenAsync(connection, transaction, cancellationToken)).FirstOrDefault(c => c.StructureId == structureId);
         if (open is null)
@@ -141,7 +143,7 @@ public sealed class InsurgencyCampaigns
         if (step.Transitions.Count == 0)
             return false;
         await _store.UpdateAsync(connection, transaction, step.Campaign, cancellationToken);
-        await ApplyTransitionsAsync(connection, transaction, step, cancellationToken);
+        await ApplyTransitionsAsync(connection, transaction, step, cancellationToken, afterCommit);
         await ScheduleAsync(connection, transaction, step.Campaign, cancellationToken);
         return destroyed.Accepted;
     }
@@ -164,7 +166,7 @@ public sealed class InsurgencyCampaigns
         var step = CampaignMachine.Advance(current, job.NowMs);
         if (step.Transitions.Count > 0)
             await _store.UpdateAsync(job.Connection, job.Transaction, step.Campaign, cancellationToken);
-        await ApplyTransitionsAsync(job.Connection, job.Transaction, step, cancellationToken);
+        await ApplyTransitionsAsync(job.Connection, job.Transaction, step, cancellationToken, job.AfterCommit);
         if (step.Campaign.State != CampaignStates.Terminal)
             job.RunAgainAt(step.Campaign.StateExpiresMs);
     }
@@ -173,10 +175,12 @@ public sealed class InsurgencyCampaigns
     /// Announces each transition (after the commit, through the outbox). A win also changes the ambition of both sides in the same transaction: the winner
     /// gains a level, the loser gives one back.
     /// </summary>
-    private async Task ApplyTransitionsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, MachineStep step, CancellationToken cancellationToken)
+    private async Task ApplyTransitionsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, MachineStep step, CancellationToken cancellationToken,
+        Action<Func<CancellationToken, Task>> afterCommit)
     {
         if (step.TransitionSnapshots is { } snapshots && snapshots.Count != step.Transitions.Count)
             throw new InvalidOperationException($"insurgency campaign {step.Campaign.CampaignId}: {step.Transitions.Count} transitions have {snapshots.Count} snapshots");
+        var loyaltyChanges = new List<LoyaltyPointChange>();
         for (var i = 0; i < step.Transitions.Count; i++)
         {
             var transition = step.Transitions[i];
@@ -191,10 +195,17 @@ public sealed class InsurgencyCampaigns
                     cancellationToken);
             }
             if (transition.To is CampaignStates.PirateWin or CampaignStates.AntipirateWin && _loyalty is not null)
-                await PayContributorsAsync(connection, transaction, campaign, transition.To == CampaignStates.PirateWin, cancellationToken);
+                loyaltyChanges.AddRange(await PayContributorsAsync(connection, transaction, campaign, transition.To == CampaignStates.PirateWin, cancellationToken));
             await _events.PublishInTransactionAsync(connection, transaction, CampaignChangedTopic,
                 new CampaignChanged(campaign.CampaignId, transition.From, transition.To, transition.AtMs, campaign), KeyOf(campaign.CampaignId), cancellationToken);
         }
+        if (_loyalty is { } loyalty)
+            foreach (var change in loyaltyChanges)
+                afterCommit(_ =>
+                {
+                    loyalty.AnnounceCommitted(change);
+                    return Task.CompletedTask;
+                });
     }
 
     private static MachineStep Combine(MachineStep first, MachineStep second)
@@ -211,19 +222,23 @@ public sealed class InsurgencyCampaigns
     /// (a pirate win: the warzone's pirate militia; an Empire win: <see cref="InsurgencyWarzones.EmpireMilitiaOf"/>), keyed by the campaign and the character, so a
     /// replayed win credits nothing.
     /// </summary>
-    private async Task PayContributorsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Campaign campaign, bool pirateWon, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<LoyaltyPointChange>> PayContributorsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Campaign campaign, bool pirateWon, CancellationToken cancellationToken)
     {
         var warzone = InsurgencyWarzones.All.Single(w => w.WarzoneId == campaign.WarzoneId);
         var issuer = pirateWon
             ? warzone.MilitiaCorporationId
             : InsurgencyWarzones.EmpireMilitiaOf(warzone, _factionOfSystem?.Invoke(campaign.OriginSolarSystemId) ?? 0);
+        var changes = new List<LoyaltyPointChange>();
         foreach (var character in await _store.ContributorsAsync(connection, transaction, campaign.CampaignId, cancellationToken))
         {
             // The contributor’s corporation tax is applied to the victory LP.
             var (corporationId, taxRate) = _memberLpTerms is null ? (0L, 0m) : await _memberLpTerms(character, cancellationToken);
-            await _loyalty!.CreditMemberAsync(connection, transaction, character, corporationId, taxRate, issuer,
+            var credit = await _loyalty!.CreditMemberAsync(connection, transaction, character, corporationId, taxRate, issuer,
                 InsurgencyRules.VictoryLp, "insurgency_victory", $"insurgency:{campaign.CampaignId}:{character}", cancellationToken);
+            changes.AddRange(credit.Changes);
         }
+        return changes;
     }
 
     private Task ScheduleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Campaign campaign, CancellationToken cancellationToken)

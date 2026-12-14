@@ -26,7 +26,11 @@ public sealed class LoyaltyMemberCreditTests
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             var credit = await rig.Loyalty.CreditMemberAsync(connection, transaction, Character, Corporation, 10m, Issuer, 1000, "test.credit", "member-credit:1");
-            Assert.Equal(new LoyaltyMemberCredit(900, 100), credit);
+            Assert.Equal((900L, 100L), (credit.MemberAmount, credit.CorporationTax));
+            Assert.Equal([
+                new LoyaltyPointChange(new LoyaltyHolder(LoyaltyHolderKind.Character, Character), Issuer, 0, 900, "test.credit"),
+                new LoyaltyPointChange(new LoyaltyHolder(LoyaltyHolderKind.Corporation, Corporation), Issuer, 0, 100, "test.credit"),
+            ], credit.Changes);
             await transaction.CommitAsync();
         }
         Assert.Equal(900, await rig.BalanceAsync(Character, Issuer));
@@ -41,7 +45,9 @@ public sealed class LoyaltyMemberCreditTests
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
-            Assert.Equal(new LoyaltyMemberCredit(1000, 0), await rig.Loyalty.CreditMemberAsync(connection, transaction, Character, 0, 10m, Issuer, 1000, "test.credit", "member-credit:2"));
+            var credit = await rig.Loyalty.CreditMemberAsync(connection, transaction, Character, 0, 10m, Issuer, 1000, "test.credit", "member-credit:2");
+            Assert.Equal((1000L, 0L), (credit.MemberAmount, credit.CorporationTax));
+            Assert.Equal([new LoyaltyPointChange(new LoyaltyHolder(LoyaltyHolderKind.Character, Character), Issuer, 0, 1000, "test.credit")], credit.Changes);
             await transaction.CommitAsync();
         }
         Assert.Equal(1000, await rig.BalanceAsync(Character, Issuer));

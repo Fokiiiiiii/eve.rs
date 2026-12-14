@@ -1,5 +1,6 @@
 using Eve.Events;
 using Eve.Scheduler;
+using Eve.Wallet;
 
 namespace Eve.FactionWarfare;
 
@@ -22,10 +23,11 @@ public sealed class FwComplexDirector
     private readonly EventBus _bus;
     private readonly IFwComplexSites _sites;
     private readonly IFwRewards _rewards;
+    private readonly LoyaltyPointStore _loyalty;
 
-    public FwComplexDirector(FwStore store, DurableScheduler scheduler, EventBus bus, IFwComplexSites sites, IFwRewards rewards)
+    public FwComplexDirector(FwStore store, DurableScheduler scheduler, EventBus bus, IFwComplexSites sites, IFwRewards rewards, LoyaltyPointStore loyalty)
     {
-        (_store, _scheduler, _bus, _sites, _rewards) = (store, scheduler, bus, sites, rewards);
+        (_store, _scheduler, _bus, _sites, _rewards, _loyalty) = (store, scheduler, bus, sites, rewards, loyalty);
     }
 
     /// <summary>Registers the tick job and schedules it. Call it before the scheduler starts.</summary>
@@ -42,7 +44,14 @@ public sealed class FwComplexDirector
                 $"{state.ComplexId}:{context.NowMs}", token));
         foreach (var resolution in resolved)
             await _bus.PublishInTransactionAsync(context.Connection, context.Transaction, ResolvedTopic, resolution, resolution.ComplexId.ToString(), cancellationToken);
-        var (states, wins) = await FwBattlefieldTicker.TickAsync(_store, _sites, _rewards, context.Connection, context.Transaction, context.NowMs, cancellationToken);
+        var (states, wins, loyaltyChanges) = await FwBattlefieldTicker.TickAsync(
+            _store, _sites, _rewards, context.Connection, context.Transaction, context.NowMs, cancellationToken);
+        foreach (var change in loyaltyChanges)
+            context.AfterCommit(_ =>
+            {
+                _loyalty.AnnounceCommitted(change);
+                return Task.CompletedTask;
+            });
         foreach (var state in states)
             await _bus.PublishInTransactionAsync(context.Connection, context.Transaction, BattlefieldStateTopic, state, $"{state.BattlefieldId}:{context.NowMs}", cancellationToken);
         foreach (var win in wins)

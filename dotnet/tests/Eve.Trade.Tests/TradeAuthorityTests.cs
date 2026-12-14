@@ -217,6 +217,28 @@ public sealed class TradeAuthorityTests
     }
 
     [PgFact]
+    public async Task A_trade_is_refused_when_the_receiving_wallet_cannot_hold_the_isk()
+    {
+        await using var rig = await RigWithTwoPilotsAsync(aliceIsk: 400m, bobIsk: WalletLimits.MaximumIsk - 100m);
+        var view = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+        await rig.Trades.SetMoneyAsync(view.TradeId, Alice, 400m);
+        var items = (await rig.Trades.ViewAsync(view.TradeId))!.Items.Select(item => item.Id).ToHashSet();
+        var aliceBalance = await rig.IskAsync(Alice);
+        var bobBalance = await rig.IskAsync(Bob);
+        await rig.Trades.OfferAsync(view.TradeId, Alice, [400m, 0m], items);
+
+        var refused = await rig.Trades.OfferAsync(view.TradeId, Bob, [400m, 0m], items);
+
+        Assert.Equal(TradeOfferOutcome.Refused, refused.Outcome);
+        Assert.Equal("The receiving pilot's wallet cannot hold that much ISK to complete the trade.", refused.Reason);
+        Assert.True(refused.Change.View.IsOpen);
+        Assert.False(refused.Change.View.InitiatorAccepted);
+        Assert.False(refused.Change.View.TargetAccepted);
+        Assert.Equal(aliceBalance, await rig.IskAsync(Alice));
+        Assert.Equal(bobBalance, await rig.IskAsync(Bob));
+    }
+
+    [PgFact]
     public async Task Recovery_after_a_restart_ends_open_trades_and_returns_their_items()
     {
         await using var rig = await RigWithTwoPilotsAsync();

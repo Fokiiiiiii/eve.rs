@@ -161,7 +161,7 @@ public sealed class InsurgencyDirector
     {
         var change = context.Event.Payload<StructureStateChanged>()!;
         if (change.Removal == "destroyed")
-            await _campaigns.FobDestroyedAsync(context.Connection, context.Transaction, change.StructureId, cancellationToken);
+            await _campaigns.FobDestroyedAsync(context.Connection, context.Transaction, change.StructureId, context.AfterCommit, cancellationToken);
     }
 
     private async Task SpawnSitesAsync(EventContext context, Campaign campaign, CancellationToken cancellationToken)
@@ -199,7 +199,8 @@ public sealed class InsurgencyDirector
             return;
         if (await _store.CompleteSiteAsync(context.Connection, context.Transaction, instanceId, _scheduler.Now, cancellationToken) is not { } site)
             return;
-        await _campaigns.ScorePointAsync(context.Connection, context.Transaction, site.CampaignId, site.Side, site.SolarSystemId, cancellationToken);
+        await _campaigns.ScorePointAsync(context.Connection, context.Transaction, site.CampaignId, site.Side, site.SolarSystemId,
+            context.AfterCommit, cancellationToken);
     }
 
     /// <summary>

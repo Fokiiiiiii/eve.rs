@@ -37,6 +37,8 @@ DOGMA_EFFECT_ID_MODULE_BONUS_AFTERBURNER = 6731
 # drone: the Attacker Pacifier Disparu Troop (56170) circles 27 km out at about 3,560 m/s, which a Hobgoblin I cannot catch.
 COMBAT_DRONE_TYPE_ID = 2486
 COMBAT_DRONES = 5
+# NPCs shoot drones too, so the bay carries spares for the next rooms (a Warrior I takes 5 m3).
+DRONE_STOCK = 15
 DRONE_BAY_FLAG = 87
 CATEGORY_DRONE = 18
 
@@ -487,13 +489,13 @@ def _prepare_combat_modules(client, ship_id, station_id):
     spare = [row.fields() for row in client.call_bound(cargo, "List", 5)
              if int(row.fields()["typeID"]) == 226]
     assert len(spare) == 1 and int(spare[0]["quantity"]) >= 3000, spare
-    client.call("slash", "SlashCmd", f"/giveitem Warrior I {COMBAT_DRONES}")
+    client.call("slash", "SlashCmd", f"/giveitem Warrior I {DRONE_STOCK}")
     wait_quietly(client, 1.0)
     drones = _item_id(client.call_bound(hangar, "List"), COMBAT_DRONE_TYPE_ID)
-    client.call_bound(cargo, "Add", drones, station_id, qty=COMBAT_DRONES, flag=DRONE_BAY_FLAG)
+    client.call_bound(cargo, "Add", drones, station_id, qty=DRONE_STOCK, flag=DRONE_BAY_FLAG)
     in_bay = [row.fields() for row in client.call_bound(cargo, "List", DRONE_BAY_FLAG)
               if int(row.fields()["typeID"]) == COMBAT_DRONE_TYPE_ID]
-    assert sum(abs(int(fields["quantity"])) for fields in in_bay) == COMBAT_DRONES, in_bay
+    assert sum(abs(int(fields["quantity"])) for fields in in_bay) == DRONE_STOCK, in_bay
     assert len(modules.get(3530, ())) == len(modules.get(12058, ())) == 1, modules
     assert len(modules.get(31378, ())) == 2 and len(modules.get(31372, ())) == 1, (
         f"combat setup did not fit the SDE-approved capacitor rigs: {modules}"
@@ -823,16 +825,23 @@ def _drones_in_space(entities):
     return sorted(item_id for item_id, fields in entities.items() if _integer(fields.get("categoryID")) == CATEGORY_DRONE)
 
 def _launch_drones(client, system_id, ship_id):
+    """Five drones out of the bay at the start of a room, fewer if the rats have shot the rest (the guns then fight on alone)."""
     ship = client.call("ship", "MachoBindObject", (system_id, 5), None)[0]
     bay = _inventory_for(client, (system_id, 5), ship_id)
-    stacks = [
-        (int(fields["itemID"]), abs(int(fields["quantity"])))
-        for fields in (row.fields() for row in client.call_bound(bay, "List", DRONE_BAY_FLAG))
-        if int(fields["typeID"]) == COMBAT_DRONE_TYPE_ID
-    ]
-    assert stacks, "the drone bay held no combat drones at the start of the room"
-    client.call_bound(ship, "LaunchDrones", m.List(stacks), None, False)
-    timed_events(client, 3.0)
+    rows = client.call_bound(bay, "List", DRONE_BAY_FLAG)
+    # an empty bay answers an empty set object rather than a list
+    rows = rows if hasattr(rows, "__iter__") else []
+    stacks = []
+    wanted = COMBAT_DRONES
+    for fields in (row.fields() for row in rows):
+        if int(fields["typeID"]) == COMBAT_DRONE_TYPE_ID and wanted > 0:
+            quantity = min(abs(int(fields["quantity"])), wanted)
+            stacks.append((int(fields["itemID"]), quantity))
+            wanted -= quantity
+    print(f"ABYSSAL_DRONES_LAUNCHED {COMBAT_DRONES - wanted}", flush=True)
+    if stacks:
+        client.call_bound(ship, "LaunchDrones", m.List(stacks), None, False)
+        timed_events(client, 3.0)
 
 def _recall_drones(client, ballpark, entity, ship_id, expiry_time):
     """Every drone of the pilot back in the bay before the cache and the gate (one left in space would stay behind in the pocket). The ship

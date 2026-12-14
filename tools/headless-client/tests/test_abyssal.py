@@ -33,8 +33,9 @@ JITA_PLANET_ID = 40009080
 DOGMA_EFFECT_ID_ARMOR_REPAIR = 27
 DOGMA_EFFECT_ID_MODULE_BONUS_AFTERBURNER = 6731
 # Light combat drones for what the railguns cannot reach or follow: a room's spawn family is drawn at random, and some hold a frigate that
-# orbits inside the guns' tracking or a missile boat that keeps beyond their range (the Thorax's bandwidth takes five).
-HOBGOBLIN_TYPE_ID = 2454
+# orbits inside the guns' tracking or a missile boat that keeps beyond their range (the Thorax's bandwidth takes five). The fastest light
+# drone: the Attacker Pacifier Disparu Troop (56170) circles 27 km out at about 3,560 m/s, which a Hobgoblin I cannot catch.
+COMBAT_DRONE_TYPE_ID = 2203
 COMBAT_DRONES = 5
 DRONE_BAY_FLAG = 87
 CATEGORY_DRONE = 18
@@ -486,12 +487,12 @@ def _prepare_combat_modules(client, ship_id, station_id):
     spare = [row.fields() for row in client.call_bound(cargo, "List", 5)
              if int(row.fields()["typeID"]) == 226]
     assert len(spare) == 1 and int(spare[0]["quantity"]) >= 3000, spare
-    client.call("slash", "SlashCmd", f"/giveitem Hobgoblin I {COMBAT_DRONES}")
+    client.call("slash", "SlashCmd", f"/giveitem Warrior I {COMBAT_DRONES}")
     wait_quietly(client, 1.0)
-    drones = _item_id(client.call_bound(hangar, "List"), HOBGOBLIN_TYPE_ID)
+    drones = _item_id(client.call_bound(hangar, "List"), COMBAT_DRONE_TYPE_ID)
     client.call_bound(cargo, "Add", drones, station_id, qty=COMBAT_DRONES, flag=DRONE_BAY_FLAG)
     in_bay = [row.fields() for row in client.call_bound(cargo, "List", DRONE_BAY_FLAG)
-              if int(row.fields()["typeID"]) == HOBGOBLIN_TYPE_ID]
+              if int(row.fields()["typeID"]) == COMBAT_DRONE_TYPE_ID]
     assert sum(abs(int(fields["quantity"])) for fields in in_bay) == COMBAT_DRONES, in_bay
     assert len(modules.get(3530, ())) == len(modules.get(12058, ())) == 1, modules
     assert len(modules.get(31378, ())) == 2 and len(modules.get(31372, ())) == 1, (
@@ -827,7 +828,7 @@ def _launch_drones(client, system_id, ship_id):
     stacks = [
         (int(fields["itemID"]), abs(int(fields["quantity"])))
         for fields in (row.fields() for row in client.call_bound(bay, "List", DRONE_BAY_FLAG))
-        if int(fields["typeID"]) == HOBGOBLIN_TYPE_ID
+        if int(fields["typeID"]) == COMBAT_DRONE_TYPE_ID
     ]
     assert stacks, "the drone bay held no combat drones at the start of the room"
     client.call_bound(ship, "LaunchDrones", m.List(stacks), None, False)

@@ -32,6 +32,12 @@ JITA_SYSTEM_ID = 30000142
 JITA_PLANET_ID = 40009080
 DOGMA_EFFECT_ID_ARMOR_REPAIR = 27
 DOGMA_EFFECT_ID_MODULE_BONUS_AFTERBURNER = 6731
+# Light combat drones for what the railguns cannot reach or follow: a room's spawn family is drawn at random, and some hold a frigate that
+# orbits inside the guns' tracking or a missile boat that keeps beyond their range (the Thorax's bandwidth takes five).
+HOBGOBLIN_TYPE_ID = 2454
+COMBAT_DRONES = 5
+DRONE_BAY_FLAG = 87
+CATEGORY_DRONE = 18
 
 def _item_id(rows, type_id):
     return next(
@@ -480,6 +486,13 @@ def _prepare_combat_modules(client, ship_id, station_id):
     spare = [row.fields() for row in client.call_bound(cargo, "List", 5)
              if int(row.fields()["typeID"]) == 226]
     assert len(spare) == 1 and int(spare[0]["quantity"]) >= 3000, spare
+    client.call("slash", "SlashCmd", f"/giveitem Hobgoblin I {COMBAT_DRONES}")
+    wait_quietly(client, 1.0)
+    drones = _item_id(client.call_bound(hangar, "List"), HOBGOBLIN_TYPE_ID)
+    client.call_bound(cargo, "Add", drones, station_id, qty=COMBAT_DRONES, flag=DRONE_BAY_FLAG)
+    in_bay = [row.fields() for row in client.call_bound(cargo, "List", DRONE_BAY_FLAG)
+              if int(row.fields()["typeID"]) == HOBGOBLIN_TYPE_ID]
+    assert sum(abs(int(fields["quantity"])) for fields in in_bay) == COMBAT_DRONES, in_bay
     assert len(modules.get(3530, ())) == len(modules.get(12058, ())) == 1, modules
     assert len(modules.get(31378, ())) == 2 and len(modules.get(31372, ())) == 1, (
         f"combat setup did not fit the SDE-approved capacitor rigs: {modules}"
@@ -640,7 +653,7 @@ def _cache_wreck_added_for_cache(events, cache_id):
         for event in events
     )
 
-def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_distance, web_ids=None):
+def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_distance, web_ids=None, entity=None):
     """Use ordinary movement, target locks and loaded guns; never alter NPC health."""
     client.call_bound(ballpark, "CmdSetSpeedFraction", 1.0)
     client.call_bound(ballpark, "CmdFollowBall", target, follow_distance)
@@ -675,6 +688,8 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
     stopped_guns: set = set()
     restarts = {"lock": 0, "gun": 0, "refused": 0}
     separations = []
+    motion = []
+    drones_sent = {"at": None, "drones": []}
     started = time.monotonic()
     target_type = None
     events = arming_events
@@ -685,9 +700,20 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
         arming_events.extend(events)
         if target in entities:
             target_type = _integer(entities[target].get("typeID"))
-            separations.append(round(ball_separation(events, modules["ship"], target)["surface_m"]))
+            measured = ball_separation(events, modules["ship"], target)
+            separations.append(round(measured["surface_m"]))
+            motion.append((time.monotonic(), measured["pilot_position"], measured["target_position"]))
+            # the drones go at the target the guns are on, and are sent again every half minute (one may have been drawn off or lost)
+            if entity is not None and (drones_sent["at"] is None or time.monotonic() - drones_sent["at"] > 30.0):
+                drones_sent["drones"] = _drones_in_space(entities)
+                drones_sent["at"] = time.monotonic()
+                if drones_sent["drones"]:
+                    try:
+                        client.call_bound(entity, "CmdEngage", m.List(drones_sent["drones"]), target)
+                    except packet.MachoError as error:
+                        print(f"ABYSSAL_DRONE_ENGAGE_REFUSED {target} {error}", flush=True)
         if target not in entities:
-            print("ABYSSAL_KILL " + json.dumps(_kill_summary(target, target_type, shot_events, separations, started)), flush=True)
+            print("ABYSSAL_KILL " + json.dumps(_kill_summary(target, target_type, shot_events, separations, started, motion, drones_sent["drones"])), flush=True)
             assert any(
                 fields.get("attackType") == "me" and _integer(fields.get("target")) == target
                 for event in shot_events for fields in _dicts(event.get("args"))
@@ -787,12 +813,52 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
             continue
     pytest.fail(
         f"normal weapons did not destroy Abyssal entity {target} before the combat deadline: "
-        f"{json.dumps(_kill_summary(target, target_type, shot_events, separations, started))}, guns stopped at the end {sorted(stopped_guns)}, "
+        f"{json.dumps(_kill_summary(target, target_type, shot_events, separations, started, motion, drones_sent['drones']))}, guns stopped at the end {sorted(stopped_guns)}, "
         f"restarts {restarts}, {max(0.0, filetime_to_unix(expiry_time) - time.time()):.0f} s left of the run"
     )
 
-def _kill_summary(target, target_type, shot_events, separations, started):
-    """How a fight with one entity went: its type, the shots and hits told, the seconds and the surface distances seen (every few seconds)."""
+def _drones_in_space(entities):
+    """The drones in the room: only the pilot's own come into an Abyssal pocket."""
+    return sorted(item_id for item_id, fields in entities.items() if _integer(fields.get("categoryID")) == CATEGORY_DRONE)
+
+def _launch_drones(client, system_id, ship_id):
+    ship = client.call("ship", "MachoBindObject", (system_id, 5), None)[0]
+    bay = _inventory_for(client, (system_id, 5), ship_id)
+    stacks = [
+        (int(fields["itemID"]), abs(int(fields["quantity"])))
+        for fields in (row.fields() for row in client.call_bound(bay, "List", DRONE_BAY_FLAG))
+        if int(fields["typeID"]) == HOBGOBLIN_TYPE_ID
+    ]
+    assert stacks, "the drone bay held no combat drones at the start of the room"
+    client.call_bound(ship, "LaunchDrones", m.List(stacks), None, False)
+    timed_events(client, 3.0)
+
+def _recall_drones(client, ballpark, entity, expiry_time):
+    """Every drone of the pilot back in the bay before the cache and the gate (one left in space would stay behind in the pocket)."""
+    deadline = min(time.monotonic() + 90.0, time.monotonic() + filetime_to_unix(expiry_time) - time.time())
+    ordered_at = None
+    while time.monotonic() < deadline:
+        entities, _ = _room_snapshot(client, ballpark)
+        drones = _drones_in_space(entities)
+        if not drones:
+            return
+        if ordered_at is None or time.monotonic() - ordered_at > 20.0:
+            client.call_bound(entity, "CmdReturnBay", m.List(drones))
+            ordered_at = time.monotonic()
+        timed_events(client, 2.0)
+    pytest.fail(f"the drones {drones} did not come back into the bay")
+
+def _speeds(motion, which):
+    """Median speed (m/s) of the pilot (1) or the target (2) between the snapshots of a fight."""
+    speeds = sorted(
+        math.dist(before[which], after[which]) / (after[0] - before[0])
+        for before, after in zip(motion, motion[1:]) if after[0] > before[0]
+    )
+    return round(speeds[len(speeds) // 2]) if speeds else None
+
+def _kill_summary(target, target_type, shot_events, separations, started, motion=(), drones=()):
+    """How a fight with one entity went: its type, the shots and hits told, the seconds, the surface distances seen (every few seconds),
+    the speeds of both and the drones sent at it."""
     shots = [
         fields for event in shot_events for fields in _dicts(event.get("args"))
         if fields.get("attackType") == "me" and _integer(fields.get("target")) == target
@@ -802,6 +868,7 @@ def _kill_summary(target, target_type, shot_events, separations, started):
         "shots": len(shots), "hits": sum(1 for fields in shots if (fields.get("damage") or 0) > 0),
         "surface_m": sorted(separations)[len(separations) // 2] if separations else None,
         "surface_m_range": [min(separations), max(separations)] if separations else None,
+        "pilot_mps": _speeds(list(motion), 1), "target_mps": _speeds(list(motion), 2), "drones": len(drones),
     }
 
 def _guns_stopped_without_error(events, guns):
@@ -1003,6 +1070,8 @@ def _complete_three_rooms(client, ship_id, system_id, ballpark, modules, content
         dogma_info = describe(client.call_bound(dogma, "GetAllInfo", True, True, None))
         client.call_bound(dogma, "Activate", modules["repair"], "armorRepair", ship_id, 1000)
         client.call_bound(dogma, "Activate", modules["afterburner"], "moduleBonusAfterburner", ship_id, 1000)
+        _launch_drones(client, system_id, ship_id)
+        entity = client.call("entity", "MachoBindObject", system_id, None)[0]
         entities, _ = _room_snapshot(client, ballpark)
         rats = [
             item_id for item_id, fields in entities.items()
@@ -1010,12 +1079,13 @@ def _complete_three_rooms(client, ship_id, system_id, ballpark, modules, content
         ]
         assert rats, f"room {room} exposed no actual combat NPCs"
         for rat in rats:
-            _shoot_entity(client, ballpark, dogma, modules, rat, expiry_time, follow_distance=10_000, web_ids=modules["webs"])
+            _shoot_entity(client, ballpark, dogma, modules, rat, expiry_time, follow_distance=10_000, web_ids=modules["webs"], entity=entity)
         entities, _ = _room_snapshot(client, ballpark)
         assert not [
             item_id for item_id, fields in entities.items()
             if _integer(fields["categoryID"]) == 11 and _integer(fields["groupID"]) != 2009
         ], f"room {room} still has living combat NPCs"
+        _recall_drones(client, ballpark, entity, expiry_time)
         caches = [item_id for item_id, fields in entities.items() if _integer(fields["groupID"]) == 2009]
         assert len(caches) == 1, f"room {room} did not expose its damageable main cache"
         _approach_static_entity(client, ballpark, ship_id, caches[0], expiry_time)

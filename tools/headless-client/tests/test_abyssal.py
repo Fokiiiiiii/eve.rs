@@ -37,8 +37,8 @@ DOGMA_EFFECT_ID_MODULE_BONUS_AFTERBURNER = 6731
 # drone: the Attacker Pacifier Disparu Troop (56170) circles 27 km out at about 3,560 m/s, which a Hobgoblin I cannot catch.
 COMBAT_DRONE_TYPE_ID = 2486
 COMBAT_DRONES = 5
-# NPCs shoot drones too, so the bay carries spares for the next rooms (a Warrior I takes 5 m3).
-DRONE_STOCK = 15
+# NPCs shoot drones too, so the bay carries spares for the next rooms (a Warrior I takes 5 m3; the Thorax bay holds 50 m3).
+DRONE_STOCK = 10
 DRONE_BAY_FLAG = 87
 CATEGORY_DRONE = 18
 

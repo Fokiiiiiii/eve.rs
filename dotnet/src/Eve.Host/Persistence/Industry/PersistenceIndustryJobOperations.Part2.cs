@@ -196,11 +196,12 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var actor = request.Context.Actor;
         var facility = await _resolveFacility(
             job.FacilityId, job.StationId, job.SolarSystemId, actor.CharacterId, cancellationToken);
-        if (facility is null || facility.FacilityId != job.FacilityId ||
-            facility.SolarSystemId != job.SolarSystemId || facility.OwnerId <= 0 ||
+        if (facility is null)
+            throw new IndustryJobUserErrorException(Validation.MissingFacility);
+        if (facility.FacilityId != job.FacilityId || facility.SolarSystemId != job.SolarSystemId || facility.OwnerId <= 0 ||
             !double.IsFinite(facility.TimeMultiplier) || facility.TimeMultiplier <= 0 ||
             !double.IsFinite(facility.ResearchFactor) || facility.ResearchFactor <= 0)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException(Validation.InvalidFacility);
         if (!facility.IsOnline)
             throw new IndustryJobUserErrorException(Validation.FacilityOffline);
 
@@ -213,7 +214,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         await ValidateStarbaseAssemblyRestrictionAsync(job, facility, cancellationToken);
         var products = SelectProducts(job, recipe);
         if (job.ActivityId == InventionActivity && products.Count != 1)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException(Validation.InvalidProduct);
         var costIndex = await ReadCostIndexAsync(job.SolarSystemId, job.ActivityId, cancellationToken);
         var safeSecurity = await IsSafeSecurityAsync(job.SolarSystemId, cancellationToken);
         // The facility's rig and role bonuses: the product's category and group decide the manufacturing and reaction targets.
@@ -226,7 +227,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         {
             var serviceId = StructureServiceForActivity(job.ActivityId, productGroup);
             if (serviceId <= 0 || !serviceTaxRates.TryGetValue(serviceId, out taxRate))
-                throw InvalidJob();
+                throw new IndustryJobUserErrorException(Validation.FacilityDenied);
             structureServiceId = serviceId;
         }
         var bonuses = facility.ModifierBonuses;
@@ -254,11 +255,16 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         // The blueprint's own location and copy flag are authoritative; a client value of zero means the client did not send it.
         if (blueprint is null)
             throw new IndustryJobUserErrorException(Validation.MissingBlueprint);
-        if ((job.OwnerId != 0 && blueprint.OwnerId != job.OwnerId) || blueprint.TypeId != job.BlueprintTypeId ||
-            _resolveIndustryLocations is null && job.BlueprintLocationId > 0 && blueprint.LocationId != job.BlueprintLocationId ||
-            _resolveIndustryLocations is null && job.BlueprintLocationFlagId > 0 && blueprint.Flag != job.BlueprintLocationFlagId ||
-            (relic ? blueprint.Singleton || blueprint.BlueprintCopy : !blueprint.Singleton))
-            throw InvalidJob();
+        if (job.OwnerId != 0 && blueprint.OwnerId != job.OwnerId)
+            throw new IndustryJobUserErrorException(Validation.InvalidOwner);
+        if (blueprint.TypeId != job.BlueprintTypeId)
+            throw new IndustryJobUserErrorException(Validation.InvalidProduct);
+        if (_resolveIndustryLocations is null &&
+            (job.BlueprintLocationId > 0 && blueprint.LocationId != job.BlueprintLocationId ||
+             job.BlueprintLocationFlagId > 0 && blueprint.Flag != job.BlueprintLocationFlagId))
+            throw new IndustryJobUserErrorException(Validation.InvalidBlueprintLocation, new PyInt(blueprint.LocationId));
+        if (relic ? blueprint.Singleton || blueprint.BlueprintCopy : !blueprint.Singleton)
+            throw new IndustryJobUserErrorException(Validation.IncompatibleActivity);
         var corporate = blueprint.OwnerId != actor.CharacterId;
         job = job with
         {
@@ -307,8 +313,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 location.OwnerId == blueprint.OwnerId && location.CanView &&
                 location.EffectiveInventoryLocationId == blueprint.LocationId &&
                 location.EffectiveInventoryFlagId == blueprint.Flag);
-            if (blueprintLocation is null ||
-                job.BlueprintLocationId > 0 && job.BlueprintLocationId != blueprintLocation.LocationId ||
+            if (blueprintLocation is null)
+                throw new IndustryJobUserErrorException(Validation.BlueprintWrongFacility);
+            if (job.BlueprintLocationId > 0 && job.BlueprintLocationId != blueprintLocation.LocationId ||
                 job.BlueprintLocationFlagId > 0 && job.BlueprintLocationFlagId != blueprintLocation.FlagId)
                 throw new IndustryJobUserErrorException(Validation.InvalidBlueprintLocation, new PyInt(blueprint.LocationId));
 
@@ -344,12 +351,21 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             // Direct persistence tests without Host's facility-location provider retain station/corporation guards.
             if (job.OwnerId != actor.CharacterId &&
                 (job.OutputLocation.LocationId != job.FacilityId || !IR.IsCorporationOutputFlag(job.OutputLocation.FlagId)))
-                throw InvalidJob();
-            if (job.OwnerId == actor.CharacterId && _stations.Get(job.FacilityId) is not null &&
-                (!IR.IsPersonalStationLocation(job.FacilityId, blueprint.LocationId, blueprint.Flag) ||
-                 !IR.IsPersonalStationLocation(job.FacilityId, job.OutputLocation.LocationId, job.OutputLocation.FlagId) ||
-                 (requiredMaterials.Count > 0 && !IR.IsPersonalStationLocation(job.FacilityId, job.InputLocation.LocationId, job.InputLocation.FlagId))))
-                throw InvalidJob();
+                throw new IndustryJobUserErrorException(Validation.InvalidOutputLocation);
+            if (job.OwnerId == actor.CharacterId && _stations.Get(job.FacilityId) is not null)
+            {
+                if (!IR.IsPersonalStationLocation(job.FacilityId, blueprint.LocationId, blueprint.Flag))
+                    throw new IndustryJobUserErrorException(
+                        blueprint.LocationId != job.FacilityId
+                            ? Validation.BlueprintWrongFacility
+                            : Validation.InvalidBlueprintLocation,
+                        new PyInt(blueprint.LocationId));
+                if (!IR.IsPersonalStationLocation(job.FacilityId, job.OutputLocation.LocationId, job.OutputLocation.FlagId))
+                    throw new IndustryJobUserErrorException(Validation.InvalidOutputLocation);
+                if (requiredMaterials.Count > 0 &&
+                    !IR.IsPersonalStationLocation(job.FacilityId, job.InputLocation.LocationId, job.InputLocation.FlagId))
+                    throw new IndustryJobUserErrorException(Validation.InvalidInputLocation);
+            }
         }
 
         var skillLevels = new Dictionary<int, int>();
@@ -363,7 +379,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             skillLevels[requirement.TypeId] = level;
         }
         // The facility's jumps from the installer against the distance skill of the activity (the client's FACILITY_DISTANCE).
-        var installerSystemId = await _installerSystem(actor.CharacterId, cancellationToken) ?? throw InvalidJob();
+        var installerSystemId = await _installerSystem(actor.CharacterId, cancellationToken) ??
+            throw new IndustryJobUserErrorException(Validation.FacilityDistance);
         var jumps = await JumpsAsync(installerSystemId, job.SolarSystemId, cancellationToken);
         var distanceLevel = await _skills.LevelAsync(connection, transaction, actor.CharacterId, DistanceSkill(job.ActivityId), cancellationToken);
         var maxDistance = IR.MaxDistanceJumps(distanceLevel);
@@ -491,9 +508,10 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     {
         if (facility.StarbaseAssemblyTypeId <= 0)
             return;
-        if (!StarbaseAssemblyProfiles.TryGet(facility.StarbaseAssemblyTypeId, out var profile) ||
-            !profile.Activities.TryGetValue(job.ActivityId, out var activity))
-            throw InvalidJob();
+        if (!StarbaseAssemblyProfiles.TryGet(facility.StarbaseAssemblyTypeId, out var profile))
+            throw new IndustryJobUserErrorException(Validation.FacilityType);
+        if (!profile.Activities.TryGetValue(job.ActivityId, out var activity))
+            throw new IndustryJobUserErrorException(Validation.FacilityActivity);
         if (activity.Categories.Count == 0 && activity.Groups.Count == 0)
             return;
 
@@ -519,11 +537,11 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             }
         }
         if (productTypeId <= 0)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException(Validation.InvalidProduct);
         var (categoryId, groupId) = await ReadProductContextAsync(productTypeId, cancellationToken);
         if ((categoryId is null || !activity.Categories.Contains(categoryId.Value)) &&
             (groupId is null || !activity.Groups.Contains(groupId.Value)))
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException(Validation.FacilityType);
     }
 
     /// <summary>
@@ -558,7 +576,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             case ReactionActivity:
                 return await Value(job.BlueprintTypeId, ReactionActivity, recipe.Blueprint) * job.Runs;
             default:
-                throw InvalidJob();
+                throw new Eve.Services.Core.IndustryJobUserErrorException(
+                    Eve.Services.Core.IndustryJobValidationCode.InvalidActivity);
         }
     }
 
@@ -669,7 +688,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             var te = await ReadTypeAttributeAsync(id, 1114, cancellationToken);
             var extraRuns = await ReadTypeAttributeAsync(id, 1124, cancellationToken);
             if (multiplier is null && me is null && te is null && extraRuns is null)
-                throw InvalidJob();
+                throw new IndustryJobUserErrorException(Validation.InvalidProduct);
             probability *= multiplier ?? 1;
             runs += extraRuns ?? 0;
             materialEfficiency += me ?? 0;
@@ -859,25 +878,29 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var row = await ReadJobAsync(connection, transaction, request.JobId, cancellationToken);
         if (row is null)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException("IndustryJobNotFound");
         var status = Int(row["status"]);
         if (status == 102)
         {
             await transaction.CommitAsync(cancellationToken);
             return;
         }
-        if (status >= 100 || Long(row["solarSystemID"]) != request.SolarSystemId)
+        if (status >= 100)
+            throw new IndustryJobUserErrorException("IndustryJobAlreadyCompleted");
+        if (Long(row["solarSystemID"]) != request.SolarSystemId)
             throw InvalidJob();
         var ownerId = Long(row["ownerID"]);
         var installerId = Long(row["installerID"]);
         if (!await CanManageExistingJobAsync(request.Context.Actor, ownerId, installerId,
                 Int(row["stationID"]), cancellationToken))
-            throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
+            throw new IndustryJobUserErrorException("IndustryJobAccessDenied");
 
         var blueprintId = Long(row["blueprintID"]);
         var blueprint = await _items.LockAndGetAsync(connection, transaction, blueprintId, cancellationToken);
-        if (blueprint is null || !blueprint.BlueprintLocked)
-            throw InvalidJob();
+        if (blueprint is null)
+            throw new IndustryJobUserErrorException(Validation.MissingBlueprint);
+        if (!blueprint.BlueprintLocked)
+            throw new IndustryJobUserErrorException(Validation.InvalidActivity);
         await _items.SetJobBlueprintLockedAsync(
             connection, transaction, ownerId, blueprint.Id, blueprint.TypeId, blueprint.LocationId,
             blueprint.Flag, blueprint.BlueprintCopy, false, cancellationToken, relicStack: IsRelicJob(row));
@@ -888,7 +911,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             """, connection, transaction);
         Add(update, request.JobId, request.Context.Actor.CharacterId);
         if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException("IndustryJobAlreadyCompleted");
         await PublishChangedAsync(connection, transaction, request.JobId, ownerId, blueprintId,
             installerId, 102, Long(row["successfulRuns"]),
             request.Context.OperationId + ":" + request.JobId, cancellationToken, blueprintsChanged: true);
@@ -903,32 +926,41 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     {
         var row = await ReadJobAsync(connection, transaction, request.JobId, cancellationToken);
         if (row is null)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException("IndustryJobNotFound");
         var status = Int(row["status"]);
         if (status == IndustryReadyJobs.StatusDelivered)
             return;
-        if (status >= 100 || Long(row["solarSystemID"]) != request.SolarSystemId ||
-            status != IndustryReadyJobs.StatusPaused && Long(row["endDate"]) > FileTime(_nowUnixMs()))
+        if (status >= 100)
+            throw new IndustryJobUserErrorException("IndustryJobAlreadyCompleted");
+        if (Long(row["solarSystemID"]) != request.SolarSystemId)
             throw InvalidJob();
-
         var ownerId = Long(row["ownerID"]);
         var installerId = Long(row["installerID"]);
-        var activityId = Int(row["activityID"]);
+        var stationId = Int(row["stationID"]);
         if (!await CanManageExistingJobAsync(request.Context.Actor, ownerId, installerId,
-                Int(row["stationID"]), cancellationToken))
-            throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
+                stationId, cancellationToken))
+            throw new IndustryJobUserErrorException("IndustryJobAccessDenied");
+        if (status != IndustryReadyJobs.StatusPaused && Long(row["endDate"]) > FileTime(_nowUnixMs()))
+            throw new IndustryJobUserErrorException("IndustryJobNotReady");
         if (status == IndustryReadyJobs.StatusPaused)
             throw new IndustryJobUserErrorException("IndustryJobPaused");
+        var activityId = Int(row["activityID"]);
         var facility = await _resolveFacility(
             Long(row["facilityID"]), Long(row["stationID"]), request.SolarSystemId,
             request.Context.Actor.CharacterId, cancellationToken);
-        if (facility is null || !facility.IsOnline || facility.SolarSystemId != request.SolarSystemId)
-            throw InvalidJob();
+        if (facility is null)
+            throw new IndustryJobUserErrorException(Validation.MissingFacility);
+        if (!facility.IsOnline)
+            throw new IndustryJobUserErrorException(Validation.FacilityOffline);
+        if (facility.SolarSystemId != request.SolarSystemId)
+            throw new IndustryJobUserErrorException(Validation.InvalidFacility);
 
         var blueprintId = Long(row["blueprintID"]);
         var blueprint = await _items.LockAndGetAsync(connection, transaction, blueprintId, cancellationToken);
-        if (blueprint is null || !blueprint.BlueprintLocked)
-            throw InvalidJob();
+        if (blueprint is null)
+            throw new IndustryJobUserErrorException(Validation.MissingBlueprint);
+        if (!blueprint.BlueprintLocked)
+            throw new IndustryJobUserErrorException(Validation.InvalidActivity);
         var relic = IsRelicJob(row);
         await _items.SetJobBlueprintLockedAsync(
             connection, transaction, ownerId, blueprint.Id, blueprint.TypeId, blueprint.LocationId,
@@ -1010,7 +1042,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         });
         Add(update, Long(row["outputLocationID"]), Int(row["outputFlagID"]));
         if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
-            throw InvalidJob();
+            throw new IndustryJobUserErrorException("IndustryJobAlreadyCompleted");
 
         if (consumeBlueprint)
         {

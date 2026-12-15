@@ -336,6 +336,44 @@ public sealed class IndustryJobsServiceTests
     }
 
     [Fact]
+    public async Task Zero_type_ids_produce_the_same_install_fingerprint_input_as_none()
+    {
+        var operations = new RecordingIndustryJobOperations { InstallResult = 52001 };
+        var service = Service(null, operations: operations);
+
+        PyValue InstallPayload(PyValue productTypeId, PyValue optionalTypeId, PyValue optionalTypeId2) => Py.KeyVal(
+            ("activityID", new PyInt(IndustryRules.ResearchMaterial)),
+            ("blueprintID", new PyInt(50001)),
+            ("blueprintTypeID", new PyInt(681)),
+            ("facilityID", new PyInt(70001)),
+            ("solarSystemID", new PyInt(30000142)),
+            ("runs", new PyInt(1)),
+            ("productTypeID", productTypeId),
+            ("optionalTypeID", optionalTypeId),
+            ("optionalTypeID2", optionalTypeId2));
+
+        await service.CallAsync(Call(
+            "InstallJob",
+            [InstallPayload(new PyInt(0), new PyInt(0), new PyInt(0))]));
+        var zeroRequest = Assert.IsType<IndustryJobInstallRequest>(operations.InstallRequest);
+        await service.CallAsync(Call(
+            "InstallJob",
+            [InstallPayload(PyNone.Instance, PyNone.Instance, PyNone.Instance)]));
+        var noneRequest = Assert.IsType<IndustryJobInstallRequest>(operations.InstallRequest);
+
+        Assert.Null(zeroRequest.Job.ProductTypeId);
+        Assert.Null(zeroRequest.Job.OptionalTypeId);
+        Assert.Null(zeroRequest.Job.OptionalTypeId2);
+        Assert.Equal(zeroRequest.Job with { Quote = null }, noneRequest.Job with { Quote = null });
+
+        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+            await service.CallAsync(Call(
+                "InstallJob",
+                [InstallPayload(new PyInt(-1), PyNone.Instance, PyNone.Instance)])));
+        Assert.Same(noneRequest, operations.InstallRequest);
+    }
+
+    [Fact]
     public async Task Complete_and_cancel_use_two_client_arguments_and_return_none_after_commit()
     {
         var operations = new RecordingIndustryJobOperations();

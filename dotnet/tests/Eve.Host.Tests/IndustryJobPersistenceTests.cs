@@ -363,6 +363,19 @@ public sealed class IndustryJobPersistenceTests
         Assert.Equal(2, afterTe.TimeEfficiency);
     }
 
+    [PgFact]
+    public async Task An_unknown_selected_product_type_remains_refused()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
+            rig.Install(owner, blueprint, IndustryRules.Manufacturing, productTypeId: int.MaxValue));
+
+        Assert.Equal(IndustryJobValidationCode.InvalidProduct, error.ValidationCode);
+    }
+
     [Fact]
     public async Task Cancel_marks_the_job_cancelled_unlocks_the_blueprint_and_keeps_the_materials_consumed()
     {
@@ -412,6 +425,173 @@ public sealed class IndustryJobPersistenceTests
 
         await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Install(owner, second, IndustryRules.Manufacturing));
         Assert.Equal(1, await rig.JobCount());
+    }
+
+    [Fact]
+    public async Task Reinstalling_a_blueprint_that_is_already_in_a_job_returns_blueprint_installed()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        await rig.Install(owner, blueprint, IndustryRules.Manufacturing, operationId: "blueprint-install-first");
+
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
+            rig.Install(owner, blueprint, IndustryRules.Manufacturing, operationId: "blueprint-install-second"));
+
+        Assert.Equal("IndustryValidationError", error.MessageKey);
+        Assert.Equal(IndustryJobValidationCode.BlueprintInstalled, error.ValidationCode);
+        Assert.Equal(1, await rig.JobCount());
+    }
+
+    [Fact]
+    public async Task A_blueprint_at_another_facility_returns_blueprint_wrong_facility()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true, remote: true);
+        await rig.Give(owner, Material, 86);
+
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
+            rig.Install(owner, blueprint, IndustryRules.Manufacturing, remoteBlueprint: true));
+
+        Assert.Equal("IndustryValidationError", error.MessageKey);
+        Assert.Equal(IndustryJobValidationCode.BlueprintWrongFacility, error.ValidationCode);
+    }
+
+    [Fact]
+    public async Task A_blueprint_in_a_container_in_the_facility_hangar_can_be_installed()
+    {
+        await using var rig = await IndustryRig.CreateAsync(resolveIndustryLocations: true);
+        var owner = await rig.Owner();
+        var containerType = (await rig.Sde.ReadContainingAsync("types", "{\"groupID\":12}")).First();
+        var containerFlag = IndustryRules.ContainerContentsFlag(containerType.Doc.GetProperty("groupID").GetInt32())
+            ?? throw new InvalidOperationException("The SDE container group has no contents flag.");
+        var container = await rig.CreateItem(new NewItem(
+            checked((int)containerType.Key), owner, rig.Station.Id, ItemFlags.Hangar, 1, true));
+        var blueprint = await rig.CreateItem(new NewItem(
+            Blueprint, owner, container, containerFlag, 1, true));
+        await rig.Give(owner, Material, 86);
+        rig.IndustryLocations =
+        [
+            new IndustryJobLocation(rig.Station.Id, ItemFlags.Hangar,
+                OwnerId: owner, CanView: true, CanTake: true),
+            new IndustryJobLocation(rig.Station.Id, ItemFlags.Hangar, InventoryLocationId: container,
+                OwnerId: owner, CanView: true, CanTake: true, InventoryFlagId: containerFlag),
+        ];
+
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+
+        Assert.Equal(1, await rig.JobCount());
+        Assert.Equal(IndustryReadyJobs.StatusInstalled, (await rig.JobRow(jobId)).Status);
+    }
+
+    [Fact]
+    public async Task Completing_a_job_before_its_end_returns_industry_job_not_ready()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(owner, jobId));
+
+        Assert.Equal("IndustryJobNotReady", error.MessageKey);
+    }
+
+    [Fact]
+    public async Task Completing_a_ready_status_job_before_its_end_returns_industry_job_not_ready()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+        await rig.SetStatus(jobId, IndustryReadyJobs.StatusReady);
+
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(owner, jobId));
+
+        Assert.Equal("IndustryJobNotReady", error.MessageKey);
+    }
+
+    [Fact]
+    public async Task Completing_a_missing_or_another_pilots_job_returns_client_access_errors()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var other = await rig.Owner();
+        var missingError = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(owner, long.MaxValue));
+        Assert.Equal("IndustryJobNotFound", missingError.MessageKey);
+
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+
+        var accessError = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(other, jobId));
+
+        Assert.Equal("IndustryJobAccessDenied", accessError.MessageKey);
+    }
+
+    [Fact]
+    public async Task Completing_a_cancelled_job_returns_industry_job_already_completed()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+        await rig.Cancel(owner, jobId);
+
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(owner, jobId));
+
+        Assert.Equal("IndustryJobAlreadyCompleted", error.MessageKey);
+    }
+
+    [Fact]
+    public async Task Completing_an_already_delivered_job_succeeds_without_error()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+        rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
+        await rig.Complete(owner, jobId);
+
+        await rig.Complete(owner, jobId);
+    }
+
+    [Fact]
+    public async Task Cancelling_an_already_delivered_job_returns_industry_job_already_completed()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+        rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
+        await rig.Complete(owner, jobId);
+
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Cancel(owner, jobId));
+
+        Assert.Equal("IndustryJobAlreadyCompleted", error.MessageKey);
+    }
+
+    [Fact]
+    public async Task Cancelling_a_ready_job_succeeds()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+        rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
+        await rig.RestartAndRunDueAsync();
+
+        await rig.Cancel(owner, jobId);
+
+        Assert.Equal(102, (await rig.JobRow(jobId)).Status);
     }
 
     [Fact]
@@ -495,7 +675,9 @@ internal sealed class IndustryRig : IAsyncDisposable
     private readonly CorporationStore _corporations;
     private readonly CorporationOfficeStore _offices;
 
-    private IndustryRig(NpgsqlDataSource source, SdeReader sde, StationCatalog stations, int? solarSystemId)
+    private IndustryRig(
+        NpgsqlDataSource source, SdeReader sde, StationCatalog stations, int? solarSystemId,
+        bool resolveIndustryLocations)
     {
         var id = Guid.NewGuid().ToString("N")[..12];
         _schemas = ["ij_mk_" + id, "ij_ch_" + id, "ij_wa_" + id, "ij_in_" + id, "ij_sk_" + id,
@@ -518,6 +700,10 @@ internal sealed class IndustryRig : IAsyncDisposable
         ReadyJobs.Register();
         _prices = new AdjustedPriceStore(source, _schemas[0]);
         var station = _station;
+        Func<long, long, long, CancellationToken, ValueTask<IReadOnlyList<IndustryJobLocation>>>? locationResolver =
+            resolveIndustryLocations
+                ? (_, _, _, _) => ValueTask.FromResult(IndustryLocations)
+                : null;
         _operations = new PersistenceIndustryJobOperations(
             source, _schemas[8], _items, _wallets, _skills, sde,
             new AdjustedPriceCache(_prices, null, () => Now), corporations, events, stations,
@@ -529,7 +715,8 @@ internal sealed class IndustryRig : IAsyncDisposable
             new FixedCostIndexes(0m),
             (characterId, token) => ValueTask.FromResult<long?>(InstallerSystem ?? station.SolarSystemId),
             ReadyJobs,
-            () => Now);
+            () => Now,
+            resolveIndustryLocations: locationResolver);
     }
 
     public long Now { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -541,6 +728,7 @@ internal sealed class IndustryRig : IAsyncDisposable
     public CorporationOfficeStore Offices => _offices;
     public Station Station => _station;
     public string CorporationSchema => _schemas[5];
+    public IReadOnlyList<IndustryJobLocation> IndustryLocations { get; set; } = [];
 
     /// <summary>The durable scheduler the readiness jobs wait in (the rig's host, before any restart).</summary>
     public DurableScheduler Scheduler { get; }
@@ -579,12 +767,13 @@ internal sealed class IndustryRig : IAsyncDisposable
         return gates[0].Doc.GetProperty("destination").GetProperty("solarSystemID").GetInt64();
     }
 
-    public static async Task<IndustryRig> CreateAsync(bool includeOffices = false, int? solarSystemId = null)
+    public static async Task<IndustryRig> CreateAsync(
+        bool includeOffices = false, int? solarSystemId = null, bool resolveIndustryLocations = false)
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         var sde = new SdeReader(source);
         var stations = await StationCatalog.LoadAsync(sde);
-        var rig = new IndustryRig(source, sde, stations, solarSystemId);
+        var rig = new IndustryRig(source, sde, stations, solarSystemId, resolveIndustryLocations);
         await MarketStore.MigrateAsync(source, rig._schemas[0]);
         await PgCharacterStore.MigrateAsync(source, rig._schemas[1]);
         await PgWalletStore.MigrateAsync(source, rig._schemas[2]);
@@ -684,6 +873,17 @@ internal sealed class IndustryRig : IAsyncDisposable
         var request = new IndustryJobInstallRequest(
             new IndustryJobOperationContext(new IndustryJobActor(owner, 0, 0, 1000), operationId ?? "op-" + Guid.NewGuid().ToString("N")), job);
         return await _operations.InstallJobAsync(request, default);
+    }
+
+    public async Task SetStatus(long jobId, int status)
+    {
+        await using var connection = await _source.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            $"UPDATE {_schemas[8]}.jobs SET status=$2 WHERE job_id=$1", connection);
+        command.Parameters.Add(new NpgsqlParameter { Value = jobId });
+        command.Parameters.Add(new NpgsqlParameter { Value = status });
+        if (await command.ExecuteNonQueryAsync() != 1)
+            throw new InvalidOperationException("The industry test job was not found.");
     }
 
     /// <summary>A corporation founded by a character with Corporation Management I; its wallet is open and empty.</summary>

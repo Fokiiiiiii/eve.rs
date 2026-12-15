@@ -88,7 +88,8 @@ public sealed class IndustryCorporationPersistenceTests
         var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
             rig.InstallForCorporation(member, corporation, blueprint, IndustryRules.Manufacturing));
 
-        Assert.Equal("IndustryInvalidOwner", error.MessageKey);
+        Assert.Equal("IndustryValidationError", error.MessageKey);
+        Assert.Equal(IndustryJobValidationCode.MissingRole, error.ValidationCode);
         Assert.Equal(0, await rig.JobCount());
         Assert.Equal(86, await rig.Quantity(corporation, Material));
     }
@@ -106,7 +107,8 @@ public sealed class IndustryCorporationPersistenceTests
         var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
             rig.InstallForCorporation(member, corporation, blueprint, IndustryRules.ResearchMaterial));
 
-        Assert.Equal("IndustryInvalidOwner", error.MessageKey);
+        Assert.Equal("IndustryValidationError", error.MessageKey);
+        Assert.Equal(IndustryJobValidationCode.MissingRole, error.ValidationCode);
         Assert.Equal(0, await rig.JobCount());
         Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);
     }
@@ -125,7 +127,8 @@ public sealed class IndustryCorporationPersistenceTests
         var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
             rig.InstallForCorporation(member, corporation, blueprint, IndustryRules.Manufacturing));
 
-        Assert.Equal("IndustryInvalidOwner", error.MessageKey);
+        Assert.Equal("IndustryValidationError", error.MessageKey);
+        Assert.Equal(IndustryJobValidationCode.AccountAccess, error.ValidationCode);
         Assert.Equal(0, await rig.JobCount());
     }
 
@@ -162,7 +165,8 @@ public sealed class IndustryCorporationPersistenceTests
         var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
             rig.InstallForCorporation(director, corporation, blueprint, IndustryRules.Manufacturing, outputFlag: PersonalHangar));
 
-        Assert.Equal("IndustryInvalidJob", error.MessageKey);
+        Assert.Equal("IndustryValidationError", error.MessageKey);
+        Assert.Equal(IndustryJobValidationCode.InvalidOutputLocation, error.ValidationCode);
         Assert.Equal(0, await rig.JobCount());
     }
 
@@ -177,9 +181,11 @@ public sealed class IndustryCorporationPersistenceTests
         await rig.Fund(corporation, 1_000_000m);
         var balance = await rig.Balance(corporation);
 
-        await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.InstallForCorporation(member, corporation, blueprint,
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.InstallForCorporation(member, corporation, blueprint,
             IndustryRules.Manufacturing, outputFlag: PersonalHangar, resolveOwnerFromBlueprint: true));
 
+        Assert.Equal("IndustryValidationError", error.MessageKey);
+        Assert.Equal(IndustryJobValidationCode.AccountAccess, error.ValidationCode);
         Assert.Equal(balance, await rig.Balance(corporation));
         Assert.Equal(0, await rig.JobCount());
     }

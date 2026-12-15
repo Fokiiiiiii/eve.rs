@@ -139,7 +139,8 @@ public sealed class IndustryReadyTests
         Assert.Equal(0, await rig.ReadyJobs.SweepAsync(default));
         Assert.Equal(2, (await rig.JobRow(job)).Status);
         Assert.Equal(3, (await rig.JobRow(other)).Status);
-        await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(owner, job));
+        var pausedError = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Complete(owner, job));
+        Assert.Equal("IndustryJobPaused", pausedError.MessageKey);
 
         await SetService(true);
         Assert.Equal(1, (await rig.JobRow(job)).Status);

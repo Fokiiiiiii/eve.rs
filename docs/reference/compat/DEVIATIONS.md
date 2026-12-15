@@ -4334,8 +4334,17 @@ Full status: `docs/project/INDUSTRY_STATUS.md`. Decisions recorded here:
 
 - **Corporation outputs.** The facility lists a corporation's places as its deliveries (flag 62) and its hangar divisions 1..7
   (flags 115..121), the client's `flagCorpDeliveries` and `flagCorpSAG1` (`inventorycommon/const.py`). A corporation's job
-  outputs only to one of those at its facility; a personal hangar is refused (`IndustryInvalidJob`, the client's error key for
-  an invalid job). A corporation job with no chosen output goes to the deliveries (`industry/job.py` MatchLocation's default).
+  outputs only to one of those at its facility; a personal hangar is refused with `IndustryValidationError` and
+  `industry.const.Error.INVALID_OUTPUT_LOCATION` (7), displayed through `UI/Industry/Errors/InvalidOutputLocation`. A
+  corporation job with no chosen output goes to the deliveries (`industry/job.py` MatchLocation's default).
+- **Job action refusals.** A blueprint already installed in a job returns `BLUEPRINT_INSTALLED` (23). Completing a
+  non-paused job before its end returns `IndustryJobNotReady`; repeating completion after delivery succeeds without an
+  error, while a cancelled or reverted job returns `IndustryJobAlreadyCompleted`. EveJS `deliverIndustryJob` reports
+  `IndustryJobAlreadyCompleted` for a repeated delivery; eve.rs preserves the HEAD idempotent success. Missing jobs and
+  denied job access use `IndustryJobNotFound` and `IndustryJobAccessDenied`; a paused job returns `IndustryJobPaused`.
+  Cancelling an already-cancelled job is idempotent, and a ready job remains cancellable in eve.rs HEAD. EveJS
+  `cancelIndustryJob` refuses a ready job with `CustomNotify`; cancelling another terminal job in eve.rs returns
+  `IndustryJobAlreadyCompleted`.
 - **Corporation announcements.** `OnIndustryJob` goes to the owner, the installer and the online members who hold Factory
   Manager (1024). The EveJS reference sends it to every online member of the corporation (`industryNotifications.js`
   `notifyIndustryJob`); eve.rs narrows it to the role holders, because the client lists a corporation's jobs to them only

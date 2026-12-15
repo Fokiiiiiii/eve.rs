@@ -168,7 +168,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             var typeId = Int(product["typeID"]);
             var perRun = Long(product["quantity"], 1);
             if (typeId <= 0 || perRun <= 0)
-                throw InvalidJob();
+                throw new Eve.Services.Core.IndustryJobUserErrorException(
+                    Eve.Services.Core.IndustryJobValidationCode.InvalidProduct);
             if (activityId is CopyingActivity or InventionActivity)
             {
                 var copies = activityId == CopyingActivity ? runs : successes;
@@ -230,7 +231,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         DuplicatingActivity => 61,
         ReverseEngineeringActivity => 62,
         ReactionActivity => 135,
-        _ => throw InvalidJob(),
+        _ => throw new Eve.Services.Core.IndustryJobUserErrorException(
+            Eve.Services.Core.IndustryJobValidationCode.InvalidActivity),
     };
 
     private async Task<Eve.Services.Core.IndustryJobLocation> ResolveDeliveryLocationAsync(
@@ -276,9 +278,12 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     {
         // The pinned SDE carries the activities inside the blueprints table (no industryActivity* tables).
         var rows = await _sde.ReadAsync("blueprints", [(long)blueprintTypeId], cancellationToken);
-        if (rows.Count == 0 || !rows[0].Doc.TryGetProperty("activities", out var activities) ||
-            !activities.TryGetProperty(IR.ActivityKey(activityId), out var activity))
-            throw InvalidJob();
+        if (rows.Count == 0 || !rows[0].Doc.TryGetProperty("activities", out var activities))
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.InvalidProduct);
+        if (!activities.TryGetProperty(IR.ActivityKey(activityId), out var activity))
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.IncompatibleActivity);
         var materials = ReadArray(activity, "materials")
             .Select(row => new Material(Int(row, "typeID"), Long(row, "quantity")))
             .Where(row => row.TypeId > 0 && row.Quantity > 0)
@@ -295,7 +300,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var maxProductionLimit = Int(rows[0].Doc, "maxProductionLimit");
         if (materials.Length == 0 && products.Length == 0 &&
             activityId is ManufacturingActivity or InventionActivity or ReactionActivity)
-            throw InvalidJob();
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.InvalidProduct);
         return new ActivityRecipe(time, materials, products, skills, maxProductionLimit, rows[0].Doc);
     }
 
@@ -562,7 +568,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             await AddSkillModifierAsync(modifiers, AdvancedIndustrySkillId, AdvancedIndustryTimeBonusAttribute, LevelOf, cancellationToken);
         var duration = IR.DurationSeconds(seconds, modifiers);
         if (!double.IsFinite(duration) || duration < 1 || duration > int.MaxValue)
-            throw InvalidJob();
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.RunLength);
         return checked((int)duration);
     }
 
@@ -643,16 +650,21 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         CancellationToken cancellationToken)
     {
         if (actor.CharacterId <= 0 || ownerId != actor.CharacterId && ownerId != actor.CorporationId ||
-            wallet.OwnerId != actor.CorporationId && wallet.OwnerId != actor.CharacterId ||
-            wallet.AccountKey is < 1000 or > 1006)
-            throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
+            wallet.OwnerId != actor.CorporationId && wallet.OwnerId != actor.CharacterId)
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.InvalidOwner);
+        if (wallet.AccountKey is < 1000 or > 1006)
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.AccountInvalid);
         if (wallet.OwnerId == actor.CharacterId && wallet.AccountKey != 1000)
-            throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.AccountInvalid);
         if (ownerId == actor.CharacterId)
         {
             // A pilot's own job is paid from the pilot's wallet; corporation funds only pay corporation work.
             if (wallet.OwnerId != actor.CharacterId)
-                throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
+                throw new Eve.Services.Core.IndustryJobUserErrorException(
+                    Eve.Services.Core.IndustryJobValidationCode.AccountAccess);
             return;
         }
 
@@ -660,17 +672,20 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var member = await _corporations.MemberAsync(actor.CharacterId, cancellationToken);
         if (corporation is null || corporation.IsNpc || member is null ||
             member.CorporationId != actor.CorporationId || corporation.Id != actor.CorporationId)
-            throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.InvalidOwner);
         var roles = Eve.Corporations.CorporationRoles.Session(
             corporation, member, stationId > 0 ? stationId : null,
             await _corporations.TitlesAsync(corporation.Id, cancellationToken)).CorpRole;
         // a director holds every role of the corporation (CorporationRoles.Session), so it passes these checks too
         var activityRole = activityId == Eve.Services.Core.IndustryRules.Manufacturing ? FactoryManufacturingRole : FactoryScienceRole;
         if (ownerId == corporation.Id && ((roles & FactoryManagerRole) == 0 || (roles & activityRole) == 0))
-            throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.MissingRole);
         if (wallet.OwnerId == corporation.Id &&
             (roles & Eve.Corporations.CorporationRoles.WalletTakeRole(wallet.AccountKey)) == 0)
-            throw new Eve.Services.Core.IndustryJobUserErrorException("IndustryInvalidOwner");
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.AccountAccess);
     }
 
     private async Task<bool> CanManageExistingJobAsync(
@@ -905,7 +920,7 @@ private void Announce(Eve.Wallet.WalletSettlement? settlement)
     private static long FileTime(long unixMs) => checked(116444736000000000L + unixMs * 10_000L);
     private static string Key(long value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
     private static Eve.Services.Core.IndustryJobUserErrorException InvalidJob() =>
-        new("IndustryInvalidJob");
+        new("IndustryJobNotFound");
 
     private static long Long(JsonNode? value, long fallback = 0) =>
         long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,

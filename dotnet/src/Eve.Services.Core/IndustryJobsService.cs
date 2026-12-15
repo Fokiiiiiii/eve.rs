@@ -93,16 +93,23 @@ public static class IndustryJobEvents
 // Values from the client's industry.const.Error.
 public enum IndustryJobValidationCode
 {
+    InvalidOwner = 1,
     InvalidRuns = 4,
     InvalidLicensedRuns = 5,
     InvalidInputLocation = 6,
     InvalidOutputLocation = 7,
     InvalidProduct = 8,
+    InvalidActivity = 10,
+    InvalidFacility = 11,
+    MissingRole = 13,
     MissingBlueprint = 14,
+    MissingFacility = 15,
     MissingMaterial = 16,
     AccountFunds = 19,
+    AccountAccess = 20,
     IncompatibleActivity = 21,
     BlueprintInstalled = 23,
+    BlueprintWrongFacility = 24,
     MismatchCost = 25,
     MismatchTax = 26,
     MismatchTime = 27,
@@ -112,9 +119,13 @@ public enum IndustryJobValidationCode
     SlotsFull = 31,
     FacilityDistance = 32,
     FacilityActivity = 33,
+    FacilityType = 34,
+    RunLength = 38,
     ResearchLimit = 39,
     FacilityOffline = 40,
+    FacilityDenied = 41,
     InputAccess = 43,
+    AccountInvalid = 44,
 }
 
 /// <summary>A localized, client-visible industry error returned by an authoritative domain operation.</summary>
@@ -349,7 +360,7 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
         // Job.dump omits ownerID. The installer resolves it from the locked blueprint.
         var ownerId = OptionalPositiveField(payload, "ownerID") ?? 0;
         if (ownerId != 0 && ownerId != actor.CharacterId && ownerId != actor.CorporationId)
-            throw MachoErrors.ThrowUserError("IndustryInvalidOwner");
+            throw new IndustryJobUserErrorException(IndustryJobValidationCode.InvalidOwner);
 
         var blueprintLocationId = OptionalPositiveField(payload, "blueprintLocationID") ?? 0;
         var blueprintLocationFlagId = NonNegativeInt(payload, "blueprintLocationFlagID", 0);
@@ -519,7 +530,8 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
     {
         if (value is null or PyNone) return null;
         var number = Integer(JsSemantics.ToNumber(value));
-        if (number <= 0 || number > int.MaxValue) throw InvalidIndustryJob();
+        if (number == 0) return null;
+        if (number < 0 || number > int.MaxValue) throw InvalidIndustryJob();
         return (int)number;
     }
 
@@ -533,7 +545,7 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
     }
 
     private static MachoWrappedException InvalidIndustryJob() =>
-        MachoErrors.ThrowUserError("IndustryInvalidJob");
+        MachoErrors.ThrowUserError("IndustryJobNotFound");
 
 
 

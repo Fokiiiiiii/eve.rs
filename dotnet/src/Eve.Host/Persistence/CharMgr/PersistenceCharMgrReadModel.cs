@@ -25,6 +25,7 @@ using Eve.Services.Core;
 using Eve.Services.Dogma;
 using Eve.Services.Inventory;
 using Eve.Services.CharacterInfo;
+using Eve.Services.Corporations;
 using Eve.Services.Skills;
 using Eve.Services.Slash;
 using Eve.Services.Space;
@@ -64,28 +65,20 @@ public sealed class PersistenceCharMgrReadModel(
             return [];
         }
 
-        var columns = rows
-            .SelectMany(row => row.Select(property => property.Key))
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        var header = new PyObjectEx(
-            ObjectExKind.Ex1,
-            Py.Tuple(
-                new PyToken("blue.DBRowDescriptor"),
-                Py.Tuple(Py.Tuple([
-                    .. columns.Select(name => (PyValue)Py.Tuple(
-                        new PyStr(name),
-                        new PyInt(Eve.Marshal.DbType.Empty)))
-                ]))),
-            [],
-            []);
-        var descriptor = Eve.Marshal.Descriptor.FromHeader(header);
+        var descriptor = CorporationWire.KillmailDescriptor;
+        var columns = descriptor.Columns.Select(column => column.Name).ToArray();
 
         return rows.Select(row => (PyValue)new PyPackedRow(
             descriptor,
-            [.. columns.Select(name => row.TryGetPropertyValue(name, out var value)
-                ? toPy(value)
-                : PyNone.Instance)])).ToArray();
+            [.. columns.Select(name =>
+            {
+                if (!row.TryGetPropertyValue(name, out var value))
+                    return PyNone.Instance;
+                var converted = toPy(value);
+                return name == "killBlob" && converted is PyStr text
+                    ? new PyWString(text.Value)
+                    : converted;
+            })])).ToArray();
     }
 
     public ValueTask<string?> ReadCharacterDescriptionAsync(

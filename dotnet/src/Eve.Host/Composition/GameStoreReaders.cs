@@ -126,7 +126,10 @@ internal sealed partial class CharacterServicesComposition
                     killmailId = CharMgrJsonLong(JsonValue.Create(key));
                 var victim = CharMgrJsonLong(row["victimCharacterID"]);
                 var finalCharacter = CharMgrJsonLong(row["finalCharacterID"]);
-                if (killmailId <= 0 || beforeKillId > 0 && killmailId >= beforeKillId || victim != characterId && finalCharacter != characterId)
+                var isLoss = victim == characterId;
+                // Character combat logs include capsuleer kills, not NPC or structure victims.
+                var isKill = victim > 0 && finalCharacter == characterId;
+                if (killmailId <= 0 || beforeKillId > 0 && killmailId >= beforeKillId || !isLoss && !isKill)
                     continue;
                 records[killmailId] = row;
             }
@@ -142,7 +145,8 @@ internal sealed partial class CharacterServicesComposition
         {
             if (kills >= limit && losses >= limit)
                 break;
-            var isKill = CharMgrJsonLong(record["finalCharacterID"]) == characterId;
+            var isKill = CharMgrJsonLong(record["victimCharacterID"]) > 0 &&
+                CharMgrJsonLong(record["finalCharacterID"]) == characterId;
             var isLoss = CharMgrJsonLong(record["victimCharacterID"]) == characterId;
             if (!(isKill && kills < limit) && !(isLoss && losses < limit))
                 continue;

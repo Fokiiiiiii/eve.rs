@@ -119,7 +119,7 @@ public static PyValue MemberTrackingCRowset(IEnumerable<PyValue[]> rows) =>
   public static PyValue BulletinsCRowset(IEnumerable<CorporationBulletin> bulletins) =>
       Py.CRowset(BulletinDescriptor, bulletins.Select(BulletinRow));
 
-  private static readonly Descriptor KillmailDescriptor = DescriptorOf(
+  public static Descriptor KillmailDescriptor { get; } = DescriptorOf(
       ("killID",0x03),("solarSystemID",0x03),("victimCharacterID",0x03),("victimCorporationID",0x03),
       ("victimAllianceID",0x03),("victimFactionID",0x03),("victimShipTypeID",0x03),("finalCharacterID",0x03),
       ("finalCorporationID",0x03),("finalAllianceID",0x03),("finalFactionID",0x03),("finalShipTypeID",0x03),

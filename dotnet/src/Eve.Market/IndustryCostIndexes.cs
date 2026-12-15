@@ -27,6 +27,9 @@ public sealed class EsiIndustrySystems(HttpClient http, Uri baseUri)
 {
     public static readonly Uri DefaultBase = new("https://esi.evetech.net/latest/");
 
+    public static EsiIndustrySystems? ForSeed(HttpClient http, string? seed) =>
+        seed is "skip" or "off" ? null : new EsiIndustrySystems(http, DefaultBase);
+
     public async Task<IReadOnlyList<IndustryCostIndexRow>> FetchAsync(CancellationToken cancellationToken = default)
     {
         using var response = await http.GetAsync(new Uri(baseUri, "industry/systems/?datasource=tranquility"), cancellationToken);
@@ -53,8 +56,17 @@ public sealed class EsiIndustrySystems(HttpClient http, Uri baseUri)
     }
 }
 
-/// <summary>The stored system cost indices in PostgreSQL (the market schema), and the time of the last full fetch.</summary>
-public sealed class IndustryCostIndexStore(NpgsqlDataSource source, string schema = MarketStore.DefaultSchema)
+/// <summary>Read and replace stored system cost indices and the time of their last full fetch.</summary>
+public interface IIndustryCostIndexStore
+{
+    Task<double?> ReadAsync(long solarSystemId, int activityId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyDictionary<long, double>> ReadActivityAsync(int activityId, CancellationToken cancellationToken = default);
+    Task<long?> FetchedAtAsync(CancellationToken cancellationToken = default);
+    Task ReplaceAsync(IReadOnlyList<IndustryCostIndexRow> rows, long fetchedMs, CancellationToken cancellationToken = default);
+}
+
+/// <summary>The PostgreSQL-backed system cost indices in the market schema.</summary>
+public sealed class IndustryCostIndexStore(NpgsqlDataSource source, string schema = MarketStore.DefaultSchema) : IIndustryCostIndexStore
 {
     public async Task<double?> ReadAsync(long solarSystemId, int activityId, CancellationToken cancellationToken = default)
     {
@@ -125,53 +137,133 @@ public sealed class IndustryCostIndexStore(NpgsqlDataSource source, string schem
 }
 
 /// <summary>
-/// The stored system cost indices, refreshed from ESI at most once a day. With no ESI client (EVE_INDUSTRY_INDEX_SEED=skip)
-/// it answers what is stored and never calls out. A failed fetch keeps what is stored, and a system or activity with no
-/// stored index is absent from the answer: nothing is invented (the caller applies its configured fallback).
+/// The stored system cost indices, refreshed from ESI at most once a day. Reads return stored values while a stale
+/// refresh runs in the background; a missing index remains absent so the caller can apply its configured fallback.
 /// </summary>
-public sealed class IndustryCostIndexCache(IndustryCostIndexStore store, EsiIndustrySystems? esi, Func<long> nowMs, Action<string>? log = null)
+public sealed class IndustryCostIndexCache(IIndustryCostIndexStore store, EsiIndustrySystems? esi, Func<long> nowMs, Action<string>? log = null) : IAsyncDisposable
 {
     public static readonly TimeSpan DefaultMaxAge = TimeSpan.FromDays(1);
+    public static readonly TimeSpan DefaultFailureRetryDelay = TimeSpan.FromMinutes(15);
 
-    private readonly SemaphoreSlim _refresh = new(1, 1);
+    private readonly object _gate = new();
+    private readonly CancellationTokenSource _stopping = new();
+    private readonly TaskCompletionSource _disposedCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Task? _refreshTask;
+    private bool _fetchedAtKnown;
+    private long? _fetchedAtMs;
+    private long? _lastRefreshFailureMs;
+    private int _disposed;
 
     public TimeSpan MaxAge { get; init; } = DefaultMaxAge;
+    public TimeSpan FailureRetryDelay { get; init; } = DefaultFailureRetryDelay;
 
-    public async Task<double?> GetAsync(long solarSystemId, int activityId, CancellationToken cancellationToken = default)
+    public Task<double?> GetAsync(long solarSystemId, int activityId, CancellationToken cancellationToken = default)
     {
-        await RefreshIfStaleAsync(cancellationToken);
-        return await store.ReadAsync(solarSystemId, activityId, cancellationToken);
+        StartRefreshIfStale();
+        return store.ReadAsync(solarSystemId, activityId, cancellationToken);
     }
 
-    public async Task<IReadOnlyDictionary<long, double>> GetActivityAsync(int activityId, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyDictionary<long, double>> GetActivityAsync(int activityId, CancellationToken cancellationToken = default)
     {
-        await RefreshIfStaleAsync(cancellationToken);
-        return await store.ReadActivityAsync(activityId, cancellationToken);
+        StartRefreshIfStale();
+        return store.ReadActivityAsync(activityId, cancellationToken);
     }
 
-    private async Task RefreshIfStaleAsync(CancellationToken cancellationToken)
+    /// <summary>Schedules a stale-data refresh without waiting for its database read or ESI request.</summary>
+    public void StartRefreshIfStale()
     {
-        if (esi is null || !await IsStaleAsync(cancellationToken)) return;
-        await _refresh.WaitAsync(cancellationToken);
+        if (esi is null || Volatile.Read(ref _disposed) != 0) return;
+        lock (_gate)
+        {
+            if (_disposed != 0 || _refreshTask is not null) return;
+            var now = nowMs();
+            if (_fetchedAtKnown && !IsStale(_fetchedAtMs, now)) return;
+            if (_lastRefreshFailureMs is { } failedAt && now - failedAt < (long)FailureRetryDelay.TotalMilliseconds) return;
+            _refreshTask = Task.Run(RefreshAsync);
+        }
+    }
+
+    /// <summary>Waits for the currently scheduled refresh, when a caller explicitly needs to observe its completion.</summary>
+    public Task WaitForRefreshAsync()
+    {
+        lock (_gate) return _refreshTask ?? Task.CompletedTask;
+    }
+
+    private async Task RefreshAsync()
+    {
         try
         {
-            if (!await IsStaleAsync(cancellationToken)) return;
+            long? fetchedAt;
+            bool fetchedAtKnown;
+            lock (_gate)
+            {
+                fetchedAtKnown = _fetchedAtKnown;
+                fetchedAt = _fetchedAtMs;
+            }
+
+            if (!fetchedAtKnown)
+            {
+                fetchedAt = await store.FetchedAtAsync(_stopping.Token).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    _fetchedAtMs = fetchedAt;
+                    _fetchedAtKnown = true;
+                }
+            }
+
+            if (!IsStale(fetchedAt, nowMs())) return;
+            var rows = await esi!.FetchAsync(_stopping.Token).ConfigureAwait(false);
+            var refreshedAt = nowMs();
+            await store.ReplaceAsync(rows, refreshedAt, _stopping.Token).ConfigureAwait(false);
+            lock (_gate)
+            {
+                _fetchedAtMs = refreshedAt;
+                _fetchedAtKnown = true;
+                _lastRefreshFailureMs = null;
+            }
+        }
+        catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
             try
             {
-                var rows = await esi.FetchAsync(cancellationToken);
-                await store.ReplaceAsync(rows, nowMs(), cancellationToken);
-            }
-            catch (Exception exception) when (exception is HttpRequestException or JsonException or FormatException or TaskCanceledException { CancellationToken.IsCancellationRequested: false })
-            {
+                lock (_gate) _lastRefreshFailureMs = nowMs();
                 log?.Invoke($"industry cost indices were not refreshed from ESI: {exception.Message}");
+            }
+            catch
+            {
             }
         }
         finally
         {
-            _refresh.Release();
+            lock (_gate) _refreshTask = null;
         }
     }
 
-    private async Task<bool> IsStaleAsync(CancellationToken cancellationToken) =>
-        await store.FetchedAtAsync(cancellationToken) is not { } at || nowMs() - at >= (long)MaxAge.TotalMilliseconds;
+    private bool IsStale(long? fetchedAt, long now) =>
+        fetchedAt is not { } at || now - at >= (long)MaxAge.TotalMilliseconds;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            await _disposedCompletion.Task.ConfigureAwait(false);
+            return;
+        }
+
+        Task? refreshTask;
+        lock (_gate) refreshTask = _refreshTask;
+        try
+        {
+            _stopping.Cancel();
+            if (refreshTask is not null) await refreshTask.ConfigureAwait(false);
+        }
+        finally
+        {
+            _stopping.Dispose();
+            _disposedCompletion.TrySetResult();
+        }
+    }
 }

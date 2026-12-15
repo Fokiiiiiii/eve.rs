@@ -8,13 +8,66 @@ namespace Eve.Market.Tests;
 /// <summary>The ESI system cost indices: the parse, the daily refresh, the offline switch, a failed fetch that keeps what is stored, and the store.</summary>
 public sealed class IndustryCostIndexTests
 {
-    private sealed class FakeEsi(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    private sealed class FakeEsi : HttpMessageHandler
     {
-        public int Calls { get; private set; }
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _answer;
+        private int _calls;
+
+        public FakeEsi(Func<HttpRequestMessage, HttpResponseMessage> answer) =>
+            _answer = (request, _) => Task.FromResult(answer(request));
+
+        public FakeEsi(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> answer) => _answer = answer;
+
+        public int Calls => Volatile.Read(ref _calls);
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Calls++;
-            return Task.FromResult(answer(request));
+            Interlocked.Increment(ref _calls);
+            return _answer(request, cancellationToken);
+        }
+    }
+
+    private sealed class MemoryStore(IEnumerable<IndustryCostIndexRow>? rows = null, long? fetchedAt = null) : IIndustryCostIndexStore
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<(long SystemId, int ActivityId), double> _rows = rows?.ToDictionary(
+            row => (row.SolarSystemId, row.ActivityId), row => row.CostIndex) ?? [];
+        private long? _fetchedAt = fetchedAt;
+        private int _fetchedAtReads;
+
+        public int FetchedAtReads => Volatile.Read(ref _fetchedAtReads);
+        public Exception? ReplaceError { get; set; }
+
+        public Task<double?> ReadAsync(long solarSystemId, int activityId, CancellationToken cancellationToken = default)
+        {
+            lock (_gate)
+                return Task.FromResult(_rows.TryGetValue((solarSystemId, activityId), out var value) ? value : (double?)null);
+        }
+
+        public Task<IReadOnlyDictionary<long, double>> ReadActivityAsync(int activityId, CancellationToken cancellationToken = default)
+        {
+            lock (_gate)
+                return Task.FromResult<IReadOnlyDictionary<long, double>>(_rows
+                    .Where(row => row.Key.ActivityId == activityId)
+                    .ToDictionary(row => row.Key.SystemId, row => row.Value));
+        }
+
+        public Task<long?> FetchedAtAsync(CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _fetchedAtReads);
+            lock (_gate) return Task.FromResult(_fetchedAt);
+        }
+
+        public Task ReplaceAsync(IReadOnlyList<IndustryCostIndexRow> rows, long fetchedMs, CancellationToken cancellationToken = default)
+        {
+            if (ReplaceError is { } error) return Task.FromException(error);
+            lock (_gate)
+            {
+                _rows.Clear();
+                foreach (var row in rows) _rows[(row.SolarSystemId, row.ActivityId)] = row.CostIndex;
+                _fetchedAt = fetchedMs;
+            }
+            return Task.CompletedTask;
         }
     }
 
@@ -39,6 +92,188 @@ public sealed class IndustryCostIndexTests
           ]}
         ]
         """;
+
+    [Fact]
+    public async Task The_cache_answers_from_storage_while_a_slow_first_refresh_is_running()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new FakeEsi((_, token) =>
+        {
+            started.TrySetResult();
+            return response.Task.WaitAsync(token);
+        });
+        using var http = Client(handler);
+        var store = new MemoryStore();
+        await using var cache = new IndustryCostIndexCache(
+            store, new EsiIndustrySystems(http, EsiIndustrySystems.DefaultBase), () => 1_900_000_000_000L);
+
+        using var request = new CancellationTokenSource();
+        var answer = cache.GetAsync(30000142, 1, request.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var answeredBeforeDownload = answer.IsCompleted;
+        request.Cancel();
+        response.SetResult(Json(Systems));
+        var storedAnswer = await answer;
+        await cache.WaitForRefreshAsync();
+
+        Assert.True(answeredBeforeDownload, "A stale-index refresh must not hold the facility request open.");
+        Assert.Null(storedAnswer);
+        Assert.Equal(0.0321, await cache.GetAsync(30000142, 1));
+    }
+
+    [Fact]
+    public async Task Concurrent_cache_reads_start_only_one_refresh()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new FakeEsi((_, token) =>
+        {
+            started.TrySetResult();
+            return response.Task.WaitAsync(token);
+        });
+        using var http = Client(handler);
+        var store = new MemoryStore([new IndustryCostIndexRow(30000142, 1, 0.05)], fetchedAt: 1);
+        await using var cache = new IndustryCostIndexCache(
+            store, new EsiIndustrySystems(http, EsiIndustrySystems.DefaultBase), () => 1_900_000_000_000L);
+
+        var results = await Task.WhenAll(cache.GetActivityAsync(1), cache.GetActivityAsync(1))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0.05, results[0][30000142]);
+        Assert.Equal(results[0], results[1]);
+        Assert.Equal(1, handler.Calls);
+
+        response.SetResult(Json(Systems));
+        await cache.WaitForRefreshAsync();
+    }
+
+    [Fact]
+    public async Task A_failed_refresh_is_not_retried_before_the_retry_delay()
+    {
+        var clock = 1_900_000_000_000L;
+        var handler = new FakeEsi(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        using var http = Client(handler);
+        var store = new MemoryStore([new IndustryCostIndexRow(30000142, 1, 0.05)], fetchedAt: 1);
+        var logged = new List<string>();
+        await using var cache = new IndustryCostIndexCache(
+            store, new EsiIndustrySystems(http, EsiIndustrySystems.DefaultBase), () => clock, logged.Add);
+
+        Assert.Equal(0.05, await cache.GetAsync(30000142, 1));
+        await cache.WaitForRefreshAsync();
+        Assert.Single(logged);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(TimeSpan.FromMinutes(15), cache.FailureRetryDelay);
+
+        await cache.GetAsync(30000142, 1);
+        await cache.WaitForRefreshAsync();
+        clock += (long)cache.FailureRetryDelay.TotalMilliseconds - 1;
+        await cache.GetAsync(30000142, 1);
+        await cache.WaitForRefreshAsync();
+        Assert.Equal(1, handler.Calls);
+
+        clock++;
+        await cache.GetAsync(30000142, 1);
+        await cache.WaitForRefreshAsync();
+        Assert.Equal(2, handler.Calls);
+    }
+
+    [Fact]
+    public async Task The_cache_serves_new_values_after_a_refresh_and_reuses_the_fetched_time()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new FakeEsi((_, token) =>
+        {
+            started.TrySetResult();
+            return response.Task.WaitAsync(token);
+        });
+        using var http = Client(handler);
+        var store = new MemoryStore([new IndustryCostIndexRow(30000142, 1, 0.05)], fetchedAt: 1);
+        await using var cache = new IndustryCostIndexCache(
+            store, new EsiIndustrySystems(http, EsiIndustrySystems.DefaultBase), () => 1_900_000_000_000L);
+
+        Assert.Equal(0.05, await cache.GetAsync(30000142, 1));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        response.SetResult(Json("""
+            [{"solar_system_id":30000142,"cost_indices":[{"activity":"manufacturing","cost_index":0.07}]}]
+            """));
+        await cache.WaitForRefreshAsync();
+
+        Assert.Equal(0.07, await cache.GetAsync(30000142, 1));
+        Assert.Equal(0.07, await cache.GetAsync(30000142, 1));
+        Assert.Equal(1, store.FetchedAtReads);
+    }
+
+    [Fact]
+    public async Task Skip_seed_makes_no_refresh_call()
+    {
+        var handler = new FakeEsi(_ => Json(Systems));
+        using var http = Client(handler);
+        var esi = EsiIndustrySystems.ForSeed(http, "skip");
+        var store = new MemoryStore([new IndustryCostIndexRow(30000142, 1, 0.05)], fetchedAt: 1);
+        await using var cache = new IndustryCostIndexCache(store, esi, () => 1_900_000_000_000L);
+
+        cache.StartRefreshIfStale();
+        Assert.Equal(0.05, await cache.GetAsync(30000142, 1));
+        await cache.WaitForRefreshAsync();
+
+        Assert.Equal(0, handler.Calls);
+        Assert.Equal(0, store.FetchedAtReads);
+    }
+
+    [Fact]
+    public async Task Unexpected_store_errors_are_logged_and_do_not_escape_a_request()
+    {
+        var handler = new FakeEsi(_ => Json(Systems));
+        using var http = Client(handler);
+        var store = new MemoryStore([new IndustryCostIndexRow(30000142, 1, 0.05)], fetchedAt: 1)
+        {
+            ReplaceError = new InvalidOperationException("store write failed"),
+        };
+        var logged = new List<string>();
+        await using var cache = new IndustryCostIndexCache(
+            store, new EsiIndustrySystems(http, EsiIndustrySystems.DefaultBase), () => 1_900_000_000_000L, logged.Add);
+
+        Assert.Equal(0.05, await cache.GetAsync(30000142, 1));
+        await cache.WaitForRefreshAsync();
+
+        Assert.Single(logged);
+        Assert.Contains("store write failed", logged[0], StringComparison.Ordinal);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task Disposing_the_cache_cancels_and_awaits_the_refresh()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new FakeEsi(async (_, token) =>
+        {
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                throw new InvalidOperationException("The canceled request unexpectedly completed.");
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                canceled.TrySetResult();
+                throw;
+            }
+        });
+        using var http = Client(handler);
+        var store = new MemoryStore(fetchedAt: 1);
+        await using var cache = new IndustryCostIndexCache(
+            store, new EsiIndustrySystems(http, EsiIndustrySystems.DefaultBase), () => 1_900_000_000_000L);
+
+        cache.StartRefreshIfStale();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cache.DisposeAsync();
+
+        Assert.True(canceled.Task.IsCompleted);
+        await cache.WaitForRefreshAsync();
+    }
 
     [Fact]
     public async Task The_parse_maps_every_activity_it_knows_and_skips_the_rest()
@@ -66,8 +301,10 @@ public sealed class IndustryCostIndexTests
         var store = new IndustryCostIndexStore(source, schema);
         var clock = 1_790_000_000_000L;
         var handler = new FakeEsi(_ => Json(Systems));
-        var cache = new IndustryCostIndexCache(store, new EsiIndustrySystems(Client(handler), EsiIndustrySystems.DefaultBase), () => clock);
+        await using var cache = new IndustryCostIndexCache(store, new EsiIndustrySystems(Client(handler), EsiIndustrySystems.DefaultBase), () => clock);
 
+        Assert.Null(await cache.GetAsync(30000142, 1));
+        await cache.WaitForRefreshAsync();
         Assert.Equal(0.0321, await cache.GetAsync(30000142, 1));
         Assert.Equal(1, handler.Calls);
 
@@ -77,6 +314,7 @@ public sealed class IndustryCostIndexTests
 
         clock += 24 * 60 * 60 * 1000;
         await cache.GetAsync(30000144, 1);
+        await cache.WaitForRefreshAsync();
         Assert.Equal(2, handler.Calls);
     }
 
@@ -89,7 +327,7 @@ public sealed class IndustryCostIndexTests
         var store = new IndustryCostIndexStore(source, schema);
         await store.ReplaceAsync([new IndustryCostIndexRow(30000142, 1, 0.05)], 1_790_000_000_000L);
 
-        var offline = new IndustryCostIndexCache(store, esi: null, () => 1_900_000_000_000L);
+        await using var offline = new IndustryCostIndexCache(store, esi: null, () => 1_900_000_000_000L);
 
         Assert.Equal(0.05, await offline.GetAsync(30000142, 1));
         Assert.Null(await offline.GetAsync(30000142, 8));
@@ -107,9 +345,10 @@ public sealed class IndustryCostIndexTests
         await store.ReplaceAsync([new IndustryCostIndexRow(30000142, 1, 0.05)], 1_790_000_000_000L);
         var logged = new List<string>();
         var handler = new FakeEsi(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
-        var cache = new IndustryCostIndexCache(store, new EsiIndustrySystems(Client(handler), EsiIndustrySystems.DefaultBase), () => 1_900_000_000_000L, logged.Add);
+        await using var cache = new IndustryCostIndexCache(store, new EsiIndustrySystems(Client(handler), EsiIndustrySystems.DefaultBase), () => 1_900_000_000_000L, logged.Add);
 
         Assert.Equal(0.05, await cache.GetAsync(30000142, 1));
+        await cache.WaitForRefreshAsync();
         Assert.Equal(1, handler.Calls);
         Assert.Single(logged);
         Assert.Null(await cache.GetAsync(30000142, 8));

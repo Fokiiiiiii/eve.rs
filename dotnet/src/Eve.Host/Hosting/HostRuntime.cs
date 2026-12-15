@@ -43,7 +43,7 @@ internal sealed class HostRuntime(HostServer server, ServiceRegistry registry, L
     System.Security.Cryptography.X509Certificates.X509Certificate2? xmppCertificate = null,
     Eve.Host.ProjectDiscovery.ScientificReplayComposition? scientificReplay = null, HttpClient? discoveryHttp = null,
     OnlineStatusNotifications? onlineStatusNotifications = null, ConnectedSessions? connectedSessions = null,
-    WalletAnnouncer? raffleWalletAnnouncer = null)
+    WalletAnnouncer? raffleWalletAnnouncer = null, Eve.Market.IndustryCostIndexCache? industryCostIndexCache = null)
 {
     internal HostServer Server { get; } = server;
 
@@ -97,6 +97,7 @@ internal sealed class HostRuntime(HostServer server, ServiceRegistry registry, L
         discoveryHttp?.Dispose();
         raffleWalletAnnouncer?.Dispose();
         if (OnlineStatusNotifications is not null) await OnlineStatusNotifications.DisposeAsync();
+        if (industryCostIndexCache is not null) await industryCostIndexCache.DisposeAsync();
         if (legacy is not null) await legacy.DisposeAsync();
         if (foundations is not null)
         {

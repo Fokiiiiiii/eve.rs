@@ -345,19 +345,18 @@ internal sealed partial class CharacterServicesComposition
     private static readonly System.Net.Http.HttpClient industryIndexHttp = new();
 
     private IIndustryCostIndexSource industryCostIndexes = default!;
+    private Eve.Market.IndustryCostIndexCache industryCostIndexCache = default!;
     private IndustryReadyJobs industryReady = default!;
     private Eve.Host.Persistence.PgIndustryFacilityTaxStore industryFacilityTaxes = default!;
 
     /// <summary>The stored ESI cost indices, refreshed at most daily; EVE_INDUSTRY_INDEX_SEED=skip makes no call out.</summary>
     private IIndustryCostIndexSource IndustryCostIndexSetup()
     {
-        var esi = Env("EVE_INDUSTRY_INDEX_SEED", "auto") is "skip" or "off"
-            ? null
-            : new Eve.Market.EsiIndustrySystems(industryIndexHttp, Eve.Market.EsiIndustrySystems.DefaultBase);
-        var cache = new Eve.Market.IndustryCostIndexCache(
+        var esi = Eve.Market.EsiIndustrySystems.ForSeed(industryIndexHttp, Env("EVE_INDUSTRY_INDEX_SEED", "auto"));
+        industryCostIndexCache = new Eve.Market.IndustryCostIndexCache(
             new Eve.Market.IndustryCostIndexStore(source, marketSchema), esi, () => now(),
             message => Console.Error.WriteLine("eve-host: " + message));
-        return new StoredIndustryCostIndexes(cache, ConfiguredIndustryCostIndex);
+        return new StoredIndustryCostIndexes(industryCostIndexCache, ConfiguredIndustryCostIndex);
     }
 
     static long IndustryLong(JsonNode? value) =>
@@ -406,11 +405,39 @@ internal sealed partial class CharacterServicesComposition
     // The station operation selects services; the live facility does not apply its legacy SDE time factors.
     private sealed record NpcOperation(IReadOnlySet<int> Services);
 
+    private readonly object npcOperationsGate = new();
     private Task<Dictionary<int, NpcOperation>>? npcOperationsCache;
 
-    /// <summary>The SDE station operations, read once for the services an NPC station runs.</summary>
-    private Task<Dictionary<int, NpcOperation>> NpcOperationsAsync() =>
-        npcOperationsCache ??= LoadNpcOperationsAsync();
+    /// <summary>The SDE station operations, shared by concurrent facility requests.</summary>
+    private async Task<Dictionary<int, NpcOperation>> NpcOperationsAsync()
+    {
+        Task<Dictionary<int, NpcOperation>> load;
+        lock (npcOperationsGate)
+            load = npcOperationsCache ??= LoadNpcOperationsAsync();
+        try
+        {
+            return await load;
+        }
+        catch
+        {
+            lock (npcOperationsGate)
+                if (ReferenceEquals(npcOperationsCache, load))
+                    npcOperationsCache = null;
+            throw;
+        }
+    }
+
+    private async Task WarmNpcOperationsAsync()
+    {
+        try
+        {
+            await NpcOperationsAsync();
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"eve-host: station operation data warmup failed ({error.GetType().Name}).");
+        }
+    }
 
     private async Task<Dictionary<int, NpcOperation>> LoadNpcOperationsAsync()
     {
@@ -484,15 +511,19 @@ internal sealed partial class CharacterServicesComposition
             new KeyValuePair<PyValue, PyValue>(entry.Key, Py.Number(1))).ToList())));
 
     /// <summary>The facility payload of an NPC station (the client's GetFacility shape) with its activities.</summary>
-    async ValueTask<PyValue?> NpcFacilityPayloadAsync(Eve.Universe.Station station, long characterId, CancellationToken token)
+    async ValueTask<PyValue?> NpcFacilityPayloadAsync(
+        Eve.Universe.Station station,
+        long characterId,
+        NpcOperation operation,
+        IReadOnlyDictionary<int, IReadOnlyDictionary<long, decimal>> costIndexes,
+        CancellationToken token)
     {
-        var operation = await NpcOperationAsync(station.OperationId);
-        if (operation is null || !(operation.Services.Contains(FactoryServiceId) || operation.Services.Contains(LaboratoryServiceId)))
+        if (!(operation.Services.Contains(FactoryServiceId) || operation.Services.Contains(LaboratoryServiceId)))
             return null;
         var tax = await NpcStationIndustryTaxAsync(station.Id, characterId, token);
         var activities = await FacilityActivitiesPayloadAsync(
             NpcActivityIds(operation), 1d, 1d,
-            station.SolarSystemId, null, token);
+            station.SolarSystemId, null, token, costIndexes);
         return Py.KeyVal(
             ("facilityID", new PyLong(station.Id)),
             ("typeID", new PyInt(station.TypeId)),
@@ -527,7 +558,8 @@ internal sealed partial class CharacterServicesComposition
         double researchFactor,
         long solarSystemId,
         IReadOnlyList<Eve.Services.Core.IndustryBonus>? bonuses,
-        CancellationToken token)
+        CancellationToken token,
+        IReadOnlyDictionary<int, IReadOnlyDictionary<long, decimal>>? costIndexes = null)
     {
         var activitySet = activityIds.ToHashSet();
         var payload = AssertActivitiesDict(ActivitiesPayload(activitySet, manufacturingFactor, researchFactor, bonuses));
@@ -538,7 +570,12 @@ internal sealed partial class CharacterServicesComposition
             var row = (PyTuple)value;
             var columns = row.Items.ToArray();
             var costModifiers = (PyList)columns[2];
-            var costIndex = await industryCostIndexes.GetAsync(solarSystemId, checked((int)activityId), token);
+            var activity = checked((int)activityId);
+            var costIndex = costIndexes is null
+                ? await industryCostIndexes.GetAsync(solarSystemId, activity, token)
+                : costIndexes.TryGetValue(activity, out var systemIndexes) && systemIndexes.TryGetValue(solarSystemId, out var storedIndex)
+                    ? storedIndex
+                    : industryCostIndexes.Fallback;
             columns[2] = new PyList([
                 .. costModifiers.Items,
                 Py.Tuple(Py.Number((double)costIndex), PyNone.Instance, PyNone.Instance, PyNone.Instance, new PyInt(4)),
@@ -556,12 +593,25 @@ internal sealed partial class CharacterServicesComposition
     {
         var region = FacilityNumber(call.Session.Get("regionid"));
         var facilities = new List<(long FacilityId, PyValue Payload)>();
-        foreach (var station in stations.All)
+        var regionStations = stations.All.Where(station => region <= 0 || station.RegionId == region).ToArray();
+        if (regionStations.Length > 0)
         {
-            if (region > 0 && station.RegionId != region)
-                continue;
-            if (await NpcFacilityPayloadAsync(station, call.Session.CharacterId ?? 0, token) is { } payload)
-                facilities.Add((station.Id, payload));
+            var operations = await NpcOperationsAsync();
+            var stationOperations = new List<(Eve.Universe.Station Station, NpcOperation Operation)>();
+            foreach (var station in regionStations)
+                if (operations.TryGetValue(station.OperationId, out var operation) &&
+                    (operation.Services.Contains(FactoryServiceId) || operation.Services.Contains(LaboratoryServiceId)))
+                    stationOperations.Add((station, operation));
+
+            var activityIds = stationOperations.SelectMany(entry => NpcActivityIds(entry.Operation))
+                .Distinct().OrderBy(activityId => activityId).ToArray();
+            var costIndexRows = await Task.WhenAll(activityIds.Select(async activityId =>
+                (ActivityId: activityId, Values: await industryCostIndexes.GetActivityAsync(activityId, token))));
+            var costIndexes = costIndexRows.ToDictionary(entry => entry.ActivityId, entry => entry.Values);
+            foreach (var (station, operation) in stationOperations)
+                if (await NpcFacilityPayloadAsync(
+                        station, call.Session.CharacterId ?? 0, operation, costIndexes, token) is { } payload)
+                    facilities.Add((station.Id, payload));
         }
 
         var structures = await ReadGameStoreTableAsync("structures", token);
@@ -1226,9 +1276,12 @@ internal sealed partial class CharacterServicesComposition
 
     private async Task IndustryFacilities()
     {
+        _ = Task.Run(WarmNpcOperationsAsync);
         deployedStore ??= new Eve.Ships.PgDeployedStore(source, spaceSchema);
         industryFacilityTaxes = new Eve.Host.Persistence.PgIndustryFacilityTaxStore(source, industrySchema);
         industryCostIndexes = IndustryCostIndexSetup();
+        receiveIndustryCostIndexCache?.Invoke(industryCostIndexCache);
+        industryCostIndexCache.StartRefreshIfStale();
         industryReady = new IndustryReadyJobs(source, industrySchema, foundations.Events, foundations.Scheduler, () => now());
         industryReady.Register();
         structureTimers.ChangeServiceDependentsAsync = industryReady.ChangeStructureServiceAsync;

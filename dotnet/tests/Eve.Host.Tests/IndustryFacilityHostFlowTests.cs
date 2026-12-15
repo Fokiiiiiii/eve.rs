@@ -97,6 +97,73 @@ public sealed class IndustryFacilityHostFlowTests
     }
 
     [PgFact]
+    public async Task Facility_browser_batches_region_cost_indexes_and_shares_station_static_reads()
+    {
+        await using var fixture = await CreateAsync();
+        static long FacilityId(PyValue value) => value switch
+        {
+            PyInt integer => integer.Value,
+            PyLong integer => integer.Value,
+            _ => throw new Xunit.Sdk.XunitException("Unexpected facility ID wire type."),
+        };
+
+        var stationOperationReads = 0;
+        var batchedCostIndexReads = 0;
+        var individualCostIndexReads = 0;
+        using var request = new Activity("concurrent regional facilities").Start();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.TraceId != request.TraceId || activity.GetTagItem("db.query.text") is not string sql)
+                    return;
+                if (sql.Contains("\"stationOperations\"", StringComparison.Ordinal))
+                    Interlocked.Increment(ref stationOperationReads);
+                if (sql.Contains(".industry_cost_indices", StringComparison.Ordinal))
+                {
+                    if (sql.Contains("SELECT solar_system_id, cost_index", StringComparison.Ordinal))
+                        Interlocked.Increment(ref batchedCostIndexReads);
+                    else if (sql.Contains("SELECT cost_index FROM", StringComparison.Ordinal))
+                        Interlocked.Increment(ref individualCostIndexReads);
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var facilityManager = Assert.IsAssignableFrom<IService>(fixture.Rig.Registry.Lookup("facilityManager"));
+        Task<PyValue> GetFacilitiesAsync() => facilityManager.CallAsync(new ServiceCall
+        {
+            Method = "GetFacilities",
+            Args = [],
+            Session = fixture.Session,
+        }).AsTask();
+        var responses = await Task.WhenAll(GetFacilitiesAsync(), GetFacilitiesAsync());
+        var facilities = Assert.IsType<PyList>(responses[0]);
+        var concurrentFacilities = Assert.IsType<PyList>(responses[1]);
+        Assert.Equal(MarshalCodec.Encode(facilities), MarshalCodec.Encode(concurrentFacilities));
+        var facilityIds = facilities.Items.Select(item => FacilityId(Field(item, "facilityID"))).ToArray();
+        Assert.Equal(facilityIds.OrderBy(id => id), facilityIds);
+        Assert.True(stationOperationReads <= 1, $"Expected one shared stationOperations SDE read, got {stationOperationReads}.");
+        Assert.True(batchedCostIndexReads <= 10,
+            $"Expected at most five batched cost-index reads per concurrent request, got {batchedCostIndexReads}.");
+        Assert.True(individualCostIndexReads <= 10,
+            $"Expected at most five individual structure cost-index reads per concurrent request, got {individualCostIndexReads}.");
+        request.Stop();
+
+        var listedStation = Assert.IsType<PyObject>(facilities.Items.First(item =>
+            FacilityId(Field(item, "facilityID")) < StructureId));
+        var listedStructure = Assert.Single(facilities.Items.OfType<PyObject>(), item =>
+            FacilityId(Field(item, "facilityID")) == StructureId);
+        var stationId = FacilityId(Field(listedStation, "facilityID"));
+        var directStation = await CallAsync(fixture, "GetFacility", new PyLong(stationId));
+        var directStructure = await CallAsync(fixture, "GetFacility", new PyLong(StructureId));
+        Assert.Equal(MarshalCodec.Encode(listedStation), MarshalCodec.Encode(directStation));
+        Assert.Equal(MarshalCodec.Encode(listedStructure), MarshalCodec.Encode(directStructure));
+    }
+
+    [PgFact]
     public async Task Facility_manager_exposes_anchored_online_POS_assembly_arrays_and_corporate_hangars()
     {
         await using var fixture = await CreateAsync();

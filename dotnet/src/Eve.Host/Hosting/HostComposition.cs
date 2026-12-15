@@ -126,6 +126,7 @@ internal static class HostComposition
         Eve.Host.Xmpp.XmppPlayerChannelStore? xmppPlayerChannelStore = null;
         Eve.Host.ProjectDiscovery.ScientificReplayComposition? scientificReplay = null;
         HttpClient? discoveryHttp = null;
+        Eve.Market.IndustryCostIndexCache? industryCostIndexCache = null;
         try
         {
         if (Env("EVE_PG_URL", "") is { Length: > 0 } pgUrl)
@@ -207,7 +208,8 @@ internal static class HostComposition
                 options.NewCharacterExperienceMode, new AccountOmegaStore(directory), connected, notices, hooks => characterEntryHooks = hooks,
                 containers => tournamentContainers = containers, ships => tournamentShips = ships, clusterOptions: options,
                 receiveFactionWarfare: service => factionWarfare = service,
-                receiveSovHubGateway: service => sovHubGateway = service);
+                receiveSovHubGateway: service => sovHubGateway = service,
+                receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);
@@ -748,7 +750,7 @@ internal static class HostComposition
             accounts,
             () => MarshalCodec.Encode(config.Current()));
 
-        return new HostRuntime(server, registry, legacy, foundations, space, crimewatch, simulation, characterSessions, publicGateway, dataSource, xmppListener, xmppCertificate, scientificReplay, discoveryHttp, onlineStatusNotifications, connected, raffleWalletAnnouncer);
+        return new HostRuntime(server, registry, legacy, foundations, space, crimewatch, simulation, characterSessions, publicGateway, dataSource, xmppListener, xmppCertificate, scientificReplay, discoveryHttp, onlineStatusNotifications, connected, raffleWalletAnnouncer, industryCostIndexCache);
         }
         catch
         {
@@ -763,6 +765,7 @@ internal static class HostComposition
             await Cleanup(() => { discoveryHttp?.Dispose(); return ValueTask.CompletedTask; });
             if (onlineStatusNotifications is not null) await Cleanup(onlineStatusNotifications.DisposeAsync);
             raffleWalletAnnouncer?.Dispose();
+            if (industryCostIndexCache is not null) await Cleanup(industryCostIndexCache.DisposeAsync);
             if (legacy is not null) await Cleanup(legacy.DisposeAsync);
             if (foundations is not null) await Cleanup(foundations.DisposeAsync);
             await Cleanup(() => { space?.Dispose(); return ValueTask.CompletedTask; });

@@ -172,7 +172,7 @@ sealed class PersistenceInsuranceWriteModel(
 
             var balance = await AdjustInsuranceWalletAsync(
                 connection, transaction, account, -command.PremiumCents / 100m, "Insurance premium",
-                $"insurance:premium:{command.ShipId}:{contractId}", cancellationToken);
+                $"insurance:premium:{command.ShipId}:{contractId}", cancellationToken, referenceId: -command.ShipId);
             await store.ApplyChangesAsync(
                 connection, transaction, Table,
                 [new RowUpsert(shipKey, purchased.ToJsonString()), new RowUpsert(LastContractRow, Key(contractId))],
@@ -336,7 +336,7 @@ sealed class PersistenceInsuranceWriteModel(
             if (payoutCents > 0)
                 balance = await AdjustInsuranceWalletAsync(
                     connection, transaction, account, payoutCents / 100m, "Insurance payout",
-                    $"insurance:payout:{request.LossId}", cancellationToken);
+                    $"insurance:payout:{request.LossId}", cancellationToken, referenceId: typeId);
 
             if (contractRow is not null)
             {
@@ -511,13 +511,13 @@ sealed class PersistenceInsuranceWriteModel(
 
     private async Task<decimal> AdjustInsuranceWalletAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, WalletAccount account,
-        decimal amount, string reason, string operationKey, CancellationToken cancellationToken)
+        decimal amount, string reason, string operationKey, CancellationToken cancellationToken, long referenceId)
     {
         if (account.AccountKey == 1000)
             return await wallets.AdjustAsync(connection, transaction, account.OwnerId, amount, 0,
-                InsuranceRefType, reason, nowUnixMs(), operationKey, cancellationToken);
+                InsuranceRefType, reason, nowUnixMs(), operationKey, cancellationToken, referenceId: referenceId);
         var settlement = await wallets.AdjustAsync(connection, transaction, account, amount, 0,
-            InsuranceRefType, reason, nowUnixMs(), operationKey, "insurance", cancellationToken);
+            InsuranceRefType, reason, nowUnixMs(), operationKey, "insurance", cancellationToken, referenceId: referenceId);
         return settlement.Entries[0].Balance;
     }
 

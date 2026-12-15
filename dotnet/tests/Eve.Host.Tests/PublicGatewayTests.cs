@@ -5,8 +5,11 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using Eve.Characters;
 using Eve.FactionWarfare;
+using Eve.Identity;
+using Eve.Host;
 using Eve.Host.PublicGateway;
 using Eve.Skills;
+using Eve.Services.Core;
 
 namespace Eve.Host.Tests;
 
@@ -20,6 +23,9 @@ public sealed class PublicGatewayTests
 {
     private const string Plan = "eve_public.character.skill.plan.";
     private const string Milestone = "eve_public.character.skill.plan.milestone.";
+    private const string UserLicenseRequestType = "eve_public.user.license.api.GetRequest";
+    private const string UserLicenseResponseType = "eve_public.user.license.api.GetResponse";
+    private const string OmegaLicenseType = "eve_clonestate_omega";
     private const int Gunnery = 3300;
 
     // Short-lived login tokens for the two accounts used by the gateway ownership checks.
@@ -494,14 +500,179 @@ public sealed class PublicGatewayTests
     }
 
     [Fact]
-    public async Task An_unavailable_user_license_is_not_found()
+    public async Task User_license_returns_the_stored_omega_expiry_as_client_unix_seconds()
     {
-        const string requestType = "eve_public.user.license.api.GetRequest";
-        var handler = ClientReadGateway.Handlers(3724492)[requestType];
-        var answer = await handler(new GatewayRequest([], requestType, [], null), CancellationToken.None);
+        var directory = new InMemoryAccountDirectory(new AccountOptions { AutoCreate = true });
+        var (accountId, createdAt) = await CreateUserLicenseAccountAsync(directory, "license-primary");
+        var now = DateTimeOffset.FromUnixTimeSeconds(4_000_000_000);
+        var handler = UserLicenseHandler(directory, now.ToUnixTimeMilliseconds());
+        var request = UserLicenseRequest(OmegaLicenseType);
+
+        var answer = await handler(UserLicenseGatewayRequest(request, accountId), CancellationToken.None);
+
+        Assert.Equal(200u, answer.StatusCode);
+        Assert.Equal(UserLicenseResponseType, answer.ResponseTypeName);
+        Assert.Equal(4_102_444_800UL, UserLicenseTimestampSeconds(answer.Payload, attributeField: 2));
+        Assert.Equal((ulong)createdAt.ToUnixTimeSeconds(), UserLicenseTimestampSeconds(answer.Payload, attributeField: 3));
+        var repeated = await handler(UserLicenseGatewayRequest(request, accountId), CancellationToken.None);
+        Assert.Equal(answer.Payload, repeated.Payload);
+    }
+
+    [Fact]
+    public async Task User_license_is_not_found_after_the_stored_expiry()
+    {
+        var directory = new InMemoryAccountDirectory(new AccountOptions { AutoCreate = true });
+        var (accountId, _) = await CreateUserLicenseAccountAsync(directory, "license-lapsed");
+        var now = DateTimeOffset.FromUnixTimeSeconds(4_000_000_000);
+        directory.SetSubscriptionEndsAt(accountId, now.AddSeconds(-1), now.AddSeconds(-2));
+        var handler = UserLicenseHandler(directory, now.ToUnixTimeMilliseconds());
+
+        var answer = await handler(UserLicenseGatewayRequest(UserLicenseRequest(OmegaLicenseType), accountId), CancellationToken.None);
+
         Assert.Equal(404u, answer.StatusCode);
-        Assert.Equal("eve_public.user.license.api.GetResponse", answer.ResponseTypeName);
+        Assert.Equal(UserLicenseResponseType, answer.ResponseTypeName);
         Assert.Empty(answer.Payload);
+    }
+
+    [Fact]
+    public async Task User_license_is_not_found_for_another_license_type()
+    {
+        var directory = new InMemoryAccountDirectory(new AccountOptions { AutoCreate = true });
+        var (accountId, _) = await CreateUserLicenseAccountAsync(directory, "license-other-type");
+        var handler = UserLicenseHandler(directory, 4_000_000_000_000L);
+
+        var answer = await handler(UserLicenseGatewayRequest(UserLicenseRequest("eve_clonestate_mct"), accountId), CancellationToken.None);
+
+        Assert.Equal(404u, answer.StatusCode);
+        Assert.Equal(UserLicenseResponseType, answer.ResponseTypeName);
+        Assert.Empty(answer.Payload);
+    }
+
+    [Fact]
+    public async Task User_license_rejects_an_empty_identifier()
+    {
+        var directory = new InMemoryAccountDirectory(new AccountOptions { AutoCreate = true });
+        var (accountId, _) = await CreateUserLicenseAccountAsync(directory, "license-empty-id");
+        var handler = UserLicenseHandler(directory, 4_000_000_000_000L);
+        var request = new ProtoWriter();
+        request.Message(1, []);
+
+        var answer = await handler(UserLicenseGatewayRequest(request.ToArray(), accountId), CancellationToken.None);
+
+        Assert.Equal(400u, answer.StatusCode);
+        Assert.Equal(UserLicenseResponseType, answer.ResponseTypeName);
+    }
+
+    [Fact]
+    public async Task User_license_rejects_malformed_protobuf()
+    {
+        var directory = new InMemoryAccountDirectory(new AccountOptions { AutoCreate = true });
+        var (accountId, _) = await CreateUserLicenseAccountAsync(directory, "license-malformed");
+        var handler = UserLicenseHandler(directory, 4_000_000_000_000L);
+
+        var answer = await handler(UserLicenseGatewayRequest([0x0a, 0x02, 0x0a], accountId), CancellationToken.None);
+
+        Assert.Equal(400u, answer.StatusCode);
+        Assert.Equal(UserLicenseResponseType, answer.ResponseTypeName);
+    }
+
+    [Fact]
+    public async Task User_license_is_not_found_for_an_unknown_authenticated_account()
+    {
+        var directory = new InMemoryAccountDirectory(new AccountOptions { AutoCreate = true });
+        var handler = UserLicenseHandler(directory, 4_000_000_000_000L);
+
+        var answer = await handler(UserLicenseGatewayRequest(UserLicenseRequest(OmegaLicenseType), 999_999), CancellationToken.None);
+
+        Assert.Equal(404u, answer.StatusCode);
+        Assert.Equal(UserLicenseResponseType, answer.ResponseTypeName);
+        Assert.Empty(answer.Payload);
+    }
+
+    [Fact]
+    public async Task User_license_requires_an_authenticated_account()
+    {
+        var directory = new InMemoryAccountDirectory(new AccountOptions { AutoCreate = true });
+        var handler = UserLicenseHandler(directory, 4_000_000_000_000L);
+
+        var answer = await handler(UserLicenseGatewayRequest(UserLicenseRequest(OmegaLicenseType), null), CancellationToken.None);
+
+        Assert.Equal(401u, answer.StatusCode);
+        Assert.Equal(UserLicenseResponseType, answer.ResponseTypeName);
+        Assert.Empty(answer.Payload);
+    }
+
+    [Fact]
+    public async Task User_license_uses_the_authenticated_account_instead_of_request_data()
+    {
+        var directory = new InMemoryAccountDirectory(new AccountOptions { AutoCreate = true });
+        var (firstAccountId, _) = await CreateUserLicenseAccountAsync(directory, "license-first-account");
+        var (secondAccountId, _) = await CreateUserLicenseAccountAsync(directory, "license-second-account");
+        var now = DateTimeOffset.FromUnixTimeSeconds(4_000_000_000);
+        var secondExpiry = DateTimeOffset.FromUnixTimeSeconds(4_102_531_200);
+        directory.SetSubscriptionEndsAt(secondAccountId, secondExpiry, now);
+        var handler = UserLicenseHandler(directory, now.ToUnixTimeMilliseconds());
+        var request = UserLicenseRequest(OmegaLicenseType, secondAccountId);
+
+        var first = await handler(UserLicenseGatewayRequest(request, firstAccountId), CancellationToken.None);
+        var second = await handler(UserLicenseGatewayRequest(request, secondAccountId), CancellationToken.None);
+
+        Assert.Equal(4_102_444_800UL, UserLicenseTimestampSeconds(first.Payload, attributeField: 2));
+        Assert.Equal((ulong)secondExpiry.ToUnixTimeSeconds(), UserLicenseTimestampSeconds(second.Payload, attributeField: 2));
+        Assert.False(first.Payload.SequenceEqual(second.Payload));
+    }
+
+    [Theory]
+    [InlineData(4_100_000_000L, 4_200_000_000L, "ExpiryDateExtendedNotice")]
+    [InlineData(4_100_000_000L, 4_050_000_000L, "ExpiryDateReducedNotice")]
+    [InlineData(4_100_000_000L, 3_900_000_000L, "ExpiryDateReducedNotice;ExpiredNotice")]
+    [InlineData(3_900_000_000L, 4_100_000_000L, "ActivatedNotice")]
+    [InlineData(null, 4_100_000_000L, "CreatedNotice")]
+    public void User_license_transition_uses_the_matching_lifecycle_notice(
+        long? previousEndSeconds, long newEndSeconds, string expectedNotice)
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(4_000_000_000);
+        var previousEnd = previousEndSeconds is { } seconds ? DateTimeOffset.FromUnixTimeSeconds(seconds) : (DateTimeOffset?)null;
+
+        var notices = UserLicenseGateway.ForSubscriptionTransition(
+            previousEnd, DateTimeOffset.FromUnixTimeSeconds(newEndSeconds), now, now);
+
+        var noticeNames = notices.Select(notice => notice.TypeName[(notice.TypeName.LastIndexOf('.') + 1)..]);
+        Assert.Equal(expectedNotice.Split(';'), noticeNames);
+    }
+
+    private static GatewayHandler UserLicenseHandler(IAccountSubscriptions subscriptions, long nowUnixMs) =>
+        ClientReadGateway.Handlers(3724492, new OmegaLicenses(new AccountOmegaStore(subscriptions), () => nowUnixMs))[UserLicenseRequestType];
+
+    private static GatewayRequest UserLicenseGatewayRequest(byte[] payload, long? accountId) =>
+        new([], UserLicenseRequestType, payload, null) { AuthenticatedAccountId = accountId };
+
+    private static byte[] UserLicenseRequest(string licenseType, long? accountHint = null)
+    {
+        var identifier = new ProtoWriter();
+        identifier.String(1, licenseType);
+        var request = new ProtoWriter();
+        request.Message(1, identifier.ToArray());
+        if (accountHint is { } hint)
+            request.Uint(2, checked((ulong)hint));
+        return request.ToArray();
+    }
+
+    private static async Task<(uint AccountId, DateTimeOffset CreatedAt)> CreateUserLicenseAccountAsync(
+        InMemoryAccountDirectory directory, string userName)
+    {
+        var login = Assert.IsType<LoggedIn>(await directory.LoginAsync(
+            new LoginAttempt(userName, new byte[] { 1 }, "EN", "127.0.0.1"), CancellationToken.None));
+        var info = await directory.FindAsync(login.AccountId, CancellationToken.None);
+        Assert.NotNull(info);
+        return (login.AccountId, info!.CreatedAt);
+    }
+
+    private static ulong UserLicenseTimestampSeconds(byte[] response, int attributeField)
+    {
+        var attributes = ProtoReader.Fields(Assert.Single(ProtoReader.Fields(response), field => field.Number == 1).Bytes);
+        var timestamp = ProtoReader.Fields(Assert.Single(attributes, field => field.Number == attributeField).Bytes);
+        return Assert.Single(timestamp, field => field.Number == 1).Scalar;
     }
 
     [Fact]

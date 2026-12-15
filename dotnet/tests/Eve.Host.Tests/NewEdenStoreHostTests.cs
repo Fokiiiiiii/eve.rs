@@ -942,6 +942,21 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         Assert.Equal(-50_000L, SignedCurrency(attributes.Single(field => field.Number == 2)));
         Assert.Equal(200_000L, SignedCurrency(attributes.Single(field => field.Number == 3)));
 
+        var (licenseNoticeType, licenseNoticePayload, licenseNoticeAccount) =
+            DecodeGatewayNotice(await subscriber.Frames.Reader.ReadAsync());
+        Assert.Equal("type.evetech.net/eve_public.user.license.api.ActivatedNotice", licenseNoticeType);
+        Assert.Equal((long)userId, licenseNoticeAccount);
+        var licenseNoticeFields = ProtoReader.Fields(licenseNoticePayload);
+        var licenseIdentifier = ProtoReader.Fields(licenseNoticeFields.Single(field => field.Number == 1).Bytes);
+        Assert.Equal("eve_clonestate_omega", System.Text.Encoding.UTF8.GetString(licenseIdentifier.Single(field => field.Number == 1).Bytes.Span));
+        var licenseAttributes = ProtoReader.Fields(licenseNoticeFields.Single(field => field.Number == 2).Bytes);
+        var storedSubscription = Assert.IsType<DateTimeOffset>(accounts.SubscriptionEndsAt(userId));
+        var expiryTimestamp = ProtoReader.Fields(licenseAttributes.Single(field => field.Number == 2).Bytes);
+        Assert.Equal((ulong)storedSubscription.ToUnixTimeSeconds(), expiryTimestamp.Single(field => field.Number == 1).Scalar);
+        var storedLicense = Assert.IsType<AccountSubscriptionState>(accounts.SubscriptionState(userId));
+        var modifiedTimestamp = ProtoReader.Fields(licenseAttributes.Single(field => field.Number == 3).Bytes);
+        Assert.Equal((ulong)storedLicense.LastModifiedAt.ToUnixTimeSeconds(), modifiedTimestamp.Single(field => field.Number == 1).Scalar);
+
         const string historyApi = "eve_public.plex.vault.transaction.api.";
         Task<GatewayAnswer> History(string method, byte[] payload, long account) =>
             host.PublicGateway.Handlers[historyApi + method](new GatewayRequest([], historyApi + method, payload, null)

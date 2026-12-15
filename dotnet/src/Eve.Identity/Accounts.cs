@@ -82,6 +82,9 @@ public interface IAccountDirectory
 /// <summary>What other modules may know about an account: its stored subscription end time (null when it has none).</summary>
 public sealed record AccountInfo(uint Id, string UserName, DateTimeOffset CreatedAt, DateTimeOffset? SubscriptionEndsAt = null);
 
+/// <summary>The stored subscription end and its last known change time, or the account creation time when no transition is stored.</summary>
+public sealed record AccountSubscriptionState(DateTimeOffset EndsAt, DateTimeOffset LastModifiedAt);
+
 /// <summary>Reads an account by its id (the character selection screen shows the user name and when it began).</summary>
 public interface IAccountLookup
 {
@@ -133,6 +136,9 @@ public interface IAccountSubscriptions
     /// <summary>The stored end time, or null when the account has none (or does not exist).</summary>
     DateTimeOffset? SubscriptionEndsAt(uint accountId);
 
+    /// <summary>The stored end and stable modification time from the same account subscription source, or null for an unknown account.</summary>
+    AccountSubscriptionState? SubscriptionState(uint accountId);
+
     /// <summary>Sets the stored end time. The next read, by any path, sees it.</summary>
     void SetSubscriptionEndsAt(uint accountId, DateTimeOffset endsAt);
 
@@ -180,6 +186,8 @@ public sealed class InMemoryAccountDirectory : IAccountDirectory, IAccountLookup
         public string UserName { get; } = userName;
 
         public DateTimeOffset CreatedAt { get; } = createdAt;
+
+        public DateTimeOffset SubscriptionLastModifiedAt { get; set; } = createdAt;
 
         public byte[] PasswordHash { get; } = passwordHash;
 
@@ -240,6 +248,15 @@ public sealed class InMemoryAccountDirectory : IAccountDirectory, IAccountLookup
     public DateTimeOffset? SubscriptionEndsAt(uint accountId) =>
         _store.Accounts.Values.FirstOrDefault(a => a.Id == accountId)?.SubscriptionEndsAt;
 
+    public AccountSubscriptionState? SubscriptionState(uint accountId)
+    {
+        var account = _store.Accounts.Values.FirstOrDefault(a => a.Id == accountId);
+        if (account is null)
+            return null;
+        lock (account.SubscriptionTrainingHistory)
+            return new(account.SubscriptionEndsAt, account.SubscriptionLastModifiedAt);
+    }
+
     public void SetSubscriptionEndsAt(uint accountId, DateTimeOffset endsAt)
     {
         if (_store.Accounts.Values.FirstOrDefault(a => a.Id == accountId) is { } account)
@@ -247,6 +264,7 @@ public sealed class InMemoryAccountDirectory : IAccountDirectory, IAccountLookup
             lock (account.SubscriptionTrainingHistory)
             {
                 account.SubscriptionEndsAt = endsAt;
+                account.SubscriptionLastModifiedAt = account.CreatedAt;
                 account.SubscriptionTrainingHistory.Clear();
                 account.SubscriptionTrainingHistory.Add((0, endsAt.ToFileTime()));
             }
@@ -273,6 +291,7 @@ public sealed class InMemoryAccountDirectory : IAccountDirectory, IAccountLookup
                 else
                     history.Add((nextFrom, endsAt.ToFileTime()));
                 account.SubscriptionEndsAt = endsAt;
+                account.SubscriptionLastModifiedAt = effectiveAt > account.CreatedAt ? effectiveAt : account.CreatedAt;
             }
         }
     }

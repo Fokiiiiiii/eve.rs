@@ -1,9 +1,10 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using Eve.Services.Core;
 
 namespace Eve.Host.PublicGateway;
 
-/// <summary>Read-only client APIs whose authoritative data is empty in the Host's current feature set.</summary>
+/// <summary>Read-only public gateway handlers for the Host's current client feature set.</summary>
 internal static class ClientReadGateway
 {
     private const string CampaignGetAllRequest = "eve_public.campaign.api.GetAllRequest";
@@ -17,7 +18,7 @@ internal static class ClientReadGateway
     private const string ShipEntitlementGetAllRequest = "eve_public.entitlement.character.GetAllRequest";
     private const string ShipEntitlementGetAllResponse = "eve_public.entitlement.character.GetAllResponse";
 
-    public static IReadOnlyDictionary<string, GatewayHandler> Handlers(long clientBuild)
+    public static IReadOnlyDictionary<string, GatewayHandler> Handlers(long clientBuild, OmegaLicenses? omegaLicenses = null)
     {
         var handlers = new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)
         {
@@ -40,8 +41,6 @@ internal static class ClientReadGateway
             // The client reads a missing character score as no progress, so an unrecorded score is 404 rather than an unregistered request.
             ["eve_public.achievement.showcase.api.GetCharacterScoreRequest"] = (_, _) => Task.FromResult(
                 new GatewayAnswer(404, "character score not found", "eve_public.achievement.showcase.api.GetCharacterScoreResponse", [])),
-            ["eve_public.user.license.api.GetRequest"] = (_, _) => Task.FromResult(
-                new GatewayAnswer(404, "license not found", "eve_public.user.license.api.GetResponse", [])),
         };
 
         // Daily activity progress is recorded separately; no client goals or claimable rewards are published yet.
@@ -75,6 +74,8 @@ internal static class ClientReadGateway
         foreach (var (name, handler) in MapTagsGateway.Handlers(clientBuild))
             handlers[name] = handler;
         DefinitionGateway.Register(handlers);
+        if (omegaLicenses is not null)
+            handlers[UserLicenseGateway.RequestType] = UserLicenseGateway.GetRequest(omegaLicenses);
         return handlers;
 
         void AddReads(string prefix, string[] empty, string[]? missing = null)

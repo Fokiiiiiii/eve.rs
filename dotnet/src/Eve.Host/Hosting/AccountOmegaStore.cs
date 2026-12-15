@@ -24,6 +24,17 @@ public sealed class AccountOmegaStore(IAccountSubscriptions subscriptions) : IOm
             : null;
     }
 
+    /// <summary>Reads expiry and modification time from the account subscription source used by OmegaLicenses.</summary>
+    public StoredOmegaLicense? GetStoredOmegaLicense(long accountId)
+    {
+        if (accountId <= 0 || accountId > int.MaxValue)
+            return null;
+        return subscriptions.SubscriptionState((uint)accountId) is { } state
+            ? new StoredOmegaLicense(
+                Py.FileTimeFromUnixMs(state.EndsAt.ToUnixTimeMilliseconds()), state.LastModifiedAt)
+            : null;
+    }
+
     public IReadOnlyList<(long FromFileTime, long ExpiryFileTime)>? GetOmegaTrainingHistory(long accountId)
     {
         if (accountId <= 0 || accountId > uint.MaxValue)

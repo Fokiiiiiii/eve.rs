@@ -260,6 +260,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             var endFileTime = Py.FileTimeFromUnixMs(newEnd.ToUnixTimeMilliseconds());
             foreach (var session in sessions.OfUser(fulfillmentAccountId))
                 SubscriptionMgrService.AnnouncePurchasedSubscription(session, oldGrade, newGrade, endFileTime);
+            foreach (var licenseNotice in PublicGateway.UserLicenseGateway.ForSubscriptionTransition(oldEnd, newEnd, now, now))
+                publishNotice(licenseNotice.TypeName, licenseNotice.Payload, fulfillmentAccountId);
         }
         else if (terms.Kind == "mct")
         {

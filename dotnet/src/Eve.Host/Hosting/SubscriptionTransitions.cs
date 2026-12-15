@@ -6,17 +6,22 @@ using Eve.Services.Core;
 namespace Eve.Host;
 
 /// <summary>
-/// An operator's change to an account's stored subscription end time. The stored value is written first, so every answer
-/// reads the new state; then each open session of the account is told its new clone grade (the notifications the client
-/// expects on an expiry: OnSubscriptionChangedServer and OnSubscriptionTimeUpdateServer).
+/// A change to an account's stored subscription end time. The stored value is written first, then open sessions receive
+/// the new clone grade and an authenticated public gateway account stream receives the matching license notice.
 /// </summary>
 public static class SubscriptionTransitions
 {
-    public static void SetSubscriptionEnd(
-        IAccountSubscriptions subscriptions, OmegaLicenses licenses, IEnumerable<ClientSession> openSessions, uint accountId, DateTimeOffset endsAt)
+    internal static void SetSubscriptionEnd(
+        IAccountSubscriptions subscriptions, OmegaLicenses licenses, IEnumerable<ClientSession> openSessions,
+        uint accountId, DateTimeOffset endsAt, PublicGateway.NoticeHub gatewayNotices)
     {
-        subscriptions.SetSubscriptionEndsAt(accountId, endsAt, DateTimeOffset.FromFileTime(licenses.NowFileTime));
-        Announce(openSessions, accountId, endsAt, licenses.NowFileTime);
+        var previousEnd = subscriptions.SubscriptionEndsAt(accountId);
+        var nowFileTime = licenses.NowFileTime;
+        var changedAt = DateTimeOffset.FromFileTime(nowFileTime);
+        subscriptions.SetSubscriptionEndsAt(accountId, endsAt, changedAt);
+        Announce(openSessions, accountId, endsAt, nowFileTime);
+        foreach (var notice in PublicGateway.UserLicenseGateway.ForSubscriptionTransition(previousEnd, endsAt, changedAt, changedAt))
+            gatewayNotices.Publish(notice.TypeName, notice.Payload, account: accountId);
     }
 
     /// <summary>

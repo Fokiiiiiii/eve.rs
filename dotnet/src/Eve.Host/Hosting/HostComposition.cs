@@ -202,10 +202,11 @@ internal static class HostComposition
             legacy = await LegacyGameStoreComposition.OpenAsync(source, foundations.Events);
             var chatState = legacy.Cache;
             var notices = new PublicGateway.NoticeHub();
+            var gatewayOmegaAccounts = new AccountOmegaStore(directory);
             Eve.FactionWarfare.FwService? factionWarfare = null;
             PublicGateway.SovHubGateway? sovHubGateway = null;
             (characterServices, space, simulation, crimewatch, calendarStore, calendarAudience, calendarCspaBilling, gameRpcCallbacks, keeperRpcCallbacks, characterSessions, onlineStatusNotifications, contractBrokerFeeAdjustment, hasContractManagerRole, canManageCalendarGroupEvent, readCurrentCalendarGroups, readDynamicBounty, canTakeCorporateWalletDivision) = await CharacterServicesComposition.CharacterServicesAsync(source, directory, online, clock, foundations, legacy.Store, legacy.Owner, legacy.Cache,
-                options.NewCharacterExperienceMode, new AccountOmegaStore(directory), connected, notices, hooks => characterEntryHooks = hooks,
+                options.NewCharacterExperienceMode, gatewayOmegaAccounts, connected, notices, hooks => characterEntryHooks = hooks,
                 containers => tournamentContainers = containers, ships => tournamentShips = ships, clusterOptions: options,
                 receiveFactionWarfare: service => factionWarfare = service,
                 receiveSovHubGateway: service => sovHubGateway = service,
@@ -235,7 +236,8 @@ internal static class HostComposition
             var unresolved = await contractWriter.UpgradeActiveManifestsAsync(CancellationToken.None);
             if (unresolved > 0)
                 Console.Error.WriteLine($"eve-host: {unresolved} active contract manifests could not be reconciled with escrow inventory");
-            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild))
+            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(
+                         clientBuild, new OmegaLicenses(gatewayOmegaAccounts, clock)))
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.StargateLockGateway.Handlers(character =>
                 characterSessions?.Of(character) is { } session ? space?.ActiveEmanationLock(session) : null))

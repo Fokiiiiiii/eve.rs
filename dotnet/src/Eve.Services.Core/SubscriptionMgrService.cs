@@ -10,6 +10,9 @@ public interface IOmegaAccountStore
     /// <summary>The account's stored end time as FILETIME text, trimmed, or null when it has none.</summary>
     string? GetOmegaExpiry(long accountId);
 
+    /// <summary>The stored Omega end and stable modification time, or null when this store does not provide license attributes.</summary>
+    StoredOmegaLicense? GetStoredOmegaLicense(long accountId) => null;
+
     /// <summary>The ordered entitlement frames that determine which skill-training rates applied at each time.</summary>
     IReadOnlyList<(long FromFileTime, long ExpiryFileTime)>? GetOmegaTrainingHistory(long accountId)
     {
@@ -19,6 +22,9 @@ public interface IOmegaAccountStore
             : [];
     }
 }
+
+/// <summary>The account's stored Omega end time and the last known time that entitlement state changed.</summary>
+public sealed record StoredOmegaLicense(long ExpiryFileTime, DateTimeOffset LastModifiedAt);
 
 /// <summary>The outcome of looking up an account's Omega licence.</summary>
 public sealed record OmegaLicense(bool HasLicense, long? ExpiryFileTime);
@@ -54,6 +60,15 @@ public sealed class OmegaLicenses(IOmegaAccountStore accounts, Func<long> nowUni
     {
         var accountId = JsSemantics.ToPositiveInteger(userId);
         return accountId > 0 ? ParseExpiry(accounts.GetOmegaExpiry(accountId)) : 0;
+    }
+
+    /// <summary>Returns the same account's stored Omega license details only while its end time is in the future.</summary>
+    public StoredOmegaLicense? ActiveStoredLicense(long accountId)
+    {
+        if (accountId <= 0 || accountId > uint.MaxValue)
+            return null;
+        var stored = accounts.GetStoredOmegaLicense(accountId);
+        return stored is { } license && license.ExpiryFileTime > NowFileTime ? license : null;
     }
 
     public OmegaLicense Resolve(PyValue? userId)

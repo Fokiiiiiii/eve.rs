@@ -87,6 +87,22 @@ public sealed partial class PgAccountDirectory : IAccountDirectory, IAccountLook
         return endsAt;
     }
 
+    /// <summary>Reads the current subscription and its latest recorded change, falling back to account creation time.</summary>
+    public AccountSubscriptionState? SubscriptionState(uint accountId)
+    {
+        using var command = _source.CreateCommand(
+            $"SELECT account.subscription_end_at, GREATEST(account.created_at, COALESCE(history.effective_at, account.created_at)) " +
+            $"FROM {Schema}.accounts AS account " +
+            $"LEFT JOIN LATERAL (SELECT effective_at FROM {Schema}.account_omega_training_history " +
+            "WHERE account_id = account.id ORDER BY effective_at DESC LIMIT 1) AS history ON true " +
+            "WHERE account.id = $1");
+        command.Parameters.Add(new NpgsqlParameter { Value = checked((int)accountId) });
+        using var reader = command.ExecuteReader();
+        return reader.Read()
+            ? new AccountSubscriptionState(reader.GetFieldValue<DateTimeOffset>(0), reader.GetFieldValue<DateTimeOffset>(1))
+            : null;
+    }
+
     /// <summary>Sets a fixture/import's initial entitlement frame, with no claimed transition time.</summary>
     public void SetSubscriptionEndsAt(uint accountId, DateTimeOffset endsAt) =>
         SetInitialSubscriptionEndAsync(accountId, endsAt, CancellationToken.None).GetAwaiter().GetResult();

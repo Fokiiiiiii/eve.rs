@@ -1760,18 +1760,25 @@ Sources. The wiki: "Pochven" (https://wiki.eveuniversity.org/Pochven, fetched 20
   account is Omega until 2100-01-01T00:00:00Z. Storage: `identity.accounts.subscription_end_at` (migration `0002_subscription.sql`, NOT
   NULL, default 2100). A new account is written with 2100 at creation (`PgAccountDirectory`, `InMemoryAccountDirectory`,
   `SubscriptionPolicy`). The migration back-fills only rows with no end time and never shortens a stored one. Every answer reads this one
-  value through `OmegaLicenses` (one instance per host, `AccountOmegaStore`): `subscriptionMgr` (GetCloneGrade, GetSubscriptionStatus,
+  value through `OmegaLicenses` and `AccountOmegaStore`: `subscriptionMgr` (GetCloneGrade, GetSubscriptionStatus,
   GetSubscriptionInfo, GetSubscriptionTime), `loginRewardFacilities.get_my_clone_grade`, `multiLoginBlocker`, the injector and skill
   rules (`isAlphaClone`, `HasOmega`), the selection account row (`subscriptionEndTime`) and the lapsed-Omega check.
+  The public `eve_public.user.license.api.GetRequest` reads through that same account adapter. It returns an active Omega license with
+  `expiry_date` as Unix timestamp seconds and a stable `last_modified` from the latest stored subscription transition, falling back to
+  `identity.accounts.created_at`. The gateway account comes from authentication; malformed identifiers are 400, while an unknown,
+  lapsed or unsupported license is 404. The current EveJS `userLicenseGatewayService.js:24-32` registers no license request types, so this
+  read follows the V24 client contract and the account's stored subscription.
   Removed: the `EVE_CLONE_GRADE` override, the `omegaLicenseEnabled` switch, and the constant floor at 2100 that the reference applies
   (`subscriptionMgrService.js:61-68`, `storeState.js:612-622`). The floor would stop an operator's earlier end time from lapsing an
   account. An account with no stored end time (unknown account) is Alpha.
   Transitions: `SubscriptionTransitions.SetSubscriptionEnd` writes the end time, then announces the new grade to the account's open
-  sessions with `OnSubscriptionChangedServer(grade)` and `OnSubscriptionTimeUpdateServer(endOrNone)`. A lapse that happens while a
-  session is logged in is announced on that session's next subscription query (the session keeps the grade last told in the
-  `subscriptionCloneGrade` attribute, which the client never reads). It is not pushed on a timer; see TODO section 41.
-  Tests: `OmegaStateTests`, `SubscriptionTransitionsTests`, `ValidationAndOmegaTests`, `Wave1GoldenTests` (the recorded setups are read
-  as stored state), and the live walk `test_a_new_account_is_omega_until_2100_on_every_answer`.
+  sessions with `OnSubscriptionChangedServer(grade)` and `OnSubscriptionTimeUpdateServer(endOrNone)`. It also publishes the matching
+  `CreatedNotice`, `ActivatedNotice`, `ExpiryDateExtendedNotice`, `ExpiryDateReducedNotice` or `ExpiredNotice` to the account's existing
+  public gateway streams. New Eden Omega purchases publish the same notice after their transaction commits. A natural expiry without a
+  stored end-time change is still not pushed by a timer; the client refreshes its license after its 600-second cache expires.
+  Tests: `OmegaStateTests`, `SubscriptionTransitionsTests`, `PublicGatewayTests.User_license_*`, the store-purchase gateway notice case in
+  `NewEdenStoreHostTests`, `ValidationAndOmegaTests`, `Wave1GoldenTests` (recorded setups are read as stored state), and the live walk
+  `test_a_new_account_is_omega_until_2100_on_every_answer`.
 - **`GetCharacterLockType` answers None and `GetCohortsForUser` answers an empty list.** Kept: eve.rs has no transfer, sale,
   lock or cohort state, and the reference answers the same constants (`charService.js:1458-1461`, `:1914-1916`). Status: kept.
 - **`charMgr.GetSettingsInfo` is the reference's blob, which the client cannot verify here.** The blob is byte-identical to the

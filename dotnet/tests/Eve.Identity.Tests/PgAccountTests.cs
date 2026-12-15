@@ -21,6 +21,32 @@ public class PgAccountTests
     public Task An_account_can_be_looked_up_by_its_id() => With((_, make) => AccountScenarios.An_account_can_be_looked_up_by_its_id(make));
 
     [PgFact]
+    public async Task Subscription_state_uses_creation_time_then_the_latest_transition_time()
+    {
+        await using var schema = await PgSchema.CreateAsync();
+        var directory = new PgAccountDirectory(schema.Source, new AccountOptions { AutoCreate = true }, schema.Name);
+        var login = Assert.IsType<LoggedIn>(await directory.LoginAsync(
+            new LoginAttempt("subscription-state", new byte[] { 1 }, "EN", "127.0.0.1"), CancellationToken.None));
+        var account = await directory.FindAsync(login.AccountId, CancellationToken.None);
+        Assert.NotNull(account);
+
+        var initial = Assert.IsType<AccountSubscriptionState>(directory.SubscriptionState(login.AccountId));
+        Assert.Equal(SubscriptionPolicy.NewAccountSubscriptionEnd, initial.EndsAt);
+        Assert.Equal(account!.CreatedAt, initial.LastModifiedAt);
+
+        var firstTransition = account.CreatedAt.AddSeconds(1);
+        var secondTransition = firstTransition.AddDays(1);
+        var secondExpiry = secondTransition.AddDays(30);
+        directory.SetSubscriptionEndsAt(login.AccountId, firstTransition.AddDays(30), firstTransition);
+        directory.SetSubscriptionEndsAt(login.AccountId, secondExpiry, secondTransition);
+
+        var latest = Assert.IsType<AccountSubscriptionState>(directory.SubscriptionState(login.AccountId));
+        Assert.Equal(secondExpiry, latest.EndsAt);
+        Assert.Equal(secondTransition, latest.LastModifiedAt);
+        Assert.Null(directory.SubscriptionState(login.AccountId + 1000));
+    }
+
+    [PgFact]
     public Task A_hash_of_another_length_is_not_the_hash() => With((_, make) => AccountScenarios.A_hash_of_another_length_is_not_the_hash(make));
 
     [PgFact]

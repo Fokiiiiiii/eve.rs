@@ -1414,11 +1414,11 @@ end time"). New accounts are written with 2100-01-01; existing rows are back-fil
 (`OmegaStateTests`, `SubscriptionTransitionsTests`, `ValidationAndOmegaTests`, live `test_a_new_account_is_omega_until_2100_on_every_answer`).
 
 Open:
-- A lapse that happens while a session is logged in is announced only on that session's next subscription query, not pushed (needs a timer
-  that walks the open sessions).
+- A natural expiry that passes without a stored end-time change is announced only on the session's next subscription query; there is no
+  timer that walks the open sessions. Explicit end-time changes publish a license notice to currently connected account streams.
 - No operator command or admin route sets an account's end time yet; `SubscriptionTransitions.SetSubscriptionEnd` is the path, tested.
-- The Omega readers are synchronous ADO.NET calls (`PgAccountDirectory.SubscriptionEndsAt`), one primary-key read each; fine at this size,
-  a cache with invalidation would be the next step.
+- Clone-grade reads remain synchronous primary-key reads. The public license read also resolves the most recent subscription-history time
+  (or account creation time) in one account-scoped query so `last_modified` is stable.
 - Not verified against the native V24.01 client: whether the fanfare on `OnSubscriptionChangedServer` is shown for a lapse (the client's
   `clone_grade_fanfare_ui_controller.py:59-85`).
 
@@ -2468,9 +2468,9 @@ The hub gateway now reads upgrade definitions from the SDE, reads and saves inst
 
 [GetAllByTagRequest (EJS-0656)](../../docs/project/service-response-audit/evejs-only-responses.md:933); [GetRequest (EJS-0657)](../../docs/project/service-response-audit/evejs-only-responses.md:934).
 
-#### Gateway candidate namespace: eve_public.user.license.api (1)
+#### Implemented gateway namespace: eve_public.user.license.api
 
-[GetRequest (EJS-0658)](../../docs/project/service-response-audit/evejs-only-responses.md:935).
+[GetRequest (EJS-0658)](../../docs/project/service-response-audit/evejs-only-responses.md:935) now returns the authenticated account's active stored Omega license. `PublicGatewayTests.User_license_*` covers expiry seconds, lapsed and unknown licenses, malformed identifiers, authentication and account isolation; `SubscriptionTransitionsTests` checks the account-targeted transition notice.
 
 ### Client-local alternatives and legacy (3 + 25; excluded from the 448 named backlog)
 

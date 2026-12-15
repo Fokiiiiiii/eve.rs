@@ -64,6 +64,10 @@ internal sealed partial class CharacterServicesComposition
             || folderOwner != corporationId || folderLocation != stationId)
             return false;
 
+        var item = await items.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
+        if (item is null || item.OwnerId != corporationId || item.Flag != divisionFlag || !office.HoldsLocation(item.LocationId))
+            return false;
+
         var canTake = await HostInventoryServiceFactory.HangarAccessOf(corporations)(characterId, corporationId,
             stationId, divisionFlag, CorporationHangarOperation.Take, cancellationToken).ConfigureAwait(false);
         if (!canTake)

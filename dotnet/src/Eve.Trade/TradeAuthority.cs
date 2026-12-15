@@ -224,7 +224,7 @@ public sealed class TradeAuthority
             ?? throw new TradeRefusedException("Trade session is no longer available.");
         RequireOpenParticipant(view, characterId);
 
-        var selected = new List<(Item Item, long Quantity, HashSet<long> SourceChain)>(requested.Count);
+        var selected = new List<(Item Item, long Quantity, HashSet<long> SourceChain, long OriginLocationId)>(requested.Count);
         foreach (var (itemId, quantity) in requested)
         {
             var item = await _items.LockAndGetAsync(connection, transaction, itemId, cancellationToken)
@@ -232,11 +232,14 @@ public sealed class TradeAuthority
             var chain = fittedSourceModules is not null && fittedSourceModules.TryGetValue(itemId, out var moduleId)
                 ? await ValidateFittedChargeAsync(connection, transaction, view, characterId, item, moduleId, sourceLocationId, activeShipId, cancellationToken)
                 : await ValidateOfferedItemAsync(connection, transaction, view, characterId, item, sourceLocationId, activeShipId, cancellationToken);
-            selected.Add((item, quantity, chain));
+            var originLocationId = item.OwnerId != characterId && ItemFlags.IsCorporationHangar(item.Flag)
+                ? view.LocationId
+                : item.LocationId;
+            selected.Add((item, quantity, chain, originLocationId));
         }
         await _itemTypes.GetAsync(selected.Select(value => value.Item.TypeId).Distinct(), cancellationToken).ConfigureAwait(false);
         var nonTradableTypes = new HashSet<int>();
-        foreach (var (item, _, _) in selected)
+        foreach (var (item, _, _, _) in selected)
             if (!await _itemTypes.IsTradableAsync(item.TypeId, cancellationToken).ConfigureAwait(false))
                 nonTradableTypes.Add(item.TypeId);
         if (nonTradableTypes.Count > 0)
@@ -249,7 +252,7 @@ public sealed class TradeAuthority
         }
 
         var moves = new List<TradeItemMove>();
-        foreach (var (item, quantity, _) in selected)
+        foreach (var (item, quantity, _, originLocationId) in selected)
         {
             Item staged;
             long? sourceId = null;
@@ -278,7 +281,7 @@ public sealed class TradeAuthority
                 {
                     new() { Value = staged.Id }, new() { Value = tradeId }, new() { Value = characterId },
                     new() { Value = (object?)sourceId ?? DBNull.Value }, new() { Value = item.OwnerId },
-                    new() { Value = item.LocationId }, new() { Value = item.Flag },
+                    new() { Value = originLocationId }, new() { Value = item.Flag },
                 },
             };
             await stage.ExecuteNonQueryAsync(cancellationToken);
@@ -310,7 +313,7 @@ public sealed class TradeAuthority
         long characterId, Item item, long sourceLocationId, long activeShipId, CancellationToken cancellationToken)
     {
         var corporationOfficeItem = item.OwnerId != characterId
-            && item.LocationId == view.LocationId && sourceLocationId == view.LocationId
+            && sourceLocationId == view.LocationId
             && ItemFlags.IsCorporationHangar(item.Flag) && !item.BlueprintLocked
             && _canTradeCorporationOfficeItem is { } canTrade
             && await canTrade(characterId, item.OwnerId, view.LocationId, item.Flag, item.Id, cancellationToken).ConfigureAwait(false);
@@ -320,7 +323,7 @@ public sealed class TradeAuthority
             throw new TradeRefusedException("People aboard the active ship cannot trade it.", "PeopleAboardShip");
         if (item.TypeId == 60)
             throw new TradeRefusedException("Asset Safety wraps cannot be traded.", "CannotTradeAssetSafety");
-        if (sourceLocationId > 0 && item.LocationId != sourceLocationId)
+        if (sourceLocationId > 0 && item.LocationId != sourceLocationId && !corporationOfficeItem)
             throw new TradeRefusedException("That item is no longer in the source inventory.");
 
         if (corporationOfficeItem)

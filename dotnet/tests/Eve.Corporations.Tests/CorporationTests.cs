@@ -437,6 +437,27 @@ public sealed class CorporationOfficeTests
 {
     private static readonly CorporationOfficeStation Station = new(60000001, 1529, 1000125, 30000142, 0.9, 24);
 
+    [Fact]
+    public void HangarLocationId_uses_the_dockable_location_for_station_and_structure_offices()
+    {
+        var stationOffice = new CorporationOffice(1, 2, 3, Station.Id, Station.SolarSystemId, 0m, 0, 0);
+        var structureOffice = stationOffice with { StationId = 1_990_400_001 };
+
+        Assert.Equal(Station.Id, stationOffice.HangarLocationId);
+        Assert.Equal(1_990_400_001, structureOffice.HangarLocationId);
+    }
+
+    [Fact]
+    public void HoldsLocation_accepts_current_and_legacy_hangar_roots()
+    {
+        var office = new CorporationOffice(10, 20, 30, Station.Id, Station.SolarSystemId, 0m, 0, 0);
+
+        Assert.True(office.HoldsLocation(Station.Id));
+        Assert.True(office.HoldsLocation(office.OfficeId));
+        Assert.True(office.HoldsLocation(office.OfficeFolderId));
+        Assert.False(office.HoldsLocation(Station.Id + 1));
+    }
+
     [PgFact]
     public async Task RentOffice_uses_current_price_for_stale_quote_and_charges_once()
     {
@@ -679,14 +700,20 @@ public sealed class CorporationOfficeTests
         var quote = await QuoteAsync(service, actor, corporation.Id);
         await service.RentOffice(Call("RentOffice", actor, corporation.Id, new Eve.Marshal.PyReal((double)quote)));
         var office = Assert.Single(await rig.OfficeStore.ForCorporationAsync(corporation.Id));
-        var itemId = await CreateItemAsync(rig, corporation.Id, Station.Id, Eve.Inventory.ItemFlags.CorpSAG1);
+        var stationItemId = await CreateItemAsync(rig, corporation.Id, office.HangarLocationId, Eve.Inventory.ItemFlags.CorpSAG1);
+        var officeItemId = await CreateItemAsync(rig, corporation.Id, office.OfficeId, Eve.Inventory.ItemFlags.CorpSAG2);
+        var folderItemId = await CreateItemAsync(rig, corporation.Id, office.OfficeFolderId, Eve.Inventory.ItemFlags.CorpSAG3);
 
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await Eve.Services.Corporations.StationOfficeImpound.ImpoundAsync(rig.Items, rig.OfficeStore, connection, transaction, office, rig.Now, CancellationToken.None);
         await transaction.CommitAsync();
 
-        Assert.Equal(CorporationOfficeStore.ImpoundedFlag, (await rig.Items.GetAsync(itemId))!.Flag);
+        foreach (var itemId in new[] { stationItemId, officeItemId, folderItemId })
+        {
+            var impounded = (await rig.Items.GetAsync(itemId))!;
+            Assert.Equal((Station.Id, CorporationOfficeStore.ImpoundedFlag), (impounded.LocationId, impounded.Flag));
+        }
         Assert.Empty(await rig.OfficeStore.ForCorporationAsync(corporation.Id));
         Assert.Null(await rig.Items.GetAsync(office.OfficeFolderId));
     }

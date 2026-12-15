@@ -11,7 +11,13 @@ namespace Eve.Corporations;
 
 /// <summary>A rented corporation office and its current 30-day term.</summary>
 public sealed record CorporationOffice(long OfficeId, long OfficeFolderId, long CorporationId, long StationId, long SolarSystemId,
-    decimal RentIsk, long RentedAtMs, long ExpiresAtMs);
+    decimal RentIsk, long RentedAtMs, long ExpiresAtMs)
+{
+    public long HangarLocationId => StationId;
+
+    public bool HoldsLocation(long locationId) =>
+        locationId == HangarLocationId || locationId == OfficeId || locationId == OfficeFolderId;
+}
 
 /// <summary>Static NPC station facts used by corporation office operations.</summary>
 public sealed record CorporationOfficeStation(long Id, int TypeId, long OwnerId, long SolarSystemId,

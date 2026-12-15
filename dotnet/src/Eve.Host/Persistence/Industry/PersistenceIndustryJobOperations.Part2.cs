@@ -168,8 +168,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
 
     private static Eve.Services.Core.IndustryJobLocation? ResolveRequestedIndustryLocation(
         IReadOnlyList<Eve.Services.Core.IndustryJobLocation> authorizedLocations,
-        Eve.Services.Core.IndustryJobLocation requested) =>
-        authorizedLocations.FirstOrDefault(location =>
+        Eve.Services.Core.IndustryJobLocation requested)
+    {
+        var matching = authorizedLocations.FirstOrDefault(location =>
             location.CanView &&
             location.LocationId == requested.LocationId &&
             location.FlagId == requested.FlagId &&
@@ -178,6 +179,13 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 location.EffectiveInventoryLocationId == requested.InventoryLocationId) &&
             (requested.InventoryFlagId < 0 ||
                 location.EffectiveInventoryFlagId == requested.InventoryFlagId));
+        return matching is null
+            ? null
+            : authorizedLocations.FirstOrDefault(location =>
+                location.CanView && location.LocationId == matching.LocationId &&
+                location.FlagId == matching.FlagId && location.OwnerId == matching.OwnerId &&
+                location.EffectiveInventoryFlagId == matching.EffectiveInventoryFlagId) ?? matching;
+    }
 
     private async ValueTask<long> InstallOnceAsync(
         Eve.Services.Core.IndustryJobInstallRequest request,
@@ -290,6 +298,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 throw new IndustryJobUserErrorException(Validation.ResearchLimit, new PyInt(current / step), new PyInt(maximum / step));
         }
         var requiredMaterials = RequiredMaterials(job, blueprint, recipe, materialBonus);
+        long[] inputInventoryLocationIds = [job.InputLocation.EffectiveInventoryLocationId];
         if (_resolveIndustryLocations is not null)
         {
             var locations = await _resolveIndustryLocations(
@@ -311,6 +320,15 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 throw new IndustryJobUserErrorException(Validation.InputAccess);
             if (outputLocation is null)
                 throw new IndustryJobUserErrorException(Validation.InvalidOutputLocation);
+
+            inputInventoryLocationIds = locations
+                .Where(location => location.CanView && location.LocationId == inputLocation.LocationId &&
+                    location.FlagId == inputLocation.FlagId && location.OwnerId == inputLocation.OwnerId &&
+                    location.EffectiveInventoryFlagId == inputLocation.EffectiveInventoryFlagId)
+                .Select(location => location.EffectiveInventoryLocationId)
+                .Distinct()
+                .OrderBy(locationId => locationId)
+                .ToArray();
 
             // Capability and storage fields from the request are untrusted. Continue with the provider's canonical locations.
             job = job with
@@ -384,7 +402,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         }
 
         await ConsumeMaterialsAsync(
-            connection, transaction, job, blueprint.Id, requiredMaterials, cancellationToken);
+            connection, transaction, job, blueprint.Id, requiredMaterials, inputInventoryLocationIds, cancellationToken);
         if (relic && blueprint.Quantity > job.Runs)
             blueprint = await _items.MoveStackAsync(connection, transaction, blueprint, job.Runs,
                 blueprint.OwnerId, blueprint.LocationId, blueprint.Flag, cancellationToken);

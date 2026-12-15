@@ -189,7 +189,8 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
                 new PyList([new PyLong(founderInput)]), new PyLong(StationId), new PyLong(corporation.Id),
                 new PyLong(office.OfficeFolderId + 1), new PyInt(115))));
             Assert.NotNull(await items.GetAsync(founderInput));
-            Assert.Empty(await items.InLocationAsync(office.OfficeFolderId, corporation.Id, default));
+            Assert.DoesNotContain(await items.InLocationAsync(office.HangarLocationId, corporation.Id, default),
+                item => item.TypeId == Tritanium && item.Flag == ItemFlags.CorpSAG1);
 
             var capture = new Capture();
             var founderSession = Session(founder, capture);
@@ -202,7 +203,14 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             var founderResponse = Assert.IsType<PyTuple>(Result(founderResponsePacket));
             var founderResult = Assert.IsType<PyList>(founderResponse.Items[1]);
             Assert.Equal(founderInput, Assert.IsType<PyLong>(Assert.Single(Assert.IsType<PyList>(founderResult.Items[0]).Items)).Value);
-            var corporationYields = await items.InLocationAsync(office.OfficeFolderId, corporation.Id, default);
+            var officeRows = capture.Packets
+                .Where(packet => IsNamedNotification(packet, "OnItemChange"))
+                .Select(packet => Assert.IsType<PyPackedRow>(NotificationArguments(packet).Items[0]))
+                .Where(row => row.Values[2] == InventoryWire.Id(corporation.Id) && row.Values[4] == new PyInt(115))
+                .ToArray();
+            Assert.NotEmpty(officeRows);
+            Assert.All(officeRows, row => Assert.Equal(InventoryWire.Id(office.OfficeId), row.Values[3]));
+            var corporationYields = await items.InLocationAsync(office.HangarLocationId, corporation.Id, default);
             Assert.Contains(corporationYields, item => item.TypeId == Tritanium && item.Flag == 115);
 
             long corporationInput;
@@ -210,7 +218,7 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 corporationInput = await items.CreateAsync(connection, transaction,
-                    new NewItem(Veldspar, corporation.Id, StationId, 115, 100));
+                    new NewItem(Veldspar, corporation.Id, office.OfficeFolderId, 115, 100));
                 await transaction.CommitAsync();
             }
             founderSession.Set("corpid", new PyLong(corporation.Id));
@@ -231,14 +239,14 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             var corporationResult = Assert.IsType<PyList>(corporationResultResponse.Items[1]);
             Assert.Equal(corporationInput, Assert.IsType<PyLong>(Assert.Single(Assert.IsType<PyList>(corporationResult.Items[0]).Items)).Value);
             Assert.Null(await items.GetAsync(corporationInput));
-            Assert.Contains(await items.InLocationAsync(office.OfficeFolderId, corporation.Id, default), item => item.TypeId == Tritanium && item.Flag == 115);
+            Assert.Contains(await items.InLocationAsync(office.HangarLocationId, corporation.Id, default), item => item.TypeId == Tritanium && item.Flag == 115);
 
-            var yieldsBeforeDeniedCall = (await items.InLocationAsync(office.OfficeFolderId, corporation.Id, default)).Count;
+            var yieldsBeforeDeniedCall = (await items.InLocationAsync(office.HangarLocationId, corporation.Id, default)).Count;
             await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(PlantCall(Session(member), "Reprocess",
                 new PyList([new PyLong(memberInput)]), new PyLong(StationId), new PyLong(corporation.Id),
                 new PyLong(office.OfficeFolderId), new PyInt(115))));
             Assert.NotNull(await items.GetAsync(memberInput));
-            Assert.Equal(yieldsBeforeDeniedCall, (await items.InLocationAsync(office.OfficeFolderId, corporation.Id, default)).Count);
+            Assert.Equal(yieldsBeforeDeniedCall, (await items.InLocationAsync(office.HangarLocationId, corporation.Id, default)).Count);
         }
         finally
         {
@@ -665,6 +673,20 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
         var address = Assert.IsType<PyObject>(args[2]);
         return Assert.IsType<PyStr>(Assert.IsType<PyTuple>(address.Args).Items[1]).Value;
     }).ToArray();
+
+    private static PyTuple NotificationArguments(PyValue packet)
+    {
+        var payload = Assert.IsType<PyTuple>(MachoPacket.Decode(packet)!.Payload);
+        var call = Assert.IsType<PyTuple>(Assert.Single(payload.Items));
+        var inner = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(call.Items[1]).Value));
+        return Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(inner.Items[1]).Items[1]);
+    }
+
+    private static bool IsNamedNotification(PyValue packet, string name) =>
+        packet is PyObject { Args: PyTuple args } &&
+        args.Items[0] is PyInt { Value: var messageType } && messageType == MachoMessage.Notification &&
+        args.Items[2] is PyObject { Args: PyTuple address } &&
+        address.Items[1] is PyStr method && method.Value == name;
 
     private static HostSettings Settings() => new(
         "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },

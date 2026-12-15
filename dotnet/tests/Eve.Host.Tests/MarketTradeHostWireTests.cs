@@ -542,7 +542,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         sellerSink.Packets.Clear();
         await market.CallAsync(Call(sellerSession, "CancelCharOrder", 2, new PyLong(order.Id), new PyInt(station.RegionId)));
         var returned = (await itemStore.GetAsync(corporationStackId))!;
-        Assert.Equal((corporationId, office.OfficeFolderId, ItemFlags.CorpSAG1, 5L),
+        Assert.Equal((corporationId, office.HangarLocationId, ItemFlags.CorpSAG1, 5L),
             (returned.OwnerId, returned.LocationId, returned.Flag, returned.Quantity));
         var returnArgs = NotificationArguments(Assert.Single(NamedNotifications(sellerSink, "OnItemChange"))).Items;
         Assert.Equal(office.OfficeId, IntegerValue(Assert.IsType<PyPackedRow>(returnArgs[0]).Values[3]));

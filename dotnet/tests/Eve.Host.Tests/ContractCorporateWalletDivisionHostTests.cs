@@ -20,6 +20,7 @@ public sealed class ContractCorporateWalletDivisionHostTests
         var characterId = await rig.CreateCharacterAsync();
         await rig.AddCorporationMemberAsync(characterId);
         var corporationId = (await rig.Characters.GetAsync(characterId))!.CorporationId;
+        await rig.AddCorporationOfficeAsync(corporationId);
         const int selectedWalletKey = 1002;
         const int itemHangarDivision = 118;
         var roles = ContractManagerRole | Eve.Corporations.CorporationRoles.WalletTakeRole(selectedWalletKey);

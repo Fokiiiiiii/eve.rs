@@ -10,7 +10,7 @@ using Eve.Services.Core;
 
 namespace Eve.Host;
 
-public sealed record IndustryMonitorLocation(long ItemId, int FlagId);
+public sealed record IndustryMonitorLocation(long ItemId, int FlagId, IReadOnlyList<long>? AdditionalItemIds = null);
 public sealed record IndustryMonitorRequest(long BlueprintId, int BlueprintTypeId, int ActivityId, long FacilityId, IndustryMonitorLocation? InputLocation);
 
 public sealed class IndustryMonitorRpcService : IService, ICharacterEntryHook
@@ -190,9 +190,15 @@ public sealed class IndustryMonitorRpcService : IService, ICharacterEntryHook
         var inputLocation = await _authorizedInputLocation(session, request, blueprint, cancellationToken);
         if (inputLocation is null)
             return new Dictionary<int, long>();
-        var contents = (await _items.InLocationAsync(inputLocation.ItemId, blueprint.OwnerId, cancellationToken))
-            .Where(item => item.Flag == inputLocation.FlagId)
+        var inventoryLocations = new[] { inputLocation.ItemId }
+            .Concat(inputLocation.AdditionalItemIds ?? Array.Empty<long>())
+            .Where(itemId => itemId > 0)
+            .Distinct()
             .ToArray();
+        var contents = new List<Item>();
+        foreach (var itemId in inventoryLocations)
+            contents.AddRange(await _items.InLocationAsync(itemId, blueprint.OwnerId, cancellationToken));
+        contents = contents.Where(item => item.Flag == inputLocation.FlagId).DistinctBy(item => item.Id).ToList();
         var itemTypes = await _itemTypes.GetAsync(contents.Select(item => item.TypeId), cancellationToken);
         return contents.Where(item => !itemTypes.TryGetValue(item.TypeId, out var type) || type.CategoryId != BlueprintCategoryId)
             .GroupBy(item => item.TypeId).ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity));

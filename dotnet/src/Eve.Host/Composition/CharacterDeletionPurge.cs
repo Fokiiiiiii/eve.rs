@@ -123,7 +123,7 @@ internal sealed class HostCharacterDeletionPurge(
             }
 
             await items.MoveToOwnerAsync(
-                connection, transaction, root.Id, corporationId, firstOffice.OfficeFolderId, ItemFlags.CorpSAG1, cancellationToken);
+                connection, transaction, root.Id, corporationId, firstOffice.HangarLocationId, ItemFlags.CorpSAG1, cancellationToken);
             foreach (var child in tree.Skip(1))
                 await items.MoveToOwnerAsync(connection, transaction, child.Id, corporationId, child.LocationId, child.Flag, cancellationToken);
         }

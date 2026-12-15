@@ -570,11 +570,17 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         Eve.Services.Core.IndustryJobInstallSubmission job,
         long blueprintId,
         IReadOnlyDictionary<int, long> requirements,
+        IReadOnlyCollection<long> inventoryLocationIds,
         CancellationToken cancellationToken)
     {
-        var items = await _items.LockInLocationAsync(
-            connection, transaction, job.InputLocation.EffectiveInventoryLocationId, job.OwnerId,
-            job.InputLocation.EffectiveInventoryFlagId, requirements.Keys.ToArray(), cancellationToken);
+        if (requirements.Count == 0)
+            return;
+        var items = new List<Item>();
+        var typeIds = requirements.Keys.ToArray();
+        foreach (var locationId in inventoryLocationIds.Where(id => id > 0).Distinct().OrderBy(id => id))
+            items.AddRange(await _items.LockInLocationAsync(
+                connection, transaction, locationId, job.OwnerId,
+                job.InputLocation.EffectiveInventoryFlagId, typeIds, cancellationToken));
         foreach (var requirement in requirements)
         {
             var remaining = requirement.Value;

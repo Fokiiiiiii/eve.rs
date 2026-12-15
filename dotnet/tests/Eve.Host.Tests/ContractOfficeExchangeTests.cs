@@ -12,6 +12,7 @@ namespace Eve.Host.Tests;
 public sealed class ContractOfficeExchangeTests
 {
     [Theory]
+    [InlineData(600)]
     [InlineData(8101)]
     [InlineData(8102)]
     public async Task Assigned_member_receives_office_container_with_nested_contents(long officeRoot)

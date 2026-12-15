@@ -230,10 +230,10 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         Eve.Corporations.CorporationRoles.HasHangarAccess(roles, stationId, flag, take: true);
 
     private async Task<CorporationOffice?> OfficeHoldingAsync(NpgsqlConnection c,NpgsqlTransaction tx,MarketVenue station,
-        long corporationId,long locationId,CancellationToken token) =>
-        !station.IsStructure && locationId!=station.Id && OfficeStore is { } offices &&
+        long corporationId,long locationId,int flag,CancellationToken token) =>
+        !station.IsStructure && ItemFlags.IsCorporationHangar(flag) && OfficeStore is { } offices &&
         await offices.GetAsync(c,tx,corporationId,station.Id,cancellationToken:token) is { } office &&
-        (locationId==office.OfficeId || locationId==office.OfficeFolderId) ? office : null;
+        office.HoldsLocation(locationId) ? office : null;
 
     private static MarketRequest ValidatePlacement(MarketRequest request,string operationKey)
     {
@@ -360,9 +360,11 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         {
             stock = request.ItemId is { } itemId ? await items.LockAndGetAsync(c,tx,itemId,token) : null;
             var personalStock=stock is not null && stock.OwnerId==actor.Id && stock.Flag==ItemFlags.Hangar && stock.LocationId==station.Id;
+            if (stock is not null && stock.OwnerId==account.OwnerId)
+                stockOffice=await OfficeHoldingAsync(c,tx,station,account.OwnerId,stock.LocationId,stock.Flag,token);
             var corpStock=stock is not null && stock.OwnerId==account.OwnerId &&
                 HasCorporateHangarTakeRole(corporationRoles,station.Id,stock.Flag) &&
-                (stock.LocationId==station.Id || (stockOffice=await OfficeHoldingAsync(c,tx,station,account.OwnerId,stock.LocationId,token)) is not null);
+                (stock.LocationId==station.Id || stockOffice is not null);
             if (stock is null || stock.TypeId != request.TypeId || (!personalStock && !corpStock) || stock.Quantity < request.Quantity)
                 throw new MarketError("MARKET_ITEM_CUSTODY_INVALID");
             if (stock.Singleton) throw new MarketError("MARKET_ITEM_ASSEMBLED");
@@ -888,16 +890,17 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                 var returnLocation=order.SourceLocation;
                 var returnFlag=order.SourceFlag;
                 CorporationOffice? office=null;
-                if (!station.IsStructure && returnLocation!=station.Id && ItemFlags.IsCorporationHangar(returnFlag) && OfficeStore is { } offices)
+                if (!station.IsStructure && ItemFlags.IsCorporationHangar(returnFlag) && OfficeStore is { } offices)
                 {
                     office=await offices.GetAsync(c,tx,order.SourceOwner,station.Id,forUpdate:true,cancellationToken:token);
-                    if (office is null)
+                    if (office is null || !office.HoldsLocation(returnLocation))
                     {
+                        office=null;
                         returnLocation=station.Id;
                         returnFlag=CorporationOfficeStore.ImpoundedFlag;
                     }
-                    else if (returnLocation!=office.OfficeId && returnLocation!=office.OfficeFolderId)
-                        returnLocation=office.OfficeFolderId;
+                    else
+                        returnLocation=office.HangarLocationId;
                 }
                 var moved=await items.MoveStackAsync(c,tx,item,item.Quantity,order.SourceOwner,returnLocation,returnFlag,token);
                 inventoryChanges.Add(new(order.Actor,item,moved) { OfficeId=office?.OfficeId });

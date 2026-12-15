@@ -498,13 +498,17 @@ sealed class PersistenceInsuranceWriteModel(
     {
         if (ship.LocationId <= 0)
             return false;
-        if (ship.LocationId == actor.StationId || ship.LocationId == actor.StructureId)
+        if (ship.OwnerId == actor.CharacterId)
+            return ship.Flag == ItemFlags.Hangar &&
+                (ship.LocationId == actor.StationId || ship.LocationId == actor.StructureId);
+        if (actor.CorporationId <= 0 || ship.OwnerId != actor.CorporationId || !ItemFlags.IsCorporationHangar(ship.Flag))
+            return false;
+        if (actor.StructureId > 0 && ship.LocationId == actor.StructureId)
             return true;
         return offices is not null && actor.StationId > 0 && actor.CorporationId > 0 &&
-            ship.OwnerId == actor.CorporationId && ItemFlags.IsCorporationHangar(ship.Flag) &&
             await offices.GetAsync(connection, transaction, actor.CorporationId, actor.StationId,
                 cancellationToken: cancellationToken) is { } office &&
-            (ship.LocationId == office.OfficeId || ship.LocationId == office.OfficeFolderId);
+            office.HoldsLocation(ship.LocationId);
     }
 
     private static int WalletKey(long key) => key is >= 1000 and <= 1006 ? (int)key : 1000;

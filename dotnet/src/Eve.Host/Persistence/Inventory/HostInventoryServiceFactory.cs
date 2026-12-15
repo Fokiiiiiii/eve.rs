@@ -137,7 +137,7 @@ public static class HostInventoryServiceFactory
 
             if (blueprint.OwnerId == characterId)
                 return await ResolveIndustryInputLocationAsync(items, itemTypes, input, blueprint.OwnerId,
-                    ItemFlags.Hangar, request.FacilityId, request.FacilityId, token);
+                    ItemFlags.Hangar, [request.FacilityId], request.FacilityId, token);
 
             if (offices is null || input.FlagId is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7)
                 return null;
@@ -167,22 +167,27 @@ public static class HostInventoryServiceFactory
                 || !Eve.Corporations.CorporationRoles.HasHangarAccess(roles, request.FacilityId, input.FlagId, take: true))
                 return null;
 
+            var hangarLocationIds = new[] { office.HangarLocationId, office.OfficeId, office.OfficeFolderId }
+                .Where(office.HoldsLocation).Distinct().ToArray();
             return await ResolveIndustryInputLocationAsync(items, itemTypes, input, blueprint.OwnerId,
-                input.FlagId, office.OfficeFolderId, office.OfficeId, token);
+                input.FlagId, hangarLocationIds, office.OfficeId, token);
         };
 
     private static async ValueTask<IndustryMonitorLocation?> ResolveIndustryInputLocationAsync(
         PgItemStore items, ItemTypeCatalog itemTypes, IndustryMonitorLocation input, long ownerId, int flagId,
-        long rootLocationId, long rootItemId, CancellationToken token)
+        IReadOnlyCollection<long> rootLocationIds, long rootItemId, CancellationToken token)
     {
-        if (input.FlagId != flagId || rootLocationId <= 0 || rootItemId <= 0)
+        if (input.FlagId != flagId || rootLocationIds.Count == 0 || rootItemId <= 0)
             return null;
-        if (input.ItemId == rootItemId || input.ItemId == rootLocationId)
-            return new IndustryMonitorLocation(rootLocationId, flagId);
+        if (input.ItemId == rootItemId || rootLocationIds.Contains(input.ItemId))
+        {
+            var locations = rootLocationIds.Where(locationId => locationId > 0).Distinct().ToArray();
+            return locations.Length == 0 ? null : new IndustryMonitorLocation(locations[0], flagId, locations.Skip(1).ToArray());
+        }
 
         var selected = await items.GetAsync(input.ItemId, token);
         if (selected is null || selected.OwnerId != ownerId || selected.Flag != flagId
-            || selected.LocationId != rootLocationId || !selected.Singleton)
+            || !rootLocationIds.Contains(selected.LocationId) || !selected.Singleton)
             return null;
         var type = await itemTypes.GetAsync(selected.TypeId, token);
         return type is not null && Eve.Services.Core.IndustryRules.ContainerContentsFlag(type.GroupId) is { } childFlag

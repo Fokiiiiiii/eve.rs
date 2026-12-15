@@ -770,6 +770,225 @@ public sealed class IndustryFacilityHostFlowTests
             $"SELECT status FROM {rig.IndustrySchema}.jobs WHERE job_id = {installedId}"));
     }
 
+    [PgFact]
+    public Task Registered_station_industry_installs_from_the_canonical_hangar_location() =>
+        RunCorporationStationIndustryInstallAsync(useLegacyFolder: false);
+
+    [PgFact]
+    public Task Registered_station_industry_reads_legacy_items_from_the_office_folder() =>
+        RunCorporationStationIndustryInstallAsync(useLegacyFolder: true);
+
+    [PgFact]
+    public async Task Registered_station_industry_ignores_personal_and_foreign_corporation_materials()
+    {
+        var setup = await CreateCorporationStationIndustryFixtureAsync();
+        await using var rig = setup.Rig;
+        const long otherCorporationId = CorporationId + 100;
+        long blueprintId;
+        long personalMaterialId;
+        long foreignMaterialId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            blueprintId = await setup.Inventory.CreateAsync(connection, transaction,
+                new NewItem(32859, CorporationId, setup.Office.HangarLocationId, ItemFlags.CorpSAG1,
+                    Singleton: true, BlueprintCopy: false));
+            personalMaterialId = await setup.Inventory.CreateAsync(connection, transaction,
+                new NewItem(34, setup.CharacterId, setup.StationId, ItemFlags.Hangar, Quantity: 222));
+            foreignMaterialId = await setup.Inventory.CreateAsync(connection, transaction,
+                new NewItem(35, otherCorporationId, setup.StationId, ItemFlags.CorpSAG1, Quantity: 222));
+            await transaction.CommitAsync();
+        }
+
+        var locations = Assert.IsType<PyList>(await CallAsync(setup.Fixture,
+            "GetFacilityLocations", new PyLong(setup.StationId), new PyLong(CorporationId)));
+        var hangar = Assert.Single(locations.Items,
+            location => Field(location, "flagID") == new PyInt(ItemFlags.CorpSAG1));
+        var connected = Assert.IsType<PyTuple>(await CallAsync(setup.Fixture, "industryMonitor", "ConnectJob", Py.Dict(
+            ("blueprintID", new PyLong(blueprintId)), ("blueprintTypeID", new PyInt(32859)),
+            ("activityID", new PyInt(IndustryRules.Manufacturing)), ("facilityID", new PyLong(setup.StationId)),
+            ("inputLocation", hangar))));
+        Assert.Empty(Assert.IsType<PyDict>(connected.Items[1]).Entries);
+
+        var request = CorporationStationIndustryInstallRequest(setup, blueprintId, hangar);
+        var response = await SendAsync(setup.Fixture, "industryManager", "InstallJob", [request]);
+        Assert.Equal(MachoMessage.ErrorResponse, MachoPacket.Decode(response)?.Type);
+        Assert.False((await setup.Inventory.GetAsync(blueprintId))!.BlueprintLocked);
+        Assert.Equal((setup.CharacterId, setup.StationId, ItemFlags.Hangar, 222L),
+            ((await setup.Inventory.GetAsync(personalMaterialId))!.OwnerId,
+                (await setup.Inventory.GetAsync(personalMaterialId))!.LocationId,
+                (await setup.Inventory.GetAsync(personalMaterialId))!.Flag,
+                (await setup.Inventory.GetAsync(personalMaterialId))!.Quantity));
+        Assert.Equal((otherCorporationId, setup.StationId, ItemFlags.CorpSAG1, 222L),
+            ((await setup.Inventory.GetAsync(foreignMaterialId))!.OwnerId,
+                (await setup.Inventory.GetAsync(foreignMaterialId))!.LocationId,
+                (await setup.Inventory.GetAsync(foreignMaterialId))!.Flag,
+                (await setup.Inventory.GetAsync(foreignMaterialId))!.Quantity));
+        Assert.Equal(0L, await ScalarLongAsync(rig.Source,
+            $"SELECT count(*) FROM {rig.IndustrySchema}.jobs WHERE blueprint_item_id = {blueprintId}"));
+    }
+
+    private static async Task RunCorporationStationIndustryInstallAsync(bool useLegacyFolder)
+    {
+        var setup = await CreateCorporationStationIndustryFixtureAsync();
+        await using var rig = setup.Rig;
+        var inputLocationId = useLegacyFolder ? setup.Office.OfficeFolderId : setup.Office.HangarLocationId;
+        long blueprintId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            blueprintId = await setup.Inventory.CreateAsync(connection, transaction,
+                new NewItem(32859, CorporationId, inputLocationId, ItemFlags.CorpSAG1,
+                    Singleton: true, BlueprintCopy: false));
+            await setup.Inventory.CreateAsync(connection, transaction,
+                new NewItem(34, CorporationId, inputLocationId, ItemFlags.CorpSAG1, Quantity: 222));
+            await setup.Inventory.CreateAsync(connection, transaction,
+                new NewItem(35, CorporationId, inputLocationId, ItemFlags.CorpSAG1, Quantity: 222));
+            await transaction.CommitAsync();
+        }
+
+        var locations = Assert.IsType<PyList>(await CallAsync(setup.Fixture,
+            "GetFacilityLocations", new PyLong(setup.StationId), new PyLong(CorporationId)));
+        var hangar = Assert.Single(locations.Items,
+            location => Field(location, "flagID") == new PyInt(ItemFlags.CorpSAG1));
+        Assert.Equal(new PyLong(setup.Office.OfficeId), Field(hangar, "itemID"));
+        Assert.DoesNotContain(LocationState(hangar).Entries,
+            entry => JsSemantics.StringValue(entry.Key) == "inventoryLocationID");
+
+        var connected = Assert.IsType<PyTuple>(await CallAsync(setup.Fixture, "industryMonitor", "ConnectJob", Py.Dict(
+            ("blueprintID", new PyLong(blueprintId)), ("blueprintTypeID", new PyInt(32859)),
+            ("activityID", new PyInt(IndustryRules.Manufacturing)), ("facilityID", new PyLong(setup.StationId)),
+            ("inputLocation", hangar))));
+        var available = Assert.IsType<PyDict>(connected.Items[1]);
+        Assert.Equal(2, available.Entries.Count);
+        Assert.Equal(new PyInt(222), available.Entries.Single(entry => entry.Key == new PyInt(34)).Value);
+        Assert.Equal(new PyInt(222), available.Entries.Single(entry => entry.Key == new PyInt(35)).Value);
+
+        var response = await SendAsync(setup.Fixture, "industryManager", "InstallJob",
+            [CorporationStationIndustryInstallRequest(setup, blueprintId, hangar)]);
+        var packet = MachoPacket.Decode(response);
+        var installError = packet?.Type == MachoMessage.ErrorResponse
+            ? new Eve.Services.MachoError(MachoErrorType.WrappedException,
+                Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(
+                    Assert.IsType<PyTuple>(packet.Payload).Items[2]).Items[0]).Decoded!).UserErrorMessage
+            : "";
+        Assert.True(packet?.Type == MachoMessage.CallRsp, $"InstallJob returned {packet?.TypeName} ({installError}).");
+        var jobId = ResponseValue(response) switch
+        {
+            PyInt integer => integer.Value,
+            PyLong integer => integer.Value,
+            _ => throw new Xunit.Sdk.XunitException("InstallJob must return a job ID."),
+        };
+        await rig.Events.PumpAsync();
+        AssertIndustryJobNotification(setup.Fixture.Capture, jobId, CorporationId,
+            setup.CharacterId, blueprintId, 1);
+        Assert.DoesNotContain(await setup.Inventory.InLocationAsync(inputLocationId, CorporationId, default),
+            item => item.TypeId is 34 or 35);
+
+        await using (var makeReady = rig.Source.CreateCommand(
+            $"UPDATE {rig.IndustrySchema}.jobs SET end_date_filetime = 0 WHERE job_id = $1"))
+        {
+            makeReady.Parameters.Add(new NpgsqlParameter { Value = jobId });
+            Assert.Equal(1, await makeReady.ExecuteNonQueryAsync());
+        }
+        Assert.IsType<PyNone>(await CallAsync(setup.Fixture, "industryManager", "CompleteJob",
+            new PyLong(jobId), new PyLong(setup.SolarSystemId)));
+        await rig.Events.PumpAsync();
+        AssertIndustryJobNotification(setup.Fixture.Capture, jobId, CorporationId,
+            setup.CharacterId, blueprintId, 101);
+
+        var product = Assert.Single(await setup.Inventory.InLocationAsync(
+            setup.Office.HangarLocationId, CorporationId, default), item => item.TypeId == 3297);
+        Assert.Equal((CorporationId, setup.Office.HangarLocationId, ItemFlags.CorpSAG1),
+            (product.OwnerId, product.LocationId, product.Flag));
+        Assert.False((await setup.Inventory.GetAsync(blueprintId))!.BlueprintLocked);
+    }
+
+    private static PyValue CorporationStationIndustryInstallRequest(
+        StationIndustryFixture setup, long blueprintId, PyValue hangar) => Py.KeyVal(
+        ("activityID", new PyInt(IndustryRules.Manufacturing)),
+        ("blueprintID", new PyLong(blueprintId)),
+        ("blueprintTypeID", new PyInt(32859)),
+        ("facilityID", new PyLong(setup.StationId)),
+        ("solarSystemID", new PyLong(setup.SolarSystemId)),
+        ("characterID", new PyLong(setup.CharacterId)),
+        ("corporationID", new PyLong(CorporationId)),
+        ("runs", new PyInt(1)),
+        ("cost", new PyReal(0)),
+        ("tax", new PyReal(0)),
+        ("time", new PyReal(0)),
+        ("materials", new PyDict([
+            new(new PyInt(34), new PyInt(222)),
+            new(new PyInt(35), new PyInt(222)),
+        ])),
+        ("inputLocation", hangar),
+        ("outputLocation", IndustryLocation(setup.Office.OfficeId, 27, CorporationId,
+            ItemFlags.CorpSAG1, setup.SolarSystemId)),
+        ("licensedRuns", new PyInt(0)),
+        ("productTypeID", new PyInt(3297)),
+        ("account", Py.Tuple(new PyLong(CorporationId), new PyInt(1000))));
+
+    private static async Task<StationIndustryFixture> CreateCorporationStationIndustryFixtureAsync()
+    {
+        var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        try
+        {
+            await rig.Scheduler.StopAsync();
+            await rig.Events.StopAsync();
+            var characterId = await rig.CreateCharacterAsync();
+            await rig.AddCorporationMemberAsync(characterId);
+            var sde = new SdeReader(rig.Source);
+            var stations = await Eve.Universe.StationCatalog.LoadAsync(sde);
+            var station = stations.All
+                .Where(candidate => stations.ServicesOf(candidate.Id).Contains(14))
+                .OrderBy(candidate => candidate.Id)
+                .First();
+            await rig.AddCorporationOfficeAsync(CorporationId, station.Id);
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await rig.Characters.SetStationAsync(connection, transaction, characterId, station.Id);
+                await rig.Characters.SetLocationAsync(connection, transaction, characterId, station.SolarSystemId,
+                    station.ConstellationId, station.RegionId);
+                await using var update = new NpgsqlCommand(
+                    $"UPDATE {rig.CorporationsSchema}.members SET roles = $2 WHERE character_id = $1", connection, transaction);
+                update.Parameters.Add(new NpgsqlParameter { Value = characterId });
+                update.Parameters.Add(new NpgsqlParameter { Value = Eve.Corporations.CorporationRoles.Director });
+                Assert.Equal(1, await update.ExecuteNonQueryAsync());
+                await transaction.CommitAsync();
+            }
+            await rig.FundAsync(CorporationId, 1_000_000m);
+            var industrySkill = (await SkillCatalog.LoadAsync(sde)).Get(3380);
+            Assert.NotNull(industrySkill);
+            var skills = new PgSkillStore(rig.Source, rig.SkillsSchema);
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await skills.GrantAsync(connection, transaction, characterId,
+                    [new CharacterSkill(industrySkill.TypeId, 1, SkillPoints.ForTraining(industrySkill.Rank, 1))]);
+                await transaction.CommitAsync();
+            }
+
+            var capture = new Capture();
+            var session = Session(capture, characterId, Eve.Corporations.CorporationRoles.Director);
+            session.Set("regionid", new PyLong(station.RegionId));
+            session.Set("solarsystemid2", new PyLong(station.SolarSystemId));
+            session.Set("stationid", new PyLong(station.Id));
+            session.Set("corpAccountKey", new PyInt(1000));
+            rig.Sessions.Enter(characterId, session);
+            var fixture = new Fixture(rig, characterId, capture, session, ownsRig: false);
+            var office = Assert.Single(await new Eve.Corporations.CorporationOfficeStore(
+                rig.Source, rig.CorporationsSchema).ForCorporationAsync(CorporationId));
+            return new StationIndustryFixture(rig, fixture, characterId, station.Id,
+                station.SolarSystemId, office, new PgItemStore(rig.Source, rig.InventorySchema));
+        }
+        catch
+        {
+            await rig.DisposeAsync();
+            throw;
+        }
+    }
+
     private static void AssertClientCanReadSystemModifiers(PyValue facility)
     {
         var activities = Assert.IsType<PyDict>(Field(facility, "activities"));
@@ -1577,4 +1796,13 @@ public sealed class IndustryFacilityHostFlowTests
 
         public ValueTask DisposeAsync() => ownsRig ? Rig.DisposeAsync() : ValueTask.CompletedTask;
     }
+
+    private sealed record StationIndustryFixture(
+        CharacterHostTests.CharacterHostRig Rig,
+        Fixture Fixture,
+        long CharacterId,
+        long StationId,
+        long SolarSystemId,
+        Eve.Corporations.CorporationOffice Office,
+        PgItemStore Inventory);
 }

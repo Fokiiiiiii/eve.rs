@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Eve.Corporations;
+using Eve.Inventory;
 using Eve.Services.Core;
 
 namespace Eve.Host;
@@ -19,23 +20,24 @@ internal sealed partial class CharacterServicesComposition
         if (!IsIndustryBlueprint(item, type?.CategoryId)) return null;
         var officeLocations = new BlueprintOfficeLocations(corporationOfficeStore, item.OwnerId);
         return ToBlueprintRecord(item,
-            await BlueprintLocationAsync(item.LocationId, officeLocations, cancellationToken), type?.CategoryId);
+            await BlueprintLocationAsync(item, officeLocations, cancellationToken), type?.CategoryId);
     }
 
 
     private async ValueTask<IReadOnlyList<BlueprintRecord>> ReadOwnedBlueprintsAsync(long ownerId, CancellationToken cancellationToken)
     {
         var records = new List<BlueprintRecord>();
-        var locations = new Dictionary<long, BlueprintLocation>();
+        var locations = new Dictionary<(long LocationId, int Flag), BlueprintLocation>();
         var officeLocations = new BlueprintOfficeLocations(corporationOfficeStore, ownerId);
         foreach (var item in await items.OwnedByAsync(ownerId, cancellationToken))
         {
             var type = await itemTypes.GetAsync(item.TypeId, cancellationToken);
             if (IsIndustryBlueprint(item, type?.CategoryId))
             {
-                if (!locations.TryGetValue(item.LocationId, out var location))
-                    locations[item.LocationId] = location = await BlueprintLocationAsync(
-                        item.LocationId, officeLocations, cancellationToken);
+                var locationKey = (item.LocationId, item.Flag);
+                if (!locations.TryGetValue(locationKey, out var location))
+                    locations[locationKey] = location = await BlueprintLocationAsync(
+                        item, officeLocations, cancellationToken);
                 records.Add(ToBlueprintRecord(item, location, type?.CategoryId));
             }
         }
@@ -65,11 +67,8 @@ internal sealed partial class CharacterServicesComposition
     {
         private Task<IReadOnlyList<CorporationOffice>>? offices;
 
-        public async ValueTask<CorporationOffice?> ByFolderIdAsync(long folderId, CancellationToken cancellationToken) =>
-            (await GetOfficesAsync(cancellationToken)).FirstOrDefault(office => office.OfficeFolderId == folderId);
-
-        public async ValueTask<CorporationOffice?> ByOfficeIdAsync(long officeId, CancellationToken cancellationToken) =>
-            (await GetOfficesAsync(cancellationToken)).FirstOrDefault(office => office.OfficeId == officeId);
+        public async ValueTask<CorporationOffice?> ByLocationIdAsync(long locationId, CancellationToken cancellationToken) =>
+            (await GetOfficesAsync(cancellationToken)).FirstOrDefault(office => office.HoldsLocation(locationId));
 
         private async ValueTask<IReadOnlyList<CorporationOffice>> GetOfficesAsync(CancellationToken cancellationToken)
         {
@@ -89,12 +88,24 @@ internal sealed partial class CharacterServicesComposition
             category == IndustryRules.AncientRelicCategoryId ? item.Quantity : null, location.ClientLocationId);
 
     private async ValueTask<BlueprintLocation> BlueprintLocationAsync(
-        long locationId, BlueprintOfficeLocations officeLocations, CancellationToken cancellationToken)
+        Eve.Inventory.Item item, BlueprintOfficeLocations officeLocations, CancellationToken cancellationToken)
     {
-        var current = locationId;
+        var current = item.LocationId;
         var locationType = 0;
         for (var depth = 0; depth < MaxLocationDepth; depth++)
         {
+            var office = ItemFlags.IsCorporationHangar(item.Flag)
+                ? await officeLocations.ByLocationIdAsync(current, cancellationToken)
+                : null;
+            if (office is { } corporateOffice && corporateOffice.CorporationId == item.OwnerId)
+            {
+                if (depth == 0 && stations.Get(corporateOffice.StationId) is { } officeStation)
+                    return new(IndustryOfficeTypeId, officeStation.SolarSystemId, corporateOffice.StationId, corporateOffice.OfficeId);
+                if (depth == 0 && await structureStore.GetAsync(corporateOffice.StationId, cancellationToken) is
+                    { Snapshot.DestroyedMs: 0 } officeStructure)
+                    return new(officeStructure.TypeId, officeStructure.SolarSystemId, corporateOffice.StationId, corporateOffice.StationId);
+                return new(locationType, corporateOffice.SolarSystemId, corporateOffice.StationId);
+            }
             if (stations.Get(current) is { } station)
                 return new(depth == 0 ? station.TypeId : locationType, station.SolarSystemId, current);
             if (await structureStore.GetAsync(current, cancellationToken) is { Snapshot.DestroyedMs: 0 } structure)
@@ -106,20 +117,6 @@ internal sealed partial class CharacterServicesComposition
                 return new(depth == 0 ? module.TypeId : locationType, module.SolarSystemId, current);
             if (depth == 0 && container is not null)
                 locationType = container.TypeId;
-            var office = container is null
-                ? await officeLocations.ByOfficeIdAsync(current, cancellationToken)
-                : container.TypeId == CorporationOfficeStore.OfficeFolderTypeId
-                    ? await officeLocations.ByFolderIdAsync(container.Id, cancellationToken)
-                    : null;
-            if (office is not null)
-            {
-                if (depth == 0 && stations.Get(office.StationId) is { } officeStation)
-                    return new(IndustryOfficeTypeId, officeStation.SolarSystemId, office.StationId, office.OfficeId);
-                if (depth == 0 && await structureStore.GetAsync(office.StationId, cancellationToken) is
-                    { Snapshot.DestroyedMs: 0 } officeStructure)
-                    return new(officeStructure.TypeId, officeStructure.SolarSystemId, office.StationId, office.StationId);
-                return new(locationType, office.SolarSystemId, office.StationId);
-            }
             if (container is null) break;
             current = container.LocationId;
         }

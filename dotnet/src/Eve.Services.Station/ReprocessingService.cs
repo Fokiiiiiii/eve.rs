@@ -284,6 +284,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         var outputLocation = requestedLocation ?? sample.LocationId;
         var outputFlag = (int)(requestedFlag ?? (requestedLocation is null ? sample.Flag : ItemFlags.Hangar));
         var outputOwner = character;
+        CorporationOffice? office = null;
         if (requestedOwner > 0 && requestedOwner != character)
         {
             if (corporations is null || offices is null)
@@ -292,11 +293,11 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
                 || !await corporations.HasHangarAccessAsync(connection, transaction, character, requestedOwner, station, outputFlag,
                     take: false, token: call.Cancellation).ConfigureAwait(false))
                 throw Notify("You cannot use that corporation hangar.");
-            var office = await offices.GetAsync(connection, transaction, requestedOwner, station, forUpdate: true,
+            office = await offices.GetAsync(connection, transaction, requestedOwner, station, forUpdate: true,
                 cancellationToken: call.Cancellation).ConfigureAwait(false);
-            if (office is null || (office.OfficeId != outputLocation && office.OfficeFolderId != outputLocation))
+            if (office is null || !office.HoldsLocation(outputLocation))
                 throw Notify("You cannot use that corporation hangar.");
-            outputLocation = office.OfficeFolderId;
+            outputLocation = office.HangarLocationId;
             outputOwner = requestedOwner;
         }
         else if (outputLocation != station)
@@ -386,13 +387,13 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
                 wallets.AnnounceCommitted(new WalletBalanceChange(plan.TaxRecipient, IskAccount, corporationBalance));
         }
         foreach (var item in created)
-            await NotifyItemAsync(call.Session, item with { Quantity = 0 }, item, call.Cancellation).ConfigureAwait(false);
+            await NotifyItemAsync(call.Session, item with { Quantity = 0 }, item, call.Cancellation, office).ConfigureAwait(false);
         foreach (var (beforeRoot, root) in splitRoots)
-            await NotifyItemAsync(call.Session, beforeRoot, beforeRoot with { Quantity = root }, call.Cancellation).ConfigureAwait(false);
+            await NotifyItemAsync(call.Session, beforeRoot, beforeRoot with { Quantity = root }, call.Cancellation, office).ConfigureAwait(false);
         foreach (var (beforeItem, afterItem) in notices)
-            await NotifyItemAsync(call.Session, beforeItem, afterItem, call.Cancellation).ConfigureAwait(false);
+            await NotifyItemAsync(call.Session, beforeItem, afterItem, call.Cancellation, office).ConfigureAwait(false);
         foreach (var item in yielded)
-            await NotifyItemAsync(call.Session, item with { Quantity = 0 }, item, call.Cancellation).ConfigureAwait(false);
+            await NotifyItemAsync(call.Session, item with { Quantity = 0 }, item, call.Cancellation, office).ConfigureAwait(false);
 
         var outputByType = outputs.Select(pair => new KeyValuePair<PyValue, PyValue>(new PyInt(pair.Key), new PyLong(pair.Value)));
         return new PyList([new PyList([.. processed.Select(id => (PyValue)new PyLong(id))]), new PyDict([.. outputByType])]);
@@ -595,8 +596,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         return false;
     }
 
-    private static bool IsOfficeRoot(CorporationOffice office, long id) =>
-        id == office.StationId || id == office.OfficeId || id == office.OfficeFolderId;
+    private static bool IsOfficeRoot(CorporationOffice office, long id) => office.HoldsLocation(id);
 
     private async Task<double> StructureEfficiencyAsync(StructureRecord structure, IReadOnlyList<Item> rigs, ReprocessingTypeInfo info,
         CancellationToken cancellationToken)
@@ -696,15 +696,26 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             ("iskCost", new PyReal(r.IskCost))))])),
         ("totalISKCost", new PyReal(quote.TotalIskCost)));
 
-    private async Task NotifyItemAsync(ClientSession session, Item before, Item after, CancellationToken cancellationToken)
+    private async Task NotifyItemAsync(ClientSession session, Item before, Item after, CancellationToken cancellationToken,
+        CorporationOffice? office = null)
     {
-        var type = await types.GetAsync(after.TypeId, cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"type {after.TypeId} is not in the static data");
-        var row = ChangeRow(after, type);
+        var clientBefore = OfficeItemForClient(before, office);
+        var clientAfter = OfficeItemForClient(after, office);
+        var type = await types.GetAsync(clientAfter.TypeId, cancellationToken).ConfigureAwait(false) ?? throw new InvalidOperationException($"type {clientAfter.TypeId} is not in the static data");
+        var row = ChangeRow(clientAfter, type);
         var differences = new List<KeyValuePair<PyValue, PyValue>>();
-        if (after.LocationId != before.LocationId) differences.Add(new(new PyInt(3), InventoryWire.Id(before.LocationId)));
-        if (after.Flag != before.Flag) differences.Add(new(new PyInt(4), new PyInt(before.Flag)));
-        if (after.Quantity != before.Quantity) differences.Add(new(new PyInt(9), InventoryWire.Id(before.Quantity)));
+        if (clientAfter.LocationId != clientBefore.LocationId) differences.Add(new(new PyInt(3), InventoryWire.Id(clientBefore.LocationId)));
+        if (clientAfter.Flag != clientBefore.Flag) differences.Add(new(new PyInt(4), new PyInt(clientBefore.Flag)));
+        if (clientAfter.Quantity != clientBefore.Quantity) differences.Add(new(new PyInt(9), InventoryWire.Id(clientBefore.Quantity)));
         session.SendNotification("OnItemChange", "clientID", row, new PyDict(differences), PyNone.Instance);
+    }
+
+    private Item OfficeItemForClient(Item item, CorporationOffice? office)
+    {
+        if (office is null || item.OwnerId != office.CorporationId || !ItemFlags.IsCorporationHangar(item.Flag) ||
+            !office.HoldsLocation(item.LocationId))
+            return item;
+        return item with { LocationId = stations.Get(office.StationId) is not null ? office.OfficeId : office.HangarLocationId };
     }
 
     internal static PyValue ChangeRow(Item item, ItemType type) => InventoryWire.PackedRow(new ItemRow(

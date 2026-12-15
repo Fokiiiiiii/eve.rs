@@ -62,8 +62,15 @@ internal sealed partial class CharacterServicesComposition
     {
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         var type = item is null ? null : await itemTypes.GetAsync(item.TypeId, cancellationToken);
+        var locationMatches = item is not null && item.LocationId == locationId;
+        if (item is not null && !locationMatches && item.OwnerId == corporationId &&
+            Eve.Inventory.ItemFlags.IsCorporationHangar(item.Flag))
+        {
+            locationMatches = (await corporationOfficeStore.ForCorporationAsync(corporationId, cancellationToken))
+                .Any(office => office.HoldsLocation(locationId) && office.HoldsLocation(item.LocationId));
+        }
         if (item is null || item.OwnerId != corporationId || item.TypeId != typeId ||
-            item.LocationId != locationId || !Eve.Inventory.ItemFlags.IsCorporationHangar(item.Flag) ||
+            !locationMatches || !Eve.Inventory.ItemFlags.IsCorporationHangar(item.Flag) ||
             !item.Singleton || item.BlueprintCopy || type?.GroupId != 9)
             throw new Eve.Corporations.CorporationError("CORPORATION_VOTE_BLUEPRINT_NOT_LOCKABLE");
         await items.SetBlueprintLockedAsync(connection, transaction, corporationId, itemId, locked, cancellationToken);

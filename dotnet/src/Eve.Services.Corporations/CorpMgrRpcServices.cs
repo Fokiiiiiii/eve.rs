@@ -299,11 +299,11 @@ public sealed partial class CorpMgrService
             {
                 if (locationId is { } target)
                 {
-                    var roots = new List<long>(3);
+                    var roots = new List<long>(4);
                     if (resolveAssetLocation?.Invoke(target) is not null)
                         roots.Add(target);
                     long[] officeRoots = rentedOffices.Count == 0 ? [] :
-                        [rentedOffices[0].OfficeId, rentedOffices[0].OfficeFolderId];
+                        [rentedOffices[0].HangarLocationId, rentedOffices[0].OfficeId, rentedOffices[0].OfficeFolderId];
                     if (bucket == "offices")
                         roots.AddRange(officeRoots);
                     ownedItems = await items.OwnedUnderLocationsAsync(corporationId, [.. roots],
@@ -319,6 +319,7 @@ public sealed partial class CorpMgrService
         {
             officeByKnownLocation[office.OfficeId] = office;
             officeByKnownLocation[office.OfficeFolderId] = office;
+            officeByKnownLocation[office.HangarLocationId] = office;
             officeStations.Add(office.StationId);
         }
 

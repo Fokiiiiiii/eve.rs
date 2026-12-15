@@ -1028,8 +1028,11 @@ internal sealed partial class CharacterServicesComposition
 
         var locations = new List<PyValue>();
         var hangarLocations = new List<PyValue>();
+        var legacyHangarLocations = new List<PyValue>();
         var clientRootItemId = stations.Get(facilityId) is not null ? office.OfficeId : facilityId;
         var clientRootTypeId = stations.Get(facilityId) is not null ? IndustryOfficeTypeId : facilityTypeId;
+        var hangarInventoryLocationIds = new[] { office.HangarLocationId, office.OfficeId, office.OfficeFolderId }
+            .Where(office.HoldsLocation).Distinct().ToArray();
         var factoryManager = (roles.AtAll & Eve.Corporations.CorporationRoles.FactoryManager) != 0;
         foreach (var flag in Enumerable.Range(
             Eve.Services.Core.IndustryRules.CorporationHangarFirstFlag,
@@ -1039,12 +1042,17 @@ internal sealed partial class CharacterServicesComposition
             if (!canView)
                 continue;
             var canTake = factoryManager && Eve.Corporations.CorporationRoles.HasHangarAccess(roles, facilityId, flag, take: true);
-            hangarLocations.Add(IndustryLocation(clientRootItemId, office.OfficeFolderId, clientRootTypeId,
+            hangarLocations.Add(IndustryLocation(clientRootItemId, office.HangarLocationId, clientRootTypeId,
                 corporationId, flag, solarSystemId, true, canTake, includeInventoryMapping));
+            if (includeInventoryMapping)
+                foreach (var legacyLocationId in hangarInventoryLocationIds.Skip(1))
+                    legacyHangarLocations.Add(IndustryLocation(clientRootItemId, legacyLocationId, clientRootTypeId,
+                        corporationId, flag, solarSystemId, true, canTake, includeInventoryMapping: true));
         }
         locations.AddRange(hangarLocations);
+        locations.AddRange(legacyHangarLocations);
         locations.AddRange(await IndustryContainerLocationsAsync(
-            hangarLocations, [office.OfficeFolderId], corporationId, factoryManager, token,
+            hangarLocations, hangarInventoryLocationIds, corporationId, factoryManager, token,
             includeInventoryMapping));
         var deliveryView = factoryManager || Eve.Corporations.CorporationRoles.HasHangarAccess(
             roles, facilityId, Eve.Services.Core.IndustryRules.CorporationDeliveriesFlag, take: false);

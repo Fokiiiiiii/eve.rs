@@ -131,9 +131,13 @@ public sealed partial class PersistenceContractWriteModel(
         foreach (var offered in request.Items.OrderBy(item => item.ItemId))
         {
             var item = await items.LockAndGetAsync(connection, transaction, offered.ItemId, cancellationToken);
-            if (item is null || item.OwnerId != ownerId || (item.LocationId != request.StartStationId &&
-                item.LocationId != office?.OfficeId && item.LocationId != office?.OfficeFolderId) ||
-                item.Flag != division || offered.Quantity > (item.Singleton ? 1 : item.Quantity) ||
+            if (item is null || item.OwnerId != ownerId || item.Flag != division)
+                throw new ContractUserErrorException("ConNotInStation");
+
+            var heldAtStart = request.IsCorporationIssued
+                ? office is not null && office.HoldsLocation(item.LocationId)
+                : item.LocationId == request.StartStationId;
+            if (!heldAtStart || offered.Quantity > (item.Singleton ? 1 : item.Quantity) ||
                 offered.Quantity <= 0 || item.Singleton && offered.Quantity != 1)
                 throw new ContractUserErrorException("ConNotInStation");
 
@@ -992,19 +996,25 @@ public sealed partial class PersistenceContractWriteModel(
             throw new ContractUserErrorException("ConContractNotAvailable");
 
         var ownerId = forCorporation ? corporationId : characterId;
-        var item = await items.GetAsync(itemId, cancellationToken);
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var office = forCorporation && offices is not null
+            ? await offices.GetAsync(connection, transaction, corporationId, stationId,
+                forUpdate: true, cancellationToken: cancellationToken)
+            : null;
+        var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         if (item is null || item.OwnerId != ownerId || item.Flag != flag)
             throw new ContractUserErrorException("ConContractNotFound");
-        if (item.LocationId != stationId)
+        if (forCorporation
+                ? office is null || !office.HoldsLocation(item.LocationId)
+                : item.LocationId != stationId)
             throw new ContractUserErrorException("ConNotInStation");
         if (item.Singleton || item.Quantity < quantity)
             throw new ContractUserErrorException("ConContractNotAvailable");
-
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         try
         {
-            await items.MoveStackAsync(connection, transaction, item, quantity, ownerId, stationId, flag, cancellationToken);
+            var destination = forCorporation ? office!.HangarLocationId : stationId;
+            await items.MoveStackAsync(connection, transaction, item, quantity, ownerId, destination, flag, cancellationToken);
         }
         catch (InvalidOperationException error) when (error.Message is "ITEM_CHANGED" or "ITEM_LOCKED")
         {

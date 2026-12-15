@@ -175,6 +175,62 @@ public class MissionViewsTests
         }
     }
 
+    [Fact]
+    public void Courier_objective_volume_is_the_unit_volume_times_the_required_quantity()
+    {
+        var record = new AgentMissionRecord(1, 2, AgentMissionState.Accepted,
+            new AgentMissionContent(9301, 57289, "Courier", "courier", false), null, null, null, null, null, null);
+        var view = new HeldMissionView(Kill() with { Kill = null }, record, null,
+            Courier: new CourierObjectiveView(2599, 4, 40.0, false,
+                new(60000001, 1531, 30000001), new(60000002, 1532, 30000002), 1000035));
+
+        var fields = MissionViews.Objective(view).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+        var transport = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(fields["objectives"]).Items));
+        var details = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(transport.Items[1]).Items[4]);
+
+        Assert.Equal(new PyReal(160.0), details.Entries.Single(entry => entry.Key is PyStr { Value: "volume" }).Value);
+    }
+
+    [Fact]
+    public void Objective_keywords_and_journal_share_the_negotiated_estimated_courier_reward()
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        var record = new AgentMissionRecord(1, 2, AgentMissionState.Accepted,
+            new AgentMissionContent(9301, 57289, "Courier", "courier", false), start, null, start, null, null, null);
+        var quote = ApproximateMissionRewardRules.Resolve(null, AgentMissionKindRules.TypeBasicAgent,
+            "courier", 1, false, 2);
+        var view = new HeldMissionView(Kill() with { Kill = null }, record, null,
+            Courier: new CourierObjectiveView(34, 4, 40.0, false,
+                new(60000001, 1531, 30000001), new(60000002, 1532, 30000002), 1000035),
+            NegotiationLevel: 2, RewardAsOf: start.AddMinutes(15), RewardQuote: quote);
+        var agent = new AgentMissionAgentData(2, AgentMissionKindRules.TypeBasicAgent, 22, 1, null, 1000035,
+            false, false, null, false, "courier", "", null, null, null, 30000001, null, null, null);
+
+        static IReadOnlyDictionary<string, PyValue> Fields(PyDict value) =>
+            value.Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+
+        static decimal RewardAmount(PyValue value) => value switch
+        {
+            PyInt integer => integer.Value,
+            PyReal real => (decimal)real.Value,
+            _ => throw new Xunit.Sdk.XunitException("mission reward amount was not numeric"),
+        };
+
+        var objective = Fields(MissionViews.Objective(view));
+        var normal = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(objective["normalRewards"]).Items));
+        var bonus = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(objective["bonusRewards"]).Items));
+        var keywords = Fields(MissionViews.Keywords(agent, view));
+        var journal = Fields(MissionViews.JournalInfo(view));
+        var journalObjective = Fields(Assert.IsType<PyDict>(journal["objectives"]));
+        var journalNormal = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(journalObjective["normalRewards"]).Items));
+
+        Assert.True(quote.IsEstimated);
+        Assert.Equal(15_180m, RewardAmount(normal.Items[1]));
+        Assert.Equal(15_180m, RewardAmount(keywords["rewardQuantity"]));
+        Assert.Equal(15_180m, RewardAmount(journalNormal.Items[1]));
+        Assert.Equal(18_700m, RewardAmount(bonus.Items[2]));
+    }
+
     private static void AssertStation(PyValue value, long id, long type, long system)
     {
         var fields = Assert.IsType<PyDict>(value).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);

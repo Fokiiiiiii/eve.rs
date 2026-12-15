@@ -21,6 +21,79 @@ public sealed class ApproximateMissionRewardRulesTests
         Assert.NotEqual(AgentAccessRule.ConnectionsSkill, ApproximateMissionRewardRules.NegotiationSkillTypeId);
     }
 
+    [Fact]
+    public void Missing_courier_rewards_use_the_configured_level_estimate_and_negotiation_once()
+    {
+        var quote = ApproximateMissionRewardRules.Resolve(null, AgentMissionKindRules.TypeBasicAgent,
+            "courier", 1, false, 2);
+
+        Assert.Equal(15_180m, quote.RewardQuantity);
+        Assert.Equal(18_700m, quote.BonusRewardQuantity);
+        Assert.Equal(60L, quote.Terms.BonusIntervalMinutes!.Value);
+        Assert.True(quote.IsEstimated);
+    }
+
+    [Fact]
+    public void An_authored_mission_reward_wins_over_the_estimate_and_uses_negotiation_once()
+    {
+        var official = new MissionStaticReward(29, 100_000, 29, 200_000, 60);
+        var quote = ApproximateMissionRewardRules.Resolve(official, AgentMissionKindRules.TypeBasicAgent,
+            "courier", 1, false, 2);
+
+        Assert.Equal(110_000m, quote.RewardQuantity);
+        Assert.Equal(220_000m, quote.BonusRewardQuantity);
+        Assert.False(quote.IsEstimated);
+    }
+
+    [Fact]
+    public void An_authored_zero_reward_does_not_fall_back_to_an_estimate()
+    {
+        var official = new MissionStaticReward(29, 0, 29, 0, 60);
+        var legacyFallback = new ApproximateMissionBasicReward(675_000, 0.028, 0.055);
+        var quote = ApproximateMissionRewardRules.Resolve(official, AgentMissionKindRules.TypeBasicAgent,
+            "courier", 4, false, 3, legacyFallback);
+
+        Assert.Equal(0m, quote.RewardQuantity);
+        Assert.Equal(0m, quote.BonusRewardQuantity);
+        Assert.False(quote.IsEstimated);
+    }
+
+    [Fact]
+    public void Career_agent_authored_rewards_remain_authoritative()
+    {
+        var official = new MissionStaticReward(29, 42_000, null, 0, null);
+        var quote = ApproximateMissionRewardRules.Resolve(official, AgentMissionKindRules.TypeCareerAgent,
+            "courier", 1, false, 0);
+
+        Assert.Equal(42_000m, quote.RewardQuantity);
+        Assert.False(quote.IsEstimated);
+    }
+
+    [Fact]
+    public void Mission_cash_reward_defaults_are_configurable_by_kind_and_level()
+    {
+        var configured = new ApproximateMissionCashReward(25_000, 30_000, 75);
+        var configuration = new ApproximateMissionRewardConfiguration(
+            MissionCashRewards: new Dictionary<(string Kind, int Level), ApproximateMissionCashReward>
+            {
+                [("courier", 1)] = configured,
+            });
+
+        Assert.Equal(configured, configuration.MissionCashRewardFor("distribution", 1));
+        Assert.Equal(new ApproximateMissionCashReward(13_800, 17_000, 60),
+            ApproximateMissionRewardConfiguration.Default.MissionCashRewardFor("courier", 1));
+    }
+
+    [Fact]
+    public void Other_agent_types_keep_their_existing_reward_path()
+    {
+        var quote = ApproximateMissionRewardRules.Resolve(null, AgentMissionKindRules.TypeCareerAgent,
+            "courier", 1, false, 0);
+
+        Assert.Equal(0m, quote.RewardQuantity);
+        Assert.False(quote.IsEstimated);
+    }
+
 
     [Fact]
     public void Mission_lp_uses_configured_security_division_and_security_connections_factors()

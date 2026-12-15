@@ -6,7 +6,7 @@ namespace Eve.Services.Core;
 
 public sealed record HeldMissionView(MissionStatic Mission, AgentMissionRecord Record, long? BriefingMessageId, FetchObjectiveView? Fetch = null,
     CourierObjectiveView? Courier = null, long LoyaltyPoints = 0, MissionDungeonLocation? DungeonLocation = null,
-    int NegotiationLevel = 0, DateTimeOffset? RewardAsOf = null);
+    int NegotiationLevel = 0, DateTimeOffset? RewardAsOf = null, MissionRewardQuote? RewardQuote = null);
 
 public sealed record MissionDungeonLocation(long SolarSystemId, double? X = null, double? Y = null, double? Z = null);
 
@@ -24,7 +24,7 @@ public sealed record FetchObjectiveView(int TypeId, long Quantity, double Volume
 
 /// <summary>
 
-/// missions: the dungeon objective, the fetch objective of an item and the ISK reward. The courier objective is not built yet.
+/// missions: dungeon, fetch and courier objectives, plus the reward quote shared by the client views.
 /// </summary>
 public static class MissionViews
 {
@@ -102,6 +102,7 @@ public static class MissionViews
     public static PyDict Objective(HeldMissionView view)
     {
         var mission = view.Mission;
+        var rewardQuote = RewardFor(view);
         var completed = view.Record.ObjectiveCompleted || view.Record.State == AgentMissionState.Completed;
         var dungeons = new List<PyValue>();
         if (mission.Kill?.DungeonId is { } dungeonId)
@@ -164,18 +165,20 @@ public static class MissionViews
             ])]));
         }
         var rewards = new List<PyValue>();
-        if (mission.Reward is { RewardTypeId: { } rewardType, RewardQuantity: > 0 } reward &&
-            (rewardType == MissionDungeonRuntime.IskTypeId || reward.ItemTypeId.HasValue))
+        var rewardType = rewardQuote.RewardTypeId;
+        if (rewardQuote.Terms.RewardQuantity > 0 &&
+            (rewardType == MissionDungeonRuntime.IskTypeId || rewardQuote.Terms.ItemTypeId.HasValue))
             rewards.Add(new PyTuple([new PyInt(rewardType), rewardType == MissionDungeonRuntime.IskTypeId
-                ? Py.Number((double)ApproximateMissionRewardRules.NegotiatedIskReward(reward.RewardQuantity, view.NegotiationLevel))
-                : new PyInt(reward.RewardQuantity), PyNone.Instance]));
+                ? Py.Number((double)rewardQuote.RewardQuantity)
+                : new PyInt(rewardQuote.Terms.RewardQuantity), PyNone.Instance]));
         var bonuses = new List<PyValue>();
-        if (mission.Reward is { } bonus && bonus.BonusRemaining(view.Record.AcceptedAt,
+        if (rewardQuote.BonusRemaining(view.Record.AcceptedAt,
                 view.Record.CompletedAt ?? view.RewardAsOf ?? DateTimeOffset.UtcNow) is { } remaining)
         {
-            var amount = ApproximateMissionRewardRules.NegotiatedIskReward(bonus.BonusRewardQuantity, view.NegotiationLevel);
-            bonuses.Add(new PyTuple([new PyLong(Math.Max(0, remaining.Ticks)), new PyInt(MissionDungeonRuntime.IskTypeId),
-                Py.Number((double)amount), PyNone.Instance, new PyInt(bonus.BonusIntervalMinutes!.Value)]));
+            bonuses.Add(new PyTuple([new PyLong(Math.Max(0, remaining.Ticks)),
+                new PyInt(MissionDungeonRuntime.IskTypeId),
+                Py.Number((double)rewardQuote.BonusRewardQuantity), PyNone.Instance,
+                new PyInt(rewardQuote.Terms.BonusIntervalMinutes!.Value)]));
         }
         return new PyDict(
         [
@@ -315,8 +318,14 @@ public static class MissionViews
             fields.Add(Field("dungeonSolarSystemID", new PyInt(systemId.Value)));
             fields.Add(Field("dungeonLocationID", new PyInt(systemId.Value)));
         }
-        fields.Add(Field("rewardTypeID", new PyInt(view.Mission.Reward?.RewardTypeId ?? 29)));
-        fields.Add(Field("rewardQuantity", new PyInt(Math.Max(0L, view.Mission.Reward?.RewardQuantity ?? 0))));
+        var rewardQuote = RewardFor(view);
+        fields.Add(Field("rewardTypeID", new PyInt(rewardQuote.RewardTypeId)));
+        fields.Add(Field("rewardQuantity", rewardQuote.RewardTypeId == MissionDungeonRuntime.IskTypeId
+            ? Py.Number((double)rewardQuote.RewardQuantity)
+            : new PyInt(rewardQuote.Terms.RewardQuantity)));
         return new PyDict(fields);
     }
+
+    private static MissionRewardQuote RewardFor(HeldMissionView view) => view.RewardQuote ??
+        ApproximateMissionRewardRules.Resolve(view.Mission.Reward, 0, "", null, false, view.NegotiationLevel);
 }

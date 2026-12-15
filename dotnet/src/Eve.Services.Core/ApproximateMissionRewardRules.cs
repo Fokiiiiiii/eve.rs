@@ -3,11 +3,32 @@ namespace Eve.Services.Core;
 /// <summary>Configurable approximations for missing mission LP bases and basic mission fallback rewards.</summary>
 public sealed record ApproximateMissionBasicReward(long Isk, double AgentIncrease, double CorporationIncrease);
 
+public sealed record ApproximateMissionCashReward(long Isk, long BonusIsk, int BonusIntervalMinutes);
+
+public sealed record MissionRewardQuote(
+    MissionStaticReward Terms,
+    decimal RewardQuantity,
+    decimal BonusRewardQuantity,
+    bool IsEstimated)
+{
+    public long RewardTypeId => Terms.RewardTypeId ?? MissionDungeonRuntime.IskTypeId;
+
+    public long? BonusRewardTypeId => Terms.BonusRewardTypeId;
+
+    public bool RequiresNegotiation =>
+        (RewardTypeId == MissionDungeonRuntime.IskTypeId && Terms.RewardQuantity > 0) ||
+        (BonusRewardTypeId == MissionDungeonRuntime.IskTypeId && Terms.BonusRewardQuantity > 0);
+
+    public TimeSpan? BonusRemaining(DateTimeOffset? acceptedAt, DateTimeOffset now) =>
+        Terms.BonusRemaining(acceptedAt, now);
+}
+
 public sealed record ApproximateMissionRewardConfiguration(
     decimal SystemSecurityFactor = 1.6288m,
     decimal SecurityConnectionsBonusPerLevel = 0.10m,
     IReadOnlyDictionary<(string Kind, int Level), decimal>? BaseLoyaltyPoints = null,
-    IReadOnlyDictionary<int, ApproximateMissionBasicReward>? BasicMissionRewards = null)
+    IReadOnlyDictionary<int, ApproximateMissionBasicReward>? BasicMissionRewards = null,
+    IReadOnlyDictionary<(string Kind, int Level), ApproximateMissionCashReward>? MissionCashRewards = null)
 {
     public static ApproximateMissionRewardConfiguration Default { get; } = new();
 
@@ -22,17 +43,85 @@ public sealed record ApproximateMissionRewardConfiguration(
         var table = BasicMissionRewards ?? ApproximateMissionRewardRules.DefaultBasicMissionRewards;
         return table.GetValueOrDefault(level);
     }
+
+    public ApproximateMissionCashReward? MissionCashRewardFor(string kind, int level)
+    {
+        var table = MissionCashRewards ?? ApproximateMissionRewardRules.DefaultMissionCashRewards;
+        return table.GetValueOrDefault((AgentMissionKindRules.MissionKindOf(kind), level));
+    }
 }
 
 
 public static class ApproximateMissionRewardRules
 {
     public const int NegotiationSkillTypeId = ResearchRules.NegotiationSkillTypeId;
+    private static readonly MissionStaticReward NoReward = new(MissionDungeonRuntime.IskTypeId, 0, null, 0, null);
+    private static readonly ApproximateMissionCashReward[] SecurityCashRewards =
+    [
+        new(65_000, 80_000, 120),
+        new(142_000, 175_000, 150),
+        new(310_000, 381_000, 180),
+        new(675_000, 830_000, 240),
+        new(1_470_000, 1_808_000, 300),
+    ];
+    private static readonly ApproximateMissionCashReward[] DistributionCashRewards =
+    [
+        new(13_800, 17_000, 60),
+        new(30_000, 37_000, 75),
+        new(65_500, 81_000, 90),
+        new(143_000, 176_000, 120),
+        new(312_000, 384_000, 150),
+    ];
+
+    public static IReadOnlyDictionary<(string Kind, int Level), ApproximateMissionCashReward> DefaultMissionCashRewards { get; } =
+        CreateDefaultMissionCashRewards();
 
     public static decimal NegotiatedIskReward(decimal reward, int negotiationLevel)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(negotiationLevel);
         return decimal.Round(reward * (1m + 0.05m * Math.Min(5, negotiationLevel)), 2, MidpointRounding.AwayFromZero);
+    }
+
+    public static MissionRewardQuote Resolve(
+        MissionStaticReward? official,
+        long agentTypeId,
+        string missionKind,
+        int? missionLevel,
+        bool importantMission,
+        int negotiationLevel,
+        ApproximateMissionBasicReward? legacyFallback = null,
+        ApproximateMissionRewardConfiguration? configuration = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(negotiationLevel);
+        var settings = configuration ?? ApproximateMissionRewardConfiguration.Default;
+        var terms = official;
+        var isEstimated = false;
+        if (terms is null && agentTypeId == AgentMissionKindRules.TypeBasicAgent && missionLevel is { } level &&
+            settings.MissionCashRewardFor(missionKind, level) is { } cash)
+        {
+            var importantMultiplier = importantMission ? 1.3m : 1m;
+            terms = new MissionStaticReward(MissionDungeonRuntime.IskTypeId,
+                decimal.ToInt64(decimal.Round(cash.Isk * importantMultiplier, 0, MidpointRounding.AwayFromZero)),
+                MissionDungeonRuntime.IskTypeId,
+                decimal.ToInt64(decimal.Round(cash.BonusIsk * importantMultiplier, 0, MidpointRounding.AwayFromZero)),
+                cash.BonusIntervalMinutes);
+            isEstimated = true;
+        }
+        else if (terms is null && legacyFallback is { } fallback)
+        {
+            terms = new MissionStaticReward(MissionDungeonRuntime.IskTypeId, fallback.Isk, null, 0, null);
+            isEstimated = true;
+        }
+
+        terms ??= NoReward;
+        var rewardTypeId = terms.RewardTypeId ?? MissionDungeonRuntime.IskTypeId;
+        var rewardQuantity = rewardTypeId == MissionDungeonRuntime.IskTypeId
+            ? NegotiatedIskReward(terms.RewardQuantity, negotiationLevel)
+            : terms.RewardQuantity;
+        var bonusRewardQuantity = terms.BonusRewardTypeId == MissionDungeonRuntime.IskTypeId
+            ? NegotiatedIskReward(terms.BonusRewardQuantity, negotiationLevel)
+            : terms.BonusRewardQuantity;
+        return new MissionRewardQuote(terms, rewardQuantity, bonusRewardQuantity, isEstimated);
     }
 
     public static int DivisionConnectionsSkillTypeId(string kind) => kind switch
@@ -62,6 +151,21 @@ public static class ApproximateMissionRewardRules
             [4] = new(675_000, 0.028, 0.055),
             [5] = new(1_470_000, 0.036, 0.072),
         };
+
+    private static IReadOnlyDictionary<(string Kind, int Level), ApproximateMissionCashReward> CreateDefaultMissionCashRewards()
+    {
+        var rewards = new Dictionary<(string Kind, int Level), ApproximateMissionCashReward>();
+        Add("encounter", SecurityCashRewards);
+        Add("mining", SecurityCashRewards);
+        Add("courier", DistributionCashRewards);
+        return rewards;
+
+        void Add(string kind, IReadOnlyList<ApproximateMissionCashReward> levels)
+        {
+            for (var index = 0; index < levels.Count; index++)
+                rewards[(kind, index + 1)] = levels[index];
+        }
+    }
 
     public static long LoyaltyPoints(string kind, int level, decimal systemSecurity, int divisionConnectionsLevel,
         ApproximateMissionRewardConfiguration? configuration = null)

@@ -507,6 +507,12 @@ public class MissionDungeonRuntimeTests
          "missionRewards": {"reward": {"rewardTypeID": 29, "rewardQuantity": 100000}}}
         """;
 
+    private const string EstimatedCourierMission = """
+        {"_key": 9403, "name": {"en": "Courier Step"}, "nameID": 1240, "hasStandingRewards": false,
+         "courierMission": {"objectiveTypeID": 30755, "objectiveQuantity": 2, "objectiveSingleton": 0},
+         "expirationTime": 10080}
+        """;
+
     private const long DestinationStation = 60000100;
 
     private static Station Dest(long id, int system) => new(id, 1531, "Dest", 1000002, "", null, "", 0, 0, system, "", 0, "", 0, "", 0.5, 0, 0);
@@ -557,6 +563,37 @@ public class MissionDungeonRuntimeTests
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal((Pilot, Datacore, 2L), Assert.Single(host.Consumed));
         Assert.Equal(100000m, Assert.Single(host.Credits).Amount);
+    }
+
+    [AgentsPgFact]
+    public async Task A_courier_without_official_rewards_pays_its_negotiated_estimate_and_bonus()
+    {
+        var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "mdr_" + Guid.NewGuid().ToString("N")[..12];
+        await using var cleanup = new Cleanup(source, schema);
+        await AgentMissionStore.MigrateAsync(source, schema);
+        var store = new AgentMissionStore(source, schema);
+        var host = new FakeHost { Store = store };
+        var catalog = MissionStaticCatalog.FromRows(3405148,
+            [new SdeRow(9403, JsonDocument.Parse(EstimatedCourierMission).RootElement.Clone())], []);
+        var place = new MissionAgentPlace(System, Corporation, AgentStation, AgentLevel: 1,
+            AgentTypeId: AgentMissionKindRules.TypeBasicAgent, MissionKind: "courier");
+        var runtime = new MissionDungeonRuntime(store, catalog, host, _ => place, () => Start,
+            (_, _, _, _) => Dest(DestinationStation, (int)System),
+            negotiationLevelOf: (_, _) => Task.FromResult(2));
+        await store.OfferAsync(Pilot, Agent, new AgentMissionContent(9403, 1240, "Courier Step", "courier", false),
+            Start, "offer:estimated-courier");
+        await store.AcceptAsync(Pilot, Agent, Start, "accept:estimated-courier");
+        await runtime.OnAcceptedAsync(Pilot, Agent);
+
+        await runtime.OnDockedAsync(Pilot, DestinationStation);
+
+        Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
+        Assert.Collection(host.Credits,
+            credit => Assert.Equal((15180m, Corporation, MissionDungeonRuntime.AgentMissionRewardRefType),
+                (credit.Amount, credit.Counterparty, credit.RefType)),
+            credit => Assert.Equal((18700m, Corporation, MissionDungeonRuntime.AgentMissionBonusRefType),
+                (credit.Amount, credit.Counterparty, credit.RefType)));
     }
 
     [AgentsPgFact]

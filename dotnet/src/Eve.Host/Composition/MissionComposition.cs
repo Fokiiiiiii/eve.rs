@@ -610,7 +610,8 @@ internal sealed partial class CharacterServicesComposition
             agentMissionStatic,
             host,
             agentId => agentMissionAgentById.TryGetValue(agentId, out var agent) && agent.SolarSystemId is { } system
-                ? new MissionAgentPlace(system, agent.CorporationId, agent.BaseLocationId, agent.Level)
+                ? new MissionAgentPlace(system, agent.CorporationId, agent.BaseLocationId, agent.Level,
+                    agent.AgentTypeId, agent.MissionKind)
                 : null,
             () => DateTimeOffset.UtcNow,
             (missionId, characterId, place, level) => stargateGraph is { } gates
@@ -717,6 +718,7 @@ internal sealed partial class CharacterServicesComposition
         var record = await agentMissionStore.ReadAsync(characterId, agentId, cancellationToken);
         if (record is null || record.State is not (Eve.Agents.AgentMissionState.Offered or Eve.Agents.AgentMissionState.Accepted or Eve.Agents.AgentMissionState.Completed)) return null;
         if (agentMissionStatic.Mission(record.Content.MissionId) is not { } mission) return null;
+        var agent = agentMissionAgentById.GetValueOrDefault(agentId);
         long? briefing = clientMissionMessages.TryGetValue(mission.MissionId, out var texts) && texts.TryGetValue(ClientMissionMessages.BriefingKey, out var id) ? id : null;
         var loyaltyAmount = await MissionLoyaltyPointsAsync(characterId, agentId, record.Content, cancellationToken);
         var character = mission.Kill?.DungeonId is not null && record.DungeonInstanceId is null
@@ -724,10 +726,20 @@ internal sealed partial class CharacterServicesComposition
         var storedMission = (character?["missionsByAgentID"] as JsonObject)?[agentId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject;
         var location = mission.Kill?.DungeonId is null ? null : await ReadMissionDungeonAsync(characterId, agentId,
             AgentMissionStoreRecords.Record(record, AgentMissionStoreRecords.StatusOf(record.State)!, storedMission), cancellationToken);
+        var taggedLevel = agentMissionStatic.Level(mission.MissionId).Level;
+        var rewardLevel = agent is { Level: >= 1 and <= 5 } ? (int)agent.Level : taggedLevel;
+        var legacyFallback = mission.Reward is null && taggedLevel is { } tagged
+            ? ApproximateMissionRewardConfiguration.Default.BasicMissionRewardFor(tagged)
+            : null;
+        MissionRewardQuote ResolveReward(int negotiationLevel) => ApproximateMissionRewardRules.Resolve(
+            mission.Reward, agent?.AgentTypeId ?? 0, agent?.MissionKind ?? "", rewardLevel, record.Content.Important,
+            negotiationLevel, legacyFallback);
+        var rewardWithoutNegotiation = ResolveReward(0);
+        var negotiationLevel = rewardWithoutNegotiation.RequiresNegotiation
+            ? await NegotiationLevelAsync(characterId, cancellationToken) : 0;
         return new Eve.Services.Core.HeldMissionView(mission, record, briefing, await FetchObjectiveAsync(characterId, record, cancellationToken),
             await CourierObjectiveAsync(characterId, record, cancellationToken), loyaltyAmount, location,
-            mission.Reward is { RewardTypeId: MissionDungeonRuntime.IskTypeId } or { BonusRewardTypeId: MissionDungeonRuntime.IskTypeId }
-                ? await NegotiationLevelAsync(characterId, cancellationToken) : 0);
+            negotiationLevel, RewardQuote: negotiationLevel == 0 ? rewardWithoutNegotiation : ResolveReward(negotiationLevel));
     }
 
     private Task<JsonObject?> ReadMissionCharacterAsync(long characterId, CancellationToken token) =>
@@ -790,8 +802,7 @@ internal sealed partial class CharacterServicesComposition
         if (stations.Get(pickup) is not { SolarSystemId: > 0, TypeId: > 0 } pickupStation) return null;
         var level = Eve.Services.Core.MissionCourierRules.CourierLevel(agentMissionStatic.IsEpicArcStep(record.Content.MissionId), agent.Level, agentMissionStatic.Level(record.Content.MissionId).Level);
         if (stargateGraph is not { } gates || Eve.Services.Core.MissionCourierRules.Destination(record.Content.MissionId, characterId, pickup, (int)system, level, gates, stations.All) is not { } destination) return null;
-        var type = dogma.Type((int)typeId);
-        var volume = type is not null && dogma.AttributeId("volume") is { } attribute ? type.Attributes.GetValueOrDefault(attribute, 0) : 0;
+        var volume = await MissionTypeVolumeAsync(typeId, cancellationToken);
         var activeShipId = FleetSessionForCharacter(characterId)?.GetInt("shipid");
         var ownedItems = await items.OwnedByAsync(characterId, cancellationToken);
         var hasCargo = HasCourierCargo(ownedItems, (int)typeId, courier.ObjectiveQuantity, activeShipId, destination.Id,
@@ -842,14 +853,22 @@ internal sealed partial class CharacterServicesComposition
         var (typeId, quantity) = item;
         if (!agentMissionAgentById.TryGetValue(record.AgentId, out var agent) || agent.BaseLocationId is not { } station) return null;
         if (stations.Get(station) is not { SolarSystemId: > 0, TypeId: > 0 } stationData) return null;
-        var type = dogma.Type((int)typeId);
-        var volume = type is not null && dogma.AttributeId("volume") is { } attribute ? type.Attributes.GetValueOrDefault(attribute, 0) : 0;
+        var volume = await MissionTypeVolumeAsync(typeId, cancellationToken);
         var shipId = ActiveShipIdOf(characterId);
         var held = (await items.OwnedByAsync(characterId, cancellationToken)).Where(stack => stack.TypeId == typeId &&
             (stack.LocationId == station && stack.Flag == ItemFlags.Hangar ||
              shipId > 0 && stack.LocationId == shipId && stack.Flag == ItemFlags.Cargo)).Sum(stack => stack.Quantity);
         return new Eve.Services.Core.FetchObjectiveView((int)typeId, quantity, volume, held,
             new(stationData.Id, stationData.TypeId, stationData.SolarSystemId), agent.CorporationId);
+    }
+
+    private async Task<double> MissionTypeVolumeAsync(long typeId, CancellationToken cancellationToken)
+    {
+        var id = (int)typeId;
+        await dogma.EnsureTypesAsync([id], cancellationToken);
+        return dogma.Type(id) is { } type && dogma.AttributeId("volume") is { } volumeAttribute
+            ? type.Attributes.GetValueOrDefault(volumeAttribute, 0)
+            : 0;
     }
 
     /// <summary>The SDE group of the agents in space (type 30887 "Tevis Jak's Epithal" is group 517).</summary>

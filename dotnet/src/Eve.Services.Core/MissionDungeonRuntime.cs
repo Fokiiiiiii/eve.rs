@@ -145,7 +145,8 @@ public sealed record MissionWalletReward(decimal Amount, long CounterpartyId, in
 
 
 
-public sealed record MissionAgentPlace(long SolarSystemId, long CorporationId, long? BaseStationId = null, long? AgentLevel = null);
+public sealed record MissionAgentPlace(long SolarSystemId, long CorporationId, long? BaseStationId = null,
+    long? AgentLevel = null, long AgentTypeId = 0, string MissionKind = "");
 
 /// <summary>
 
@@ -396,24 +397,30 @@ public sealed class MissionDungeonRuntime(
     {
         var mission = catalog.Mission(record.Content.MissionId)!;
         var place = agentPlaceOf(record.AgentId);
-        var sdeIsk = mission.Reward?.RewardTypeId == IskTypeId ? mission.Reward.RewardQuantity : 0;
         var level = catalog.Level(record.Content.MissionId).Level;
+        var rewardLevel = level;
+        if (place is not null && place.AgentLevel is >= 1 and <= 5)
+            rewardLevel = (int)place.AgentLevel.Value;
         var rewardSettings = missionRewardConfiguration ?? ApproximateMissionRewardConfiguration.Default;
         var basic = mission.Reward is null && level is { } tagged ? rewardSettings.BasicMissionRewardFor(tagged) : null;
-        var isk = sdeIsk > 0 ? sdeIsk : basic?.Isk ?? 0;
-        var bonus = mission.Reward;
-        var completedAt = now();
-        var paysBonus = record.AcceptedAt.HasValue && bonus?.BonusRemaining(record.AcceptedAt, completedAt) > TimeSpan.Zero;
-        var negotiationLevel = place is not null && (isk > 0 || paysBonus) && negotiationLevelOf is { } readNegotiation
+        MissionRewardQuote ResolveReward(int negotiationLevel) => ApproximateMissionRewardRules.Resolve(
+            mission.Reward, place?.AgentTypeId ?? 0, place?.MissionKind ?? "", rewardLevel, record.Content.Important,
+            negotiationLevel, basic, rewardSettings);
+        var rewardWithoutNegotiation = ResolveReward(0);
+        var negotiationLevel = place is not null && rewardWithoutNegotiation.RequiresNegotiation && negotiationLevelOf is { } readNegotiation
             ? await readNegotiation(owner, cancellationToken)
             : 0;
+        var rewardQuote = negotiationLevel == 0 ? rewardWithoutNegotiation : ResolveReward(negotiationLevel);
+        var completedAt = now();
+        var paysBonus = record.AcceptedAt.HasValue &&
+            rewardQuote.BonusRemaining(record.AcceptedAt, completedAt) is { } remaining && remaining > TimeSpan.Zero;
         var walletRewards = new List<MissionWalletReward>(2);
-        if (place is not null && isk > 0)
-            walletRewards.Add(new(ApproximateMissionRewardRules.NegotiatedIskReward(isk, negotiationLevel), place.CorporationId,
+        if (place is not null && rewardQuote.RewardTypeId == IskTypeId && rewardQuote.RewardQuantity > 0)
+            walletRewards.Add(new(rewardQuote.RewardQuantity, place.CorporationId,
                 AgentMissionRewardRefType, $"Agent mission reward: {mission.NameEn}",
                 $"agent-mission:{owner}:{record.Content.MissionId}:{rewardKey}"));
-        if (place is not null && paysBonus)
-            walletRewards.Add(new(ApproximateMissionRewardRules.NegotiatedIskReward(bonus!.BonusRewardQuantity, negotiationLevel), place.CorporationId,
+        if (place is not null && paysBonus && rewardQuote.BonusRewardTypeId == IskTypeId && rewardQuote.BonusRewardQuantity > 0)
+            walletRewards.Add(new(rewardQuote.BonusRewardQuantity, place.CorporationId,
                 AgentMissionBonusRefType, $"Agent mission time bonus: {mission.NameEn}",
                 $"agent-mission:{owner}:{record.Content.MissionId}:{rewardKey}:bonus"));
 
@@ -425,14 +432,14 @@ public sealed class MissionDungeonRuntime(
             var missionLevel = catalog.Level(record.Content.MissionId).Level;
             if (missionLevel is null && place.AgentLevel is >= 1 and <= 5) missionLevel = (int)place.AgentLevel.Value;
             var security = systemSecurityOf?.Invoke(checked((int)place.SolarSystemId));
-            if (missionLevel is { } rewardLevel && security is { } systemSecurity)
-                lp = ApproximateMissionRewardRules.LoyaltyPoints(record.Content.MissionTypeLabel, rewardLevel, systemSecurity,
+            if (missionLevel is { } loyaltyLevel && security is { } systemSecurity)
+                lp = ApproximateMissionRewardRules.LoyaltyPoints(record.Content.MissionTypeLabel, loyaltyLevel, systemSecurity,
                     divisionConnectionsLevelOf is null ? 0 : await divisionConnectionsLevelOf(owner, record.Content.MissionTypeLabel, cancellationToken), rewardSettings);
         }
         var activeShipId = deliveryStationId > 0 ? host.ActiveShipIdOf(owner) : 0;
         var rewardStation = deliveryStationId > 0 ? deliveryStationId : place?.BaseStationId;
-        var itemReward = mission.Reward is { ItemTypeId: { } itemType } reward && rewardStation is > 0
-            ? new MissionItemReward(itemType, reward.RewardQuantity, rewardStation.Value)
+        var itemReward = rewardQuote.Terms.ItemTypeId is { } itemType && rewardStation is > 0
+            ? new MissionItemReward(itemType, rewardQuote.Terms.RewardQuantity, rewardStation.Value)
             : null;
         return await host.CompleteMissionAsync(owner, record.AgentId, completedAt, reference, gains, consume ?? [], lp, issuerCorporationId,
             cancellationToken, deliveryStationId, activeShipId, walletRewards, itemReward);

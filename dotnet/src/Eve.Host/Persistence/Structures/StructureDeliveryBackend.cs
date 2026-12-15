@@ -79,15 +79,22 @@ public sealed class StructureDeliveryBackend(
             Py.FileTimeLong(CreatedFileTime), WireValue(Data),
         ];
 
-        private static PyValue WireValue(JsonNode? node) => node switch
+        private static PyValue WireValue(JsonNode? node)
         {
-            JsonObject obj => new PyDict([.. obj.Select(pair =>
-                new KeyValuePair<PyValue, PyValue>(new PyStr(pair.Key), WireValue(pair.Value)))]),
-            JsonArray array => new PyList([.. array.Select(WireValue)]),
-            JsonValue value when value.TryGetValue<string>(out var text) => new PyStr(text),
-            JsonValue value when value.TryGetValue<long>(out var number) => Py.Number(number),
-            JsonValue value when value.TryGetValue<int>(out var number) => Py.Number(number),
-            _ => throw new InvalidOperationException("Invalid StructureItemsDelivered notification data."),
+            if (!IsWireValue(node))
+                throw new InvalidOperationException("Invalid StructureItemsDelivered notification data.");
+            var value = Py.JsonNodeToPyValue(node);
+            return value is PyNone
+                ? throw new InvalidOperationException("Invalid StructureItemsDelivered notification data.")
+                : value;
+        }
+
+        private static bool IsWireValue(JsonNode? node) => node switch
+        {
+            JsonObject obj => obj.All(pair => IsWireValue(pair.Value)),
+            JsonArray array => array.All(IsWireValue),
+            JsonValue value => value.GetValueKind() is System.Text.Json.JsonValueKind.Number or System.Text.Json.JsonValueKind.String,
+            _ => false,
         };
     }
 

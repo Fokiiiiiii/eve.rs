@@ -53,29 +53,8 @@ internal sealed partial class CharacterServicesComposition
         long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,
             System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : 0;
 
-    static PyValue CharMgrJsonToPy(JsonNode? node)
-    {
-        if (node is JsonObject obj)
-            return new PyDict(obj.Select(pair => new KeyValuePair<PyValue, PyValue>(
-                new PyStr(pair.Key), CharMgrJsonToPy(pair.Value))).ToArray());
-        if (node is JsonArray array)
-            return new PyList(array.Select(CharMgrJsonToPy).ToArray());
-        if (node is not JsonValue value)
-            return PyNone.Instance;
-        if (value.TryGetValue<bool>(out var boolean))
-            return boolean ? PyBool.True : PyBool.False;
-        if (value.TryGetValue<int>(out var integer))
-            return new PyInt(integer);
-        if (value.TryGetValue<long>(out var longValue))
-            return new PyLong(longValue);
-        if (value.TryGetValue<double>(out var real))
-            return Py.Number(real);
-        if (value.TryGetValue<decimal>(out var decimalValue))
-            return Py.Number((double)decimalValue);
-        if (value.TryGetValue<string>(out var text))
-            return new PyStr(text);
-        return new PyStr(value.ToString());
-    }
+    static PyValue CharMgrJsonToPy(JsonNode? node) =>
+        Py.JsonNodeToPyValue(node, JsonIntegerWireType.Compact);
 
     static IEnumerable<(string Key, JsonObject Row)> CharMgrRows(JsonNode? source)
     {

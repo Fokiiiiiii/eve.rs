@@ -814,28 +814,7 @@ public sealed class PersistenceMailSendHostAdapter(
         new Eve.Marshal.PyDict([.. data.Select(pair => new KeyValuePair<Eve.Marshal.PyValue, Eve.Marshal.PyValue>(
             new Eve.Marshal.PyStr(pair.Key), NotificationWireValue(pair.Value)))]);
 
-    private static Eve.Marshal.PyValue NotificationWireValue(JsonNode? value)
-    {
-        if (value is JsonObject nested)
-        {
-            return new Eve.Marshal.PyDict([.. nested.Select(pair => new KeyValuePair<Eve.Marshal.PyValue, Eve.Marshal.PyValue>(
-                new Eve.Marshal.PyStr(pair.Key),
-                NotificationWireValue(pair.Value)))]);
-        }
-        if (value is not JsonValue scalar)
-            return Eve.Marshal.PyNone.Instance;
-        if (scalar.TryGetValue<long>(out var integer))
-            return Py.Number(integer);
-        if (scalar.TryGetValue<decimal>(out var amount))
-            return new Eve.Marshal.PyReal((double)amount);
-        if (scalar.TryGetValue<double>(out var number) && double.IsFinite(number))
-            return new Eve.Marshal.PyReal(number);
-        if (scalar.TryGetValue<bool>(out var flag))
-            return flag ? Eve.Marshal.PyBool.True : Eve.Marshal.PyBool.False;
-        if (scalar.TryGetValue<string>(out var text))
-            return new Eve.Marshal.PyStr(text);
-        return Eve.Marshal.PyNone.Instance;
-    }
+    private static Eve.Marshal.PyValue NotificationWireValue(JsonNode? value) => Py.JsonNodeToPyValue(value);
     private static Eve.Marshal.PyValue NotificationData(
         long senderId,
         string senderName,

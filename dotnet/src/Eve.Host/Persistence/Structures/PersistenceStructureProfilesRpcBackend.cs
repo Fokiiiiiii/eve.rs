@@ -461,18 +461,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         return settings;
     }
 
-    private static PyValue ToPyValue(JsonNode? value) => value switch
-    {
-        null => PyNone.Instance,
-        JsonObject obj => new PyDict([.. obj.Select(pair => new KeyValuePair<PyValue, PyValue>(
-            new PyStr(pair.Key), ToPyValue(pair.Value)))]),
-        JsonArray array => new PyList([.. array.Select(ToPyValue)]),
-        JsonValue scalar when scalar.TryGetValue<bool>(out var boolean) => boolean ? PyBool.True : PyBool.False,
-        JsonValue scalar when scalar.TryGetValue<long>(out var integer) => new PyInt(integer),
-        JsonValue scalar when scalar.TryGetValue<double>(out var number) && double.IsFinite(number) => new PyReal(number),
-        JsonValue scalar when scalar.TryGetValue<string>(out var text) => new PyStr(text),
-        _ => PyNone.Instance,
-    };
+    private static PyValue ToPyValue(JsonNode? value) => Py.JsonNodeToPyValue(value);
 
     private static KeyValuePair<PyValue, PyValue> Pair(string key, PyValue value) =>
         new(new PyStr(key), value);

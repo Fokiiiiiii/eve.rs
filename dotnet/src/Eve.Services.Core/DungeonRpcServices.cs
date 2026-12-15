@@ -486,7 +486,7 @@ public sealed class DungeonInstanceCacheMgrService(
     private static bool Boolean(JsonNode? node) =>
         node is JsonValue value && (value.TryGetValue<bool>(out var boolean)
             ? boolean
-            : value.TryGetValue<long>(out var number) && number != 0);
+            : Py.TryGetJsonInteger(value, out var number) && number != 0);
 
     private sealed record HydratedSite(
         JsonObject Summary,

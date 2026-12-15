@@ -247,7 +247,7 @@ internal sealed partial class CharacterServicesComposition
     private static long WarOwnerId(JsonNode? value)
     {
         if (value is not JsonValue item) return 0;
-        if (item.TryGetValue<long>(out var number)) return number;
+        if (Eve.Services.Py.TryGetJsonInteger(item, out var number)) return number;
         return item.TryGetValue<string>(out var text) && long.TryParse(text, out number) ? number : 0;
     }
 }

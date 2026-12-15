@@ -31,7 +31,7 @@ public static class LoginInitializationGameStoreProjection
         if (node is JsonValue scalar)
         {
             if (scalar.TryGetValue<bool>(out var boolean)) return boolean;
-            if (scalar.TryGetValue<long>(out var integer)) return integer != 0;
+            if (Py.TryGetJsonInteger(scalar, out var integer)) return integer != 0;
             if (scalar.TryGetValue<string>(out var text))
                 return text switch { "true" or "1" => true, "false" or "0" or "" => false, _ => null };
         }
@@ -76,15 +76,15 @@ public static class LoginInitializationGameStoreProjection
         if (node is JsonValue value)
         {
             if (value.TryGetValue<bool>(out var boolean)) return boolean ? PyBool.True : PyBool.False;
-            if (value.TryGetValue<long>(out var integer))
-                return timestamps ? new PyLong(integer) : new PyInt(integer);
-            if (value.TryGetValue<double>(out var real)) return new PyReal(real);
+            if (value.GetValueKind() == JsonValueKind.Number)
+                return Py.JsonNodeToPyValue(value, timestamps ? JsonIntegerWireType.PyLong : JsonIntegerWireType.PyInt);
             if (value.TryGetValue<string>(out var text))
             {
-                if (timestamps && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out integer))
+                if (timestamps && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer))
                     return new PyLong(integer);
                 return new PyStr(text);
             }
+            return Py.JsonNodeToPyValue(value, timestamps ? JsonIntegerWireType.PyLong : JsonIntegerWireType.PyInt);
         }
         return PyNone.Instance;
     }
@@ -696,7 +696,7 @@ public static class MissionTrackerGameStoreProjection
         if (node is JsonObject wrapper && wrapper["value"] is { } value) node = value;
         if (node is JsonValue scalar)
         {
-            if (scalar.TryGetValue<long>(out var integer)) return Math.Max(0, integer);
+            if (Py.TryGetJsonInteger(scalar, out var integer)) return Math.Max(0, integer);
             if (scalar.TryGetValue<string>(out var text) && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out integer))
                 return Math.Max(0, integer);
         }

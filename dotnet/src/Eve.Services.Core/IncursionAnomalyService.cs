@@ -440,10 +440,8 @@ public sealed class IncursionAnomalyService : IService
     {
         if (value is not JsonValue json)
             return fallback;
-        if (json.TryGetValue<double>(out var number))
-            return double.IsFinite(number) ? number : fallback;
-        if (json.TryGetValue<long>(out var integer))
-            return integer;
+        if (Py.TryGetJsonNumber(json, out var number))
+            return number;
         if (json.TryGetValue<string>(out var text) &&
             double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out number))
             return double.IsFinite(number) ? number : fallback;
@@ -496,26 +494,5 @@ public sealed class IncursionAnomalyService : IService
     private static PyValue ToPyNullableValue(JsonNode? value) =>
         value is null ? PyNone.Instance : ToPyValue(value);
 
-    private static PyValue ToPyValue(JsonNode? value)
-    {
-        if (value is null)
-            return PyNone.Instance;
-        if (value is JsonArray array)
-            return new PyList(array.Select(ToPyValue).ToArray());
-        if (value is JsonObject obj)
-            return new PyDict(obj.Select(entry =>
-                new KeyValuePair<PyValue, PyValue>(new PyStr(entry.Key), ToPyValue(entry.Value))).ToArray());
-        if (value is JsonValue json)
-        {
-            if (json.TryGetValue<bool>(out var boolean))
-                return PyValue.Of(boolean);
-            if (json.TryGetValue<string>(out var text))
-                return new PyStr(text);
-            if (json.TryGetValue<long>(out var integer))
-                return Py.Number(integer);
-            if (json.TryGetValue<double>(out var number))
-                return Py.Number(number);
-        }
-        return PyNone.Instance;
-    }
+    private static PyValue ToPyValue(JsonNode? value) => Py.JsonNodeToPyValue(value);
 }

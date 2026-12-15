@@ -531,29 +531,8 @@ public sealed class PersistenceCharMgrReadModel(
             ? settings.ToDictionary(entry => entry.Key, entry => CharMgrJsonToPy(entry.Value), StringComparer.Ordinal)
             : new Dictionary<string, PyValue>(StringComparer.Ordinal);
 
-    private static PyValue CharMgrJsonToPy(JsonNode? node)
-    {
-        if (node is JsonObject obj)
-            return new PyDict(obj.Select(pair => new KeyValuePair<PyValue, PyValue>(
-                new PyStr(pair.Key), CharMgrJsonToPy(pair.Value))).ToArray());
-        if (node is JsonArray array)
-            return new PyList(array.Select(CharMgrJsonToPy).ToArray());
-        if (node is not JsonValue value)
-            return PyNone.Instance;
-        if (value.TryGetValue<bool>(out var boolean))
-            return boolean ? PyBool.True : PyBool.False;
-        if (value.TryGetValue<int>(out var integer))
-            return new PyInt(integer);
-        if (value.TryGetValue<long>(out var longValue))
-            return new PyLong(longValue);
-        if (value.TryGetValue<double>(out var real))
-            return Py.Number(real);
-        if (value.TryGetValue<decimal>(out var decimalValue))
-            return Py.Number((double)decimalValue);
-        if (value.TryGetValue<string>(out var text))
-            return new PyStr(text);
-        return new PyStr(value.ToString());
-    }
+    private static PyValue CharMgrJsonToPy(JsonNode? node) =>
+        Py.JsonNodeToPyValue(node, JsonIntegerWireType.Compact);
 
     private static IReadOnlyDictionary<long, string> ReadItemNotes(JsonNode? source)
     {

@@ -1,6 +1,17 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Eve.Marshal;
 
 namespace Eve.Services;
+
+/// <summary>Integer marshal opcode choice for values read from JSON.</summary>
+public enum JsonIntegerWireType
+{
+    PyInt,
+    PyLong,
+    Compact,
+}
 
 /// <summary>Builders for the value shapes services return (the reference's <c>serviceHelpers</c>).</summary>
 public static class Py
@@ -45,6 +56,98 @@ public static class Py
 
     /// <summary>A lossless integer as JavaScript's marshal writes it, retaining the full 64-bit range.</summary>
     public static PyValue Number(long value) => new PyInt(value);
+
+    /// <summary>Convert JSON values without depending on the CLR type held by an in-memory JsonValue.</summary>
+    public static PyValue JsonNodeToPyValue(JsonNode? node, JsonIntegerWireType integerWireType = JsonIntegerWireType.PyInt) => node switch
+    {
+        null => PyNone.Instance,
+        JsonObject obj => new PyDict([.. obj.Select(pair => new KeyValuePair<PyValue, PyValue>(
+            new PyStr(pair.Key), JsonNodeToPyValue(pair.Value, integerWireType)))]),
+        JsonArray array => new PyList([.. array.Select(item => JsonNodeToPyValue(item, integerWireType))]),
+        JsonValue value => JsonValueToPyValue(value, integerWireType),
+        _ => PyNone.Instance,
+    };
+
+    /// <summary>Read an integral JSON number independently of its in-memory CLR numeric type.</summary>
+    public static bool TryGetJsonInteger(JsonNode? node, out long integer)
+    {
+        integer = 0;
+        if (node is not JsonValue value || value.GetValueKind() != JsonValueKind.Number ||
+            !TryGetJsonNumberText(value, out var text))
+            return false;
+        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out integer))
+            return true;
+        if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var decimalValue) ||
+            decimalValue != decimal.Truncate(decimalValue) ||
+            decimalValue < long.MinValue || decimalValue > long.MaxValue ||
+            decimalValue == 0 && !IsJsonNumberZero(text))
+            return false;
+        integer = (long)decimalValue;
+        return true;
+    }
+
+    /// <summary>Read a finite JSON number independently of its in-memory CLR numeric type.</summary>
+    public static bool TryGetJsonNumber(JsonNode? node, out double number)
+    {
+        number = 0;
+        return node is JsonValue value && value.GetValueKind() == JsonValueKind.Number &&
+            TryGetJsonNumberText(value, out var text) &&
+            double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out number) &&
+            double.IsFinite(number);
+    }
+
+    private static PyValue JsonValueToPyValue(JsonValue value, JsonIntegerWireType integerWireType) => value.GetValueKind() switch
+    {
+        JsonValueKind.True => PyBool.True,
+        JsonValueKind.False => PyBool.False,
+        JsonValueKind.String => JsonStringToPyValue(value),
+        JsonValueKind.Number => JsonNumberToPyValue(value, integerWireType),
+        _ => PyNone.Instance,
+    };
+
+    private static PyValue JsonStringToPyValue(JsonValue value)
+    {
+        if (value.TryGetValue<string>(out var text))
+            return new PyStr(text);
+        return new PyStr(JsonSerializer.Deserialize<string>(value.ToJsonString()) ?? string.Empty);
+    }
+
+    private static PyValue JsonNumberToPyValue(JsonValue value, JsonIntegerWireType integerWireType)
+    {
+        if (TryGetJsonInteger(value, out var integer))
+        {
+            return integerWireType switch
+            {
+                JsonIntegerWireType.PyInt => new PyInt(integer),
+                JsonIntegerWireType.PyLong => new PyLong(integer),
+                JsonIntegerWireType.Compact when integer is >= int.MinValue and <= int.MaxValue => new PyInt(integer),
+                JsonIntegerWireType.Compact => new PyLong(integer),
+                _ => throw new ArgumentOutOfRangeException(nameof(integerWireType)),
+            };
+        }
+        return TryGetJsonNumber(value, out var number) ? new PyReal(number) : PyNone.Instance;
+    }
+
+    private static bool TryGetJsonNumberText(JsonValue value, out string text)
+    {
+        try
+        {
+            text = value.ToJsonString();
+            return true;
+        }
+        catch (JsonException)
+        {
+            text = string.Empty;
+            return false;
+        }
+    }
+
+    private static bool IsJsonNumberZero(string text)
+    {
+        var exponent = text.IndexOfAny(['e', 'E']);
+        var significand = exponent < 0 ? text : text[..exponent];
+        return !significand.Any(character => character is >= '1' and <= '9');
+    }
 
     public static PyList List(params PyValue[] items) => new(items);
 

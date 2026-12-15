@@ -451,24 +451,5 @@ public sealed partial class PersistenceNewEdenStoreRuntime
     private static string JsonText(JsonNode? value) =>
         value is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : string.Empty;
 
-    private static PyValue ToPyValue(JsonNode? node)
-    {
-        if (node is JsonObject obj)
-            return new PyDict([.. obj.Select(entry => new KeyValuePair<PyValue, PyValue>(new PyStr(entry.Key), ToPyValue(entry.Value)))]);
-        if (node is JsonArray array)
-            return new PyList([.. array.Select(ToPyValue)]);
-        if (node is not JsonValue value)
-            return PyNone.Instance;
-        if (value.TryGetValue<string>(out var text))
-            return new PyStr(text);
-        if (value.TryGetValue<bool>(out var boolean))
-            return boolean ? PyBool.True : PyBool.False;
-        if (value.TryGetValue<int>(out var integer))
-            return Py.Number(integer);
-        if (value.TryGetValue<long>(out var longInteger))
-            return Py.Number(longInteger);
-        if (value.TryGetValue<double>(out var real) && double.IsFinite(real))
-            return Py.Number(real);
-        return PyNone.Instance;
-    }
+    private static PyValue ToPyValue(JsonNode? node) => Py.JsonNodeToPyValue(node);
 }

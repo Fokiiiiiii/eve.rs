@@ -238,26 +238,5 @@ internal sealed class PersistenceTransactionMailbox
         NotificationWireValue(data),
     ];
 
-    private static PyValue NotificationWireValue(JsonNode? value)
-    {
-        if (value is JsonObject obj)
-            return new PyDict([.. obj.Select(pair => new KeyValuePair<PyValue, PyValue>(
-                new PyStr(pair.Key),
-                NotificationWireValue(pair.Value)))]);
-        if (value is JsonArray array)
-            return new PyList([.. array.Select(NotificationWireValue)]);
-        if (value is not JsonValue scalar)
-            return PyNone.Instance;
-        if (scalar.TryGetValue<long>(out var integer))
-            return Py.Number(integer);
-        if (scalar.TryGetValue<decimal>(out var amount))
-            return new PyReal((double)amount);
-        if (scalar.TryGetValue<double>(out var number) && double.IsFinite(number))
-            return new PyReal(number);
-        if (scalar.TryGetValue<bool>(out var flag))
-            return flag ? PyBool.True : PyBool.False;
-        if (scalar.TryGetValue<string>(out var text))
-            return new PyStr(text);
-        return PyNone.Instance;
-    }
+    private static PyValue NotificationWireValue(JsonNode? value) => Py.JsonNodeToPyValue(value);
 }

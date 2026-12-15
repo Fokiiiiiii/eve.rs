@@ -4419,7 +4419,7 @@ public class SpaceServiceTests
         Assert.Contains(rig.Sim.Heard, message => message is SimLeave
         {
             SessionId: var sessionId,
-            Why: LeaveWhy.Ejected
+            Why: LeaveWhy.CombatLogoff
         } && sessionId == (ulong)session.SessionId);
         Assert.DoesNotContain(rig.Sim.Heard, message => message is SimLeave
         {

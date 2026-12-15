@@ -1154,6 +1154,7 @@ valid = [
      "reason": "UNKNOWN_STATION 60015249"},
     {"name": "leave docked", "kind": "Leave", "sessionId": "1790646377000015", "why": 0},
     {"name": "leave logged off", "kind": "Leave", "sessionId": "1790646377000015", "why": 1},
+    {"name": "leave combat logged off", "kind": "Leave", "sessionId": "7", "why": 5},
     {"name": "bind", "kind": "Bind", "sessionId": "1790646377000015"},
     {"name": "update state", "kind": "UpdateState", "sessionId": "1790646377000015"},
     {"name": "command with one argument", "kind": "Command", "sessionId": "1790646377000015", "command": 1,

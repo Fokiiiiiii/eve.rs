@@ -503,7 +503,7 @@ sealed class PersistenceInsuranceWriteModel(
                 (ship.LocationId == actor.StationId || ship.LocationId == actor.StructureId);
         if (actor.CorporationId <= 0 || ship.OwnerId != actor.CorporationId || !ItemFlags.IsCorporationHangar(ship.Flag))
             return false;
-        if (actor.StructureId > 0 && ship.LocationId == actor.StructureId)
+        if (ship.LocationId == actor.StationId || ship.LocationId == actor.StructureId)
             return true;
         return offices is not null && actor.StationId > 0 && actor.CorporationId > 0 &&
             await offices.GetAsync(connection, transaction, actor.CorporationId, actor.StationId,

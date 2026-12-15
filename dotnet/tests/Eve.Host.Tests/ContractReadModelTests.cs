@@ -535,6 +535,7 @@ public sealed class ContractReadModelTests
             var itemStore = new PgItemStore(source, inventorySchema);
             var wallets = new WalletTransactions(source, walletSchema);
             long itemId;
+            long splitStackId;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
@@ -546,6 +547,8 @@ public sealed class ContractReadModelTests
                     await seed.ExecuteNonQueryAsync();
                 itemId = await itemStore.CreateAsync(connection, transaction,
                     new NewItem(34, 200, 600, 117, Quantity: 1), CancellationToken.None);
+                splitStackId = await itemStore.CreateAsync(connection, transaction,
+                    new NewItem(35, 200, 600, 118, Quantity: 5), CancellationToken.None);
                 await transaction.CommitAsync();
             }
 
@@ -572,6 +575,13 @@ public sealed class ContractReadModelTests
                 Items: [new ContractOfferedItem(itemId, 1)],
                 ContractType: 2,
                 AuctionAccountingLevel: 4), CancellationToken.None);
+
+            Assert.True(await writer.SplitStackAsync(splitStackId, 2, 100, 200, 600,
+                forCorporation: true, flag: 118, cancellationToken: CancellationToken.None));
+            var stationStacks = await itemStore.InLocationAsync(600, 200, CancellationToken.None);
+            var remainder = (await itemStore.GetAsync(splitStackId))!;
+            Assert.Equal((600L, 118, 3L), (remainder.LocationId, remainder.Flag, remainder.Quantity));
+            Assert.Contains(stationStacks, item => item.Id != splitStackId && item.Flag == 118 && item.Quantity == 2);
 
             Assert.Equal(890_000m, await wallets.AccountBalanceAsync(new WalletAccount(200, 1002), CancellationToken.None));
             var issuerEntries = await wallets.JournalForAccountAsync(200, 1002, cancellationToken: CancellationToken.None);

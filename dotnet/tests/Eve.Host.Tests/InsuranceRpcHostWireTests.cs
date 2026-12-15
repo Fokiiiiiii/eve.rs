@@ -1,4 +1,5 @@
 using Eve.Characters;
+using Eve.Corporations;
 using Eve.Data;
 using Eve.GameStore;
 using Eve.Identity;
@@ -8,8 +9,10 @@ using Eve.Marshal;
 using Eve.Sde;
 using Eve.Scheduler;
 using Eve.Services;
+using Eve.Services.Corporations;
 using Eve.Services.Core;
 using Eve.Services.Space;
+using Eve.Skills;
 using Eve.Universe;
 using Eve.Wallet;
 using Npgsql;
@@ -302,22 +305,48 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         const int ospreyTypeId = 620;
         const int tritaniumTypeId = 34;
         const long fullInsurancePriceCents = 40_000_000;
+        const decimal characterInsuranceBalance = 1_000_000m;
+        const decimal corporationWalletFunding = 1_000_000m;
         _host = await HostComposition.BuildAsync(Settings());
         var insurance = _host.Registry.Lookup("insuranceSvc") ?? throw new InvalidOperationException("insuranceSvc is not registered");
         foreach (var method in new[] { "GetContractForShip", "GetContracts", "GetInsurancePrice", "GetInsurancePrices", "InsureShip", "UnInsureShip" })
             Assert.True(insurance.HasMethod(method), method);
 
         var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var walletSchema = Schema("EVE_WALLET_SCHEMA");
+        var characters = new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
+        var founderWallets = new PgWalletStore(source, walletSchema);
+        var skills = new PgSkillStore(source, Schema("EVE_SKILLS_SCHEMA"));
         long characterId;
         await using (var connection = await source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
-            characterId = await new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA")).InsertAsync(connection, transaction,
+            characterId = await characters.InsertAsync(connection, transaction,
                 new NewCharacter(1, "Insurance Wire Pilot " + Guid.NewGuid().ToString("N")[..8], 0, 1, 1, 1, 11, 1376,
                     1000044, null, station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId, null, null));
-            await new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA")).OpenAsync(connection, transaction, characterId, 1_000_000m, 0);
+            await skills.GrantAsync(connection, transaction, characterId, [new CharacterSkill(3363, 1, 0)]);
+            await founderWallets.OpenAsync(connection, transaction, characterId,
+                CorporationStore.CorporationFoundingCost + corporationWalletFunding + characterInsuranceBalance, 0);
             await transaction.CommitAsync();
         }
+
+        var walletTransactions = new WalletTransactions(source, walletSchema);
+        var corporations = new CorporationStore(source, characters, founderWallets, walletTransactions, skills,
+            () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Schema("EVE_CORPORATIONS_SCHEMA"));
+        var corporation = await corporations.CreateAsync(characterId,
+            new NewCorporation($"Insurance Wire {_prefix}", $"I{_prefix[^4..].ToUpperInvariant()}", "", "", 0.05m),
+            $"insurance-wire:{_prefix}");
+        var corporationId = corporation.Id;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await walletTransactions.TransferAsync(connection, transaction, characterId, corporationId,
+                corporationWalletFunding, 0, "Insurance test corporation funding",
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), $"insurance-funding:{_prefix}");
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(characterInsuranceBalance, (await founderWallets.GetAsync(characterId))!.Isk);
+        Assert.Equal(corporationWalletFunding, (await founderWallets.GetAsync(corporationId))!.Isk);
 
         long shipId;
         await using (var connection = await source.OpenConnectionAsync())
@@ -358,6 +387,30 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         var listedContract = Assert.IsType<PyObject>(Assert.Single(contracts.Items));
         Assert.Equal(Field(contract, "contractID"), Field(listedContract, "contractID"));
         Assert.Equal(Field(contract, "shipID"), Field(listedContract, "shipID"));
+
+        long corporationShipId;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            corporationShipId = await new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA")).CreateAsync(
+                connection, transaction,
+                new NewItem(rifterTypeId, corporationId, station.Id, ItemFlags.CorpSAG1, 1, Singleton: true));
+            await transaction.CommitAsync();
+        }
+        Assert.Null(await new Eve.Corporations.CorporationOfficeStore(source, Schema("EVE_CORPORATIONS_SCHEMA"))
+            .ActiveAtStationAsync(corporationId, station.Id));
+        var corporationSession = new ClientSession(new Sink()) { SessionId = 4104, CharacterId = characterId };
+        corporationSession.Set("charid", new PyInt(characterId));
+        await new CorporationLoginHook(corporations, characters).OnCharacterEnteredAsync(corporationSession, characterId, default);
+        Assert.Equal(corporationId, corporationSession.GetInt("corpid"));
+        Assert.NotEqual(0L, Assert.IsType<PyLong>(corporationSession.Get("corprole")).Value & CorporationRoles.Accountant);
+        corporationSession.Set("stationid", new PyLong(station.Id));
+        corporationSession.Set("solarsystemid2", new PyInt(station.SolarSystemId));
+        Assert.Same(PyNone.Instance, await insurance.CallAsync(Call(corporationSession, "InsureShip", 21,
+            new PyLong(corporationShipId), new PyReal(quote.PremiumCents / 100d), PyBool.True)));
+        var corporationContract = Assert.IsType<PyObject>(
+            await insurance.CallAsync(Call(corporationSession, "GetContractForShip", 22, new PyLong(corporationShipId))));
+        Assert.Equal(new PyInt(corporationId), Field(corporationContract, "ownerID"));
 
         await _host.ShutdownAsync();
         _host = await HostComposition.BuildAsync(Settings());

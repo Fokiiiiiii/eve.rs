@@ -134,9 +134,8 @@ public sealed partial class PersistenceContractWriteModel(
             if (item is null || item.OwnerId != ownerId || item.Flag != division)
                 throw new ContractUserErrorException("ConNotInStation");
 
-            var heldAtStart = request.IsCorporationIssued
-                ? office is not null && office.HoldsLocation(item.LocationId)
-                : item.LocationId == request.StartStationId;
+            var heldAtStart = item.LocationId == request.StartStationId ||
+                request.IsCorporationIssued && office?.HoldsLocation(item.LocationId) == true;
             if (!heldAtStart || offered.Quantity > (item.Singleton ? 1 : item.Quantity) ||
                 offered.Quantity <= 0 || item.Singleton && offered.Quantity != 1)
                 throw new ContractUserErrorException("ConNotInStation");
@@ -1005,15 +1004,14 @@ public sealed partial class PersistenceContractWriteModel(
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         if (item is null || item.OwnerId != ownerId || item.Flag != flag)
             throw new ContractUserErrorException("ConContractNotFound");
-        if (forCorporation
-                ? office is null || !office.HoldsLocation(item.LocationId)
-                : item.LocationId != stationId)
+        if (item.LocationId != stationId &&
+            (!forCorporation || office?.HoldsLocation(item.LocationId) != true))
             throw new ContractUserErrorException("ConNotInStation");
         if (item.Singleton || item.Quantity < quantity)
             throw new ContractUserErrorException("ConContractNotAvailable");
         try
         {
-            var destination = forCorporation ? office!.HangarLocationId : stationId;
+            var destination = forCorporation ? office?.HangarLocationId ?? stationId : stationId;
             await items.MoveStackAsync(connection, transaction, item, quantity, ownerId, destination, flag, cancellationToken);
         }
         catch (InvalidOperationException error) when (error.Message is "ITEM_CHANGED" or "ITEM_LOCKED")

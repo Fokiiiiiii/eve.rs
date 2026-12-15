@@ -300,14 +300,17 @@ public sealed partial class CorpMgrService
                 if (locationId is { } target)
                 {
                     var roots = new List<long>(4);
-                    if (resolveAssetLocation?.Invoke(target) is not null)
+                    if (resolveAssetLocation?.Invoke(target) is not null ||
+                        rentedOffices.Any(office => office.HangarLocationId == target))
                         roots.Add(target);
                     long[] officeRoots = rentedOffices.Count == 0 ? [] :
                         [rentedOffices[0].HangarLocationId, rentedOffices[0].OfficeId, rentedOffices[0].OfficeFolderId];
+                    long[] legacyOfficeRoots = rentedOffices.Count == 0 ? [] :
+                        [rentedOffices[0].OfficeId, rentedOffices[0].OfficeFolderId];
                     if (bucket == "offices")
                         roots.AddRange(officeRoots);
                     ownedItems = await items.OwnedUnderLocationsAsync(corporationId, [.. roots],
-                        bucket == "offices" ? [] : officeRoots, cancellationToken);
+                        bucket == "offices" ? [] : legacyOfficeRoots, cancellationToken);
                 }
                 else
                     ownedItems = await items.OwnedByAsync(corporationId, cancellationToken);
@@ -360,7 +363,7 @@ public sealed partial class CorpMgrService
                 continue;
             var root = ResolveAssetRoot(item, itemById, officeByKnownLocation);
             if (root is null || (locationId is { } target && root.LocationId != target) ||
-                AssetBucketFor(item, root, officeStations) != bucket)
+                AssetBucketFor(root, officeStations) != bucket)
                 continue;
 
             AddLocation(root.LocationId, root.SolarSystemId, root.TypeId, true);
@@ -414,28 +417,28 @@ public sealed partial class CorpMgrService
                     office.StationId,
                     office.SolarSystemId > 0 ? office.SolarSystemId : station?.SolarSystemId,
                     station?.TypeId,
-                    office);
+                    current.Flag,
+                    locationId != office.HangarLocationId);
             }
             if (resolveAssetLocation?.Invoke(locationId) is { } location)
-                return new AssetRoot(locationId, location.SolarSystemId, location.TypeId, null);
+                return new AssetRoot(locationId, location.SolarSystemId, location.TypeId, current.Flag, false);
             if (!itemById.TryGetValue(locationId, out current!))
                 return null;
         }
         return null;
     }
 
-    private static string AssetBucketFor(
-        Item item, AssetRoot root, IReadOnlySet<long> officeStations)
+    private static string AssetBucketFor(AssetRoot root, IReadOnlySet<long> officeStations)
     {
-        if (root.Office is not null)
+        if (root.IsLegacyOfficeRoot)
             return "offices";
-        if (item.Flag == CorporationOfficeStore.ImpoundedFlag)
+        if (root.Flag == CorporationOfficeStore.ImpoundedFlag)
             return "impounded";
-        if (item.Flag == CorporationDeliveryFlag)
+        if (root.Flag == CorporationDeliveryFlag)
             return "deliveries";
-        if (item.Flag == CapsuleerDeliveryFlag)
+        if (root.Flag == CapsuleerDeliveryFlag)
             return "capsuleerdeliveries";
-        if (officeStations.Contains(root.LocationId) && ItemFlags.IsCorporationHangar(item.Flag))
+        if (officeStations.Contains(root.LocationId) && ItemFlags.IsCorporationHangar(root.Flag))
             return "offices";
         return "property";
     }
@@ -605,7 +608,7 @@ public sealed partial class CorpMgrService
     };
 
     private sealed record AssetRoot(
-        long LocationId, long? SolarSystemId, int? TypeId, CorporationOffice? Office);
+        long LocationId, long? SolarSystemId, int? TypeId, int Flag, bool IsLegacyOfficeRoot);
 
     private sealed record AssetLocation(
         long LocationId, long? SolarSystemId, int? TypeId, int ItemCount);

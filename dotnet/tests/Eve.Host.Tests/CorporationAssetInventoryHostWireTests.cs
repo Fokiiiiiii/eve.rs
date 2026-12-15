@@ -62,6 +62,7 @@ public sealed class CorporationAssetInventoryHostWireTests
                 new NewCorporation("Asset Wire Corp", $"AW{suffix[..3]}", "", "", 0.05m),
                 $"asset-wire:{founder}");
             const long stationId = 60000001;
+            const long structureId = 1_990_400_001;
             const int solarSystemId = 30000142;
             const int otherSolarSystemId = 30000143;
             const int wrapTypeId = 60;
@@ -71,13 +72,19 @@ public sealed class CorporationAssetInventoryHostWireTests
             {
                 await offices.RentAsync(connection, transaction, corporation.Id, stationId + 1000,
                     new CorporationOfficeStation(stationId, 1531, 1000004, 30000142, 0.8), 1000m, now);
+                await offices.RentAsync(connection, transaction, corporation.Id, structureId + 1000,
+                    new CorporationOfficeStation(structureId, 0, 0, solarSystemId, 0), 1000m, now);
                 await transaction.CommitAsync();
             }
             long propertyItemId;
+            long stationPropertyItemId;
             long officeItemId;
             long impoundedItemId;
             long deliveryItemId;
             long nestedOfficeItemId;
+            long stationHangarContainerId;
+            long stationHangarContentId;
+            long structureItemId;
             long wrapId;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
@@ -85,6 +92,8 @@ public sealed class CorporationAssetInventoryHostWireTests
                 propertyItemId = await items.CreateAsync(connection, transaction,
                     new NewItem(34, corporation.Id, stationId + 1, ItemFlags.CorpSAG3, 5,
                         CustomName: "corporate stack"));
+                stationPropertyItemId = await items.CreateAsync(connection, transaction,
+                    new NewItem(34, corporation.Id, stationId, ItemFlags.Hangar, 4));
                 officeItemId = await items.CreateAsync(connection, transaction,
                     new NewItem(3293, corporation.Id, stationId + 1000, ItemFlags.CorpSAG3, Singleton: true,
                         CustomName: "office hangar"));
@@ -93,6 +102,12 @@ public sealed class CorporationAssetInventoryHostWireTests
                         CustomName: "impounded stack"));
                 deliveryItemId = await items.CreateAsync(connection, transaction,
                     new NewItem(34, corporation.Id, stationId, 62, 2, CustomName: "corporate delivery"));
+                stationHangarContainerId = await items.CreateAsync(connection, transaction,
+                    new NewItem(3293, corporation.Id, stationId, ItemFlags.CorpSAG2, Singleton: true));
+                stationHangarContentId = await items.CreateAsync(connection, transaction,
+                    new NewItem(35, corporation.Id, stationHangarContainerId, ItemFlags.Cargo, 2));
+                structureItemId = await items.CreateAsync(connection, transaction,
+                    new NewItem(34, corporation.Id, structureId, ItemFlags.CorpSAG4, 2));
                 nestedOfficeItemId = await items.CreateAsync(connection, transaction,
                     new NewItem(35, corporation.Id, officeItemId, ItemFlags.Cargo, 2));
                 await items.CreateAsync(connection, transaction,
@@ -159,7 +174,11 @@ public sealed class CorporationAssetInventoryHostWireTests
                 Py.Tuple(new PyStr("solarsystemID"), new PyInt(0x14)),
                 Py.Tuple(new PyStr("typeID"), new PyInt(0x03)),
             }, Descriptor.DescriptorColumns(Field(officeLocations, "header")));
-            var officeValues = RowValues(Assert.Single(Lines(officeLocations)));
+            var officeLocationRows = Lines(officeLocations).Select(RowValues).ToArray();
+            Assert.Equal(2, officeLocationRows.Length);
+            Assert.Contains(officeLocationRows, row => Assert.IsType<PyLong>(row[0]).Value == structureId);
+            var officeValues = Assert.Single(officeLocationRows,
+                row => Assert.IsType<PyLong>(row[0]).Value == stationId);
             Assert.Equal(new PyValue[] { new PyLong(stationId), new PyLong(30000142), new PyInt(1531) }, officeValues);
 
             Assert.True(await dispatcher.DispatchAsync(
@@ -174,9 +193,10 @@ public sealed class CorporationAssetInventoryHostWireTests
                 Py.Tuple(new PyStr("solarsystemID"), new PyInt(0x14)),
                 Py.Tuple(new PyStr("typeID"), new PyInt(0x03)),
             }, Descriptor.DescriptorColumns(Field(propertyLocations, "header")));
-            var propertyRow = Assert.Single(Lines(propertyLocations));
-            var propertyValues = RowValues(propertyRow);
-            Assert.Equal(new PyValue[] { new PyLong(stationId + 1), new PyLong(30000142), new PyInt(1531) }, propertyValues);
+            var propertyRows = Lines(propertyLocations).Select(RowValues).ToArray();
+            Assert.Equal(2, propertyRows.Length);
+            Assert.Contains(propertyRows, row => Assert.IsType<PyLong>(row[0]).Value == stationId + 1);
+            Assert.Contains(propertyRows, row => Assert.IsType<PyLong>(row[0]).Value == stationId);
 
             Assert.True(await dispatcher.DispatchAsync(
                 ClientCallPacket("GetAssetInventory", new PyInt(corporation.Id), new PyStr("deliveries")), session));
@@ -236,13 +256,20 @@ public sealed class CorporationAssetInventoryHostWireTests
             Assert.DoesNotContain(stationId + 1, resolvedLocations);
             var officeItems = Lines(Rowset(Result(capture.Packets[5]))).Select(RowValues)
                 .OrderBy(row => Assert.IsType<PyLong>(row[0]).Value).ToArray();
-            Assert.Equal(2, officeItems.Length);
-            var officeItem = officeItems[0];
+            Assert.Equal(new[] { officeItemId, nestedOfficeItemId, stationHangarContainerId, stationHangarContentId }.Order(),
+                officeItems.Select(row => Assert.IsType<PyLong>(row[0]).Value).Order());
+            var officeItem = Assert.Single(officeItems, row => Assert.IsType<PyLong>(row[0]).Value == officeItemId);
             Assert.Equal(new PyLong(officeItemId), officeItem[0]);
             Assert.Equal(new PyLong(stationId + 1000), officeItem[3]);
             Assert.Equal(new PyWString("office hangar"), officeItem[8]);
-            Assert.Equal(new PyLong(nestedOfficeItemId), officeItems[1][0]);
-            Assert.Equal(new PyLong(officeItemId), officeItems[1][3]);
+            var nestedOfficeItem = Assert.Single(officeItems, row => Assert.IsType<PyLong>(row[0]).Value == nestedOfficeItemId);
+            Assert.Equal(new PyLong(officeItemId), nestedOfficeItem[3]);
+            var stationHangarContainer = Assert.Single(officeItems,
+                row => Assert.IsType<PyLong>(row[0]).Value == stationHangarContainerId);
+            Assert.Equal(new PyLong(stationId), stationHangarContainer[3]);
+            var stationHangarContent = Assert.Single(officeItems,
+                row => Assert.IsType<PyLong>(row[0]).Value == stationHangarContentId);
+            Assert.Equal(new PyLong(stationHangarContainerId), stationHangarContent[3]);
 
             Assert.True(await dispatcher.DispatchAsync(
                 ClientCallPacket("GetAssetInventoryForLocation", new PyInt(corporation.Id),
@@ -258,7 +285,10 @@ public sealed class CorporationAssetInventoryHostWireTests
                 ClientCallPacket("GetAssetInventoryForLocation", new PyInt(corporation.Id),
                     new PyLong(stationId), new PyStr("property")), session));
             Assert.Equal(8, capture.Packets.Count);
-            Assert.Empty(Lines(Rowset(Result(capture.Packets[7]))));
+            var stationPropertyItems = Lines(Rowset(Result(capture.Packets[7]))).Select(RowValues).ToArray();
+            var stationProperty = Assert.Single(stationPropertyItems);
+            Assert.Equal(new PyLong(stationPropertyItemId), stationProperty[0]);
+            Assert.Equal(new PyInt(ItemFlags.Hangar), stationProperty[4]);
 
             Assert.True(await dispatcher.DispatchAsync(
                 ClientCallPacket("GetAssetInventoryForLocation", new PyInt(corporation.Id),
@@ -311,6 +341,20 @@ public sealed class CorporationAssetInventoryHostWireTests
             Assert.Equal(new PyWString("Stored wrap"), safetyItem[8]);
             Assert.Equal(new PyInt(1), safetyItem[9]);
             Assert.Equal(new PyInt(1), safetyItem[10]);
+
+            var packetCount = capture.Packets.Count;
+            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("GetAssetInventory",
+                new PyInt(corporation.Id), new PyStr("impounded")), session));
+            Assert.Equal(packetCount + 1, capture.Packets.Count);
+            var impoundedLocations = Lines(Rowset(Result(capture.Packets[^1]))).Select(RowValues).ToArray();
+            Assert.Equal(stationId, Assert.IsType<PyLong>(Assert.Single(impoundedLocations)[0]).Value);
+
+            resolvedLocations.Clear();
+            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("GetAssetInventoryForLocation",
+                new PyInt(corporation.Id), new PyLong(structureId), new PyStr("offices")), session));
+            Assert.Contains(structureId, resolvedLocations);
+            var structureItems = Lines(Rowset(Result(capture.Packets[^1]))).Select(RowValues).ToArray();
+            Assert.Equal(structureItemId, Assert.IsType<PyLong>(Assert.Single(structureItems)[0]).Value);
         }
         finally
         {

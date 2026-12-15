@@ -199,7 +199,7 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
     }
 
     [PgFact]
-    public async Task Station_clone_install_records_the_location_reference_without_a_fee_recipient()
+    public async Task Station_clone_install_records_the_station_owner_without_crediting_it()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -209,6 +209,8 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
         var station = stations.All.First(candidate => stations.HasCloneFacility(candidate.Id));
         const long ownerCorporationId = 99_000_000_001;
         var character = await CharacterAsync(source, station, ownerCorporationId, 2_000_000m);
+        var stationWallet = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
+        var stationOwnerBalance = (await stationWallet.GetAsync(station.OwnerId))?.Isk;
         await using (var connection = await source.OpenConnectionAsync())
         await using (var skill = new NpgsqlCommand(
             $"INSERT INTO {Schema("EVE_SKILLS_SCHEMA")}.character_skills(character_id, type_id, level, skill_points) VALUES ($1, 24242, 1, 0)", connection))
@@ -227,8 +229,9 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
 
         var entry = Assert.Single(await new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA")).JournalAsync(character),
             row => row.RefTypeId == 55);
-        Assert.Equal(0L, entry.CounterpartyId);
+        Assert.Equal(station.OwnerId, entry.CounterpartyId);
         Assert.Equal((long?)station.Id, entry.ReferenceId);
+        Assert.Equal(stationOwnerBalance, (await stationWallet.GetAsync(station.OwnerId))?.Isk);
     }
 
     [PgFact]
@@ -294,15 +297,17 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
             return Assert.IsType<PyTuple>(result).Items[1];
         }
 
+        var wallet = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
+        var stationOwnerBalance = (await wallet.GetAsync(station.OwnerId))?.Isk;
         var stationQuote = Assert.IsType<PyReal>(await BoundCall(session, station.Id, station.SolarSystemId, "GetPriceForClone"));
         Assert.Equal(900_000, stationQuote.Value);
         var stationJump = await BoundCall(session, station.Id, station.SolarSystemId, "CloneJump",
             new PyLong(targetStation.Id), new PyLong(cloneId), stationQuote, PyBool.False);
         Assert.Same(PyNone.Instance, stationJump);
-        var wallet = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
         Assert.Equal(4_100_000m, (await wallet.GetAsync(character))!.Isk);
         Assert.Equal(-900_000m, await wallet.LastIskChangeAsync(character));
-        Assert.Equal((128, 0L, (long?)targetStation.Id), await LastJournalAsync(source, character));
+        Assert.Equal((128, station.OwnerId, (long?)targetStation.Id), await LastJournalAsync(source, character));
+        Assert.Equal(stationOwnerBalance, (await wallet.GetAsync(station.OwnerId))?.Isk);
         var stationJumpClones = await new PgJumpCloneStore(source, Schema("EVE_CHARACTERS_SCHEMA")).ReadAsync(character);
         Assert.Contains(stationJumpClones.Clones, clone => clone.LocationId == station.Id && clone.LocationKind == "station");
 

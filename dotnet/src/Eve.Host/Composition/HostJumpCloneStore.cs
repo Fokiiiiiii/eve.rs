@@ -106,7 +106,13 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         (decimal Balance, bool Replayed)? personal = null;
         try
         {
-            if (install.Fee > 0 && install.OwnerCorporationId > 0)
+            if (install.Fee > 0 && install.LocationKind == "station")
+            {
+                var stationOwnerId = stations.Get(install.LocationId)?.OwnerId ?? 0;
+                personal = await wallet.AdjustWithReceiptAsync(connection, transaction, characterId, -install.Fee, stationOwnerId, JumpCloneInstallationReference,
+                    "jump clone installation", timeMs, operationKey, cancellationToken, referenceId: install.LocationId);
+            }
+            else if (install.Fee > 0 && install.OwnerCorporationId > 0)
             {
 
                 settlement = await wallet.TransferAsync(connection, transaction, new WalletAccount(characterId), new WalletAccount(install.OwnerCorporationId, CorporationWalletKey),
@@ -217,7 +223,14 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
             if (fee > 0)
             {
                 var operationKey = $"jump-clone-activation:{characterId}:{nowFileTime}";
-                if (ownerCorporationId > 0)
+                if (originLocationKind == "station")
+                {
+                    var stationOwnerId = stations.Get(originLocationId)?.OwnerId ?? 0;
+                    personal = await wallet.AdjustWithReceiptAsync(connection, transaction, characterId, -fee, stationOwnerId, JumpCloneActivationReference,
+                        "jump clone activation", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), operationKey, cancellationToken,
+                        referenceId: target.LocationId);
+                }
+                else if (ownerCorporationId > 0)
                     settlement = await wallet.TransferAsync(connection, transaction, new WalletAccount(characterId), new WalletAccount(ownerCorporationId, CorporationWalletKey),
                         fee, JumpCloneActivationReference, "jump clone activation", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), operationKey,
                         "jump-clone-activation", cancellationToken, target.LocationId);

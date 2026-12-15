@@ -7,11 +7,11 @@ namespace Eve.Market.Tests;
 public class TradingTests
 {
     [PgFact]
-    public async Task Timed_placement_charges_one_broker_fee_on_the_entered_volume_regardless_of_fills()
+    public async Task Timed_buy_order_charges_broker_fee_only_for_volume_left_open_after_matching()
     {
         await using var r = await TradeRig.Create();
         var location = MarketLocation.From(r.Station);
-        foreach (var available in new[] { 0, 40, 100 })
+        foreach (var available in new[] { 0, 40, 98, 100 })
         {
             var buyer = await r.Actor(100_000m);
             if (available > 0)
@@ -23,9 +23,57 @@ public class TradingTests
 
             Assert.Equal(available, receipt.FilledQuantity);
             Assert.Equal(available == 100, receipt.OrderId is null);
-            var fee = Assert.Single(await r.Wallets.JournalAsync(buyer), entry => entry.RefTypeId == 46);
-            Assert.Equal(-1_500m, fee.Amount);
-            Assert.Equal(48_500m, (await r.WalletStore.GetAsync(buyer))!.Isk);
+            var expectedFee = available switch { 0 => 1_500m, 40 => 900m, 98 => 100m, _ => 0m };
+            var fees = (await r.Wallets.JournalAsync(buyer)).Where(entry => entry.RefTypeId == 46).ToArray();
+            if (expectedFee == 0)
+                Assert.Empty(fees);
+            else
+                Assert.Equal(-expectedFee, Assert.Single(fees).Amount);
+            Assert.Equal(50_000m - expectedFee, (await r.WalletStore.GetAsync(buyer))!.Isk);
+        }
+    }
+
+    [PgFact]
+    public async Task A_fully_matched_buy_order_at_five_isk_does_not_pay_a_broker_fee()
+    {
+        await using var r = await TradeRig.Create();
+        var buyer = await r.Actor(1_000m);
+        var location = MarketLocation.From(r.Station);
+        await r.Book.SeedNpcAsync([new("filled-buy", 34, false, 5, 1, -1, location, r.Now)]);
+
+        var receipt = await r.Trading.PlaceAsync(r.Buy(buyer, 100, 1, 30), "filled-buy");
+
+        Assert.Equal(1, receipt.FilledQuantity);
+        Assert.Null(receipt.OrderId);
+        Assert.Empty((await r.Book.BookAsync(r.Station.RegionId, 34, r.Now)).Bids);
+        Assert.DoesNotContain(await r.Wallets.JournalAsync(buyer), entry => entry.RefTypeId == 46);
+        Assert.Equal(995m, (await r.WalletStore.GetAsync(buyer))!.Isk);
+    }
+
+    [PgFact]
+    public async Task Timed_sell_order_charges_broker_fee_only_for_volume_left_open_after_matching()
+    {
+        await using var r = await TradeRig.Create();
+        var location = MarketLocation.From(r.Station);
+        foreach (var available in new[] { 0, 40, 98, 100 })
+        {
+            var seller = await r.Actor(100_000m);
+            var item = await r.Stock(seller, 100);
+            if (available > 0)
+                await r.Book.SeedNpcAsync([new($"fee-bid:{available}", 34, true, 500, available, -1, location, r.Now)]);
+            var request = r.Sell(seller, item, 500, 100, 1);
+            var key = $"fee-sell:{available}";
+            var receipt = await r.Trading.PlaceAsync(request, key);
+            await r.Reopen().PlaceAsync(request, key);
+
+            Assert.Equal(available, receipt.FilledQuantity);
+            Assert.Equal(available == 100, receipt.OrderId is null);
+            var expectedFee = available switch { 0 => 1_500m, 40 => 900m, 98 => 100m, _ => 0m };
+            var fees = (await r.Wallets.JournalAsync(seller)).Where(entry => entry.RefTypeId == 46).ToArray();
+            if (expectedFee == 0)
+                Assert.Empty(fees);
+            else
+                Assert.Equal(-expectedFee, Assert.Single(fees).Amount);
         }
     }
 

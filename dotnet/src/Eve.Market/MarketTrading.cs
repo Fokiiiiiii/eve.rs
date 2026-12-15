@@ -458,10 +458,11 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         }
         long? opened = null;
         var remaining = request.Quantity-filled;
-        await SettleBrokerFee(c,tx,account,brokerFee,station,"Market broker fee",time,$"market:{Schema}:{operationKey}:broker",token);
         if (duration>0 && remaining>0)
         {
             var value = checked(request.Price*remaining);
+            var remainingBrokerFee = (decimal)MarketRules.BrokerFee(context, null, (double)value).Amount;
+            await SettleBrokerFee(c,tx,account,remainingBrokerFee,station,"Market broker fee",time,$"market:{Schema}:{operationKey}:broker",token);
             await Adjust(c,tx,account,-(decimal)MarketRules.SccSurcharge(context,null,(double)value).Amount,station.OwnerId,149,"Market provider tax",time,
                 $"market:{Schema}:{operationKey}:scc",station.Id,token);
             if (request.Buying) await Adjust(c,tx,account,-value,station.OwnerId,42,"Market buy escrow",time,$"market:{Schema}:{operationKey}:escrow",station.Id,token);

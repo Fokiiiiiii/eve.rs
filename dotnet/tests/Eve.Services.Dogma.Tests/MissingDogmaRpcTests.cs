@@ -3,12 +3,56 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Dogma;
+using Eve.Ships;
 using Xunit;
 
 namespace Eve.Services.Dogma.Tests;
 
 public sealed class MissingDogmaRpcTests
 {
+    [Fact]
+    public async Task GetLayerDamageValuesByItems_returns_an_empty_dict_without_a_bound_context()
+    {
+        var service = new DogmaIMService(new DogmaStatic([], [], []), null!, () => 0, null!);
+
+        var result = await ((IService)service).CallAsync(new ServiceCall
+        {
+            Method = "GetLayerDamageValuesByItems",
+            Args = [PyValue.PythonSet([new PyLong(1990001455)])],
+            Session = new ClientSession { CharacterId = 20 },
+        });
+
+        Assert.Empty(Assert.IsType<PyDict>(result).Entries);
+    }
+
+    [Fact]
+    public async Task GetLayerDamageValuesByItems_returns_an_empty_dict_without_a_snapshot()
+    {
+        const long stationId = 600;
+        var session = new ClientSession { CharacterId = 20 };
+        session.Set("stationid", new PyInt(stationId));
+        var service = new DogmaIMService(new DogmaStatic([], [], []), null!, () => 0, null!,
+            snapshotProvider: (_, _) => ValueTask.FromResult<ShipSnapshot?>(null));
+        var bind = Assert.IsType<PyTuple>(await service.MachoBindObject(new ServiceCall
+        {
+            Method = "MachoBindObject",
+            Args = [new PyTuple([new PyLong(stationId), new PyInt(5)]), PyNone.Instance],
+            Session = session,
+        }));
+        var oid = Assert.IsType<string>(BoundObjects.ExtractName(bind.Items[0]));
+        var request = MarshalCodec.Decode(MarshalCodec.Encode(PyValue.PythonSet([new PyLong(1990001455)])));
+
+        var result = await service.GetLayerDamageValuesByItems(new ServiceCall
+        {
+            Method = "GetLayerDamageValuesByItems",
+            BoundObjectId = oid,
+            Args = [request],
+            Session = session,
+        });
+
+        Assert.Empty(Assert.IsType<PyDict>(result).Entries);
+    }
+
     [Fact]
     public async Task GetRequiredSkillLevels_returns_sorted_skill_ids_and_highest_duplicate_level()
     {

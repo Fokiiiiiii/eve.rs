@@ -212,10 +212,19 @@ public sealed class PlayerBountyHostTests : IAsyncLifetime
             Assert.Equal(new PyReal(1_000_001), Field(integer, "bounty"));
             Assert.Equal(7_765_431.11m, await WalletIskAsync(source, placer));
 
-            async Task AssertInvalidAmount(PyValue amount, int callId)
+            async Task<MachoWrappedException> AssertInvalidAmount(PyValue amount, int callId)
             {
                 var error = await Assert.ThrowsAsync<MachoWrappedException>(() => bounty.CallAsync(Place(invalidTarget, amount, callId)).AsTask());
                 Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+                return error;
+            }
+
+            string NotifyText(MachoWrappedException error)
+            {
+                var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(error.Error.Payload).Header);
+                var args = Assert.IsType<PyTuple>(header.Items[1]);
+                var fields = Assert.IsType<PyDict>(args.Items[1]);
+                return Assert.IsType<PyStr>(fields.Entries.Single(entry => entry.Key == new PyStr("notify")).Value).Value;
             }
 
             await AssertInvalidAmount(new PyReal(1e30), 3);
@@ -223,6 +232,8 @@ public sealed class PlayerBountyHostTests : IAsyncLifetime
             await AssertInvalidAmount(new PyReal(double.NaN), 5);
             await AssertInvalidAmount(new PyReal(double.PositiveInfinity), 6);
             await AssertInvalidAmount(new PyReal(double.NegativeInfinity), 7);
+            var overLimit = await AssertInvalidAmount(new PyReal(100_000_000_000.01), 8);
+            Assert.Equal("Bounty cannot exceed 100000000000 ISK.", NotifyText(overLimit));
 
             Assert.Equal(7_765_431.11m, await WalletIskAsync(source, placer));
             Assert.Equal(0L, await ScalarAsync<long>(source,

@@ -169,8 +169,8 @@ public sealed partial class CharacterShips
         var conditions = await modules.ModuleConditionsAsync(drones.Select(item => item.Id), cancellationToken);
         var result = new List<DroneBayCondition>(drones.Length);
         foreach (var drone in drones)
-            if (conditions.TryGetValue(drone.Id, out var condition))
-                result.Add(new DroneBayCondition(drone, condition, await DroneAttributesAsync(drone, cancellationToken)));
+            result.Add(new DroneBayCondition(drone, conditions.GetValueOrDefault(drone.Id, ModuleCondition.Mended),
+                await DroneAttributesAsync(drone, cancellationToken)));
         return result;
     }
 

@@ -9,7 +9,7 @@ namespace Eve.Services.Dogma.Tests;
 public class DroneDamageTests
 {
     [PgFact]
-    public async Task Drone_bay_damage_uses_stored_condition_and_accepts_the_clients_set()
+    public async Task Drone_bay_damage_includes_undamaged_drones_without_a_stored_condition()
     {
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync();
@@ -19,14 +19,14 @@ public class DroneDamageTests
         await using var transaction = await connection.BeginTransactionAsync();
         var damaged = await rig.Items.CreateAsync(connection, transaction, new NewItem(2454, pilot.CharacterId, pilot.ShipId, CharacterShips.DroneBayFlag, 1, true));
         var intact = await rig.Items.CreateAsync(connection, transaction, new NewItem(2454, pilot.CharacterId, pilot.ShipId, CharacterShips.DroneBayFlag, 1, true));
-        var unknown = await rig.Items.CreateAsync(connection, transaction, new NewItem(2454, pilot.CharacterId, pilot.ShipId, CharacterShips.DroneBayFlag, 1, true));
+        var fresh = await rig.Items.CreateAsync(connection, transaction, new NewItem(2454, pilot.CharacterId, pilot.ShipId, CharacterShips.DroneBayFlag, 1, true));
         var outside = await rig.Items.CreateAsync(connection, transaction, new NewItem(2454, pilot.CharacterId, Rig.Station, ItemFlags.Hangar, 1, true));
         await transaction.CommitAsync();
         await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [damaged] = new(0.25, 0.5, 0.4, false), [intact] = ModuleCondition.Mended });
 
-        var request = MarshalCodec.Decode(MarshalCodec.Encode(PyValue.PythonSet([new PyLong(damaged), new PyLong(intact), new PyLong(unknown), new PyLong(outside)])));
+        var request = MarshalCodec.Decode(MarshalCodec.Encode(PyValue.PythonSet([new PyLong(damaged), new PyLong(intact), new PyLong(fresh), new PyLong(outside)])));
         var result = Assert.IsType<PyDict>(await rig.CallAsync(session, "GetLayerDamageValuesByItems", oid, request));
-        Assert.Equal(2, result.Entries.Count);
+        Assert.Equal(3, result.Entries.Count);
         var drone = (await rig.Items.GetAsync(damaged))!;
         var attributes = await rig.Ships.DroneAttributesAsync(drone);
         PyValue Field(PyValue value, string name) => ((PyDict)((PyObject)value).Args).Entries.Single(entry => JsSemantics.StringValue(entry.Key) == name).Value;
@@ -41,6 +41,10 @@ public class DroneDamageTests
         Assert.Equal(new PyReal(1), Assert.IsType<PyTuple>(Field(intactValue, "shieldInfo")).Items[0]);
         Assert.Equal(new PyReal(0), Field(intactValue, "armorDamage"));
         Assert.Equal(new PyReal(0), Field(intactValue, "hullDamage"));
-        Assert.Equal(PyNone.Instance, await rig.CallAsync(session, "GetLayerDamageValuesByItems", null, request));
+        var freshValue = result.Entries.Single(entry => entry.Key == new PyLong(fresh) || entry.Key == new PyInt(fresh)).Value;
+        Assert.Equal(new PyReal(1), Assert.IsType<PyTuple>(Field(freshValue, "shieldInfo")).Items[0]);
+        Assert.Equal(new PyReal(0), Field(freshValue, "armorDamage"));
+        Assert.Equal(new PyReal(0), Field(freshValue, "hullDamage"));
+        Assert.Empty(Assert.IsType<PyDict>(await rig.CallAsync(session, "GetLayerDamageValuesByItems", null, request)).Entries);
     }
 }

@@ -2,6 +2,7 @@ using Eve.Inventory;
 using Eve.Inventory.Mutation;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services.Dogma;
 using Eve.Ships;
 using Eve.Skills;
 using Eve.Space;
@@ -122,6 +123,40 @@ public class DroneHostTests
     private static string[] Refusals(PyValue answer) =>
         [.. ((PyDict)answer).Entries.SelectMany(e => e.Value is PyList list ? list.Items : [e.Value])
             .Select(v => v is PyTuple { Items: [_, PyDict notify] } ? JsSemantics.StringValue(notify.Entries[0].Value)! : "")];
+
+    [PgFact]
+    public async Task A_controlled_drone_answers_damage_for_the_clients_wire_set_in_space()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig);
+        await LaunchAsync(flying);
+        var dogma = new DogmaIMService(rig.Statics, rig.Ships, () => rig.Now,
+            (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null),
+            space: rig.Space,
+            controlledDroneDamageConditions: rig.Drones.DamageConditionsOf);
+        var bind = Assert.IsType<PyTuple>(await dogma.MachoBindObject(new ServiceCall
+        {
+            Method = "MachoBindObject",
+            Args = [new PyTuple([new PyInt(flying.System), new PyInt(5)]), PyNone.Instance],
+            Session = flying.Session,
+        }));
+        var oid = Assert.IsType<string>(BoundObjects.ExtractName(bind.Items[0]));
+        var request = MarshalCodec.Decode(MarshalCodec.Encode(PyValue.PythonSet([new PyLong(flying.Drone)])));
+
+        var result = Assert.IsType<PyDict>(await dogma.GetLayerDamageValuesByItems(new ServiceCall
+        {
+            Method = "GetLayerDamageValuesByItems",
+            BoundObjectId = oid,
+            Args = [request],
+            Session = flying.Session,
+        }));
+
+        var value = Assert.IsType<PyObject>(Assert.Single(result.Entries).Value);
+        var fields = Assert.IsType<PyDict>(value.Args).Entries.ToDictionary(entry => JsSemantics.StringValue(entry.Key)!, entry => entry.Value);
+        Assert.Equal(new PyReal(1), Assert.IsType<PyTuple>(fields["shieldInfo"]).Items[0]);
+        Assert.Equal(new PyReal(0), fields["armorDamage"]);
+        Assert.Equal(new PyReal(0), fields["hullDamage"]);
+    }
 
     [PgFact]
     public async Task A_drone_leaves_the_bay_the_simulation_is_asked_for_it_and_the_client_is_told()

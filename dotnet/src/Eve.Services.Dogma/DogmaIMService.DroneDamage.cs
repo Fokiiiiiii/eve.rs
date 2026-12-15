@@ -11,14 +11,11 @@ public sealed partial class DogmaIMService
     {
         if (BoundContextOf(call) is null || call.Session.CharacterId is not { } character
             || await ReadSnapshotAsync(call.Session, call.Cancellation) is not { } snapshot)
-            return None;
+            return new PyDict([]);
 
-        // The client passes a Python set, represented on the wire by set.__reduce__.
         var argument = call.Arg(0);
-        if (argument is PyObjectEx { Kind: ObjectExKind.Ex1, Header: PyTuple { Items.Count: 2 } header }
-            && JsSemantics.StringValue(header.Items[0]) == "__builtin__.set"
-            && header.Items[1] is PyTuple { Items.Count: 1 } args)
-            argument = args.Items[0];
+        if (PyValue.PythonSetItems(argument) is { } set)
+            argument = set;
         var ids = argument switch
         {
             PyList list => list.Items.Select(IdOf).OfType<long>().ToArray(),
@@ -26,8 +23,10 @@ public sealed partial class DogmaIMService
             _ => [],
         };
         var drones = await ships.DroneBayConditionsAsync(character, snapshot.Ship.Id, ids, call.Cancellation);
+        if (controlledDroneDamageConditions is { } readControlled)
+            drones = [.. drones, .. readControlled(character, snapshot.Ship.Id, (ulong)call.Session.SessionId, ids)];
         var now = Py.FileTimeFromUnixMs(nowUnixMs());
-        return new PyDict(drones.Select(drone =>
+        return new PyDict(drones.DistinctBy(drone => drone.Drone.Id).Select(drone =>
         {
             var attributes = drone.Attributes;
             var condition = drone.Condition;

@@ -73,7 +73,7 @@ public sealed class SpaceDrones : ISpaceDrones, ISpaceDroneBays, IDisposable
     /// <summary>A drone that is out: the item it is, the ship it belongs to and the pilot to tell.</summary>
     private sealed record Launched(
         long ItemId, int TypeId, long CharacterId, long CorporationId, long AllianceId, long WarFactionId,
-        long ShipId, int SolarSystemId, ulong Controller, ClientSession Pilot, IReadOnlyDictionary<int, double> Attributes);
+        long ShipId, int SolarSystemId, ulong Controller, ClientSession Pilot, IReadOnlyDictionary<int, double> Attributes, ModuleCondition Condition);
 
     private sealed class PendingScoop(Launched drone, ClientSession pilot, long characterId, long shipId, int solarSystemId)
     {
@@ -129,6 +129,19 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         if (_abandoned.TryGetValue(droneId, out var abandoned))
             return (abandoned.CharacterId, abandoned.TypeId, abandoned.SolarSystemId, abandoned.CorporationId, abandoned.AllianceId, abandoned.WarFactionId);
         return null;
+    }
+
+    public IReadOnlyList<DroneBayCondition> DamageConditionsOf(
+        long characterId, long shipId, ulong controller, IReadOnlyCollection<long> droneIds)
+    {
+        var requested = droneIds.ToHashSet();
+        return [.. _launched.Values
+            .Where(drone => requested.Contains(drone.ItemId) && drone.CharacterId == characterId
+                && drone.ShipId == shipId && drone.Controller == controller)
+            .Select(drone => new DroneBayCondition(
+                new Item(drone.ItemId, drone.TypeId, drone.CharacterId, drone.SolarSystemId, CharacterShips.InSpaceFlag, 1, true, null),
+                drone.Condition,
+                drone.Attributes))];
     }
 
     public void Dispose()
@@ -322,7 +335,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 var entry = new Launched(
                     drone.Id, drone.TypeId, characterId,
                     snapshot.Character.CorporationId, snapshot.Character.AllianceId ?? 0, snapshot.Character.FactionId ?? 0,
-                    shipId, system, controller, session, effective);
+                    shipId, system, controller, session, effective,
+                    launch.Condition is { } stored ? stored with { ShieldCharge = 1, Incapacitated = false } : ModuleCondition.Mended);
                 _launched[drone.Id] = entry;
                 launchedNow.Add(launch);
                 results.Add(InventoryWire.Id(drone.Id));

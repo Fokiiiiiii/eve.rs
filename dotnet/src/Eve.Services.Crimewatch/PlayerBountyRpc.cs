@@ -215,7 +215,10 @@ public sealed class PlayerBountyRpc(
     {
         PyInt integer => integer.Value,
         PyLong integer => integer.Value,
-        PyReal real when double.IsFinite(real.Value) && Math.Abs(real.Value) <= (double)MaximumBountyAmount => decimal.Round((decimal)real.Value, 2),
+        PyReal real when !double.IsFinite(real.Value) => 0m,
+        PyReal real when real.Value > (double)MaximumBountyAmount => MaximumBountyAmount + 0.01m,
+        PyReal real when real.Value < -(double)MaximumBountyAmount => 0m,
+        PyReal real => decimal.Round((decimal)real.Value, 2),
         _ => 0m,
     };
 

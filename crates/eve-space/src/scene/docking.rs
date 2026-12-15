@@ -54,6 +54,14 @@ impl Scene {
         if self.pilots.contains_key(&session) {
             return Err(SceneError::AlreadyInSpace(session));
         }
+        let mut out = Vec::new();
+        if self.dormant_since.take().is_some() {
+            out.extend(self.remove_non_drone_npcs(now));
+            for pilot in self.pilots.values_mut() {
+                pilot.settled_at = now;
+            }
+            self.freeze_abandoned_drones(now);
+        }
         let position = Vec3::new(position[0], position[1], position[2]);
         let direction = Vec3::new(direction[0], direction[1], direction[2]);
         let modules = Modules::with_charge(
@@ -67,7 +75,8 @@ impl Scene {
         let mut pilot = Pilot::new(ship, modules, entered, now, now);
         pilot.jumped_in = true;
         self.pilots.insert(session, pilot);
-        Ok(self.announce_arrival(session, now))
+        out.extend(self.announce_arrival(session, now));
+        Ok(out)
     }
 
     /// Puts a ship in space at the anchor of its system, where a game master's relocation brings a pilot (EVE.js `buildSolarSystemSpawnState`): off the
@@ -101,6 +110,25 @@ impl Scene {
     }
 
     pub fn leave(&mut self, session: SessionId, why: Departure, now: i64) -> Option<Vec<Out>> {
+        self.leave_inner(session, why, now, true)
+    }
+
+    pub(crate) fn leave_without_scene_cleanup(
+        &mut self,
+        session: SessionId,
+        why: Departure,
+        now: i64,
+    ) -> Option<Vec<Out>> {
+        self.leave_inner(session, why, now, false)
+    }
+
+    fn leave_inner(
+        &mut self,
+        session: SessionId,
+        why: Departure,
+        now: i64,
+        clean_kept_scene: bool,
+    ) -> Option<Vec<Out>> {
         let leaves_hull = matches!(why, Departure::Ejected | Departure::Boarded | Departure::CombatLogoff);
         let mut out = self.clear_tether_policy(session, now);
         if let Some(structure_id) = self.controlled_structure_id(session) {
@@ -195,7 +223,31 @@ impl Scene {
 
         self.remove_pending_crime_events(ship_id);
         out.extend(self.announce_departure(session, ship_id, now));
+        if clean_kept_scene && self.kept_only_for_abandoned_drones() {
+            self.dormant_since = Some(now);
+            self.freeze_abandoned_drones(now);
+            out.extend(self.remove_non_drone_npcs(now));
+        }
         Some(out)
+    }
+
+    pub(super) fn freeze_abandoned_drones(&mut self, now: i64) {
+        let sessions: Vec<_> = self
+            .drones
+            .keys()
+            .copied()
+            .filter(|session| self.controller_of_drone(*session) == Some(0))
+            .collect();
+        for session in sessions {
+            if let Some(pilot) = self.pilots.get_mut(&session) {
+                pilot.settled_at = now;
+                pilot.ship.velocity = Vec3::new(0.0, 0.0, 0.0);
+                pilot.ship.speed_fraction = 0.0;
+                pilot.ship.course = Course::Stop;
+                pilot.flight = None;
+                pilot.jump = None;
+            }
+        }
     }
 
     pub(super) fn dock(&mut self, session: SessionId, station_id: i64, now: i64) -> Vec<Out> {

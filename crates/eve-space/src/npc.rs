@@ -349,11 +349,35 @@ impl Scene {
             return None;
         }
         let entity_id = self.pilots.get(&session)?.ship.spec.ship_id;
-        let mut out = self.leave(session, crate::scene::Departure::Docked, now)?;
+        let mut out = self.leave_without_scene_cleanup(session, crate::scene::Departure::Docked, now)?;
         if let Some(removed) = self.remove_sim_damageable_entity(entity_id) {
             out.push(removed);
         }
         Some(out)
+    }
+
+    /// Removes non-drone NPCs from a public scene kept solely for abandoned player drones.
+    pub(crate) fn remove_non_drone_npcs(&mut self, now: i64) -> Vec<Out> {
+        let sessions: Vec<_> = self
+            .npc_sessions()
+            .into_iter()
+            .filter(|session| {
+                self.pilots
+                    .get(session)
+                    .is_some_and(|pilot| pilot.ship.npc.as_ref().is_some_and(|npc| npc.drone.is_none()))
+            })
+            .collect();
+        if sessions.is_empty() {
+            return Vec::new();
+        }
+
+        self.empire_sentries_populated = false;
+        self.pochven = crate::pochven_population::Population::default();
+        let mut out = Vec::new();
+        for session in sessions {
+            out.extend(self.remove_npc(session, now).unwrap_or_default());
+        }
+        out
     }
 }
 

@@ -751,6 +751,16 @@ impl Scene {
     }
 
     pub fn poll(&mut self, now: i64) -> Vec<Out> {
+        if self.kept_only_for_abandoned_drones() {
+            // Forget NPC schedules, but still apply single-shot object deadlines without advancing scene time.
+            self.dormant_since.get_or_insert(now);
+            let mut told = self.remove_non_drone_npcs(now);
+            self.freeze_abandoned_drones(now);
+            told.extend(self.advance_deployables(now));
+            told.extend(self.expire_wrecks(now));
+            return self.with_backlog(told);
+        }
+
         let mut laps = PollLaps::start();
         self.settle_all(now);
         self.prune_pending_crime_events(now);

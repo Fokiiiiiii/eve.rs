@@ -109,4 +109,7 @@ public interface ISpaceDroneBays
 
     /// <summary>Orders an owned, scene-controlled drone to return; the simulation's scoop event performs the database move and notifications.</summary>
     Task<long?> AddAsync(ClientSession session, long itemId, long sourceId, long destinationId, int destinationFlag, long? quantity, CancellationToken cancellationToken);
+
+    /// <summary>Whether a drone row in this ship's bay is still waiting for its simulation ball to be removed.</summary>
+    bool IsScoopPending(long droneId) => false;
 }

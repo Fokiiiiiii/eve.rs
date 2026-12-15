@@ -859,6 +859,18 @@ public sealed class PgItemStore
         return list;
     }
 
+    /// <summary>Reads items in a flag, used to settle player space items after their simulation scenes are lost.</summary>
+    public async Task<IReadOnlyList<Item>> InFlagAsync(int flag, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.items WHERE flag = $1 ORDER BY owner_id, location_id, id");
+        command.Parameters.Add(new NpgsqlParameter { Value = flag });
+        var list = new List<Item>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            list.Add(Read(reader));
+        return list;
+    }
+
     /// <summary>Locks all items in an owner's location in deterministic order for a cross-domain snapshot.</summary>
     public async Task<IReadOnlyList<Item>> LockAllInLocationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long locationId, long ownerId, CancellationToken cancellationToken = default)
     {

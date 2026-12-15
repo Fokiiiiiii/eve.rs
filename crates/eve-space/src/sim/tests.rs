@@ -924,6 +924,66 @@ fn aggression_settings_update_the_current_controller_and_acknowledge_without_dro
 }
 
 #[test]
+fn finishing_a_scoop_acknowledges_only_after_the_drone_left_the_scene() {
+    let mut sim = sim();
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    let drone_id = 9_988_400_003_716;
+    let mut drone = spec();
+    drone.ship_id = drone_id;
+    drone.character_id = 0;
+    drone.type_id = 2_454;
+    drone.category_id = 18;
+    let flight = DroneFlight {
+        weapon: None,
+        graphic_id: 0,
+        orbit_distance: 700.0,
+        attack_range: 2_500.0,
+        cruise_fraction: 0.25,
+        work: crate::drones::DroneWorkProfile::default(),
+        effect: None,
+    };
+    sim.scenes
+        .get_mut(&SceneKey::solar_system(SYSTEM))
+        .unwrap()
+        .launch_drone(SESSION, drone, flight, NOON)
+        .unwrap();
+
+    for (command, target_id, now) in [(4, 0, NOON + 1), (10, 0, NOON + 2)] {
+        sim.handle(
+            Message::DroneCommand {
+                session_id: SESSION,
+                command,
+                target_id,
+                drone_ids: [drone_id].into(),
+                control_range: 20_000.0,
+            },
+            now,
+        )
+        .unwrap();
+    }
+    assert!(sim.scenes[&SceneKey::solar_system(SYSTEM)].session_of(drone_id).is_some());
+
+    let finished = sim
+        .handle(
+            Message::DroneCommand {
+                session_id: SESSION,
+                command: 11,
+                target_id: 1,
+                drone_ids: [drone_id].into(),
+                control_range: 0.0,
+            },
+            NOON + 3,
+        )
+        .unwrap();
+
+    assert!(finished.iter().any(|message| matches!(
+        message,
+        Message::DroneResults { session_id, command: 11, .. } if *session_id == SESSION
+    )));
+    assert!(sim.scenes[&SceneKey::solar_system(SYSTEM)].session_of(drone_id).is_none());
+}
+
+#[test]
 fn visible_ship_query_uses_the_bound_ballpark_and_checks_the_observer() {
     let mut sim = sim();
     let scene = SceneKey::solar_system(SYSTEM);

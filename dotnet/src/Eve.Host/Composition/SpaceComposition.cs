@@ -164,6 +164,8 @@ internal sealed partial class CharacterServicesComposition
         RegisterDynamicBountyJobs();
         await LoadCustomsPenaltyAsync();
         LoadPlayerBounties();
+        // A new simulation session starts without drone balls; settle persisted in-space drone rows before sessions can enter it.
+        await ships.RecoverStrandedDronesAfterSimulationLossAsync();
         sim = null;
         spaceSessions = null;
         spaceContainers = null;

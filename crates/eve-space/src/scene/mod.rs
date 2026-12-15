@@ -992,6 +992,8 @@ pub struct Scene {
     pub(crate) drone_threats: BTreeMap<SessionId, Vec<(i64, i64)>>,
     /// Whether the static Empire sentries for this scene have been placed.
     pub(crate) empire_sentries_populated: bool,
+    /// The time at which a drone-only scene became dormant; older pilot movement is rebased on its next entry.
+    pub(crate) dormant_since: Option<i64>,
     /// The trees of the NPCs (`crate::brains`).
     pub(crate) brains: Option<crate::brains::Brains>,
     /// The wrecks in the scene, by item id (`crate::wreck`).
@@ -1104,6 +1106,7 @@ impl Scene {
             drones: BTreeMap::new(),
             drone_threats: BTreeMap::new(),
             empire_sentries_populated: false,
+            dormant_since: None,
             brains: None,
             wrecks: BTreeMap::new(),
             abyssal_traces: BTreeMap::new(),
@@ -1285,8 +1288,12 @@ impl Scene {
         &self.system
     }
 
-    /// Whether no player or persistent structure state keeps this scene; NPCs alone do not.
-    pub fn is_empty(&self) -> bool {
+    fn has_abandoned_drone(&self) -> bool {
+        self.drones.keys().any(|session| self.controller_of_drone(*session) == Some(0))
+    }
+
+    /// Whether no player or persistent scene state keeps this scene; NPCs alone do not.
+    fn is_empty_without_abandoned_drones(&self) -> bool {
         // a scene with a wormhole end in it is kept: the host placed the end for a ship that is coming (the poll drops empty scenes)
         self.abyssal.is_none()
             && self.widowed.is_empty()
@@ -1305,6 +1312,15 @@ impl Scene {
             && !self.deployables.values().any(|deployable| {
                 matches!(deployable.role, crate::deployable::Role::ForceField { .. } | crate::deployable::Role::ControlTower { .. })
             })
+    }
+
+    /// Whether only let-go player drones keep this scene available.
+    pub(crate) fn kept_only_for_abandoned_drones(&self) -> bool {
+        self.has_abandoned_drone() && self.is_empty_without_abandoned_drones()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.has_abandoned_drone() && self.is_empty_without_abandoned_drones()
     }
 
     /// The wreck with this item id, if it is in the scene.

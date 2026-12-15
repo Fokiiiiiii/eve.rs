@@ -528,6 +528,8 @@ public sealed partial class InvBrokerService(
             && (space is null || await space.OpenAsync(session, container.Id, cancellationToken) is null))
             return [];
         var contents = await items.InContainerAsync(context.ItemId, cancellationToken);
+        if (context.Kind == Kind.Ship && space?.IsInSpace(session) == true && droneBays is not null)
+            contents = contents.Where(item => item.Flag != CharacterShips.DroneBayFlag || !droneBays.IsScoopPending(item.Id)).ToArray();
         if (container.CustomInfo == "analysis_beacon_wreck")
             return await RowsAsync(contents, cancellationToken);
         if (container.CustomInfo?.StartsWith("analysis_beacon_loot:", StringComparison.Ordinal) == true)

@@ -359,6 +359,12 @@ impl Scene {
         self.drones.get(&session).is_some_and(|ai| matches!(ai.task, Task::AwaitingScoop { .. }))
     }
 
+    pub(crate) fn scoop_pending_for(&self, session: SessionId, controller: SessionId) -> bool {
+        self.drones.get(&session).is_some_and(
+            |ai| matches!(ai.task, Task::AwaitingScoop { controller: pending } if pending == controller),
+        )
+    }
+
     pub(crate) fn finish_scoop(
         &mut self,
         controller: SessionId,

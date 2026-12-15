@@ -194,7 +194,14 @@ public sealed partial class CharacterShips
     /// The drones a ship left in space when the simulation was lost are taken into the drone bay of the ship that was recovered (what the bay has no room for stays where it is: it is the
     /// character's, in the solar system). Returns how many went back.
     /// </summary>
-    private async Task<int> RecoverDronesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, int solarSystemId, long shipId, CancellationToken cancellationToken)
+    private async Task<int> RecoverDronesAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        long characterId,
+        int solarSystemId,
+        long shipId,
+        CancellationToken cancellationToken,
+        ICollection<ItemChanged>? changes = null)
     {
         var strays = (await items.InLocationAsync(solarSystemId, characterId, cancellationToken)).Where(i => i.Flag == InSpaceFlag && i.Id != shipId && i.Singleton).ToList();
         if (strays.Count == 0)
@@ -219,10 +226,63 @@ public sealed partial class CharacterShips
                 continue;
 
             await items.MoveAsync(connection, transaction, drone.Id, shipId, DroneBayFlag, cancellationToken);
+            changes?.Add(new ItemChanged(drone with { LocationId = shipId, Flag = DroneBayFlag }, drone.LocationId, drone.Flag, drone.Quantity));
             room = room with { Used = room.Used + required };
             returned++;
         }
         return returned;
+    }
+
+    /// <summary>Returns drone items left in space when the simulation lost its scenes to their owners' station hangars.</summary>
+    public async Task<IReadOnlyList<ItemChanged>> RecoverStrandedDronesAfterSimulationLossAsync(CancellationToken cancellationToken = default)
+    {
+        var inSpace = await items.InFlagAsync(InSpaceFlag, cancellationToken).ConfigureAwait(false);
+        if (inSpace.Count == 0)
+            return [];
+
+        await statics.EnsureTypesAsync(inSpace.Select(item => item.TypeId), cancellationToken).ConfigureAwait(false);
+        var drones = inSpace.Where(item => statics.Type(item.TypeId)?.CategoryId == DroneCategory).ToArray();
+        if (drones.Length == 0)
+            return [];
+
+        var changes = new List<ItemChanged>();
+        foreach (var owner in drones.GroupBy(item => item.OwnerId).OrderBy(group => group.Key))
+        {
+            await using var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await LockAsync(connection, transaction, owner.Key, cancellationToken).ConfigureAwait(false);
+            if (await characters.LockAndGetAsync(connection, transaction, owner.Key, cancellationToken).ConfigureAwait(false) is not { } character)
+                continue;
+            var hangar = character.StationId > 0 ? character.StationId : character.HomeStationId;
+            if (hangar <= 0)
+                continue;
+
+            var bayChanges = new List<ItemChanged>();
+            if (character.ShipId is { } activeShipId
+                && await items.LockAndGetAsync(connection, transaction, activeShipId, cancellationToken).ConfigureAwait(false) is { } activeShip
+                && activeShip.OwnerId == owner.Key && activeShip.Flag == InSpaceFlag
+                && activeShip.LocationId is > 0 and <= int.MaxValue)
+            {
+                await RecoverDronesAsync(connection, transaction, owner.Key, (int)activeShip.LocationId, activeShip.Id,
+                    cancellationToken, bayChanges).ConfigureAwait(false);
+                changes.AddRange(bayChanges);
+            }
+            var recoveredToBay = bayChanges.Select(change => change.After.Id).ToHashSet();
+            foreach (var candidate in owner)
+            {
+                if (recoveredToBay.Contains(candidate.Id))
+                    continue;
+                if (await items.LockAndGetAsync(connection, transaction, candidate.Id, cancellationToken).ConfigureAwait(false) is not { } item
+                    || item.OwnerId != owner.Key || item.LocationId != candidate.LocationId || item.Flag != InSpaceFlag
+                    || statics.Type(item.TypeId)?.CategoryId != DroneCategory)
+                    continue;
+
+                await items.MoveAsync(connection, transaction, item.Id, hangar, ItemFlags.Hangar, cancellationToken).ConfigureAwait(false);
+                changes.Add(new ItemChanged(item with { LocationId = hangar, Flag = ItemFlags.Hangar }, item.LocationId, item.Flag, item.Quantity));
+            }
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        return changes.AsReadOnly();
     }
 
     /// <summary>The in-space <c>invbroker.GetCapacity(87)</c> answer: the active ship's drone capacity and the volume physically in its bay.</summary>

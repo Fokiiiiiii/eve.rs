@@ -896,6 +896,189 @@ fn the_drones_of_a_pilot_that_leaves_are_let_go_and_the_host_is_told_of_each() {
 }
 
 #[test]
+fn an_abandoned_drone_keeps_its_scene_until_it_is_scooped_after_a_returning_pilot_reconnects() {
+    let (mut scene, _, _) = launched();
+    let released = scene.leave(PLAYER, Departure::Docked, LATER + SECOND).unwrap();
+    assert!(
+        released
+            .iter()
+            .any(|out| matches!(out, Out::DroneReleased { drone_id, .. } if *drone_id == DRONE_SHIP))
+    );
+    assert!(!scene.is_empty());
+
+    let drone_session = scene.session_of(DRONE_SHIP).unwrap();
+    let drone_position = scene.pilots[&drone_session].ship.position;
+    assert!(
+        scene.poll(LATER + 2 * SECOND).is_empty(),
+        "an abandoned drone scene does not tick NPCs or world work"
+    );
+    assert_eq!(scene.session_of(DRONE_SHIP), Some(drone_session));
+
+    let owner_character_id =
+        scene.pilots[&drone_session].ship.npc.as_ref().unwrap().drone.as_ref().unwrap().owner_character_id;
+    let returning_session = PLAYER + 10;
+    let mut returning_ship = crate::scene::tests::spec();
+    returning_ship.ship_id += 10;
+    returning_ship.character_id = owner_character_id;
+    scene
+        .enter_in_space(
+            returning_session,
+            returning_ship,
+            [drone_position.x, drone_position.y, drone_position.z],
+            [0.0, 0.0, 1.0],
+            LATER + 3 * SECOND,
+        )
+        .unwrap();
+    let reconnected =
+        scene.drone_command(returning_session, &[DRONE_SHIP], DroneCommand::Reconnect, LATER + 3 * SECOND);
+    assert_eq!(result_of(&reconnected), [(DRONE_SHIP, None)]);
+    assert_eq!(scene.controller_of_drone(drone_session), Some(returning_session));
+
+    let abandoned =
+        scene.drone_command(returning_session, &[DRONE_SHIP], DroneCommand::Abandon, LATER + 4 * SECOND);
+    assert!(
+        abandoned
+            .iter()
+            .any(|out| matches!(out, Out::DroneReleased { drone_id, .. } if *drone_id == DRONE_SHIP))
+    );
+    scene.leave(returning_session, Departure::Docked, LATER + 4 * SECOND).unwrap();
+
+    let scooper_session = returning_session + 1;
+    let mut scooper = crate::scene::tests::spec();
+    scooper.ship_id = DRONE_SHIP + 1;
+    scooper.character_id += 1;
+    scene
+        .enter_in_space(
+            scooper_session,
+            scooper,
+            [drone_position.x, drone_position.y, drone_position.z],
+            [0.0, 0.0, 1.0],
+            LATER + 5 * SECOND,
+        )
+        .unwrap();
+    scene.bind(scooper_session, LATER + 5 * SECOND);
+    let scooped =
+        scene.drone_command(scooper_session, &[DRONE_SHIP], DroneCommand::Scoop, LATER + 5 * SECOND);
+    assert_eq!(result_of(&scooped), [(DRONE_SHIP, None)]);
+    let removed = scene.finish_scoop(scooper_session, drone_session, true, LATER + 5 * SECOND);
+    assert!(names_of(&removed).contains(&"RemoveBalls".to_string()));
+    assert!(scene.session_of(DRONE_SHIP).is_none());
+    scene.leave(scooper_session, Departure::Docked, LATER + 6 * SECOND).unwrap();
+    assert!(scene.is_empty(), "the scene unloads once the last abandoned drone is gone");
+}
+
+#[test]
+fn npc_sessions_alone_do_not_keep_a_scene_loaded() {
+    let mut scene = scene_with_a_player();
+    let place = place_near(&mut scene, 20_000.0);
+    let (rat, _) = scene.spawn_npc(rat_spec(), rat_identity(0.0), place, LATER);
+    scene.leave(PLAYER, Departure::Docked, LATER + SECOND).unwrap();
+
+    assert!(scene.npc_sessions().contains(&rat));
+    assert!(scene.is_empty());
+}
+
+#[test]
+fn a_kept_drone_scene_resumes_after_six_hours_without_moving_the_drone_or_duplicating_sentries() {
+    let mut system = (*crate::scene::tests::system()).clone();
+    system.security = 0.9;
+    let mut scene = Scene::new(std::sync::Arc::new(system));
+    scene.undock(PLAYER, crate::scene::tests::spec(), crate::scene::tests::STATION, LATER).unwrap();
+    scene.poll(LATER);
+    let sentries = scene.npc_sessions().len();
+    assert!(sentries > 0, "the test system starts with its static sentries");
+
+    let flight = DroneFlight {
+        weapon: None,
+        graphic_id: 1_099,
+        orbit_distance: 700.0,
+        attack_range: 2_800.0,
+        cruise_fraction: 0.25,
+        work: DroneWorkProfile::default(),
+        effect: None,
+    };
+    let (drone_session, _) = scene.launch_drone(PLAYER, hobgoblin(), flight, LATER + SECOND).unwrap();
+    let drone_position = scene.pilots[&drone_session].ship.position;
+    let owner_character_id =
+        scene.pilots[&drone_session].ship.npc.as_ref().unwrap().drone.as_ref().unwrap().owner_character_id;
+    scene.leave(PLAYER, Departure::Docked, LATER + 2 * SECOND).unwrap();
+    assert_eq!(
+        scene.npc_sessions(),
+        [drone_session],
+        "other NPCs unload while the drone keeps the public scene"
+    );
+
+    let returned_at = LATER + 6 * 60 * 60 * SECOND;
+    let wreck_id = DRONE_SHIP + 1;
+    let container_id = DRONE_SHIP + 2;
+    let expired = |id, group_id| crate::wreck::Wreck {
+        id,
+        group_id,
+        kind: crate::wreck::WreckKind {
+            type_id: 123,
+            name: "Expired space item".to_string(),
+            graphic_id: None,
+        },
+        position: drone_position,
+        direction: eve_destiny::Vec3::new(1.0, 0.0, 0.0),
+        radius: 1.0,
+        owner_id: 0,
+        corporation_id: 0,
+        alliance_id: 0,
+        war_faction_id: 0,
+        rights: crate::wreck::LootRights::default(),
+        abandoned: true,
+        launcher_id: 0,
+        is_empty: true,
+        rights_known: false,
+        expires_at: returned_at,
+        pull: None,
+        velocity: eve_destiny::Vec3::new(0.0, 0.0, 0.0),
+    };
+    scene.place_wreck(expired(wreck_id, crate::wreck::WRECK_GROUP), LATER + 2 * SECOND);
+    scene.place_wreck(expired(container_id, crate::wreck::CONTAINER_GROUP), LATER + 2 * SECOND);
+    scene.poll(returned_at);
+    assert_eq!(scene.pilots[&drone_session].ship.position, drone_position);
+    assert!(scene.wreck(wreck_id).is_none(), "expired wrecks are removed while no pilot is present");
+    assert!(scene.wreck(container_id).is_none(), "expired containers are removed while no pilot is present");
+    let host_container_id = DRONE_SHIP + 3;
+    let mut host_container = expired(host_container_id, crate::wreck::CONTAINER_GROUP);
+    host_container.expires_at = i64::MAX;
+    scene.place_wreck(host_container, returned_at);
+    scene.remove_wreck(host_container_id, 0, returned_at);
+    assert!(
+        scene.wreck(host_container_id).is_none(),
+        "a Host removal also clears a container in a kept scene"
+    );
+
+    let mut returning_ship = crate::scene::tests::spec();
+    returning_ship.ship_id += 10;
+    returning_ship.character_id = owner_character_id;
+    returning_ship.owner_id = owner_character_id;
+    scene
+        .enter_in_space(
+            PLAYER + 10,
+            returning_ship,
+            [drone_position.x, drone_position.y, drone_position.z],
+            [0.0, 0.0, 1.0],
+            returned_at,
+        )
+        .unwrap();
+    scene.bind(PLAYER + 10, returned_at);
+    scene.poll(returned_at);
+
+    assert_eq!(scene.pilots[&drone_session].ship.position, drone_position);
+    assert_eq!(
+        scene.npc_sessions().len(),
+        sentries + 1,
+        "static sentries repopulate once alongside the drone"
+    );
+    let reconnected = scene.drone_command(PLAYER + 10, &[DRONE_SHIP], DroneCommand::Reconnect, returned_at);
+    assert_eq!(result_of(&reconnected), [(DRONE_SHIP, None)]);
+    assert_eq!(scene.controller_of_drone(drone_session), Some(PLAYER + 10));
+}
+
+#[test]
 fn a_pilot_that_logs_off_has_the_drones_near_its_ship_scooped_and_the_others_let_go() {
     let (mut scene, _, _) = launched();
     let mut far = hobgoblin();

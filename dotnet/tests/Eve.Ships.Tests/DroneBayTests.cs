@@ -123,4 +123,49 @@ public class DroneBayTests
         }
     }
 
+    [PgFact]
+    public async Task Simulation_loss_returns_a_database_only_drone_to_a_docked_owners_hangar()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (character, _) = await WithDronesAsync(rig, quantity: 1);
+        const int system = 30000142;
+        var stranded = await rig.GiveAsync(character.CharacterId, Hobgoblin, location: system, flag: CharacterShips.InSpaceFlag);
+
+        var changes = await rig.Ships.RecoverStrandedDronesAfterSimulationLossAsync();
+
+        var change = Assert.Single(changes);
+        Assert.Equal(stranded, change.After.Id);
+        Assert.Equal((character.CharacterId, Rig.Station, ItemFlags.Hangar),
+            (change.After.OwnerId, change.After.LocationId, change.After.Flag));
+        var stored = Assert.IsType<Item>(await rig.Items.GetAsync(stranded));
+        Assert.Equal((character.CharacterId, Rig.Station, ItemFlags.Hangar), (stored.OwnerId, stored.LocationId, stored.Flag));
+    }
+
+    [PgFact]
+    public async Task Simulation_loss_fills_the_active_same_system_drone_bay_before_sending_overflow_to_the_hangar()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (character, stack) = await WithDronesAsync(rig, quantity: 99_999);
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(
+            character.CharacterId, stack, Rig.Station, character.ShipId, CharacterShips.DroneBayFlag, null));
+        var undocked = Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(character.CharacterId)).Moved);
+        var system = undocked.Character.SolarSystemId;
+        var first = await rig.GiveAsync(character.CharacterId, Hobgoblin, location: system, flag: CharacterShips.InSpaceFlag);
+        var overflow = await rig.GiveAsync(character.CharacterId, Hobgoblin, location: system, flag: CharacterShips.InSpaceFlag);
+
+        var changes = await rig.Ships.RecoverStrandedDronesAfterSimulationLossAsync();
+
+        Assert.Equal(2, changes.Count);
+        Assert.Equal((first, character.ShipId, CharacterShips.DroneBayFlag, system, CharacterShips.InSpaceFlag),
+            (changes[0].After.Id, changes[0].After.LocationId, changes[0].After.Flag,
+                changes[0].PreviousLocationId, changes[0].PreviousFlag));
+        Assert.Equal((overflow, Rig.Station, ItemFlags.Hangar, system, CharacterShips.InSpaceFlag),
+            (changes[1].After.Id, changes[1].After.LocationId, changes[1].After.Flag,
+                changes[1].PreviousLocationId, changes[1].PreviousFlag));
+        Assert.Equal((character.CharacterId, character.ShipId, CharacterShips.DroneBayFlag),
+            ((await rig.Items.GetAsync(first))!.OwnerId, (await rig.Items.GetAsync(first))!.LocationId, (await rig.Items.GetAsync(first))!.Flag));
+        Assert.Equal((character.CharacterId, Rig.Station, ItemFlags.Hangar),
+            ((await rig.Items.GetAsync(overflow))!.OwnerId, (await rig.Items.GetAsync(overflow))!.LocationId, (await rig.Items.GetAsync(overflow))!.Flag));
+    }
+
 }

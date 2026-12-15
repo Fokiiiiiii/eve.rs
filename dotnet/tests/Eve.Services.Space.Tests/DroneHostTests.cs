@@ -275,6 +275,9 @@ public class DroneHostTests
         var reconnect = rig.Sim.Heard.OfType<SimDroneCommand>().Last(command => command.Command == SimDroneCommands.Reconnect);
         Assert.Equal((ulong)flying.Session.SessionId, reconnect.SessionId);
         Assert.Equal([flying.Drone], reconnect.DroneIds);
+        var stillInSpace = Assert.IsType<Item>(await rig.Items.GetAsync(flying.Drone));
+        Assert.Equal((flying.Character, flying.System, CharacterShips.InSpaceFlag), (stillInSpace.OwnerId, stillInSpace.LocationId, stillInSpace.Flag));
+        Assert.DoesNotContain(await rig.Items.InContainerAsync(flying.Session.GetInt("shipid")!.Value), item => item.Id == flying.Drone);
 
         await rig.Drones.CommandAsync(flying.Session, SimDroneCommands.ReturnHome, flying.Session.GetInt("shipid")!.Value, [flying.Drone], CancellationToken.None);
         Assert.Contains(rig.Sim.Heard.OfType<SimDroneCommand>(), command => command.Command == SimDroneCommands.ReturnHome && command.DroneIds.Contains(flying.Drone));
@@ -320,6 +323,46 @@ public class DroneHostTests
         var reconnectOrder = Assert.Single(rig.Sim.Heard.OfType<SimDroneCommand>(), command => command.Command == SimDroneCommands.Reconnect);
         Assert.Equal(((ulong)flying.Session.SessionId, 0L, flying.Drone),
             (reconnectOrder.SessionId, reconnectOrder.TargetId, Assert.Single(reconnectOrder.DroneIds)));
+    }
+
+    [PgFact]
+    public async Task A_lost_simulation_returns_untracked_space_drones_to_a_docked_owners_hangar()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig);
+        await LaunchAsync(flying);
+        rig.Sim.Say(new SimDroneReleased((ulong)flying.Session.SessionId, flying.Drone, [0, 0, 0]));
+        await rig.Ships.DockAsync(flying.Character, Rig.Station);
+
+        long stranded;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            stranded = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(Hobgoblin, flying.Character, flying.System, CharacterShips.InSpaceFlag, 1, true));
+            await transaction.CommitAsync();
+        }
+
+        Events.Of(flying.Session);
+        rig.Sim.LoseLink();
+
+        await Rig.UntilAsync(() =>
+        {
+            var recovered = rig.Items.GetAsync(flying.Drone).GetAwaiter().GetResult();
+            var oldStray = rig.Items.GetAsync(stranded).GetAwaiter().GetResult();
+            return recovered is { LocationId: Rig.Station, Flag: ItemFlags.Hangar }
+                && oldStray is { OwnerId: var owner, LocationId: Rig.Station, Flag: ItemFlags.Hangar }
+                && owner == flying.Character;
+        });
+        var returned = Assert.IsType<Item>(await rig.Items.GetAsync(flying.Drone));
+        Assert.Equal((flying.Character, Rig.Station, ItemFlags.Hangar), (returned.OwnerId, returned.LocationId, returned.Flag));
+        var recovered = Assert.IsType<Item>(await rig.Items.GetAsync(stranded));
+        Assert.Equal((Hobgoblin, flying.Character, Rig.Station, ItemFlags.Hangar),
+            (recovered.TypeId, recovered.OwnerId, recovered.LocationId, recovered.Flag));
+        Assert.Null(rig.Drones.DamageOwnerOf(flying.Drone));
+        Assert.Null(rig.Drones.DamageOwnerOf(stranded));
+        Assert.Contains(Events.Of(flying.Session, clear: false), notice => notice.Name == "OnItemChange"
+            && notice.Args[0] is PyPackedRow row && Events.Number(row.Values[0]) == flying.Drone);
     }
 
     [PgFact]
@@ -433,6 +476,57 @@ public class DroneHostTests
         var refusal = Assert.IsType<PyTuple>(Assert.Single(retry.Entries).Value);
         Assert.Equal(new PyStr("CustomNotify"), refusal.Items[0]);
         Assert.Equal(new PyStr("That drone is not in local space."), Assert.Single(Assert.IsType<PyDict>(refusal.Items[1]).Entries).Value);
+    }
+
+    [PgFact]
+    public async Task A_scooped_drone_stays_hidden_from_the_bay_until_the_simulation_finishes_the_scoop()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var owner = await FlyingWithADroneAsync(rig, characterName: "Drone Owner", sessionId: 1);
+        var scooper = await FlyingWithADroneAsync(rig, characterName: "Drone Scooper", sessionId: 2);
+        await LaunchAsync(owner);
+        await rig.Drones.CommandAsync(owner.Session, SimDroneCommands.Abandon, 0, [owner.Drone], CancellationToken.None);
+        rig.Sim.Say(new SimDroneReleased((ulong)owner.Session.SessionId, owner.Drone, [0, 0, 0]));
+
+        var finishStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Sim.DroneFinishScoopAdmission = async token =>
+        {
+            finishStarted.TrySetResult();
+            await allowFinish.Task.WaitAsync(token);
+        };
+        rig.Sim.DroneAnswer = (sessionId, command, _, droneIds) =>
+        {
+            if (command == SimDroneCommands.Scoop)
+                rig.Sim.Say(new SimDroneScooped(sessionId, Assert.Single(droneIds), SimCondition.Full));
+            return new CommandReply(true, 0, null) { Drones = [.. droneIds.Select(id => new SimDroneResult(id, ""))] };
+        };
+
+        var inventory = await rig.BindInventoryShipInSpaceAsync(scooper.Session);
+        Events.Of(scooper.Session);
+        var scoop = rig.ShipCallAsync(scooper.Session, "ScoopDrone", scooper.Ship, new PyList([InventoryWire.Id(owner.Drone)]));
+        try
+        {
+            await finishStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(CharacterShips.DroneBayFlag, (await rig.Items.GetAsync(owner.Drone))!.Flag);
+            var pendingItems = Assert.IsType<PyList>(await rig.InventoryCallAsync(
+                scooper.Session, "GetItems", inventory, [new PyList([InventoryWire.Id(owner.Drone)])]));
+            Assert.Empty(pendingItems.Items);
+            Assert.DoesNotContain(Events.Of(scooper.Session, clear: false), notice => notice.Name == "OnItemChange");
+
+            allowFinish.TrySetResult();
+            Assert.Empty(Assert.IsType<PyDict>(await scoop.WaitAsync(TimeSpan.FromSeconds(5))).Entries);
+            var visibleItems = Assert.IsType<PyList>(await rig.InventoryCallAsync(
+                scooper.Session, "GetItems", inventory, [new PyList([InventoryWire.Id(owner.Drone)])]));
+            var visible = Assert.IsType<PyPackedRow>(Assert.Single(visibleItems.Items));
+            Assert.Equal(owner.Drone, Events.Number(visible.Values[0]));
+            Assert.Contains(rig.Sim.Heard.OfType<SimDroneCommand>(), order =>
+                order.Command == SimDroneCommands.FinishScoop && order.DroneIds.Contains(owner.Drone));
+        }
+        finally
+        {
+            allowFinish.TrySetResult();
+        }
     }
 
     [PgFact]
@@ -789,6 +883,7 @@ public class DroneHostTests
         allowCommit.SetResult();
         await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimDroneCommand>().Any(order => order.Command == SimDroneCommands.FinishScoop));
         Assert.Equal(2, attempts);
+        await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false).Count(BayNotice) == 2);
         Assert.Equal(2, Events.Of(flying.Session, clear: false).Count(BayNotice));
         await Rig.UntilAsync(() => rig.Items.GetAsync(flying.Drone).GetAwaiter().GetResult() is { Flag: CharacterShips.DroneBayFlag });
         var back = (await rig.Items.GetAsync(flying.Drone))!;

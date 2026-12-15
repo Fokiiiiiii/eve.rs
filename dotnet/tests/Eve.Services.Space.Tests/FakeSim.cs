@@ -11,6 +11,7 @@ internal sealed class FakeSim : ISimulation
 
     public bool FailNextSlimField { get; set; }
     public Func<CancellationToken, Task>? TetherAdmission { get; set; }
+    public Func<CancellationToken, Task>? DroneFinishScoopAdmission { get; set; }
 
     public TaskCompletionSource? PublicMoveStarted { get; set; }
     public TaskCompletionSource? PublicMoveRelease { get; set; }
@@ -232,15 +233,18 @@ internal sealed class FakeSim : ISimulation
     /// <summary>What an order to drones is answered with: every drone takes it, unless the test says otherwise.</summary>
     public Func<ulong, byte, long, IReadOnlyList<long>, CommandReply>? DroneAnswer { get; set; }
 
-    public Task<CommandReply> DroneCommandAsync(ulong sessionId, byte command, long targetId, IReadOnlyList<long> droneIds, double controlRange, CancellationToken cancellationToken = default)
+    public async Task<CommandReply> DroneCommandAsync(ulong sessionId, byte command, long targetId, IReadOnlyList<long> droneIds, double controlRange, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!IsConnected)
         {
             throw new SimUnavailableException("the simulation is not running");
         }
         Heard.Enqueue(new SimDroneCommand(sessionId, command, targetId, droneIds, controlRange));
-        return Task.FromResult(DroneAnswer?.Invoke(sessionId, command, targetId, droneIds)
-            ?? new CommandReply(true, 0, null) { Drones = [.. droneIds.Select(id => new SimDroneResult(id, ""))] });
+        if (command == SimDroneCommands.FinishScoop && DroneFinishScoopAdmission is { } finishScoop)
+            await finishScoop(cancellationToken);
+        return DroneAnswer?.Invoke(sessionId, command, targetId, droneIds)
+            ?? new CommandReply(true, 0, null) { Drones = [.. droneIds.Select(id => new SimDroneResult(id, ""))] };
     }
 
     /// <summary>What a launched fighter squadron is answered with: the session it is known by, or a reason.</summary>

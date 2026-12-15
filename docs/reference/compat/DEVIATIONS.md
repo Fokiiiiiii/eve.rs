@@ -1,5 +1,7 @@
 # Deviations from the reference server
 
+- **Drone reconnect cache (2026-12-16).** V24's `OnGodmaPrimeItem` scatters an `OnItemChange` from the prime row (`eve/client/script/environment/godma.py:387-410`), and `clientDogmaLocation.OnDroneStateChange2` creates a drone-bay fallback item when the drone was not primed first (`eve/client/script/dogma/clientDogmaLocation.py:1398-1410`). Reconnect therefore primes before the state notice, then sends the system/flag 0 item change after the launch settle delay, only while the drone and pilot remain in that scene. EveJS emits only state/activity notifications (`invCache.py:1213-1214`, `droneRuntime.js:6437-6447`).
+
 ## Wallet journal owner fields (2026-12-15)
 
 - **Player bounty prize (17).** V24 `walletEntryFormat.py:64-68` takes the hunter from `ownerID2` and the victim from `referenceID`. eve.rs stores the victim with the pending payout and sends it as both the journal counterparty and reference ID, so the client formats the hunter as the one who got the prize for killing the victim. This follows the client field contract even though EveJS uses the same reversed interpretation.

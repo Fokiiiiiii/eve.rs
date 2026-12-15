@@ -63,7 +63,7 @@ public sealed class SpaceDrones : ISpaceDrones, ISpaceDroneBays, IDisposable
     /// <summary>How long after a drone's item moved the client is sent its row again (the reference's window refresh).</summary>
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(500);
     // The simulation forwards drone launch actions on its whole-second update boundary before the inventory rows.
-    private static readonly TimeSpan LaunchSettle = TimeSpan.FromMilliseconds(1200);
+    internal static readonly TimeSpan LaunchSettle = TimeSpan.FromMilliseconds(1200);
 
     /// <summary>Where the items of what is gone are told to be (the client's junkyard).</summary>
     private const long Junkyard = 6;
@@ -85,6 +85,16 @@ public sealed class SpaceDrones : ISpaceDrones, ISpaceDroneBays, IDisposable
         public TaskCompletionSource<DroneScoop> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    private sealed class PendingReconnectPrime(Launched drone, ClientSession pilot, long shipId)
+    {
+        private int _sent;
+
+        public Launched Drone { get; } = drone;
+        public ClientSession Pilot { get; } = pilot;
+        public long ShipId { get; } = shipId;
+        public bool TryMarkSent() => Interlocked.Exchange(ref _sent, 1) == 0;
+    }
+
     private readonly ISimulation _sim;
     private readonly CharacterShips _ships;
     private readonly DogmaStatic _statics;
@@ -96,6 +106,7 @@ private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
     private readonly ConcurrentDictionary<long, PendingScoop> _pendingScoops = new();
     private readonly ConcurrentDictionary<long, PendingScoop> _returning = new();
     private readonly ConcurrentDictionary<long, byte> _pendingBayItems = new();
+    private readonly ConcurrentDictionary<(ulong SessionId, long DroneId), PendingReconnectPrime> _pendingReconnectPrimes = new();
     private CancellationTokenSource _sceneLifetime = new();
     private readonly object _lossRecoveryLock = new();
     private Task _lossRecovery = Task.CompletedTask;
@@ -119,6 +130,7 @@ private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
         _space = space;
         _nowUnixMs = nowUnixMs;
         _log = log;
+        _space.AttachDrones(this);
         _sim.Received += OnReceived;
         _sim.Lost += OnLost;
     }
@@ -154,6 +166,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     {
         _sim.Received -= OnReceived;
         _sim.Lost -= OnLost;
+        _space.DetachDrones(this);
         _sceneLifetime.Cancel();
         foreach (var scoop in _pendingScoops.Values)
             scoop.Completion.TrySetCanceled();
@@ -263,7 +276,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         var used = alreadyOut.Sum(d => BandwidthOf(d.Attributes));
 
         var answer = new List<KeyValuePair<PyValue, PyValue>>();
-        var launchedNow = new List<DroneLaunch>();
+        var launchedNow = new List<(DroneLaunch Launch, Launched Drone)>();
         foreach (var request in requests)
         {
             var results = new List<PyValue>();
@@ -346,20 +359,29 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                     shipId, system, controller, session, effective,
                     launch.Condition is { } stored ? stored with { ShieldCharge = 1, Incapacitated = false } : ModuleCondition.Mended);
                 _launched[drone.Id] = entry;
-                launchedNow.Add(launch);
+                launchedNow.Add((launch, entry));
                 results.Add(InventoryWire.Id(drone.Id));
                 active++;
                 used += load;
             }
         }
 
-        foreach (var launch in launchedNow)
+        foreach (var (launch, drone) in launchedNow)
         {
+            var sceneToken = _sceneLifetime.Token;
             Later(() =>
             {
+                if (!IsPilotInScene(drone, sceneToken))
+                {
+                    return;
+                }
                 foreach (var change in launch.Changes)
                 {
-                    ShipNotifications.SendItemChange(session, change, RowOf);
+                    if (change.After.Id == drone.ItemId && !IsCurrentInSpace(drone, sceneToken))
+                    {
+                        continue;
+                    }
+                    ShipNotifications.SendItemChange(drone.Pilot, change, RowOf);
                 }
             }, LaunchSettle);
         }
@@ -452,6 +474,37 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 ("wallclockTime", new PyLong(fileTime))));
     }
 
+    internal void BeforeDroneStateChange(ClientSession session, SimNotify notify, IReadOnlyList<PyValue> args)
+    {
+        if (notify.SessionId != (ulong)session.SessionId || notify.Name != "OnDroneStateChange" || args.Count == 0)
+        {
+            return;
+        }
+
+        var droneId = args[0] switch
+        {
+            PyInt id => id.Value,
+            PyLong id => id.Value,
+            _ => 0,
+        };
+        if (_pendingReconnectPrimes.TryGetValue((notify.SessionId, droneId), out var pending))
+        {
+            PrimeReconnectDrone(pending);
+        }
+    }
+
+    private void PrimeReconnectDrone(PendingReconnectPrime pending)
+    {
+        if (!pending.TryMarkSent())
+        {
+            return;
+        }
+
+        var drone = pending.Drone;
+        var bayItem = new Item(drone.ItemId, drone.TypeId, drone.CharacterId, pending.ShipId, CharacterShips.DroneBayFlag, 1, true, null);
+        SendPrime(pending.Pilot, InventoryWire.Id(pending.ShipId), bayItem, drone.Attributes);
+    }
+
     private void Later(Action action, TimeSpan? delay = null) => _ = Task.Run(async () =>
     {
         try
@@ -464,6 +517,35 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             _log?.Invoke($"drones: a notification could not be sent: {error.Message}");
         }
     });
+
+    private bool IsPilotInScene(Launched drone, CancellationToken sceneToken) =>
+        !sceneToken.IsCancellationRequested
+        && _space.IsInSpace(drone.Pilot)
+        && _space.SolarSystemOf(drone.Pilot) == drone.SolarSystemId
+        && drone.Pilot.GetInt("shipid") == drone.ShipId;
+
+    private bool IsCurrentInSpace(Launched drone, CancellationToken sceneToken) =>
+        IsPilotInScene(drone, sceneToken)
+        && _launched.TryGetValue(drone.ItemId, out var current)
+        && ReferenceEquals(current, drone)
+        && !_returning.ContainsKey(drone.ItemId)
+        && !_pendingBayItems.ContainsKey(drone.ItemId)
+        && !_letGo.ContainsKey(drone.ItemId);
+
+    private void ScheduleReconnectItemChange(Launched drone)
+    {
+        var sceneToken = _sceneLifetime.Token;
+        Later(() =>
+        {
+            if (!IsCurrentInSpace(drone, sceneToken))
+            {
+                return;
+            }
+
+            var inSpace = new Item(drone.ItemId, drone.TypeId, drone.CharacterId, drone.SolarSystemId, CharacterShips.InSpaceFlag, 1, true, null);
+            ShipNotifications.SendItemChange(drone.Pilot, new ItemChanged(inSpace, drone.ShipId, CharacterShips.DroneBayFlag, 1), RowOf);
+        }, LaunchSettle);
+    }
 
     // ── orders ───────────────────────────────────────────────────────────────
 
@@ -586,8 +668,6 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 }
                 reserved += load;
                 batch.Add(id);
-                var item = new Item(id, drone.TypeId, characterId, shipId, CharacterShips.DroneBayFlag, 1, true, null);
-                SendPrime(session, InventoryWire.Id(shipId), item, drone.Attributes);
             }
             if (batch.Count == 0)
             {
@@ -595,27 +675,53 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 break;
             }
             CommandReply reply;
+            var announcements = new Dictionary<long, PendingReconnectPrime>();
+            foreach (var id in batch)
+            {
+                if (_abandoned.TryGetValue(id, out var drone))
+                {
+                    var announcement = new PendingReconnectPrime(drone, session, shipId);
+                    announcements[id] = announcement;
+                    _pendingReconnectPrimes[(controller, id)] = announcement;
+                }
+            }
             try
             {
-                if (!synced) await SyncAggressionAsync(session, characterId, cancellationToken);
-                synced = true;
-                reply = await _sim.DroneCommandAsync(controller, SimDroneCommands.Reconnect, 0, batch, controlRange, cancellationToken);
-            }
-            catch (SimUnavailableException error)
-            {
-                _log?.Invoke($"drones: {error.Message}");
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
-            }
-            foreach (var result in reply.Drones)
-            {
-                if (result.Reason.Length == 0 && _abandoned.TryRemove(result.DroneId, out var drone))
+                try
                 {
-                    _launched[result.DroneId] = drone with { ShipId = shipId, Controller = controller, Pilot = session };
-                    usedBandwidth += BandwidthOf(drone.Attributes);
-                    controlSlots--;
+                    if (!synced) await SyncAggressionAsync(session, characterId, cancellationToken);
+                    synced = true;
+                    reply = await _sim.DroneCommandAsync(controller, SimDroneCommands.Reconnect, 0, batch, controlRange, cancellationToken);
                 }
-                else
-                    refusal ??= Describe(result.Reason.Length == 0 ? "NOT_RECONNECTABLE" : result.Reason, SimDroneCommands.Reconnect);
+                catch (SimUnavailableException error)
+                {
+                    _log?.Invoke($"drones: {error.Message}");
+                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
+                }
+                foreach (var result in reply.Drones)
+                {
+                    if (result.Reason.Length == 0 && _abandoned.TryRemove(result.DroneId, out var drone))
+                    {
+                        var reconnected = drone with { ShipId = shipId, Controller = controller, Pilot = session };
+                        _launched[result.DroneId] = reconnected;
+                        usedBandwidth += BandwidthOf(drone.Attributes);
+                        controlSlots--;
+                        if (announcements.TryGetValue(result.DroneId, out var announcement))
+                        {
+                            PrimeReconnectDrone(announcement);
+                        }
+                        ScheduleReconnectItemChange(reconnected);
+                    }
+                    else
+                        refusal ??= Describe(result.Reason.Length == 0 ? "NOT_RECONNECTABLE" : result.Reason, SimDroneCommands.Reconnect);
+                }
+            }
+            finally
+            {
+                foreach (var (id, announcement) in announcements)
+                {
+                    _pendingReconnectPrimes.TryRemove(new KeyValuePair<(ulong SessionId, long DroneId), PendingReconnectPrime>((controller, id), announcement));
+                }
             }
             pending = deferred;
         }

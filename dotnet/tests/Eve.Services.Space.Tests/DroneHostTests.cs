@@ -124,6 +124,10 @@ public class DroneHostTests
         [.. ((PyDict)answer).Entries.SelectMany(e => e.Value is PyList list ? list.Items : [e.Value])
             .Select(v => v is PyTuple { Items: [_, PyDict notify] } ? JsSemantics.StringValue(notify.Entries[0].Value)! : "")];
 
+    private static bool IsItemChangeTo(Events.Event notification, long itemId, long locationId, int flag) =>
+        notification.Name == "OnItemChange" && notification.Args.Length > 0 && notification.Args[0] is PyPackedRow row
+        && Events.Number(row.Values[0]) == itemId && Events.Number(row.Values[3]) == locationId && Events.Number(row.Values[4]) == flag;
+
     [PgFact]
     public async Task A_controlled_drone_answers_damage_for_the_clients_wire_set_in_space()
     {
@@ -252,11 +256,15 @@ public class DroneHostTests
         await using var rig = await Rig.CreateAsync();
         var flying = await FlyingWithADroneAsync(rig);
         await LaunchAsync(flying);
+        await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false)
+            .Any(notification => IsItemChangeTo(notification, flying.Drone, flying.System, CharacterShips.InSpaceFlag)));
+        Events.Of(flying.Session);
 
         await rig.Drones.CommandAsync(flying.Session, SimDroneCommands.Abandon, 0, [flying.Drone], CancellationToken.None);
         rig.Sim.Say(new Eve.Space.SimDroneReleased((ulong)flying.Session.SessionId, flying.Drone, [0, 0, 0]));
         var item = (await rig.Items.GetAsync(flying.Drone))!;
         Assert.Equal((flying.System, CharacterShips.InSpaceFlag), (item.LocationId, item.Flag));
+        Events.Of(flying.Session);
 
         await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity, new PyList([]));
         Assert.DoesNotContain(rig.Sim.Heard.OfType<SimDroneCommand>(), command => command.Command == SimDroneCommands.Reconnect);
@@ -269,9 +277,42 @@ public class DroneHostTests
         var details = Assert.Single(Assert.IsType<PyDict>(error.Value).Entries);
         Assert.Equal(new PyStr("notify"), details.Key);
         Assert.Equal(new PyStr("That drone is too far away to reconnect."), details.Value);
-        rig.Sim.DroneAnswer = null;
+        Assert.Empty(Events.Of(flying.Session));
+        await Task.Delay(SpaceDrones.LaunchSettle + TimeSpan.FromMilliseconds(100));
+        Assert.Empty(Events.Of(flying.Session));
+
+        rig.Sim.DroneAnswer = (sessionId, command, _, ids) =>
+        {
+            if (command == SimDroneCommands.Reconnect)
+            {
+                var id = Assert.Single(ids);
+                rig.Sim.Say(new SimNotify(sessionId, "OnDroneStateChange", "charid",
+                    MarshalCodec.Encode(Py.Tuple([InventoryWire.Id(id)]))));
+            }
+            return new CommandReply(true, 0, null) { Drones = [.. ids.Select(id => new SimDroneResult(id, ""))] };
+        };
+        var reconnectStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var result = Assert.IsType<PyDict>(await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity, selected));
         Assert.Empty(result.Entries);
+        var immediate = Events.Of(flying.Session);
+        Assert.Equal(["OnGodmaPrimeItem", "OnDroneStateChange"], immediate.Select(notification => notification.Name));
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
+        Assert.DoesNotContain(Events.Of(flying.Session, clear: false), notification => notification.Name == "OnItemChange");
+        await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false)
+            .Any(notification => IsItemChangeTo(notification, flying.Drone, flying.System, CharacterShips.InSpaceFlag)));
+        var delayed = Events.Of(flying.Session);
+        var notifications = immediate.Concat(delayed).ToArray();
+        Assert.Equal(["OnGodmaPrimeItem", "OnDroneStateChange", "OnItemChange"], notifications.Select(notification => notification.Name));
+        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(reconnectStarted) >= SpaceDrones.LaunchSettle);
+        var itemChange = Assert.Single(delayed, notification => notification.Name == "OnItemChange");
+        var row = Assert.IsType<PyPackedRow>(itemChange.Args[0]);
+        Assert.Equal((long)flying.System, Events.Number(row.Values[3]));
+        Assert.Equal((long)CharacterShips.InSpaceFlag, Events.Number(row.Values[4]));
+        var changedFrom = Assert.IsType<PyDict>(itemChange.Args[1]);
+        Assert.Equal(InventoryWire.Id(flying.Session.GetInt("shipid")!.Value),
+            changedFrom.Entries.Single(entry => Events.Number(entry.Key) == 3).Value);
+        Assert.Equal(new PyInt(CharacterShips.DroneBayFlag),
+            changedFrom.Entries.Single(entry => Events.Number(entry.Key) == 4).Value);
         var reconnect = rig.Sim.Heard.OfType<SimDroneCommand>().Last(command => command.Command == SimDroneCommands.Reconnect);
         Assert.Equal((ulong)flying.Session.SessionId, reconnect.SessionId);
         Assert.Equal([flying.Drone], reconnect.DroneIds);
@@ -281,6 +322,57 @@ public class DroneHostTests
 
         await rig.Drones.CommandAsync(flying.Session, SimDroneCommands.ReturnHome, flying.Session.GetInt("shipid")!.Value, [flying.Drone], CancellationToken.None);
         Assert.Contains(rig.Sim.Heard.OfType<SimDroneCommand>(), command => command.Command == SimDroneCommands.ReturnHome && command.DroneIds.Contains(flying.Drone));
+    }
+
+    [PgFact]
+    public async Task A_reconnected_drone_scooped_before_settle_is_not_announced_in_space_afterwards()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig);
+        await LaunchAsync(flying);
+        await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false)
+            .Any(notification => IsItemChangeTo(notification, flying.Drone, flying.System, CharacterShips.InSpaceFlag)));
+        Events.Of(flying.Session);
+
+        await rig.Drones.CommandAsync(flying.Session, SimDroneCommands.Abandon, 0, [flying.Drone], CancellationToken.None);
+        rig.Sim.Say(new Eve.Space.SimDroneReleased((ulong)flying.Session.SessionId, flying.Drone, [0, 0, 0]));
+        Events.Of(flying.Session);
+
+        rig.Sim.DroneAnswer = (sessionId, command, _, ids) =>
+        {
+            if (command == SimDroneCommands.Reconnect)
+            {
+                var id = Assert.Single(ids);
+                rig.Sim.Say(new SimNotify(sessionId, "OnDroneStateChange", "charid",
+                    MarshalCodec.Encode(Py.Tuple([InventoryWire.Id(id)]))));
+            }
+            return new CommandReply(true, 0, null) { Drones = [.. ids.Select(id => new SimDroneResult(id, ""))] };
+        };
+        var reconnectStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        await rig.EntityCallAsync(flying.Session, "CmdReconnectToDrones", flying.Entity, new PyList([InventoryWire.Id(flying.Drone)]));
+        var immediate = Events.Of(flying.Session);
+        Assert.Equal(["OnGodmaPrimeItem", "OnDroneStateChange"], immediate.Select(notification => notification.Name));
+
+        rig.Drones.ReturnToBay = (characterId, shipId, droneId, solarSystemId, _, _, _) =>
+        {
+            var bayItem = new Item(droneId, Hobgoblin, characterId, shipId, CharacterShips.DroneBayFlag, 1, true, null);
+            return Task.FromResult<DroneScoop>(new DroneScooped(new ItemChanged(bayItem, solarSystemId, CharacterShips.InSpaceFlag, 1)));
+        };
+        rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone, SimCondition.Full));
+        var shipId = flying.Session.GetInt("shipid")!.Value;
+        await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false)
+            .Any(notification => IsItemChangeTo(notification, flying.Drone, shipId, CharacterShips.DroneBayFlag)));
+        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(reconnectStarted) < SpaceDrones.LaunchSettle);
+        var scoopNotifications = Events.Of(flying.Session);
+        Assert.Contains(scoopNotifications, notification => IsItemChangeTo(notification, flying.Drone, shipId, CharacterShips.DroneBayFlag));
+        Assert.DoesNotContain(scoopNotifications, notification => IsItemChangeTo(notification, flying.Drone, flying.System, CharacterShips.InSpaceFlag));
+
+        var remaining = SpaceDrones.LaunchSettle + TimeSpan.FromMilliseconds(50)
+            - System.Diagnostics.Stopwatch.GetElapsedTime(reconnectStarted);
+        if (remaining > TimeSpan.Zero)
+            await Task.Delay(remaining);
+        Assert.DoesNotContain(Events.Of(flying.Session, clear: false),
+            notification => IsItemChangeTo(notification, flying.Drone, flying.System, CharacterShips.InSpaceFlag));
     }
 
     [PgFact]

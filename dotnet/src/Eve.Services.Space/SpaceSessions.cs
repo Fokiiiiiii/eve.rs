@@ -131,6 +131,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
     }
 
     private readonly ISimulation _sim;
+    private SpaceDrones? _drones;
     private readonly CharacterShips _ships;
     public DurableScheduler? TimedActions { get; set; }
     private readonly PgSpaceItemStore? _spaceItems;
@@ -569,6 +570,16 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     }
     _charges.CloseAllAsync().GetAwaiter().GetResult();
 }
+
+    internal void AttachDrones(SpaceDrones drones) => _drones = drones;
+
+    internal void DetachDrones(SpaceDrones drones)
+    {
+        if (ReferenceEquals(_drones, drones))
+        {
+            _drones = null;
+        }
+    }
 
     private static PyValue None => PyNone.Instance;
 
@@ -1617,6 +1628,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     {
         var tuple = MarshalCodec.Decode(notify.Args) as PyTuple;
         var args = tuple?.Items ?? [];
+        if (notify.Name == "OnDroneStateChange")
+        {
+            _drones?.BeforeDroneStateChange(session, notify, args);
+        }
         if (notify.Name == "OnGodmaShipEffect" && _pilots.TryGetValue(notify.SessionId, out var pilot))
             TrackModuleEffect(pilot, args);
         if (notify.Name == "OnTarget" && tuple is { Items.Count: > 0 })

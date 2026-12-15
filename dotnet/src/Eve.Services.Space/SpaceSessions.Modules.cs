@@ -650,8 +650,24 @@ public sealed partial class SpaceSessions
     /// <summary>Host refreshes an existing Crimewatch activity while the simulation confirms the module effect is active.</summary>
     public Func<long, long, CancellationToken, Task>? ModuleCombatActivityUpdated { get; set; }
 
+    /// <summary>Host ends every Crimewatch combat activity of a pilot whose ship is gone, a module stopped before its last cycle ended included.</summary>
+    public Func<long, CancellationToken, Task>? PilotCombatActivitiesEnded { get; set; }
+
     private async Task EndActiveModuleCombatActivitiesAsync(Pilot pilot)
     {
+        // a module the pilot asked to stop has left ActiveModules but keeps its activity until its cycle ends, which a lost ship never reaches
+        if (PilotCombatActivitiesEnded is { } endPilotActivities)
+        {
+            try
+            {
+                await endPilotActivities(pilot.CharacterId, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                _log?.Invoke($"combat activities of character {pilot.CharacterId} could not be closed: {error.Message}");
+            }
+            return;
+        }
         if (ModuleCombatActivityEnded is not { } endCombatActivity) return;
         foreach (var moduleId in pilot.ActiveModules.Keys.Order())
         {

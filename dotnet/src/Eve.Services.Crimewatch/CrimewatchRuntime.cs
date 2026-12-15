@@ -459,6 +459,51 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         }
     }
 
+    /// <summary>
+    /// Ends every module combat activity a pilot started, when the ship that ran them is gone (destroyed, or out of space): a module the pilot
+    /// had asked to stop is no longer among the ship's active modules, and its last cycle never ends in the simulation.
+    /// </summary>
+    public async Task EndModuleCombatActivitiesOfAsync(long characterId, CancellationToken cancellationToken = default)
+    {
+        if (characterId <= 0)
+            return;
+
+        List<ModuleCombatActivity> ended = [];
+        await _engagementGate.WaitAsync(cancellationToken);
+        try
+        {
+            var now = nowUnixMs();
+            foreach (var entry in _moduleCombatActivities.ToArray())
+            {
+                if (entry.Key.CharacterId != characterId)
+                    continue;
+                await CompleteModuleCombatActivityLockedAsync(entry.Key, entry.Value, now, cancellationToken);
+                ended.Add(entry.Value);
+            }
+            if (ended.Count == 0)
+                return;
+
+            if (_moduleCombatActivities.IsEmpty)
+            {
+                _moduleCombatRefreshScheduled = false;
+                _timers.Cancel(ModuleCombatKey);
+            }
+            else
+            {
+                ScheduleModuleCombatActivityRefresh();
+            }
+        }
+        finally
+        {
+            _engagementGate.Release();
+        }
+
+        foreach (var pilot in ended.SelectMany(activity => new[] { activity.AttackerCharacterId, activity.TargetCharacterId }).Distinct())
+        {
+            await SyncAsync(pilot, cancellationToken);
+        }
+    }
+
     private async Task CompleteModuleCombatActivityLockedAsync(
         (long CharacterId, long ModuleId) key,
         ModuleCombatActivity activity,

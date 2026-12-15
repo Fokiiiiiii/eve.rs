@@ -362,6 +362,7 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.ModuleAggression = async (request, moduleId, token) => await crimewatchRuntime.RecordModuleAggressionAsync(request, moduleId, token);
             spaceSessions.ModuleCombatActivityEnded = crimewatchRuntime.EndModuleCombatActivityAsync;
             spaceSessions.ModuleCombatActivityUpdated = crimewatchRuntime.RefreshModuleCombatActivityAsync;
+            spaceSessions.PilotCombatActivitiesEnded = crimewatchRuntime.EndModuleCombatActivitiesOfAsync;
             spaceSessions.SecurityStatusOf = securityStatusOf;   // the ship in space shows it
             spaceSessions.CrimewatchStateOf = crimewatchRuntime.StateOfAsync;
             spaceSessions.RecordNpcTimerAsync = crimewatchRuntime.RecordNpcTimerAsync;

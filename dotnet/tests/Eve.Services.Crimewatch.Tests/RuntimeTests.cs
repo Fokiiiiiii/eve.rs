@@ -1253,6 +1253,28 @@ public class RuntimeTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task A_lost_ship_ends_the_combat_activities_of_its_pilot_and_leaves_the_others_running()
+    {
+        Pilot(1, System);
+        Pilot(2, System);
+        Pilot(3, System);
+        using var runtime = Runtime();
+
+        await runtime.RecordModuleAggressionAsync(Attack(1, 2, SecurityClass.ZeroSec, System, false), 90_031);
+        await runtime.RecordModuleAggressionAsync(Attack(1, 2, SecurityClass.ZeroSec, System, false), 90_032);
+        await runtime.RecordModuleAggressionAsync(Attack(3, 2, SecurityClass.ZeroSec, System, false), 90_033);
+        Assert.Equal(new TimerView(101, null), (await runtime.ClientTimersOfAsync(1)).Weapons);
+
+        await runtime.EndModuleCombatActivitiesOfAsync(1);
+
+        var lost = await runtime.ClientTimersOfAsync(1);
+        Assert.Equal(new TimerView(102, _now + CombatState.WeaponsDurationMs), lost.Weapons);
+        Assert.Equal(new TimerView(202, _now + CombatState.PvpDurationMs), lost.Pvp);
+        Assert.Equal(new TimerView(101, null), (await runtime.ClientTimersOfAsync(3)).Weapons);
+        Assert.Equal(new TimerView(201, null), (await runtime.ClientTimersOfAsync(2)).Pvp);
+    }
+
+    [PgFact]
     public async Task An_active_lowsec_attack_holds_the_suspect_state_until_the_module_stops()
     {
         Pilot(1, System);

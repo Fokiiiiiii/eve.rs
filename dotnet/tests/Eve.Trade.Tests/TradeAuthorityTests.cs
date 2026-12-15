@@ -162,10 +162,8 @@ public sealed class TradeAuthorityTests
             Assert.Equal(TradeOfferOutcome.Completed, result.Outcome);
 
             var operationKey = $"trade:{view.TradeId}:isk:0";
-            var payerEntry = Assert.Single((await rig.Transactions.JournalAsync(payer))
-                .Where(entry => entry.OperationKey == operationKey));
-            var payeeEntry = Assert.Single((await rig.Transactions.JournalAsync(payee))
-                .Where(entry => entry.OperationKey == operationKey));
+            var payerEntry = Assert.Single(await rig.Transactions.JournalAsync(payer), entry => entry.OperationKey == operationKey);
+            var payeeEntry = Assert.Single(await rig.Transactions.JournalAsync(payee), entry => entry.OperationKey == operationKey);
 
             Assert.Equal(-100m, payerEntry.Amount);
             Assert.Equal(100m, payeeEntry.Amount);

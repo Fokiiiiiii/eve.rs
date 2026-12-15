@@ -228,6 +228,83 @@ public sealed class AgentMissionServiceTests
     }
 
     [Fact]
+    public async Task GetMyJournalDetails_excludes_completed_missions_for_bound_and_unbound_reads()
+    {
+        const long characterId = 90000042;
+        const long offeredAgentId = 7042;
+        const long acceptedAgentId = 7043;
+        const long completedAgentId = 7044;
+        var state = JsonNode.Parse("""
+            {
+              "missionsByAgentID": {
+                "7042": {
+                  "agentID": 7042,
+                  "runtimeStatus": "offered",
+                  "missionTitle": "Offered courier",
+                  "missionTypeLabel": "UI/Agents/StandardMission/Courier",
+                  "objectiveMode": "transport",
+                  "contentID": "offered-courier",
+                  "bookmarkIDsByRole": {}
+                },
+                "7043": {
+                  "agentID": 7043,
+                  "runtimeStatus": "accepted",
+                  "missionTitle": "Accepted courier",
+                  "missionTypeLabel": "UI/Agents/StandardMission/Courier",
+                  "objectiveMode": "transport",
+                  "contentID": "accepted-courier",
+                  "bookmarkIDsByRole": {}
+                },
+                "7044": {
+                  "agentID": 7044,
+                  "runtimeStatus": "completed",
+                  "missionTitle": "Completed courier",
+                  "missionTypeLabel": "UI/Agents/StandardMission/Courier",
+                  "objectiveMode": "transport",
+                  "contentID": "completed-courier",
+                  "bookmarkIDsByRole": {}
+                }
+              }
+            }
+            """)!.AsObject();
+        static AgentMissionAgentData MissionAgent(long agentId) => new(
+            agentId, 2, 22, 1, 6000031, 1000031, false, false, null, false,
+            "courier", "", null, null, null, 30000142, null, null, null);
+        IReadOnlyList<AgentMissionAgentData> agents =
+            [MissionAgent(offeredAgentId), MissionAgent(acceptedAgentId), MissionAgent(completedAgentId)];
+        var service = CreateAgentRpcService(
+            (id, _) => ValueTask.FromResult<JsonObject?>(id == characterId ? state : null),
+            new AgentMissionRpcCallbacks(ReadAgents: _ => ValueTask.FromResult(agents)));
+        var session = new ClientSession();
+        session.Set("charid", new PyInt(characterId));
+
+        var unbound = Assert.IsType<PyTuple>(await service.CallAsync(RpcCall("GetMyJournalDetails", session)));
+        var missionRows = Assert.IsType<PyList>(unbound.Items[0]);
+        Assert.Collection(
+            missionRows.Items,
+            row =>
+            {
+                var mission = Assert.IsType<PyTuple>(row);
+                Assert.Equal(new PyInt(1), mission.Items[0]);
+                Assert.Equal(new PyInt(offeredAgentId), mission.Items[4]);
+            },
+            row =>
+            {
+                var mission = Assert.IsType<PyTuple>(row);
+                Assert.Equal(new PyInt(2), mission.Items[0]);
+                Assert.Equal(new PyInt(acceptedAgentId), mission.Items[4]);
+            });
+
+        var bound = Assert.IsType<PyTuple>(await service.CallAsync(RpcCall(
+            "MachoBindObject", session, new PyInt(completedAgentId),
+            Py.Tuple(new PyStr("GetMyJournalDetails"), Py.Tuple(), PyNone.Instance))));
+        var boundJournal = Assert.IsType<PyTuple>(bound.Items[1]);
+        Assert.Empty(Assert.IsType<PyList>(boundJournal.Items[0]).Items);
+        var registration = Assert.Single(BoundObjects.Registrations(bound));
+        service.OnBoundObjectReleased(registration.Oid, session);
+    }
+
+    [Fact]
     public async Task GetMyJournalDetails_returns_two_empty_lists_for_an_unselected_character_without_reading()
     {
         var reads = 0;
@@ -647,6 +724,37 @@ public sealed class AgentMissionServiceTests
     }
 
     [Fact]
+    public async Task GetMissionObjectiveInfo_returns_a_completed_held_mission()
+    {
+        const long characterId = 90000044;
+        const long agentId = 7044;
+        const long missionId = 62044;
+        var mission = new MissionStatic(
+            missionId, "Completed Courier", false, 0, null, null, null, null,
+            null, null, null, 0, [], new Dictionary<string, string>(), 93044);
+        var completed = new AgentMissionRecord(
+            characterId, agentId, AgentMissionState.Completed,
+            new AgentMissionContent(missionId, 93044, "Completed Courier", "courier", false),
+            DateTimeOffset.UnixEpoch, null, DateTimeOffset.UnixEpoch, null, null, null);
+        var held = new HeldMissionView(mission, completed, 94144);
+        var service = CreateAgentRpcService(rpcCallbacks: new AgentMissionRpcCallbacks(
+            ReadAgents: _ => MissionAgents(agentId),
+            ReadHeldMission: (owner, boundAgent, _) => ValueTask.FromResult<HeldMissionView?>(
+                owner == characterId && boundAgent == agentId ? held : null)));
+        var session = new ClientSession();
+        session.Set("charid", new PyInt(characterId));
+
+        var answer = Assert.IsType<PyTuple>(await service.CallAsync(RpcCall(
+            "MachoBindObject", session, new PyInt(agentId),
+            Py.Tuple(new PyStr("GetMissionObjectiveInfo"), Py.Tuple(), PyNone.Instance))));
+        var objective = Assert.IsType<PyDict>(answer.Items[1]);
+        Assert.Equal(new PyInt(1), DictField(objective, new PyStr("completionStatus")));
+        Assert.Equal(new PyInt((int)AgentMissionState.Completed), DictField(objective, new PyStr("missionState")));
+        var registration = Assert.Single(BoundObjects.Registrations(answer));
+        service.OnBoundObjectReleased(registration.Oid, session);
+    }
+
+    [Fact]
     public async Task Binding_an_agent_the_catalog_does_not_hold_is_refused_and_a_nested_method_nobody_binds_is_not_answered()
     {
         var agent = new AgentMissionAgentData(
@@ -766,6 +874,16 @@ public sealed class AgentMissionServiceTests
                     "epicArcID": 1202,
                     "missionID": 430003
                   }
+                },
+                "7005": {
+                  "runtimeStatus": "completed",
+                  "completedAtFileTime": "133802345678901234",
+                  "missionNameID": 123458,
+                  "clientMissionRecord": {
+                    "isEpicArc": true,
+                    "epicArcID": 1203,
+                    "missionID": 430004
+                  }
                 }
               }
             }
@@ -795,10 +913,16 @@ public sealed class AgentMissionServiceTests
             ("completedDate", PyNone.Instance),
             ("quitDate", PyNone.Instance),
             ("nameID", new PyInt(123457)))));
+        var journalCompletedArcMissions = NumericDict((430004, Py.KeyVal(
+            ("acceptedDate", PyNone.Instance),
+            ("completedDate", Py.FileTimeLong(completedDate)),
+            ("quitDate", PyNone.Instance),
+            ("nameID", new PyInt(123458)))));
         var expectedArcStatus = NumericDict(
             (1200, firstArcMissions),
             (1201, completedArcMissions),
-            (1202, activeArcMissions));
+            (1202, activeArcMissions),
+            (1203, journalCompletedArcMissions));
         Assert.Equal(expectedArcStatus, await service.CallAsync(RpcCall("GetMyEpicArcStatus", session)));
 
         var cachedMessages = Assert.IsType<PyObject>(await service.CallAsync(RpcCall("GetMessagesForEpicArcMissions", session)));

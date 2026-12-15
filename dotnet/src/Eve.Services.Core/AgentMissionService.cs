@@ -566,7 +566,9 @@ public sealed class AgentMissionService(
             ? []
             : missions
                 .Select(pair => (AgentId: PositiveString(pair.Key), Record: pair.Value as JsonObject))
-                .Where(entry => entry.AgentId > 0 && entry.Record is not null &&
+                .Where(entry => entry.AgentId > 0 && entry.Record is { } record &&
+                    !string.Equals(
+                        Text(record["runtimeStatus"]), "completed", StringComparison.OrdinalIgnoreCase) &&
                     (boundAgentId == 0 || entry.AgentId == boundAgentId))
                 .OrderBy(entry => entry.AgentId)
                 .ToArray();

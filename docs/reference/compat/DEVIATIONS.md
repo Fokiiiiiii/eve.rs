@@ -2341,8 +2341,13 @@ the design phase): the offer lasts 6 to 7 days; design Q-AG-10 keeps 7 days.
 - **Notifications follow committed transitions only.** `OnAgentMissionChange(action, agentID)` goes to the character's session
   with the client's action string (`offered`, `offer_declined`, `offer_expired`, `accepted`, `quit`, `completed`).
   `OnMissionsUpdated` is not sent (gap: the mission tracker's list is not refreshed on a change yet).
-- **The journal shows offered, accepted and completed missions.** Declined, quit, failed and allocated records are left out
-  of the view, because the client's journal row treats any other status as an offer.
+- **The journal shows offered and accepted missions; completed missions are omitted.** V24.01 indexes
+  `MISSIONSTATELABELS` from `eve/client/script/ui/shared/neocom/journal.py:699`, but
+  `eve/client/script/ui/station/agents/agentConst.py:9-12` has no completed state, so a completed row (state 4) raises
+  `KeyError`. EveJS `getJournalDetails` projects completed records as state 4 (`src/server/src/services/agent/agentMissionRuntime.js:8486-8504,880-894`),
+  but that row does not fit the client contract. Completed records remain available to epic-arc status, mission objectives,
+  conversation and offer/cooldown selection; storyline counters continue to use the completion transaction. Declined, quit,
+  failed and allocated records are also omitted.
 - **No live path creates an offer yet (gap, not a fake).** An offer needs the mission's content (name id, title, type label),
   which comes from the mission pool. The pool is not in the SDE build (`agentAuthority` says so) and the mission data
   comes from the mission-data track (a second SDE pin, not this slice). `OfferAsync` is the only creator, and the tests

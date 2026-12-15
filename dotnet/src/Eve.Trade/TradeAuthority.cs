@@ -456,7 +456,7 @@ public sealed class TradeAuthority
         foreach (var (from, to, amount) in transfers)
         {
             (balances[from], balances[to]) = await _wallets.TransferAsync(connection, transaction, from, to, amount, PlayerTradingRefType,
-                $"Trade with {(from == view.InitiatorId ? view.TargetId : view.InitiatorId)}", now, $"trade:{tradeId}:isk:{index++}", cancellationToken);
+                $"Trade with {to}", now, $"trade:{tradeId}:isk:{index++}", cancellationToken, receiverReason: $"Trade with {from}");
         }
 
         await using (var close = new NpgsqlCommand(

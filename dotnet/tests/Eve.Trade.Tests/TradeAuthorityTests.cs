@@ -145,6 +145,36 @@ public sealed class TradeAuthorityTests
     }
 
     [PgFact]
+    public async Task Completion_records_each_pilots_counterparty_in_both_wallet_journal_entries()
+    {
+        await using var rig = await RigWithTwoPilotsAsync();
+
+        foreach (var (payer, payee) in new[] { (Alice, Bob), (Bob, Alice) })
+        {
+            var view = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+            var initiatorIsk = payer == Alice ? 100m : 0m;
+            var targetIsk = payer == Bob ? 100m : 0m;
+            var offer = new[] { initiatorIsk, targetIsk };
+            await rig.Trades.SetMoneyAsync(view.TradeId, payer, 100m);
+            await rig.Trades.OfferAsync(view.TradeId, Alice, offer, new HashSet<long>());
+            var result = await rig.Trades.OfferAsync(view.TradeId, Bob, offer, new HashSet<long>());
+
+            Assert.Equal(TradeOfferOutcome.Completed, result.Outcome);
+
+            var operationKey = $"trade:{view.TradeId}:isk:0";
+            var payerEntry = Assert.Single((await rig.Transactions.JournalAsync(payer))
+                .Where(entry => entry.OperationKey == operationKey));
+            var payeeEntry = Assert.Single((await rig.Transactions.JournalAsync(payee))
+                .Where(entry => entry.OperationKey == operationKey));
+
+            Assert.Equal(-100m, payerEntry.Amount);
+            Assert.Equal(100m, payeeEntry.Amount);
+            Assert.Equal($"Trade with {payee}", payerEntry.Reason);
+            Assert.Equal($"Trade with {payer}", payeeEntry.Reason);
+        }
+    }
+
+    [PgFact]
     public async Task Completion_announces_final_balances_without_another_connection_and_survives_an_observer_failure()
     {
         await using var rig = await RigWithTwoPilotsAsync(aliceIsk: 1000m, bobIsk: 200m, maxPoolSize: 1);

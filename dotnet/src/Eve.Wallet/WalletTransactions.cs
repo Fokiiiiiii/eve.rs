@@ -44,7 +44,8 @@ public sealed partial class WalletTransactions
 
     /// <summary>Transfer ISK and return both balances in the caller's transaction.</summary>
     public async Task<(decimal FromBalance, decimal ToBalance)> TransferAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long from, long to,
-        decimal amount, int refTypeId, string reason, long timeMs, string operationKey, CancellationToken cancellationToken = default)
+        decimal amount, int refTypeId, string reason, long timeMs, string operationKey, CancellationToken cancellationToken = default,
+        string? receiverReason = null)
     {
         if (amount <= 0 || decimal.Round(amount, 2) != amount)
         {
@@ -56,6 +57,7 @@ public sealed partial class WalletTransactions
         }
         ArgumentException.ThrowIfNullOrWhiteSpace(operationKey);
         ArgumentNullException.ThrowIfNull(reason);
+        var creditReason = receiverReason ?? reason;
         var balances = new Dictionary<long, decimal>();
         await using (var command = new NpgsqlCommand(
             $"SELECT owner_id, isk FROM {_schema}.balances WHERE owner_id = ANY($1) AND account_key = 1000 ORDER BY owner_id FOR UPDATE", connection, transaction))
@@ -80,7 +82,7 @@ public sealed partial class WalletTransactions
         {
             if (debit is null || credit is null || debit.CounterpartyId != to || credit.CounterpartyId != from
                 || debit.Amount != -amount || credit.Amount != amount || debit.RefTypeId != refTypeId || credit.RefTypeId != refTypeId
-                || debit.Reason != reason || credit.Reason != reason)
+                || debit.Reason != reason || credit.Reason != creditReason)
             {
                 throw new WalletOperationConflictException(operationKey);
             }
@@ -92,7 +94,7 @@ public sealed partial class WalletTransactions
         }
         if (amount > WalletLimits.MaximumIsk - balances[to]) throw new MoneyLimitException();
         var fromBalance = await ApplyAsync(connection, transaction, from, to, -amount, refTypeId, reason, timeMs, operationKey, cancellationToken);
-        var toBalance = await ApplyAsync(connection, transaction, to, from, amount, refTypeId, reason, timeMs, operationKey, cancellationToken);
+        var toBalance = await ApplyAsync(connection, transaction, to, from, amount, refTypeId, creditReason, timeMs, operationKey, cancellationToken);
         return (fromBalance, toBalance);
     }
 

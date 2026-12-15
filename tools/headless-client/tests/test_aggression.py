@@ -245,3 +245,4 @@ def test_an_attack_on_another_pilot_starts_the_timers_and_flags_the_attacker_as_
         assert (pvp - weapons) // FILETIME_SECOND == 840, (weapons, pvp)
         assert criminal == pvp, (criminal, pvp)
     assert problems == [], "\n".join(problems[:40])
+    assert False, "DEBUG_END"

@@ -401,11 +401,17 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             };
         }
 
-        await ConsumeMaterialsAsync(
+        var inventoryChanges = await ConsumeMaterialsAsync(
             connection, transaction, job, blueprint.Id, requiredMaterials, inputInventoryLocationIds, cancellationToken);
         if (relic && blueprint.Quantity > job.Runs)
-            blueprint = await _items.MoveStackAsync(connection, transaction, blueprint, job.Runs,
-                blueprint.OwnerId, blueprint.LocationId, blueprint.Flag, cancellationToken);
+        {
+            var sourceBefore = blueprint;
+            blueprint = await _items.MoveStackAsync(connection, transaction, sourceBefore, job.Runs,
+                sourceBefore.OwnerId, sourceBefore.LocationId, sourceBefore.Flag, cancellationToken);
+            inventoryChanges.Add(InventoryChangeOf(
+                sourceBefore with { Quantity = sourceBefore.Quantity - job.Runs }, sourceBefore));
+            inventoryChanges.Add(InventoryChangeOf(blueprint, null));
+        }
         await _items.SetJobBlueprintLockedAsync(
             connection, transaction, job.OwnerId, blueprint.Id, blueprint.TypeId,
             blueprint.LocationId, blueprint.Flag, blueprint.BlueprintCopy, true, cancellationToken, relicStack: relic);
@@ -418,25 +424,6 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         if (relic)
             snapshot["blueprintRelic"] = true;
         var snapshotJson = snapshot.ToJsonString();
-        Eve.Wallet.WalletSettlement? settlement = null;
-        if (cost > 0)
-        {
-            try
-            {
-                settlement = await _wallets.AdjustAsync(
-                    connection, transaction,
-                    new Eve.Wallet.WalletAccount(job.Wallet.OwnerId, job.Wallet.AccountKey),
-                    -cost, facility.OwnerId, IndustryJobTaxReferenceType,
-                    "Industry job installation", now, request.Context.OperationId,
-                    "industry-job-install", cancellationToken,
-                    blueprint.Id, blueprint.TypeId);
-            }
-            catch (InsufficientFundsException error)
-            {
-                throw new IndustryJobUserErrorException(Validation.AccountFunds,
-                    error.AvailableBalance is { } balance ? new PyReal((double)balance) : PyNone.Instance, new PyInt(cost));
-            }
-        }
 
         var insert = new Npgsql.NpgsqlCommand($"""
             INSERT INTO {_schema}.jobs (
@@ -467,9 +454,31 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             (object?)job.OptionalTypeId2 ?? DBNull.Value,
             job.Wallet.OwnerId, job.Wallet.AccountKey, snapshotJson, (object?)structureServiceId ?? DBNull.Value);
         var jobId = (long)(await insert.ExecuteScalarAsync(cancellationToken))!;
+
+        Eve.Wallet.WalletSettlement? settlement = null;
+        if (cost > 0)
+        {
+            try
+            {
+                settlement = await _wallets.AdjustAsync(
+                    connection, transaction,
+                    new Eve.Wallet.WalletAccount(job.Wallet.OwnerId, job.Wallet.AccountKey),
+                    -cost, actor.CharacterId, WalletReferenceTypeForActivity(job.ActivityId),
+                    "Industry job installation", now, request.Context.OperationId,
+                    "industry-job-install", cancellationToken,
+                    jobId);
+            }
+            catch (InsufficientFundsException error)
+            {
+                throw new IndustryJobUserErrorException(Validation.AccountFunds,
+                    error.AvailableBalance is { } balance ? new PyReal((double)balance) : PyNone.Instance, new PyInt(cost));
+            }
+        }
+
         await _readyJobs.ScheduleAsync(connection, transaction, jobId, endFileTime, cancellationToken);
         await PublishChangedAsync(connection, transaction, jobId, job.OwnerId, blueprint.Id,
-            actor.CharacterId, 1, 0, request.Context.OperationId, cancellationToken, blueprintsChanged: relic);
+            actor.CharacterId, 1, 0, request.Context.OperationId, cancellationToken,
+            facilityId: job.FacilityId, blueprintsChanged: true, inventoryChanges: inventoryChanges.ToArray());
         await transaction.CommitAsync(cancellationToken);
         Announce(settlement);
         return jobId;
@@ -882,7 +891,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             throw InvalidJob();
         await PublishChangedAsync(connection, transaction, request.JobId, ownerId, blueprintId,
             installerId, 102, Long(row["successfulRuns"]),
-            request.Context.OperationId + ":" + request.JobId, cancellationToken, blueprintsChanged: IsRelicJob(row));
+            request.Context.OperationId + ":" + request.JobId, cancellationToken, blueprintsChanged: true);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -929,6 +938,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var licensedRuns = Int(row["licensedRuns"]);
         var productRows = (row["activitySnapshot"] as System.Text.Json.Nodes.JsonObject)?["products"] as System.Text.Json.Nodes.JsonArray ?? [];
         var outputIds = new List<long>();
+        var inventoryChanges = new List<Eve.Services.Core.IndustryJobInventoryChange>();
         var consumeBlueprint = relic;
         long successfulRuns = runs;
         var nextMaterialEfficiency = blueprint.MaterialEfficiency;
@@ -1003,12 +1013,17 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             throw InvalidJob();
 
         if (consumeBlueprint)
+        {
             await _items.DeleteAsync(connection, transaction, blueprint.Id, cancellationToken);
+            inventoryChanges.Add(InventoryChangeOf(
+                blueprint with { OwnerId = 0, LocationId = 0, Flag = 0, Quantity = 0 }, blueprint));
+        }
 
         await PublishChangedAsync(connection, transaction, request.JobId, ownerId, blueprintId,
             installerId, IndustryReadyJobs.StatusDelivered, successfulRuns,
             request.Context.OperationId + ":" + request.JobId, cancellationToken,
-            outputIds.ToArray(), Long(row["facilityID"]), blueprintsChanged: relic);
+            outputIds.ToArray(), Long(row["facilityID"]), blueprintsChanged: true,
+            inventoryChanges: inventoryChanges.ToArray());
     }
 
     private static bool IsRelicJob(JsonObject job) =>

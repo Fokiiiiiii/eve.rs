@@ -26,6 +26,100 @@ public sealed class IndustryJobPersistenceTests
     private const int Product = 165;
     private const int ManufacturingTimeSeconds = 600;
 
+    [PgFact]
+    public async Task Install_publishes_partial_and_removed_material_changes_once_for_a_replayed_request()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        var consumed = await rig.Give(owner, Material, 50);
+        var partial = await rig.Give(owner, Material, 60);
+        var changes = new List<IndustryJobChangedEvent>();
+        rig.Events.Subscribe("industry.install.inventory-test", [IndustryJobEvents.Changed], (context, _) =>
+        {
+            changes.Add(context.Event.Payload<IndustryJobChangedEvent>()!);
+            return Task.CompletedTask;
+        });
+        await rig.Events.PumpAsync();
+
+        var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing,
+            operationId: "install-material-notice");
+        var replayedJobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing,
+            operationId: "install-material-notice");
+
+        Assert.Equal(jobId, replayedJobId);
+        Assert.Empty(changes);
+        Assert.Equal(24L, await rig.ItemQuantity(partial));
+        Assert.Null(await rig.ItemStore.GetAsync(consumed));
+        Assert.Equal(1, (await rig.Events.PumpAsync()).Delivered);
+
+        var change = Assert.Single(changes);
+        Assert.Equal(jobId, change.JobId);
+        Assert.Equal(rig.Station.Id, change.FacilityId);
+        var inventoryChanges = Assert.IsType<IndustryJobInventoryChange[]>(change.InventoryChanges);
+        var removed = Assert.Single(inventoryChanges, item => item.After.ItemId == consumed);
+        Assert.Equal((0L, 0L, 0, 0L),
+            (removed.After.OwnerId, removed.After.LocationId, removed.After.Flag, removed.After.Quantity));
+        Assert.Equal((owner, rig.Station.Id, ItemFlags.Hangar, 50L),
+            (removed.Before!.OwnerId, removed.Before.LocationId, removed.Before.Flag, removed.Before.Quantity));
+        var updated = Assert.Single(inventoryChanges, item => item.After.ItemId == partial);
+        Assert.Equal(24L, updated.After.Quantity);
+        Assert.Equal(60L, updated.Before!.Quantity);
+    }
+
+    [PgFact]
+    public async Task Refused_install_publishes_no_inventory_change_event()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 85);
+        var changes = new List<IndustryJobChangedEvent>();
+        rig.Events.Subscribe("industry.install.refusal-test", [IndustryJobEvents.Changed], (context, _) =>
+        {
+            changes.Add(context.Event.Payload<IndustryJobChangedEvent>()!);
+            return Task.CompletedTask;
+        });
+        await rig.Events.PumpAsync();
+
+        await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
+            rig.Install(owner, blueprint, IndustryRules.Manufacturing));
+
+        Assert.Equal(85, await rig.Quantity(owner, Material));
+        Assert.Equal(0, await rig.JobCount());
+        Assert.Equal(0, (await rig.Events.PumpAsync()).Delivered);
+        Assert.Empty(changes);
+    }
+
+    [PgFact]
+    public async Task Cancel_publishes_one_blueprint_refresh_and_repeating_it_publishes_nothing()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var changes = new List<IndustryJobChangedEvent>();
+        rig.Events.Subscribe("industry.cancel.blueprint-test", [IndustryJobEvents.Changed], (context, _) =>
+        {
+            changes.Add(context.Event.Payload<IndustryJobChangedEvent>()!);
+            return Task.CompletedTask;
+        });
+        await rig.Events.PumpAsync();
+
+        var job = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+        await rig.Events.PumpAsync();
+        await rig.Cancel(owner, job);
+        Assert.Equal(1, (await rig.Events.PumpAsync()).Delivered);
+        await rig.Cancel(owner, job);
+
+        Assert.Equal(0, (await rig.Events.PumpAsync()).Delivered);
+        Assert.Equal(2, changes.Count);
+        var cancelled = changes.Single(change => change.Status == 102);
+        Assert.True(cancelled.BlueprintsChanged);
+        Assert.Null(cancelled.InventoryChanges);
+        Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);
+    }
+
     [Theory]
     [InlineData(30000142, 0)]
     [InlineData(30100032, 43)]
@@ -511,6 +605,9 @@ internal sealed class IndustryRig : IAsyncDisposable
     public Task SetAdjustedPrice(int typeId, double price) =>
         _prices.ReplaceAsync([new AdjustedPriceRow(typeId, price, price)], Now);
 
+    public Task SetAdjustedPrices(IEnumerable<int> typeIds) =>
+        _prices.ReplaceAsync(typeIds.Distinct().Select(typeId => new AdjustedPriceRow(typeId, 10d, 10d)).ToArray(), Now);
+
     public async Task<long> Owner(decimal isk = 1_000_000m)
     {
         await using var c = await _source.OpenConnectionAsync();
@@ -576,7 +673,8 @@ internal sealed class IndustryRig : IAsyncDisposable
     }
 
     public async Task<long> Install(long owner, long blueprintId, int activityId, int blueprintType = BlueprintType, bool copy = false,
-        int runs = 1, int licensedRuns = 1, int? productTypeId = null, int? optionalTypeId = null, bool alphaClone = false, bool remoteInput = false, bool remoteOutput = false, bool remoteBlueprint = false, IndustryJobQuote? quote = null)
+        int runs = 1, int licensedRuns = 1, int? productTypeId = null, int? optionalTypeId = null, bool alphaClone = false, bool remoteInput = false, bool remoteOutput = false, bool remoteBlueprint = false, IndustryJobQuote? quote = null,
+        string? operationId = null)
     {
         var job = new IndustryJobInstallSubmission(
             activityId, blueprintId, blueprintType, copy, remoteBlueprint ? _station.Id + 1 : _station.Id, ItemFlags.Hangar,
@@ -584,7 +682,7 @@ internal sealed class IndustryRig : IAsyncDisposable
             new IndustryJobLocation(remoteInput ? _station.Id + 1 : _station.Id, ItemFlags.Hangar), new IndustryJobLocation(remoteOutput ? _station.Id + 1 : _station.Id, ItemFlags.Hangar),
             runs, licensedRuns, productTypeId, optionalTypeId, null, new IndustryJobWallet(owner, 1000), Quote: quote, IsAlphaClone: alphaClone);
         var request = new IndustryJobInstallRequest(
-            new IndustryJobOperationContext(new IndustryJobActor(owner, 0, 0, 1000), "op-" + Guid.NewGuid().ToString("N")), job);
+            new IndustryJobOperationContext(new IndustryJobActor(owner, 0, 0, 1000), operationId ?? "op-" + Guid.NewGuid().ToString("N")), job);
         return await _operations.InstallJobAsync(request, default);
     }
 
@@ -715,6 +813,10 @@ internal sealed class IndustryRig : IAsyncDisposable
     }
 
     public async Task<decimal> Balance(long owner) => await _wallets.AccountBalanceAsync(new WalletAccount(owner, 1000)) ?? 0m;
+
+    public Task<IReadOnlyList<JournalEntry>> JournalAsync(long ownerId) => _wallets.JournalAsync(ownerId);
+
+    public async Task<long> ItemQuantity(long itemId) => (await _items.GetAsync(itemId))?.Quantity ?? 0;
 
     public async Task<bool> HighSecurity()
     {

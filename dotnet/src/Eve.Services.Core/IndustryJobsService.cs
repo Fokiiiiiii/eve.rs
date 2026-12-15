@@ -66,6 +66,12 @@ public sealed record IndustryJobInstallRequest(IndustryJobOperationContext Conte
 public sealed record IndustryJobAction(IndustryJobOperationContext Context, long JobId, long SolarSystemId);
 public sealed record IndustryJobBatch(IndustryJobOperationContext Context, IReadOnlyList<IndustryJobAction> Jobs);
 
+public sealed record IndustryJobInventoryItemState(
+    long ItemId, int TypeId, long OwnerId, long LocationId, int Flag, long Quantity);
+
+public sealed record IndustryJobInventoryChange(
+    IndustryJobInventoryItemState After, IndustryJobInventoryItemState? Before);
+
 public sealed record IndustryJobChangedEvent(
     long JobId,
     long OwnerId,
@@ -76,7 +82,8 @@ public sealed record IndustryJobChangedEvent(
     string OperationId,
     long[]? OutputItemIds = null,
     long? FacilityId = null,
-    bool BlueprintsChanged = false);
+    bool BlueprintsChanged = false,
+    IndustryJobInventoryChange[]? InventoryChanges = null);
 
 public static class IndustryJobEvents
 {

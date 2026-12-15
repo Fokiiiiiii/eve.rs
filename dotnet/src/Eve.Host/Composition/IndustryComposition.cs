@@ -1390,10 +1390,15 @@ internal sealed partial class CharacterServicesComposition
                             item.Singleton ? -1 : item.Quantity, type.GroupId, type.CategoryId);
                     }).ToArray();
                 }
+                var inventoryTypes = change.InventoryChanges is { Length: > 0 } inventoryChanges
+                    ? await itemTypes.GetAsync(inventoryChanges.Select(item => item.After.TypeId), token)
+                    : new Dictionary<int, ItemType>();
                 context.AfterCommit(async afterCommitToken =>
                 {
                     try
                     {
+                        await IndustryJobClientNotifications.SendInventoryChangesAsync(
+                            characterSessions, change, inventoryTypes, ResolveIndustryJobLocationsAsync, afterCommitToken);
                         await IndustryJobClientNotifications.SendOutputsAsync(
                             characterSessions, change, rows, ResolveIndustryJobLocationsAsync, afterCommitToken);
                     }

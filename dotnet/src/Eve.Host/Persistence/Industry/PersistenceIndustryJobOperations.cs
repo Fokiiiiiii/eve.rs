@@ -40,11 +40,12 @@ namespace Eve.Host;
 public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core.IIndustryJobOperations
 {
 
-    private const int IndustryJobTaxReferenceType = 42;
     private const int ManufacturingActivity = 1;
     private const int TimeResearchActivity = 3;
     private const int MaterialResearchActivity = 4;
     private const int CopyingActivity = 5;
+    private const int DuplicatingActivity = 6;
+    private const int ReverseEngineeringActivity = 7;
     private const int InventionActivity = 8;
     private const int ReactionActivity = 9;
     private const int FactoryServiceId = 14;
@@ -218,6 +219,19 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var bytes = Convert.FromBase64String(seedText);
         return bytes.Length >= sizeof(int) ? BitConverter.ToInt32(bytes, 0) : 0;
     }
+
+    private static int WalletReferenceTypeForActivity(int activityId) => activityId switch
+    {
+        ManufacturingActivity => 56,
+        InventionActivity => 57,
+        TimeResearchActivity => 58,
+        MaterialResearchActivity => 59,
+        CopyingActivity => 60,
+        DuplicatingActivity => 61,
+        ReverseEngineeringActivity => 62,
+        ReactionActivity => 135,
+        _ => throw InvalidJob(),
+    };
 
     private async Task<Eve.Services.Core.IndustryJobLocation> ResolveDeliveryLocationAsync(
         NpgsqlConnection connection,
@@ -564,7 +578,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             modifiers.Add(IR.SkillModifier(perLevel, await levelOf(skillTypeId)));
     }
 
-    private async Task ConsumeMaterialsAsync(
+    private async Task<List<Eve.Services.Core.IndustryJobInventoryChange>> ConsumeMaterialsAsync(
         Npgsql.NpgsqlConnection connection,
         Npgsql.NpgsqlTransaction transaction,
         Eve.Services.Core.IndustryJobInstallSubmission job,
@@ -573,8 +587,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         IReadOnlyCollection<long> inventoryLocationIds,
         CancellationToken cancellationToken)
     {
+        var changes = new List<Eve.Services.Core.IndustryJobInventoryChange>();
         if (requirements.Count == 0)
-            return;
+            return changes;
         var items = new List<Item>();
         var typeIds = requirements.Keys.ToArray();
         foreach (var locationId in inventoryLocationIds.Where(id => id > 0).Distinct().OrderBy(id => id))
@@ -591,9 +606,16 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                     continue;
                 var used = Math.Min(remaining, available);
                 if (used == available)
+                {
                     await _items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
+                    changes.Add(InventoryChangeOf(item with { OwnerId = 0, LocationId = 0, Flag = 0, Quantity = 0 }, item));
+                }
                 else
-                    await _items.SetQuantityAsync(connection, transaction, item.Id, available - used, cancellationToken);
+                {
+                    var after = item with { Quantity = available - used };
+                    await _items.SetQuantityAsync(connection, transaction, item.Id, after.Quantity, cancellationToken);
+                    changes.Add(InventoryChangeOf(after, item));
+                }
                 remaining -= used;
                 if (remaining == 0)
                     break;
@@ -602,7 +624,15 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 throw new IndustryJobUserErrorException(IndustryJobValidationCode.MissingMaterial,
                     new PyInt(requirement.Key), new PyInt(requirement.Value), new PyInt(requirement.Value - remaining), new PyInt(remaining));
         }
+        return changes;
     }
+
+    private static Eve.Services.Core.IndustryJobInventoryChange InventoryChangeOf(Item after, Item? before) =>
+        new(InventoryState(after), before is null ? null : InventoryState(before));
+
+    private static Eve.Services.Core.IndustryJobInventoryItemState InventoryState(Item item) =>
+        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+            item.OwnerId == 0 ? 0 : item.QuantityForClient());
 
     private async Task ValidateActorAsync(
         Eve.Services.Core.IndustryJobActor actor,
@@ -747,13 +777,14 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         CancellationToken cancellationToken,
         long[]? outputItemIds = null,
         long? facilityId = null,
-        bool blueprintsChanged = false) =>
+        bool blueprintsChanged = false,
+        Eve.Services.Core.IndustryJobInventoryChange[]? inventoryChanges = null) =>
         _events.PublishAsync(
             connection, transaction,
             Eve.Services.Core.IndustryJobEvents.Changed,
             new Eve.Services.Core.IndustryJobChangedEvent(
                 jobId, ownerId, blueprintId, installerId, status, successfulRuns, operationId, outputItemIds, facilityId,
-                blueprintsChanged),
+                blueprintsChanged, inventoryChanges),
             operationId,
             cancellationToken);
 

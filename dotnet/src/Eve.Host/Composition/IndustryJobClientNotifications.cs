@@ -1,4 +1,5 @@
 using Eve.Services;
+using Eve.Inventory;
 using Eve.Services.Core;
 using Eve.Marshal;
 
@@ -7,6 +8,43 @@ namespace Eve.Host;
 internal static class IndustryJobClientNotifications
 {
     internal const long ViewCorporationJobsRoles = 1024L | 1125899906842624L | 2251799813685248L;
+
+    internal static async Task SendInventoryChangesAsync(CharacterSessions characterSessions,
+        IndustryJobChangedEvent change, IReadOnlyDictionary<int, ItemType> types,
+        Func<long, long, long, CancellationToken, ValueTask<IReadOnlyList<IndustryJobLocation>>> readLocations,
+        CancellationToken cancellationToken)
+    {
+        if (change.InventoryChanges is not { Length: > 0 } inventoryChanges)
+            return;
+
+        if (characterSessions.Of(change.OwnerId) is { } owner)
+        {
+            foreach (var inventoryChange in inventoryChanges)
+                if (types.TryGetValue(inventoryChange.After.TypeId, out var type))
+                    SendInventoryChange(owner, inventoryChange, type);
+            return;
+        }
+
+        if (change.FacilityId is not { } facilityId)
+            return;
+        foreach (var member in characterSessions.OfCorporation(change.OwnerId))
+        {
+            if (member.CharacterId is not { } characterId || member.DockedLocationId != facilityId)
+                continue;
+            var locations = await readLocations(facilityId, change.OwnerId, characterId, cancellationToken);
+            if (characterSessions.Of(characterId) != member || member.DockedLocationId != facilityId ||
+                member.GetInt("corpid") != change.OwnerId)
+                continue;
+
+            foreach (var inventoryChange in inventoryChanges)
+            {
+                if (!types.TryGetValue(inventoryChange.After.TypeId, out var type) ||
+                    VisibleLocation(inventoryChange, locations) is not { } location)
+                    continue;
+                SendInventoryChange(member, inventoryChange, type, location.LocationId);
+            }
+        }
+    }
 
     internal static async Task SendOutputsAsync(CharacterSessions characterSessions, IndustryJobChangedEvent change,
         IReadOnlyList<ItemRow> rows,
@@ -42,6 +80,47 @@ internal static class IndustryJobClientNotifications
             new(new PyInt(9), new PyInt(0)),
         ]);
         session.SendNotification("OnItemsChanged", "charid", new PyList(packed), previous, PyNone.Instance);
+    }
+
+    private static IndustryJobLocation? VisibleLocation(IndustryJobInventoryChange change,
+        IReadOnlyList<IndustryJobLocation> locations)
+    {
+        var item = change.Before ?? change.After;
+        if (item.OwnerId <= 0 || item.LocationId <= 0)
+            return null;
+        return locations.FirstOrDefault(location => location.CanView && location.OwnerId == item.OwnerId &&
+            location.EffectiveInventoryLocationId == item.LocationId &&
+            location.EffectiveInventoryFlagId == item.Flag);
+    }
+
+    private static void SendInventoryChange(ClientSession session, IndustryJobInventoryChange change,
+        ItemType type, long? visibleLocationId = null)
+    {
+        var after = change.After;
+        var before = change.Before;
+        var currentLocationId = after.OwnerId > 0 && visibleLocationId is { } visible
+            ? visible
+            : after.LocationId;
+        var previousLocationId = before is null
+            ? 0
+            : visibleLocationId ?? before.LocationId;
+        var differences = new List<KeyValuePair<PyValue, PyValue>>();
+        if (before is not null)
+        {
+            if (before.OwnerId != after.OwnerId)
+                differences.Add(new(new PyInt(2), InventoryWire.Id(before.OwnerId)));
+            if (previousLocationId != currentLocationId)
+                differences.Add(new(new PyInt(3), InventoryWire.Id(previousLocationId)));
+            if (before.Flag != after.Flag)
+                differences.Add(new(new PyInt(4), new PyInt(before.Flag)));
+            if (before.Quantity >= 0 && after.Quantity >= 0 && before.Quantity != after.Quantity)
+                differences.Add(new(new PyInt(9), InventoryWire.Id(before.Quantity)));
+        }
+
+        session.SendNotification("OnItemChange", "clientID",
+            InventoryWire.PackedRow(new ItemRow(after.ItemId, after.TypeId, after.OwnerId, currentLocationId,
+                after.Flag, after.Quantity, type.GroupId, type.CategoryId)),
+            new PyDict(differences), PyNone.Instance);
     }
 
     internal static void Send(CharacterSessions characterSessions, IndustryJobChangedEvent change)

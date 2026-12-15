@@ -1,3 +1,4 @@
+using Eve.Inventory;
 using Eve.Services.Core;
 using Xunit;
 
@@ -18,6 +19,78 @@ public sealed class IndustryActivityPersistenceTests
     private const int Accelerant = 21574;
     private const int ReactionBlueprint = 45732;
     private const int ReactionProduct = 16672;
+
+    [PgFact]
+    public async Task Installation_wallet_journal_uses_the_activity_reference_and_job_id()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var pricedTypes = new HashSet<int> { 38, 16657, 16661 };
+        foreach (var (typeId, activityName) in new[]
+        {
+            (Blueprint, "manufacturing"),
+            (InventionProduct, "manufacturing"),
+            (ReactionBlueprint, "reaction"),
+        })
+        {
+            var data = Assert.Single(await rig.Sde.ReadAsync("blueprints", [typeId])).Doc;
+            foreach (var material in data.GetProperty("activities").GetProperty(activityName)
+                         .GetProperty("materials").EnumerateArray())
+                pricedTypes.Add(material.GetProperty("typeID").GetInt32());
+        }
+        await rig.SetAdjustedPrices(pricedTypes);
+
+        var manufacturingOwner = await rig.Owner();
+        var manufacturingBlueprint = await rig.Give(manufacturingOwner, Blueprint, 1, blueprint: true);
+        await rig.Give(manufacturingOwner, 38, 86);
+        var manufacturingJob = await rig.Install(manufacturingOwner, manufacturingBlueprint, IndustryRules.Manufacturing);
+        await AssertWalletReference(manufacturingOwner, manufacturingJob, 56);
+
+        var timeResearchOwner = await rig.Owner();
+        var timeResearchBlueprint = await rig.Give(timeResearchOwner, Blueprint, 1, blueprint: true);
+        await rig.Grant(timeResearchOwner, (3388, 1));
+        var timeResearchJob = await rig.Install(timeResearchOwner, timeResearchBlueprint, IndustryRules.ResearchTime);
+        await AssertWalletReference(timeResearchOwner, timeResearchJob, 58);
+
+        var materialResearchOwner = await rig.Owner();
+        var materialResearchBlueprint = await rig.Give(materialResearchOwner, Blueprint, 1, blueprint: true);
+        await rig.Grant(materialResearchOwner, (3388, 1));
+        var materialResearchJob = await rig.Install(materialResearchOwner, materialResearchBlueprint, IndustryRules.ResearchMaterial);
+        await AssertWalletReference(materialResearchOwner, materialResearchJob, 59);
+
+        var copyingOwner = await rig.Owner();
+        var copyingBlueprint = await rig.Give(copyingOwner, Blueprint, 1, blueprint: true);
+        await rig.Grant(copyingOwner, (3388, 1));
+        var copyingJob = await rig.Install(copyingOwner, copyingBlueprint, IndustryRules.Copying);
+        await AssertWalletReference(copyingOwner, copyingJob, 60);
+
+        var inventionOwner = await rig.Owner();
+        var inventionBlueprint = await rig.Give(inventionOwner, InventionBlueprint, 1, blueprint: true, copy: true, runs: 1);
+        await rig.Give(inventionOwner, 20416, 2);
+        await rig.Give(inventionOwner, 25887, 2);
+        await rig.Grant(inventionOwner, (3388, 1), (11442, 1), (11454, 1), (21790, 1));
+        var inventionJob = await rig.Install(inventionOwner, inventionBlueprint, IndustryRules.Invention,
+            blueprintType: InventionBlueprint, copy: true, productTypeId: InventionProduct);
+        await AssertWalletReference(inventionOwner, inventionJob, 57);
+
+        rig.Structure = true;
+        var reactionOwner = await rig.Owner();
+        var reactionBlueprint = await rig.Give(reactionOwner, ReactionBlueprint, 1, blueprint: true);
+        await rig.Give(reactionOwner, 16657, 100);
+        await rig.Give(reactionOwner, 16661, 100);
+        await rig.Grant(reactionOwner, (45746, 1));
+        var reactionJob = await rig.Install(reactionOwner, reactionBlueprint, IndustryRules.Reaction,
+            blueprintType: ReactionBlueprint);
+        await AssertWalletReference(reactionOwner, reactionJob, 135);
+
+        async Task AssertWalletReference(long ownerId, long jobId, int refTypeId)
+        {
+            var entry = Assert.Single(await rig.JournalAsync(ownerId), item => item.ReferenceId == jobId);
+            Assert.Equal(refTypeId, entry.RefTypeId);
+            Assert.Equal(jobId, entry.ReferenceId);
+            Assert.Null(entry.ReferenceType);
+            Assert.Equal(ownerId, entry.CounterpartyId);
+        }
+    }
 
     [Theory]
     [InlineData(IndustryRules.Copying, 466)]
@@ -48,15 +121,97 @@ public sealed class IndustryActivityPersistenceTests
         Assert.Equal(rig.Now + quotedSeconds * 1000L, ready.RunAtMs);
     }
 
-    [Fact]
+    [PgFact]
+    public async Task Invention_completion_removes_a_consumed_blueprint_copy_from_the_inventory_event()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var copy = await rig.Give(owner, InventionBlueprint, 1, blueprint: true, copy: true, runs: 1);
+        await rig.Give(owner, 20416, 2);
+        await rig.Give(owner, 25887, 2);
+        await rig.Grant(owner, (11442, 1), (11454, 1), (21790, 1));
+        var changes = new List<IndustryJobChangedEvent>();
+        rig.Events.Subscribe("industry.copy.inventory-test", [IndustryJobEvents.Changed], (context, _) =>
+        {
+            changes.Add(context.Event.Payload<IndustryJobChangedEvent>()!);
+            return Task.CompletedTask;
+        });
+        await rig.Events.PumpAsync();
+
+        var job = await rig.Install(owner, copy, IndustryRules.Invention,
+            blueprintType: InventionBlueprint, copy: true, productTypeId: InventionProduct);
+        await rig.Events.PumpAsync();
+        await rig.SetInventionRollSeed(job, 1);
+        rig.Now += ((await rig.JobRow(job)).Seconds + 1) * 1000L;
+        await rig.Complete(owner, job);
+        await rig.Events.PumpAsync();
+
+        var completed = Assert.Single(changes, change =>
+            change.JobId == job && change.Status == IndustryReadyJobs.StatusDelivered);
+        Assert.True(completed.BlueprintsChanged);
+        Assert.Single(completed.OutputItemIds!);
+        var completionInventoryChanges = Assert.IsType<IndustryJobInventoryChange[]>(completed.InventoryChanges);
+        var removed = Assert.Single(completionInventoryChanges, item => item.After.ItemId == copy);
+        Assert.Equal((0L, 0L, 0, 0L),
+            (removed.After.OwnerId, removed.After.LocationId, removed.After.Flag, removed.After.Quantity));
+        Assert.Equal((owner, rig.Station.Id, ItemFlags.Hangar, -1L),
+            (removed.Before!.OwnerId, removed.Before.LocationId, removed.Before.Flag, removed.Before.Quantity));
+        Assert.Null(await rig.ItemStore.GetAsync(copy));
+    }
+
+    [PgFact]
+    public async Task Time_and_material_research_completion_publish_blueprint_refreshes()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var changes = new List<IndustryJobChangedEvent>();
+        rig.Events.Subscribe("industry.research.blueprint-test", [IndustryJobEvents.Changed], (context, _) =>
+        {
+            changes.Add(context.Event.Payload<IndustryJobChangedEvent>()!);
+            return Task.CompletedTask;
+        });
+        await rig.Events.PumpAsync();
+
+        foreach (var activity in new[] { IndustryRules.ResearchTime, IndustryRules.ResearchMaterial })
+        {
+            var owner = await rig.Owner();
+            var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+            await rig.Grant(owner, (3388, 1));
+            var job = await rig.Install(owner, blueprint, activity);
+            await rig.Events.PumpAsync();
+            rig.Now += ((await rig.JobRow(job)).Seconds + 1) * 1000L;
+
+            await rig.Complete(owner, job);
+            await rig.Events.PumpAsync();
+
+            var completed = Assert.Single(changes, change =>
+                change.JobId == job && change.Status == IndustryReadyJobs.StatusDelivered);
+            Assert.True(completed.BlueprintsChanged);
+            Assert.Empty(completed.InventoryChanges!);
+            var researched = await rig.Blueprint(blueprint);
+            if (activity == IndustryRules.ResearchMaterial)
+                Assert.True(researched.MaterialEfficiency > 0);
+            else
+                Assert.True(researched.TimeEfficiency > 0);
+        }
+    }
+
+    [PgFact]
     public async Task Copying_charges_the_licensed_runs_and_delivers_one_copy_per_run_with_the_source_efficiencies()
     {
         await using var rig = await IndustryRig.CreateAsync();
         var owner = await rig.Owner();
         var original = await rig.Give(owner, Blueprint, 1, blueprint: true, me: 4, te: 6);
+        var changes = new List<IndustryJobChangedEvent>();
+        rig.Events.Subscribe("industry.copy.delivery-test", [IndustryJobEvents.Changed], (context, _) =>
+        {
+            changes.Add(context.Event.Payload<IndustryJobChangedEvent>()!);
+            return Task.CompletedTask;
+        });
+        await rig.Events.PumpAsync();
         var balanceBefore = await rig.Balance(owner);
 
         var jobId = await rig.Install(owner, original, IndustryRules.Copying, runs: 3, licensedRuns: 10);
+        await rig.Events.PumpAsync();
 
         var high = await rig.HighSecurity();
         var expected = IndustryRules.Total(IndustryRules.CostParts(860 * IndustryRules.CostPercentage * 10 * 3, 0, 0.10, high, IndustryRules.Copying));
@@ -68,6 +223,7 @@ public sealed class IndustryActivityPersistenceTests
 
         rig.Now += (CopyTime * 10 * 3 + 1) * 1000L;
         await rig.Complete(owner, jobId);
+        await rig.Events.PumpAsync();
 
         var copies = (await rig.Items(owner, Blueprint)).Where(item => item.BlueprintCopy).ToList();
         Assert.Equal(3, copies.Count);
@@ -78,6 +234,10 @@ public sealed class IndustryActivityPersistenceTests
             Assert.Equal(6, copy.TimeEfficiency);
         });
         Assert.False((await rig.Blueprint(original)).BlueprintLocked);
+        var completed = Assert.Single(changes, change =>
+            change.JobId == jobId && change.Status == IndustryReadyJobs.StatusDelivered);
+        Assert.True(completed.BlueprintsChanged);
+        Assert.Equal(3, completed.OutputItemIds!.Length);
     }
 
     [Fact]
@@ -218,15 +378,32 @@ public sealed class IndustryActivityPersistenceTests
         await rig.Give(owner, 20114, 6);
         await rig.Give(owner, 20420, 6);
         await rig.Grant(owner, (3408, 1), (11449, 1), (30788, 1));
+        var changes = new List<IndustryJobChangedEvent>();
+        rig.Events.Subscribe("industry.relic.inventory-test", [IndustryJobEvents.Changed], (context, _) =>
+        {
+            changes.Add(context.Event.Payload<IndustryJobChangedEvent>()!);
+            return Task.CompletedTask;
+        });
+        await rig.Events.PumpAsync();
 
         var job = await rig.Install(owner, stack, IndustryRules.Invention, blueprintType: relic, runs: 2,
             productTypeId: product, quote: new(0, 0, 3600 * 2, null));
+        await rig.Events.PumpAsync();
 
         var (reserved, _) = await rig.JobResult(job);
         Assert.NotEqual(stack, reserved);
         Assert.Equal(1, (await rig.Blueprint(stack)).Quantity);
         Assert.True((await rig.Blueprint(reserved)).BlueprintLocked);
         Assert.Equal(2, (await rig.Blueprint(reserved)).Quantity);
+        var installed = Assert.Single(changes);
+        Assert.True(installed.BlueprintsChanged);
+        var installedInventoryChanges = Assert.IsType<IndustryJobInventoryChange[]>(installed.InventoryChanges);
+        var originalStack = Assert.Single(installedInventoryChanges, item => item.After.ItemId == stack);
+        Assert.Equal(1L, originalStack.After.Quantity);
+        Assert.Equal(3L, originalStack.Before!.Quantity);
+        var reservedStack = Assert.Single(installedInventoryChanges, item => item.After.ItemId == reserved);
+        Assert.Null(reservedStack.Before);
+        Assert.Equal(2L, reservedStack.After.Quantity);
         Assert.Equal(0, await rig.Quantity(owner, 20114));
         Assert.Equal(0, await rig.Quantity(owner, 20420));
         await rig.SetInventionRollSeed(job, 1);
@@ -235,6 +412,7 @@ public sealed class IndustryActivityPersistenceTests
         rig.Now += 7200_000L;
 
         await rig.Complete(owner, job);
+        await rig.Events.PumpAsync();
 
         Assert.Equal((reserved, (long)expected), await rig.JobResult(job));
         Assert.Equal(1, (await rig.Blueprint(stack)).Quantity);
@@ -246,6 +424,15 @@ public sealed class IndustryActivityPersistenceTests
             Assert.True(item.BlueprintCopy);
             Assert.Equal(20, item.BlueprintRuns);
         });
+        var completed = Assert.Single(changes, change => change.Status == IndustryReadyJobs.StatusDelivered);
+        Assert.True(completed.BlueprintsChanged);
+        var completedInventoryChanges = Assert.IsType<IndustryJobInventoryChange[]>(completed.InventoryChanges);
+        var removedReserved = Assert.Single(completedInventoryChanges, item => item.After.ItemId == reserved);
+        Assert.Equal((0L, 0L, 0, 0L),
+            (removedReserved.After.OwnerId, removedReserved.After.LocationId, removedReserved.After.Flag, removedReserved.After.Quantity));
+        Assert.Equal((owner, rig.Station.Id, ItemFlags.Hangar, 2L),
+            (removedReserved.Before!.OwnerId, removedReserved.Before.LocationId,
+                removedReserved.Before.Flag, removedReserved.Before.Quantity));
     }
 
     [Fact]

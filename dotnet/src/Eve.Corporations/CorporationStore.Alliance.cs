@@ -1299,9 +1299,13 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         Eve.Wallet.WalletSettlement settlement;
         try
         {
+            var isWarDeclarationFee = bill.BillTypeId == WarDeclarationBillTypeId;
             settlement = await _wallets.TransferAsync(connection,transaction,
                 new Eve.Wallet.WalletAccount(corporationId,accountKey),new Eve.Wallet.WalletAccount(bill.CreditorId,1000),
-                bill.AmountIsk,17,"Bill payment",paidAtMs,$"corporation-bill:{billId}:payment","bill_payment",token);
+                bill.AmountIsk, isWarDeclarationFee ? WarFeeJournalRefType : 17,
+                isWarDeclarationFee ? "War declaration fee" : "Bill payment", paidAtMs,
+                $"corporation-bill:{billId}:payment","bill_payment",token,
+                referenceId: isWarDeclarationFee ? bill.ExternalId : null);
         }
         catch (Exception error) when (error is Eve.Wallet.InsufficientFundsException or Eve.Wallet.MoneyLimitException or
             Eve.Wallet.WalletNotFoundException or Eve.Wallet.WalletOperationConflictException)
@@ -1938,10 +1942,14 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         Eve.Wallet.WalletSettlement settlement;
         try
         {
+            var isWarDeclarationFee = bill.BillTypeId == WarDeclarationBillTypeId;
             settlement = await _wallets.TransferAsync(connection, transaction,
                 new Eve.Wallet.WalletAccount(payerCorporationId, accountKey),
-                new Eve.Wallet.WalletAccount(bill.CreditorId, 1000), bill.AmountIsk, 17, "Bill payment", paidAtMs,
-                $"alliance-bill:{billId}:payment", "bill_payment", token);
+                new Eve.Wallet.WalletAccount(bill.CreditorId, 1000), bill.AmountIsk,
+                isWarDeclarationFee ? WarFeeJournalRefType : 17,
+                isWarDeclarationFee ? "War declaration fee" : "Bill payment", paidAtMs,
+                $"alliance-bill:{billId}:payment", "bill_payment", token,
+                referenceId: isWarDeclarationFee ? bill.ExternalId : null);
         }
         catch (Exception error) when (error is Eve.Wallet.InsufficientFundsException or Eve.Wallet.MoneyLimitException or
             Eve.Wallet.WalletNotFoundException or Eve.Wallet.WalletOperationConflictException)
@@ -1967,6 +1975,8 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
     }
 
     private const int AllianceMaintenanceBillTypeId = 5;
+    private const int WarDeclarationBillTypeId = 4;
+    private const int WarFeeJournalRefType = 49;
     private const long AllianceMaintenanceFeePerCorporation = 2_000_000L;
     private const long AllianceMaintenancePeriodFiletime = 30L * 24 * 60 * 60 * 10_000_000;
     private const long EveFiletimeEpochOffsetMs = 11_644_473_600_000L;
@@ -2159,8 +2169,9 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         {
             settlement = await _wallets.TransferAsync(connection, transaction,
                 new Eve.Wallet.WalletAccount(payerCorporationId, accountKey),
-                new Eve.Wallet.WalletAccount(bill.CreditorId, 1000), bill.AmountIsk, 17, "Bill payment", paidAtMs,
-                $"corporation-bill:{billId}:payment", "bill_payment", token);
+                new Eve.Wallet.WalletAccount(bill.CreditorId, 1000), bill.AmountIsk, WarFeeJournalRefType,
+                "War declaration fee", paidAtMs, $"corporation-bill:{billId}:payment", "bill_payment", token,
+                referenceId: bill.ExternalId);
         }
         catch (Exception error) when (error is Eve.Wallet.InsufficientFundsException or Eve.Wallet.MoneyLimitException or
             Eve.Wallet.WalletNotFoundException or Eve.Wallet.WalletOperationConflictException)

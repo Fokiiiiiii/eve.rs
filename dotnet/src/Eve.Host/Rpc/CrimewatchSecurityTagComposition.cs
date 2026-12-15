@@ -28,7 +28,8 @@ internal sealed partial class CharacterServicesComposition
         if (call.Session.CharacterId is not { } characterId ||
             call.Session.GetInt("stationid") is not { } stationId || stationId <= 0)
             throw SecurityTagError("Security tags can only be exchanged by a docked character.");
-        if (!IsSecurityOfficeStation(stations.Get(stationId)))
+        var station = stations.Get(stationId);
+        if (!IsSecurityOfficeStation(station))
             throw SecurityTagError("The Security Office is available at CONCORD and DED stations in low security space.");
         if (requestedStatus == clientStatus)
             return;
@@ -115,9 +116,10 @@ internal sealed partial class CharacterServicesComposition
         var statusAfterTags = currentStatus + authoritativeRequirements.Sum(entry => entry.Quantity) * SecurityTagRequirements.GainPerTag;
         var nowUnixMs = now();
         var feeBalance = fees > 0
-            ? await economyWallets.AdjustAsync(connection, transaction, characterId, -fees, 0, 117,
+            ? await economyWallets.AdjustAsync(connection, transaction, characterId, -fees, station!.OwnerId, 117,
                 "Security tag processing fee", nowUnixMs,
-                $"rpc:{call.Session.SessionId}:{call.CallId}:{characterId}:ApplyTagsForSecStatus", cancellationToken)
+                $"rpc:{call.Session.SessionId}:{call.CallId}:{characterId}:ApplyTagsForSecStatus", cancellationToken,
+                referenceId: stationId)
             : (decimal?)null;
         await foundations.Relations.SetAsync(
             connection, transaction, "security_status", characterId, RelationStore.World, statusAfterTags,

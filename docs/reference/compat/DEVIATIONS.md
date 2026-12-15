@@ -1,5 +1,10 @@
 # Deviations from the reference server
 
+## Wallet journal owner fields (2026-12-15)
+
+- **Player bounty prize (17).** V24 `walletEntryFormat.py:64-68` takes the hunter from `ownerID2` and the victim from `referenceID`. eve.rs stores the victim with the pending payout and sends it as both the journal counterparty and reference ID, so the client formats the hunter as the one who got the prize for killing the victim. This follows the client field contract even though EveJS uses the same reversed interpretation.
+- **Market broker fee (46).** V24 `walletEntryFormat.py:99-103` displays the broker-fee authorizer from `ownerID1`. The payer's negative row therefore keeps its wallet owner in `ownerID1`; reversing it would show the broker's corporation as the order placer.
+
 ## Training speed and remap attributes
 
 EveJS scales the learning attributes it sends to the client by the configured training speed (`services/skills/skillMgrService.js:314,325,421`). The neural remap window uses the same attributes, subtracts implant and booster bonuses, and clamps the resulting base points (`attributes.py:74-105`). eve.rs returns the pilot's effective attributes at any configured speed so that the base allocation stays correct. The Host still uses the speed multiplier for skill points and queue completion times. Client estimates calculated locally from the attributes cannot account for a custom multiplier.

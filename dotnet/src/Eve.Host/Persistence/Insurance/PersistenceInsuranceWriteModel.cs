@@ -52,6 +52,7 @@ sealed class PersistenceInsuranceWriteModel(
     private const string LastContractRow = "lastContractID";
     private const string SettlementTable = "insuranceSettlements";
     private const int InsuranceRefType = 19;
+    private const long PendInsuranceCorporationId = 1_000_113;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     internal static string ContractKey(long shipId) => ContractPrefix + Key(shipId);
@@ -518,9 +519,9 @@ sealed class PersistenceInsuranceWriteModel(
         decimal amount, string reason, string operationKey, CancellationToken cancellationToken, long referenceId)
     {
         if (account.AccountKey == 1000)
-            return await wallets.AdjustAsync(connection, transaction, account.OwnerId, amount, 0,
+            return await wallets.AdjustAsync(connection, transaction, account.OwnerId, amount, PendInsuranceCorporationId,
                 InsuranceRefType, reason, nowUnixMs(), operationKey, cancellationToken, referenceId: referenceId);
-        var settlement = await wallets.AdjustAsync(connection, transaction, account, amount, 0,
+        var settlement = await wallets.AdjustAsync(connection, transaction, account, amount, PendInsuranceCorporationId,
             InsuranceRefType, reason, nowUnixMs(), operationKey, "insurance", cancellationToken, referenceId: referenceId);
         return settlement.Entries[0].Balance;
     }

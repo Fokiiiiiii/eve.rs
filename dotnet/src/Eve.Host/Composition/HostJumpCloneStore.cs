@@ -116,7 +116,7 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
             {
 
                 personal = await wallet.AdjustWithReceiptAsync(connection, transaction, characterId, -install.Fee, install.OfferingCharacterId, JumpCloneInstallationReference,
-                    "jump clone installation", timeMs, operationKey, cancellationToken);
+                    "jump clone installation", timeMs, operationKey, cancellationToken, referenceId: install.LocationId);
             }
         }
         catch (InsufficientFundsException)
@@ -223,7 +223,8 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
                         "jump-clone-activation", cancellationToken, target.LocationId);
                 else
                     personal = await wallet.AdjustWithReceiptAsync(connection, transaction, characterId, -fee, 0, JumpCloneActivationReference,
-                        "jump clone activation", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), operationKey, cancellationToken);
+                        "jump clone activation", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), operationKey, cancellationToken,
+                        referenceId: target.LocationId);
             }
         }
         catch (InsufficientFundsException)

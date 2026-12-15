@@ -199,6 +199,39 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task Station_clone_install_records_the_location_reference_without_a_fee_recipient()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        host = await HostComposition.BuildAsync(Settings());
+        var service = host.Registry.Lookup("jumpCloneSvc") ?? throw new InvalidOperationException("jumpCloneSvc is not registered");
+        var stations = await StationCatalog.LoadAsync(new SdeReader(source));
+        var station = stations.All.First(candidate => stations.HasCloneFacility(candidate.Id));
+        const long ownerCorporationId = 99_000_000_001;
+        var character = await CharacterAsync(source, station, ownerCorporationId, 2_000_000m);
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var skill = new NpgsqlCommand(
+            $"INSERT INTO {Schema("EVE_SKILLS_SCHEMA")}.character_skills(character_id, type_id, level, skill_points) VALUES ($1, 24242, 1, 0)", connection))
+        {
+            skill.Parameters.AddWithValue(character);
+            await skill.ExecuteNonQueryAsync();
+        }
+        var session = new ClientSession(new Sink()) { CharacterId = character, SessionId = 906 };
+        session.Set("charid", new PyLong(character));
+        session.Set("stationid", new PyLong(station.Id));
+        session.Set("solarsystemid2", new PyInt(station.SolarSystemId));
+        var result = await service.CallAsync(Call(session, "MachoBindObject",
+            Py.Tuple(new PyLong(station.Id), new PyInt(station.SolarSystemId), new PyInt(6)),
+            Py.Tuple(new PyStr("InstallCloneInStation"), new PyTuple([]), new PyDict([]))));
+        Assert.Same(PyNone.Instance, Assert.IsType<PyTuple>(result).Items[1]);
+
+        var entry = Assert.Single(await new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA")).JournalAsync(character),
+            row => row.RefTypeId == 55);
+        Assert.Equal(0L, entry.CounterpartyId);
+        Assert.Equal((long?)station.Id, entry.ReferenceId);
+    }
+
+    [PgFact]
     public async Task Registered_clone_jump_quotes_and_settles_the_origin_fee_and_refuses_without_funds()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
@@ -269,7 +302,7 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
         var wallet = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
         Assert.Equal(4_100_000m, (await wallet.GetAsync(character))!.Isk);
         Assert.Equal(-900_000m, await wallet.LastIskChangeAsync(character));
-        Assert.Equal((128, 0L, (long?)null), await LastJournalAsync(source, character));
+        Assert.Equal((128, 0L, (long?)targetStation.Id), await LastJournalAsync(source, character));
         var stationJumpClones = await new PgJumpCloneStore(source, Schema("EVE_CHARACTERS_SCHEMA")).ReadAsync(character);
         Assert.Contains(stationJumpClones.Clones, clone => clone.LocationId == station.Id && clone.LocationKind == "station");
 

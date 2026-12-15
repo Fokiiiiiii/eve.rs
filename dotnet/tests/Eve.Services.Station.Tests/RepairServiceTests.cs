@@ -295,6 +295,9 @@ public sealed class RepairServiceTests
         await CallShop(service, session, RepairRig.Station, "RepairItemsInStation", Ids(ids), new PyReal(payment));
         Assert.Equal(20000m - (decimal)Math.Round(payment, 2), await rig.IskAsync(RepairRig.Character));
         Assert.Equal(1, await rig.JournalCountAsync(RepairService.RepairBillRefType, RepairRig.Character));
+        var repair = Assert.Single(await rig.Transactions.JournalAsync(RepairRig.Character), entry => entry.RefTypeId == RepairService.RepairBillRefType);
+        Assert.Equal(RepairRig.StationOwner, repair.CounterpartyId);
+        Assert.Equal((long?)RepairRig.Station, repair.ReferenceId);
         var after = Assert.IsType<PyDict>(await CallShop(service, session, RepairRig.Station, "GetRepairQuotes", Ids(ids)));
         Assert.Equal(ids.Length, after.Entries.Count);
         Assert.All(after.Entries, entry => Assert.Empty(Assert.IsType<PyList>(entry.Value).Items));

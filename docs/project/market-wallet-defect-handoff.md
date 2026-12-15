@@ -1,6 +1,6 @@
 # Market and wallet defect handoff
 
-Updated 2026-11-06.
+Updated 2026-12-15.
 
 ## Market order notifications and volume
 
@@ -14,9 +14,15 @@ V24.01 `personalTransactionsPanel.py:9-11` and `corp/corpTransactionsPanel.py:11
 
 `AccountService.GetTransactions` now passes the requested month's UTC start and exclusive next-month boundary to `WalletTransactions.JournalForAccountAsync` (`dotnet/src/Eve.Services.Wallet/AccountService.cs:88-111`, `dotnet/src/Eve.Wallet/WalletTransactions.cs:219-255`). The month path omits the unrelated recent-row cap. `TransactionHistoryTests.A_month_query_returns_every_journal_row_in_that_month` drives the account service over 125 rows in January plus a February row and expects all 125 January entries.
 
+## Wallet journal owner IDs and display order
+
+V24.01 `walletEntryFormat.py:21-30` resolves `ownerID1` and `ownerID2` through `GetName`; its insurance, bounty, broker-fee, war-fee, planetary-tax and reprocessing branches also consume the corresponding owner or reference ID fields. EveJS v0.12.9 records Pend Insurance (`1000113`) on premium and payout rows (`services/insurance/insuranceRuntime.js:765-840`) and sends journal owner IDs through `accountService.js:596-621`. eve.rs supplies insurance counterparties and reference IDs, stores the victim owner for delayed player-bounty payouts, aligns the direct skill-purchase and war-fee journal metadata, and applies the reference owner order for signed market, office-rent, insurance, clone, security-tag, and reprocessing rows. Journal type 17 now sends the hunter as `ownerID2` and the victim as `referenceID`; type 46 keeps the order wallet owner as `ownerID1`; negative type 42 escrow rows name the wallet owner in `ownerID2`; NPC type 85 rows use the hunter in `ownerID2` and the solar system in `referenceID` for multi-kill payouts.
+
+Focused PostgreSQL regressions were added or extended in the existing Host, corporation, crimewatch, skill, station and wallet test classes. No graphical V24.01 client check was performed. The payout migration leaves pre-existing pending bounty rows at the default ownerID2 of 0.
+
 ## Checks
 
-Market and wallet service test projects build locally. Two database-free tests pass: the market immediate-fill notification shape and the wallet account-change notification shape. Database-backed regressions are reserved for the GitHub Actions checks.
+Market and wallet service test projects build locally. Two database-free tests pass: the market immediate-fill notification shape and the wallet account-change notification shape.
 
 At the time of the 2026-10-29 handoff, Market Actions run 40865820146 (commit `6515ab76`) had reported 144 passed and one failed because the new volume test selected both the filled maker and created remainder. The assertion was changed to select the `Created` order, and that handoff left the corrected database regression queued for an Actions rerun.
 

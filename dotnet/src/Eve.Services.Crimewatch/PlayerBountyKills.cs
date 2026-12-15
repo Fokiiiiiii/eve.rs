@@ -103,8 +103,8 @@ public sealed class PlayerBountyKills(
     {
         if (await PlayerBountyStore.PendingPayoutAsync(connection, transaction, schema, payoutId, cancellationToken) is not { } due)
             return null;
-        var settlement = await wallets.AdjustAsync(connection, transaction, new WalletAccount(due.HunterId), due.Amount, 0, BountyPrizeJournalEntry,
-            "Player bounty payout", nowMs, due.CommandId, $"player-bounty:{payoutId}", cancellationToken);
+        var settlement = await wallets.AdjustAsync(connection, transaction, new WalletAccount(due.HunterId), due.Amount, due.OwnerId2, BountyPrizeJournalEntry,
+            "Player bounty payout", nowMs, due.CommandId, $"player-bounty:{payoutId}", cancellationToken, referenceId: due.OwnerId2);
         await store.MarkPaidAsync(connection, transaction, payoutId, nowMs, cancellationToken);
         return settlement;
     }

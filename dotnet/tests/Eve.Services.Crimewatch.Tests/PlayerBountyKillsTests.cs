@@ -66,6 +66,10 @@ public sealed class PlayerBountyKillsTests
             await SettleAsync(source, Kills(source, crimewatch, walletSchema), payout!, 400, walletSchema);
             Assert.Equal(2_040_000m, await IskAsync(source, walletSchema, Hunter));
             Assert.Equal("paid", await ScalarAsync<string>(source, $"SELECT status FROM {crimewatch}.player_bounty_payouts WHERE payout_id = 'kill:{ShipId}'"));
+            var payoutEntry = Assert.Single(await new WalletTransactions(source, walletSchema).JournalAsync(Hunter), entry => entry.RefTypeId == 17);
+            Assert.Equal(17, payoutEntry.RefTypeId);
+            Assert.Equal(Victim, payoutEntry.CounterpartyId);
+            Assert.Equal((long?)Victim, payoutEntry.ReferenceId);
 
             // a hunter who is not a pilot claims nothing
             Assert.Null(await kills.ClaimShipLossAsync(Victim, ShipId + 1, ShipType, [], Placer + 999, 500, Schedule));

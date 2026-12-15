@@ -4865,5 +4865,19 @@ public class CorporationProtocolTests
         Assert.Empty(await rig.Store.CorporationBillsAsync(corp.Id));
         Assert.Equal(0m,await rig.Transactions.AccountBalanceAsync(new Eve.Wallet.WalletAccount(corp.Id,1000)));
         Assert.Equal(100_000_000m,await rig.Transactions.AccountBalanceAsync(new Eve.Wallet.WalletAccount(1000125,1000)));
+        var warFee = Assert.Single(await rig.Transactions.JournalAsync(corp.Id), entry => entry.RefTypeId == 49);
+        Assert.Equal(1_000_125L, warFee.CounterpartyId);
+        Assert.Equal((long?)98_000_002L, warFee.ReferenceId);
+
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(1000125),
+            new Eve.Wallet.WalletAccount(corp.Id, 1000), 1_000_000m, 10, "War bill funding", rig.Now,
+            "war-bill-background-funding", "test");
+        var automaticBill = await rig.Store.CreateWarDeclarationAsync(corp.Id, founder, 98_000_003, null, nowFiletime,
+            nowFiletime + 864_000_000_000L, nowFiletime + 6_048_000_000_000L, 4, 1_000_000m, 1000125,
+            "war-bill-background-payment", static (_, _, _, _) => Task.FromResult(9002L));
+        Assert.True(await rig.Store.PayCorporationWarBillAsync(automaticBill.BillId, corp.Id, 1000, rig.Now));
+        var automaticFee = Assert.Single(await rig.Transactions.JournalAsync(corp.Id),
+            entry => entry.RefTypeId == 49 && entry.ReferenceId == 98_000_003);
+        Assert.Equal(1_000_125L, automaticFee.CounterpartyId);
     }
 }

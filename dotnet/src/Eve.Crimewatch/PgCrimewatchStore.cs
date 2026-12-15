@@ -249,6 +249,10 @@ public sealed class PgCrimewatchStore
             CREATE INDEX kill_rights_active_target ON kill_rights (target_character_id, expires_at_ms)
                 WHERE used_at_ms IS NULL;
             """),
+        new Migration("0012_player_bounty_payout_owner", """
+            ALTER TABLE player_bounty_payouts
+                ADD COLUMN owner_id2 bigint NOT NULL DEFAULT 0 CHECK (owner_id2 >= 0);
+            """),
     ];
 
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>

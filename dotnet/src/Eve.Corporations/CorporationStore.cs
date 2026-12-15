@@ -783,7 +783,8 @@ public sealed partial class CorporationStore
             await CanLeaveAsync(connection,tx,character,token);
             await using (var titles = Command(connection,tx,$"INSERT INTO {_schema}.titles(corporation_id,id,name) SELECT $1,1 << n,'' FROM generate_series(0,15) n",id))
                 await titles.ExecuteNonQueryAsync(token);
-            balance = await _wallets.AdjustAsync(connection,tx,founder,-CorporationFoundingCost,1000125,39,"Corporation registration fee",now,operationKey + ":fee",token);
+            balance = await _wallets.AdjustAsync(connection,tx,founder,-CorporationFoundingCost,founder,39,"Corporation registration fee",now,operationKey + ":fee",token,
+                referenceId: founder);
             await _walletStore.OpenAsync(connection,tx,id,0,0,token);
             await using (var shares = Command(connection,tx,$"""
                 INSERT INTO {_schema}.vote_shareholders(corporation_id,shareholder_id,shares)

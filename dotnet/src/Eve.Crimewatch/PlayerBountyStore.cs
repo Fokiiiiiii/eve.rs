@@ -206,9 +206,9 @@ public sealed class PlayerBountyStore(NpgsqlDataSource source, string schema)
             var payoutId = sharer == claim.HunterId ? claim.PayoutId : $"{claim.PayoutId}:{sharer}";
             var commandId = sharer == claim.HunterId ? claim.CommandId : $"{claim.CommandId}:{sharer}";
             await Sql.ExecuteAsync(connection, transaction, Q(
-                "INSERT INTO {schema}.player_bounty_payouts (payout_id, hunter_id, amount, loss_value, cap_amount, status, command_id, created_ms) " +
-                "VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7)"),
-                cancellationToken, payoutId, sharer, share, claim.LossValue, cap, commandId, claim.NowMs);
+                "INSERT INTO {schema}.player_bounty_payouts (payout_id, hunter_id, amount, loss_value, cap_amount, status, command_id, created_ms, owner_id2) " +
+                "VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8)"),
+                cancellationToken, payoutId, sharer, share, claim.LossValue, cap, commandId, claim.NowMs, claim.Targets.FirstOrDefault());
             await schedule(connection, transaction, payoutId);
         }
         return new PlayerBountyPayoutClaim(claim.PayoutId, amount);
@@ -225,13 +225,13 @@ public sealed class PlayerBountyStore(NpgsqlDataSource source, string schema)
                 yield return (members[i], each / 100m);
     }
 
-    /// <summary>The payout's hunter, amount and credit command, when it is still pending (null when it is missing or paid).</summary>
-    public static async Task<(long HunterId, decimal Amount, string CommandId)?> PendingPayoutAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string payoutId, CancellationToken cancellationToken)
+    /// <summary>The pending payout's hunter, amount, credit command and journal counterparty (null when missing or paid).</summary>
+    public static async Task<(long HunterId, decimal Amount, string CommandId, long OwnerId2)?> PendingPayoutAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string schema, string payoutId, CancellationToken cancellationToken)
     {
         await using var command = Sql.Command(connection, transaction, Sql.In(schema,
-            "SELECT hunter_id, amount, command_id FROM {schema}.player_bounty_payouts WHERE payout_id = $1 AND status = 'pending' FOR UPDATE"), payoutId);
+            "SELECT hunter_id, amount, command_id, owner_id2 FROM {schema}.player_bounty_payouts WHERE payout_id = $1 AND status = 'pending' FOR UPDATE"), payoutId);
         await using var row = await command.ExecuteReaderAsync(cancellationToken);
-        return await row.ReadAsync(cancellationToken) ? (row.GetInt64(0), row.GetDecimal(1), row.GetString(2)) : null;
+        return await row.ReadAsync(cancellationToken) ? (row.GetInt64(0), row.GetDecimal(1), row.GetString(2), row.GetInt64(3)) : null;
     }
 
     /// <summary>Marks the payout paid, in the caller's transaction (the credit is in the same one).</summary>

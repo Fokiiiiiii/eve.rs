@@ -469,6 +469,9 @@ public sealed class ReprocessingServiceTests
         var tax = 5.0m * 415 * 0.05m;
         Assert.Equal(1000m - tax, await rig.IskAsync(Character));
         Assert.Equal(1, await rig.JournalCountAsync(ReprocessingService.ReprocessingTaxRefType, Character));
+        var taxJournal = Assert.Single(await rig.Transactions.JournalAsync(Character), entry => entry.RefTypeId == ReprocessingService.ReprocessingTaxRefType);
+        Assert.Equal(ReprocessingRig.StationOwner, taxJournal.CounterpartyId);
+        Assert.Equal((long?)ReprocessingRig.Station, taxJournal.ReferenceId);
     }
 
     [ReprocessingPgFact]

@@ -176,7 +176,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
             try
             {
                 await wallets.AdjustAsync(connection, transaction, character, -(decimal)charged, facility.OwnerCorporationId, RepairBillRefType,
-                    "Repair", now, operation + ":bill", call.Cancellation).ConfigureAwait(false);
+                    "Repair", now, operation + ":bill", call.Cancellation, referenceId: facilityId).ConfigureAwait(false);
             }
             catch (InsufficientFundsException error)
             {

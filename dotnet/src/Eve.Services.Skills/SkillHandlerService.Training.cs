@@ -215,8 +215,8 @@ public sealed partial class SkillHandlerService
                 var current = await store.ForCharacterAsync(connection, transaction, character, token);
                 if (requested.Any(skill => current.Any(have => have.TypeId == skill.TypeId)))
                     throw MachoErrors.ThrowUserError("CharacterAlreadyKnowsSkill", ("skillName", new PyInt(requested.First(skill => current.Any(have => have.TypeId == skill.TypeId)).TypeId)));
-                var balance = await walletTransactions.AdjustAsync(connection, transaction, character, -cost, 0, 57, "Direct skill purchase",
-                    nowUnixMs(), operationKey, token);
+                var balance = await walletTransactions.AdjustAsync(connection, transaction, character, -cost, 0, 141, "Direct skill purchase",
+                    nowUnixMs(), operationKey, token, referenceId: requested[0].TypeId);
                 var granted = requested.Select(skill => new CharacterSkill(skill.TypeId, 0, 0)).ToArray();
                 await store.GrantAsync(connection, transaction, character, granted, token);
                 return (Before: current, Granted: granted, Balance: balance);

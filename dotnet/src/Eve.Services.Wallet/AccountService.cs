@@ -112,13 +112,7 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
     private static PyValue WalletTransactionInfo(Eve.Wallet.JournalEntry entry, bool isCorpWallet)
     {
         var transactionDate = DateTimeOffset.FromUnixTimeMilliseconds(entry.TimeMs).UtcDateTime.ToFileTimeUtc();
-        var ownerId1 = entry.OwnerId;
-        var ownerId2 = entry.CounterpartyId;
-        if ((entry.RefTypeId == 10 && entry.Amount > 0 || isCorpWallet && entry.RefTypeId is 96 or 97) && ownerId2 > 0)
-        {
-            ownerId1 = entry.CounterpartyId;
-            ownerId2 = entry.OwnerId;
-        }
+        var (ownerId1, ownerId2) = JournalOwnerIds(entry, isCorpWallet);
         return Py.KeyVal([
             new KeyValuePair<PyValue, PyValue>(new PyStr("transactionID"), new PyLong(entry.Id)),
             new KeyValuePair<PyValue, PyValue>(new PyStr("transactionDate"), new PyLong(transactionDate)),
@@ -133,6 +127,74 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
             new KeyValuePair<PyValue, PyValue>(new PyStr("currency"), new PyInt(1)),
             new KeyValuePair<PyValue, PyValue>(new PyStr("sortValue"), new PyInt(1)),
         ]);
+    }
+
+    private enum JournalOwnerOrderRule
+    {
+        KeepWalletOwnerFirst,
+        CounterpartyFirstOnCredit,
+        CounterpartyFirstWhenReferenced,
+        CounterpartyFirstForCorporationWallet,
+        WalletOwnerAsEscrowAuthorizer,
+    }
+
+    private static readonly IReadOnlyDictionary<int, JournalOwnerOrderRule> JournalOwnerOrders =
+        new Dictionary<int, JournalOwnerOrderRule>
+        {
+            // "{o1} bought stuff from {o2}"
+            [2] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "{o1} deposited cash into {o2}'s account"
+            [10] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "Office rental fee between {o1} and {o2}"
+            [13] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "Repair bill between {o1} and {o2}"
+            [15] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "{o2} got bounty prize for killing {arg1}"
+            [17] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "Insurance paid by {o1} to {o2} ..."
+            [19] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "Fee for corporation registration paid by {o1}"
+            [39] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "Market escrow authorized by: {o1} if arg1 == -1, otherwise {o2}"
+            [42] = JournalOwnerOrderRule.WalletOwnerAsEscrowAuthorizer,
+            // "Market order commission to broker authorized by: {o1}"
+            [46] = JournalOwnerOrderRule.KeepWalletOwnerFirst,
+            // "Fee for war against {arg1}."
+            [49] = JournalOwnerOrderRule.KeepWalletOwnerFirst,
+            // A referenced corporation tax entry uses its payer/receiver owner order.
+            [54] = JournalOwnerOrderRule.CounterpartyFirstWhenReferenced,
+            // "... paid from {o1} to {o2}"
+            [55] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // NPC bounty prizes get the pilot from {o2} and the solar system from {arg1}.
+            [85] = JournalOwnerOrderRule.KeepWalletOwnerFirst,
+            // "Planetary Import/Export Tax: {o1} imported to / exported from {arg1}"; the owner corporation sees the payer first.
+            [96] = JournalOwnerOrderRule.CounterpartyFirstForCorporationWallet,
+            [97] = JournalOwnerOrderRule.CounterpartyFirstForCorporationWallet,
+            [117] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "Fee paid by {o1} for use of {o2} reprocessing facility"
+            [127] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "... paid from {o1} to {o2}"
+            [128] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            // "{o1} purchased a skill ({arg1.name})"
+            [141] = JournalOwnerOrderRule.KeepWalletOwnerFirst,
+        };
+
+    private static (long OwnerId1, long OwnerId2) JournalOwnerIds(Eve.Wallet.JournalEntry entry, bool isCorpWallet)
+    {
+        var rule = JournalOwnerOrders.GetValueOrDefault(entry.RefTypeId, JournalOwnerOrderRule.KeepWalletOwnerFirst);
+        if (rule == JournalOwnerOrderRule.WalletOwnerAsEscrowAuthorizer && entry.Amount < 0)
+            return (entry.OwnerId, entry.OwnerId);
+
+        var reverse = rule switch
+        {
+            JournalOwnerOrderRule.CounterpartyFirstOnCredit => entry.Amount > 0,
+            JournalOwnerOrderRule.CounterpartyFirstWhenReferenced => entry.ReferenceId is not null,
+            JournalOwnerOrderRule.CounterpartyFirstForCorporationWallet => isCorpWallet,
+            _ => false,
+        };
+        return reverse && entry.CounterpartyId > 0
+            ? (entry.CounterpartyId, entry.OwnerId)
+            : (entry.OwnerId, entry.CounterpartyId);
     }
 
     [Method("GetWalletDivisionsInfo")]

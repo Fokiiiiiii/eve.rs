@@ -77,7 +77,10 @@ public class CorporationTests
         Assert.Equal(0m,(await rig.Wallets.GetAsync(corp.Id))!.Isk);
         Assert.Equal(JsonSerializer.Serialize(corp),JsonSerializer.Serialize(await rig.Store.GetAsync(corp.Id)));
         Assert.Equal(corp.Id,(await rig.Store.CreateAsync(founder,Request(),"found-once")).Id);
-        Assert.Single(await rig.Transactions.JournalAsync(founder));
+        var foundingFee = Assert.Single(await rig.Transactions.JournalAsync(founder), entry => entry.RefTypeId == 39);
+        Assert.Equal(39, foundingFee.RefTypeId);
+        Assert.Equal(founder, foundingFee.CounterpartyId);
+        Assert.Equal((long?)founder, foundingFee.ReferenceId);
         var history = await rig.Store.EmploymentAsync(founder);
         Assert.Equal(2,history.Count);
         Assert.Single(history,e => e.EndedMs is null);
@@ -486,6 +489,12 @@ public sealed class CorporationOfficeTests
         Assert.Equal(CorporationOfficeStore.OfficeFolderTypeId, (await rig.Items.GetAsync(office.OfficeFolderId))!.TypeId);
         Assert.Equal(rig.Now + CorporationOfficeStore.RentalCycleMs, office.ExpiresAtMs);
         Assert.Equal(before - quote, (await rig.Wallets.GetAsync(corporation.Id))!.Isk);
+        var rentDebit = Assert.Single(await rig.Transactions.JournalAsync(corporation.Id), entry => entry.RefTypeId == 13);
+        var rentCredit = Assert.Single(await rig.Transactions.JournalAsync(Station.OwnerId), entry => entry.RefTypeId == 13);
+        Assert.Equal(Station.OwnerId, rentDebit.CounterpartyId);
+        Assert.Equal(corporation.Id, rentCredit.CounterpartyId);
+        Assert.Equal((long?)Station.Id, rentDebit.ReferenceId);
+        Assert.Equal((long?)Station.Id, rentCredit.ReferenceId);
 
         await using var bill = rig.Source.CreateCommand(
             $"SELECT amount_isk,due_at_ms,status FROM {rig.CorporationSchema}.office_rent_bills WHERE corporation_id=$1");
@@ -924,6 +933,14 @@ public sealed class CorporationOfficeTests
         Assert.Equal(MachoMessage.CallRsp, replies[1].Type);
         Assert.Equal(PyNone.Instance, CallResult(capture.Sent[1]));
         Assert.Equal(beforePayment - quote, (await rig.Wallets.GetAsync(corporation.Id))!.Isk);
+        var billPayment = Assert.Single(await rig.Transactions.JournalAsync(corporation.Id),
+            entry => entry.OperationKey.StartsWith($"office-rent-bill:{currentBill.BillId}:payment", StringComparison.Ordinal));
+        var billCredit = Assert.Single(await rig.Transactions.JournalAsync(Station.OwnerId),
+            entry => entry.OperationKey.StartsWith($"office-rent-bill:{currentBill.BillId}:credit", StringComparison.Ordinal));
+        Assert.Equal(Station.OwnerId, billPayment.CounterpartyId);
+        Assert.Equal(corporation.Id, billCredit.CounterpartyId);
+        Assert.Equal((long?)Station.Id, billPayment.ReferenceId);
+        Assert.Equal((long?)Station.Id, billCredit.ReferenceId);
         Assert.Equal(new WalletBalanceChange(corporation.Id, 1000, beforePayment - quote), announced[0]);
         Assert.Equal(new WalletBalanceChange(Station.OwnerId, 1000,
             (await rig.Wallets.GetAsync(Station.OwnerId))!.Isk), announced[1]);

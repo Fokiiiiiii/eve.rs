@@ -477,6 +477,8 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         var payoutEntry = Assert.Single(journal, entry => entry is
             { RefTypeId: 19, Reason: "Insurance payout", ReferenceId: rifterTypeId } &&
             entry.Amount == payoutQuote.PayoutCents / 100m);
+        Assert.Equal(1_000_113L, premiumEntry.CounterpartyId);
+        Assert.Equal(1_000_113L, payoutEntry.CounterpartyId);
 
         var account = _host.Registry.Lookup("account")
             ?? throw new InvalidOperationException("account is not registered");

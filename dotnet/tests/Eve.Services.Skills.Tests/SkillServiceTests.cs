@@ -339,6 +339,9 @@ public class SkillHandlerTests
         Assert.Contains(await rig.Store.ForCharacterAsync(characterId), trained => trained.TypeId == skill.TypeId && trained.Level == 0);
         var journal = await rig.Wallet.JournalAsync(characterId);
         var debit = Assert.Single(journal, entry => entry.OperationKey.Contains("skill-purchase", StringComparison.Ordinal));
+        Assert.Equal(141, debit.RefTypeId);
+        Assert.Equal(0, debit.CounterpartyId);
+        Assert.Equal((long?)skill.TypeId, debit.ReferenceId);
         Assert.Equal(-price, debit.Amount);
     }
 

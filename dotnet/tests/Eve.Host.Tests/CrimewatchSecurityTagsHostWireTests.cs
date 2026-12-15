@@ -38,6 +38,11 @@ public sealed partial class CharacterHostTests
         Assert.Equal(PyNone.Instance, await BoundAtAsync(service, session, station, "ApplyTagsForSecStatus", new PyReal(0), new PyReal(-0.5)));
         Assert.Null(await items.GetAsync(tag));
         Assert.Equal(4_000_000m, await BalanceAsync(rig, character));
+        var stationOwnerId = (await Eve.Universe.StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source)))
+            .All.Single(candidate => candidate.Id == station).OwnerId;
+        var fee = Assert.Single(await new WalletTransactions(rig.Source, rig.WalletSchema).JournalAsync(character), entry => entry.RefTypeId == 117);
+        Assert.Equal(stationOwnerId, fee.CounterpartyId);
+        Assert.Equal((long?)station, fee.ReferenceId);
         Assert.Equal(1, await ScalarAsync(rig,
             $"SELECT count(*) FROM {rig.RelationsSchema}.relations WHERE kind = 'security_status' AND subject = {character} AND object = 0 AND value = 0"));
     }

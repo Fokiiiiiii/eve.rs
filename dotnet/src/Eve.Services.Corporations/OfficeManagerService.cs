@@ -150,12 +150,12 @@ public sealed partial class OfficeManagerService(
                     call.Cancellation, creditorId: station.OwnerId);
                 debit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(corporationId), -rentPrice,
                     station.OwnerId, OfficeRentReferenceType, "Corporation office rental", atStation,
-                    $"office-rent:{office.OfficeId}:charge", "office_rental_fee", call.Cancellation);
+                    $"office-rent:{office.OfficeId}:charge", "office_rental_fee", call.Cancellation, referenceId: station.Id);
 
                 await wallets.EnsureAsync(connection, transaction, station.OwnerId, call.Cancellation);
                 credit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(station.OwnerId), rentPrice,
                     corporationId, OfficeRentReferenceType, "Corporation office rental", atStation,
-                    $"office-rent:{office.OfficeId}:credit", "office_rental_fee", call.Cancellation);
+                    $"office-rent:{office.OfficeId}:credit", "office_rental_fee", call.Cancellation, referenceId: station.Id);
                 if (structures is not null)
                     await structures.ScheduleRentDueAsync(connection, transaction, office.OfficeId, office.ExpiresAtMs, call.Cancellation);
 
@@ -485,10 +485,10 @@ public sealed partial class OfficeManagerService(
                 {
                     debit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(corporationId), -rent,
                         site.OwnerCorporationId, OfficeRentReferenceType, "Corporation office rental", atStructure,
-                        $"office-rent:{office.OfficeId}:charge", "office_rental_fee", call.Cancellation);
+                        $"office-rent:{office.OfficeId}:charge", "office_rental_fee", call.Cancellation, referenceId: site.StructureId);
                     credit = await wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(site.OwnerCorporationId), rent,
                         corporationId, OfficeRentReferenceType, "Corporation office rental", atStructure,
-                        $"office-rent:{office.OfficeId}:credit", "office_rental_fee", call.Cancellation);
+                        $"office-rent:{office.OfficeId}:credit", "office_rental_fee", call.Cancellation, referenceId: site.StructureId);
                 }
                 await structures.ScheduleRentDueAsync(connection, transaction, office.OfficeId, office.ExpiresAtMs, call.Cancellation);
                 return office;

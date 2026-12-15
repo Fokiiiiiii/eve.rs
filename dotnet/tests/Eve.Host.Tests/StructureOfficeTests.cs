@@ -339,6 +339,14 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         Assert.True(await OfficeActiveAsync(Outsider));
         Assert.Equal(Balance - OutsiderRent, await BalanceAsync(Outsider));
         Assert.Equal(OutsiderRent, await BalanceAsync(Corporation));
+        Assert.Equal(Corporation, await ScalarAsync<long>(
+            $"SELECT counterparty_id FROM {Schema("EVE_WALLET_SCHEMA")}.journal WHERE owner_id = {Outsider} AND ref_type_id = 13 AND amount < 0 ORDER BY id DESC LIMIT 1"));
+        Assert.Equal(StructureId, await ScalarAsync<long>(
+            $"SELECT reference_id FROM {Schema("EVE_WALLET_SCHEMA")}.journal WHERE owner_id = {Outsider} AND ref_type_id = 13 AND amount < 0 ORDER BY id DESC LIMIT 1"));
+        Assert.Equal(Outsider, await ScalarAsync<long>(
+            $"SELECT counterparty_id FROM {Schema("EVE_WALLET_SCHEMA")}.journal WHERE owner_id = {Corporation} AND ref_type_id = 13 AND amount > 0 ORDER BY id DESC LIMIT 1"));
+        Assert.Equal(StructureId, await ScalarAsync<long>(
+            $"SELECT reference_id FROM {Schema("EVE_WALLET_SCHEMA")}.journal WHERE owner_id = {Corporation} AND ref_type_id = 13 AND amount > 0 ORDER BY id DESC LIMIT 1"));
         // the office folder is the corporation's item at the structure, and the first due job is scheduled
         Assert.Equal(1L, await ScalarAsync<long>(
             $"SELECT count(*) FROM {Schema("EVE_INVENTORY_SCHEMA")}.items WHERE owner_id = $1 AND location_id = $2 AND type_id = $3",

@@ -315,7 +315,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             try
             {
                 await wallets.AdjustAsync(connection, transaction, character, -(decimal)plan.TotalCost, plan.TaxRecipient, ReprocessingTaxRefType,
-                    "Reprocessing tax", now, operation + ":tax", call.Cancellation).ConfigureAwait(false);
+                    "Reprocessing tax", now, operation + ":tax", call.Cancellation, referenceId: facility.Id).ConfigureAwait(false);
                 if (facility.IsStructure)
                 {
                     await wallets.AdjustAsync(connection, transaction, new WalletAccount(plan.TaxRecipient, IskAccount), (decimal)plan.TotalCost,

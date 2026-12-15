@@ -202,12 +202,17 @@ public sealed partial class PersistenceContractWriteModel(
 
         var wallet = new WalletAccount(ownerId, request.WalletAccountKey);
         var operationPrefix = $"contract:{contractId}:create";
-        var rewardSettlement = await DebitAsync(wallet, request.Reward, request.IsCorporationIssued ? ContractRewardAddedCorporationRef : ContractRewardAddedRef, $"{operationPrefix}:reward", contractId, nowMs, transaction, connection, cancellationToken);
-        var brokerFeeSettlement = await DebitAsync(wallet, request.BrokerFee, request.IsCorporationIssued ? ContractBrokerFeeCorporationRef : ContractBrokerFeeRef, $"{operationPrefix}:broker", contractId, nowMs, transaction, connection, cancellationToken);
-        var salesTaxSettlement = await DebitAsync(wallet, request.SalesTax, ContractSalesTaxRef, $"{operationPrefix}:tax", contractId, nowMs, transaction, connection, cancellationToken);
+        var rewardSettlement = await DebitAsync(wallet, request.Reward,
+            request.IsCorporationIssued ? ContractRewardAddedCorporationRef : ContractRewardAddedRef,
+            "Contract creation", $"{operationPrefix}:reward", contractId, nowMs, transaction, connection, cancellationToken);
+        var brokerFeeSettlement = await DebitAsync(wallet, request.BrokerFee,
+            request.IsCorporationIssued ? ContractBrokerFeeCorporationRef : ContractBrokerFeeRef,
+            "Contract broker's fee", $"{operationPrefix}:broker", contractId, nowMs, transaction, connection, cancellationToken);
+        var salesTaxSettlement = await DebitAsync(wallet, request.SalesTax, ContractSalesTaxRef,
+            "Contract sales tax", $"{operationPrefix}:tax", contractId, nowMs, transaction, connection, cancellationToken);
         var depositSettlement = await DebitAsync(wallet, request.Deposit,
             request.IsCorporationIssued ? ContractDepositCorporationRef : ContractDepositRef,
-            $"{operationPrefix}:deposit", contractId, nowMs, transaction, connection, cancellationToken);
+            "Contract deposit", $"{operationPrefix}:deposit", contractId, nowMs, transaction, connection, cancellationToken);
         if (expiryJobs is not null)
             await expiryJobs.ScheduleAsync(connection, transaction, contractId, expiry, cancellationToken);
         await PublishNotificationAsync(connection, transaction,
@@ -265,12 +270,12 @@ public sealed partial class PersistenceContractWriteModel(
         long issuerId, issuerCorporationId, assigneeId, startStationId, endStationId, expired, existingAcceptorId, existingAcceptedAt;
         bool isCorporationIssued;
         int numDays;
-        decimal price, reward;
+        decimal price, reward, deposit;
         int issuerWalletKey, issuerFlag;
         await using (var command = new NpgsqlCommand($"""
             SELECT contract_type, status, availability, issuer_id, issuer_corporation_id, is_corporation_issued,
                    assignee_id, start_station_id, end_station_id, date_expired_filetime, price_isk, reward_escrow,
-                   issuer_wallet_account_key, issuer_item_flag, acceptor_id, date_accepted_filetime, num_days
+                   issuer_wallet_account_key, issuer_item_flag, acceptor_id, date_accepted_filetime, num_days, deposit_isk
             FROM {_schema}.contract_records WHERE contract_id = $1 FOR UPDATE
             """, connection, transaction))
         {
@@ -283,6 +288,7 @@ public sealed partial class PersistenceContractWriteModel(
             expired = reader.GetInt64(9); price = reader.GetDecimal(10); reward = reader.GetDecimal(11);
             issuerWalletKey = reader.GetInt32(12); issuerFlag = reader.GetInt32(13);
             existingAcceptorId = reader.GetInt64(14); existingAcceptedAt = reader.GetInt64(15); numDays = reader.GetInt32(16);
+            deposit = reader.GetDecimal(17);
         }
         if (type != 1) throw new ContractUserErrorException("ConIllegalType");
         if (status == 4 && existingAcceptorId == acceptorId)
@@ -367,6 +373,7 @@ public sealed partial class PersistenceContractWriteModel(
         }
 
         var issuerOwnerId = isCorporationIssued ? issuerCorporationId : issuerId;
+        var issuerWallet = new WalletAccount(issuerOwnerId, issuerWalletKey);
         var acceptorWallet = new WalletAccount(acceptorId, walletKey);
         JournalEntry? acceptorBalance = null, issuerBalance = null;
         if (price > 0)
@@ -375,7 +382,7 @@ public sealed partial class PersistenceContractWriteModel(
                 acceptForCorporation ? ContractPriceCorporationRef : ContractPriceRef,
                 "Contract price paid", nowMs, $"contract:{contractId}:accept:price-debit", $"contract:{contractId}",
                 cancellationToken, referenceId: contractId)).Entries[0];
-            issuerBalance = (await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwnerId, issuerWalletKey),
+            issuerBalance = (await wallets.AdjustAsync(connection, transaction, issuerWallet,
                 price, acceptorId, isCorporationIssued ? ContractPriceCorporationRef : ContractPriceRef,
                 "Contract price received", nowMs, $"contract:{contractId}:accept:price-credit",
                 $"contract:{contractId}", cancellationToken, referenceId: contractId)).Entries[0];
@@ -384,6 +391,10 @@ public sealed partial class PersistenceContractWriteModel(
             acceptorBalance = (await wallets.AdjustAsync(connection, transaction, acceptorWallet, reward, issuerOwnerId, ContractRewardRef,
                 "Contract reward received", nowMs, $"contract:{contractId}:accept:reward", $"contract:{contractId}",
                 cancellationToken, referenceId: contractId)).Entries[0];
+        if (deposit > 0)
+            issuerBalance = (await wallets.AdjustAsync(connection, transaction, issuerWallet, deposit, acceptorId,
+                ContractDepositRefundRef, "Contract deposit returned", nowMs, $"contract:{contractId}:accept:deposit-return",
+                $"contract:{contractId}", cancellationToken, referenceId: contractId)).Entries[0];
         await using (var command = new NpgsqlCommand($"UPDATE {_schema}.contract_items SET in_crate = false WHERE contract_id = $1 AND in_crate", connection, transaction))
         {
             command.Parameters.AddWithValue(contractId);
@@ -1043,13 +1054,13 @@ public sealed partial class PersistenceContractWriteModel(
                     before?.Flag ?? 0, before?.QuantityForClient() ?? 0)),
             $"contract:{contractId}:OnItemChange:{characterId}:{after.Id}", cancellationToken);
 
-    private async Task<WalletSettlement?> DebitAsync(WalletAccount wallet, decimal amount, int refType, string operationKey,
+    private async Task<WalletSettlement?> DebitAsync(WalletAccount wallet, decimal amount, int refType, string reason, string operationKey,
         long contractId, long nowMs, NpgsqlTransaction transaction, NpgsqlConnection connection,
         CancellationToken cancellationToken)
     {
         if (amount <= 0) return null;
         return await wallets.AdjustAsync(connection, transaction, wallet, -amount, 0, refType,
-            "Contract creation", nowMs, operationKey, $"contract:{contractId}", cancellationToken,
+            reason, nowMs, operationKey, $"contract:{contractId}", cancellationToken,
             referenceId: contractId);
     }
 

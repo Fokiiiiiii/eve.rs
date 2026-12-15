@@ -81,7 +81,7 @@ public sealed class ContractReadModelTests
             100, 200, 200, -1, 0, null, 100, null, nowFileTime, CancellationToken.None)).Contracts);
     }
 
-    [Fact]
+    [PgFact]
     public async Task Item_exchange_creation_stages_stack_and_wallet_charges_in_one_transaction()
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")
@@ -134,7 +134,7 @@ public sealed class ContractReadModelTests
                 Price: 100,
                 Reward: 50,
                 BrokerFee: 1,
-                Deposit: 0,
+                Deposit: 1,
                 SalesTax: 1,
                 WalletAccountKey: 1000,
                 Title: "Test exchange",
@@ -163,11 +163,18 @@ public sealed class ContractReadModelTests
                 Assert.Equal(0L, reader.GetInt64(4));
                 Assert.Equal(0, reader.GetInt32(5));
             }
-            Assert.Equal(948m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+            Assert.Equal(947m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+            var creationJournal = await wallets.JournalForAccountAsync(100, 1000, cancellationToken: CancellationToken.None);
+            Assert.Equal("Contract broker's fee", Assert.Single(creationJournal,
+                entry => entry.RefTypeId == 72 && entry.ReferenceId == created.ContractId).Reason);
+            Assert.Equal("Contract sales tax", Assert.Single(creationJournal,
+                entry => entry.RefTypeId == 73 && entry.ReferenceId == created.ContractId).Reason);
+            Assert.Equal("Contract deposit", Assert.Single(creationJournal,
+                entry => entry.RefTypeId == 74 && entry.ReferenceId == created.ContractId).Reason);
             await using (var journal = source.CreateCommand($"SELECT count(*) FROM {walletSchema}.journal WHERE operation_key LIKE $1"))
             {
                 journal.Parameters.AddWithValue($"contract:{created.ContractId}:create:%");
-                Assert.Equal(3L, (long)(await journal.ExecuteScalarAsync())!);
+                Assert.Equal(4L, (long)(await journal.ExecuteScalarAsync())!);
             }
             await using (var notices = source.CreateCommand($"SELECT payload->>'name' FROM {eventsSchema}.outbox WHERE topic = $1 AND payload->>'name' <> 'OnItemChange' ORDER BY id"))
             {
@@ -203,7 +210,7 @@ public sealed class ContractReadModelTests
                     Description: "",
                     OutstandingLimit: 500,
                     Items: [new Eve.Services.Core.ContractOfferedItem(foreignItemId, 1)]), CancellationToken.None).AsTask());
-            Assert.Equal(948m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+            Assert.Equal(947m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
             Assert.Equal((long)101, (await itemStore.GetAsync(foreignItemId, CancellationToken.None))!.OwnerId);
             await using (var read = source.CreateCommand($"SELECT count(*) FROM {contractsSchema}.contract_records"))
                 Assert.Equal(1L, (long)(await read.ExecuteScalarAsync())!);
@@ -228,7 +235,7 @@ public sealed class ContractReadModelTests
                     Description: "",
                     OutstandingLimit: 500,
                     Items: [new Eve.Services.Core.ContractOfferedItem(itemId, 5)]), CancellationToken.None).AsTask());
-            Assert.Equal(948m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+            Assert.Equal(947m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
             await using (var read = source.CreateCommand($"SELECT count(*) FROM {contractsSchema}.contract_records"))
                 Assert.Equal(1L, (long)(await read.ExecuteScalarAsync())!);
             Assert.Equal(3, (await itemStore.GetAsync(itemId, CancellationToken.None))!.Quantity);
@@ -253,7 +260,7 @@ public sealed class ContractReadModelTests
                     Description: "",
                     OutstandingLimit: 500,
                     Items: [new Eve.Services.Core.ContractOfferedItem(itemId, 1)]), CancellationToken.None).AsTask());
-            Assert.Equal(948m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+            Assert.Equal(947m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
             Assert.Equal(3, (await itemStore.GetAsync(itemId, CancellationToken.None))!.Quantity);
             await using (var notices = source.CreateCommand($"SELECT count(*) FROM {eventsSchema}.outbox WHERE topic = $1 AND payload->>'name' <> 'OnItemChange'"))
             {
@@ -273,7 +280,7 @@ public sealed class ContractReadModelTests
         }
     }
 
-    [Fact]
+    [PgFact]
     public async Task Item_exchange_acceptance_transfers_requested_and_offered_items_and_settles_wallet_legs_atomically()
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")
@@ -324,7 +331,7 @@ public sealed class ContractReadModelTests
                 Price: 100,
                 Reward: 50,
                 BrokerFee: 0,
-                Deposit: 0,
+                Deposit: 100,
                 SalesTax: 0,
                 WalletAccountKey: 1000,
                 Title: "Exchange",
@@ -348,9 +355,18 @@ public sealed class ContractReadModelTests
                 entry => entry.OperationKey == $"contract:{created.ContractId}:accept:price-debit:0");
             var reward = Assert.Single(acceptorJournal,
                 entry => entry.OperationKey == $"contract:{created.ContractId}:accept:reward:0");
+            var depositRefund = Assert.Single(issuerJournal,
+                entry => entry.OperationKey == $"contract:{created.ContractId}:accept:deposit-return:0");
             Assert.Equal((71, 100m, (long?)created.ContractId), (payment.RefTypeId, payment.Amount, payment.ReferenceId));
             Assert.Equal((71, -100m, (long?)created.ContractId), (debit.RefTypeId, debit.Amount, debit.ReferenceId));
             Assert.Equal((68, 50m, (long?)created.ContractId), (reward.RefTypeId, reward.Amount, reward.ReferenceId));
+            Assert.Equal((82, 100m, (long?)created.ContractId, "Contract deposit returned"),
+                (depositRefund.RefTypeId, depositRefund.Amount, depositRefund.ReferenceId, depositRefund.Reason));
+            await using (var movements = source.CreateCommand($"SELECT COALESCE(sum(amount), 0) FROM {walletSchema}.journal WHERE operation_key LIKE $1"))
+            {
+                movements.Parameters.AddWithValue($"contract:{created.ContractId}:%");
+                Assert.Equal(0m, (decimal)(await movements.ExecuteScalarAsync())!);
+            }
             var offered = await itemStore.GetAsync(created.EscrowItemIds.Single(), CancellationToken.None);
             Assert.NotNull(offered);
             Assert.Equal((300L, 600L, ItemFlags.Hangar), (offered.OwnerId, offered.LocationId, offered.Flag));
@@ -381,6 +397,123 @@ public sealed class ContractReadModelTests
             await using var crate = source.CreateCommand($"SELECT count(*) FROM {contractsSchema}.contract_items WHERE contract_id=$1 AND in_crate");
             crate.Parameters.AddWithValue(created.ContractId);
             Assert.Equal(0L, (long)(await crate.ExecuteScalarAsync())!);
+
+            long privateItemId;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                privateItemId = await itemStore.CreateAsync(connection, transaction,
+                    new NewItem(34, 100, 600, ItemFlags.Hangar, Quantity: 1), CancellationToken.None);
+                await transaction.CommitAsync();
+            }
+            var privateContract = await writer.CreateContractAsync(new Eve.Services.Core.CreateItemExchangeRequest(
+                IssuerCharacterId: 100,
+                IssuerCorporationId: 200,
+                IsCorporationIssued: false,
+                StartStationId: 600,
+                StartStationDivision: ItemFlags.Hangar,
+                Availability: 1,
+                AssigneeId: 300,
+                ExpiryMinutes: 1440,
+                Price: 0,
+                Reward: 0,
+                BrokerFee: 0,
+                Deposit: 0,
+                SalesTax: 0,
+                WalletAccountKey: 1000,
+                Title: "Private zero-deposit exchange",
+                Description: "",
+                OutstandingLimit: 500,
+                Items: [new Eve.Services.Core.ContractOfferedItem(privateItemId, 1)]), CancellationToken.None);
+            await writer.AcceptItemExchangeAsync(privateContract.ContractId, 300, 400, 0, false, 1000, CancellationToken.None);
+            await using var noDepositRefund = source.CreateCommand($"SELECT count(*) FROM {walletSchema}.journal WHERE reference_id = $1 AND ref_type_id = 82");
+            noDepositRefund.Parameters.AddWithValue(privateContract.ContractId);
+            Assert.Equal(0L, (long)(await noDepositRefund.ExecuteScalarAsync())!);
+        }
+        finally
+        {
+            foreach (var schema in new[] { contractsSchema, inventorySchema, walletSchema })
+            {
+                await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                await cleanup.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [PgFact]
+    public async Task Corporation_item_exchange_acceptance_returns_the_deposit_to_its_issuer_wallet_once()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")
+            ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
+        var suffix = Guid.NewGuid().ToString("N");
+        var contractsSchema = $"contract_corp_accept_{suffix}";
+        var inventorySchema = $"contract_corp_accept_items_{suffix}";
+        var walletSchema = $"contract_corp_accept_wallet_{suffix}";
+        await using var source = NpgsqlDataSource.Create(PgConnection.ToConnectionString(connectionString));
+        await PersistenceContractReadModel.MigrateAsync(source, contractsSchema);
+        await PgItemStore.MigrateAsync(source, inventorySchema);
+        await PgWalletStore.MigrateAsync(source, walletSchema);
+        try
+        {
+            var itemStore = new PgItemStore(source, inventorySchema);
+            var wallets = new WalletTransactions(source, walletSchema);
+            long itemId;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await wallets.EnsureAsync(connection, transaction, 200);
+                await wallets.EnsureAsync(connection, transaction, 300);
+                await using (var seed = new NpgsqlCommand($"UPDATE {walletSchema}.balances SET isk = 10000 WHERE owner_id = 200 AND account_key = 1002", connection, transaction))
+                    await seed.ExecuteNonQueryAsync();
+                await using (var seed = new NpgsqlCommand($"UPDATE {walletSchema}.balances SET isk = 10000 WHERE owner_id = 300 AND account_key = 1000", connection, transaction))
+                    await seed.ExecuteNonQueryAsync();
+                itemId = await itemStore.CreateAsync(connection, transaction,
+                    new NewItem(34, 200, 600, 117, Quantity: 1), CancellationToken.None);
+                await transaction.CommitAsync();
+            }
+
+            var writer = new PersistenceContractWriteModel(source, itemStore, wallets,
+                () => 1_800_000_000_000, contractsSchema);
+            var created = await writer.CreateContractAsync(new Eve.Services.Core.CreateItemExchangeRequest(
+                IssuerCharacterId: 100,
+                IssuerCorporationId: 200,
+                IsCorporationIssued: true,
+                StartStationId: 600,
+                StartStationDivision: 117,
+                Availability: 0,
+                AssigneeId: 0,
+                ExpiryMinutes: 1440,
+                Price: 1000,
+                Reward: 0,
+                BrokerFee: 2,
+                Deposit: 200,
+                SalesTax: 3,
+                WalletAccountKey: 1002,
+                Title: "Corporation exchange deposit",
+                Description: "",
+                OutstandingLimit: 500,
+                Items: [new Eve.Services.Core.ContractOfferedItem(itemId, 1)]), CancellationToken.None);
+
+            await writer.AcceptItemExchangeAsync(created.ContractId, 300, 400, 0, false, 1000, CancellationToken.None);
+            await writer.AcceptItemExchangeAsync(created.ContractId, 300, 400, 0, false, 1000, CancellationToken.None);
+
+            var issuerJournal = await wallets.JournalForAccountAsync(200, 1002, cancellationToken: CancellationToken.None);
+            var brokerFee = Assert.Single(issuerJournal, entry => entry.RefTypeId == 80 && entry.ReferenceId == created.ContractId);
+            var salesTax = Assert.Single(issuerJournal, entry => entry.RefTypeId == 73 && entry.ReferenceId == created.ContractId);
+            var deposit = Assert.Single(issuerJournal, entry => entry.RefTypeId == 81 && entry.ReferenceId == created.ContractId);
+            var depositRefund = Assert.Single(issuerJournal,
+                entry => entry.OperationKey == $"contract:{created.ContractId}:accept:deposit-return:0");
+            Assert.Equal((-2m, "Contract broker's fee"), (brokerFee.Amount, brokerFee.Reason));
+            Assert.Equal((-3m, "Contract sales tax"), (salesTax.Amount, salesTax.Reason));
+            Assert.Equal((-200m, "Contract deposit"), (deposit.Amount, deposit.Reason));
+            Assert.Equal((200L, 1002, 82, 200m, (long?)created.ContractId, "Contract deposit returned"),
+                (depositRefund.OwnerId, depositRefund.AccountKey, depositRefund.RefTypeId, depositRefund.Amount,
+                    depositRefund.ReferenceId, depositRefund.Reason));
+            Assert.Equal(10_995m, await wallets.AccountBalanceAsync(new WalletAccount(200, 1002), CancellationToken.None));
+            Assert.Equal(9_000m, await wallets.AccountBalanceAsync(new WalletAccount(300, 1000), CancellationToken.None));
+            await using var movements = source.CreateCommand($"SELECT COALESCE(sum(amount), 0) FROM {walletSchema}.journal WHERE operation_key LIKE $1");
+            movements.Parameters.AddWithValue($"contract:{created.ContractId}:%");
+            Assert.Equal(-5m, (decimal)(await movements.ExecuteScalarAsync())!);
         }
         finally
         {

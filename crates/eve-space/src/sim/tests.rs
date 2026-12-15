@@ -1313,6 +1313,23 @@ fn an_unbound_ejected_staging_session_does_not_keep_a_ballpark_widow() {
 }
 
 #[test]
+fn a_combat_logoff_leave_keeps_the_hull_without_a_client_ballpark_widow() {
+    let mut simulation = sim();
+    let scene_key = SceneKey::solar_system(SYSTEM);
+    let ship_id = spec().ship_id;
+    simulation.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    simulation.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+
+    simulation.handle(Message::Leave { session_id: SESSION, why: 5 }, NOON + SECOND).unwrap();
+
+    let scene = &simulation.scenes[&scene_key];
+    assert!(scene.unpiloted.contains_key(&ship_id), "the hull remains in the scene");
+    assert!(!scene.pilots.contains_key(&SESSION));
+    assert!(!simulation.widowed.contains_key(&SESSION));
+    assert!(!simulation.sessions.contains_key(&SESSION));
+}
+
+#[test]
 fn host_wormhole_slim_updates_reach_bound_pilots_as_slim_item_changes() {
     let mut sim = undocked();
     sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();

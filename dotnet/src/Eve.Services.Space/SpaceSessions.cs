@@ -919,6 +919,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>What a pilot that enters space does once it is in the scene (the squadrons its character has out there are taken up again).</summary>
     public Func<ClientSession, long, Task>? PilotEntered { get; set; }
 
+    /// <summary>Completes stored drone-bay moves for a returning character before its ship is loaded.</summary>
+    public Func<long, CancellationToken, Task>? WaitForDroneScoopsAsync { get; set; }
+
     public async ValueTask OnCharacterEnteredAsync(
         ClientSession session, long characterId, CancellationToken cancellationToken)
     {
@@ -933,6 +936,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             session.GetInt("worldspaceid") is null && session.GetInt("solarsystemid2") is > 0 &&
             session.GetInt("locationid") == session.GetInt("solarsystemid2");
         if (!isSpaceSession && !canRestoreAbyssal) return;
+
+        if (isSpaceSession && WaitForDroneScoopsAsync is { } waitForDroneScoops)
+            await waitForDroneScoops(characterId, cancellationToken).ConfigureAwait(false);
 
         if (await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot)
         {
@@ -1943,7 +1949,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             if (!abyssalResident)
             {
                 _sim.Leave(id, combatLogoffUntil is { } until && until > _nowUnixMs()
-                    ? LeaveWhy.Ejected
+                    ? LeaveWhy.CombatLogoff
                     : LeaveWhy.LoggedOff);
             }
         }

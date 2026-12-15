@@ -323,6 +323,75 @@ public class DroneHostTests
     }
 
     [PgFact]
+    public async Task A_combat_logoff_sends_its_reason_and_reentry_sees_the_scooped_drone_once()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig);
+        var shipId = (long)flying.Session.GetInt("shipid")!.Value;
+        await LaunchAsync(flying);
+        rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(new Eve.Crimewatch.CombatState(
+            0, 0, rig.Now + Eve.Crimewatch.CombatState.NpcDurationMs, 0, Eve.Crimewatch.Flag.None, 0, flying.System));
+
+        flying.Session.Close();
+        await rig.Space.QuiesceAsync();
+
+        var leave = Assert.Single(rig.Sim.Heard.OfType<SimLeave>(),
+            message => message.SessionId == (ulong)flying.Session.SessionId);
+        Assert.Equal(LeaveWhy.CombatLogoff, leave.Why);
+
+        var persist = rig.Drones.ReturnToBay;
+        var storeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowStore = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Drones.ReturnToBay = async (characterId, storedShipId, droneId, systemId, stillOut, condition, token) =>
+        {
+            storeStarted.TrySetResult();
+            await allowStore.Task.WaitAsync(token);
+            return await persist(characterId, storedShipId, droneId, systemId, stillOut, condition, token);
+        };
+        try
+        {
+            rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone, SimCondition.Full));
+            await storeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            rig.Now += 7_000;
+            var reconnecting = await rig.SessionAsync(new Eve.Characters.Created(flying.Character, shipId), 2);
+            reconnecting.Set("stationid", PyNone.Instance);
+            reconnecting.Set("stationid2", PyNone.Instance);
+            reconnecting.Set("structureid", PyNone.Instance);
+            reconnecting.Set("worldspaceid", PyNone.Instance);
+            reconnecting.Set("solarsystemid", new PyInt(flying.System));
+            reconnecting.Set("solarsystemid2", new PyInt(flying.System));
+            reconnecting.Set("locationid", new PyInt(flying.System));
+            var character = (await rig.Characters.GetAsync(flying.Character))!;
+            reconnecting.Set("constellationid", new PyInt(character.ConstellationId));
+            reconnecting.Set("regionid", new PyInt(character.RegionId));
+            reconnecting.Set("shipid", new PyLong(shipId));
+
+            var waitingForStore = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            rig.Space.WaitForDroneScoopsAsync = async (characterId, token) =>
+            {
+                waitingForStore.TrySetResult();
+                await rig.Drones.WaitForPendingScoopsAsync(characterId, token);
+            };
+            var reentry = rig.Space.OnCharacterEnteredAsync(reconnecting, flying.Character, CancellationToken.None).AsTask();
+            await waitingForStore.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(reentry.IsCompleted, "space entry waits until the drone's bay move commits");
+
+            allowStore.TrySetResult();
+            await reentry.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var bay = await rig.Ships.DroneBayConditionsAsync(flying.Character, shipId, [flying.Drone]);
+            Assert.Single(bay, drone => drone.Drone.Id == flying.Drone);
+            var item = (await rig.Items.GetAsync(flying.Drone))!;
+            Assert.Equal((flying.Character, shipId, CharacterShips.DroneBayFlag), (item.OwnerId, item.LocationId, item.Flag));
+        }
+        finally
+        {
+            allowStore.TrySetResult();
+        }
+    }
+
+    [PgFact]
     public async Task A_pilot_scoops_a_nearby_abandoned_drone_before_destiny_removes_it_and_concurrent_retries_are_refused()
     {
         await using var rig = await Rig.CreateAsync();

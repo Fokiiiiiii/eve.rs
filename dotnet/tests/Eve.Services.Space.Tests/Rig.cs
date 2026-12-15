@@ -201,6 +201,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         Space.ProbeScans = ProbeScans;
         Space.DirectionalScans = new Eve.Services.Space.Scanning.SpaceDirectionalScans(Space, Sim, statics);
         Drones = new SpaceDrones(Sim, Ships, statics, Space, () => Now, Log.Add);
+        Space.WaitForDroneScoopsAsync = Drones.WaitForPendingScoopsAsync;
         Inventory = new InvBrokerService(Items, new ItemTypeCatalog(new SdeReader(source)), Stations, Ships, statics, () => Now, Containers, Drones);
         Ship = new ShipService(Space, () => ClockMs, Containers, Drones,
             fitShips: call => Inventory.FitShipsAsync(call, (session, locationId, _) =>

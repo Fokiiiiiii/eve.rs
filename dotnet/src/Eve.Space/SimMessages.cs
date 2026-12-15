@@ -291,6 +291,7 @@ public enum LeaveWhy : byte
     Jumped = 2,
     Ejected = 3,
     Boarded = 4,
+    CombatLogoff = 5,
 }
 
 public sealed record SimLeave(ulong SessionId, LeaveWhy Why) : SimMessage;

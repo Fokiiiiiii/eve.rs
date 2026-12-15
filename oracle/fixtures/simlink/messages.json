@@ -1604,6 +1604,13 @@
    "hex": "0a000000044f2c3859955c060001"
   },
   {
+   "name": "leave combat logged off",
+   "kind": "Leave",
+   "sessionId": "7",
+   "why": 5,
+   "hex": "0a00000004070000000000000005"
+  },
+  {
    "name": "bind",
    "kind": "Bind",
    "sessionId": "1790646377000015",

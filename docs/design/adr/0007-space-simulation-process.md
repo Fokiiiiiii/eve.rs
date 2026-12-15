@@ -52,7 +52,7 @@ not exist is the scene: which balls a system has, who is where, how commands cha
    | `HelloAck` | 2 | sim -> host | `u16 version`, `u32 pollHz` |
    | `Enter` | 3 | host -> sim | `u64 sessionId`, `i32 solarSystemId`, `u8 how` (0 undock, 1 already in space), `i64 stationId` (0 when not undocking), the ship's spec |
    | `EnterReply` | 13 | sim -> host | `u64 sessionId`, `u8 status` (0 done, 1 refused), text `reason` (empty when done) |
-   | `Leave` | 4 | host -> sim | `u64 sessionId`, `u8 why` (0 docked, 1 logged off, 2 jumped) |
+   | `Leave` | 4 | host -> sim | `u64 sessionId`, `u8 why` (0 docked, 1 logged off, 2 jumped, 3 ejected, 4 boarded, 5 combat logoff) |
    | `Bind` | 5 | host -> sim | `u64 sessionId`: the client bound the solar system's ballpark, send it the scene |
    | `UpdateState` | 6 | host -> sim | `u64 sessionId`: `UpdateStateRequest` |
    | `Command` | 7 | host -> sim | `u64 sessionId`, `u8 command` (1 speed fraction, 2 go in a direction, 3 stop, 4 dock, 5 follow a body `(id, range)`, 6 orbit a body `(id, distance)`, 7 align to a body `(id)`, 8 warp to a body `(id, range)`, 9 jump through a stargate `(gateId, leadsToGateId)`, the second 0 when the client does not say; internal 254 is the Host's `(stationId, allowed 0|1)` final docking decision), `u8 argc`, `f64 args[argc]` (ids travel as `f64` up to 2^53) |

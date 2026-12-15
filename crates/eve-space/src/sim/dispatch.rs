@@ -1232,6 +1232,8 @@ impl Sim {
                     1 => Departure::LoggedOff,
                     2 => Departure::Jumped,
                     3 => Departure::Ejected,
+                    4 => Departure::Boarded,
+                    5 => Departure::CombatLogoff,
                     _ => Departure::Boarded,
                 };
                 let preserve_client_ballpark = matches!(why, Departure::Ejected | Departure::Boarded)

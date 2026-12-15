@@ -294,6 +294,7 @@ pub enum Departure {
     Jumped,
     Ejected,
     Boarded,
+    CombatLogoff,
 }
 
 /// The marshal tuple of a notification. A broadcast retains one action tree and one wire encoding.

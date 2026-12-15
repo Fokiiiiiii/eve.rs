@@ -372,31 +372,42 @@ fn a_squadron_let_go_too_far_from_its_ship_is_not_scooped() {
 }
 
 #[test]
-fn a_squadron_within_reach_of_a_pilot_who_logs_off_lands_and_one_beyond_it_is_let_go() {
-    let (mut scene, _squadron, _) = launched();
-    let told = scene.leave(PLAYER, crate::scene::Departure::LoggedOff, LATER + SECOND).unwrap();
-    assert!(
-        told.iter()
-            .any(|out| matches!(out, Out::FighterLanded { fighter_id, .. } if *fighter_id == SQUADRON_SHIP)),
-        "{told:?}"
-    );
-    assert!(scene.session_of(SQUADRON_SHIP).is_none(), "a squadron that landed is out of the scene");
+fn a_logoff_recovers_near_fighters_and_releases_far_ones() {
+    for why in [crate::scene::Departure::LoggedOff, crate::scene::Departure::CombatLogoff] {
+        let (mut scene, _squadron, _) = launched();
+        let hull_id = scene.pilots[&PLAYER].ship.spec.ship_id;
+        let told = scene.leave(PLAYER, why, LATER + SECOND).unwrap();
+        assert!(
+            told.iter().any(
+                |out| matches!(out, Out::FighterLanded { fighter_id, .. } if *fighter_id == SQUADRON_SHIP)
+            ),
+            "{told:?} for {why:?}"
+        );
+        assert!(scene.session_of(SQUADRON_SHIP).is_none(), "a squadron that landed is out of the scene");
+        assert_eq!(scene.unpiloted.contains_key(&hull_id), why == crate::scene::Departure::CombatLogoff);
 
-    // beyond the recovery distance it is let go instead, and stays in space
-    let (mut scene, squadron, _) = launched();
-    let start = scene.pilots[&squadron].ship.position;
-    let far = [start.x + 20_000.0, start.y, start.z];
-    let _ =
-        scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::GotoPoint { point: far }, LATER + SECOND);
-    let _ = run(&mut scene, LATER + 2 * SECOND, 400);
-    let told = scene.leave(PLAYER, crate::scene::Departure::LoggedOff, LATER + 500 * SECOND).unwrap();
-    assert!(
-        told.iter().any(
-            |out| matches!(out, Out::FighterReleased { fighter_id, .. } if *fighter_id == SQUADRON_SHIP)
-        ),
-        "{told:?}"
-    );
-    assert!(scene.session_of(SQUADRON_SHIP).is_some(), "it stays in space");
+        // beyond the recovery distance it is let go instead, and stays in space
+        let (mut scene, squadron, _) = launched();
+        let hull_id = scene.pilots[&PLAYER].ship.spec.ship_id;
+        let start = scene.pilots[&squadron].ship.position;
+        let far = [start.x + 20_000.0, start.y, start.z];
+        let _ = scene.fighter_order(
+            PLAYER,
+            &[SQUADRON_SHIP],
+            FighterOrder::GotoPoint { point: far },
+            LATER + SECOND,
+        );
+        let _ = run(&mut scene, LATER + 2 * SECOND, 400);
+        let told = scene.leave(PLAYER, why, LATER + 500 * SECOND).unwrap();
+        assert!(
+            told.iter().any(
+                |out| matches!(out, Out::FighterReleased { fighter_id, .. } if *fighter_id == SQUADRON_SHIP)
+            ),
+            "{told:?} for {why:?}"
+        );
+        assert!(scene.session_of(SQUADRON_SHIP).is_some(), "it stays in space");
+        assert_eq!(scene.unpiloted.contains_key(&hull_id), why == crate::scene::Departure::CombatLogoff);
+    }
 }
 
 #[test]

@@ -806,6 +806,30 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         _launched.Clear();
         _abandoned.Clear();
     }
+
+    /// <summary>Waits for this character's in-flight scoops before a reconnect reads the drone bay.</summary>
+    public async Task WaitForPendingScoopsAsync(long characterId, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var pending = _returning.Values
+                .Where(scoop => scoop.CharacterId == characterId && !scoop.Completion.Task.IsCompleted)
+                .Select(scoop => scoop.Completion.Task)
+                .ToArray();
+            if (pending.Length == 0)
+                return;
+
+            try
+            {
+                await Task.WhenAll(pending).WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+            {
+                _log?.Invoke($"drones: a pending scoop for character {characterId} ended without a stored drone: {error.Message}");
+            }
+        }
+    }
+
     private void QueueScoop(PendingScoop pending, SimCondition condition, bool abandoned)
     {
         var token = _sceneLifetime.Token;

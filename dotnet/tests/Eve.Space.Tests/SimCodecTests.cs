@@ -1346,6 +1346,17 @@ public class SimCodecTests
     }
 
     [Fact]
+    public void Combat_logoff_uses_the_existing_one_byte_leave_reason()
+    {
+        var message = Assert.IsType<SimLeave>(MessageOf(Case("valid", "leave combat logged off")));
+        Assert.Equal(new SimLeave(7, LeaveWhy.CombatLogoff), message);
+        var encoded = SimCodec.Encode(message);
+
+        Assert.Equal("0A00000004070000000000000005", Convert.ToHexString(encoded));
+        Assert.Equal(message, SimCodec.Decode(encoded.AsMemory(4)));
+    }
+
+    [Fact]
     public void Text_longer_than_a_length_field_is_refused_on_the_way_out()
     {
         Assert.Throws<ArgumentException>(() => SimCodec.Encode(new SimRefused(1, 4, new string('x', 70_000))));

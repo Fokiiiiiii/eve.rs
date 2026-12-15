@@ -947,6 +947,50 @@ fn a_pilot_that_logs_off_has_the_drones_near_its_ship_scooped_and_the_others_let
 }
 
 #[test]
+fn a_pilot_that_logs_off_in_combat_keeps_its_hull_and_scoops_only_near_drones() {
+    let (mut scene, _, _) = launched();
+    let hull_id = scene.pilots[&PLAYER].ship.spec.ship_id;
+    let mut far = hobgoblin();
+    far.ship_id = DRONE_SHIP + 1;
+    let flight = DroneFlight {
+        weapon: Some(laser()),
+        graphic_id: 1_099,
+        orbit_distance: 700.0,
+        attack_range: 2_800.0,
+        cruise_fraction: 660.0 / 2_800.0,
+        work: DroneWorkProfile::default(),
+        effect: None,
+    };
+    let (far_session, _) = scene.launch_drone(PLAYER, far, flight, LATER).unwrap();
+    scene.pilots.get_mut(&far_session).unwrap().ship.position.x += SCOOP_DISTANCE + 5_000.0;
+
+    let told = scene.leave(PLAYER, Departure::CombatLogoff, LATER + SECOND).unwrap();
+
+    assert!(scene.unpiloted.contains_key(&hull_id), "the combat-logoff hull remains in the scene");
+    assert!(!scene.pilots.contains_key(&PLAYER), "the disconnected pilot is removed");
+    assert!(told.iter().any(|out| matches!(out,
+        Out::DroneScooped { session, drone_id, .. } if *session == PLAYER && *drone_id == DRONE_SHIP)));
+    assert!(told.iter().any(|out| matches!(out,
+        Out::DroneReleased { drone_id, .. } if *drone_id == DRONE_SHIP + 1)));
+
+    let near = scene.session_of(DRONE_SHIP).unwrap();
+    let refused = scene.finish_scoop(PLAYER, near, false, LATER + 2 * SECOND);
+    assert!(refused.iter().any(|out| matches!(out,
+        Out::DroneReleased { drone_id, .. } if *drone_id == DRONE_SHIP)));
+    assert_eq!(scene.controller_of_drone(near), Some(0));
+}
+
+#[test]
+fn a_real_ejection_still_lets_near_drones_go() {
+    let (mut scene, _, _) = launched();
+    let told = scene.leave(PLAYER, Departure::Ejected, LATER + SECOND).unwrap();
+
+    assert!(told.iter().any(|out| matches!(out,
+        Out::DroneReleased { session, drone_id, .. } if *session == PLAYER && *drone_id == DRONE_SHIP)));
+    assert!(!told.iter().any(|out| matches!(out, Out::DroneScooped { .. })));
+}
+
+#[test]
 fn a_drone_is_released_when_its_controller_ship_is_destroyed() {
     let (mut scene, _, _) = launched();
     let destroyed = scene.destroy(PLAYER, None, LATER + SECOND);

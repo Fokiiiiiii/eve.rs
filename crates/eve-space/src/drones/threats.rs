@@ -280,9 +280,10 @@ impl Scene {
 
     /// The drones of a pilot that has left the scene (docked, jumped, gone offline or been destroyed) are let go: they are taken out of the scene and the host is told of each.
     ///
-    /// When the pilot logs off (`logoff_at`: where its ship was, and how big), a squadron within the recovery distance of that place lands in its tube instead, as the
-    /// reference's `attemptFighterTubeRecovery` does on a logoff (the host moves its item in), and a drone within the scoop distance is taken into the bay as the
-    /// reference's `handleControllerLost` does (the host moves its item in when the bay has room for it, and the drone is let go when it has not).
+    /// When the pilot disconnects (`logoff_at`: ship position and radius), including during combat logoff, a squadron within
+    /// fighter recovery distance lands in its tube as `attemptFighterTubeRecovery` does on disconnect, and a drone within
+    /// scoop distance is taken into the bay as `handleControllerLost` does. The host moves each item in, and lets a drone
+    /// go when the bay cannot hold it.
     pub(crate) fn release_drones(
         &mut self,
         controller: SessionId,

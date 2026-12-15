@@ -101,7 +101,7 @@ impl Scene {
     }
 
     pub fn leave(&mut self, session: SessionId, why: Departure, now: i64) -> Option<Vec<Out>> {
-        let leaves_hull = matches!(why, Departure::Ejected | Departure::Boarded);
+        let leaves_hull = matches!(why, Departure::Ejected | Departure::Boarded | Departure::CombatLogoff);
         let mut out = self.clear_tether_policy(session, now);
         if let Some(structure_id) = self.controlled_structure_id(session) {
             out.extend(self.teardown_controlled_structure(session, structure_id, now));
@@ -128,14 +128,14 @@ impl Scene {
         }
         let ship_id = pilot.ship.spec.ship_id;
         out.extend(self.drop_targeting(ship_id, &pilot.targeting, None, now));
-        let logoff_at =
-            matches!(why, Departure::LoggedOff).then_some((pilot.ship.position, pilot.ship.spec.radius));
+        let logoff_at = matches!(why, Departure::LoggedOff | Departure::CombatLogoff)
+            .then_some((pilot.ship.position, pilot.ship.spec.radius));
         out.extend(self.release_drones(session, logoff_at, now));
 
         if leaves_hull {
             let fake_session = (1_u64 << 61).saturating_add(self.next_entry());
             // Preserve the client's ballpark while its active ship changes.
-            if pilot.bound {
+            if pilot.bound && why != Departure::CombatLogoff {
                 let mut sees = std::mem::take(&mut pilot.sees);
                 // The client's own ball was implicit in the old view.
                 sees.insert(fake_session);
@@ -178,7 +178,8 @@ impl Scene {
                 payload::action(stamp, "Stop", [id(ship_id)]),
                 payload::ship_slim_item_change(stamp, &pilot.ship),
             ];
-            let own = if pilot.bound { actions.clone() } else { Vec::new() };
+            let own =
+                if pilot.bound && why != Departure::CombatLogoff { actions.clone() } else { Vec::new() };
             out.extend(self.tell_split(session, own, actions));
             // Only the simulation session changes; observers retain the same item ID.
             self.rekey_ship_in_views(session, fake_session);

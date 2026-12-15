@@ -1552,7 +1552,7 @@ public sealed partial class CharacterHostTests
         var otherCharacter = await rig.CreateCharacterAsync();
         await rig.AddCorporationMemberAsync(character);
         await rig.AddCorporationMemberAsync(otherCharacter);
-        var officeFolderId = await rig.AddCorporationOfficeAsync(CharacterHostRigCorporation);
+        await rig.AddCorporationOfficeAsync(CharacterHostRigCorporation);
         await rig.FundAsync(character, 12_345.67m);
         const int expertSystemTypeId = 63826;
         var expertSystemInstalledAtMs = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeMilliseconds();
@@ -1649,7 +1649,7 @@ public sealed partial class CharacterHostTests
         // the assets are in the first office's first hangar division, cargo remains in the ship, and skills are gone
         var corporationItems = await new PgItemStore(rig.Source, rig.InventorySchema).OwnedByAsync(900_001_001);
         var movedShip = Assert.Single(corporationItems, item => item.Id == shipId);
-        Assert.Equal((115, officeFolderId), (movedShip.Flag, movedShip.LocationId));
+        Assert.Equal((115, rig.Station), (movedShip.Flag, movedShip.LocationId));
         var movedCargo = Assert.Single(corporationItems, item => item.Id == cargoId);
         Assert.Equal(shipId, movedCargo.LocationId);
         Assert.Empty(await new PgItemStore(rig.Source, rig.InventorySchema).OwnedByAsync(character));

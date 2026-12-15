@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 
 import pytest
@@ -207,12 +208,17 @@ def test_an_attack_on_another_pilot_starts_the_timers_and_flags_the_attacker_as_
         # (docs/project/evejs-261108-port-concord-crimewatch.md). So the gun is stopped, and each pilot's timers are compared as the client is
         # left showing them, apart from the flags, which are compared in order.
         label = "the aggressor fires at the victim with the safety none"
+        fired_at = time.time()
         raw, error = outcome(fire)
+        fire_took = round(time.time() - fired_at, 2)
         problems.extend(compare_answer(label, steps[label], raw, error, mapping))
         got = watch(both, 2.0)
-        outcome(lambda: b.call_bound(b_dogma[0], "Deactivate", gun, "targetAttack"))
+        stop_raw, stop_error = outcome(lambda: b.call_bound(b_dogma[0], "Deactivate", gun, "targetAttack"))
+        print("DEBUG_AGG fire", fire_took, error, "stop", stop_raw, stop_error)
         # the gun stops at the end of its cycle, and only then do the countdowns start
         later = watch(both, 30.0, until=lambda seen: counting_down(seen["events"]) and counting_down(seen["seen"]))
+        for who in ("events", "seen"):
+            print("DEBUG_AGG", who, [(e.get("at"), e["name"], str(e.get("args", e))[:160]) for e in unbatched(got[who] + later[who])])
         recorded_timers = last_timers(steps[label]["events"])
         expected_timers = {"events": recorded_timers, "seen": {"OnPvpTimerUpdate": recorded_timers["OnPvpTimerUpdate"]}}
         for who, key in (("the aggressor", "events"), ("the victim", "seen")):

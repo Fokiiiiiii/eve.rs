@@ -214,6 +214,50 @@ public sealed class PgSkillStore
         }
     }
 
+    internal async Task GrantTrainingCompletionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, IReadOnlyList<CharacterSkill> finished, CancellationToken cancellationToken)
+    {
+        if (finished.Count <= 1)
+        {
+            await GrantAsync(connection, transaction, characterId, finished, cancellationToken, trackRecentChanges: true);
+            return;
+        }
+
+        var final = finished.GroupBy(skill => skill.TypeId).Select(levels => levels.Last()).ToArray();
+        await using var command = new NpgsqlCommand($"""
+            WITH completed AS (
+                SELECT * FROM unnest($2::integer[], $3::smallint[], $4::bigint[]) AS rows(type_id, level, skill_points)
+            ), applied AS (
+                INSERT INTO {_schema}.character_skills (character_id, type_id, level, skill_points)
+                SELECT $1, type_id, level, skill_points FROM completed
+                ON CONFLICT (character_id, type_id) DO UPDATE SET level = EXCLUDED.level, skill_points = EXCLUDED.skill_points
+                RETURNING type_id, skill_points
+            ), gains AS (
+                SELECT applied.type_id, applied.skill_points - COALESCE(previous.skill_points, 0) AS point_change
+                FROM applied
+                LEFT JOIN {_schema}.character_skills AS previous ON previous.character_id = $1 AND previous.type_id = applied.type_id
+            ), tracked AS (
+                INSERT INTO {_schema}.recent_skill_point_changes AS stored (character_id, type_id, point_change)
+                SELECT $1, type_id, point_change FROM gains WHERE point_change > 0
+                ON CONFLICT (character_id, type_id) DO UPDATE SET point_change = stored.point_change + EXCLUDED.point_change
+                RETURNING type_id
+            )
+            INSERT INTO {_schema}.skill_isis_fetch_budget (character_id, fetch_budget)
+            SELECT $1, 4 WHERE EXISTS (SELECT 1 FROM tracked)
+            ON CONFLICT (character_id) DO UPDATE SET fetch_budget = 4
+            """, connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = characterId },
+                new() { Value = final.Select(skill => skill.TypeId).ToArray() },
+                new() { Value = final.Select(skill => (short)skill.Level).ToArray() },
+                new() { Value = final.Select(skill => skill.SkillPoints).ToArray() },
+            },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     private async Task RecordRecentSkillPointChangeAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,

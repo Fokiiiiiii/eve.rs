@@ -46,7 +46,7 @@ public sealed class PilotAugmentationRpc(
 
     public async Task UseBoosterAsync(ClientSession session, long characterId, long itemId, long? locationId, CancellationToken cancellationToken)
     {
-        var (changes, training) = await useBooster(characterId, itemId, locationId, session.GetInt("stationid"), session.GetInt("shipid"), cancellationToken);
+        var (changes, training) = await useBooster(characterId, itemId, locationId, session.DockedLocationId, session.GetInt("shipid"), cancellationToken);
         foreach (var change in changes)
         {
             ShipNotifications.SendItemChange(session, change, RowOf);

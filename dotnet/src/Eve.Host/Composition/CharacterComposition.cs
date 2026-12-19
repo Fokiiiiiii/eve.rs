@@ -137,7 +137,10 @@ internal sealed partial class CharacterServicesComposition
 
     private async Task TrainingSkillsAndCreation()
     {
-        announcer = new TrainingAnnouncer(training, skillCatalog, characterSessions, dogmaSync, now, localTimers: foundations.LocalTimers);
+        announcer = new TrainingAnnouncer(training, skillCatalog, characterSessions, dogmaSync, now, localTimers: foundations.LocalTimers)
+        {
+            ExpertSystems = expertSystems,
+        };
         announcer.Attach();
         multipleTrainingExpiry = new MultipleTrainingSlotExpiry(
             foundations.Scheduler, training, announcer, characterSessions,

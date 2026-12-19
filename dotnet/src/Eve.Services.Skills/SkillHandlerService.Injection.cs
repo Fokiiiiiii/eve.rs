@@ -27,8 +27,9 @@ public sealed partial class SkillHandlerService
     {
         if (itemIds.Count > MaximumSkillOperationEntries)
             throw MachoErrors.ThrowUserError("SkillBulkLimitExceeded");
-        if (session.CharacterId is not { } character || session.GetInt("stationid") is not { } station)
+        if (session.CharacterId is not { } character)
             throw MachoErrors.ThrowUserError("SkillExtractorNotDockedInStation");
+        var station = session.DockedLocationId;
         var shipId = session.GetInt("shipid");
         var requested = itemIds.Distinct().ToArray();
         if (requested.Length == 0) return None;
@@ -100,33 +101,67 @@ public sealed partial class SkillHandlerService
         return trained >= threshold || free >= threshold - trained ? threshold : trained + free;
     }
 
-    private long DiminishedInjectorSp(long totalSp, int typeId, long quantity, long nonDiminishing)
+    private const int SmallInjectorDivisor = 5;
+    private const int MaximumInjectorStackSize = 10_000;
+    private const int InjectorPointLimitAttributeId = 2459;
+    private const int ContainedSkillPointsAttributeId = 2461;
+
+    private int InjectorScale(int typeId) =>
+        catalog.ItemTypeId("Large Skill Injector") == typeId ? 1 :
+        catalog.ItemTypeId("Small Skill Injector") == typeId ? SmallInjectorDivisor : 0;
+
+    private long InjectorAward(long totalSp, int typeId, long quantity, long nonDiminishing, bool preview = false)
     {
-        var dailyAlpha = catalog.ItemTypeId("Daily Alpha Injector");
-        if (dailyAlpha == typeId) return quantity == 1 ? 50_000L : 0L;
-        var large = catalog.ItemTypeId("Large Skill Injector");
-        var small = catalog.ItemTypeId("Small Skill Injector");
-        var scale = large == typeId ? 1L : small == typeId ? 5L : 0L;
-        if (scale == 0 || quantity is <= 0 or > 1_000) return 0;
-        var total = 0L;
-        for (var i = 0L; i < quantity; i++)
+        if (quantity is <= 0 or > MaximumInjectorStackSize) return 0;
+        if (catalog.ItemTypeId("Daily Alpha Injector") == typeId) return quantity == 1 ? 50_000L : 0L;
+        if (catalog.ItemTypeId("Mini Skill Injector") == typeId)
         {
-            var gained = nonDiminishing > 0 ? 500_000L
-                : totalSp < 5_000_000 ? 500_000L
-                : totalSp < 50_000_000 ? 400_000L
-                : totalSp < 80_000_000 ? 300_000L
-                : 150_000L;
-            if (scale > 1) gained /= scale;
-            if (nonDiminishing > 0) nonDiminishing--;
-            totalSp = checked(totalSp + gained);
-            total = checked(total + gained);
+            var attributes = dogmaStatic.Type(typeId)?.Attributes;
+            if (attributes is null || !attributes.TryGetValue(ContainedSkillPointsAttributeId, out var amount)
+                || !attributes.TryGetValue(InjectorPointLimitAttributeId, out var limit)
+                || amount is < 1 or > int.MaxValue || limit is < 1 or > int.MaxValue
+                || !double.IsFinite(amount) || !double.IsFinite(limit))
+                return 0;
+            var points = (long)amount;
+            var remaining = (long)limit - totalSp;
+            var usable = remaining <= 0 ? 0 : Math.Min(quantity, 1 + (remaining - 1) / points);
+            if (!preview && usable < quantity)
+                throw MachoErrors.ThrowUserError("InjectorSkillPointLimitReached",
+                    ("typeID", new PyInt(typeId)), ("limit", new PyInt((long)limit)));
+            return points * usable;
+        }
+
+        var scale = InjectorScale(typeId);
+        return scale == 0 ? 0 : DiminishingInjectorAward(totalSp, quantity, nonDiminishing, scale);
+    }
+
+    internal static long DiminishingInjectorAward(long totalSp, long quantity, long nonDiminishing, int scale)
+    {
+        var exempt = Math.Clamp(nonDiminishing, 0, quantity);
+        var total = exempt * (500_000 / scale);
+        totalSp += total;
+        quantity -= exempt;
+        while (quantity > 0)
+        {
+            var (limit, points) = totalSp switch
+            {
+                < 5_000_000 => (5_000_000L, 500_000 / scale),
+                < 50_000_000 => (50_000_000L, 400_000 / scale),
+                < 80_000_000 => (80_000_000L, 300_000 / scale),
+                _ => (long.MaxValue, 150_000 / scale),
+            };
+            var count = Math.Min(quantity, 1 + (limit - totalSp - 1) / points);
+            var gained = count * points;
+            totalSp += gained;
+            total += gained;
+            quantity -= count;
         }
         return total;
     }
 
     private bool IsSkillInjectorType(int typeId) =>
-        catalog.ItemTypeId("Small Skill Injector") == typeId
-        || catalog.ItemTypeId("Large Skill Injector") == typeId
+        InjectorScale(typeId) != 0
+        || catalog.ItemTypeId("Mini Skill Injector") == typeId
         || catalog.ItemTypeId("Daily Alpha Injector") == typeId;
 
     private static bool IsSkillInjectorInUsableLocation(Eve.Inventory.Item item, ClientSession session, long characterId) =>
@@ -138,9 +173,9 @@ public sealed partial class SkillHandlerService
     public Func<NpgsqlConnection, NpgsqlTransaction, long, int, CancellationToken, Task<int>>? NonDiminishingInjections { get; init; }
 
     private async Task<long> InjectorTotalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        long character, long account, CancellationToken cancellationToken)
+        long character, long account, CancellationToken cancellationToken, long? atFileTime = null)
     {
-        var allocated = await training.ProjectedTotalAsync(connection, transaction, character, account, cancellationToken);
+        var allocated = await training.ProjectedTotalAsync(connection, transaction, character, account, cancellationToken, atFileTime);
         var free = await store.FreeSkillPointsAsync(connection, transaction, character, cancellationToken);
         return DiminishingTotal(allocated, free);
     }
@@ -149,16 +184,19 @@ public sealed partial class SkillHandlerService
     public async ValueTask<PyValue> GetDiminishedSpFromInjectors(ServiceCall call)
     {
         if (CharacterOf(call) is not { } character || IdOf(call.Arg(0)) is not { } typeId
-            || typeId <= 0 || typeId > int.MaxValue || IdOf(call.Arg(1)) is not { } quantity)
+            || typeId <= 0 || typeId > int.MaxValue || IdOf(call.Arg(1)) is not { } quantity
+            || !IsSkillInjectorType((int)typeId))
             return new PyInt(0);
+        if (catalog.ItemTypeId("Mini Skill Injector") == typeId)
+            await dogmaStatic.EnsureTypesAsync([(int)typeId], call.Cancellation);
         return new PyInt(await store.InTransactionAsync(async (connection, transaction, token) =>
         {
             await CharacterTraining.LockAsync(connection, transaction, character, token);
             var total = await InjectorTotalAsync(connection, transaction, character, AccountOf(call), token);
-            var remaining = NonDiminishingInjections is { } read && typeId != catalog.ItemTypeId("Daily Alpha Injector")
+            var remaining = NonDiminishingInjections is { } read && InjectorScale((int)typeId) != 0
                 ? await read(connection, transaction, character, 0, token)
                 : 0;
-            return DiminishedInjectorSp(total, (int)typeId, quantity, remaining);
+            return InjectorAward(total, (int)typeId, quantity, remaining, preview: true);
         }, call.Cancellation));
     }
 
@@ -166,7 +204,7 @@ public sealed partial class SkillHandlerService
     public async ValueTask<PyValue> CheckInjectionConstraints(ServiceCall call)
     {
         if (CharacterOf(call) is not { } character || IdOf(call.Arg(0)) is not { } itemId
-            || IdOf(call.Arg(1)) is not { } quantity || quantity <= 0
+            || IdOf(call.Arg(1)) is not { } quantity || quantity is <= 0 or > MaximumInjectorStackSize
             || await items.GetAsync(itemId, call.Cancellation) is not { } item
             || !IsSkillInjectorInUsableLocation(item, call.Session, character) || !IsSkillInjectorType(item.TypeId)
             || item.Singleton && quantity != 1 || !item.Singleton && quantity > item.Quantity)
@@ -183,6 +221,18 @@ public sealed partial class SkillHandlerService
                     && SkillInjectorDowntime.NextAfterMs(usedAt) > nowUnixMs())
                 throw MachoErrors.ThrowUserError("AlreadyInjectedToday", ("type", new PyInt(item.TypeId)));
         }
+        else if (catalog.ItemTypeId("Mini Skill Injector") == item.TypeId)
+        {
+            await dogmaStatic.EnsureTypesAsync([item.TypeId], call.Cancellation);
+            var award = await store.InTransactionAsync(async (connection, transaction, token) =>
+            {
+                await CharacterTraining.LockAsync(connection, transaction, character, token);
+                var total = await InjectorTotalAsync(connection, transaction, character, AccountOf(call), token);
+                return InjectorAward(total, item.TypeId, quantity, 0);
+            }, call.Cancellation);
+            if (award == 0)
+                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That skill injector cannot be used.")));
+        }
         return None;
     }
 
@@ -193,13 +243,15 @@ public sealed partial class SkillHandlerService
             || IdOf(call.Arg(1)) is not { } quantity || quantity <= 0)
             return None;
         var current = await items.GetAsync(itemId, call.Cancellation);
+        var account = AccountOf(call);
+        var alphaAccount = isAlphaClone?.Invoke(account) == true;
         var dailyAlphaTypeId = catalog.ItemTypeId("Daily Alpha Injector");
         if (current is null || !IsSkillInjectorInUsableLocation(current, call.Session, character) || !IsSkillInjectorType(current.TypeId)
             || current.Singleton && quantity != 1 || !current.Singleton && quantity > current.Quantity)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That skill injector cannot be used.")));
         if (current.TypeId == dailyAlphaTypeId)
         {
-            if (isAlphaClone?.Invoke(AccountOf(call)) != true)
+            if (!alphaAccount)
                 throw MachoErrors.ThrowUserError("InjectorSkillPointLimitReached",
                     ("typeID", new PyInt(current.TypeId)), ("limit", new PyInt(0)));
             if (quantity != 1)
@@ -219,12 +271,16 @@ public sealed partial class SkillHandlerService
             if (item.TypeId == dailyAlphaTypeId
                 && !await store.TryUseDailyAlphaSkillInjectorAsync(connection, transaction, character, item.TypeId, nowUnixMs(), token))
                 throw MachoErrors.ThrowUserError("AlreadyInjectedToday", ("type", new PyInt(item.TypeId)));
-            var total = await InjectorTotalAsync(connection, transaction, character, AccountOf(call), token);
-            var remaining = NonDiminishingInjections is { } consume && item.TypeId != dailyAlphaTypeId
+            var atFileTime = Py.FileTimeFromUnixMs(nowUnixMs());
+            var total = await InjectorTotalAsync(connection, transaction, character, account, token, atFileTime);
+            var remaining = NonDiminishingInjections is { } consume && InjectorScale(item.TypeId) != 0
                 ? await consume(connection, transaction, character, (int)Math.Min(quantity, int.MaxValue), token)
                 : 0;
-            var award = DiminishedInjectorSp(total, item.TypeId, quantity, remaining);
+            var award = InjectorAward(total, item.TypeId, quantity, remaining);
             if (award <= 0) throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That skill injector cannot be used.")));
+            var paused = alphaAccount && total + award >= Training.AlphaMaxTrainingSkillPoints
+                ? await training.PauseAtAlphaCapAsync(connection, transaction, character, account, atFileTime, token)
+                : null;
             var newBalance = await store.GrantFreeSkillPointsAsync(connection, transaction, character, award, token);
             if (item.Singleton || quantity == item.Quantity)
                 await items.DeleteAsync(connection, transaction, itemId, token);
@@ -236,9 +292,11 @@ public sealed partial class SkillHandlerService
             var after = item.Singleton || quantity == item.Quantity
                 ? before with { LocationId = 6 }
                 : before with { Quantity = item.Quantity - quantity };
-            return (Balance: newBalance, Award: award, Before: before, After: after, Uses: Math.Min(quantity, remaining));
+            return (Balance: newBalance, Award: award, Before: before, After: after, Uses: Math.Min(quantity, remaining), Paused: paused);
         }, call.Cancellation);
         announcer.AnnounceInjectedPoints(call.Session, committed.Before, committed.After, committed.Balance, committed.Uses);
+        if (committed.Paused is { } paused)
+            await announcer.AnnounceRemappedAsync(call.Session, paused);
         return new PyInt(committed.Award);
     }
 
@@ -248,9 +306,10 @@ public sealed partial class SkillHandlerService
         if (CharacterOf(call) is not { } character
             || call.Session.DockedLocationId is not { } station
             || call.Session.GetInt("shipid") is not { } shipId
-            || catalog.ItemTypeId("Capsule") is not { } capsuleTypeId
-            || await items.GetAsync(shipId, call.Cancellation) is not { TypeId: var shipTypeId }
-            || shipTypeId != capsuleTypeId)
+            || await items.GetAsync(shipId, call.Cancellation) is not { TypeId: var shipTypeId })
+            throw MachoErrors.ThrowUserError("SkillExtractorNotDockedInStation");
+        await dogmaStatic.EnsureTypesAsync([shipTypeId], call.Cancellation);
+        if (dogmaStatic.Type(shipTypeId)?.GroupId != CharacterShips.CapsuleGroupId)
             throw MachoErrors.ThrowUserError("SkillExtractorNotDockedInStation");
 
         var extractorTypeId = catalog.ItemTypeId("Skill Extractor");
@@ -305,7 +364,7 @@ public sealed partial class SkillHandlerService
             alphaRaceId = characterRecord.RaceId;
         }
         // Settle any completed training before extraction. Queue membership is checked again below under the shared skill lock.
-        _ = await training.ViewAsync(character, AccountOf(call), call.Cancellation);
+        await training.SettleAsync(character, AccountOf(call), call.Cancellation);
         var extractorPoints = 500_000L;
         var updated = await store.InTransactionAsync(async (connection, transaction, token) =>
         {
@@ -324,9 +383,10 @@ public sealed partial class SkillHandlerService
 
             var skills = await store.ForCharacterAsync(connection, transaction, character, token);
             var byId = skills.ToDictionary(skill => skill.TypeId);
-            var total = await store.TotalPointsAsync(connection, transaction, character, token);
-            if (total < 5_500_000 || total - extractorPoints < 5_000_000)
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("A character must retain at least 5,000,000 trained skill points to extract skills.")));
+            var total = await training.ProjectedTotalAsync(connection, transaction, character, AccountOf(call), token);
+            var free = await store.FreeSkillPointsAsync(connection, transaction, character, token);
+            if (total < 5_500_000 && free < 5_500_000 - total)
+                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("A character must retain at least 5,000,000 skill points to extract skills.")));
 
             var deductions = new Dictionary<int, long>();
             var remaining = extractorPoints;
@@ -431,9 +491,10 @@ public sealed partial class SkillHandlerService
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Skill injector splitting is unavailable.")));
         var fromType = splitting ? largeType.Value : smallType.Value;
         var toType = splitting ? smallType.Value : largeType.Value;
-        if (!splitting && quantity < 3)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Three small skill injectors are required to combine.")));
-        if (splitting && quantity > long.MaxValue / 3)
+        if (!splitting && quantity < SmallInjectorDivisor)
+            throw MachoErrors.ThrowUserError("CombineSkillInjectorTooFewInjectors",
+                ("minQuantity", new PyInt(SmallInjectorDivisor)), ("injectorType", new PyInt(smallType.Value)));
+        if (splitting && quantity > long.MaxValue / SmallInjectorDivisor)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That skill injector stack cannot be transformed.")));
 
         await dogmaStatic.EnsureTypesAsync([fromType, toType], call.Cancellation);
@@ -449,8 +510,8 @@ public sealed partial class SkillHandlerService
                 || item.LocationId != station || item.TypeId != fromType
                 || item.Singleton && quantity != 1 || !item.Singleton && quantity > item.Quantity)
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That skill injector stack cannot be transformed.")));
-            var outputQuantity = splitting ? quantity * 3 : quantity / 3;
-            var consumedQuantity = splitting ? quantity : outputQuantity * 3;
+            var outputQuantity = splitting ? quantity * SmallInjectorDivisor : quantity / SmallInjectorDivisor;
+            var consumedQuantity = splitting ? quantity : outputQuantity * SmallInjectorDivisor;
             var remainingQuantity = item.Quantity - consumedQuantity;
             var after = remainingQuantity == 0
                 ? item with { LocationId = CharacterShips.JunkLocation }

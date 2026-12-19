@@ -30,7 +30,7 @@ public sealed partial class DogmaIMService
         var target = IdOf(call.Arg(2)) ?? 0;
         var repeat = (int)Math.Clamp(IdOf(call.Arg(3)) ?? 1, 1, int.MaxValue);
         if (BoundContextOf(call) is not null && call.Session.CharacterId is { } character &&
-            await activateBooster(character, itemId, effect, call.Session.GetInt("stationid"), call.Session.GetInt("shipid"), call.Cancellation) is true)
+            await activateBooster(character, itemId, effect, call.Session.DockedLocationId, call.Session.GetInt("shipid"), call.Cancellation) is true)
         {
             return new PyInt(1);
         }

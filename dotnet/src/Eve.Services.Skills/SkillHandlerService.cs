@@ -497,9 +497,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
         var grants = expertSystems is null ? null : await expertSystems.GrantsAsync(characterId, call.Cancellation);
         // The client adds elapsed SP itself, using the start time from the queue.
         var skills = view.Current is { } line
-            ? view.Skills.Select(skill => skill.TypeId == line.TypeId
-                ? skill with { Level = Math.Min(skill.Level, line.ToLevel - 1), SkillPoints = line.StartPoints }
-                : skill).ToArray()
+            ? view.Skills.Select(skill => SkillWire.AtQueueStart(skill, line)).ToArray()
             : view.Skills;
         return grants is { Count: > 0 }
             ? SkillWire.ExpertEntries(characterId, catalog, skills, grants, view.InTraining)
@@ -594,6 +592,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
             .Where(booster => booster.ExpiryTimeFileTime > Py.FileTimeFromUnixMs(nowUnixMs()))
             .ToDictionary(booster => booster.ItemId);
         var installed = await items.InLocationAsync(id, id, call.Cancellation);
+        await dogmaStatic.EnsureTypesAsync(active.Values.Select(booster => booster.BoosterTypeId).Distinct(), call.Cancellation);
         var result = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var item in installed)
         {
@@ -603,10 +602,12 @@ public static SkillAugmentationReader CreateAugmentationReader(
                 continue;
             }
 
+            var slot = dogmaStatic.Type(booster.BoosterTypeId)?.Attributes.GetValueOrDefault(BoosterSlotAttributeId);
             result.Add(new KeyValuePair<PyValue, PyValue>(
                 new PyInt(booster.BoosterTypeId),
                 Py.KeyVal(
                     ("boosterTypeID", new PyInt(booster.BoosterTypeId)),
+                    ("boosterSlot", slot is { } value ? Py.Number(value) : PyNone.Instance),
                     ("expiryTime", new PyLong(booster.ExpiryTimeFileTime)),
                     ("sideEffectIDs", new PyList([.. booster.SideEffectIds.Select(effect => (PyValue)new PyInt(effect))])))));
         }

@@ -92,6 +92,10 @@ internal sealed class Rig : IAsyncDisposable
         {
             [1087] = 1, [330] = 60_000, [1126] = 4, [1127] = -2, [9999] = 0.5,
         }, [7001, 7002]),
+        new Eve.Dogma.TypeDef(91_009, 988, 20, new Dictionary<int, double>
+        {
+            [1087] = 2, [330] = 60_000, [1126] = 2,
+        }, [7001]),
     ]);
 
     /// <summary>The clock of the rig: it stands still until a test moves it.</summary>
@@ -395,19 +399,24 @@ public class SkillHandlerTests
     }
 
 [PgFact]
-    public async Task Injecting_a_skill_book_consumes_the_owned_book_and_adds_the_skill()
+    public async Task Injecting_a_skill_book_consumes_it_in_a_station_structure_or_active_ship()
     {
-        await using var rig = await Rig.CreateAsync();
-        var characterId = rig.CharacterId;
-        var skill = Rig.Catalog.Skills.First(type => type.Published && type.TypeId != 33092);
-        var book = await rig.CreateItemAsync(new Eve.Inventory.NewItem(skill.TypeId, characterId, 60_000_001, 4, 1, true));
-        var session = Rig.Session(characterId).Session;
-        session.Set("stationid", new PyInt(60_000_001));
+        foreach (var (location, sessionField, flag) in new (long, string, int)[]
+            { (60_000_001, "stationid", 4), (1_000_000_000_001, "structureid", 4), (90_000_001, "shipid", 5) })
+        {
+            await using var rig = await Rig.CreateAsync();
+            var characterId = rig.CharacterId;
+            var skill = Rig.Catalog.Skills.First(type => type.Published);
+            var book = await rig.CreateItemAsync(new Eve.Inventory.NewItem(skill.TypeId, characterId, location, flag, 1, true));
+            var session = Rig.Session(characterId).Session;
+            session.Set("stationid", PyNone.Instance);
+            session.Set(sessionField, new PyLong(location));
 
-        var result = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
-        Assert.Equal([new PyInt(skill.TypeId)], result.Items);
-        Assert.Null(await rig.ItemStore.GetAsync(book));
-        Assert.Contains(await rig.Store.ForCharacterAsync(characterId), trained => trained.TypeId == skill.TypeId && trained.Level == 0);
+            var result = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+            Assert.Equal([new PyInt(skill.TypeId)], result.Items);
+            Assert.Null(await rig.ItemStore.GetAsync(book));
+            Assert.Contains(await rig.Store.ForCharacterAsync(characterId), trained => trained.TypeId == skill.TypeId && trained.Level == 0);
+        }
     }
 
 [PgFact]
@@ -415,7 +424,7 @@ public class SkillHandlerTests
     {
         await using var rig = await Rig.CreateAsync();
         var character = rig.CharacterId;
-        var session = Rig.Session(character).Session;
+        var (session, sink) = Rig.Session(character);
         await rig.GrantAsync(character, (3301, 1, 250));
         var saved = Assert.IsType<QueueSaved>(await rig.Training.StartAsync(character, 34, 3301, 2, [character]));
         rig.Wait(TimeSpan.FromMinutes(1));
@@ -428,6 +437,70 @@ public class SkillHandlerTests
             Assert.Equal(new PyInt(saved.Update.View.Current!.StartPoints), args.Items[2]);
         }
         Assert.Equal(new PyInt(280), await Rig.CallAsync(rig.Handler, session, "GetSkillPoints"));
+        await rig.Hook.OnCharacterEnteredAsync(session, character, CancellationToken.None);
+        var login = Assert.Single(Notes.Of(sink), note => note.Name == "OnServerSkillsChanged");
+        var loginEntry = Assert.IsType<PyObjectEx>(Assert.Single(Assert.IsType<PyDict>(login.Args[0]).Entries).Value);
+        var loginArgs = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(loginEntry.Header).Items[1]);
+        Assert.Equal(new PyInt(250), loginArgs.Items[2]);
+    }
+
+    [PgFact]
+    public async Task Queue_edit_counts_only_remaining_time_and_keeps_the_running_head()
+    {
+        const int typeId = 3300;
+        var catalog = new SkillCatalog([new(typeId, "Training skill", 1, "Test", true, 616)],
+            new Dictionary<int, IReadOnlyList<StartingSkill>>());
+        await using var rig = await Rig.CreateAsync(fixtureCatalog: catalog);
+        var character = rig.CharacterId;
+        await rig.GrantAsync(character, (typeId, 0, 0));
+        var entries = Enumerable.Range(1, 5).Select(level => new QueueEntry(typeId, level)).ToArray();
+        var initial = Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, entries[..4], true, [character]));
+        Assert.Equal(new QueueRefused(QueueError.TooLong), await rig.Training.SaveQueueAsync(character, 34, entries, true, [character]));
+        rig.Wait(TimeSpan.FromHours(10));
+
+        var saved = Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, entries, true, [character]));
+        Assert.Equal(initial.Update.View.State.ActiveStart, saved.Update.View.State.ActiveStart);
+        Assert.Equal(18_000, Assert.Single(saved.Update.View.Skills).SkillPoints);
+        Assert.Equal(0, Assert.Single(await rig.Store.ForCharacterAsync(character)).SkillPoints);
+    }
+
+    [PgFact]
+    public async Task Late_booster_rebase_cannot_rewind_a_line_that_started_after_expiry()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        await rig.GrantAsync(character, (3300, 0, 0), (3301, 0, 0));
+        Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, [new(3300, 1), new(3301, 1)], true, [character]));
+        var expiry = Py.FileTimeFromUnixMs(rig.Now + 60_000);
+        rig.Wait(TimeSpan.FromMinutes(10));
+        var before = await rig.Training.ViewAsync(character, 34);
+        Assert.Equal(new QueueEntry(3301, 1), Assert.Single(before.State.Entries));
+        for (var attempt = 0; attempt < 2; attempt++)
+            Assert.Null(await rig.Training.RebaseRunningAtAsync(character, 34, expiry, expiry - 1));
+        var after = await rig.Training.ViewAsync(character, 34);
+        Assert.Equal(before.State.ActiveStart, after.State.ActiveStart);
+        Assert.Equal(before.TotalPoints, after.TotalPoints);
+    }
+
+    [PgFact]
+    public async Task Batch_settlement_preserves_each_completion_time_and_aggregates_the_points_by_skill()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        await rig.GrantAsync(character, (3300, 0, 100), (3301, 0, 0));
+        var saved = Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34,
+            [new(3300, 1), new(3300, 2), new(3301, 1)], true, [character]));
+        rig.Wait(TimeSpan.FromHours(2));
+
+        Assert.NotNull(await rig.Training.SettleAsync(character, 34));
+        Assert.Null(await rig.Training.SettleAsync(character, 34));
+        var trained = (await rig.Store.ForCharacterAsync(character)).OrderBy(skill => skill.TypeId);
+        Assert.Equal([new(3300, 2, 1_415), new(3301, 1, 250)], trained);
+        var history = (await rig.Training.HistoryAsync(character))
+            .Where(row => row.EventType is SkillEvents.TrainingComplete or SkillEvents.QueueTrainingCompleted).Reverse();
+        Assert.Equal(saved.Update.View.Queue.Select(row => (row.TypeId, row.ToLevel, row.End!.Value)),
+            history.Select(row => (row.TypeId, row.Level, row.LogDate)));
+        Assert.Equal([(3300, 1_315L), (3301, 250L)], await rig.Store.ConsumeRecentSkillPointChangesAsync(character));
     }
 
     [PgFact]
@@ -483,13 +556,49 @@ public class SkillHandlerTests
 
         await Rig.CallAsync(rig.Handler, session, "SplitSkillInjector", new PyLong(item), new PyInt(1));
         var small = Assert.Single(await rig.ItemStore.InLocationAsync(structure, character));
-        Assert.Equal((rig.CatalogForTest.ItemTypeId("Small Skill Injector"), 3L), ((int?)small.TypeId, small.Quantity));
-        await Rig.CallAsync(rig.Handler, session, "CombineSkillInjector", new PyLong(small.Id), new PyInt(3));
+        Assert.Equal((rig.CatalogForTest.ItemTypeId("Small Skill Injector"), 5L), ((int?)small.TypeId, small.Quantity));
+        await Rig.CallAsync(rig.Handler, session, "CombineSkillInjector", new PyLong(small.Id), new PyInt(5));
         var large = Assert.Single(await rig.ItemStore.InLocationAsync(structure, character));
         Assert.Equal(type, large.TypeId);
         Assert.IsType<PyNone>(await Rig.CallAsync(rig.Handler, session, "CheckInjectionConstraints", new PyLong(large.Id), new PyInt(1)));
         Assert.Equal(new PyInt(500_000), await Rig.CallAsync(rig.Handler, session, "InjectSkillpoints", new PyLong(large.Id), new PyInt(1)));
         Assert.Empty(await rig.ItemStore.InLocationAsync(structure, character));
+    }
+
+    [PgFact]
+    public async Task Extraction_counts_points_earned_in_the_unfinished_training_line()
+    {
+        const int selectedType = 91_001, fillerType = 91_002, trainingType = 91_003;
+        const int capsuleType = 91_004, extractorType = 91_005, injectorType = 91_006;
+        const long station = 60_000_001;
+        var catalog = new SkillCatalog(
+            [new(selectedType, "Extraction skill", 1, "Test", true, 3),
+             new(fillerType, "Trained skill", 1, "Test", true, 20),
+             new(trainingType, "Training skill", 1, "Test", true, 1)],
+            new Dictionary<int, IReadOnlyList<StartingSkill>>(),
+            new Dictionary<string, int> { ["Skill Extractor"] = extractorType, ["Large Skill Injector"] = injectorType });
+        var dogma = new Eve.Dogma.DogmaStatic([], [],
+            [new(capsuleType, 29, 6, new Dictionary<int, double>(), []),
+             new(extractorType, 1, 1, new Dictionary<int, double>(), []),
+             new(injectorType, 1, 1, new Dictionary<int, double>(), [])]);
+        await using var rig = await Rig.CreateAsync(fixtureCatalog: catalog, fixtureDogma: dogma);
+        var character = rig.CharacterId;
+        var session = Rig.Session(character).Session;
+        session.Set("shipid", new PyLong(await rig.CreateItemAsync(new(capsuleType, character, station, 4, 1, true))));
+        var extractor = await rig.CreateItemAsync(new(extractorType, character, station, 4, 1, true));
+        var selectedPoints = SkillPoints.ForTraining(3, 5);
+        await rig.GrantAsync(character, (selectedType, 5, selectedPoints),
+            (fillerType, 4, 5_499_990 - selectedPoints), (trainingType, 0, 0));
+        Assert.IsType<QueueSaved>(await rig.Training.StartAsync(character, 34, trainingType, 1, [character]));
+
+        Task<PyValue> Extract() => Rig.CallAsync(rig.Handler, session, "ExtractSkills", new PyLong(extractor),
+            new PyDict([new(new PyInt(selectedType), new PyInt(500_000))]));
+        await Assert.ThrowsAsync<MachoWrappedException>(Extract);
+        rig.Wait(TimeSpan.FromMinutes(1));
+        Assert.IsType<PyNone>(await Extract());
+        var saved = await rig.Store.ForCharacterAsync(character);
+        Assert.Equal(selectedPoints - 500_000, Assert.Single(saved, skill => skill.TypeId == selectedType).SkillPoints);
+        Assert.Equal(0, Assert.Single(saved, skill => skill.TypeId == trainingType).SkillPoints);
     }
 
     [PgFact]
@@ -507,7 +616,8 @@ public class SkillHandlerTests
             new Dictionary<string, int> { ["Capsule"] = capsuleType, ["Skill Extractor"] = extractorType, ["Large Skill Injector"] = injectorType },
             new Dictionary<int, IReadOnlyDictionary<int, int>> { [1] = new Dictionary<int, int> { [alpha] = 4 } });
         var dogma = new Eve.Dogma.DogmaStatic([], [],
-            [new(extractorType, 1, 1, new Dictionary<int, double>(), []),
+            [new(capsuleType, 29, 6, new Dictionary<int, double>(), []),
+             new(extractorType, 1, 1, new Dictionary<int, double>(), []),
              new(injectorType, 1, 1, new Dictionary<int, double>(), [])]);
         await using var rig = await Rig.CreateAsync(isAlphaClone: _ => true, fixtureCatalog: catalog, fixtureDogma: dogma);
         var character = rig.CharacterId;
@@ -617,6 +727,92 @@ public class SkillHandlerTests
         await rig.GrantFreeSkillPointsAsync(character, 1);
         Assert.Equal(new PyInt(150_000), await Preview(large));
         Assert.Equal(new PyInt(30_000), await Preview(small));
+    }
+
+    [PgFact]
+    public async Task Large_injector_stack_preview_and_commit_match_across_all_award_bands()
+    {
+        await using var rig = await Rig.CreateAsync(useCurrentSdeCatalog: true);
+        var character = rig.CharacterId;
+        var session = Rig.Session(character).Session;
+        var type = rig.CatalogForTest.ItemTypeId("Large Skill Injector")!.Value;
+        var item = await rig.CreateItemAsync(new(type, character, 60_000_001, 4, 10_000, false));
+        var count = new PyInt(10_000);
+        const long award = 10 * 500_000L + 113 * 400_000L + 100 * 300_000L + 9_777 * 150_000L;
+
+        Assert.IsType<PyNone>(await Rig.CallAsync(rig.Handler, session, "CheckInjectionConstraints", new PyLong(item), count));
+        Assert.Equal(new PyInt(award), await Rig.CallAsync(rig.Handler, session, "GetDiminishedSpFromInjectors", new PyInt(type), count));
+        Assert.Equal(new PyInt(award), await Rig.CallAsync(rig.Handler, session, "InjectSkillpoints", new PyLong(item), count));
+        Assert.Null(await rig.ItemStore.GetAsync(item));
+        Assert.Equal(award, await rig.Store.FreeSkillPointsAsync(character));
+    }
+
+    [Theory]
+    [InlineData(0, 10_000, 0, 1)]
+    [InlineData(4_999_999, 2_000, 3, 5)]
+    [InlineData(49_999_000, 1_001, 0, 1)]
+    [InlineData(79_999_999, 1_001, 0, 5)]
+    [InlineData(80_000_000, 10_000, 10_500, 5)]
+    public void Batched_injector_awards_match_per_item_calculation(long initialPoints, int count, int exemptions, int scale)
+    {
+        var points = initialPoints;
+        for (var index = 0; index < count; index++)
+        {
+            var award = index < exemptions ? 500_000 : points switch
+            {
+                < 5_000_000 => 500_000,
+                < 50_000_000 => 400_000,
+                < 80_000_000 => 300_000,
+                _ => 150_000,
+            };
+            points += award / scale;
+        }
+        Assert.Equal(points - initialPoints, SkillHandlerService.DiminishingInjectorAward(initialPoints, count, exemptions, scale));
+    }
+
+    [PgFact]
+    public async Task Mini_injector_uses_fixed_sde_points_and_checks_the_limit_for_each_injector()
+    {
+        await using var rig = await Rig.CreateAsync(useCurrentSdeCatalog: true);
+        var character = rig.CharacterId;
+        var session = Rig.Session(character).Session;
+        var type = rig.CatalogForTest.ItemTypeId("Mini Skill Injector")!.Value;
+        var item = await rig.CreateItemAsync(new(type, character, 60_000_001, 4, 2, false));
+        await rig.GrantFreeSkillPointsAsync(character, 1_490_000);
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Rig.CallAsync(rig.Handler, session, "CheckInjectionConstraints", new PyLong(item), new PyInt(2)));
+        Assert.Equal("InjectorSkillPointLimitReached", refused.Error.UserErrorMessage);
+        Assert.Equal(new PyInt(25_000), await Rig.CallAsync(rig.Handler, session, "GetDiminishedSpFromInjectors", new PyInt(type), new PyInt(2)));
+        Assert.Equal(new PyInt(25_000), await Rig.CallAsync(rig.Handler, session, "GetDiminishedSpFromInjectors", new PyInt(type), new PyInt(1)));
+        Assert.Equal(new PyInt(25_000), await Rig.CallAsync(rig.Handler, session, "InjectSkillpoints", new PyLong(item), new PyInt(1)));
+        var retry = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Rig.CallAsync(rig.Handler, session, "InjectSkillpoints", new PyLong(item), new PyInt(1)));
+        Assert.Equal("InjectorSkillPointLimitReached", retry.Error.UserErrorMessage);
+        Assert.Equal(1, (await rig.ItemStore.GetAsync(item))?.Quantity);
+        Assert.Equal(1_515_000, await rig.Store.FreeSkillPointsAsync(character));
+    }
+
+    [PgFact]
+    public async Task Injection_at_the_Alpha_cap_banks_elapsed_points_and_pauses_the_saved_queue()
+    {
+        await using var rig = await Rig.CreateAsync(useCurrentSdeCatalog: true,
+            settings: new TrainingSettings { HasOmega = _ => false }, isAlphaClone: _ => true);
+        var character = rig.CharacterId;
+        var (session, sink) = Rig.Session(character);
+        await rig.GrantAsync(character, (3300, 0, 0), (99_999, 5, 4_990_000));
+        Assert.IsType<QueueSaved>(await rig.Training.StartAsync(character, 34, 3300, 1, [character]));
+        rig.Wait(TimeSpan.FromMinutes(1));
+        var type = rig.CatalogForTest.ItemTypeId("Daily Alpha Injector")!.Value;
+        var item = await rig.CreateItemAsync(new(type, character, 60_000_001, 4, 1, true));
+
+        Assert.Equal(new PyInt(50_000), await Rig.CallAsync(rig.Handler, session, "InjectSkillpoints", new PyLong(item), new PyInt(1)));
+        Assert.Contains(Notes.Of(sink), note => note.Name == "OnSkillQueuePausedServer");
+        rig.Wait(TimeSpan.FromHours(1));
+        var view = await rig.Training.ViewAsync(character, 34);
+        Assert.False(view.State.Running);
+        Assert.Equal(new QueueEntry(3300, 1), Assert.Single(view.State.Entries));
+        Assert.Equal(15, Assert.Single(view.Skills, skill => skill.TypeId == 3300).SkillPoints);
+        Assert.Equal(50_000, await rig.Store.FreeSkillPointsAsync(character));
     }
 
     [PgFact]
@@ -744,7 +940,7 @@ public class SkillHandlerTests
     }
 
     [PgFact]
-    public async Task ExtractSkills_consumes_an_extractor_and_creates_an_injector_after_removing_exactly_500000_points()
+    public async Task Extraction_from_a_variant_capsule_counts_free_points_but_removes_only_selected_trained_points()
     {
         long? seenAlphaAccount = null;
         await using var rig = await Rig.CreateAsync(isAlphaClone: accountId =>
@@ -760,34 +956,39 @@ public class SkillHandlerTests
         var allocations = new List<(int Type, int Level, long Points)>();
         var targetPoints = Eve.Skills.SkillPoints.ForTraining(target.Rank, 5);
         allocations.Add((target.TypeId, 5, targetPoints));
+        const long minimumTrainedPoints = 5_499_900;
         var total = targetPoints;
         foreach (var skill in catalogSkills.Where(skill => skill.TypeId != target.TypeId))
         {
-            if (total >= 5_500_000) break;
-            var points = Math.Min(Eve.Skills.SkillPoints.ForTraining(skill.Rank, 5), 5_500_000 - total);
+            if (total >= minimumTrainedPoints) break;
+            var points = Math.Min(Eve.Skills.SkillPoints.ForTraining(skill.Rank, 5), minimumTrainedPoints - total);
             if (points <= 0) continue;
             allocations.Add((skill.TypeId, Eve.Skills.SkillPoints.LevelAt(skill.Rank, points), points));
             total += points;
         }
-        Assert.True(total >= 5_500_000);
+        Assert.Equal(minimumTrainedPoints, total);
         await rig.GrantAsync(characterId, [.. allocations]);
 
         const long station = 60_000_001;
-        var capsuleType = catalog.ItemTypeId("Capsule");
+        const int capsuleType = 33328;
         var extractorType = catalog.ItemTypeId("Skill Extractor");
         var injectorType = catalog.ItemTypeId("Large Skill Injector");
-        Assert.NotNull(capsuleType);
         Assert.NotNull(extractorType);
         Assert.NotNull(injectorType);
-        var capsule = await rig.CreateItemAsync(new Eve.Inventory.NewItem(capsuleType.Value, characterId, station, 4, 1, true));
+        var capsule = await rig.CreateItemAsync(new Eve.Inventory.NewItem(capsuleType, characterId, station, 4, 1, true));
         var extractor = await rig.CreateItemAsync(new Eve.Inventory.NewItem(extractorType.Value, characterId, station, 4, 1, true));
         var (session, sink) = Rig.Session(characterId, userId: 77_002);
         session.Set("stationid", new PyInt(station));
         session.Set("shipid", new PyLong(capsule));
 
-        Assert.IsType<PyNone>(await Rig.CallAsync(rig.Handler, session, "ExtractSkills",
+        Task<PyValue> Extract() => Rig.CallAsync(rig.Handler, session, "ExtractSkills",
             new PyLong(extractor),
-            new PyList([Py.Tuple(new PyInt(target.TypeId), new PyLong(long.MaxValue - 5)), Py.Tuple(new PyInt(target.TypeId), new PyLong(10))])));
+            new PyList([Py.Tuple(new PyInt(target.TypeId), new PyLong(long.MaxValue - 5)), Py.Tuple(new PyInt(target.TypeId), new PyLong(10))]));
+        await Assert.ThrowsAsync<MachoWrappedException>(Extract);
+        Assert.NotNull(await rig.ItemStore.GetAsync(extractor));
+        await rig.GrantFreeSkillPointsAsync(characterId, 100);
+        Assert.IsType<PyNone>(await Extract());
+        Assert.Equal(100, await rig.Store.FreeSkillPointsAsync(characterId));
         var notifications = Notes.Of(sink);
         Assert.Equal(["OnServerSkillsChanged", "OnItemChange", "OnItemChange"],
             notifications.Select(note => note.Name));
@@ -909,7 +1110,7 @@ public class SkillHandlerTests
     }
 
 [PgFact]
-    public async Task Large_skill_injectors_split_and_combine_as_three_small_injectors()
+    public async Task Large_skill_injectors_convert_five_for_one_and_combining_leaves_the_remainder()
     {
         await using var rig = await Rig.CreateAsync(useCurrentSdeCatalog: true);
         var characterId = rig.CharacterId;
@@ -923,9 +1124,14 @@ public class SkillHandlerTests
 
         Assert.Equal(PyNone.Instance, await Rig.CallAsync(rig.Handler, session, "SplitSkillInjector", new PyLong(original), new PyInt(1)));
         var smallStack = Assert.Single(await rig.ItemStore.InLocationAsync(60_000_001, characterId));
-        Assert.Equal((small.Value, 3L), (smallStack.TypeId, smallStack.Quantity));
-        Assert.Equal(PyNone.Instance, await Rig.CallAsync(rig.Handler, session, "CombineSkillInjector", new PyLong(smallStack.Id), new PyInt(3)));
-        var combined = Assert.Single(await rig.ItemStore.InLocationAsync(60_000_001, characterId));
+        Assert.Equal((small.Value, 5L), (smallStack.TypeId, smallStack.Quantity));
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Rig.CallAsync(rig.Handler, session, "CombineSkillInjector", new PyLong(smallStack.Id), new PyInt(4)));
+        Assert.Equal("CombineSkillInjectorTooFewInjectors", error.Error.UserErrorMessage);
+        var extra = await rig.CreateItemAsync(new Eve.Inventory.NewItem(small.Value, characterId, 60_000_001, 4, 7, false));
+        Assert.Equal(PyNone.Instance, await Rig.CallAsync(rig.Handler, session, "CombineSkillInjector", new PyLong(extra), new PyInt(7)));
+        Assert.Equal(2, (await rig.ItemStore.GetAsync(extra))?.Quantity);
+        var combined = Assert.Single(await rig.ItemStore.InLocationAsync(60_000_001, characterId), item => item.TypeId == large.Value);
         Assert.Equal((large.Value, 1L), (combined.TypeId, combined.Quantity));
     }
 
@@ -939,7 +1145,7 @@ public class SkillHandlerTests
         Assert.NotNull(large);
         Assert.NotNull(small);
         const long station = 60_000_001;
-        var quantity = long.MaxValue / 3 + 1;
+        var quantity = long.MaxValue / 5 + 1;
         var itemId = await rig.CreateItemAsync(new Eve.Inventory.NewItem(large.Value, characterId, station, 4, quantity, false));
         var session = Rig.Session(characterId).Session;
         session.Set("stationid", new PyInt(station));
@@ -1198,6 +1404,7 @@ public class SkillHandlerTests
                 new PyInt(2838),
                 Py.KeyVal(
                     ("boosterTypeID", new PyInt(2838)),
+                    ("boosterSlot", new PyInt(1)),
                     ("expiryTime", new PyLong(state.ExpiryFileTime)),
                     ("sideEffectIDs", new PyList([new PyInt(7002)]))))]),
             await Ask("GetBoosters"));
@@ -1236,6 +1443,25 @@ public class SkillHandlerTests
     }
 
     [PgFact]
+    public async Task Booster_wire_exposes_each_occupied_slot_for_the_consume_menu()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        const long station = 60_000_001;
+        var session = Rig.Session(character).Session;
+        var first = await rig.CreateItemAsync(new(2838, character, station, 4, 2, false));
+        var second = await rig.CreateItemAsync(new(91_009, character, station, 4, 1, true));
+        await rig.Handler.UseBoosterAsync(character, first, station, station, null);
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Handler.UseBoosterAsync(character, first, station, station, null));
+        Assert.Equal("OnlyOneBoosterActiveBody", refused.Error.UserErrorMessage);
+        await rig.Handler.UseBoosterAsync(character, second, station, station, null);
+
+        var active = Assert.IsType<PyDict>(await Rig.CallAsync(rig.Handler, session, "GetBoosters"));
+        Assert.Equal([1L, 2L], active.Entries.Select(entry => Notes.Number(Notes.Fields(entry.Value)["boosterSlot"])).Order());
+    }
+
+    [PgFact]
     public async Task A_live_legacy_booster_is_materialized_from_Dogma_instead_of_becoming_an_empty_snapshot()
     {
         await using var rig = await Rig.CreateAsync();
@@ -1256,6 +1482,7 @@ public class SkillHandlerTests
                 new PyInt(2838),
                 Py.KeyVal(
                     ("boosterTypeID", new PyInt(2838)),
+                    ("boosterSlot", new PyInt(1)),
                     ("expiryTime", new PyLong(state.ExpiryFileTime)),
                     ("sideEffectIDs", new PyList([new PyInt(7002)]))))]),
             boosters);
@@ -1597,6 +1824,30 @@ public class SkillHandlerTests
         var updated = Assert.Single(await rig.Store.ForCharacterAsync(characterId));
         Assert.Equal(5, updated.Level);
         Assert.Equal(levelFivePoints, updated.SkillPoints);
+    }
+
+    [PgFact]
+    public async Task Queue_free_points_use_live_head_progress_and_start_the_next_line_at_commit()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        var session = Rig.Session(character).Session;
+        await rig.GrantAsync(character, (3300, 0, 0), (3301, 0, 0));
+        Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, [new(3300, 1), new(3301, 1)], true, [character]));
+        await rig.GrantFreeSkillPointsAsync(character, 250);
+        rig.Wait(TimeSpan.FromMinutes(1));
+        Assert.Equal(new PyDict([new(new PyInt(3300), new PyInt(220)), new(new PyInt(3301), new PyInt(30))]),
+            await Rig.CallAsync(rig.Handler, session, "GetFreeSkillPointsAppliedToQueue"));
+
+        rig.Wait(TimeSpan.FromMinutes(1));
+        Assert.Equal(new PyInt(0), await Rig.CallAsync(rig.Handler, session, "ApplyFreeSkillPointsToQueue"));
+        var view = await rig.Training.ViewAsync(character, 34);
+        Assert.Equal(new QueueEntry(3301, 1), Assert.Single(view.State.Entries));
+        Assert.Equal(Py.FileTimeFromUnixMs(rig.Now), view.State.ActiveStart);
+        Assert.Equal(60, view.Current!.StartPoints);
+        Assert.Equal(250, Assert.Single(view.Skills, skill => skill.TypeId == 3300).SkillPoints);
+        var history = await rig.Training.HistoryAsync(character);
+        Assert.Contains(history, row => row.TypeId == 3300 && row.EventType == SkillEvents.FreeSkillPointsUsed && row.RelativePoints == 190);
     }
 
     [PgFact]

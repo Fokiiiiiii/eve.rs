@@ -29,6 +29,15 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
 
     private readonly LocalTimers _timers = localTimers ?? new();
 
+    public ExpertSystems? ExpertSystems { get; init; }
+
+    internal async Task<PyValue> SkillEntriesAsync(long characterId, IEnumerable<CharacterSkill> skills, int? inTraining = null,
+        bool metadata = true, CancellationToken cancellationToken = default)
+    {
+        var grants = ExpertSystems is null ? null : await ExpertSystems.GrantsAsync(characterId, cancellationToken);
+        return SkillWire.EntryDictionary(characterId, catalog, skills, inTraining, metadata, grants);
+    }
+
     private static string TimerKey(long characterId) => $"skills.training:{characterId}";
 
     private long NowFileTime => Py.FileTimeFromUnixMs(nowUnixMs());
@@ -51,7 +60,7 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
                 var changed = update.ChangedSkills ?? [];
                 if (changed.Count == 0) return;
                 SkillNotifications.ServerSkillsChanged(session,
-                    SkillWire.EntryDictionary(update.CharacterId, catalog, changed, metadata: false), null, NowFileTime);
+                    await SkillEntriesAsync(update.CharacterId, changed, metadata: false), null, NowFileTime);
                 SkillNotifications.QueueSaved(session, update.View.Queue);
                 session.SendNotification("OnFreeSkillPointsChanged", "charid", new PyInt(remaining));
                 await SyncDogmaAsync(session, update);
@@ -61,7 +70,7 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
             }
 
             if (update.Finished.Count == 0) return;
-            var skills = SkillWire.EntryDictionary(update.CharacterId, catalog, update.Finished);
+            var skills = await SkillEntriesAsync(update.CharacterId, update.Finished);
             SkillNotifications.ServerSkillsChanged(session, skills, null, NowFileTime);
             await SyncDogmaAsync(session, update, trainingAlreadySettled: true);
             SkillNotifications.QueueSaved(session, update.View.Queue);
@@ -84,7 +93,7 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         IReadOnlyList<CharacterSkill> before, IReadOnlyList<CharacterSkill> changedSkills)
     {
         if (changedSkills.Count == 0) return;
-        var changed = SkillWire.EntryDictionary(characterId, catalog, changedSkills);
+        var changed = await SkillEntriesAsync(characterId, changedSkills);
         SkillNotifications.ServerSkillsChanged(session, changed, null, NowFileTime);
         if (dogma is not null)
             await dogma.SkillsChangedAsync(session, characterId, before);
@@ -105,7 +114,7 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         if (changed.Count > 0)
         {
             SkillNotifications.ServerSkillsChanged(session,
-                SkillWire.EntryDictionary(update.CharacterId, catalog, changed), null, fileTime);
+                await SkillEntriesAsync(update.CharacterId, changed), null, fileTime);
         }
         if (removed.Count > 0)
         {
@@ -155,7 +164,7 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         Reschedule(update.CharacterId, update.AccountId, update.View);
         if (update.Rebased is { } rebased && update.RebaseChanged)
         {
-            SkillNotifications.ServerSkillsChanged(session, SkillWire.EntryDictionary(update.CharacterId, catalog, [rebased], metadata: false), null, NowFileTime);
+            SkillNotifications.ServerSkillsChanged(session, await SkillEntriesAsync(update.CharacterId, [rebased], metadata: false), null, NowFileTime);
             await SyncDogmaAsync(session, update);
         }
         SkillNotifications.QueueSaved(session, update.View.Queue);
@@ -169,7 +178,10 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
     /// The learning attributes of a character changed (an implant plugged in or destroyed, a booster taken): the client is told the character's attributes
     /// and brain, then the running skill (rebased at the old rate) and the queue, as the reference orders it. A character not logged in is told nothing.
     /// </summary>
-    public async Task AnnounceLearningChangedAsync(long characterId, TrainingUpdate? update)
+    public Task AnnounceLearningChangedAsync(long characterId, TrainingUpdate? update) =>
+        AnnounceLearningChangedAsync(characterId, update, includeQueueBaseline: false);
+
+    internal async Task AnnounceLearningChangedAsync(long characterId, TrainingUpdate? update, bool includeQueueBaseline)
     {
         if (sessions.Of(characterId) is not { } session)
         {
@@ -183,6 +195,16 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         {
             // the queue is worked out again now: the change to the attributes is in force (the view the update carries was taken before it)
             var current = update with { View = await training.ViewAsync(characterId, update.AccountId) };
+            if (includeQueueBaseline)
+            {
+                var line = current.View.Current;
+                var baseline = current.View.Skills.FirstOrDefault(skill => skill.TypeId == line?.TypeId);
+                current = current with
+                {
+                    Rebased = baseline is null ? null : SkillWire.AtQueueStart(baseline, line),
+                    RebaseChanged = baseline is not null,
+                };
+            }
             await AnnounceRemappedAsync(session, current, withDogma: false);
         }
     }
@@ -192,12 +214,12 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         Reschedule(update.CharacterId, update.AccountId, update.View);
         if (update.Finished.Count > 0)
         {
-            var finished = SkillWire.EntryDictionary(update.CharacterId, catalog, update.Finished);
+            var finished = await SkillEntriesAsync(update.CharacterId, update.Finished);
             SkillNotifications.ServerSkillsChanged(session, finished, null, NowFileTime);
         }
         if (update.Rebased is { } rebased && update.RebaseChanged)
         {
-            var changed = SkillWire.EntryDictionary(update.CharacterId, catalog, [rebased], metadata: false);
+            var changed = await SkillEntriesAsync(update.CharacterId, [rebased], metadata: false);
             SkillNotifications.ServerSkillsChanged(session, changed, null, NowFileTime);
         }
         if (withDogma && (update.Finished.Count > 0 || update.RebaseChanged))
@@ -214,7 +236,7 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         Reschedule(update.CharacterId, update.AccountId, update.View);
         if (update.Rebased is { } rebased)
         {
-            SkillNotifications.ServerSkillsChanged(session, SkillWire.EntryDictionary(update.CharacterId, catalog, [rebased], metadata: false), "OnSkillQueuePausedServer", NowFileTime);
+            SkillNotifications.ServerSkillsChanged(session, await SkillEntriesAsync(update.CharacterId, [rebased], metadata: false), "OnSkillQueuePausedServer", NowFileTime);
             await SyncDogmaAsync(session, update);
         }
         else

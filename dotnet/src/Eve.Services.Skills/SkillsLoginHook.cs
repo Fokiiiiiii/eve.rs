@@ -25,7 +25,8 @@ public sealed class SkillsLoginHook(CharacterTraining training, SkillCatalog cat
         session.SendNotification(
             "OnServerSkillsChanged",
             "charid",
-            SkillWire.EntryDictionary(characterId, catalog, [first], view.InTraining),
+            await announcer.SkillEntriesAsync(characterId, [SkillWire.AtQueueStart(first, view.Current)], view.InTraining,
+                cancellationToken: cancellationToken),
             PyNone.Instance,
             new PyLong(Py.FileTimeFromUnixMs(nowUnixMs())));
     }

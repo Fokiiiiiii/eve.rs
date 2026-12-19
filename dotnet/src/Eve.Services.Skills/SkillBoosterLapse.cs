@@ -82,7 +82,7 @@ public sealed class SkillBoosterLapse(
 
         var update = character is null ? null : await training.RebaseRunningAsync(job.CharacterId, character.AccountId, cancellationToken);
         sessions.Of(job.CharacterId)?.SendNotification("OnServerBoostersChanged", "clientID", new PyList([]));
-        await announcer.AnnounceLearningChangedAsync(job.CharacterId, update);
+        await announcer.AnnounceLearningChangedAsync(job.CharacterId, update, includeQueueBaseline: true);
     }
 
     /// <summary>

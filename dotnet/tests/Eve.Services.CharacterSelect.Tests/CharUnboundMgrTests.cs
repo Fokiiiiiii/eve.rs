@@ -618,7 +618,7 @@ public class CharUnboundMgrTests
         await h.Items.SetCustomNameAsync(shipId, "Named Hull", CancellationToken.None);
 
         var initial = await h.Training.ViewAsync(id, character.AccountId, CancellationToken.None);
-        var skill = initial.Skills.First(skill => skill.Level < 5);
+        var skill = initial.Skills.First(row => row.Level < 5 && Harness.Skills.Get(row.TypeId)!.Needs.Count == 0);
         Assert.NotNull(await h.Training.StartAsync(id, character.AccountId, skill.TypeId, skill.Level + 1, [id], CancellationToken.None));
         var training = await h.Training.ViewAsync(id, character.AccountId, CancellationToken.None);
         var current = training.Current!;
@@ -636,7 +636,31 @@ public class CharUnboundMgrTests
         Assert.Equal(new PyLong(current.End!.Value), fields["trainingEndTime"]);
         Assert.Equal(new PyLong(training.Queue[^1].End!.Value), fields["queueEndTime"]);
         Assert.Equal(new PyInt(current.DestinationPoints), fields["finishSP"]);
-        Assert.Equal(new PyInt(training.Skills.Single(skill => skill.TypeId == current.TypeId).SkillPoints), fields["trainedSP"]);
+        Assert.Equal(new PyInt(current.LevelStartPoints), fields["trainedSP"]);
+
+        Assert.NotNull(await h.Training.AbortAsync(id, character.AccountId));
+        var type = Harness.Skills.Get(skill.TypeId)!;
+        var from = SkillPoints.ForTraining(type.Rank, skill.Level);
+        var destination = SkillPoints.ForTraining(type.Rank, skill.Level + 1);
+        var banked = from + (destination - from) / 4;
+        await h.SkillStore.InTransactionAsync(async (connection, transaction, token) =>
+        {
+            await h.SkillStore.GrantAsync(connection, transaction, id, [skill with { SkillPoints = banked }], token);
+            return true;
+        });
+        Assert.IsType<QueueSaved>(await h.Training.StartAsync(id, character.AccountId, skill.TypeId, skill.Level + 1, [id]));
+        h.TrainingClockUnixMs += 60_000;
+        var view = await h.Training.ViewAsync(id, character.AccountId);
+        var resumedData = Assert.IsType<PyTuple>(await h.CallAsync(session, "GetCharacterSelectionData"));
+        var resumedRow = Assert.Single(Assert.IsType<PyList>(resumedData.Items[2]).Items);
+        var resumed = Recorded.Attributes(resumedRow).ToDictionary(field => field.Key, field => field.Value);
+        var start = Assert.IsType<PyLong>(resumed["trainingStartTime"]).Value;
+        var end = Assert.IsType<PyLong>(resumed["trainingEndTime"]).Value;
+        var trained = Assert.IsType<PyInt>(resumed["trainedSP"]).Value;
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(h.TrainingClockUnixMs).ToFileTime();
+        var clientPoints = (double)(now - start) / (end - start) * (destination - from) + trained;
+        var livePoints = Assert.Single(view.Skills, row => row.TypeId == skill.TypeId).SkillPoints;
+        Assert.InRange(clientPoints, livePoints - 0.01, livePoints + 1);
     }
 
     [PgFact]

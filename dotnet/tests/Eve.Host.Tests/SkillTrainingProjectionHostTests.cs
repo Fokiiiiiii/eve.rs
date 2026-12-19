@@ -15,7 +15,14 @@ namespace Eve.Host.Tests;
 public sealed partial class CharacterHostTests
 {
     [PgFact]
-    public async Task Registered_cerebral_accelerator_refreshes_training_attributes_without_a_running_queue()
+    public Task Registered_cerebral_accelerator_refreshes_training_attributes_without_a_running_queue() =>
+        CheckAcceleratorAsync(inStructure: false);
+
+    [PgFact]
+    public Task Registered_cerebral_accelerator_can_be_consumed_from_a_structure_hangar() =>
+        CheckAcceleratorAsync(inStructure: true);
+
+    private async Task CheckAcceleratorAsync(bool inStructure)
     {
         const long startUnixMs = 1_800_000_000_000;
         const int boosterTypeId = 49_539;
@@ -30,16 +37,17 @@ public sealed partial class CharacterHostTests
 
         var sink = new RecordingPacketSink();
         var session = new ClientSession { CharacterId = characterId, UserId = 1, Sink = sink };
-        session.Set("stationid", new PyLong(rig.Station));
+        var hangar = inStructure ? 1_000_000_000_001L : rig.Station;
+        session.Set(inStructure ? "structureid" : "stationid", new PyLong(hangar));
         rig.Sessions.Enter(characterId, session);
         var handler = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("skillHandler"));
         var dogma = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("dogmaIM"));
         var attributesBefore = await BoundAsync(handler, session, "GetAttributes");
         var rateBefore = SkillRate(skill, attributesBefore);
-        var booster = await GiveItemAsync(rig, characterId, boosterTypeId, rig.Station, ItemFlags.Hangar, singleton: true);
+        var booster = await GiveItemAsync(rig, characterId, boosterTypeId, hangar, ItemFlags.Hangar, singleton: true);
 
-        Assert.IsType<PyNone>(await BoundAtAsync(dogma, session, rig.Station,
-            "UseBooster", new PyLong(booster), new PyLong(rig.Station)));
+        Assert.IsType<PyNone>(await BoundAtAsync(dogma, session, hangar,
+            "UseBooster", new PyLong(booster), new PyLong(hangar)));
 
         var notifications = Notifications(sink);
         Assert.Equal(new[] { "OnItemChange", "OnServerBoostersChanged" }, notifications.Select(notification => notification.Name));

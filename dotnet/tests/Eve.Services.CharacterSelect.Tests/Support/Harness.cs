@@ -63,6 +63,7 @@ public sealed class Harness : IAsyncDisposable
     public const long Race1Points = 45_505;
 
     public const long ClockUnixMs = 1_700_000_000_123;
+    public long TrainingClockUnixMs { get; set; } = ClockUnixMs;
 
     private readonly string _characterSchema;
     private readonly string _inventorySchema;
@@ -106,7 +107,7 @@ public sealed class Harness : IAsyncDisposable
         WarsInfo = new Eve.Services.Corporations.WarsInfoMgrService(Relations, () => ClockUnixMs);
         Accounts = new InMemoryAccountDirectory(new AccountOptions());
         Online = new OnlineCharacters();
-        Training = new CharacterTraining(source, Skills, SkillStore, new PgTrainingStore(source, _skillsSchema), new TrainingSettings(), () => ClockUnixMs);
+        Training = new CharacterTraining(source, Skills, SkillStore, new PgTrainingStore(source, _skillsSchema), new TrainingSettings(), () => TrainingClockUnixMs);
         Sessions = new CharacterSessions();
         Population = systems is null ? null : new SystemPopulation(Sessions, systems, populationCapacity);
         Announcer = new TrainingAnnouncer(Training, Skills, Sessions, null, () => ClockUnixMs, schedule: false);

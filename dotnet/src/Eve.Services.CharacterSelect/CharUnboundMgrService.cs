@@ -690,9 +690,7 @@ public sealed partial class CharUnboundMgrService(
         var trainingView = await training.ViewAsync(c.Id, c.AccountId, ct);
         var currentTraining = trainingView.Current;
         var trainingQueueEnd = currentTraining is null ? null : trainingView.Queue.LastOrDefault()?.End;
-        var trainedSkillPoints = currentTraining is null
-            ? null
-            : trainingView.Skills.FirstOrDefault(skill => skill.TypeId == currentTraining.TypeId)?.SkillPoints;
+        var barStart = SelectionTrainingStart(currentTraining);
         var finishedSkills = FinishedSkillsCount(await training.HistoryAsync(c.Id, ct));
         var securityStatus = securityStatusOf is null ? 0d : await securityStatusOf(c.Id, ct);
         var paperdollState = await characters.ResolvedPaperdollStateAsync(c.Id, ct);
@@ -729,12 +727,23 @@ public sealed partial class CharUnboundMgrService(
             ("logoffDate", new PyLong(FileTime(logoff))),
             ("skillTypeID", currentTraining is null ? None : new PyInt(currentTraining.TypeId)),
             ("toLevel", currentTraining is null ? None : new PyInt(currentTraining.ToLevel)),
-            ("trainingStartTime", currentTraining?.Start is { } trainingStart ? new PyLong(trainingStart) : None),
+            ("trainingStartTime", barStart is { } trainingStart ? new PyLong(trainingStart) : None),
             ("trainingEndTime", currentTraining?.End is { } trainingEnd ? new PyLong(trainingEnd) : None),
             ("queueEndTime", trainingQueueEnd is { } queueEnd ? new PyLong(queueEnd) : None),
             ("finishSP", currentTraining is null ? None : new PyInt(currentTraining.DestinationPoints)),
-            ("trainedSP", trainedSkillPoints is { } trained ? new PyInt(trained) : None),
+            ("trainedSP", currentTraining is null ? None : new PyInt(currentTraining.LevelStartPoints)),
             // ponytail: history has no settle-batch id, so separate completion batches with the same FILETIME merge.
             ("finishedSkills", new PyInt(finishedSkills)));
+    }
+
+    private static long? SelectionTrainingStart(ProjectedEntry? line)
+    {
+        // The selection client interpolates over the full level even for a resumed skill.
+        // Express the points already banked for this level as elapsed time on that bar.
+        if (line is not { Start: { } start, End: { } end } || end <= start ||
+            line.StartPoints <= line.LevelStartPoints || line.StartPoints >= line.DestinationPoints)
+            return line?.Start;
+        var bankedFraction = (double)(line.StartPoints - line.LevelStartPoints) / (line.DestinationPoints - line.StartPoints);
+        return start - (long)Math.Round((end - start) * bankedFraction);
     }
 }

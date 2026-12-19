@@ -109,31 +109,35 @@ public sealed class PgTrainingStore
     /// <summary>Adds lines to the character's history, dropping the oldest beyond <see cref="HistoryLimit"/>.</summary>
     public async Task AppendHistoryAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, IEnumerable<HistoryEntry> entries, CancellationToken cancellationToken = default)
     {
-        var any = false;
-        foreach (var entry in entries)
+        var rows = entries as IReadOnlyList<HistoryEntry> ?? entries.ToArray();
+        if (rows.Count == 0) return;
+        await using var insert = new NpgsqlCommand($"""
+            INSERT INTO {_schema}.skill_history (character_id, log_date, event_type, type_id, relative_points, absolute_points, level)
+            SELECT $1, log_date, event_type, type_id, relative_points, absolute_points, level
+            FROM unnest($2::bigint[], $3::integer[], $4::integer[], $5::bigint[], $6::bigint[], $7::smallint[])
+                WITH ORDINALITY AS rows(log_date, event_type, type_id, relative_points, absolute_points, level, position)
+            ORDER BY position
+            """, connection, transaction)
         {
-            any = true;
-            await using var insert = new NpgsqlCommand(
-                $"INSERT INTO {_schema}.skill_history (character_id, log_date, event_type, type_id, relative_points, absolute_points, level) VALUES ($1, $2, $3, $4, $5, $6, $7)", connection, transaction)
+            Parameters =
             {
-                Parameters =
-                {
-                    new() { Value = characterId }, new() { Value = entry.LogDate }, new() { Value = entry.EventType }, new() { Value = entry.TypeId },
-                    new() { Value = Math.Max(0, entry.RelativePoints) }, new() { Value = Math.Max(0, entry.Points) },
-                    new() { Value = (short)Math.Max(0, entry.Level) },
-                },
-            };
-            await insert.ExecuteNonQueryAsync(cancellationToken);
-        }
-        if (any)
+                new() { Value = characterId },
+                new() { Value = rows.Select(entry => entry.LogDate).ToArray() },
+                new() { Value = rows.Select(entry => entry.EventType).ToArray() },
+                new() { Value = rows.Select(entry => entry.TypeId).ToArray() },
+                new() { Value = rows.Select(entry => Math.Max(0, entry.RelativePoints)).ToArray() },
+                new() { Value = rows.Select(entry => Math.Max(0, entry.Points)).ToArray() },
+                new() { Value = rows.Select(entry => (short)Math.Max(0, entry.Level)).ToArray() },
+            },
+        };
+        await insert.ExecuteNonQueryAsync(cancellationToken);
+
+        await using var trim = new NpgsqlCommand(
+            $"DELETE FROM {_schema}.skill_history WHERE character_id = $1 AND id NOT IN (SELECT id FROM {_schema}.skill_history WHERE character_id = $1 ORDER BY id DESC LIMIT {HistoryLimit})", connection, transaction)
         {
-            await using var trim = new NpgsqlCommand(
-                $"DELETE FROM {_schema}.skill_history WHERE character_id = $1 AND id NOT IN (SELECT id FROM {_schema}.skill_history WHERE character_id = $1 ORDER BY id DESC LIMIT {HistoryLimit})", connection, transaction)
-            {
-                Parameters = { new() { Value = characterId } },
-            };
-            await trim.ExecuteNonQueryAsync(cancellationToken);
-        }
+            Parameters = { new() { Value = characterId } },
+        };
+        await trim.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>The character's history, newest first.</summary>

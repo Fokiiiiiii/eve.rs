@@ -750,6 +750,20 @@ public sealed partial class CharacterHostTests
         // the restarted host answers the pilot's list through its registry
         var manager = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("expertSystemMgr"));
         Assert.IsType<PyDict>(await CallAsync(manager, "GetMyExpertSystems", new ClientSession { CharacterId = character, Sink = new RecordingPacketSink() }));
+
+        const int hullUpgrades = 3394;
+        await rig.SetSkillLevelAsync(character, 3392, 1);
+        await rig.SetSkillLevelAsync(character, hullUpgrades, 4);
+        var sink = new RecordingPacketSink();
+        var session = new ClientSession { CharacterId = character, Sink = sink };
+        var handler = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("skillHandler"));
+        await BoundAsync(handler, session, "CharStartTrainingSkill",
+            new PyLong(Eve.Services.Skills.SkillWire.ItemId(character, hullUpgrades)), new PyInt(5));
+        await BoundAsync(handler, session, "AbortTraining");
+        var stopped = Assert.Single(Notifications(sink), note => note.Name == "OnServerSkillsChanged");
+        var skill = Assert.IsType<PyObjectEx>(Assert.Single(Assert.IsType<PyDict>(stopped.Args[0]).Entries).Value);
+        var state = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(skill.Header).Items[1]);
+        Assert.Equal((new PyInt(4), new PyInt(5)), (state.Items[1], state.Items[4]));
     }
 
     [PgFact]
@@ -982,9 +996,10 @@ public sealed partial class CharacterHostTests
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(10)]
-    public async Task Cerebral_accelerator_expiry_settles_partial_and_completed_lines_across_both_rates_after_restart_and_retry(long afterExpiryMinutes)
+    [InlineData(100)]
+    [InlineData(60_000)]
+    [InlineData(600_000)]
+    public async Task Cerebral_accelerator_expiry_settles_partial_and_completed_lines_across_both_rates_after_restart_and_retry(long afterExpiryMs)
     {
         const long startUnixMs = 1_800_000_000_000;
         const long beforeExpiryMs = 4 * 60_000;
@@ -1003,7 +1018,7 @@ public sealed partial class CharacterHostTests
 
         var expiryUnixMs = startUnixMs + beforeExpiryMs;
         var expiryFileTime = DateTimeOffset.FromUnixTimeMilliseconds(expiryUnixMs).ToFileTime();
-        var nowUnixMs = expiryUnixMs + afterExpiryMinutes * 60_000;
+        var nowUnixMs = expiryUnixMs + afterExpiryMs;
         var nowFileTime = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs).ToFileTime();
         var handler = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("skillHandler"));
         const int targetLevel = 2;
@@ -1101,6 +1116,11 @@ public sealed partial class CharacterHostTests
         var queueSavedIndex = notificationsAtLapse.FindLastIndex(notification => notification.Name == "OnNewSkillQueueSaved");
         Assert.True(boosterChangedIndex >= 0);
         Assert.True(queueSavedIndex > boosterChangedIndex);
+        var changed = Assert.Single(notificationsAtLapse.Skip(boosterChangedIndex + 1)
+            .Take(queueSavedIndex - boosterChangedIndex - 1), note => note.Name == "OnServerSkillsChanged");
+        var changedSkill = Assert.IsType<PyObjectEx>(Assert.Single(Assert.IsType<PyDict>(changed.Args[0]).Entries).Value);
+        var skillState = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(changedSkill.Header).Items[1]);
+        Assert.Equal(expectedPoints, Integer(skillState.Items[2]));
         var savedQueue = Assert.IsType<PyList>(Assert.Single(notificationsAtLapse[queueSavedIndex].Args));
         var savedLine = Assert.IsType<PyObject>(savedQueue.Items[0]);
         Assert.Equal(expectedQueueEnd, Integer(Field(savedLine, "trainingEndTime")));

@@ -40,7 +40,10 @@ public sealed record TrainingRateSchedule(
 
 public sealed record ProjectedEntry(
     int Position, int TypeId, int ToLevel, long StartPoints, long DestinationPoints, long? Start, long? End,
-    double PointsPerMinute, IReadOnlyList<TrainingRateChange>? RateChanges = null);
+    double PointsPerMinute, IReadOnlyList<TrainingRateChange>? RateChanges = null)
+{
+    public long LevelStartPoints { get; init; }
+}
 
 /// <summary>The queue worked out from a moment: its lines, when the last ends, and the skills as they will be when it has run.</summary>
 public sealed record Projection(IReadOnlyList<ProjectedEntry> Entries, long? EndTime, IReadOnlyDictionary<int, CharacterSkill> Skills);
@@ -163,9 +166,10 @@ public static class Training
             {
                 continue;
             }
+            var levelStartPoints = SkillPoints.ForTraining(type.Rank, entry.ToLevel - 1);
             var startPoints = skill.Level == entry.ToLevel - 1
-                ? Math.Max(SkillPoints.ForTraining(type.Rank, entry.ToLevel - 1), skill.SkillPoints)
-                : SkillPoints.ForTraining(type.Rank, entry.ToLevel - 1);
+                ? Math.Max(levelStartPoints, skill.SkillPoints)
+                : levelStartPoints;
             var destination = SkillPoints.ForTraining(type.Rank, entry.ToLevel);
             long? start = running ? nextStart : null;
             var rate = rates.PointsPerMinuteAt(type, start ?? now);
@@ -174,7 +178,7 @@ public static class Training
                 : (0L, rate, (IReadOnlyList<TrainingRateChange>)[]);
             long? end = running && start is { } started ? started + timing.Item1 : null;
             entries.Add(new ProjectedEntry(position, entry.TypeId, entry.ToLevel, startPoints, destination, start, end,
-                timing.Item2, timing.Item3));
+                timing.Item2, timing.Item3) { LevelStartPoints = levelStartPoints });
             projected[entry.TypeId] = new CharacterSkill(entry.TypeId, SkillPoints.LevelAt(type.Rank, destination), destination);
             if (running)
             {

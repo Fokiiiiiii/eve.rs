@@ -8,6 +8,11 @@ public static class SkillWire
 {
     public const string EntryClass = "characterskills.common.character_skill_entry.CharacterSkillEntry";
 
+    public static CharacterSkill AtQueueStart(CharacterSkill skill, ProjectedEntry? line) =>
+        line is not null && skill.TypeId == line.TypeId
+            ? skill with { Level = Math.Min(skill.Level, line.ToLevel - 1), SkillPoints = line.StartPoints }
+            : skill;
+
     /// <summary>The inventory flag skills are in.</summary>
     public const int SkillFlag = 7;
 
@@ -51,11 +56,14 @@ public static class SkillWire
             ]);
 
     /// <summary>The character's skills as the client keeps them: type id to entry, in type order.</summary>
-    public static PyValue EntryDictionary(long characterId, SkillCatalog catalog, IEnumerable<CharacterSkill> skills, int? inTraining = null, bool metadata = true) =>
+    public static PyValue EntryDictionary(long characterId, SkillCatalog catalog, IEnumerable<CharacterSkill> skills, int? inTraining = null,
+        bool metadata = true, IReadOnlyDictionary<int, int>? grants = null) =>
         new PyDict([.. skills
             .OrderBy(s => s.TypeId)
             .Where(s => catalog.Get(s.TypeId) is not null)
-            .Select(s => new KeyValuePair<PyValue, PyValue>(new PyInt(s.TypeId), Entry(characterId, catalog.Get(s.TypeId)!, s, s.TypeId == inTraining, metadata)))]);
+            .Select(s => new KeyValuePair<PyValue, PyValue>(new PyInt(s.TypeId),
+                Entry(characterId, catalog.Get(s.TypeId)!, s, s.TypeId == inTraining, metadata,
+                    grants?.TryGetValue(s.TypeId, out var level) == true ? level : null)))]);
 
     public static PyDict ExpertEntries(long characterId, SkillCatalog catalog, IReadOnlyList<CharacterSkill> trained,
         IReadOnlyDictionary<int, int> grants, int? inTraining = null, IEnumerable<int>? changedTypes = null)

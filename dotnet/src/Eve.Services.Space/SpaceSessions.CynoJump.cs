@@ -31,15 +31,23 @@ public sealed partial class SpaceSessions
 
         await PrepareSolarSystemAsync(destinationSystem, cancellationToken);
         CommandReply reply;
+        var tracked = Interlocked.CompareExchange(ref pilot.PendingStructureJump, structureId, 0) == 0;
+        var accepted = false;
         try
         {
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.StructureJump,
                 [structureId, destinationSystem, destinationStructureId], cancellationToken);
+            accepted = reply.Accepted && reply.DestinationSystem.HasValue;
         }
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"Ansiblex jump of session {session.SessionId} through {structureId}: {error.Message}");
             throw JumpRefused("SCENE_NOT_FOUND");
+        }
+        finally
+        {
+            if (tracked && !accepted)
+                Interlocked.CompareExchange(ref pilot.PendingStructureJump, 0, structureId);
         }
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)
         {
@@ -54,6 +62,10 @@ public sealed partial class SpaceSessions
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId),
             new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
     }
+
+    public bool IsStructureJumpPending(ClientSession session, long structureId) =>
+        _pilots.TryGetValue((ulong)session.SessionId, out var pilot) &&
+        Interlocked.Read(ref pilot.PendingStructureJump) == structureId;
 
     private static MachoWrappedException StructureBridgeRefusal(string? reason) => reason switch
     {
@@ -300,7 +312,7 @@ public sealed partial class SpaceSessions
             throw JumpRefused(reply.Reason);
         }
         await CancelShipSelfDestructAsync(pilot.ShipId, cancellationToken);
-        SendJumpQueueUpdate(session, pilot.CharacterId, destination);
+        SendJumpQueueUpdate(session, pilot.CharacterId, destination, spoolMs);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
     }
 }

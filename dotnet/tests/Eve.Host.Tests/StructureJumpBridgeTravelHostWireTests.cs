@@ -406,6 +406,16 @@ public partial class HostServerTests
                 persistedCharacter?.SolarSystemId == fixture.DestinationSystemId &&
                 persistedShip?.LocationId == fixture.DestinationSystemId;
         });
+
+        fixture.Simulation.Deliver(new SimJumped((ulong)session.SessionId, fixture.DestinationSystemId,
+            1, fixture.OriginSystemId, 2));
+        await WaitUntilAsync(() => Task.FromResult(fixture.Rig.Space.SolarSystemOf(session) == fixture.OriginSystemId));
+        await fixture.Rig.Space.QuiesceAsync();
+        fixture.Rig.Space.Transitions.EndSessionChange((ulong)session.SessionId);
+
+        Assert.IsType<PyTuple>(await CallJumpSuccessAsync(front, open, 3, allowNotifications: true));
+        Assert.Equal(2, fixture.Simulation.Commands.Count(command => command.Command == SimCommands.StructureJump));
+        Assert.Equal(fixture.FuelQuantity - 2 * ozone, await fixture.FuelAfterAsync());
     }
 
     [PgFact]
@@ -511,15 +521,21 @@ public partial class HostServerTests
         return failure;
     }
 
-    private async Task<PyValue?> CallJumpSuccessAsync(TestFront front, SessionOpen open, uint callId)
+    private async Task<PyValue?> CallJumpSuccessAsync(TestFront front, SessionOpen open, uint callId, bool allowNotifications = false)
     {
         await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
             open, callId, "structureJumpBridgeMgr", "CmdJumpThroughStructureStargate",
             Py.Tuple(new PyLong(JumpBridgeSource)), TransportKwargs()))));
-        var send = Assert.IsType<Send>(await front.ReceiveAsync());
-        var decoded = MarshalCodec.Decode(send.Payload);
-        Assert.Equal(MachoMessage.CallRsp, Assert.IsType<MachoPacket>(MachoPacket.Decode(decoded)).Type);
-        return Result(decoded);
+        while (true)
+        {
+            var send = Assert.IsType<Send>(await front.ReceiveAsync());
+            var decoded = MarshalCodec.Decode(send.Payload);
+            var type = Assert.IsType<MachoPacket>(MachoPacket.Decode(decoded)).Type;
+            if (allowNotifications && type is MachoMessage.Notification or MachoMessage.SessionChangeNotification)
+                continue;
+            Assert.Equal(MachoMessage.CallRsp, type);
+            return Result(decoded);
+        }
     }
 
     private static async Task<decimal> ExpectedBridgeFeeAsync(JumpBridgeFixture fixture)

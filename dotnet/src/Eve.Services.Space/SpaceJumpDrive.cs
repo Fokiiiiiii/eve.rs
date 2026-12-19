@@ -1,5 +1,4 @@
 using Eve.Dogma;
-using Eve.Fitting;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Ships;
@@ -15,7 +14,6 @@ namespace Eve.Services.Space;
 /// </summary>
 public sealed class SpaceJumpDrive(
     CharacterShips ships,
-    PgModuleStateStore moduleStates,
     DogmaStatic statics,
     PgDeployedStore deployed,
     PgJumpFatigueStore fatigue,
@@ -29,6 +27,8 @@ public sealed class SpaceJumpDrive(
     Action<string>? log = null,
     Func<long, ClientSession?>? sessionOf = null)
 {
+    private readonly SemaphoreSlim _fieldNotifications = new(1, 1);
+
     /// <summary>
     /// beacon by its module (0 when the client names a deployable), and <paramref name="solarSystemId"/> the system of the field the client chose.
     /// </summary>
@@ -99,26 +99,27 @@ public sealed class SpaceJumpDrive(
         CancellationToken cancellationToken)
     {
 
-        if (systems.Get(origin) is { } place && Security.IsHighSecOrHigher(Security.ClassFromLevel(place.Security)))
-        {
-            throw Notify("Jump drives cannot be used in high-security space.");
-        }
         if (await ships.ShipTypeOfAsync(character, shipId, cancellationToken) is not { } shipType)
         {
             throw Refusal("DeniedShipChanged");
         }
         await statics.EnsureTypesAsync([shipType], cancellationToken);
-        // the hull's own numbers: the hull as dogma has it with no skills and no fitting, so a role bonus on the range, the fuel or the share (SDE, a passive
-        // effect of the hull) is in them, and the skills (Fuel Conservation, Calibration) and the economizers, which also act on 868, are taken below, once each
         if (statics.Type(shipType) is not { } hull || await ships.LoadShipAsync(character, shipId, cancellationToken) is not { } flown)
         {
             throw Notify("Your ship has no jump drive.");
         }
+        if (hull.GroupId != JumpDriveRules.JumpFreighterGroup &&
+            systems.Get(origin) is { } place && Security.IsHighSecOrHigher(Security.ClassFromLevel(place.Security)))
+        {
+            throw Notify("Jump drives cannot be used in high-security space.");
+        }
+        // Range and capacitor keep their separately applied skill rules. Fuel uses the same fitted,
+        // skilled attribute the client reads in Capital Navigation.
         var numbers = new DogmaWorld(statics, character, shipId);
         numbers.Add(ItemDogma.Of(flown.Ship, character, flown.Ship.LocationId, flown.Ship.Flag, ItemState.Online));
         var baseRange = numbers.Get(shipId, JumpDriveRules.RangeAttribute);
         var spool = numbers.Get(shipId, JumpDriveRules.SpoolAttribute);
-        var fuelPerLightYear = numbers.Get(shipId, JumpDriveRules.FuelPerLightYearAttribute);
+        var fuelPerLightYear = flown.World.Get(shipId, JumpDriveRules.FuelPerLightYearAttribute);
         var fuelType = numbers.Get(shipId, JumpDriveRules.FuelTypeAttribute);
         var hullShare = numbers.Get(shipId, JumpDriveRules.CapacitorNeedAttribute);
         if (baseRange <= 0 || spool < 0 || fuelPerLightYear <= 0 || fuelType <= 0 || hullShare <= 0)
@@ -150,14 +151,7 @@ public sealed class SpaceJumpDrive(
         {
             throw Notify("That cynosural field is out of your jump drive's range.");
         }
-        var freighter = hull.GroupId == JumpDriveRules.JumpFreighterGroup;
-        var quantity = JumpDriveRules.FuelQuantity(
-            lightYears,
-            fuelPerLightYear,
-            await LevelAsync(JumpDriveRules.FuelConservationSkill, character, cancellationToken),
-            await PerLevelAsync(JumpDriveRules.FuelConservationSkill, JumpDriveRules.FuelBonusAttribute, cancellationToken),
-            freighter ? await LevelAsync(JumpDriveRules.JumpFreighterSkill, character, cancellationToken) : 0,
-            JumpDriveRules.EconomizerMultiplier(await EconomizerBonusesAsync(character, shipId, hull.GroupId, cancellationToken)));
+        var quantity = JumpDriveRules.FuelQuantity(lightYears, fuelPerLightYear);
         var fuelId = (int)fuelType;
         if (await ships.FuelHeldAsync(character, shipId, fuelId, cancellationToken) < quantity)
         {
@@ -172,7 +166,7 @@ public sealed class SpaceJumpDrive(
         var fatigueMultiplier = numbers.Get(shipId, JumpDriveRules.FatigueMultiplierAttribute);
         var multiplier = fatigueMultiplier > 0 ? fatigueMultiplier : 1.0;
         var (fatigueMs, cooldownMs) = JumpDriveRules.AfterJump(Math.Max(0, state.FatigueUntilMs - now), lightYears * multiplier);
-        var next = new JumpFatigueState(now + fatigueMs, now + cooldownMs);
+        var next = new JumpFatigueState(now + fatigueMs, now + cooldownMs, now);
         var pending = new JumpSpool(character, shipId, targetId, targetSolarSystemId, now + (long)spool, fuelId, quantity, state);
 
         // Reserve the fuel and fatigue before asking the simulation. A refusal rolls this same durable spool back.
@@ -191,7 +185,7 @@ public sealed class SpaceJumpDrive(
         {
             try
             {
-                await CancelAsync(pending, "the simulation refused the jump", CancellationToken.None);
+                await CancelAsync(pending, "the simulation refused the jump", CancellationToken.None, notify: false);
             }
             catch (Exception refundError)
             {
@@ -212,24 +206,71 @@ public sealed class SpaceJumpDrive(
         {
             return;
         }
-        foreach (var member in snapshot.Members)
+        await _fieldNotifications.WaitAsync();
+        try
         {
-            var session = sessionOf(member.CharacterId);
-            if (session is null)
+            var announced = field;
+            if (field.Kind == SpaceContainers.CynoFieldKind)
             {
-                continue;
+                // The client keeps one module beacon per owner. An expiry must preserve any other
+                // live field for that owner, even when the two fields have different lifetimes.
+                var active = await deployed.ActiveFleetCynosAsync([field.OwnerId], nowUnixMs());
+                if (active.FirstOrDefault(candidate => candidate.Kind == SpaceContainers.CynoFieldKind) is { } current)
+                {
+                    announced = current;
+                    lit = true;
+                }
+                else
+                    lit = false;
             }
-            if (field.Kind == SpaceContainers.BeaconKind)
+            foreach (var member in snapshot.Members)
             {
-                session.SendNotification(
-                    "OnFleetJumpBeaconDeployableChange", "fleetid",
-                    new PyLong(field.DeployableId), new PyInt(field.SolarSystemId), new PyLong(field.DeployableId), new PyLong(field.OwnerId), lit ? PyBool.True : PyBool.False);
-                continue;
+                if (sessionOf(member.CharacterId) is { } session)
+                    SendField(session, announced, lit);
             }
-            session.SendNotification(
-                "OnFleetJumpBeaconModuleChange", "fleetid",
-                new PyLong(field.OwnerId), new PyInt(field.SolarSystemId), new PyLong(field.DeployableId), new PyInt(field.TypeId), lit ? PyBool.True : PyBool.False);
         }
+        finally
+        {
+            _fieldNotifications.Release();
+        }
+    }
+
+    public async Task ReplayFleetFieldsAsync(ClientSession session, FleetSnapshot fleet, CancellationToken cancellationToken)
+    {
+        await _fieldNotifications.WaitAsync(cancellationToken);
+        try
+        {
+            var active = await deployed.ActiveFleetCynosAsync(
+                [.. fleet.Members.Select(member => member.CharacterId)], nowUnixMs(), cancellationToken);
+            var moduleOwners = new HashSet<long>();
+            foreach (var field in active)
+            {
+                if (field.Kind == SpaceContainers.BeaconKind || moduleOwners.Add(field.OwnerId))
+                    SendField(session, field, true);
+            }
+        }
+        catch (NpgsqlException error)
+        {
+            log?.Invoke($"the active cynosural fields of fleet {fleet.FleetId} could not be read: {error.Message}");
+        }
+        finally
+        {
+            _fieldNotifications.Release();
+        }
+    }
+
+    private static void SendField(ClientSession session, DeployedRecord field, bool lit)
+    {
+        if (field.Kind == SpaceContainers.BeaconKind)
+        {
+            session.SendNotification(
+                "OnFleetJumpBeaconDeployableChange", "fleetid",
+                new PyLong(field.DeployableId), new PyInt(field.SolarSystemId), new PyLong(field.DeployableId), new PyLong(field.OwnerId), lit ? PyBool.True : PyBool.False);
+            return;
+        }
+        session.SendNotification(
+            "OnFleetJumpBeaconModuleChange", "fleetid",
+            new PyLong(field.OwnerId), new PyInt(field.SolarSystemId), new PyLong(field.DeployableId), new PyInt(field.TypeId), lit ? PyBool.True : PyBool.False);
     }
 
     /// <summary>The spool is over and the ship has jumped, so there is nothing to refund.</summary>
@@ -265,34 +306,15 @@ public sealed class SpaceJumpDrive(
     /// <summary>The grace after a spool ends before the host takes it to have been lost: a minute.</summary>
     public const long SpoolGraceMs = 60_000;
 
-    private async Task CancelAsync(JumpSpool spool, string why, CancellationToken cancellationToken)
+    private async Task CancelAsync(JumpSpool spool, string why, CancellationToken cancellationToken, bool notify = true)
     {
-        if (await ships.CancelJumpAsync(fatigue, spools, spool.CharacterId, spool.EndsAtMs, cancellationToken))
+        if (await ships.CancelJumpAsync(fatigue, spools, spool.CharacterId, spool.EndsAtMs, cancellationToken) is { } restored)
         {
             space.CancelCynoTetherArrival(spool.CharacterId);
+            if (notify && sessionOf?.Invoke(spool.CharacterId) is { } session)
+                SpaceBridges.SendJumpTimers(session, restored, nowUnixMs());
             log?.Invoke($"the jump spool of character {spool.CharacterId} to system {spool.DestinationSystem} was cancelled ({why}): its fuel is refunded");
         }
-    }
-
-    /// <summary>
-    /// The fuel bonuses (fractions) of the economizers fitted to the ship that fit its hull: an economizer that does not fit the hull is not counted (the
-    /// </summary>
-    private async Task<IReadOnlyList<double>> EconomizerBonusesAsync(long characterId, long shipId, int hullGroupId, CancellationToken cancellationToken)
-    {
-        var bonuses = new List<double>();
-        var fitted = await ships.FittedModulesAsync(characterId, shipId, cancellationToken);
-        var states = await moduleStates.StatesAsync(fitted.Select(module => module.ItemId), cancellationToken);
-        foreach (var (itemId, typeId, attributes) in fitted)
-        {
-            if (states[itemId] == Eve.Dogma.ItemState.Online
-                && statics.Type(typeId) is { GroupId: JumpDriveRules.EconomizerGroup }
-                && JumpDriveRules.EconomizerFits(hullGroupId, attributes)
-                && attributes.TryGetValue(JumpDriveRules.FuelBonusAttribute, out var percent))
-            {
-                bonuses.Add(percent / 100);
-            }
-        }
-        return bonuses;
     }
 
     /// <summary>A skill's percentage a level as a fraction, from its own SDE attribute (a missing attribute is a data fault, not a zero).</summary>

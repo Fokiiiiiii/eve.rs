@@ -124,7 +124,10 @@ public static class JumpDriveRules
     /// </summary>
     public static long FuelQuantity(
         double lightYears, double fuelPerLightYear, int fuelConservationLevel, double conservationPerLevel, int jumpFreighterLevel, double economizers) =>
-        (long)Math.Floor(Math.Round(lightYears * fuelPerLightYear * (1 + conservationPerLevel * fuelConservationLevel) * (1 - 0.1 * jumpFreighterLevel) * economizers, 6, MidpointRounding.AwayFromZero));
+        FuelQuantity(lightYears, fuelPerLightYear * (1 + conservationPerLevel * fuelConservationLevel) * (1 - 0.1 * jumpFreighterLevel) * economizers);
+
+    public static long FuelQuantity(double lightYears, double effectiveFuelPerLightYear) =>
+        (long)Math.Floor(Math.Round(lightYears * effectiveFuelPerLightYear, 6, MidpointRounding.AwayFromZero));
 
     /// <summary>
     /// </summary>

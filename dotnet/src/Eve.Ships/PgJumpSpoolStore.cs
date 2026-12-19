@@ -31,8 +31,8 @@ public sealed class PgJumpSpoolStore
         await using var command = new NpgsqlCommand(
             $"""
             INSERT INTO {_schema}.jump_spool (character_id, ship_id, field_id, destination_system, ends_at_ms, fuel_type_id, fuel_quantity,
-                prior_fatigue_until_ms, prior_cooldown_until_ms)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             """,
             connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = spool.CharacterId });
@@ -44,6 +44,7 @@ public sealed class PgJumpSpoolStore
         command.Parameters.Add(new NpgsqlParameter { Value = spool.FuelQuantity });
         command.Parameters.Add(new NpgsqlParameter { Value = spool.Prior.FatigueUntilMs });
         command.Parameters.Add(new NpgsqlParameter { Value = spool.Prior.CooldownUntilMs });
+        command.Parameters.Add(new NpgsqlParameter { Value = spool.Prior.UpdatedAtMs });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -56,7 +57,8 @@ public sealed class PgJumpSpoolStore
         await using var command = new NpgsqlCommand(
             $"""
             DELETE FROM {_schema}.jump_spool WHERE character_id = $1 AND ends_at_ms = $2
-            RETURNING ship_id, field_id, destination_system, ends_at_ms, fuel_type_id, fuel_quantity, prior_fatigue_until_ms, prior_cooldown_until_ms
+            RETURNING ship_id, field_id, destination_system, ends_at_ms, fuel_type_id, fuel_quantity,
+                prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms
             """,
             connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
@@ -79,7 +81,10 @@ public sealed class PgJumpSpoolStore
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(
-            $"SELECT character_id, ship_id, field_id, destination_system, ends_at_ms, fuel_type_id, fuel_quantity, prior_fatigue_until_ms, prior_cooldown_until_ms FROM {_schema}.jump_spool",
+            $"""
+            SELECT character_id, ship_id, field_id, destination_system, ends_at_ms, fuel_type_id, fuel_quantity,
+                prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms FROM {_schema}.jump_spool
+            """,
             connection);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var spools = new List<JumpSpool>();
@@ -98,5 +103,5 @@ public sealed class PgJumpSpoolStore
         reader.GetInt64(offset + 3),
         reader.GetInt32(offset + 4),
         reader.GetInt64(offset + 5),
-        new JumpFatigueState(reader.GetInt64(offset + 6), reader.GetInt64(offset + 7)));
+        new JumpFatigueState(reader.GetInt64(offset + 6), reader.GetInt64(offset + 7), reader.GetInt64(offset + 8)));
 }

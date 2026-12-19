@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using Eve.Dogma;
 using Eve.Fitting;
+using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services.Ships;
 using Eve.Ships;
 using Eve.Skills;
 using Eve.Universe;
@@ -33,10 +35,15 @@ public sealed class SpaceBridges(
     public sealed record JumpBridgeRecord(
         long BridgerCharacterId, long BridgerShipId, long FleetId, int OriginSystemId, int DestinationSystemId, long BeaconId, long FieldId,
         int PassengerAttribute, int FuelTypeId, double FuelPerLightYear, double PortalMassFactor, double AdditionalConsumption, double FatigueMultiplier,
-        long ExpiresAtMs);
+        long ExpiresAtMs)
+    {
+        internal SemaphoreSlim FuelGate { get; } = new(1, 1);
+        internal bool StructureDestination { get; init; }
+    }
 
     private readonly ConcurrentDictionary<long, JumpBridgeRecord> _bridges = new();
     private readonly SemaphoreSlim _activationGate = new(1, 1);
+    private readonly object _bridgeNotifications = new();
 
     /// <summary>The bridges open now, by the ship that opened each.</summary>
     public IReadOnlyCollection<JumpBridgeRecord> Open => _bridges.Values.ToArray();
@@ -123,7 +130,8 @@ public sealed class SpaceBridges(
             throw Notify(entry);
         if ((titan || industrial) && systems.Get(origin) is { } place && Security.IsHighSecOrHigher(Security.ClassFromLevel(place.Security)))
             throw Notify("Jump drives cannot be used in high-security space.");
-        if (await LevelAsync(JumpDriveRules.JumpPortalGenerationSkill, character, cancellationToken) < 1)
+        var portalLevel = await LevelAsync(JumpDriveRules.JumpPortalGenerationSkill, character, cancellationToken);
+        if (portalLevel < 1)
             throw Notify("Your pilot cannot use a jump portal generator yet (Jump Portal Generation at level one).");
 
         var lightYears = systems.LightYearsBetween(origin, destinationSystem) ?? throw Refusal("DeniedShipChanged");
@@ -132,7 +140,8 @@ public sealed class SpaceBridges(
             throw Notify("That cynosural field is out of your jump drive's range.");
 
         var activationFuel = generator.Attributes.TryGetValue(JumpDriveRules.PortalFuelQuantityAttribute, out var activation)
-            ? (long)Math.Ceiling(Math.Round(activation * (1 + await PerLevelAsync(JumpDriveRules.JumpPortalGenerationSkill, JumpDriveRules.JumpPortalGenerationPerLevelAttribute, cancellationToken)), 6))
+            ? (long)Math.Ceiling(Math.Round(activation * (1 + portalLevel *
+                await PerLevelAsync(JumpDriveRules.JumpPortalGenerationSkill, JumpDriveRules.JumpPortalGenerationPerLevelAttribute, cancellationToken)), 6))
             : 0;
         var activationType = generator.Attributes.TryGetValue(JumpDriveRules.PortalFuelTypeAttribute, out var strontium) ? (int)strontium : 0;
         if (activationFuel > 0 && await ships.FuelHeldAsync(character, shipId, activationType, cancellationToken) < activationFuel)
@@ -178,7 +187,10 @@ public sealed class SpaceBridges(
             generator.Attributes.TryGetValue(JumpDriveRules.PortalMassFactorAttribute, out var massFactor) ? massFactor : 0,
             generator.Attributes.TryGetValue(JumpDriveRules.PortalAdditionalConsumptionAttribute, out var additional) ? additional : 0,
             hull.Attributes.TryGetValue(JumpDriveRules.JumpThroughFatigueAttribute, out var bridgeMultiplier) ? bridgeMultiplier : 1.0,
-            now + (long)lifetime);
+            now + (long)lifetime)
+        {
+            StructureDestination = structureTypeId is not null,
+        };
         _bridges[shipId] = record;
         await AnnounceAsync(record, true);
         session.SendNotification("OnGroupJumpAnchorActivated", "clientID", new PyInt(destinationSystem), new PyInt(0));
@@ -215,6 +227,12 @@ public sealed class SpaceBridges(
         if (shipId == bridge.BridgerShipId)
         {
             throw Notify("You cannot jump through your own fleet bridge.");
+        }
+        if (!bridge.StructureDestination &&
+            (await deployed.GetAsync(bridge.FieldId, cancellationToken) is not { } target ||
+             target.SolarSystemId != solarSystemId || !SpaceContainers.IsLitField(target, nowUnixMs())))
+        {
+            throw Notify("That cynosural field is not lit.");
         }
         var bridgePosition = await space.PositionOfAsync(session, bridge.BridgerShipId, cancellationToken);
         if (bridgePosition is null)
@@ -256,10 +274,21 @@ public sealed class SpaceBridges(
         var passengerMultiplier = hull.Attributes.TryGetValue(JumpDriveRules.FatigueMultiplierAttribute, out var own) ? own : 1.0;
         var (fatigueMs, cooldownMs) = JumpDriveRules.AfterJump(
             Math.Max(0, state.FatigueUntilMs - now), lightYears * passengerMultiplier * bridge.FatigueMultiplier);
-        var next = new JumpFatigueState(now + fatigueMs, now + cooldownMs);
+        var next = new JumpFatigueState(now + fatigueMs, now + cooldownMs, now);
 
-        if (!await ships.DebitBridgeAsync(fatigue, bridge.BridgerCharacterId, bridge.BridgerShipId, bridge.FuelTypeId, quantity, character, next, cancellationToken))
-            throw Notify("The bridge ship does not have enough jump portal fuel.");
+        await bridge.FuelGate.WaitAsync(cancellationToken);
+        try
+        {
+            var fuelChanges = await ships.DebitBridgeAsync(fatigue, bridge.BridgerCharacterId, bridge.BridgerShipId,
+                bridge.FuelTypeId, quantity, character, next, cancellationToken);
+            if (fuelChanges is null)
+                throw Notify("The bridge ship does not have enough jump portal fuel.");
+            SendFuelChanges(bridge.BridgerCharacterId, fuelChanges);
+        }
+        finally
+        {
+            bridge.FuelGate.Release();
+        }
         var accepted = false;
         try
         {
@@ -273,7 +302,17 @@ public sealed class SpaceBridges(
         {
             try
             {
-                await ships.RestoreBridgeAsync(fatigue, bridge.BridgerCharacterId, bridge.BridgerShipId, bridge.FuelTypeId, quantity, character, state, CancellationToken.None);
+                await bridge.FuelGate.WaitAsync(CancellationToken.None);
+                try
+                {
+                    if (await ships.RestoreBridgeAsync(fatigue, bridge.BridgerCharacterId, bridge.BridgerShipId,
+                        bridge.FuelTypeId, quantity, character, state, CancellationToken.None) is { } restored)
+                        SendFuelChanges(bridge.BridgerCharacterId, [restored]);
+                }
+                finally
+                {
+                    bridge.FuelGate.Release();
+                }
             }
             catch (Exception refundError)
             {
@@ -283,11 +322,34 @@ public sealed class SpaceBridges(
         }
     }
 
+    private void SendFuelChanges(long characterId, IReadOnlyList<ItemChanged> changes)
+    {
+        if (sessionOf?.Invoke(characterId) is not { } session)
+            return;
+        try
+        {
+            foreach (var change in changes)
+                ShipNotifications.SendItemChange(session, change, FuelRow);
+        }
+        catch (Exception error)
+        {
+            log?.Invoke($"the bridge fuel changes for character {characterId} could not be sent: {error.Message}");
+        }
+    }
+
+    private ItemRow FuelRow(Item item)
+    {
+        var type = statics.Type(item.TypeId);
+        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+            item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+    }
+
     /// <summary>Tells the jumping pilot's client its jump timers (the GetTimers tuple: activation, fatigue, and when they were written) once a jump has settled.</summary>
     internal static void SendJumpTimers(ClientSession session, JumpFatigueState state, long nowMs)
     {
         session.SendNotification("OnJumpTimersUpdated", "clientID",
-            TimerFileTime(state.CooldownUntilMs, nowMs), TimerFileTime(state.FatigueUntilMs, nowMs), new PyLong(Py.FileTimeFromUnixMs(nowMs)));
+            TimerFileTime(state.CooldownUntilMs, nowMs), TimerFileTime(state.FatigueUntilMs, nowMs),
+            new PyLong(Py.FileTimeFromUnixMs(state.UpdatedAtMs > 0 ? state.UpdatedAtMs : nowMs)));
     }
 
     /// <summary>A jump timer as the client reads it: the FILETIME it ends at, or none once it has run out.</summary>
@@ -300,7 +362,7 @@ public sealed class SpaceBridges(
         var now = nowUnixMs();
         foreach (var bridge in _bridges.Values.Where(bridge => bridge.ExpiresAtMs <= now).ToArray())
         {
-            if (_bridges.TryRemove(bridge.BridgerShipId, out _))
+            if (_bridges.TryRemove(new KeyValuePair<long, JumpBridgeRecord>(bridge.BridgerShipId, bridge)))
             {
                 await AnnounceAsync(bridge, false);
             }
@@ -314,13 +376,34 @@ public sealed class SpaceBridges(
         {
             return;
         }
-        foreach (var member in snapshot.Members)
+        lock (_bridgeNotifications)
         {
-            sessionOf(member.CharacterId)?.SendNotification(
-                "OnBridgeModeChange", "fleetid",
-                new PyLong(bridge.BridgerShipId), new PyInt(bridge.DestinationSystemId), new PyLong(bridge.BeaconId), active ? PyBool.True : PyBool.False);
+            if (active ? _bridges.GetValueOrDefault(bridge.BridgerShipId) != bridge : _bridges.ContainsKey(bridge.BridgerShipId))
+                return;
+            foreach (var member in snapshot.Members)
+            {
+                if (sessionOf(member.CharacterId) is { } session)
+                    SendBridge(session, bridge, active);
+            }
         }
     }
+
+    public void ReplayFleetBridges(ClientSession session, long fleetId)
+    {
+        lock (_bridgeNotifications)
+        {
+            var now = nowUnixMs();
+            foreach (var bridge in _bridges.Values)
+            {
+                if (bridge.FleetId == fleetId && bridge.ExpiresAtMs > now)
+                    SendBridge(session, bridge, true);
+            }
+        }
+    }
+
+    private static void SendBridge(ClientSession session, JumpBridgeRecord bridge, bool active) =>
+        session.SendNotification("OnBridgeModeChange", "fleetid",
+            new PyLong(bridge.BridgerShipId), new PyInt(bridge.DestinationSystemId), new PyLong(bridge.BeaconId), active ? PyBool.True : PyBool.False);
 
     /// <summary>A skill's level of a character, 0 when it lacks the skill.</summary>
     private async Task<int> LevelAsync(int skillTypeId, long characterId, CancellationToken cancellationToken)

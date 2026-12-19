@@ -47,7 +47,8 @@ public sealed partial class CharacterShips
     /// first where the type can be stored there. Returns how many units the ship lacks, and takes nothing when it lacks any (0 when the units were taken).
     /// </summary>
     internal async Task<long> TakeFuelAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, int fuelTypeId, long quantity, CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, int fuelTypeId, long quantity,
+        CancellationToken cancellationToken, List<ItemChanged>? changes = null)
     {
         await statics.EnsureTypesAsync([fuelTypeId], cancellationToken);
         var fuelGroup = statics.Type(fuelTypeId) is { } fuelType ? statics.GroupName(fuelType.GroupId) : "";
@@ -75,10 +76,12 @@ public sealed partial class CharacterShips
             if (taken == stack.Quantity)
             {
                 await items.DeleteAsync(connection, transaction, stack.Id, cancellationToken);
+                changes?.Add(new ItemChanged(stack with { LocationId = JunkLocation }, stack.LocationId, stack.Flag, stack.Quantity));
             }
             else
             {
                 await items.SetQuantityAsync(connection, transaction, stack.Id, stack.Quantity - taken, cancellationToken);
+                changes?.Add(new ItemChanged(stack with { Quantity = stack.Quantity - taken }, stack.LocationId, stack.Flag, stack.Quantity));
             }
         }
         return 0;

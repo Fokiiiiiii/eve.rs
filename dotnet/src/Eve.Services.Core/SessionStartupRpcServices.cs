@@ -109,14 +109,14 @@ public static class JumpTimerReads
             return legacy is null ? null : await legacy(characterId, cancellationToken);
         };
 
-    /// <summary>Each timer as the FILETIME it ends at, none once it has run out; null when neither runs. The last update is the read itself, as the store keeps no time of the jump.</summary>
+    /// <summary>Each active timer's FILETIME and the time the jump created it. Older rows fall back to the read time.</summary>
     public static JumpTimerState? FromFatigue(JumpFatigueState state, long nowUnixMs)
     {
         var activation = state.CooldownUntilMs > nowUnixMs ? Py.FileTimeFromUnixMs(state.CooldownUntilMs) : (long?)null;
         var fatigue = state.FatigueUntilMs > nowUnixMs ? Py.FileTimeFromUnixMs(state.FatigueUntilMs) : (long?)null;
         return activation is null && fatigue is null
             ? null
-            : new JumpTimerState(activation, fatigue, Py.FileTimeFromUnixMs(nowUnixMs));
+            : new JumpTimerState(activation, fatigue, Py.FileTimeFromUnixMs(state.UpdatedAtMs > 0 ? state.UpdatedAtMs : nowUnixMs));
     }
 }
 

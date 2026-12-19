@@ -214,6 +214,18 @@ public sealed class SessionStartupRpcServicesTests
         Assert.Equal("CustomInfo", unavailable.Error.UserErrorMessage);
     }
 
+    [Fact]
+    public void Jump_timers_keep_their_original_start_after_reconnecting()
+    {
+        const long nowMs = 1_790_646_377_000;
+        var state = new JumpFatigueState(nowMs + 900_000, nowMs - 1, nowMs - 2_700_000);
+        var timers = Assert.IsType<JumpTimerState>(JumpTimerReads.FromFatigue(state, nowMs));
+        Assert.Null(timers.JumpActivation);
+        Assert.Equal(Py.FileTimeFromUnixMs(nowMs + 900_000), timers.JumpFatigue);
+        Assert.Equal(Py.FileTimeFromUnixMs(nowMs - 2_700_000), timers.LastUpdated);
+        Assert.Equal(Py.FileTimeFromUnixMs(nowMs), JumpTimerReads.FromFatigue(state with { UpdatedAtMs = 0 }, nowMs)!.LastUpdated);
+    }
+
     [PgFact]
     public async Task Jump_timers_read_the_fatigue_the_jumps_wrote_to_postgres_and_fall_back_only_without_a_row()
     {
@@ -226,7 +238,7 @@ public sealed class SessionStartupRpcServicesTests
         await using (var connection = await source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
-            await store.SaveAsync(connection, transaction, jumper, new JumpFatigueState(nowMs + 600_000, nowMs + 120_000));
+            await store.SaveAsync(connection, transaction, jumper, new JumpFatigueState(nowMs + 600_000, nowMs + 120_000, nowMs - 90_000));
             await store.SaveAsync(connection, transaction, expired, new JumpFatigueState(nowMs - 1, nowMs - 1));
             await transaction.CommitAsync();
         }
@@ -237,7 +249,7 @@ public sealed class SessionStartupRpcServicesTests
         Assert.Equal(new PyTuple([
             new PyLong(Py.FileTimeFromUnixMs(nowMs + 120_000)),
             new PyLong(Py.FileTimeFromUnixMs(nowMs + 600_000)),
-            new PyLong(Py.FileTimeFromUnixMs(nowMs)),
+            new PyLong(Py.FileTimeFromUnixMs(nowMs - 90_000)),
         ]), fresh);
 
         var ended = Assert.IsType<PyTuple>(await service.CallAsync(Call(service, "GetTimers", SessionOf(expired), [new PyInt(expired)])));

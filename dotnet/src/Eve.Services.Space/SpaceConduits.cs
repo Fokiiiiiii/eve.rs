@@ -135,12 +135,12 @@ public sealed class SpaceConduits(
                 continue;
             var memberMultiplier = memberHull.Attributes.TryGetValue(JumpDriveRules.FatigueMultiplierAttribute, out var own) ? own : 1.0;
             var (memberFatigue, memberCooldown) = JumpDriveRules.AfterJump(Math.Max(0, memberState.FatigueUntilMs - now), lightYears * memberMultiplier);
-            passengers.Add((member.CharacterId, memberShip, memberSession, memberState, new JumpFatigueState(now + memberFatigue, now + memberCooldown)));
+            passengers.Add((member.CharacterId, memberShip, memberSession, memberState, new JumpFatigueState(now + memberFatigue, now + memberCooldown, now)));
         }
 
         var anchorMultiplier = hull.Attributes.TryGetValue(JumpDriveRules.FatigueMultiplierAttribute, out var anchorOwn) ? anchorOwn : 1.0;
         var (anchorFatigue, anchorCooldown) = JumpDriveRules.AfterJump(Math.Max(0, anchorState.FatigueUntilMs - now), lightYears * anchorMultiplier);
-        var states = new Dictionary<long, JumpFatigueState> { [character] = new JumpFatigueState(now + anchorFatigue, now + anchorCooldown) };
+        var states = new Dictionary<long, JumpFatigueState> { [character] = new JumpFatigueState(now + anchorFatigue, now + anchorCooldown, now) };
         foreach (var passenger in passengers)
             states[passenger.Character] = passenger.Next;
 

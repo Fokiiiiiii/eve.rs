@@ -510,7 +510,6 @@ public sealed partial class SpaceSessions
         var session = pilot.Session;
         var inspectContraband = pilot.InspectContrabandOnJumpArrival;
         pilot.InspectContrabandOnJumpArrival = false;
-        var arrivalFileTime = 0L;
         try
         {
             await SettleWormholeArrivalAsync(pilot, jumped);
@@ -538,14 +537,16 @@ public sealed partial class SpaceSessions
                 async (result, _) =>
                 {
                     var moved = result.Moved!;
-                    arrivalFileTime = FileTimeNow();
+                    var arrivalFileTime = FileTimeNow();
+                    var jumpCloak = jumped.FromGate != 0;
                     var arrived = new Pilot(session, pilot.CharacterId, pilot.ShipId, pilot.TypeId,
-                        jumped.ToSystem, arrivalFileTime + JumpCloakTicks, pilot.UndockedFrom, jumpCloak: true)
+                        jumped.ToSystem, jumpCloak ? arrivalFileTime + JumpCloakTicks : 0, pilot.UndockedFrom, jumpCloak)
                     { CynoArrival = pilot.CynoJumpPending };
                     if (!_pilots.TryUpdate((ulong)session.SessionId, arrived, pilot))
                         return false;
                     pilot.End();
-                    ArmProtection(arrived, _jumpCloak);
+                    if (jumpCloak)
+                        ArmProtection(arrived, _jumpCloak);
                     BeginCynoTetherProtection(arrived);
                     SystemEntered?.Invoke(jumped.ToSystem);
                     await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
@@ -555,11 +556,12 @@ public sealed partial class SpaceSessions
                         InventoryWire.PackedRow(ShipRow(moved.Ship, type), new PyStr($"Undocking:{pilot.UndockedFrom}")),
                         new PyDict([new(new PyInt(3), InventoryWire.Id(moved.PreviousLocationId))]),
                         None);
-                    session.SendNotification(
-                        "OnJumpCloakUpdated", "shipid",
-                        InventoryWire.Id(pilot.ShipId),
-                        new PyLong(arrivalFileTime + JumpCloakTicks),
-                        new PyLong(JumpCloakTicks));
+                    if (jumpCloak)
+                        session.SendNotification(
+                            "OnJumpCloakUpdated", "shipid",
+                            InventoryWire.Id(pilot.ShipId),
+                            new PyLong(arrivalFileTime + JumpCloakTicks),
+                            new PyLong(JumpCloakTicks));
                     Gates.EmanationLocks.Lock? activated = null;
                     if (inspectContraband)
                     {

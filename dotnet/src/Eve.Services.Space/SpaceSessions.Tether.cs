@@ -166,6 +166,8 @@ public sealed partial class SpaceSessions
         if (!pilot.CynoArrival) return;
         var remaining = Math.Max(0, (pilot.InvulnerableUntil - FileTimeNow()) / 10_000);
         pilot.TetherDelayUntilMs = checked(_nowUnixMs() + remaining + CynoTetherDelayMs);
+        if (remaining == 0)
+            pilot.CynoArrival = false;
         PersistTetherDelay(pilot);
     }
 

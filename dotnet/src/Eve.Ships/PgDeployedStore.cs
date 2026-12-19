@@ -288,6 +288,23 @@ public sealed class PgDeployedStore
         return await ReadAllAsync(command, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<DeployedRecord>> ActiveFleetCynosAsync(
+        long[] owners, long nowUnixMs, CancellationToken cancellationToken = default)
+    {
+        if (owners.Length == 0)
+            return [];
+        await using var command = _source.CreateCommand($"""
+            SELECT {Columns} FROM {_schema}.deployed
+            WHERE owner_id = ANY($1) AND expires_at_ms > $2
+                AND kind IN ('cyno_field', 'mobile_cyno_beacon')
+                AND activate_at_ms <= $2
+            ORDER BY activate_at_ms DESC, deployable_id DESC
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = owners });
+        command.Parameters.Add(new NpgsqlParameter { Value = nowUnixMs });
+        return await ReadAllAsync(command, cancellationToken);
+    }
+
     /// <summary>The POS modules associated with a control tower, oldest first.</summary>
     public async Task<IReadOnlyList<DeployedRecord>> ByControlTowerAsync(long controlTowerId, CancellationToken cancellationToken = default)
     {

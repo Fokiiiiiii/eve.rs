@@ -29,7 +29,7 @@ internal sealed class StructureJumpBridgeTravel(
     EventBus events,
     Func<long> now)
 {
-    private sealed record AcceptedJump(long SourceStructureId, int SourceSystemId, PyValue Result);
+    private sealed record AcceptedJump(long SourceStructureId, PyValue Result);
 
     private sealed class SessionJumpState
     {
@@ -71,15 +71,13 @@ internal sealed class StructureJumpBridgeTravel(
         {
             if (sessionJump.Accepted is { } accepted)
             {
-                if (space?.SolarSystemOf(call.Session) == accepted.SourceSystemId)
+                if (space?.IsStructureJumpPending(call.Session, accepted.SourceStructureId) == true)
                 {
                     if (accepted.SourceStructureId == structureId)
                         return accepted.Result;
                     throw Notify("Another jump bridge activation is still pending.");
                 }
 
-                // Arrival changes the pilot's authoritative system. At that point the prior operation has
-                // completed and this receipt must not mask a later, intentional use of a bridge.
                 sessionJump.Accepted = null;
             }
 
@@ -234,7 +232,7 @@ internal sealed class StructureJumpBridgeTravel(
 
         var result = await space.StructureJumpAsync(call.Session, structureId, destination.SolarSystemId,
             destination.Snapshot.StructureId, null, call.Cancellation, Settle);
-        sessionJump.Accepted = new AcceptedJump(structureId, sourceRecord.SolarSystemId, result);
+        sessionJump.Accepted = new AcceptedJump(structureId, result);
         return result;
     }
 

@@ -226,7 +226,7 @@ internal sealed partial class CharacterServicesComposition
         if (spaceSessions is not null)
         {
             var jumpDrive = new Eve.Services.Space.SpaceJumpDrive(
-                ships, modules, dogma, new Eve.Ships.PgDeployedStore(source, spaceSchema), new Eve.Ships.PgJumpFatigueStore(source, spaceSchema), new Eve.Ships.PgJumpSpoolStore(source, spaceSchema), solarSystems, skills,
+                ships, dogma, new Eve.Ships.PgDeployedStore(source, spaceSchema), new Eve.Ships.PgJumpFatigueStore(source, spaceSchema), new Eve.Ships.PgJumpSpoolStore(source, spaceSchema), solarSystems, skills,
                 source, spaceSessions, fleetStore, now, message => Console.Error.WriteLine($"eve-host: jump drive: {message}"), FleetSessionForCharacter);
             spaceSessions.JumpDrive = jumpDrive;
             var bridges = new Eve.Services.Space.SpaceBridges(

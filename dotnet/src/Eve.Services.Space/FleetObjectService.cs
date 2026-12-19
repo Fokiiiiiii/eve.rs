@@ -35,6 +35,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     private readonly FleetBroadcastRateLimiter _broadcastRateLimiter = broadcastRateLimiter ?? new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _fleetByOid = new(StringComparer.Ordinal);
     private static PyValue None => PyNone.Instance;
+    public Func<ClientSession, FleetSnapshot, CancellationToken, Task>? ReplayTravelStateAsync { get; init; }
 
     public void OnBoundObjectReleased(string oid, ClientSession? session)
     {
@@ -133,6 +134,8 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         var members = new PyDict(memberValues);
         var wings = new PyDict(state.Wings.Select(wing =>
             new System.Collections.Generic.KeyValuePair<PyValue, PyValue>(new PyLong(wing.WingId), WingValue(wing))).ToArray());
+        if (ReplayTravelStateAsync is { } replay)
+            await replay(call.Session, state, call.Cancellation);
         return Py.KeyVal([
             ("fleetID", new PyLong(state.FleetId)),
             ("members", members),

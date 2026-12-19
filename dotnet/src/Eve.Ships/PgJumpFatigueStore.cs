@@ -3,7 +3,7 @@ using Npgsql;
 namespace Eve.Ships;
 
 /// <summary>A character's jump fatigue and activation cooldown, each as the Unix millisecond it ends at (0 when none is running).</summary>
-public sealed record JumpFatigueState(long FatigueUntilMs, long CooldownUntilMs)
+public sealed record JumpFatigueState(long FatigueUntilMs, long CooldownUntilMs, long UpdatedAtMs = 0)
 {
     /// <summary>No fatigue and no cooldown.</summary>
     public static readonly JumpFatigueState None = new(0, 0);
@@ -32,11 +32,11 @@ public sealed class PgJumpFatigueStore
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(
-            $"SELECT fatigue_until_ms, cooldown_until_ms FROM {_schema}.jump_fatigue WHERE character_id = $1", connection);
+            $"SELECT fatigue_until_ms, cooldown_until_ms, updated_at_ms FROM {_schema}.jump_fatigue WHERE character_id = $1", connection);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? new JumpFatigueState(reader.GetInt64(0), reader.GetInt64(1))
+            ? new JumpFatigueState(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2))
             : JumpFatigueState.None;
     }
 
@@ -45,13 +45,15 @@ public sealed class PgJumpFatigueStore
     {
         await using var command = new NpgsqlCommand(
             $"""
-            INSERT INTO {_schema}.jump_fatigue (character_id, fatigue_until_ms, cooldown_until_ms) VALUES ($1, $2, $3)
-            ON CONFLICT (character_id) DO UPDATE SET fatigue_until_ms = EXCLUDED.fatigue_until_ms, cooldown_until_ms = EXCLUDED.cooldown_until_ms
+            INSERT INTO {_schema}.jump_fatigue (character_id, fatigue_until_ms, cooldown_until_ms, updated_at_ms) VALUES ($1, $2, $3, $4)
+            ON CONFLICT (character_id) DO UPDATE SET fatigue_until_ms = EXCLUDED.fatigue_until_ms,
+                cooldown_until_ms = EXCLUDED.cooldown_until_ms, updated_at_ms = EXCLUDED.updated_at_ms
             """,
             connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         command.Parameters.Add(new NpgsqlParameter { Value = state.FatigueUntilMs });
         command.Parameters.Add(new NpgsqlParameter { Value = state.CooldownUntilMs });
+        command.Parameters.Add(new NpgsqlParameter { Value = state.UpdatedAtMs });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }

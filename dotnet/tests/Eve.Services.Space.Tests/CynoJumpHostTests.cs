@@ -35,7 +35,7 @@ public class CynoJumpHostTests
         new(characterId, ship, Field, Destination, rig.Now + (long)Spool, Helium, quantity, JumpFatigueState.None);
 
     private static SpaceJumpDrive Drive(Rig rig, Func<long, ClientSession?>? sessionOf = null, SolarSystemCatalog? systemCatalog = null, string? spoolSchema = null) => new(
-        rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), new PgJumpSpoolStore(rig.Source, spoolSchema ?? rig.SpaceSchema), systemCatalog ?? Systems(), rig.Skills, rig.Source, rig.Space,
+        rig.Ships, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), new PgJumpSpoolStore(rig.Source, spoolSchema ?? rig.SpaceSchema), systemCatalog ?? Systems(), rig.Skills, rig.Source, rig.Space,
         rig.FleetStore, () => rig.Now, null, sessionOf);
 
     [PgFact]
@@ -138,7 +138,8 @@ public class CynoJumpHostTests
     private static async Task LightAsync(Rig rig, long field, long owner, long ship, int type = 21_094)
     {
         await rig.Deployed.SaveAsync(new DeployedRecord(
-            field, "cyno_field", Destination, "Cynosural Field", type, 2_020, [SolarSystemCatalog.MetersPerLightYear, 0, 0], 250, owner, 0, 0, ship, rig.Now + 10 * Minute));
+            field, "cyno_field", Destination, "Cynosural Field", type, 2_020, [SolarSystemCatalog.MetersPerLightYear, 0, 0], 250, owner, 0, 0, ship,
+            rig.Now + 10 * Minute, ActivateAtMs: rig.Now));
     }
 
     [PgFact]
@@ -158,6 +159,8 @@ public class CynoJumpHostTests
         Assert.Equal(SimCommands.CynoJump, spool.Code);
         Assert.Equal(new double[] { Field, Destination, Spool, 0.95 }, spool.Args.ToArray());
         Assert.IsType<PyTuple>(answer);
+        var queue = Assert.Single(Events.Of(session, clear: false), entry => entry.Name == "OnJumpQueueUpdate");
+        Assert.Equal(new PyInt(480), queue.Args[4]);
         // one light year: 3 000 units of helium (the hull's 868), and the fatigue and the cooldown of two steps
         Assert.Equal(47_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
         var state = await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(character.CharacterId);
@@ -293,6 +296,73 @@ public class CynoJumpHostTests
     }
 
     [PgFact]
+    public async Task A_jump_freighter_can_leave_highsec_and_pays_the_client_dogma_fuel_cost()
+    {
+        const int rhea = 28_844, nitrogen = 17_888;
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 10_000, hull: rhea, fuelType: nitrogen);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
+                [new(29_029, 5, 0), new(JumpDriveRules.FuelConservationSkill, 5, 0)]);
+            await transaction.CommitAsync();
+        }
+        await FleetOfAsync(rig, character.CharacterId);
+        await LightAsync(rig, Field, character.CharacterId, ship);
+        var systems = new SolarSystemCatalog([
+            new SolarSystemInfo(Origin, "Test Origin", 1, 1, 0.9),
+            new SolarSystemInfo(Destination, "Test Destination", 1, 1, 0.3,
+                X: 0.903259 * SolarSystemCatalog.MetersPerLightYear),
+        ]);
+
+        await Drive(rig, systemCatalog: systems).JumpToFieldAsync(session, Field, character.CharacterId, Destination, oid, CancellationToken.None);
+
+        Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.CynoJump);
+        Assert.Equal(10_000 - 2_258, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, nitrogen));
+    }
+
+    [PgFact]
+    public async Task A_cyno_arrival_does_not_report_a_jump_cloak()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000);
+        await FleetOfAsync(rig, character.CharacterId);
+        await LightAsync(rig, Field, character.CharacterId, ship);
+        var drive = Drive(rig);
+        rig.Space.JumpDrive = drive;
+        await drive.JumpToFieldAsync(session, Field, character.CharacterId, Destination, oid, CancellationToken.None);
+        Events.Of(session);
+
+        rig.Sim.Say(new SimJumped((ulong)session.SessionId, Origin, 0, Destination, 0));
+        await rig.Space.QuiesceAsync();
+
+        Assert.Equal(Destination, session.GetInt("solarsystemid"));
+        Assert.DoesNotContain(Events.Of(session), entry => entry.Name == "OnJumpCloakUpdated");
+    }
+
+    [PgFact]
+    public async Task A_refunded_jump_clears_the_online_pilots_cached_timers()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000);
+        await FleetOfAsync(rig, character.CharacterId);
+        await LightAsync(rig, Field, character.CharacterId, ship);
+        var drive = Drive(rig, id => id == character.CharacterId ? session : null);
+        await drive.JumpToFieldAsync(session, Field, character.CharacterId, Destination, oid, CancellationToken.None);
+        Assert.Single(Events.Of(session), entry => entry.Name == "OnJumpTimersUpdated");
+
+        rig.Now += Spool + SpaceJumpDrive.SpoolGraceMs + 1;
+        await drive.SweepAsync();
+        await drive.SweepAsync();
+
+        var restored = Assert.Single(Events.Of(session), entry => entry.Name == "OnJumpTimersUpdated");
+        Assert.Same(PyNone.Instance, restored.Args[0]);
+        Assert.Same(PyNone.Instance, restored.Args[1]);
+        Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+    }
+
+    [PgFact]
     public async Task A_jump_floors_fractional_fuel_without_overcharging_a_whole_isotope()
     {
         await using var rig = await Rig.CreateAsync();
@@ -326,9 +396,9 @@ public class CynoJumpHostTests
     private const int Avatar = 11_567, PortalGenerator = 23_953, Ibis = 601;
 
     /// <summary>The bridges of a rig (the fleet and the simulation of the rig; no session is told of them).</summary>
-    private static SpaceBridges Bridges(Rig rig) => new(
+    private static SpaceBridges Bridges(Rig rig, Func<long, ClientSession?>? sessionOf = null) => new(
         rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), Systems(), rig.Skills, rig.Source, rig.Space,
-        rig.FleetStore, () => rig.Now, null, null);
+        rig.FleetStore, () => rig.Now, null, sessionOf);
 
     [PgTheory]
     [InlineData(false)]
@@ -348,7 +418,7 @@ public class CynoJumpHostTests
         Assert.True(await rig.FleetStore.InviteAsync(fleet, character.CharacterId, passengerCharacter.CharacterId, wing, squad, Eve.Services.Space.FleetStore.Member));
         Assert.NotNull(await rig.FleetStore.JoinAsync(fleet, passengerCharacter.CharacterId));
         Assert.Equal(fleet, await rig.FleetStore.FleetIdForCharacterAsync(passengerCharacter.CharacterId));
-        var bridges = Bridges(rig);
+        var bridges = Bridges(rig, id => id == character.CharacterId ? session : null);
         rig.Sim.Heard.Clear();
 
         await bridges.OpenAsync(session, Field, Destination, CancellationToken.None);
@@ -364,6 +434,7 @@ public class CynoJumpHostTests
         await rig.Statics.EnsureTypesAsync([Ibis], CancellationToken.None);
         var mass = rig.Statics.Type(Ibis)!.Attributes[JumpDriveRules.MassAttribute];
         var expectedFuel = (long)Math.Ceiling(Math.Round(1 * mass * 1.5e-9 * 3_000, 6));
+        Events.Of(session);
         rig.Sim.Heard.Clear();
         bool? competingDebit = null;
         rig.Sim.BridgeJumpHandler = async (_, cancellationToken) =>
@@ -380,6 +451,11 @@ public class CynoJumpHostTests
         var passage = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.BridgeJump);
         Assert.Equal(new double[] { ship, Field, Destination }, passage.Args.ToArray());
         Assert.Equal(50_000 - expectedFuel, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        var fuelChanged = Assert.Single(Events.Of(session), entry => entry.Name == "OnItemChange");
+        var fuelRow = Assert.IsType<PyPackedRow>(fuelChanged.Args[0]).Fields().ToDictionary();
+        Assert.Equal(50_000 - expectedFuel, Events.Number(fuelRow["quantity"]));
+        Assert.Contains(Assert.IsType<PyDict>(fuelChanged.Args[1]).Entries,
+            pair => pair.Key == new PyInt(9) && Events.Number(pair.Value) == 50_000);
 
         var state = await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(passengerCharacter.CharacterId);
         Assert.Equal((rig.Now + 20 * Minute, rig.Now + 2 * Minute), (state.FatigueUntilMs, state.CooldownUntilMs));
@@ -473,6 +549,27 @@ public class CynoJumpHostTests
     }
 
     [PgFact]
+    public async Task A_titan_with_jump_portal_generation_five_can_open_its_bridge_with_250_strontium()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, _) = await JumperAsync(rig, fuel: 0, hull: Avatar, generator: PortalGenerator, strontium: 250);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
+                [new(JumpDriveRules.JumpPortalGenerationSkill, 5, 0)]);
+            await transaction.CommitAsync();
+        }
+        await FleetOfAsync(rig, character.CharacterId);
+        await LightAsync(rig, Field, character.CharacterId, ship);
+
+        await Bridges(rig).OpenAsync(session, Field, Destination, CancellationToken.None);
+
+        Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.OpenBridge);
+        Assert.Equal(0, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, 16_275));
+    }
+
+    [PgFact]
     public async Task A_jump_portal_generator_must_be_online_before_the_ship_can_open_a_bridge()
     {
         await using var rig = await Rig.CreateAsync();
@@ -518,8 +615,10 @@ public class CynoJumpHostTests
         Assert.Equal(500, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, 16_275));
     }
 
-    [PgFact]
-    public async Task A_simulation_refusal_of_a_bridge_passage_restores_fuel_and_fatigue()
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_expired_bridge_target_or_a_simulation_refusal_leaves_fuel_and_fatigue_intact(bool expiredTarget)
     {
         await using var rig = await Rig.CreateAsync();
         var (session, character, ship, _) = await JumperAsync(rig, fuel: 50_000, hull: Avatar, fuelType: Helium, generator: PortalGenerator, strontium: 500);
@@ -531,9 +630,16 @@ public class CynoJumpHostTests
         var squad = await rig.FleetStore.CreateSquadAsync(fleet, character.CharacterId, wing);
         Assert.True(await rig.FleetStore.InviteAsync(fleet, character.CharacterId, passenger.CharacterId, wing, squad, Eve.Services.Space.FleetStore.Member));
         Assert.NotNull(await rig.FleetStore.JoinAsync(fleet, passenger.CharacterId));
-        var bridges = Bridges(rig);
+        var bridges = Bridges(rig, id => id == character.CharacterId ? session : null);
         await bridges.OpenAsync(session, Field, Destination, CancellationToken.None);
+        if (expiredTarget)
+        {
+            var field = (await rig.Deployed.GetAsync(Field))!;
+            await rig.Deployed.SaveAsync(field with { ExpiresAtMs = rig.Now });
+        }
         rig.Sim.CynoJumpAnswer = new CommandReply(false, 0, "WARP_DISRUPTED_BY_BUBBLE");
+        rig.Sim.Heard.Clear();
+        Events.Of(session);
 
         await Assert.ThrowsAnyAsync<MachoWrappedException>(() => bridges.JumpThroughAsync(passengerSession, ship, Field, Destination, passengerOid, CancellationToken.None));
 
@@ -541,6 +647,21 @@ public class CynoJumpHostTests
         Assert.Equal(JumpFatigueState.None, await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(passenger.CharacterId));
         Assert.DoesNotContain(Events.Of(passengerSession), timer => timer.Name == "OnJumpTimersUpdated");
         Assert.Single(bridges.Open);
+        var fuelChanges = Events.Of(session).Where(entry => entry.Name == "OnItemChange").ToArray();
+        if (expiredTarget)
+        {
+            Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.BridgeJump);
+            Assert.Empty(fuelChanges);
+        }
+        else
+        {
+            Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.BridgeJump);
+            Assert.Equal(2, fuelChanges.Length);
+            var debit = Assert.IsType<PyPackedRow>(fuelChanges[0].Args[0]).Fields().ToDictionary();
+            var refund = Assert.IsType<PyPackedRow>(fuelChanges[1].Args[0]).Fields().ToDictionary();
+            Assert.Equal(ship, Events.Number(refund["locationID"]));
+            Assert.Equal(50_000, Events.Number(debit["quantity"]) + Events.Number(refund["quantity"]));
+        }
     }
 
     [PgFact]
@@ -701,6 +822,69 @@ public class CynoJumpHostTests
         var gone = Events.Of(session).Last(e => e.Name == "OnFleetJumpBeaconModuleChange");
         Assert.True(gone.Args[4] is PyBool { Value: false }, "gone");
         Assert.Equal(Field, Events.Number(gone.Args[2]));
+    }
+
+    [PgFact]
+    public async Task An_old_module_cyno_expiry_keeps_the_new_field_in_the_fleet_menu()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, _) = await JumperAsync(rig, fuel: 0);
+        await FleetOfAsync(rig, character.CharacterId);
+        var drive = Drive(rig, id => id == character.CharacterId ? session : null);
+        rig.Containers.FieldAnnounced = drive.AnnounceFieldAsync;
+        await LightAsync(rig, OtherField, character.CharacterId, ship, JumpDriveRules.CovertFieldType);
+        await drive.AnnounceFieldAsync((await rig.Deployed.GetAsync(OtherField))!, true);
+        rig.Now += Minute;
+        await LightAsync(rig, Field, character.CharacterId, ship, JumpDriveRules.CovertFieldType);
+        await drive.AnnounceFieldAsync((await rig.Deployed.GetAsync(Field))!, true);
+        Events.Of(session);
+
+        rig.Now += 9 * Minute + 1;
+        await rig.Containers.SweepAsync();
+
+        var module = Assert.Single(Events.Of(session), entry => entry.Name == "OnFleetJumpBeaconModuleChange");
+        Assert.Equal(Field, Events.Number(module.Args[2]));
+        Assert.Equal(PyBool.True, module.Args[4]);
+    }
+
+    [PgFact]
+    public async Task Fleet_initialization_replays_live_fields_and_bridges_for_a_late_joiner()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, _) = await JumperAsync(rig, fuel: 0, hull: Avatar, generator: PortalGenerator, strontium: 500);
+        await FleetOfAsync(rig, character.CharacterId);
+        var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(character.CharacterId))!.Value;
+        await LightAsync(rig, Field, character.CharacterId, ship);
+        await BeaconAsync(rig, OtherField, character.CharacterId, ship, 57_319, anchored: true);
+        var bridge = Bridges(rig);
+        await bridge.OpenAsync(session, Field, Destination, CancellationToken.None);
+        var (lateSession, lateCharacter, _, _) = await JumperAsync(rig, fuel: 0, account: 2, name: "Fleetmate", sessionId: 2);
+        await JoinFleetAsync(rig, fleet, character.CharacterId, lateCharacter.CharacterId);
+        var drive = Drive(rig);
+        var service = new FleetObjectService(rig.FleetStore, () => rig.Now)
+        {
+            ReplayTravelStateAsync = async (recipient, state, token) =>
+            {
+                await drive.ReplayFleetFieldsAsync(recipient, state, token);
+                bridge.ReplayFleetBridges(recipient, state.FleetId);
+            },
+        };
+        var binding = Assert.IsType<PyTuple>(await service.MachoBindObject(new ServiceCall
+        {
+            Method = "MachoBindObject", Args = [new PyLong(fleet), PyNone.Instance], Session = lateSession,
+        }));
+        var oid = Rig.OidOf(binding.Items[0]);
+        Events.Of(lateSession);
+
+        Assert.NotSame(PyNone.Instance, await service.GetInitState(new ServiceCall
+        {
+            Method = "GetInitState", Args = [], Session = lateSession, BoundObjectId = oid,
+        }));
+
+        Assert.Equal(new[]
+        {
+            "OnBridgeModeChange", "OnFleetJumpBeaconDeployableChange", "OnFleetJumpBeaconModuleChange",
+        }, Events.Of(lateSession).Select(entry => entry.Name).Order(StringComparer.Ordinal));
     }
 
     [PgFact]

@@ -78,6 +78,12 @@ public class JumpDriveRulesTests
     }
 
     [Fact]
+    public void Fuel_uses_the_effective_dogma_rate_for_the_rhea_without_another_skill_multiplier()
+    {
+        Assert.Equal(2_258, JumpDriveRules.FuelQuantity(0.903259, 2_500));
+    }
+
+    [Fact]
     public void The_wiki_carrier_example_gives_the_cooldowns_and_the_fatigue_it_states()
     {
         // first jump, five light years: a cooldown of six minutes and fatigue of an hour

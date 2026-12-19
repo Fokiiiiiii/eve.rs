@@ -84,6 +84,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public bool ProtectionEnded;
         public long LastHackingReachCheckAt;
         public bool InspectContrabandOnJumpArrival;
+        public long PendingStructureJump;
         public bool CynoJumpPending;
         public bool CynoArrival;
         public long TetherDelayUntilMs;
@@ -1095,12 +1096,13 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     // ── undocking ────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Tells the client who is queued to jump into a system: the pilots that jumped there in the last three minutes, this one included. The
+    /// Tells the client who is queued to jump into a system, including this pilot. The
     /// queue is the host's, not the simulation's (it is made of characters).
     /// </summary>
-    private void SendJumpQueueUpdate(ClientSession session, long characterId, int destination)
+    private void SendJumpQueueUpdate(ClientSession session, long characterId, int destination, long spoolMs = 0)
     {
         var nowMs = _nowUnixMs();
+        var timeoutSeconds = JumpQueueTimeoutSeconds + (int)Math.Ceiling(spoolMs / 1000.0);
         var queue = _queues.GetOrAdd(destination, _ => new());
         foreach (var (queued, entry) in queue.ToArray())
         {
@@ -1109,7 +1111,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 queue.TryRemove(queued, out _);
             }
         }
-        queue[characterId] = (FileTimeNow(), nowMs + JumpQueueTimeoutSeconds * 1000L);
+        queue[characterId] = (FileTimeNow(), nowMs + timeoutSeconds * 1000L);
         var entries = queue.ToArray().OrderBy(e => e.Value.FileTime).ThenBy(e => e.Key).ToArray();
         session.SendNotification(
             "OnJumpQueueUpdate", "clientID",
@@ -1117,7 +1119,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             new PyInt(JumpQueueSpace),
             Py.Tuple([.. entries.Select(e => InventoryWire.Id(e.Key))]),
             new PyDict([.. entries.Select(e => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(e.Key), new PyLong(e.Value.FileTime)))]),
-            new PyInt(JumpQueueTimeoutSeconds));
+            new PyInt(timeoutSeconds));
     }
 
     /// <summary>The message the client shows when it gives an order to a ship that is in warp.</summary>
@@ -1590,6 +1592,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 case SimRefused { Command: SimCommands.Stop, Reason: "IN_WARP" } inWarp when _pilots.TryGetValue(inWarp.SessionId, out var warping):
                     _warping[inWarp.SessionId] = 0;
                     TellShipInWarp(warping.Session);
+                    break;
+                case SimRefused { Command: SimCommands.Jump, Reason: "DESTINATION_UNAVAILABLE" } failedJump
+                    when _pilots.TryGetValue(failedJump.SessionId, out var failedPilot):
+                    Interlocked.Exchange(ref failedPilot.PendingStructureJump, 0);
+                    _log?.Invoke($"the simulation refused arrival of session {failedJump.SessionId}: {failedJump.Reason}");
                     break;
                 case SimRefused refused:
                     _log?.Invoke($"the simulation refused command {refused.Command} of session {refused.SessionId}: {refused.Reason}");

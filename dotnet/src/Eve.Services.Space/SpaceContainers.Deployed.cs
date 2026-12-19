@@ -44,9 +44,10 @@ public sealed partial class SpaceContainers
         }
         try
         {
+            var now = _nowUnixMs();
             var record = new DeployedRecord(
                 lit.DeployableId, CynoFieldKind, lit.SolarSystemId, lit.Name, lit.TypeId, lit.GroupId, [.. lit.Position], lit.Radius, lit.OwnerId, lit.CorporationId,
-                lit.AllianceId, lit.ShipId, _nowUnixMs() + (long)lit.LifetimeMs);
+                lit.AllianceId, lit.ShipId, now + (long)lit.LifetimeMs, ActivateAtMs: now);
             await _deployed.SaveAsync(record);
             await AnnounceFieldAsync(record, true);
         }

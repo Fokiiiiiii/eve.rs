@@ -182,9 +182,11 @@ public sealed class JumpCloneServiceTests
     {
         var store = new SettlingStore { TargetKind = "ship" };
         var sink = new Sink();
+        var captainSink = new Sink();
         var space = new CloneSpace
         {
             ShipDestination = new ShipCloneDestination(200, 300, [0, 0, 0], [1, 0, 0], 100),
+            Captain = new ClientSession(captainSink) { CharacterId = 43 },
         };
         var service = new JumpCloneService(() => 1_700_000_000_000, store, new JumpCloneSpaceLink { Space = space });
         var session = new ClientSession(sink) { SessionId = 1, CharacterId = 42 };
@@ -199,6 +201,9 @@ public sealed class JumpCloneServiceTests
 
         Assert.Same(PyNone.Instance, result);
         Assert.True(store.JumpCommitted);
+        var captainNotice = Assert.Single(Notifications(captainSink));
+        Assert.Equal("OnShipJumpCloneCacheInvalidated", captainNotice.Name);
+        Assert.Equal(new PyValue[] { new PyLong(200), new PyLong(42) }, captainNotice.Args);
         var notifications = Notifications(sink);
         var transition = Assert.Single(notifications, notification => notification.Name == "OnJumpCloneTransitionCompleted");
         Assert.Empty(transition.Args);
@@ -257,11 +262,12 @@ public sealed class JumpCloneServiceTests
     {
         public decimal Fee { get; set; } = 1250m;
         public ShipCloneDestination? ShipDestination { get; init; }
+        public ClientSession? Captain { get; init; }
 
         public ValueTask<ShipCloneBay?> ActiveShipAsync(ClientSession session, CancellationToken cancellationToken) => ValueTask.FromResult<ShipCloneBay?>(null);
         public ValueTask<double?> DistanceAsync(ClientSession first, long firstShipId, ClientSession second, long secondShipId, CancellationToken cancellationToken) => ValueTask.FromResult<double?>(null);
         public ClientSession? SessionOf(long characterId) => null;
-        public ClientSession? PilotOf(long shipId) => null;
+        public ClientSession? PilotOf(long shipId) => ShipDestination?.ShipId == shipId ? Captain : null;
         public ValueTask<StructureCloneBay?> StructureBayAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
             ValueTask.FromResult<StructureCloneBay?>(new StructureCloneBay(structureId, 99, Fee));
         public ValueTask<ShipCloneDestination?> ShipDestinationAsync(long shipId, CancellationToken cancellationToken) =>

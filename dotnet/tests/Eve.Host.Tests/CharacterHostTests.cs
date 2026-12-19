@@ -828,6 +828,24 @@ public sealed partial class CharacterHostTests
     }
 
     [PgFact]
+    public async Task An_owned_implant_can_be_plugged_in_from_a_local_hangar_container()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        await rig.SetSkillLevelAsync(character, 3411, 1);
+        var can = await GiveItemAsync(rig, character, CharacterShips.CargoContainerTypeId, rig.Station, ItemFlags.Hangar, singleton: true);
+        var implant = await GiveItemAsync(rig, character, 9941, can, CharacterShips.ContainerFlag, singleton: true);
+        var session = new ClientSession { CharacterId = character };
+        var dogma = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("dogmaIM"));
+
+        session.Set("stationid", new PyInt(rig.Station + 1));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => CallAsync(dogma, "InjectImplant", session, new PyLong(implant)));
+        session.Set("stationid", new PyInt(rig.Station));
+        Assert.IsType<PyNone>(await CallAsync(dogma, "InjectImplant", session, new PyLong(implant)));
+        Assert.Equal([9941], await BodyImplantTypesAsync(rig, character));
+    }
+
+    [PgFact]
     public async Task Plugging_in_and_destroying_one_implant_preserves_the_rest_of_the_stack()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

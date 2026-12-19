@@ -360,9 +360,10 @@ public sealed partial class CharacterShips
         int rookieShipTypeId,
         HomePlace home,
         long expectedHomeStationId,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default,
+        Func<NpgsqlConnection, NpgsqlTransaction, PodDeath, CancellationToken, Task>? inTransaction = null) =>
         DestroyCapsuleCoreAsync(characterId, capsuleId, rookieShipTypeId, home, cancellationToken,
-            dockedLocationId: dockedLocationId, expectedHomeStationId: expectedHomeStationId);
+            dockedLocationId: dockedLocationId, expectedHomeStationId: expectedHomeStationId, inTransaction: inTransaction);
 
     private async Task<PodDeath?> DestroyCapsuleCoreAsync(
         long characterId,

@@ -95,7 +95,7 @@ public sealed class SkillBoosterLapse(
         await skillStore.LockActiveSkillBoostersAsync(connection, transaction, characterId, cancellationToken);
         var active = await skillStore.ActiveSkillBoostersAsync(connection, transaction, characterId, nowFileTime, cancellationToken);
         await dogma.EnsureTypesAsync(active.Select(booster => booster.BoosterTypeId).ToArray(), cancellationToken);
-        var normal = active.Where(booster => !SkillHandlerService.IsCerebralAccelerator(dogma.Type(booster.BoosterTypeId))).ToList();
+        var normal = active.Where(booster => !SurvivesCloneJump(dogma.Type(booster.BoosterTypeId))).ToList();
         foreach (var booster in normal)
         {
             var item = await items.LockAndGetAsync(connection, transaction, booster.ItemId, cancellationToken);
@@ -105,6 +105,9 @@ public sealed class SkillBoosterLapse(
         }
         return normal.Count > 0;
     }
+
+    internal static bool SurvivesCloneJump(Eve.Dogma.TypeDef? type) =>
+        SkillHandlerService.IsCerebralAccelerator(type) || type?.Attributes.GetValueOrDefault(1916) > 0;
 
     /// <summary>After the commit of <see cref="EndNormalBoostersAsync"/>: the running skill is rebased at the rate it has now, and an online pilot is told.</summary>
     public async Task AnnounceEndedAsync(long characterId, CancellationToken cancellationToken)

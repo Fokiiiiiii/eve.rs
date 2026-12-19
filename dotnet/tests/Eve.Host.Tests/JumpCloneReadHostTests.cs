@@ -1,14 +1,36 @@
+using Eve.Characters;
+using Eve.Dogma;
 using Eve.Host;
+using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
 using Eve.Services.Space;
+using Eve.Ships;
 
 namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [Fact]
+    public void Clone_bay_capacity_uses_the_piloted_ship_attribute_and_truncates_like_the_client()
+    {
+        const long characterId = 101, shipId = 102;
+        const int shipType = 103, capacityAttribute = 979;
+        var hull = new TypeDef(shipType, 1, 6, new Dictionary<int, double> { [capacityAttribute] = 6 }, []);
+        var statics = new DogmaStatic([], [], [hull]);
+        var character = new Character(characterId, 1, "", 0, 1, 1, 1, 1, 1373, 1, null, null,
+            600_001, 600_001, 30_000_001, 20_000_001, 10_000_001, shipId, DateTimeOffset.UnixEpoch, null, null);
+        var ship = new Item(shipId, shipType, characterId, 600_001, ItemFlags.Hangar, 1, true, null);
+        var world = new DogmaWorld(statics, characterId, shipId);
+        world.Add(new DogmaItem(shipId, shipType, characterId, 600_001));
+        world.SetValue(shipId, capacityAttribute, 10.5);
+        var snapshot = new ShipSnapshot { Character = character, Ship = ship, Fitted = [], Skills = [], World = world };
+
+        Assert.Equal(10, HostJumpCloneSpace.CloneBayOf(snapshot, hull).Capacity);
+    }
+
     [Theory]
     [InlineData(10500, 10000)]
     [InlineData(10501, 10001)]

@@ -152,7 +152,8 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
     private async Task SendSkillChangesAsync(ClientSession session, long characterId, IReadOnlyList<CharacterSkill> before,
         IReadOnlyDictionary<int, int>? grantsBefore, CancellationToken cancellationToken, bool trainingAlreadySettled)
     {
-        var (snapshot, changes) = await ships.LoadSkillChangesAsync(characterId, before, grantsBefore, cancellationToken, trainingAlreadySettled);
+        var (snapshot, changes, cloneJumpCooldownChanged) =
+            await ships.LoadSkillChangesAsync(characterId, before, grantsBefore, cancellationToken, trainingAlreadySettled);
         if (snapshot is null)
         {
             return;
@@ -167,5 +168,7 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
                 new PyList([.. changes.Select(c => ShipNotifications.AttributeChange(characterId, c.ItemId, c.AttributeId, fileTime, c.Old, c.New))]));
         }
         SendCharacter(session, snapshot, fileTime, NextBrainVersion(characterId));
+        if (cloneJumpCooldownChanged)
+            session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
     }
 }

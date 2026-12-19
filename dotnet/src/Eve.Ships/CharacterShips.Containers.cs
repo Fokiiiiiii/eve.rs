@@ -177,7 +177,9 @@ public sealed partial class CharacterShips
         return moved;
     }
 
-    public bool IsCargoContainerType(TypeDef type)
+    public bool IsCargoContainerType(TypeDef type) => IsCargoContainerType(statics, type);
+
+    internal static bool IsCargoContainerType(DogmaStatic statics, TypeDef type)
     {
         if (type.TypeId == CargoContainerTypeId) return true;
         var capacityAttribute = statics.AttributeId("capacity");

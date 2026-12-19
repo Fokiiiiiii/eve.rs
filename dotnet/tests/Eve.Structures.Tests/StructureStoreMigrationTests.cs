@@ -6,6 +6,24 @@ namespace Eve.Structures.Tests;
 public sealed class StructureStoreMigrationTests
 {
     [PgFact]
+    public async Task Home_station_lookup_returns_only_requested_deployed_structures()
+    {
+        await using var rig = await Rig.Create();
+        await using (var command = rig.Source.CreateCommand($"""
+            INSERT INTO {rig.Store.Schema}.structures (structure_id, type_id, solar_system_id, name, destroyed_ms)
+            VALUES (100, 35832, 30000001, 'First', 0), (101, 35832, 30000001, 'Second', 0),
+                   (102, 35832, 30000001, 'Destroyed', 1), (103, 35832, 30000001, 'Unrequested', 0)
+            """))
+            await command.ExecuteNonQueryAsync();
+
+        var rows = await rig.Store.ReadHomeStationRowsAsync([100, 101, 102, 104]);
+        Assert.Equal(new long[] { 100, 101 }, rows.Keys.Order());
+        Assert.Equal("First", rows[100]["itemName"]!.GetValue<string>());
+        Assert.Equal("Second", rows[101]["itemName"]!.GetValue<string>());
+        Assert.Empty(await rig.Store.ReadHomeStationRowsAsync([]));
+    }
+
+    [PgFact]
     public async Task Abandonment_migration_preserves_existing_low_power_deadlines()
     {
         const long lowPowerSince = 1_700_000_000_000;

@@ -97,6 +97,9 @@ public interface IJumpCloneSpace
     /// <summary>The pilot's active ship and its clone bay; null when the pilot has no active ship.</summary>
     ValueTask<ShipCloneBay?> ActiveShipAsync(ClientSession session, CancellationToken cancellationToken);
 
+    async ValueTask<long?> ActiveShipIdAsync(ClientSession session, CancellationToken cancellationToken) =>
+        (await ActiveShipAsync(session, cancellationToken))?.ShipId;
+
     /// <summary>The surface distance in metres of two ships that are both in space in one solar system; null otherwise.</summary>
     ValueTask<double?> DistanceAsync(ClientSession first, long firstShipId, ClientSession second, long secondShipId, CancellationToken cancellationToken);
 
@@ -363,7 +366,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             throw MachoErrors.ThrowUserError("InviteClone1");
         if (space.SessionOf(target) is not { } targetSession)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Clone install target unavailable")));
-        var targetShip = await space.ActiveShipAsync(targetSession, call.Cancellation);
+        var targetShip = await space.ActiveShipIdAsync(targetSession, call.Cancellation);
         if (!await InCloneRange(space, call.Session, ship, targetSession, targetShip, call.Cancellation))
             throw MachoErrors.ThrowUserError("InviteClone2");
 
@@ -385,33 +388,41 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         var space = Space();
         var offeringSession = space.SessionOf(offer.OfferingCharacterId);
         var offeringShip = offeringSession is null ? null : await space.ActiveShipAsync(offeringSession, call.Cancellation);
-        var targetShip = await space.ActiveShipAsync(call.Session, call.Cancellation);
+        var targetShip = await space.ActiveShipIdAsync(call.Session, call.Cancellation);
         if (offeringSession is null || offeringShip is null || offeringShip.ShipId != offer.ShipId
             || !await InCloneRange(space, offeringSession, offeringShip, call.Session, targetShip, call.Cancellation))
         {
-            if (_offers.TryRemove(new KeyValuePair<long, ShipCloneOffer>(target, offer)))
-                offeringSession?.SendNotification("OnShipJumpCloneInstallationCanceled", "clientID",
-                    OfferPayload(offer.OfferingCharacterId, target, offer.ShipId));
+            CancelFailedAcceptance(offer, offeringSession);
             throw MachoErrors.ThrowUserError("InviteClone2");
         }
 
         var snapshot = await Snapshot(call);
         if (snapshot.Clones.Count(clone => clone.LocationKind == "ship" && clone.LocationId == offer.ShipId) >= offeringShip.Capacity)
+        {
+            CancelFailedAcceptance(offer, offeringSession);
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Clone bay is full")));
+        }
         if (snapshot.Clones.Count >= await Store().CloneLimitAsync(target, call.Cancellation))
+        {
+            CancelFailedAcceptance(offer, offeringSession);
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("UI/Medical/JumpCloneSkillReqNotMet")));
+        }
 
         var install = new JumpCloneInstall(offer.ShipId, "ship", JumpCloneInstallFee, 0, offer.OfferingCharacterId, offeringShip.Capacity);
         try
         {
             if (await Store().InstallAsync(target, install, call.Cancellation) is null)
+            {
+                CancelFailedAcceptance(offer, offeringSession);
                 throw await NotEnoughMoney(target, install.Fee, call.Cancellation);
+            }
         }
         catch (JumpCloneInstallRefusedException refused)
         {
+            CancelFailedAcceptance(offer, offeringSession);
             throw InstallRefusal(refused);
         }
-        _offers.TryRemove(target, out _);
+        _offers.TryRemove(new KeyValuePair<long, ShipCloneOffer>(target, offer));
 
         // the reference's order: the pilot, then the offering pilot, then the clone caches
         var payload = OfferPayload(offer.OfferingCharacterId, target, offer.ShipId);
@@ -420,6 +431,13 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         Invalidate(call.Session, offer.ShipId, target);
         InvalidateShip(offeringSession, offer.ShipId, target);
         return PyNone.Instance;
+    }
+
+    private void CancelFailedAcceptance(ShipCloneOffer offer, ClientSession? offeringSession)
+    {
+        if (_offers.TryRemove(new KeyValuePair<long, ShipCloneOffer>(offer.TargetCharacterId, offer)))
+            offeringSession?.SendNotification("OnShipJumpCloneInstallationCanceled", "clientID",
+                OfferPayload(offer.OfferingCharacterId, offer.TargetCharacterId, offer.ShipId));
     }
 
     /// <summary>
@@ -523,6 +541,8 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             Invalidate(call.Session, current, characterId);
             if (target.LocationId != current)
                 Invalidate(call.Session, target.LocationId, characterId);
+            if (Space().PilotOf(target.LocationId) is { } captain && !ReferenceEquals(captain, call.Session))
+                InvalidateShip(captain, target.LocationId, characterId);
             await TellImplantsChangedAsync(call.Session, characterId, shipJump?.LearningUpdate);
             call.Session.SendNotification("OnJumpCloneTransitionCompleted", "clientID");
             return PyNone.Instance;
@@ -647,11 +667,11 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         spaceLink?.Space is { } space ? await space.StructureBayAsync(characterId, structureId, cancellationToken) : null;
 
 
-    private static async ValueTask<bool> InCloneRange(IJumpCloneSpace space, ClientSession offering, ShipCloneBay ship, ClientSession target, ShipCloneBay? targetShip, CancellationToken cancellationToken)
+    private static async ValueTask<bool> InCloneRange(IJumpCloneSpace space, ClientSession offering, ShipCloneBay ship, ClientSession target, long? targetShip, CancellationToken cancellationToken)
     {
         if (ship.MaxOperationalDistance <= 0 || targetShip is null)
             return false;
-        return await space.DistanceAsync(offering, ship.ShipId, target, targetShip.ShipId, cancellationToken) is { } distance
+        return await space.DistanceAsync(offering, ship.ShipId, target, targetShip.Value, cancellationToken) is { } distance
             && distance <= ship.MaxOperationalDistance;
     }
 

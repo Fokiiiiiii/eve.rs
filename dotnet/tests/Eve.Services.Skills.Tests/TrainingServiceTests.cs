@@ -6,6 +6,16 @@ namespace Eve.Services.Skills.Tests;
 
 public class TrainingServiceTests
 {
+    [Theory]
+    [InlineData(12, 1, true)]
+    [InlineData(12, 0, false)]
+    [InlineData(10, 0, true)]
+    public void Clone_jump_preserves_following_boosters_and_cerebral_accelerators(int slot, int follows, bool stays)
+    {
+        var type = new Eve.Dogma.TypeDef(1, 1, 20, new Dictionary<int, double> { [1087] = slot, [1916] = follows }, []);
+        Assert.Equal(stays, SkillBoosterLapse.SurvivesCloneJump(type));
+    }
+
     private const long Character = 140_000_038;
     private static readonly TimeSpan Minute = TimeSpan.FromMinutes(1);
 

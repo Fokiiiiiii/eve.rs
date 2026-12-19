@@ -138,6 +138,7 @@ public sealed class JumpCloneShipInstallTests
         var (offering, target) = full.Pilots();
         await full.Call(offering, "OfferShipCloneInstallation", new PyLong(Target));
         Assert.Equal("Clone bay is full", Notify(await Assert.ThrowsAsync<MachoWrappedException>(() => full.Call(target, "AcceptShipCloneInstallation"))));
+        AssertCanceled(full);
 
         var broke = new Rig();
         broke.Store.Balance = 1000m;
@@ -146,6 +147,32 @@ public sealed class JumpCloneShipInstallTests
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => broke.Call(brokeTarget, "AcceptShipCloneInstallation"));
         Assert.Equal("NotEnoughMoney", refused.Error.UserErrorMessage);
         Assert.Empty(broke.Store.Installs);
+        AssertCanceled(broke);
+
+        var limited = new Rig();
+        var (limitedOffering, limitedTarget) = limited.Pilots();
+        await limited.Store.InstallAsync(Target, new JumpCloneInstall(4001, "station", 0), default);
+        await limited.Store.InstallAsync(Target, new JumpCloneInstall(4002, "station", 0), default);
+        await limited.Call(limitedOffering, "OfferShipCloneInstallation", new PyLong(Target));
+        Assert.Equal("UI/Medical/JumpCloneSkillReqNotMet",
+            Notify(await Assert.ThrowsAsync<MachoWrappedException>(() => limited.Call(limitedTarget, "AcceptShipCloneInstallation"))));
+        AssertCanceled(limited);
+
+        var filledDuringAcceptance = new Rig();
+        var (storeOffering, storeTarget) = filledDuringAcceptance.Pilots();
+        filledDuringAcceptance.Store.InstallRefusal = "SHIP_CAPACITY";
+        await filledDuringAcceptance.Call(storeOffering, "OfferShipCloneInstallation", new PyLong(Target));
+        Assert.Equal("Clone bay is full", Notify(await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            filledDuringAcceptance.Call(storeTarget, "AcceptShipCloneInstallation"))));
+        AssertCanceled(filledDuringAcceptance);
+
+        static void AssertCanceled(Rig rig)
+        {
+            var canceled = Assert.Single(Notifications(rig.OfferingSink));
+            Assert.Equal("OnShipJumpCloneInstallationCanceled", canceled.Name);
+            Assert.Equal(new long[] { Offering, Target, Ship, 0 }, Payload(canceled.Args));
+            Assert.Equal("OnShipJumpCloneInstallationOffered", Assert.Single(Notifications(rig.TargetSink)).Name);
+        }
     }
 
     [Fact]
@@ -272,6 +299,7 @@ public sealed class JumpCloneShipInstallTests
         public bool HasStationCloneFacility(long stationId) => stationId == 4001;
 
         public decimal Balance { get; set; } = 5_000_000m;
+        public string? InstallRefusal { get; set; }
         public List<Settled> Installs { get; } = [];
         private long _nextId = 140000000001;
 
@@ -308,6 +336,8 @@ public sealed class JumpCloneShipInstallTests
 
         public ValueTask<JumpCloneRecord?> InstallAsync(long characterId, JumpCloneInstall install, CancellationToken cancellationToken)
         {
+            if (InstallRefusal is { } reason)
+                throw new JumpCloneInstallRefusedException(reason);
             if (Balance < install.Fee)
                 return ValueTask.FromResult<JumpCloneRecord?>(null);
             Installs.Add(new Settled(_nextId, characterId, install));

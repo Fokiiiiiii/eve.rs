@@ -16,12 +16,15 @@ public sealed class PilotAugmentationRpc(
     PilotImplants implants,
     Func<long, long, long?, long?, long?, CancellationToken, Task<(IReadOnlyList<ItemChanged> Changes, TrainingUpdate? Training)>> useBooster,
     TrainingAnnouncer announcer,
-    DogmaStatic statics)
+    DogmaStatic statics,
+    Func<ClientSession, CancellationToken, Task>? refreshSpaceShip = null)
 {
     public async Task InjectImplantAsync(ClientSession session, long characterId, long itemId, CancellationToken cancellationToken)
     {
         var outcome = await implants.InjectAsync(characterId, itemId, session.DockedLocationId, session.GetInt("shipid"), cancellationToken);
         Refuse(outcome.Error);
+        if (refreshSpaceShip is not null && session.DockedLocationId is null)
+            await refreshSpaceShip(session, cancellationToken);
         if (outcome.Before is { } before && outcome.After is { } after)
         {
             var split = before.Id != after.Id;
@@ -40,6 +43,8 @@ public sealed class PilotAugmentationRpc(
     {
         var outcome = await implants.DestroyAsync(characterId, itemId, cancellationToken);
         Refuse(outcome.Error);
+        if (refreshSpaceShip is not null && session.DockedLocationId is null)
+            await refreshSpaceShip(session, cancellationToken);
         TellImplantsChanged(session);
         await announcer.AnnounceLearningChangedAsync(characterId, outcome.Training);
     }

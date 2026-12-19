@@ -80,6 +80,9 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         }
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (install.LocationKind == "structure" &&
+            !await LockCloneStructureAsync(connection, transaction, install.LocationId, cancellationToken))
+            throw new JumpCloneInstallRefusedException("STATION_CLONE_FACILITY_UNAVAILABLE");
         if (await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken) is null)
             throw new JumpCloneInstallRefusedException("CHARACTER_NOT_FOUND");
 
@@ -168,6 +171,19 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         }
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var requestedTarget = await clones.FindAsync(connection, transaction, characterId, targetCloneId, cancellationToken);
+        if (requestedTarget is null)
+            return new CloneJumpResult("CLONE_NOT_FOUND");
+        // Structure removal owns this row lock and deletes its clones in the same transaction.
+        var structureIds = new[]
+        {
+            originLocationKind == "structure" ? originLocationId : 0,
+            requestedTarget.LocationKind == "structure" ? requestedTarget.LocationId : 0,
+        };
+        foreach (var structureId in structureIds.Where(id => id > 0).Distinct().Order())
+            if (!await LockCloneStructureAsync(connection, transaction, structureId, cancellationToken))
+                return new CloneJumpResult("CLONE_NOT_FOUND");
+
         // Use the same lock order as ship and implant changes before locking the character and capsule rows.
         await using (var lockCommand = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction) { Parameters = { new() { Value = characterId } } })
             await lockCommand.ExecuteNonQueryAsync(cancellationToken);
@@ -188,8 +204,7 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
 
         // A ship clone can be activated only while its physical ship is still in the destination system. Keep the item row locked
         // until settlement commits, so a concurrent ship relocation cannot make the client arrive at a stale destination.
-        var requestedTarget = await clones.FindAsync(connection, transaction, characterId, targetCloneId, cancellationToken);
-        if (requestedTarget?.LocationKind == "ship")
+        if (requestedTarget.LocationKind == "ship")
         {
             var targetShip = await items.LockAndGetAsync(connection, transaction, requestedTarget.LocationId, cancellationToken);
             if (targetShip is not null)
@@ -333,6 +348,10 @@ internal sealed class HostJumpCloneStore(PgJumpCloneStore clones, NpgsqlDataSour
         await statics.EnsureTypesAsync([typeId], cancellationToken);
         return statics.Type(typeId) is { } type && type.GroupId == CharacterShips.CapsuleGroupId;
     }
+
+    private async Task<bool> LockCloneStructureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken token) =>
+        await structures.GetAsync(connection, transaction, structureId, forUpdate: true, token) is
+            { Snapshot: { DestroyedMs: 0, State: not Eve.Structures.StructureState.Unanchored } };
 
     private bool FollowsJumpClones(Item item) =>
         statics.Type(item.TypeId)?.Attributes.GetValueOrDefault(FollowsJumpClonesAttributeId, 0) > 0;

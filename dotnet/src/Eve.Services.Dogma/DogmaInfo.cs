@@ -121,7 +121,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
         CharacterInfoAttributes.ToDictionary(a => a, a => s.World.Get(s.Character.Id, a));
 
     /// <summary>The character's attributes that make up the first change events: what it can build, then how it learns.</summary>
-    private static readonly int[][] CharacterEventGroups = [[196, 219, 385, 387, 398, 467, 1959, 2662, 2664], [164, 165, 166, 167, 168]];
+    private static readonly int[][] CharacterEventGroups = [[196, 219, 385, 387, 398, 467, 1921, 1959, 2662, 2664], [164, 165, 166, 167, 168]];
 
     /// <summary>
     /// What the client is told about the character's attributes after <c>GetAllInfo</c>: two batches of changes from nothing to the value now

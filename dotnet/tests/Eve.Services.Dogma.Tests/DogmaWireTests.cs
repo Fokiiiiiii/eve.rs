@@ -11,6 +11,26 @@ namespace Eve.Services.Dogma.Tests;
 public class DogmaWireTests
 {
     [Fact]
+    public void Character_attribute_updates_include_the_current_clone_jump_cooldown()
+    {
+        const long characterId = 101, shipId = 102;
+        const int characterType = 1373, cooldownAttribute = 1921;
+        var statics = new DogmaStatic([], [],
+            [new TypeDef(characterType, 1, 1, new Dictionary<int, double> { [cooldownAttribute] = 23 }, [])]);
+        var character = new Character(characterId, 1, "", 0, 1, 1, 1, 1, characterType, 1, null, null,
+            600_001, 600_001, 30_000_001, 20_000_001, 10_000_001, shipId, DateTimeOffset.UnixEpoch, null, null);
+        var ship = new Item(shipId, 601, characterId, 600_001, ItemFlags.Hangar, 1, true, null);
+        var world = new DogmaWorld(statics, characterId, shipId);
+        world.Add(new DogmaItem(characterId, characterType, characterId, 600_001, 0, ItemState.Online));
+        var snapshot = new ShipSnapshot { Character = character, Ship = ship, Fitted = [], Skills = [], World = world };
+
+        var update = Assert.Single(new DogmaInfo(statics).CharacterAttributeEvents(snapshot, 0)
+            .Cast<PyList>().SelectMany(batch => batch.Items).Cast<PyTuple>(),
+            change => change.Items[3] == new PyInt(cooldownAttribute));
+        Assert.Equal(new PyReal(23), update.Items[5]);
+    }
+
+    [Fact]
     public void Courier_package_preserves_volume_in_the_inventory_row()
     {
         var wrap = new Item(1, ItemVolumes.PlasticWrapTypeId, 2, 3, ItemFlags.Hangar, -125_000, true, null);

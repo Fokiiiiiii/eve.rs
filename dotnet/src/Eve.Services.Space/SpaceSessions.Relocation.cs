@@ -292,7 +292,8 @@ public sealed partial class SpaceSessions
         }
 
         await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
-        var spec = SimShips.Of(snapshot, _statics, await SecurityStatusAsync(characterId, cancellationToken));
+        var securityStatus = await SecurityStatusAsync(characterId, cancellationToken);
+        var spec = SimShips.Of(snapshot, _statics, securityStatus);
         if (wasInSpace)
         {
             await CancelShipSelfDestructAsync(pilot!.ShipId, cancellationToken);
@@ -387,6 +388,23 @@ public sealed partial class SpaceSessions
                     }
                     if (settlementRefusal is null)
                     {
+                        // The capsule entered with the departing body's dogma. Replace it before publishing the
+                        // space session, so a command sent after that notification sees the arriving body's attributes.
+                        try
+                        {
+                            var arrived = await _ships.LoadAfterTrainingSettledAsync(characterId, CancellationToken.None);
+                            if (arrived is null || arrived.Ship.Id != moved.Ship.Id)
+                                throw new InvalidOperationException("The committed clone jump capsule could not be loaded.");
+                            await SyncBuffsAsync(arrived.World, arrived.Ship.Id, CancellationToken.None);
+                            _sim.ShipChanged(sessionId, SimShips.Of(arrived, _statics, securityStatus));
+                        }
+                        catch (Exception error)
+                        {
+                            // Settlement committed. Keep its destination in storage and discard the stale simulator pilot.
+                            if (_sim.IsConnected)
+                                _sim.Leave(sessionId, LeaveWhy.Jumped);
+                            throw new InvalidOperationException("The clone jump committed but its destination could not be opened.", error);
+                        }
                         AttachEnteredShip();
                         attachedInHandoff = true;
                     }

@@ -145,6 +145,21 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
         var clones = new PgJumpCloneStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
         var capsule = (await characterStore.GetAsync(character))!.ShipId!.Value;
         var targetClone = await CloneAtAsync(source, character, destination.Id);
+        const int followingType = 64724, normalType = 15457, boosterFlag = 88;
+        var skills = new Eve.Skills.PgSkillStore(source, Schema("EVE_SKILLS_SCHEMA"));
+        var expires = DateTime.UtcNow.AddHours(1).ToFileTimeUtc();
+        long followingItem, normalItem;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            followingItem = await items.CreateAsync(connection, transaction,
+                new NewItem(followingType, character, character, boosterFlag, 1, true));
+            normalItem = await items.CreateAsync(connection, transaction,
+                new NewItem(normalType, character, character, boosterFlag, 1, true));
+            Assert.True(await skills.TryPersistActiveBoosterAsync(connection, transaction, character, followingItem, followingType, expires, []));
+            Assert.True(await skills.TryPersistActiveBoosterAsync(connection, transaction, character, normalItem, normalType, expires, []));
+            await transaction.CommitAsync();
+        }
 
         async Task JumpAsync(ClientSession session, Station from, Station to, long cloneId)
         {
@@ -185,6 +200,10 @@ public sealed class JumpCloneSettlementHostWireTests : IAsyncLifetime
         first.Set("shipid", new PyLong(capsule));
         await JumpAsync(first, origin, destination, targetClone);
         await CheckArrivalAsync(first, destination);
+        var booster = Assert.Single(await skills.SkillBoostersAsync(character));
+        Assert.Equal((followingItem, followingType, expires), (booster.ItemId, booster.BoosterTypeId, booster.ExpiryFileTime));
+        Assert.NotNull(await items.GetAsync(followingItem));
+        Assert.Null(await items.GetAsync(normalItem));
 
         var select = host.Registry.Lookup("charUnboundMgr")!;
         var reentered = new ClientSession(new Sink()) { UserId = 1, SessionId = 912 };

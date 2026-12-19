@@ -244,6 +244,16 @@ internal sealed partial class CharacterServicesComposition
         structureTimers = new Eve.Structures.StructureTimers(structureStore, foundations.Scheduler, foundations.Events, rules,
             completeUnanchor: unanchorDrop.CompleteAsync, completeDestruction: destructionLoot.CompleteAsync,
             moduleStates: structureModuleStates);
+        var installedClones = new PgJumpCloneStore(source, characterSchema);
+        structureTimers.RemoveDependentsAsync = async (connection, transaction, record, token) =>
+        {
+            var structureId = record.Snapshot.StructureId;
+            var removed = await installedClones.DestroyAtStructureAsync(connection, transaction, structureId, token);
+            var destroyerId = record.OwnerCorporationId > 0 ? record.OwnerCorporationId : structureId;
+            foreach (var clone in removed)
+                await PublishCloneLossAsync(connection, transaction,
+                    new CloneLoss(clone.OwnerId, destroyerId, clone.CloneId, clone.ImplantTypeIds, structureId), token);
+        };
         structureTimers.Register();
 
         if (sim is not null && spaceSessions is not null)

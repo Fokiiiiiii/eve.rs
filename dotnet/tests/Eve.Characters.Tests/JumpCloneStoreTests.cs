@@ -80,6 +80,30 @@ public sealed class JumpCloneStoreTests
     }
 
     [PgFact]
+    public async Task Removing_a_structure_deletes_only_its_installed_clones_and_reports_their_implants()
+    {
+        await using var s = await PgSchemas.CreateAsync();
+        var owner = await Insert(s, Pilot(Guid.NewGuid().ToString("N")[..16]));
+        const long structure = 1_000_000_000_001;
+        var removedId = await AddCloneAsync(s, owner, structure, "structure", "", [24242, 33399]);
+        var keptId = await AddCloneAsync(s, owner, structure + 1, "structure", "", []);
+        var store = new PgJumpCloneStore(s.Source, s.CharactersSchema);
+
+        await using (var connection = await s.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var removed = Assert.Single(await store.DestroyAtStructureAsync(connection, transaction, structure));
+            Assert.Equal((owner, removedId), (removed.OwnerId, removed.CloneId));
+            Assert.Equal([24242, 33399], removed.ImplantTypeIds);
+            Assert.Empty(await store.DestroyAtStructureAsync(connection, transaction, structure));
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(keptId, Assert.Single((await store.ReadAsync(owner)).Clones).JumpCloneId);
+        Assert.Equal(0L, await CountImplantsAsync(s, removedId));
+    }
+
+    [PgFact]
     public async Task A_captain_can_remove_only_its_own_ships_passenger_clone()
     {
         await using var s = await PgSchemas.CreateAsync();

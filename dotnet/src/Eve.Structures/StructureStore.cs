@@ -25,10 +25,11 @@ public sealed partial class StructureStore
 {
     public const string DefaultSchema = "structures";
 
-    private const string Columns =
+    private const string StructureColumns =
         "s.structure_id, s.type_id, s.solar_system_id, s.x, s.y, s.z, s.yaw, s.owner_corporation_id, s.alliance_id, s.name, s.bio, s.profile_id, s.state, s.state_started_ms, " +
         "s.state_ends_ms, s.timer_paused_ms, s.upkeep, s.core_installed, s.reinforce_weekday, s.reinforce_hour, s.fight_weekday, s.fight_hour, s.pending_weekday, " +
-        "s.pending_hour, s.pending_effective_ms, s.unanchor_ends_ms, s.low_power_since_ms, s.destroyed_ms, s.doc::text, s.version, " +
+        "s.pending_hour, s.pending_effective_ms, s.unanchor_ends_ms, s.low_power_since_ms, s.destroyed_ms, s.doc::text, s.version, ";
+    private const string Columns = StructureColumns +
         "(SELECT count(*) FROM {schema}.structure_services v WHERE v.structure_id = s.structure_id AND v.state = 1), s.anchoring_ms, s.abandon_at_ms";
 
     /// <summary>Fields of the legacy record that a column of the table carries (EVE.js names); the rest of the record is kept in <c>doc</c>.</summary>
@@ -395,6 +396,26 @@ public sealed partial class StructureStore
             table[record.Snapshot.StructureId.ToString(CultureInfo.InvariantCulture)] = ToLegacy(record, services);
         }
         return table;
+    }
+
+    /// <summary>Reads the requested deployed structures for home station resolution, which uses no service state.</summary>
+    public async Task<IReadOnlyDictionary<long, JsonObject>> ReadHomeStationRowsAsync(long[] structureIds, CancellationToken cancellationToken = default)
+    {
+        var rows = new Dictionary<long, JsonObject>();
+        if (structureIds.Length == 0)
+            return rows;
+        await using var command = _source.CreateCommand(Q(
+            $"SELECT {StructureColumns} 0::bigint, s.anchoring_ms, s.abandon_at_ms " +
+            "FROM {schema}.structures s WHERE s.structure_id = ANY($1) AND s.destroyed_ms = 0"));
+        command.Parameters.AddWithValue(structureIds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var noServices = new Dictionary<int, int>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var record = Read(reader);
+            rows.Add(record.Snapshot.StructureId, ToLegacy(record, noServices));
+        }
+        return rows;
     }
 
     internal static JsonObject ToLegacy(StructureRecord record, IReadOnlyDictionary<int, int> services)

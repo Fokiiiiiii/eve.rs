@@ -55,6 +55,9 @@ public sealed class StructureTimers
     /// <summary>Updates dependents in the same transaction as a service state change.</summary>
     public Func<NpgsqlConnection, NpgsqlTransaction, long, int, bool, long, CancellationToken, Task>? ChangeServiceDependentsAsync { get; set; }
 
+    /// <summary>Removes dependent state in the same transaction as the structure.</summary>
+    public Func<NpgsqlConnection, NpgsqlTransaction, StructureRecord, CancellationToken, Task>? RemoveDependentsAsync { get; set; }
+
     public StructureTimers(
         StructureStore store,
         DurableScheduler scheduler,
@@ -117,6 +120,8 @@ public sealed class StructureTimers
                 : [];
         if (transition.Changed)
         {
+            if (transition.Removal is StructureRemoval.Unanchored or StructureRemoval.Destroyed && RemoveDependentsAsync is { } remove)
+                await remove(connection, transaction, record, cancellationToken);
             await _store.SaveAsync(connection, transaction, transition.Next, cancellationToken);
             var next = transition.Next;
             await _events.PublishInTransactionAsync(connection, transaction, StateChangedTopic,

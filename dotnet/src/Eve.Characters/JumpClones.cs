@@ -51,6 +51,25 @@ public sealed class PgJumpCloneStore
         return clones;
     }
 
+    /// <summary>Removes the stored bodies at a structure in the transaction that removes the structure.</summary>
+    public async Task<IReadOnlyList<(long OwnerId, long CloneId, int[] ImplantTypeIds)>> DestroyAtStructureAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand($"""
+            DELETE FROM {_schema}.character_jump_clones c
+            WHERE c.location_id = $1 AND c.location_kind = 'structure'
+            RETURNING c.character_id, c.jump_clone_id,
+                ARRAY(SELECT i.type_id FROM {_schema}.character_jump_clone_implants i
+                      WHERE i.jump_clone_id = c.jump_clone_id ORDER BY i.slot)
+            """, connection, transaction);
+        command.Parameters.AddWithValue(structureId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var removed = new List<(long, long, int[])>();
+        while (await reader.ReadAsync(cancellationToken))
+            removed.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetFieldValue<int[]>(2)));
+        return removed;
+    }
+
     /// <summary>Renames an owned clone and returns its location, or null if no row matched.</summary>
     public async Task<long?> RenameAsync(long characterId, long jumpCloneId, string name, CancellationToken cancellationToken = default)
     {

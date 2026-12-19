@@ -277,6 +277,18 @@ internal sealed partial class CharacterServicesComposition
     {
         publicQaSlashService = null;
         jumpCloneSpace.CloneDeletedNotification = mailSendWriter.WriteJumpCloneDeletedNotificationAsync;
+        foundations.Events.Subscribe("character.jump_clone_loss_notice", [CloneLostTopic], async (context, token) =>
+        {
+            var loss = context.Event.Payload<CloneLoss>()!;
+            await mailSendWriter.WriteJumpCloneDeletedNotificationAsync(loss.CharacterId, loss.DestroyerId,
+                loss.CloneId, loss.ImplantTypeIds, token);
+            if (loss.StructureId > 0 && characterSessions.Of(loss.CharacterId) is { } session)
+            {
+                session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
+                session.SendNotification("OnStationJumpCloneCacheInvalidated", "clientID",
+                    new PyLong(loss.StructureId), new PyLong(loss.CharacterId));
+            }
+        });
         Eve.Host.ProjectDiscovery.ProjectDiscoveryParticipationRewards? participationRewards = null;
         Eve.Host.ProjectDiscovery.SubcellTrainingCatalog? trainingCatalog = null;
         var catalogPath = Env("EVE_PROJECT_DISCOVERY_TRAINING_CATALOG", "");

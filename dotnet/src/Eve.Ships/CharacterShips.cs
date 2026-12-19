@@ -91,17 +91,19 @@ public sealed partial class CharacterShips(
     /// What changed in the character's ship when its skills went from <paramref name="before"/> to what they are now: the ship's attributes
     /// that differ, in the order of the attributes.
     /// </summary>
-    public async Task<(ShipSnapshot? Snapshot, IReadOnlyList<AttributeChanged> Changes)> LoadSkillChangesAsync(long characterId, IReadOnlyList<CharacterSkill> before,
+    public async Task<(ShipSnapshot? Snapshot, IReadOnlyList<AttributeChanged> Changes, bool CloneJumpCooldownChanged)> LoadSkillChangesAsync(long characterId, IReadOnlyList<CharacterSkill> before,
         IReadOnlyDictionary<int, int>? grantsBefore = null, CancellationToken cancellationToken = default, bool trainingAlreadySettled = false)
     {
         if (!trainingAlreadySettled) await SettleTrainingAsync(characterId, cancellationToken);
         var grants = await GrantsOfAsync(characterId, cancellationToken);
         var now = await ShipSnapshot.LoadAsync(statics, characters, items, skills, modules, characterId, LearningOf(characterId), cancellationToken, expertGrants: grants);
-        if (now is null) return (null, []);
+        if (now is null) return (null, [], false);
         var previous = (grantsBefore ?? grants) is { Count: > 0 } priorGrants ? ExpertSystemRules.Effective(before, priorGrants) : before;
         await statics.EnsureTypesAsync(previous.Select(skill => skill.TypeId), cancellationToken);
         var was = now.WithPreviousSkills(statics, previous);
-        return (now, [.. ShipChanges(now.Ship.Id, was.Attributes(now.Ship.Id), now.World.Attributes(now.Ship.Id))]);
+        const int cloneJumpCooldown = 1921;
+        return (now, [.. ShipChanges(now.Ship.Id, was.Attributes(now.Ship.Id), now.World.Attributes(now.Ship.Id))],
+            was.Get(characterId, cloneJumpCooldown) != now.World.Get(characterId, cloneJumpCooldown));
     }
 
     /// <summary>One character's changes to its ships and items happen one after the other.</summary>

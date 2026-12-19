@@ -20,6 +20,45 @@ public class RelocationTests
     /// <summary>A solar system of the static data other than the one the given system is.</summary>
     private static SolarSystemInfo Elsewhere(Rig rig, int system) => rig.Systems.Systems.First(candidate => candidate.Id != system);
 
+    [PgFact]
+    public async Task Ship_clone_entry_updates_warp_speed_before_announcing_the_space_session()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var target = Elsewhere(rig, (int)session.GetInt("solarsystemid2")!.Value);
+        long implantId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            implantId = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(27114, character.CharacterId, character.CharacterId, PilotAugmentations.ImplantFlag, 1, true));
+            await transaction.CommitAsync();
+        }
+
+        var refreshedBeforeSessionChange = false;
+        session.Sink = new Sink(packet =>
+        {
+            if (MachoPacket.Decode(packet)?.Type == MachoMessage.SessionChangeNotification)
+                refreshedBeforeSessionChange = rig.Sim.Heard.OfType<SimShipChanged>().Any();
+        });
+        var error = await rig.Space.RelocateForCloneJumpAsync(session, target.Id, [1_000, 2_000, 3_000], [1, 0, 0],
+            async token =>
+            {
+                await using var connection = await rig.Source.OpenConnectionAsync(token);
+                await using var transaction = await connection.BeginTransactionAsync(token);
+                await rig.Items.DeleteAsync(connection, transaction, implantId, token);
+                await transaction.CommitAsync(token);
+                return null;
+            }, CancellationToken.None);
+
+        Assert.Null(error);
+        Assert.True(refreshedBeforeSessionChange);
+        var enter = Assert.Single(rig.Sim.Heard.OfType<SimEnterPublicParticipant>());
+        var refresh = Assert.Single(rig.Sim.Heard.OfType<SimShipChanged>());
+        Assert.Equal(enter.Enter.Ship.WarpSpeedAu, refresh.Ship.WarpSpeedAu * 1.15, precision: 6);
+    }
+
     [PgTheory]
     [InlineData(false, false)]
     [InlineData(false, true)]

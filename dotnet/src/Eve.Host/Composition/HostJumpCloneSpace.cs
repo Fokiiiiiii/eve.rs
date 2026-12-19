@@ -20,26 +20,30 @@ internal sealed class HostJumpCloneSpace(SpaceSessions? space, CharacterShips sh
     /// <summary>The SDE attributes of a hull: maxJumpClones (979), canReceiveCloneJumps (982) and maxOperationalDistance (715).</summary>
     private const int MaxJumpClonesAttribute = 979, CanReceiveCloneJumpsAttribute = 982, MaxOperationalDistanceAttribute = 715;
 
-    private static readonly IReadOnlyDictionary<int, double> NoAttributes = new Dictionary<int, double>();
-
     public async ValueTask<ShipCloneBay?> ActiveShipAsync(ClientSession session, CancellationToken cancellationToken)
     {
         var shipId = (long?)session.GetInt("shipid") ?? 0;
         if (session.CharacterId is not { } characterId || shipId <= 0)
             return null;
-        if (await ships.ShipTypeOfAsync(characterId, shipId, cancellationToken) is not { } typeId)
+        if (await ships.LoadAsync(characterId, cancellationToken) is not { } snapshot || snapshot.Ship.Id != shipId)
             return null;
-        await dogma.EnsureTypesAsync([typeId], cancellationToken);
-        var attributes = dogma.Type(typeId)?.Attributes ?? NoAttributes;
+        return CloneBayOf(snapshot, dogma.Type(snapshot.Ship.TypeId));
+    }
+
+    public async ValueTask<long?> ActiveShipIdAsync(ClientSession session, CancellationToken cancellationToken) =>
+        session.CharacterId is { } characterId && session.GetInt("shipid") is > 0 and var shipId &&
+        await ships.ShipTypeOfAsync(characterId, shipId, cancellationToken) is not null ? shipId : null;
+
+    internal static ShipCloneBay CloneBayOf(ShipSnapshot snapshot, TypeDef? hull)
+    {
         // shortcut: a fitted Clone Vat Bay counts whether or not it is online (EVE.js isEffectivelyOnlineModule); the fittings keep no
         // online state outside a space scene. Upgrade: read the module state from DogmaIM when it is needed.
-        var hasBay = (await ships.FittedModulesAsync(characterId, shipId, cancellationToken)).Any(module => module.TypeId == CloneVatBayI);
         return new ShipCloneBay(
-            shipId,
-            attributes.GetValueOrDefault(CanReceiveCloneJumpsAttribute) > 0,
-            hasBay,
-            (int)Math.Max(0, attributes.GetValueOrDefault(MaxJumpClonesAttribute)),
-            attributes.GetValueOrDefault(MaxOperationalDistanceAttribute));
+            snapshot.Ship.Id,
+            hull?.Attributes.GetValueOrDefault(CanReceiveCloneJumpsAttribute) > 0,
+            snapshot.Fitted.Any(module => module.TypeId == CloneVatBayI),
+            (int)Math.Max(0, snapshot.World.Get(snapshot.Ship.Id, MaxJumpClonesAttribute)),
+            hull?.Attributes.GetValueOrDefault(MaxOperationalDistanceAttribute) ?? 0);
     }
 
     public async ValueTask<double?> DistanceAsync(ClientSession first, long firstShipId, ClientSession second, long secondShipId, CancellationToken cancellationToken)

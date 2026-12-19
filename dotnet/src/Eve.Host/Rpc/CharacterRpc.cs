@@ -179,7 +179,10 @@ internal sealed partial class CharacterServicesComposition
 
         var death = await ships.DestroyDockedCapsuleAsync(character.Id, capsuleId, originId, rookie,
             new HomePlace(home.Id, home.SolarSystemId, home.ConstellationId, home.RegionId, IsStructure: homeIsStructure),
-            character.HomeStationId, token);
+            character.HomeStationId, token, (connection, transaction, loss, cancellation) => loss.Implants.Count == 0
+                ? Task.CompletedTask
+                : PublishCloneLossAsync(connection, transaction, new CloneLoss(character.Id, character.Id, loss.Capsule.Id,
+                    loss.Implants.Select(implant => implant.TypeId).Order().ToArray()), cancellation));
         if (death is null)
             throw HomeStationService.SelfDestructError(SelfDestructCloneError.Unavailable);
 
@@ -202,7 +205,17 @@ internal sealed partial class CharacterServicesComposition
             await announcer.AnnounceLearningChangedAsync(character.Id, death.Training);
         }
         await releases;
+        if (death.Implants.Count > 0)
+            foundations.Events.Wake();
     }
+
+    private const string CloneLostTopic = "character.jump_clone_lost";
+
+    private sealed record CloneLoss(long CharacterId, long DestroyerId, long CloneId, int[] ImplantTypeIds, long StructureId = 0);
+
+    private Task PublishCloneLossAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CloneLoss loss, CancellationToken token) =>
+        foundations.Events.PublishInTransactionAsync(connection, transaction, CloneLostTopic, loss,
+            $"jump-clone-lost:{loss.CharacterId}:{loss.CloneId}", token);
 
     private async Task<Eve.Services.CharacterInfo.HomeStationStructure?> ReadHomeStationStructureAsync(
         long structureId,
@@ -210,10 +223,13 @@ internal sealed partial class CharacterServicesComposition
     {
         if (structureId <= 0)
             return null;
-        var key = structureId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var structures = await ReadGameStoreTableAsync("structures", cancellationToken);
-        if (structures[key] is not JsonObject row ||
-            !PersistenceStructureDirectoryReadModel.IsPersistentlyDeployedStructure(row, structureId))
+        var rows = await structureStore.ReadHomeStationRowsAsync([structureId], cancellationToken);
+        return HomeStationStructureOf(structureId, rows.GetValueOrDefault(structureId));
+    }
+
+    private HomeStationStructure? HomeStationStructureOf(long structureId, JsonObject? row)
+    {
+        if (row is null || !PersistenceStructureDirectoryReadModel.IsPersistentlyDeployedStructure(row, structureId))
             return null;
 
         var rawTypeId = CharMgrJsonLong(row["typeID"]);
@@ -238,13 +254,15 @@ internal sealed partial class CharacterServicesComposition
     {
         var offices = await corporationOfficeStore.ForCorporationAsync(character.CorporationId, cancellationToken);
         var locations = new List<Eve.Services.CharacterInfo.HomeStationLocation>();
-        foreach (var stationId in offices.Select(office => office.StationId).Distinct())
+        var officeIds = offices.Select(office => office.StationId).Distinct().ToArray();
+        var structures = await structureStore.ReadHomeStationRowsAsync(
+            officeIds.Where(id => id > 0 && stations.Get(id) is null).ToArray(), cancellationToken);
+        foreach (var stationId in officeIds)
         {
             if (stations.Get(stationId) is { } station)
                 locations.Add(new(station.Id, station.TypeId, station.Name, station.SolarSystemId,
                     station.ConstellationId, station.RegionId, station.OwnerId, false));
-            else if (await ReadHomeStationStructureAsync(stationId, cancellationToken) is
-                     { PersistentlyDeployed: true, Location: { } location })
+            else if (HomeStationStructureOf(stationId, structures.GetValueOrDefault(stationId)) is { Location: { } location })
                 locations.Add(location);
         }
         return locations;

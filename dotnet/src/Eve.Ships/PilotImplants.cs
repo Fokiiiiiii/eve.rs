@@ -9,7 +9,7 @@ namespace Eve.Ships;
 
 /// <summary>
 /// Plugging an implant into the pilot and destroying one (the dogma service's <c>InjectImplant</c> and <c>DestroyImplant</c>). Plugging in moves an implant
-/// from the docked hangar or active ship cargo when its slot, skills and clone grade allow it.
+/// from the docked hangar or active ship cargo, including owned containers, when its slot, skills and clone grade allow it.
 /// </summary>
 public sealed class PilotImplants(
     NpgsqlDataSource source,
@@ -37,7 +37,7 @@ public sealed class PilotImplants(
         {
             return new Outcome("ITEM_NOT_OWNED");
         }
-        if (!InPlugInPlace(item, dockedLocationId, shipId))
+        if (!await InPlugInPlaceAsync(item, dockedLocationId, shipId, cancellationToken))
         {
             return new Outcome("ITEM_LOCATION_MISMATCH");
         }
@@ -59,7 +59,7 @@ public sealed class PilotImplants(
         {
             return new Outcome("ITEM_NOT_OWNED", Training: rebased);
         }
-        if (!InPlugInPlace(locked, dockedLocationId, shipId))
+        if (!await InPlugInPlaceAsync(locked, dockedLocationId, shipId, cancellationToken, connection, transaction))
         {
             return new Outcome("ITEM_LOCATION_MISMATCH", Training: rebased);
         }
@@ -178,9 +178,30 @@ public sealed class PilotImplants(
     private static bool IsWornBy(Item item, long characterId) =>
         item.OwnerId == characterId && item.LocationId == characterId && item.Flag == PilotAugmentations.ImplantFlag;
 
-    private static bool InPlugInPlace(Item item, long? dockedLocationId, long? shipId) =>
-        (dockedLocationId == item.LocationId && item.Flag == HangarFlag) ||
-        (shipId is { } ship && item.LocationId == ship && item.Flag == CargoFlag);
+    private async Task<bool> InPlugInPlaceAsync(Item item, long? dockedLocationId, long? shipId,
+        CancellationToken cancellationToken, NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null)
+    {
+        var ownerId = item.OwnerId;
+        HashSet<long>? visited = null;
+        while (true)
+        {
+            if ((dockedLocationId == item.LocationId && item.Flag == HangarFlag) ||
+                (shipId == item.LocationId && item.Flag == CargoFlag))
+                return true;
+            if (item.Flag != CharacterShips.ContainerFlag || !(visited ??= []).Add(item.LocationId))
+                return false;
+
+            var parent = connection is null
+                ? await items.GetAsync(item.LocationId, cancellationToken)
+                : await items.LockAndGetAsync(connection, transaction!, item.LocationId, cancellationToken);
+            if (parent is not { Singleton: true, Quantity: 1 } || parent.OwnerId != ownerId)
+                return false;
+            await statics.EnsureTypesAsync([parent.TypeId], cancellationToken);
+            if (statics.Type(parent.TypeId) is not { } type || !CharacterShips.IsCargoContainerType(statics, type))
+                return false;
+            item = parent;
+        }
+    }
 
     /// <summary>The implant changes of a pilot happen one after the other (the same lock as the ship's changes).</summary>
     private static async Task LockPilotAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)

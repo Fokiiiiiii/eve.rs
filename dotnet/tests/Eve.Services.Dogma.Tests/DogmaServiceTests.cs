@@ -486,7 +486,7 @@ public class ShipEventTests
         var (rig, character, session, _, _) = await ReadyAsync();
         await using var owned = rig;
         Events.Of(session);
-        var (current, gains) = await rig.Ships.LoadSkillChangesAsync(character.CharacterId, []);
+        var (current, gains, _) = await rig.Ships.LoadSkillChangesAsync(character.CharacterId, []);
         Assert.NotNull(current);
         Assert.NotEmpty(gains);
         Assert.All(gains, change => Assert.Equal(current.World.Get(current.Ship.Id, change.AttributeId), change.New));
@@ -511,6 +511,34 @@ public class ShipEventTests
         await sync.ExpertGrantsChangedAsync(session, character.CharacterId, [], new Dictionary<int, int>());
         Assert.Equal(2, refreshes);
         Assert.Contains(Events.Of(session), notification => notification.Name == "OnModuleAttributeChanges");
+    }
+
+    [PgFact]
+    public async Task Training_infomorph_synchronizing_updates_the_cooldown_before_refreshing_the_clone_panel()
+    {
+        const int synchronizing = 33399, cooldown = 1921;
+        var (rig, character, session, _, _) = await ReadyAsync();
+        await using var owned = rig;
+        var before = (await rig.Ships.LoadAsync(character.CharacterId))!.Skills;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
+                [new Eve.Skills.CharacterSkill(synchronizing, 1, 1_000)]);
+            await transaction.CommitAsync();
+        }
+        Events.Of(session);
+        await new CharacterDogmaSync(rig.Statics, rig.Ships, () => Rig.ClockMs)
+            .SkillsChangedAsync(session, character.CharacterId, before);
+
+        var notices = Events.Of(session).ToArray();
+        var update = Assert.Single(notices, notice => notice.Name == "OnModuleAttributeChanges" &&
+            Assert.IsType<PyList>(Assert.Single(notice.Args)).Items.Cast<PyTuple>().Any(change => change.Items[3] == new PyInt(cooldown)));
+        var change = Assert.Single(Assert.IsType<PyList>(Assert.Single(update.Args)).Items.Cast<PyTuple>(),
+            entry => entry.Items[3] == new PyInt(cooldown));
+        Assert.Equal(new PyReal(23), change.Items[5]);
+        var invalidation = Assert.Single(notices, notice => notice.Name == "OnJumpCloneCacheInvalidated");
+        Assert.True(Array.IndexOf(notices, update) < Array.IndexOf(notices, invalidation));
     }
 
     [PgFact]

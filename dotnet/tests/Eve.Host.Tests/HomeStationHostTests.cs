@@ -292,13 +292,16 @@ public sealed class HomeStationHostTests
         await using var rig = await HomeStationPgRig.CreateAsync();
         var character = await rig.CreateCharacterAsync();
         var items = new PgItemStore(rig.Source, rig.InventorySchema);
-        long capsuleId;
+        const int implantType = 9941;
+        long capsuleId, implantId;
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             capsuleId = await items.CreateAsync(connection, transaction,
                 new NewItem(CharacterShips.CapsuleTypeId, character.Id, rig.LocalOfficeStation.Id,
                     ItemFlags.Hangar, 1, Singleton: true));
+            implantId = await items.CreateAsync(connection, transaction,
+                new NewItem(implantType, character.Id, character.Id, PilotAugmentations.ImplantFlag, 1, Singleton: true));
             await rig.Characters.SetShipAsync(connection, transaction, character.Id, capsuleId);
             await transaction.CommitAsync();
         }
@@ -320,6 +323,7 @@ public sealed class HomeStationHostTests
         Assert.NotEqual(capsuleId, after.ShipId);
         Assert.Equal(rig.InitialHomeStation.Id, after.StationId);
         Assert.Null(await items.GetAsync(capsuleId));
+        Assert.Null(await items.GetAsync(implantId));
         var rookieShip = Assert.IsType<Item>(await items.GetAsync(after.ShipId!.Value));
         Assert.Equal(character.Id, rookieShip.OwnerId);
         Assert.Equal(rig.InitialHomeStation.Id, rookieShip.LocationId);
@@ -337,6 +341,24 @@ public sealed class HomeStationHostTests
         await Assert.ThrowsAsync<MachoWrappedException>(() => CallAsync(service, "self_destruct_clone", session));
         Assert.Equal(notificationsAfterSuccess, Notifications(sink).Count);
         Assert.Equal(after.ShipId, (await rig.Characters.GetAsync(character.Id))!.ShipId);
+
+        var notificationMgr = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("notificationMgr"));
+        var bus = Assert.IsType<Eve.Events.EventBus>(rig.Runtime.Events);
+        var inbox = new PyList([]);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (inbox.Items.Count == 0)
+        {
+            await bus.PumpAsync(deadline.Token);
+            inbox = Assert.IsType<PyList>(await CallAsync(notificationMgr, "GetAllNotifications", session));
+            if (inbox.Items.Count == 0)
+                await Task.Delay(10, deadline.Token);
+        }
+        var loss = Assert.Single(inbox.Items);
+        var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(loss).Args);
+        Assert.Equal(new PyInt(56), fields.Entries.Single(field => field.Key == new PyStr("typeID")).Value);
+        var data = Assert.IsType<PyDict>(fields.Entries.Single(field => field.Key == new PyStr("data")).Value);
+        var lostTypes = Assert.IsType<PyList>(data.Entries.Single(field => field.Key == new PyStr("typeIDs")).Value);
+        Assert.Equal(new PyInt(implantType), Assert.Single(lostTypes.Items));
     }
 
     [PgFact]

@@ -11,7 +11,7 @@ namespace Eve.Services.Space.Effects;
 /// A turret's package: a port of the turret half of <c>buildWeaponModuleSnapshot</c> (<c>space/combat/weaponDogma.js</c>, ADR 0009). The cycle, the cost, the range, the falloff and the
 /// tracking are the module's own values after dogma (the skills of the pilot, the bonuses of the ship and what the loaded charge does to the module are in them); a shot's damage is the
 /// damage of the charge (after dogma: what the module does to it) times the module's damage multiplier, or, for a gun that takes no charge, the module's own damage. The client is
-/// told the cost, the cycle and the range as it starts and stops (<c>notifyGenericDerivedAttributesToSession</c>). The charge is told to the simulation, which spends its rounds cycle
+/// told the cost, the cycle, the range and the damage multiplier as it starts and stops. The charge is told to the simulation, which spends its rounds cycle
 /// by cycle (a cycle burns the module's <c>chargeRate</c>, one when it names none). A gun fires its own effect: <c>targetAttack</c> (the lasers and the starter guns) or
 /// <c>projectileFired</c> (the projectile and hybrid guns); a precursor weapon builds its damage up on the target it keeps shooting at (its module's bonus attributes give the <see cref="SimSpool"/>); a vorton projector's
 /// <c>ChainLightning</c> explodes on its target without a roll (<see cref="SimAoe"/>) and arcs to the ships near it (<see cref="SimArc"/>); the mining lasers and barrage are not run yet (barrage is a pending handler: it is refused, not fired as a plain shot).
@@ -132,8 +132,16 @@ internal sealed class TurretEffect : ShipEffect
             charge is null ? null : new SimTurretCharge(charge.TypeId, charge.Flag, charge.Quantity, perCycle,
                 Reloads: perCycle > 0 && module.Value(ReloadTime, 0) > 0, CrystalWear: crystalWear), Spool: SpoolOf(attributes),
             Aoe: AoeOf(attributes), Arc: ArcOf(attributes), RequiresGunnery: module.Type.RequiredSkills.Contains(GunnerySkill));
-        SimChange[] told = [new(module.ModuleId, CapacitorNeed, capacitor), new(module.ModuleId, Speed, Three(duration)), new(module.ModuleId, MaxRange, optimal)];
-        return new SimEffect(module.ModuleId, module.Module.TypeId, module.Effect.Id, fx, duration, capacitor, Math.Max(1, module.Repeat), Math.Max(0, module.TargetId), null, null, told, told, gun);
+        SimChange[] cycle = [new(module.ModuleId, CapacitorNeed, capacitor), new(module.ModuleId, Speed, Three(duration)), new(module.ModuleId, MaxRange, optimal)];
+        var idleMultiplier = multiplier;
+        if (module.World.Item(module.ModuleId) is { State: ItemState.Overloaded })
+        {
+            using var idle = module.World.Assume(module.ModuleId, ItemState.Online);
+            idleMultiplier = Math.Max(0, AttributeOr(module.World.Attributes(module.ModuleId), DamageMultiplier, 1));
+        }
+        return new SimEffect(module.ModuleId, module.Module.TypeId, module.Effect.Id, fx, duration, capacitor, Math.Max(1, module.Repeat), Math.Max(0, module.TargetId), null, null,
+            [.. cycle, new(module.ModuleId, DamageMultiplier, multiplier)],
+            [.. cycle, new(module.ModuleId, DamageMultiplier, idleMultiplier)], gun);
     }
 }
 

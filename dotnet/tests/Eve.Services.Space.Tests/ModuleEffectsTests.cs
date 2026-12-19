@@ -310,6 +310,30 @@ public class ModuleEffectsTests
     }
 
     [Fact]
+    public void A_turret_reports_the_damage_multiplier_used_by_its_overheated_shot_and_restores_it_on_stop()
+    {
+        const int damageMultiplier = 64;
+        var turretFitted = new EffectDef(42, "turretFitted", EffectDef.Passive, []);
+        var overload = new EffectDef(99, "overload", EffectDef.Overload,
+            [new Modifier(ModifierFunc.Item, "itemID", Operation.PostPercent, damageMultiplier, 901)]);
+        var (snapshot, statics, module, _) = Fixture(10, "targetAttack", EffectDef.Target,
+            new Dictionary<int, double> { [damageMultiplier] = 2, [114] = 10, [901] = 25 },
+            additionalEffectIds: [turretFitted.Id, overload.Id], additionalEffects: [turretFitted, overload]);
+
+        Eve.Space.SimEffect Start(bool hot) => Assert.IsType<Eve.Space.SimEffect>(
+            ModulePackages.Of(snapshot, statics, module, "targetAttack", 42, 1, overheated: hot).Effect);
+        var cold = Start(false);
+        var heated = Start(true);
+
+        Assert.Contains(new Eve.Space.SimChange(module, damageMultiplier, 2), cold.OnChanges);
+        Assert.Contains(new Eve.Space.SimChange(module, damageMultiplier, 2.5), heated.OnChanges);
+        Assert.Contains(new Eve.Space.SimChange(module, damageMultiplier, 2), heated.OffChanges);
+        Assert.Equal(20, cold.Turret!.RawDamage[0]);
+        Assert.Equal(25, heated.Turret!.RawDamage[0]);
+        Assert.Equal(ItemState.Online, snapshot.World.Item(module)!.State);
+    }
+
+    [Fact]
     public void The_ancillary_remote_armor_repairer_spends_paste_then_keeps_its_unloaded_repair()
     {
         var charge = new Eve.Inventory.Item(70004, 91001, 70001, 70002, 11, 2, false, null);

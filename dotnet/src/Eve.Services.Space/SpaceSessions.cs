@@ -1661,20 +1661,45 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 return;
             }
         }
-        if (notify.Name == "OnDamageMessage" && args is [PyDict damage] &&
-            damage.Entries.Any(entry => DamageTextIs(entry.Key, "attackType", "attackType"u8) &&
-                DamageTextIs(entry.Value, "me", "me"u8)))
+        if (notify.Name == "OnDamageMessage" && args is [PyDict damage])
         {
-            // Godma uses the presence of these keys to select the enemy damage setting.
-            // The killmail and combat timer handlers still receive the original notification.
-            var outgoing = new PyDict(damage.Entries.Where(
-                entry => !DamageTextIs(entry.Key, "source", "source"u8) &&
-                    !DamageTextIs(entry.Key, "owner", "owner"u8)).ToArray());
-            session.SendNotification(notify.Name, notify.IdType, [outgoing]);
+            session.SendNotification(notify.Name, notify.IdType, [ClientDamageMessage(damage)]);
             return;
         }
         session.SendNotification(notify.Name, notify.IdType, [.. args]);
         if (!IsStructureObserver(session) && (notify.Name == "SetState" || notify.Name == "DoDestinyUpdate" && args.Any(HasBallparkState))) ReplayTetherFx(session);
+    }
+
+    // The killmail and combat timer handlers receive the original simulation payload.
+    private PyDict ClientDamageMessage(PyDict damage)
+    {
+        PyValue? attackType = null;
+        long source = 0;
+        long weapon = 0;
+        foreach (var (key, value) in damage.Entries)
+        {
+            if (DamageTextIs(key, "attackType", "attackType"u8)) attackType = value;
+            else if (DamageTextIs(key, "source", "source"u8)) source = ReadEffectInteger(value);
+            else if (DamageTextIs(key, "weapon", "weapon"u8)) weapon = ReadEffectInteger(value);
+        }
+
+        if (attackType is null) return damage;
+        if (DamageTextIs(attackType, "me", "me"u8))
+        {
+            // Godma uses source and owner to select the enemy damage setting.
+            return new PyDict(damage.Entries.Where(entry => !DamageTextIs(entry.Key, "source", "source"u8) &&
+                !DamageTextIs(entry.Key, "owner", "owner"u8)).ToArray());
+        }
+        if (!DamageTextIs(attackType, "otherPlayerWeapons", "otherPlayerWeapons"u8)) return damage;
+
+        var usesNpcHullAsWeapon = weapon > 0 &&
+            (_npcShips.TryGetValue(source, out var npc) && npc.TypeId == weapon ||
+             _simDamageableEntities.TryGetValue(source, out var entity) && entity.TypeId == weapon);
+        // Godma uses target to select the pilot's own turrets and owner to look up a player ship.
+        // An NPC hull weapon must go directly to the source ball's turret sets.
+        return new PyDict(damage.Entries.Where(entry => !DamageTextIs(entry.Key, "target", "target"u8) &&
+            (!usesNpcHullAsWeapon || !DamageTextIs(entry.Key, "weapon", "weapon"u8) &&
+                !DamageTextIs(entry.Key, "owner", "owner"u8))).ToArray());
     }
 
     // Marshal decodes inline strings as bytes and string table references as text.

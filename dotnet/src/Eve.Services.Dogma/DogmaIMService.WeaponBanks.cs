@@ -58,7 +58,12 @@ public sealed partial class DogmaIMService
         ServiceCall call, ShipSnapshot snapshot,
         Func<IReadOnlyDictionary<long, IReadOnlyList<long>>, IReadOnlyDictionary<long, IReadOnlyList<long>>> update)
     {
-        return await (weaponBankStore ?? ships).UpdateWeaponBanksAsync(snapshot.Ship.Id, update, call.Cancellation);
+        var banks = await (weaponBankStore ?? ships).UpdateWeaponBanksAsync(snapshot.Ship.Id, update, call.Cancellation);
+        if (modules is not null)
+        {
+            await modules.RefreshShipAsync(call.Session, call.Cancellation);
+        }
+        return banks;
     }
 
     private Eve.Inventory.Item? Module(ShipSnapshot snapshot, long id) => snapshot.Fitted.FirstOrDefault(item => item.Id == id);

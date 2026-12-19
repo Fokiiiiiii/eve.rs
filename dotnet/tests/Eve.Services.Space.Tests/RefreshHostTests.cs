@@ -68,6 +68,7 @@ public class RefreshHostTests
         Assert.Equal(ModuleResult.Done, await rig.Space.OverloadAsync(session, gun, overload, true, CancellationToken.None));
         var hot = Assert.Single(rig.Sim.Updates);
         Assert.Equal(gun, hot.ModuleId);
+        Assert.Contains(hot.Changes, change => change.ItemId == gun && change.AttributeId == 64);
         // the overload changes what the gun runs (its cycle, its capacitor or its damage, whichever the gun's overload gives)
         Assert.True(
             hot.DurationMs != sent.DurationMs || hot.CapacitorNeed != sent.CapacitorNeed || !hot.Turret!.RawDamage.SequenceEqual(bare),
@@ -79,5 +80,7 @@ public class RefreshHostTests
         Assert.Equal(sent.DurationMs, rig.Sim.Updates[1].DurationMs);
         Assert.Equal(sent.CapacitorNeed, rig.Sim.Updates[1].CapacitorNeed);
         Assert.Equal(bare, rig.Sim.Updates[1].Turret!.RawDamage);
+        Assert.Equal(Assert.Single(sent.OnChanges, change => change.AttributeId == 64),
+            Assert.Single(rig.Sim.Updates[1].Changes, change => change.AttributeId == 64));
     }
 }

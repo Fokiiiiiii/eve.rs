@@ -149,23 +149,31 @@ public class SpaceEventsTests
     }
 
     [Theory]
-    [InlineData("me", false)]
-    [InlineData("otherPlayerWeapons", true)]
-    public void Damage_notifications_keep_the_fields_that_select_the_players_combat_log_setting(string attackType, bool incoming)
+    [InlineData("me", false, false)]
+    [InlineData("otherPlayerWeapons", true, false)]
+    [InlineData("otherPlayerWeapons", true, true)]
+    public void Damage_notifications_select_the_firing_turrets_and_the_correct_combat_log_setting(string attackType, bool incoming, bool npcHullWeapon)
     {
         const long ownShip = 101, otherShip = 102, character = 103, otherCharacter = 104;
         var sim = new FakeSim();
         using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
         var session = new ClientSession(new Sink()) { SessionId = 7, ClientId = 7, CharacterId = character, UserId = 1 };
-        space.EnterPilotForTest(session, character, ownShip, Ibis, 30_000_001);
+        const int system = 30_000_001, hullType = 90001, fittedWeaponType = 90002;
+        space.EnterPilotForTest(session, character, ownShip, Ibis, system);
         var source = incoming ? otherShip : ownShip;
         var target = incoming ? ownShip : otherShip;
         var owner = incoming ? otherCharacter : character;
+        var weapon = npcHullWeapon ? hullType : fittedWeaponType;
+        if (npcHullWeapon)
+            sim.Say(new SimDamageableEntityUpserted(system, source, hullType, owner, owner, 0, 0));
         var damage = new PyDict([
             new(new PyStr("attackType"), new PyStr(attackType)),
             new(new PyStr("source"), new PyInt(source)),
             new(new PyStr("target"), new PyInt(target)),
             new(new PyStr("owner"), Py.Tuple(new PyInt(2), new PyInt(owner))),
+            new(new PyStr("weapon"), new PyInt(weapon)),
+            new(new PyStr("attackerID"), new PyInt(source)),
+            new(new PyStr("hitQuality"), new PyInt(3)),
             new(new PyStr("damage"), new PyReal(42.5)),
         ]);
         sim.Say(new SimNotify((ulong)session.SessionId, "OnDamageMessage", "clientID",
@@ -175,15 +183,28 @@ public class SpaceEventsTests
         var fields = Assert.IsType<PyDict>(Assert.Single(note.Args)).Entries
             .ToDictionary(entry => JsSemantics.StringValue(entry.Key)!, entry => entry.Value);
         Assert.Equal(attackType, JsSemantics.StringValue(fields["attackType"]));
-        Assert.Equal(target, Events.Number(fields["target"]));
         Assert.Equal(new PyReal(42.5), fields["damage"]);
+        Assert.Equal(3L, Events.Number(fields["hitQuality"]));
         if (incoming)
         {
+            Assert.DoesNotContain("target", fields.Keys);
             Assert.Equal(source, Events.Number(fields["source"]));
-            Assert.Equal(owner, Events.Number(Assert.IsType<PyTuple>(fields["owner"]).Items[1]));
+            Assert.Equal(source, Events.Number(fields["attackerID"]));
+            if (npcHullWeapon)
+            {
+                Assert.DoesNotContain("owner", fields.Keys);
+                Assert.DoesNotContain("weapon", fields.Keys);
+            }
+            else
+            {
+                Assert.Equal(owner, Events.Number(Assert.IsType<PyTuple>(fields["owner"]).Items[1]));
+                Assert.Equal(weapon, Events.Number(fields["weapon"]));
+            }
         }
         else
         {
+            Assert.Equal(target, Events.Number(fields["target"]));
+            Assert.Equal(weapon, Events.Number(fields["weapon"]));
             Assert.DoesNotContain("source", fields.Keys);
             Assert.DoesNotContain("owner", fields.Keys);
         }

@@ -169,9 +169,8 @@ public sealed partial class PlanetMgrService
 
     private async Task<decimal?> CreditOfficeOwnerAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long ownerCorporationId, long payerCharacterId,
-        long planetId, double fee, int reference, long nowUnixMs, CancellationToken cancellationToken)
+        long planetId, decimal amount, int reference, long nowUnixMs, CancellationToken cancellationToken)
     {
-        var amount = Math.Round((decimal)fee, 2);
         if (ownerCorporationId <= 0 || ownerCorporationId == CustomsOfficeOwner || amount <= 0)
             return null;
         await wallets.EnsureAsync(connection, transaction, ownerCorporationId, cancellationToken);

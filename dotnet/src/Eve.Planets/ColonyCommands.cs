@@ -41,9 +41,17 @@ public sealed partial class Colony
     {
         var cost = NoCost;
         var abandoned = false;
-        foreach (var command in commands)
+        var batch = commands as IReadOnlyList<ColonyCommand> ?? commands.ToArray();
+        var editedPrograms = new HashSet<long>();
+        var previewPrograms = batch.OfType<InstallProgramCommand>().Select(c => c.PinId).Distinct().Skip(1).Any()
+            ? ProgramsForOverlap(Pins.Values, copyHeads: true).ToArray()
+            : [];
+        var previews = new Dictionary<long, SubmittedProgram>();
+        var omittedRoutes = new HashSet<long>();
+        var earlySchematics = new HashSet<int>();
+        for (var i = 0; i < batch.Count; i++)
         {
-            switch (command)
+            switch (batch[i])
             {
                 case CreatePinCommand c:
                     cost += CreatePin(c.PinId, c.TypeId, c.Latitude, c.Longitude, ctx);
@@ -61,13 +69,19 @@ public sealed partial class Colony
                     SetLinkLevel(c.End1, c.End2, c.Level);
                     break;
                 case CreateRouteCommand c:
-                    CreateRoute(c.RouteId, c.Path, c.TypeId, c.Quantity);
+                    if (c.Path.Count >= 2)
+                    {
+                        PrimeRouteSchematic(c.Path[0], c.TypeId, source: true, batch, i, earlySchematics);
+                        PrimeRouteSchematic(c.Path[^1], c.TypeId, source: false, batch, i, earlySchematics);
+                    }
+                    CreateSubmittedRoute(c, previewPrograms, previews, omittedRoutes);
                     break;
                 case RemoveRouteCommand c:
-                    RemoveRoute(c.RouteId);
+                    if (!omittedRoutes.Remove(c.RouteId)) RemoveRoute(c.RouteId);
                     break;
                 case SetSchematicCommand c:
-                    SetSchematic(c.PinId, c.SchematicId);
+                    if (earlySchematics.Remove(i)) RemoveObsoleteSchematicRoutes(PinOf(c.PinId));
+                    else SetSchematic(c.PinId, c.SchematicId);
                     break;
                 case UpgradeCommandCenterCommand c:
                     cost += UpgradeCommandCenter(c.PinId, c.Level, ctx);
@@ -82,7 +96,10 @@ public sealed partial class Colony
                     MoveExtractorHead(c.PinId, c.HeadId, c.Latitude, c.Longitude);
                     break;
                 case InstallProgramCommand c:
-                    InstallProgram(c.PinId, c.TypeId, c.HeadRadius);
+                    InstallProgram(c.PinId, c.TypeId, c.HeadRadius, checkCooldown: editedPrograms.Add(c.PinId));
+                    previews.Remove(c.PinId);
+                    if (editedPrograms.Count > 1 && c.TypeId is { } type && Pins[c.PinId] is { Heads.Count: > 0 } ecu)
+                        previews[c.PinId] = new SubmittedProgram(type, c.HeadRadius, ecu.Heads.ToArray());
                     break;
                 case GmAddCommodityCommand c:
                     GmAddCommodity(c.PinId, c.TypeId, c.Quantity);
@@ -107,6 +124,64 @@ public sealed partial class Colony
         }
         if (cost > ctx.Balance) throw new PlanetRefusal("CannotBuildNotEnoughCash");
         return new CommandOutcome(cost, false);
+    }
+
+    private void PrimeRouteSchematic(long pinId, int type, bool source, IReadOnlyList<ColonyCommand> batch,
+        int routeIndex, HashSet<int> earlySchematics)
+    {
+        if (!Pins.TryGetValue(pinId, out var pin) || !IsProcessor(pin)) return;
+        if ((source ? pin.Products : pin.Demands).ContainsKey(type)) return;
+
+        // The client moves the last recipe command to the end of the stream but keeps compatible routes.
+        for (var i = routeIndex + 1; i < batch.Count; i++)
+        {
+            if (batch[i] is RemovePinCommand removed && removed.PinId == pinId) return;
+            if (batch[i] is not SetSchematicCommand schematic || schematic.PinId != pinId) continue;
+            var recipe = Catalog.Schematic(schematic.SchematicId);
+            if (recipe is not null && (source ? recipe.Outputs : recipe.Inputs).ContainsKey(type) && earlySchematics.Add(i))
+                SetSchematic(pinId, schematic.SchematicId, removeObsoleteRoutes: false);
+            return;
+        }
+    }
+
+    private readonly record struct SubmittedProgram(int Type, double Radius, IReadOnlyList<Head> Heads,
+        long? PreviewLimit = null, long Reduced = 0);
+
+    private void CreateSubmittedRoute(CreateRouteCommand command, IReadOnlyList<ProgramOverlap> previewPrograms,
+        Dictionary<long, SubmittedProgram> previews, HashSet<long> omittedRoutes)
+    {
+        var (routeId, path, type, quantity) = command;
+        if (omittedRoutes.Contains(routeId)) throw new PlanetRefusal("RouteAlreadyExists");
+        if (path.Count >= 2 && quantity > 0 && previews.TryGetValue(path[0], out var preview) && preview.Type == type &&
+            Pins.TryGetValue(path[0], out var source))
+        {
+            var used = RoutedQuantity(source.Id, type);
+            var available = Math.Max(0, (MaximumRouteOutput(source, type) ?? 0) - used);
+            if (quantity > available)
+            {
+                // Quotes see the saved colony. Keep the route within the adjusted output after a sibling install.
+                var limit = preview.PreviewLimit ?? PreviewRouteLimit(source, preview, previewPrograms);
+                if (quantity <= limit - used - preview.Reduced)
+                {
+                    if (available > 0) CreateRoute(routeId, path, type, available);
+                    else
+                    {
+                        ValidateRoute(path, type, 0, checkProduction: false);
+                        if (Routes.ContainsKey(routeId)) throw new PlanetRefusal("RouteAlreadyExists");
+                        omittedRoutes.Add(routeId);
+                    }
+                    previews[source.Id] = preview with { PreviewLimit = limit, Reduced = preview.Reduced + quantity - available };
+                    return;
+                }
+            }
+        }
+        CreateRoute(routeId, path, type, quantity);
+    }
+
+    private long PreviewRouteLimit(Pin ecu, SubmittedProgram preview, IReadOnlyList<ProgramOverlap> previewPrograms)
+    {
+        var quoted = CalculateProgram(Catalog, Field, PlanetId, ecu, preview.Type, preview.Heads, preview.Radius, previewPrograms);
+        return (long)PlanetRules.EcuMaxOutput(quoted.MaxValue, quoted.CycleTime, Catalog.Type(ecu.TypeId).Attr(PlanetAttr.EcuNoiseFactor));
     }
 
     private static double ClampLatitude(double latitude) => Math.Min(Math.PI, Math.Max(-Math.PI, latitude));
@@ -237,20 +312,20 @@ public sealed partial class Colony
         OnRouteCreated(route);
     }
 
-    private void ValidateRoute(IReadOnlyList<long> path, int typeId, long quantity)
+    private void ValidateRoute(IReadOnlyList<long> path, int typeId, long quantity, bool checkProduction = true)
     {
-        if (typeId <= 0 || quantity < 1) throw new PlanetRefusal("CreateRouteWithoutCommodities");
+        if (typeId <= 0 || (checkProduction && quantity < 1)) throw new PlanetRefusal("CreateRouteWithoutCommodities");
         if (path.Count < 2) throw new PlanetRefusal("CreateRouteTooShort");
         if (path.Count - 2 > PlanetRules.MaxWaypoints) throw new PlanetRefusal("CannotRouteTooManyWaypoints");
         var source = PinOf(path[0]);
         var dest = PinOf(path[^1]);
         if (IsStorageLike(source) && !IsConsumer(dest)) throw new PlanetRefusal("CannotRouteStorageMustGoToConsumer");
         if (!IsConsumer(dest) && !IsStorageLike(dest)) throw new PlanetRefusal("CannotRouteDestinationWillNotAccept");
-        if (IsProducer(source))
+        if (checkProduction && IsProducer(source))
         {
-            var used = Routes.Values.Where(r => r.Source == source.Id).Sum(r => r.TypeId == typeId ? r.Quantity : 0);
+            var used = RoutedQuantity(source.Id, typeId);
             var made = MaximumRouteOutput(source, typeId) ?? throw new PlanetRefusal("CreateRouteCommodityNotProduced");
-            if (used + quantity > made) throw new PlanetRefusal("CreateRouteCommodityProductionTooSmall");
+            if (quantity > made - used) throw new PlanetRefusal("CreateRouteCommodityProductionTooSmall");
         }
         if (IsConsumer(dest) && !dest.Demands.ContainsKey(typeId))
             throw new PlanetRefusal("CreateRouteDestinationCannotAcceptCommodity");
@@ -272,6 +347,9 @@ public sealed partial class Colony
         }
     }
 
+    private long RoutedQuantity(long source, int type) =>
+        Routes.Values.Where(r => r.Source == source && r.TypeId == type).Sum(r => r.Quantity);
+
     private long? MaximumRouteOutput(Pin pin, int typeId)
     {
         if (pin.Kind == PinKind.Ecu)
@@ -288,7 +366,9 @@ public sealed partial class Colony
     }
 
     /// <summary>SetSchematic (ProcessPin.InstallSchematic, SetSchematic, StimulateIdlePin, then the obsolete routes go).</summary>
-    public void SetSchematic(long pinId, int schematicId)
+    public void SetSchematic(long pinId, int schematicId) => SetSchematic(pinId, schematicId, removeObsoleteRoutes: true);
+
+    private void SetSchematic(long pinId, int schematicId, bool removeObsoleteRoutes)
     {
         var pin = PinOf(pinId);
         if (pin.Kind != PinKind.Processor) throw new PlanetRefusal("CannotAssignSchematicToPinType");
@@ -306,6 +386,11 @@ public sealed partial class Colony
         foreach (var kv in kept) pin.Contents[kv.Key] = kv.Value;
         pin.State = 0;
         StimulateIdle(pin);
+        if (removeObsoleteRoutes) RemoveObsoleteSchematicRoutes(pin);
+    }
+
+    private void RemoveObsoleteSchematicRoutes(Pin pin)
+    {
         foreach (var route in Routes.Values.ToList())
         {
             if (route.Source == pin.Id && !pin.Products.ContainsKey(route.TypeId)) RemoveRoute(route.Id);
@@ -384,24 +469,48 @@ public sealed partial class Colony
     public ProgramMath.Result ProgramResult(long pinId, int resourceTypeId, IReadOnlyList<Head> heads, double headRadius)
     {
         var ecu = EcuOf(pinId);
-        var t = Catalog.Type(ecu.TypeId);
-        var others = Pins.Values
-            .Where(p => p.Kind == PinKind.Ecu && p.Id != pinId && p.ProgramType == resourceTypeId)
-            .Select(p => (Radius: p.HeadRadius > 0 ? p.HeadRadius : 0.01, Heads: (IReadOnlyList<Head>)p.Heads))
-            .ToList();
-        return ProgramMath.Create(PlanetId, resourceTypeId, heads, headRadius, t.Attr(PlanetAttr.EcuOverlapFactor),
-            t.Attr(PlanetAttr.EcuMaxVolume), Field, others);
+        return CalculateProgram(Catalog, Field, PlanetId, ecu, resourceTypeId, heads, headRadius, ProgramsForOverlap(Pins.Values));
+    }
+
+    /// <summary>Quotes a program from the saved ECU data without advancing the colony simulation.</summary>
+    public static ProgramMath.Result ProgramResult(PlanetCatalog catalog, IResourceField field, long planetId,
+        IReadOnlyList<Pin> pins, long pinId, int resourceTypeId, IReadOnlyList<Head> heads, double headRadius)
+    {
+        var ecu = pins.FirstOrDefault(pin => pin.Id == pinId) ?? throw new PlanetRefusal("PinDoesNotExist");
+        if (ecu.Kind != PinKind.Ecu) throw new PlanetRefusal("PinDoesNotHaveHeads");
+        return CalculateProgram(catalog, field, planetId, ecu, resourceTypeId, heads, headRadius, ProgramsForOverlap(pins));
+    }
+
+    private readonly record struct ProgramOverlap(long PinId, int Type, double Radius, IReadOnlyList<Head> Heads);
+
+    private static IEnumerable<ProgramOverlap> ProgramsForOverlap(IEnumerable<Pin> pins, bool copyHeads = false) =>
+        pins.Where(p => p.Kind == PinKind.Ecu && p.ProgramType is not null && p.QtyPerCycle > 0)
+            .Select(p => new ProgramOverlap(p.Id, p.ProgramType!.Value, p.HeadRadius > 0 ? p.HeadRadius : 0.01,
+                copyHeads ? p.Heads.ToArray() : p.Heads));
+
+    private static ProgramMath.Result CalculateProgram(PlanetCatalog catalog, IResourceField field, long planetId,
+        Pin ecu, int resourceTypeId, IReadOnlyList<Head> heads, double headRadius, IEnumerable<ProgramOverlap> programs)
+    {
+        var t = catalog.Type(ecu.TypeId);
+        var others = programs.Where(p => p.PinId != ecu.Id && p.Type == resourceTypeId)
+            .Select(p => (p.Radius, p.Heads)).ToArray();
+        return ProgramMath.Create(planetId, resourceTypeId, heads, headRadius, t.Attr(PlanetAttr.EcuOverlapFactor),
+            t.Attr(PlanetAttr.EcuMaxVolume), field, others);
     }
 
     /// <summary>
     /// InstallProgram (clientPlanet.InstallProgram). A null type clears the program. A program that replaces another
     /// re-creates the routes of the commodity from the output it now makes (the client's own rerouting).
     /// </summary>
-    public void InstallProgram(long pinId, int? typeId, double headRadius)
+    public void InstallProgram(long pinId, int? typeId, double headRadius) =>
+        InstallProgram(pinId, typeId, headRadius, checkCooldown: true);
+
+    private void InstallProgram(long pinId, int? typeId, double headRadius, bool checkCooldown)
     {
         var ecu = EcuOf(pinId);
         // a program is refused until its install cooldown ends, for a change and for a stop alike (ecuPin.CanInstallProgram)
-        if (ecu.ProgramType is not null && ecu.ExpiryTime > CurrentSimTime && ecu.InstallTime + PlanetRules.ProgramInstallCooldown > CurrentSimTime)
+        if (checkCooldown && ecu.ProgramType is not null && ecu.ExpiryTime > CurrentSimTime &&
+            ecu.InstallTime + PlanetRules.ProgramInstallCooldown > CurrentSimTime)
             throw new PlanetRefusal("CantInstallProgramNeedsCooldown");
         if (ecu.Heads.Count < 1) typeId = null;
         if (!double.IsFinite(headRadius) || headRadius < PlanetRules.RadiusMin || headRadius > PlanetRules.RadiusMax) throw new PlanetRefusal("InvalidProgramRadius");
@@ -412,6 +521,7 @@ public sealed partial class Colony
         if (typeId is { } type)
         {
             var result = ProgramResult(pinId, type, ecu.Heads, headRadius);
+            if (result.MaxValue <= 0) return;
             (qtyToDistribute, cycle, numCycles) = (result.MaxValue, result.CycleTime, result.NumCycles);
         }
         var qtyToRoute = typeId is null ? 0 : (long)PlanetRules.EcuMaxOutput(qtyToDistribute, cycle, Catalog.Type(ecu.TypeId).Attr(PlanetAttr.EcuNoiseFactor));
@@ -489,7 +599,7 @@ public sealed partial class Colony
         }
     }
 
-    private void ClearProgram(Pin ecu)
+    internal static void ClearProgram(Pin ecu)
     {
         ecu.ProgramType = null;
         ecu.QtyPerCycle = 0;
@@ -641,9 +751,17 @@ public sealed partial class Colony
         var pad = PinOf(pinId);
         if (pad.Kind != PinKind.Launchpad) throw new PlanetRefusal("CannotImportEndpointNotFound");
         if (quantity < 1) throw new PlanetRefusal("PleaseSelectCommoditiesToImport");
-        var volume = Catalog.Type(typeId).Volume * quantity;
-        if (UsedVolume(pad) + volume > (Capacity(pad) ?? 0)) throw new PlanetRefusal("CannotImportCapacityExceeded");
-        AddCommodity(pad, typeId, quantity);
+        if (CanAccept(pad, typeId, quantity) != quantity) throw new PlanetRefusal("CannotImportCapacityExceeded");
+        pad.Contents[typeId] = pad.Contents.GetValueOrDefault(typeId) + quantity;
+    }
+
+    /// <summary>Delivers newly available imports through the existing routes after both sides of the customs transfer.</summary>
+    public void RouteLaunchpadImports(long pinId, IReadOnlyDictionary<int, long> imported)
+    {
+        if (imported.Count == 0) return;
+        foreach (var route in Routes.Values.Where(route => route.Source == pinId && imported.ContainsKey(route.TypeId))
+                     .OrderBy(route => route.Id))
+            OnRouteCreated(route);
     }
 
     /// <summary>A launchpad gives a commodity to a customs office; the launchpad must hold it.</summary>

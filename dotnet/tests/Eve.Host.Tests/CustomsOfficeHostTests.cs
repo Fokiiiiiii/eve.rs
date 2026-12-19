@@ -163,6 +163,28 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
             await UpdateNetwork(PyTuple.Of(new PyInt(1),
                 PyTuple.Of(new PyLong(commandCenterId), new PyInt(commandCenterType), new PyReal(0.5), new PyReal(1.0))));
             constructionWallet.Packets.Clear();
+            var originalBalance = (await wallets.AccountBalanceAsync(new WalletAccount(pilot)))!.Value;
+            var upgradeCost = PlanetRules.UpgradeCost(0, 1);
+            var shortBalance = upgradeCost - 1m;
+            async Task SetBalanceAsync(decimal amount)
+            {
+                await using var command = source.CreateCommand($"""
+                    UPDATE {Schema("EVE_WALLET_SCHEMA")}.balances SET isk = $1 WHERE owner_id = $2 AND account_key = 1000
+                    """);
+                command.Parameters.AddWithValue(amount);
+                command.Parameters.AddWithValue(pilot);
+                Assert.Equal(1, await command.ExecuteNonQueryAsync());
+            }
+            await SetBalanceAsync(shortBalance);
+            var failedUpgrade = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+                UpdateNetwork(PyTuple.Of(new PyInt(9), PyTuple.Of(new PyLong(commandCenterId), new PyInt(1)))));
+            AssertFundsError(failedUpgrade, upgradeCost, shortBalance);
+            Assert.Empty(constructionWallet.Packets);
+            Assert.Equal(shortBalance, await wallets.AccountBalanceAsync(new WalletAccount(pilot)));
+            var unchanged = await new PlanetStore(source, Schema("EVE_PLANETS_SCHEMA")).ReadAsync(pilot, planetId);
+            Assert.Equal(0, Assert.IsType<ColonyDocument>(unchanged).Level);
+            await SetBalanceAsync(originalBalance);
+
             await UpdateNetwork(PyTuple.Of(new PyInt(9), PyTuple.Of(new PyLong(commandCenterId), new PyInt(5))));
             AssertAccountChange(constructionWallet, "clientID", pilot,
                 (await wallets.AccountBalanceAsync(new WalletAccount(pilot)))!.Value);
@@ -723,10 +745,11 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
             var ownerBalanceBeforeFailedSettlement = await OwnerBalanceAsync();
             var customerTaxEntriesBeforeFailedSettlement = (await reopenedWallets.JournalForAccountAsync(pilot, 1000))
                 .Count(row => row.RefTypeId is 96 or 97);
-            await Assert.ThrowsAsync<InsufficientFundsException>(async () =>
+            var insufficient = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
                 await customs.ImportExportAsync(session, officeId, padId,
                     new Dictionary<long, long> { [stockId] = 1 }, new Dictionary<int, long> { [waterType] = 1 },
                     rate, CancellationToken.None));
+            AssertFundsError(insufficient, customerTax, importTax);
             Assert.Empty(pilotWallet.Packets);
             Assert.Empty(ownerWallet.Packets);
             Assert.Equal(importTax, await CharacterBalanceAsync());
@@ -838,6 +861,13 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
         ("standingHigh", new PyReal(0.17)), ("standingGood", new PyReal(0.13)),
         ("standingNeutral", new PyReal(0.09)), ("standingBad", new PyReal(0.07)),
         ("standingHorrible", new PyReal(0.03)));
+
+    private static void AssertFundsError(MachoWrappedException error, decimal amount, decimal balance)
+    {
+        var expected = MachoErrors.UserError("NotEnoughMoney",
+            ("amount", new PyReal((double)amount)), ("balance", new PyReal((double)balance)));
+        Assert.Equal(MarshalCodec.Encode(expected.Payload), MarshalCodec.Encode(error.Error.Payload));
+    }
 
     private static async Task UpdateOrbitalSettingsAsync(
         HostRuntime host, long pilot, long corporationId, long roles, long orbitalId, int reinforceHour,

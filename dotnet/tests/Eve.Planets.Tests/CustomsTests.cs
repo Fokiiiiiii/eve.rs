@@ -157,4 +157,30 @@ public class CustomsTests
             Assert.Throws<PlanetRefusal>(() => colony.ImportToLaunchpad(2, TestCatalog.Water, 60000)).Key);
         Assert.Empty(colony.Pins[2].Contents);
     }
+
+    [Fact]
+    public void The_last_unit_that_fills_a_launchpad_is_imported_in_full()
+    {
+        var colony = LaunchpadColony();
+        const int type = TestCatalog.AqueousLiquids;
+        colony.ImportToLaunchpad(2, type, 1_999_999);
+        colony.ImportToLaunchpad(2, type, 1);
+
+        Assert.Equal(2_000_000, colony.Pins[2].Contents[type]);
+        Assert.Equal("CannotImportCapacityExceeded",
+            Assert.Throws<PlanetRefusal>(() => colony.ImportToLaunchpad(2, type, 1)).Key);
+        Assert.Equal(2_000_000, colony.Pins[2].Contents[type]);
+    }
+
+    [Fact]
+    public void Combined_tax_rounding_preserves_the_displayed_total_and_owner_share()
+    {
+        var tax = Customs.RoundTaxes((0.375, 0.375), (0.125, 0.125));
+
+        Assert.Equal(0.75m, tax.Import + tax.Export);
+        Assert.Equal(0.25m, tax.OwnerImport + tax.OwnerExport);
+        Assert.Equal(0.50m, tax.Import - tax.OwnerImport + tax.Export - tax.OwnerExport);
+        Assert.InRange(tax.OwnerImport, 0m, tax.Import);
+        Assert.InRange(tax.OwnerExport, 0m, tax.Export);
+    }
 }

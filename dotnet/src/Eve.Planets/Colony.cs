@@ -208,7 +208,8 @@ public sealed partial class Colony(PlanetCatalog catalog, IResourceField field, 
         var cap = Capacity(p);
         if (cap is null) return Math.Max(0, qty);
         var volume = Catalog.Type(type).Volume;
-        var remainingVolume = Math.Max(0, cap.Value - UsedVolume(p));
+        // Leave room for roundoff when a whole stack exactly fills the pin.
+        var remainingVolume = Math.Max(0, cap.Value - UsedVolume(p) + 1e-9);
         if (volume * qty > remainingVolume || qty == -1) return (long)(remainingVolume / volume);
         return qty;
     }
@@ -264,13 +265,8 @@ public sealed partial class Colony(PlanetCatalog catalog, IResourceField field, 
 
         _queue.Clear();
         _scheduled.Clear();
-        foreach (var pin in Pins.Values.OrderBy(p => p.Id))
-        {
-            // Customs imports only change storage; idle processors must pull before they can be scheduled.
-            if (IsConsumer(pin) && pin.State == 0 && pin.SchematicId is not null && !HasEnoughInputs(pin))
-                RouteInput(pin);
+        foreach (var pin in Pins.Values)
             if (CanRun(pin, end)) Schedule(pin);
-        }
         while (_queue.TryDequeue(out var pinId, out var key))
         {
             var (time, _) = key;
@@ -368,8 +364,7 @@ public sealed partial class Colony(PlanetCatalog catalog, IResourceField field, 
         {
             if (!Pins.TryGetValue(route.Source, out var source) || !IsStorageLike(source)) continue;
             if (source.Contents.Count == 0) continue;
-            var stored = new Dictionary<int, long>(source.Contents);
-            Transfer(source, destination, route.TypeId, route.Quantity, stored, null);
+            Transfer(source, destination, route.TypeId, route.Quantity, source.Contents, null);
         }
     }
 
@@ -391,7 +386,7 @@ public sealed partial class Colony(PlanetCatalog catalog, IResourceField field, 
         var source = Pins[route.Source];
         var dest = Pins[route.Destination];
         if (IsStorageLike(source))
-            Transfer(source, dest, route.TypeId, route.Quantity, new Dictionary<int, long>(source.Contents), null);
+            Transfer(source, dest, route.TypeId, route.Quantity, source.Contents, null);
         else
             StimulateIdle(source);
         if (!IsStorageLike(dest) && !IsActive(dest) && CanActivate(dest)) Schedule(dest);

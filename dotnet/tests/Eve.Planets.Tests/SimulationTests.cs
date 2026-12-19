@@ -106,12 +106,13 @@ public class SimulationTests
         processor.Contents[input] = 20;
 
         colony.ImportToLaunchpad(padId, input, 6000);
+        colony.RouteLaunchpadImports(padId, new Dictionary<int, long> { [input] = 6000 });
         colony.RunTo(importTime + exportDelaySeconds * PlanetRules.Sec);
         colony.ExportFromLaunchpad(padId, input, 20);
         if (exportDelaySeconds == 0)
         {
-            Assert.Equal(5980, colony.Pins[padId].Contents[input]);
-            Assert.Equal(20, processor.Contents[input]);
+            Assert.Equal(3000, colony.Pins[padId].Contents[input]);
+            Assert.Equal(3000, processor.Contents[input]);
             Assert.Equal(0, processor.State);
         }
 
@@ -126,5 +127,48 @@ public class SimulationTests
         Assert.Equal(20, pad.Contents.GetValueOrDefault(product));
         Assert.Equal(0, pad.Contents.GetValueOrDefault(input));
         Assert.Equal(cycleEnd, loaded.Pins[processorId].LastRunTime);
+    }
+
+    [Fact]
+    public void A_customs_import_fills_the_next_input_batch_while_the_processor_is_active()
+    {
+        var colony = Fixtures.Chain();
+        const int input = TestCatalog.AqueousLiquids;
+        colony.UpgradeCommandCenter(1, 5, Fixtures.Ctx());
+        colony.CreatePin(5, TestCatalog.Launchpad, 0.5, 1.02, Fixtures.Ctx());
+        colony.CreateLink(5, 4, TestCatalog.Link, 0);
+        colony.Pins[5].Contents[input] = 3000;
+        colony.CreateRoute(101, [5, 4], input, 3000);
+        colony.RunTo(Fixtures.Now + PlanetRules.Sec);
+        Assert.Equal(1, colony.Pins[4].State);
+
+        colony.ImportToLaunchpad(5, input, 3000);
+        colony.RouteLaunchpadImports(5, new Dictionary<int, long> { [input] = 3000 });
+        var loaded = ColonyDocument.FromJson(ColonyDocument.From(colony).ToJson())
+            .ToColony(colony.Catalog, colony.Field);
+
+        Assert.Equal(3000, loaded.Pins[4].Contents[input]);
+        Assert.Empty(loaded.Pins[5].Contents);
+        Assert.Equal(Fixtures.Now, loaded.Pins[4].LastRunTime);
+    }
+
+    [Fact]
+    public void Calls_before_the_next_processor_cycle_do_not_repeat_a_partial_delivery()
+    {
+        var colony = Fixtures.Chain();
+        const int input = TestCatalog.AqueousLiquids;
+        colony.Pins[2].Contents[input] = 3000;
+        colony.CreateRoute(101, [2, 4], input, 1000);
+        colony.Pins[4].LastRunTime = Fixtures.Now;
+
+        var once = ColonyDocument.FromJson(ColonyDocument.From(colony).ToJson())
+            .ToColony(colony.Catalog, colony.Field);
+        for (var second = 1; second <= 3; second++)
+            colony.RunTo(Fixtures.Now + second * PlanetRules.Sec);
+        once.RunTo(Fixtures.Now + 3 * PlanetRules.Sec);
+
+        Assert.Equal(1000, colony.Pins[4].Contents[input]);
+        Assert.Equal(2000, colony.Pins[2].Contents[input]);
+        Assert.Equal(ColonyDocument.From(once).ToJson(), ColonyDocument.From(colony).ToJson());
     }
 }

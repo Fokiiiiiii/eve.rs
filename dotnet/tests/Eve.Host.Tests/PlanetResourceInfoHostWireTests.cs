@@ -35,6 +35,16 @@ public partial class HostServerTests
                 CurrentSimTime = Py.FileTimeFromUnixMs(FixedNowMs),
             };
             colony.Pins[ecuId] = new Pin { Id = ecuId, TypeId = 2_848, Kind = PinKind.Ecu, OwnerId = owner };
+            var head = new Head(0, 1.0, 0.5);
+            var competingEcu = ecuId + 1;
+            colony.Pins[competingEcu] = new Pin
+            {
+                Id = competingEcu, TypeId = 2_848, Kind = PinKind.Ecu, OwnerId = owner,
+                ProgramType = resource, State = 1, HeadRadius = headRadius, Heads = [head with { Latitude = 1.01 }],
+                InstallTime = colony.CurrentSimTime - 2 * PlanetRules.Hour, LastRunTime = colony.CurrentSimTime - 2 * PlanetRules.Hour,
+                ExpiryTime = colony.CurrentSimTime - PlanetRules.Hour, CycleTime = PlanetRules.Hour / 4, QtyPerCycle = 9,
+            };
+            colony.Pins[ecuId + 2] = new Pin { Id = ecuId + 2, TypeId = 2_473, Kind = PinKind.Processor, OwnerId = owner };
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
@@ -44,7 +54,8 @@ public partial class HostServerTests
 
             var service = new PlanetMgrService(source, store, catalog, field, null!, null!, null!,
                 () => FixedNowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, "unused");
-            var head = new Head(0, 1.0, 0.5);
+            var surveyPins = await store.ReadProgramPinsAsync(owner, planetId, ecuId, resource, CancellationToken.None);
+            Assert.Equal([ecuId, competingEcu], surveyPins!.Select(pin => pin.Id));
             var preview = colony.ProgramResult(ecuId, resource, [head], headRadius);
             var nested = Py.Tuple(new PyStr("GetProgramResultInfo"), Py.Tuple(new PyLong(ecuId), new PyInt(resource),
                 new PyList([Py.Tuple(new PyInt(head.Id), new PyReal(head.Latitude), new PyReal(head.Longitude))]),

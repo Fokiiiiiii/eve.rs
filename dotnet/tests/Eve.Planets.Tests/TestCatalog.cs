@@ -27,7 +27,7 @@ internal static class TestCatalog
     /// <summary>A planet radius of 3000 km (a test value, not the SDE's mapPlanets radius).</summary>
     public const double Radius = 3_000_000.0;
 
-    public static PlanetCatalog Build()
+    public static PlanetCatalog Build(Schematic? extraSchematic = null)
     {
         var defaults = new Dictionary<int, double> { [1683] = 0.012, [1684] = 9.2, [1685] = 0.5, [1687] = 0.8, [1689] = 0.3 };
         var types = new Dictionary<int, TypeInfo>
@@ -49,6 +49,7 @@ internal static class TestCatalog
             [Schematic] = new(Schematic, 1800, new Dictionary<int, int> { [AqueousLiquids] = 3000 }, new Dictionary<int, int> { [Water] = 20 },
                 new HashSet<int> { 2469, 2471, Processor, 2481, 2483, 2490, 2492, 2493 }),
         };
+        if (extraSchematic is not null) schematics.Add(extraSchematic.SchematicId, extraSchematic);
         return new PlanetCatalog(types, schematics);
     }
 

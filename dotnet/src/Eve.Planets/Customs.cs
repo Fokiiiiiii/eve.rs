@@ -96,4 +96,17 @@ public static class Customs
             total += qty * pinRate * catalog.Type(type).Attr(PlanetAttr.ImportTaxMultiplier, 1.0);
         return total;
     }
+
+    /// <summary>Rounds the combined bill and owner share, allocating their cents to the two journal references.</summary>
+    public static (decimal Import, decimal Export, decimal OwnerImport, decimal OwnerExport) RoundTaxes(
+        (double Import, double Export) total, (double Import, double Export) owner)
+    {
+        var bill = Math.Round((decimal)total.Import + (decimal)total.Export, 2);
+        var import = Math.Round((decimal)total.Import, 2);
+        var export = bill - import;
+        var ownerBill = Math.Clamp(Math.Round((decimal)owner.Import + (decimal)owner.Export, 2), 0m, bill);
+        var ownerImport = Math.Clamp(Math.Round((decimal)owner.Import, 2),
+            Math.Max(0m, ownerBill - export), Math.Min(import, ownerBill));
+        return (import, export, ownerImport, ownerBill - ownerImport);
+    }
 }

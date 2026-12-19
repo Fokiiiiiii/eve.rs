@@ -7,6 +7,7 @@ using Eve.Services.Ships;
 using Eve.Ships;
 using Eve.Space;
 using Eve.Structures;
+using Eve.Wallet;
 using Npgsql;
 
 namespace Eve.Services.Planets;
@@ -218,12 +219,12 @@ public sealed partial class PlanetMgrService
         changes.Add(change with { PreviousLocationId = launchpadId });
     }
 
-    var (importTax, exportTax) = Customs.Taxes(catalog, pad.TypeId, imported, exports, rate);
-    var (ownerImportTax, ownerExportTax) = Customs.Taxes(catalog, pad.TypeId, imported, exports, ownerRate.Value);
-    var payerAfterImport = await ChargeTaxComponentsAsync(connection, transaction, owner, office.OwnerId, planetId,
-        importTax, ownerImportTax, RefPlanetaryImportTax, nowUnixMs, cancellationToken);
-    var payerAfterExport = await ChargeTaxComponentsAsync(connection, transaction, owner, office.OwnerId, planetId,
-        exportTax, ownerExportTax, RefPlanetaryExportTax, nowUnixMs, cancellationToken);
+    colony.RouteLaunchpadImports(launchpadId, imported);
+    var (importTax, exportTax, ownerImportTax, ownerExportTax) = Customs.RoundTaxes(
+        Customs.Taxes(catalog, pad.TypeId, imported, exports, rate),
+        Customs.Taxes(catalog, pad.TypeId, imported, exports, ownerRate.Value));
+    var payerBalance = await ChargeCustomsAsync(connection, transaction, owner, office.OwnerId, planetId,
+        importTax, exportTax, ownerImportTax, ownerExportTax, nowUnixMs, cancellationToken);
     var officeAfterImport = await CreditOfficeOwnerAsync(connection, transaction, office.OwnerId, owner, planetId,
         ownerImportTax, RefPlanetaryImportTax, nowUnixMs, cancellationToken);
     var officeAfterExport = await CreditOfficeOwnerAsync(connection, transaction, office.OwnerId, owner, planetId,
@@ -231,8 +232,8 @@ public sealed partial class PlanetMgrService
     await store.SaveAsync(connection, transaction, owner, planetId, ColonyDocument.From(colony), now, cancellationToken);
     await transaction.CommitAsync(cancellationToken);
     await connection.CloseAsync();
-    if ((payerAfterExport ?? payerAfterImport) is { } payerBalance)
-        wallets.AnnounceCommitted(new(owner, 1000, payerBalance));
+    if (payerBalance is { } committedPayerBalance)
+        wallets.AnnounceCommitted(new(owner, 1000, committedPayerBalance));
     if ((officeAfterExport ?? officeAfterImport) is { } officeBalance)
         wallets.AnnounceCommitted(new(office.OwnerId, 1000, officeBalance));
     await notify(owner, new PyInt(planetId));
@@ -314,28 +315,30 @@ public sealed partial class PlanetMgrService
         }
     }
 
-    /// <summary>A fee, charged to the wallet in the transaction (whole cents; refused when the balance would be negative).</summary>
-    private async Task<decimal?> ChargeTaxComponentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long owner, long officeOwnerId,
-        long planetId, double totalFee, double officeOwnerFee, int reference, long nowUnixMs, CancellationToken cancellationToken)
+    private async Task<decimal?> ChargeCustomsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long owner, long officeOwnerId,
+        long planetId, decimal import, decimal export, decimal ownerImport, decimal ownerExport, long nowUnixMs, CancellationToken cancellationToken)
     {
-        var total = Math.Round((decimal)totalFee, 2);
-        if (total <= 0) return null;
+        decimal paid = 0;
         decimal? balance = null;
-        var officeOwner = Math.Clamp(Math.Round((decimal)officeOwnerFee, 2), 0m, total);
-        var concord = total - officeOwner;
-        var description = reference == RefPlanetaryImportTax ? "Planetary import tax" : "Planetary export tax";
-        if (officeOwner > 0)
+        try
         {
-            balance = await wallets.AdjustAsync(connection, transaction, owner, -officeOwner, officeOwnerId, reference, description, nowUnixMs,
-                $"pi-customs:{owner}:{reference}:office:{nowUnixMs}:{Guid.NewGuid():N}", cancellationToken, planetId);
-            if (balance < 0) throw MachoErrors.ThrowUserError("CannotBuildNotEnoughCash");
+            await ChargeAsync(ownerImport, officeOwnerId, RefPlanetaryImportTax, "Planetary import tax", "office");
+            await ChargeAsync(import - ownerImport, CustomsOfficeOwner, RefPlanetaryImportTax, "Planetary import tax", "concord");
+            await ChargeAsync(ownerExport, officeOwnerId, RefPlanetaryExportTax, "Planetary export tax", "office");
+            await ChargeAsync(export - ownerExport, CustomsOfficeOwner, RefPlanetaryExportTax, "Planetary export tax", "concord");
         }
-        if (concord > 0)
+        catch (InsufficientFundsException error)
         {
-            balance = await wallets.AdjustAsync(connection, transaction, owner, -concord, CustomsOfficeOwner, reference, description, nowUnixMs,
-                $"pi-customs:{owner}:{reference}:concord:{nowUnixMs}:{Guid.NewGuid():N}", cancellationToken, planetId);
-            if (balance < 0) throw MachoErrors.ThrowUserError("CannotBuildNotEnoughCash");
+            throw NotEnoughPlanetaryFunds(import + export, (error.AvailableBalance ?? 0m) + paid);
         }
         return balance;
+
+        async Task ChargeAsync(decimal fee, long payee, int reference, string description, string component)
+        {
+            if (fee <= 0) return;
+            balance = await wallets.AdjustAsync(connection, transaction, owner, -fee, payee, reference, description, nowUnixMs,
+                $"pi-customs:{owner}:{reference}:{component}:{nowUnixMs}:{Guid.NewGuid():N}", cancellationToken, planetId);
+            paid += fee;
+        }
     }
 }

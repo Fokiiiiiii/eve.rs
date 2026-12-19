@@ -186,13 +186,20 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     {
         var planetId = PlanetOf(call);
         var owner = call.Session.CharacterId ?? 0;
-        var doc = await store.ReadAsync(owner, planetId, call.Cancellation)
+        var pinId = Integral(call.Arg(0)) ?? 0;
+        var resourceType = (int)(Integral(call.Arg(1)) ?? 0);
+        var pins = await store.ReadProgramPinsAsync(owner, planetId, pinId, resourceType, call.Cancellation)
             ?? throw MachoErrors.ThrowUserError("CannotManagePlanetWithoutCommandCenter");
-        var colony = doc.ToColony(catalog, field);
-        colony.RunTo(Ticks());
         var heads = ReadHeads(call.Arg(2));
-        var result = colony.ProgramResult(Integral(call.Arg(0)) ?? 0, (int)(Integral(call.Arg(1)) ?? 0), heads, Number(call.Arg(3)));
-        return Py.Tuple(new PyInt(result.MaxValue), new PyLong(result.CycleTime), new PyInt(result.NumCycles));
+        try
+        {
+            var result = Colony.ProgramResult(catalog, field, planetId, pins, pinId, resourceType, heads, Number(call.Arg(3)));
+            return Py.Tuple(new PyInt(result.MaxValue), new PyLong(result.CycleTime), new PyInt(result.NumCycles));
+        }
+        catch (PlanetRefusal refusal)
+        {
+            throw MachoErrors.ThrowUserError(refusal.Key);
+        }
     }
 
     /// <summary>GetResourceData(info): a fresh scan, including when an equal-resolution scan has expired.</summary>
@@ -357,8 +364,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 }
                 catch (InsufficientFundsException error)
                 {
-                    throw MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal((double)exportTax)),
-                        ("balance", new PyReal((double)(error.AvailableBalance ?? 0m))));
+                    throw NotEnoughPlanetaryFunds(exportTax, error.AvailableBalance ?? 0m);
                 }
             }
             var container = await items.CreateAsync(connection, transaction, new NewItem(LaunchContainerType, owner, body.SolarSystemId, ContainerFlag, 1, Singleton: true), call.Cancellation);
@@ -503,9 +509,15 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 owner, planetId, cancellationToken);
         if (outcome.IskCost > 0)
         {
-            balance = await wallets.AdjustAsync(connection, transaction, owner, -outcome.IskCost, 0, PlanetaryConstructionRef, "planetary interaction",
-                nowUnixMs, $"pi:{owner}:{planetId}:{now}:{Guid.NewGuid():N}", cancellationToken, planetId);
-            if (balance < 0) throw MachoErrors.ThrowUserError("CannotBuildNotEnoughCash");
+            try
+            {
+                balance = await wallets.AdjustAsync(connection, transaction, owner, -outcome.IskCost, 0, PlanetaryConstructionRef, "planetary interaction",
+                    nowUnixMs, $"pi:{owner}:{planetId}:{now}:{Guid.NewGuid():N}", cancellationToken, planetId);
+            }
+            catch (InsufficientFundsException error)
+            {
+                throw NotEnoughPlanetaryFunds(outcome.IskCost, error.AvailableBalance ?? 0m);
+            }
         }
         var snapshot = returnSnapshot && !outcome.Abandoned ? Snapshot(colony) : [];
         await store.SaveAsync(connection, transaction, owner, planetId, outcome.Abandoned ? null : ColonyDocument.From(colony), now, cancellationToken);
@@ -552,6 +564,9 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         }
         return new ChangeResult(owner, planetId, snapshot);
     }
+
+    private static MachoWrappedException NotEnoughPlanetaryFunds(decimal amount, decimal balance) =>
+        MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal((double)amount)), ("balance", new PyReal((double)balance)));
 
     /// <summary>The colony of a planet the character has not used yet: empty, on the planet's type and radius.</summary>
     private async Task<Colony> NewColonyAsync(long owner, long planetId, long now, CancellationToken cancellationToken)

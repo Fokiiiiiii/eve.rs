@@ -19,7 +19,12 @@ public sealed record ColonyDocument(long PlanetId, long OwnerId, int PlanetTypeI
     public Colony ToColony(PlanetCatalog catalog, IResourceField field)
     {
         var colony = new Colony(catalog, field, PlanetId, PlanetTypeId, Radius, OwnerId) { Level = Level, CurrentSimTime = CurrentSimTime, RouteCounter = NextRouteId };
-        foreach (var pin in Pins) colony.Pins[pin.Id] = pin;
+        foreach (var pin in Pins)
+        {
+            if (pin.Kind == PinKind.Ecu && pin.ProgramType is not null && pin.QtyPerCycle <= 0)
+                Colony.ClearProgram(pin);
+            colony.Pins[pin.Id] = pin;
+        }
         foreach (var link in Links) colony.Links[(link.End1, link.End2)] = link;
         foreach (var route in Routes) colony.Routes[route.Id] = route;
         return colony;
@@ -231,6 +236,28 @@ public sealed class PlanetStore(NpgsqlDataSource source, string schema = PlanetS
         };
         var text = await command.ExecuteScalarAsync(cancellationToken) as string;
         return text is null ? null : ColonyDocument.FromJson(text);
+    }
+
+    /// <summary>Reads the surveyed pin and the ECU programs whose heads can overlap its quote.</summary>
+    public async Task<IReadOnlyList<Pin>?> ReadProgramPinsAsync(long ownerId, long planetId, long pinId, int resourceTypeId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand($"""
+            SELECT COALESCE((
+                SELECT jsonb_agg(pin ORDER BY ordinal)
+                FROM jsonb_array_elements(doc->'Pins') WITH ORDINALITY AS pins(pin, ordinal)
+                WHERE pin->>'Id' = $3 OR (pin->>'Kind' = $4 AND pin->>'ProgramType' = $5)
+            ), '[]'::jsonb)::text
+            FROM {schema}.colonies WHERE owner_id = $1 AND planet_id = $2
+            """, connection);
+        command.Parameters.Add(new NpgsqlParameter { Value = ownerId });
+        command.Parameters.Add(new NpgsqlParameter { Value = planetId });
+        command.Parameters.Add(new NpgsqlParameter { Value = pinId.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+        command.Parameters.Add(new NpgsqlParameter { Value = ((int)PinKind.Ecu).ToString(System.Globalization.CultureInfo.InvariantCulture) });
+        command.Parameters.Add(new NpgsqlParameter { Value = resourceTypeId.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+        var text = await command.ExecuteScalarAsync(cancellationToken) as string;
+        return text is null ? null : JsonSerializer.Deserialize<List<Pin>>(text);
     }
 
     /// <summary>A launch (planetMgr.GetMyLaunchesDetails): recorded in the caller's transaction.</summary>

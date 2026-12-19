@@ -122,6 +122,36 @@ public class ValidationTests
     }
 
     [Fact]
+    public void A_route_kept_across_unsubmitted_recipe_changes_uses_the_final_recipe()
+    {
+        const int finalRecipe = 1000;
+        const int input = TestCatalog.AqueousLiquids;
+        var catalog = TestCatalog.Build(new Schematic(finalRecipe, 3600,
+            new Dictionary<int, int> { [input] = 3000 }, new Dictionary<int, int> { [TestCatalog.Water] = 40 },
+            new HashSet<int> { TestCatalog.Processor }));
+        var colony = Fixtures.NewColony(catalog: catalog);
+        colony.ApplyCommands(
+        [
+            new CreatePinCommand(1, TestCatalog.CommandCenter, 0.5, 1.0),
+            new CreatePinCommand(2, TestCatalog.Storage, 0.5, 1.01),
+        ], Fixtures.Ctx());
+        colony.Pins[2].Contents[input] = 3000;
+
+        colony.ApplyCommands(
+        [
+            new CreatePinCommand(3, TestCatalog.Processor, 0.52, 1.01),
+            new CreateLinkCommand(2, 3, TestCatalog.Link, 0),
+            new CreateRouteCommand(100, [2, 3], input, 3000),
+            new SetSchematicCommand(3, finalRecipe),
+        ], Fixtures.Ctx());
+
+        Assert.Equal(finalRecipe, colony.Pins[3].SchematicId);
+        Assert.Equal(3000, colony.Routes[100].Quantity);
+        Assert.Equal(3000, colony.Pins[3].Contents[input]);
+        Assert.Empty(colony.Pins[2].Contents);
+    }
+
+    [Fact]
     public void A_storage_cannot_route_to_a_storage()
     {
         var colony = Fixtures.Chain();
@@ -170,6 +200,84 @@ public class ValidationTests
         Assert.Null(colony.Pins[3].ProgramType);
     }
 
+
+    [Fact]
+    public void An_unsubmitted_program_can_be_stopped_without_losing_other_edits()
+    {
+        var colony = Fixtures.Chain();
+        colony.RunTo(Fixtures.Now + 2 * PlanetRules.Hour);
+
+        colony.ApplyCommands(
+        [
+            new InstallProgramCommand(3, TestCatalog.AqueousLiquids, 0.01),
+            new InstallProgramCommand(3, null, 0.01),
+            new AddExtractorHeadCommand(3, 1, 0.5, 1.01),
+        ], Fixtures.Ctx());
+
+        Assert.Null(colony.Pins[3].ProgramType);
+        Assert.Equal(2, colony.Pins[3].Heads.Count);
+    }
+
+    [Fact]
+    public void A_zero_yield_program_leaves_head_editing_available()
+    {
+        var colony = Fixtures.Chain(new TestCatalog.ConstantField(0.01));
+        Assert.Equal(0, colony.ProgramResult(3, TestCatalog.AqueousLiquids, colony.Pins[3].Heads, 0.01).MaxValue);
+        Assert.Null(colony.Pins[3].ProgramType);
+        Assert.Equal(0, colony.Pins[3].State);
+
+        colony.AddExtractorHead(3, 1, 0.5, 1.01);
+        Assert.Equal(2, colony.Pins[3].Heads.Count);
+
+        var oldPin = colony.Pins[3];
+        oldPin.ProgramType = TestCatalog.AqueousLiquids;
+        oldPin.State = 1;
+        oldPin.ExpiryTime = Fixtures.Now + PlanetRules.Hour;
+        var loaded = ColonyDocument.FromJson(ColonyDocument.From(colony).ToJson())
+            .ToColony(colony.Catalog, colony.Field);
+        Assert.Null(loaded.Pins[3].ProgramType);
+        loaded.AddExtractorHead(3, 2, 0.5, 1.02);
+        Assert.Equal(3, loaded.Pins[3].Heads.Count);
+    }
+
+    [Fact]
+    public void A_route_at_the_preview_limit_is_adjusted_for_another_program_in_the_same_batch()
+    {
+        const int resource = TestCatalog.AqueousLiquids;
+        const double radius = 0.01;
+        var colony = Fixtures.NewColony();
+        colony.ApplyCommands(
+        [
+            new CreatePinCommand(1, TestCatalog.CommandCenter, 0.5, 1.0),
+            new UpgradeCommandCenterCommand(1, 5),
+            new CreatePinCommand(2, TestCatalog.Storage, 0.5, 1.01),
+            new CreatePinCommand(3, TestCatalog.Ecu, 0.5, 1.0),
+            new CreatePinCommand(4, TestCatalog.Ecu, 0.51, 1.0),
+            new CreateLinkCommand(2, 4, TestCatalog.Link, 0),
+            new AddExtractorHeadCommand(3, 0, 0.5, 1.0),
+            new AddExtractorHeadCommand(4, 0, 0.51, 1.0),
+        ], Fixtures.Ctx());
+        var control = ColonyDocument.FromJson(ColonyDocument.From(colony).ToJson())
+            .ToColony(colony.Catalog, colony.Field);
+        var ecu = colony.Pins[4];
+        var preview = colony.ProgramResult(4, resource, ecu.Heads, radius);
+        control.InstallProgram(3, resource, radius);
+        var actual = control.ProgramResult(4, resource, ecu.Heads, radius);
+        var noise = colony.Catalog.Type(ecu.TypeId).Attr(PlanetAttr.EcuNoiseFactor);
+        var requested = (long)PlanetRules.EcuMaxOutput(preview.MaxValue, preview.CycleTime, noise);
+        var expected = (long)PlanetRules.EcuMaxOutput(actual.MaxValue, actual.CycleTime, noise);
+        Assert.InRange(expected, 1, requested - 1);
+
+        colony.ApplyCommands(
+        [
+            new InstallProgramCommand(3, resource, radius),
+            new InstallProgramCommand(4, resource, radius),
+            new CreateRouteCommand(100, [4, 2], resource, requested),
+        ], Fixtures.Ctx());
+
+        Assert.Equal(actual.MaxValue, ecu.QtyPerCycle);
+        Assert.Equal(expected, colony.Routes[100].Quantity);
+    }
 
     [Fact]
     public void Nonfinite_program_radii_are_refused_without_changing_colony_state()

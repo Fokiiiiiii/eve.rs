@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Eve.Dogma;
 using Eve.Inventory;
 using Eve.Inventory.Mutation;
@@ -30,6 +31,27 @@ public sealed record FighterMove(FighterMoveRefusal? Refusal, ItemChanged? Chang
     public bool Accepted => Refusal is null;
 }
 
+/// <summary>The launch origin, control state and ability slots stored on a squadron item.</summary>
+public sealed record FighterFlightState(long Ship, int Tube, Dictionary<string, FighterSlotState> Slots, bool Abandoned = false)
+{
+    public static FighterFlightState? Read(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<FighterFlightState>(text);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public string Write() => JsonSerializer.Serialize(this);
+}
+
+public sealed record FighterSlotState(int? Charges, long CooldownUntilMs, long NextChargeMs = 0);
+
 /// <summary>
 /// The fighter bay and launch tubes of a ship (EVE.js <c>fighterMgrService</c>, loading and unloading). A squadron is an item in the bay (flag 158) or in a
 /// tube (flags 159-163) of the ship; the tubes do not count against the bay's volume, so a squadron that leaves a tube must find room in the bay.
@@ -56,7 +78,7 @@ public sealed partial class CharacterShips
             return new(FighterMoveRefusal.NoShip);
         }
         if (await items.LockAndGetAsync(connection, transaction, fighterId, cancellationToken) is not { } fighter
-            || fighter.OwnerId != characterId || fighter.LocationId != shipId || fighter.Flag != FighterBayFlag)
+            || fighter.OwnerId != characterId || !IsFighterLoadSource(snapshot, fighter))
         {
             return new(FighterMoveRefusal.NotInBay);
         }
@@ -65,15 +87,15 @@ public sealed partial class CharacterShips
             return new(FighterMoveRefusal.NotASquadron);
         }
 
-        var tubes = (await items.InContainerAsync(shipId, cancellationToken)).Where(i => FighterTubes.IsTube(i.Flag)).ToList();
-        if (tubes.Any(i => i.Flag == tubeFlag))
+        var occupied = await FighterTubeOccupancyAsync(snapshot, cancellationToken);
+        if (occupied.Any(i => i.Tube == tubeFlag))
         {
             return new(FighterMoveRefusal.TubeOccupied);
         }
-        var occupied = await BroadClassesAsync(tubes, cancellationToken);
+        var classes = await BroadClassesAsync(occupied.Select(i => i.Type).ToArray(), cancellationToken);
         double HostAttribute(string name) => statics.AttributeId(name) is { } id ? snapshot.World.Get(shipId, id) : 0;
         double SquadronAttribute(string name) => TypeAttribute(squadron, name);
-        if (FighterTubes.RefusalOf(HostAttribute, SquadronAttribute, tubeFlag, occupied) is { } tubeRefusal)
+        if (FighterTubes.RefusalOf(HostAttribute, SquadronAttribute, tubeFlag, classes) is { } tubeRefusal)
         {
             return new(FighterMoveRefusalOf(tubeRefusal));
         }
@@ -85,12 +107,19 @@ public sealed partial class CharacterShips
             await transaction.CommitAsync(cancellationToken);
             return new(null, new ItemChanged(moved, 0, 0, 0))
             {
-                Remainder = new ItemChanged(fighter with { Quantity = fighter.Quantity - capacity }, shipId, FighterBayFlag, fighter.Quantity),
+                Remainder = new ItemChanged(fighter with { Quantity = fighter.Quantity - capacity }, fighter.LocationId, fighter.Flag, fighter.Quantity),
             };
         }
         await items.MoveAsync(connection, transaction, fighterId, shipId, tubeFlag, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new(null, new ItemChanged(fighter with { Flag = tubeFlag }, shipId, FighterBayFlag, fighter.Quantity));
+        return new(null, new ItemChanged(fighter with { LocationId = shipId, Flag = tubeFlag }, fighter.LocationId, fighter.Flag, fighter.Quantity));
+    }
+
+    private static bool IsFighterLoadSource(ShipSnapshot snapshot, Item fighter)
+    {
+        if (fighter.LocationId == snapshot.Ship.Id && fighter.Flag == FighterBayFlag) return true;
+        var dockedAt = snapshot.Character.StructureId ?? snapshot.Character.StationId;
+        return dockedAt > 0 && snapshot.Ship.LocationId == dockedAt && fighter.LocationId == dockedAt && fighter.Flag == ItemFlags.Hangar;
     }
 
     /// <summary>The squadron in a tube goes back into the fighter bay, when the bay has the volume for it.</summary>
@@ -161,13 +190,16 @@ public sealed partial class CharacterShips
             return new(FighterMoveRefusal.NotASquadron);
         }
 
+        var state = new FighterFlightState(shipId, tubeFlag, FighterFlightState.Read(fighter.CustomInfo)?.Slots ?? []).Write();
+        await items.SetCustomInfoAsync(connection, transaction, fighter.Id, state, cancellationToken);
         await items.MoveAsync(connection, transaction, fighter.Id, solarSystemId, InSpaceFlag, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new(null, new ItemChanged(fighter with { LocationId = solarSystemId, Flag = InSpaceFlag }, shipId, tubeFlag, fighter.Quantity));
+        return new(null, new ItemChanged(fighter with { LocationId = solarSystemId, Flag = InSpaceFlag, CustomInfo = state }, shipId, tubeFlag, fighter.Quantity));
     }
 
     /// <summary>A squadron that is out in the solar system goes back into a launch tube of its ship: a recall that has landed, or a launch the simulation refused.</summary>
-    public async Task<FighterMove> TakeFighterIntoTubeAsync(long characterId, long shipId, long fighterId, int tubeFlag, int solarSystemId, CancellationToken cancellationToken = default)
+    public async Task<FighterMove> TakeFighterIntoTubeAsync(long characterId, long shipId, long fighterId, int tubeFlag, int solarSystemId, CancellationToken cancellationToken = default,
+        int? remainingMembers = null)
     {
         if (!FighterTubes.IsTube(tubeFlag))
         {
@@ -196,9 +228,12 @@ public sealed partial class CharacterShips
             return new(FighterMoveRefusal.TubeOccupied);
         }
 
+        var quantity = !fighter.Singleton && remainingMembers is > 0 ? Math.Min(fighter.Quantity, remainingMembers.Value) : fighter.Quantity;
+        if (quantity != fighter.Quantity)
+            await items.SetQuantityAsync(connection, transaction, fighter.Id, quantity, cancellationToken);
         await items.MoveAsync(connection, transaction, fighter.Id, shipId, tubeFlag, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new(null, new ItemChanged(fighter with { LocationId = shipId, Flag = tubeFlag }, solarSystemId, InSpaceFlag, fighter.Quantity));
+        return new(null, new ItemChanged(fighter with { LocationId = shipId, Flag = tubeFlag, Quantity = quantity }, solarSystemId, InSpaceFlag, fighter.Quantity));
     }
 
     /// <summary>
@@ -231,15 +266,15 @@ public sealed partial class CharacterShips
         }
         if (FighterTubes.IsTube(flag))
         {
-            var tubes = (await items.InContainerAsync(shipId, cancellationToken)).Where(i => FighterTubes.IsTube(i.Flag)).ToList();
-            if (tubes.Any(i => i.Flag == flag))
+            var occupied = await FighterTubeOccupancyAsync(snapshot, cancellationToken);
+            if (occupied.Any(i => i.Tube == flag))
             {
                 return new(FighterMoveRefusal.TubeOccupied);
             }
-            var occupied = await BroadClassesAsync(tubes, cancellationToken);
+            var classes = await BroadClassesAsync(occupied.Select(i => i.Type).ToArray(), cancellationToken);
             double HostAttribute(string name) => statics.AttributeId(name) is { } id ? snapshot.World.Get(shipId, id) : 0;
             double SquadronAttribute(string name) => TypeAttribute(squadron, name);
-            if (FighterTubes.RefusalOf(HostAttribute, SquadronAttribute, flag, occupied) is { } tubeRefusal)
+            if (FighterTubes.RefusalOf(HostAttribute, SquadronAttribute, flag, classes) is { } tubeRefusal)
             {
                 return new(FighterMoveRefusalOf(tubeRefusal));
             }
@@ -305,7 +340,8 @@ public sealed partial class CharacterShips
         {
             return false;
         }
-        await items.SetQuantityAsync(connection, transaction, fighterId, size, cancellationToken);
+        if (size < fighter.Quantity)
+            await items.SetQuantityAsync(connection, transaction, fighterId, size, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;
     }
@@ -326,6 +362,27 @@ public sealed partial class CharacterShips
         await items.SetCustomInfoAsync(connection, transaction, fighterId, state, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;
+    }
+
+    public Task SetSquadronAbandonedAsync(long characterId, long fighterId, long shipId) =>
+        UpdateFighterFlightAsync(characterId, fighterId, (item, state) => item.Flag == InSpaceFlag && state.Ship == shipId
+            ? state with { Abandoned = true } : state);
+
+    public Task SetSquadronSlotsAsync(long characterId, long fighterId, Dictionary<string, FighterSlotState> slots) =>
+        UpdateFighterFlightAsync(characterId, fighterId, (_, state) => state with { Slots = slots });
+
+    private async Task UpdateFighterFlightAsync(long characterId, long fighterId, Func<Item, FighterFlightState, FighterFlightState> update)
+    {
+        await using var connection = await source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await LockAsync(connection, transaction, characterId, CancellationToken.None);
+        if (await items.LockAndGetAsync(connection, transaction, fighterId) is not { } fighter || fighter.OwnerId != characterId
+            || FighterFlightState.Read(fighter.CustomInfo) is not { } state)
+            return;
+        var next = update(fighter, state);
+        if (next == state) return;
+        await items.SetCustomInfoAsync(connection, transaction, fighterId, next.Write());
+        await transaction.CommitAsync();
     }
 
     /// <summary>The squadrons of a ship: the ones in its tubes and the ones in its fighter bay, as the database has them.</summary>
@@ -362,13 +419,25 @@ public sealed partial class CharacterShips
         return local.Where(i => statics.Type(i.TypeId)?.CategoryId == FighterCategory).Select(i => i.Id).ToHashSet();
     }
 
-    private async Task<List<FighterBroadClass>> BroadClassesAsync(IReadOnlyCollection<Item> squadrons, CancellationToken cancellationToken)
+    private async Task<List<(int Tube, int Type)>> FighterTubeOccupancyAsync(ShipSnapshot snapshot, CancellationToken cancellationToken)
     {
-        await statics.EnsureTypesAsync(squadrons.Select(i => i.TypeId), cancellationToken);
-        var classes = new List<FighterBroadClass>(squadrons.Count);
-        foreach (var squadron in squadrons)
+        var occupied = (await items.InContainerAsync(snapshot.Ship.Id, cancellationToken))
+            .Where(i => FighterTubes.IsTube(i.Flag)).Select(i => (Tube: i.Flag, Type: i.TypeId)).ToList();
+        var inSpace = await FightersInSpaceAsync(snapshot.Character.Id, snapshot.Character.SolarSystemId, cancellationToken);
+        foreach (var item in inSpace)
+            if (FighterFlightState.Read(item.CustomInfo) is { Abandoned: false } flight
+                && flight.Ship == snapshot.Ship.Id && FighterTubes.IsTube(flight.Tube))
+                occupied.Add((flight.Tube, item.TypeId));
+        return occupied;
+    }
+
+    private async Task<List<FighterBroadClass>> BroadClassesAsync(IReadOnlyCollection<int> types, CancellationToken cancellationToken)
+    {
+        await statics.EnsureTypesAsync(types, cancellationToken);
+        var classes = new List<FighterBroadClass>(types.Count);
+        foreach (var typeId in types)
         {
-            if (statics.Type(squadron.TypeId) is { } type && FighterTubes.ClassOf(name => TypeAttribute(type, name)) is { } definition)
+            if (statics.Type(typeId) is { } type && FighterTubes.ClassOf(name => TypeAttribute(type, name)) is { } definition)
             {
                 classes.Add(definition.Broad);
             }

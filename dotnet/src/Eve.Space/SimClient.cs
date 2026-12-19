@@ -874,7 +874,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 if (!_connected || _activeSession != session || session.IsCancellationRequested)
                     throw new SimUnavailableException("the link to the simulation broke before the request was registered");
                 if (pending.ContainsKey(key) || !_requestsWaitingForRoom.Add(reservation))
-                    throw new InvalidOperationException(duplicateRequestMessage);
+                    throw DuplicateRequest(pending, duplicateRequestMessage);
                 reserved = true;
                 enqueue = QueueOutboundAsync(request, null, deadline.Token, () =>
                 {
@@ -882,7 +882,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                     _requestsWaitingForRoom.Remove(reservation);
                     reserved = false;
                     if (!pending.TryAdd(key, entry))
-                        throw new InvalidOperationException(duplicateRequestMessage);
+                        throw DuplicateRequest(pending, duplicateRequestMessage);
                     registration = cancellationToken.Register(() =>
                         CancelPending(_pendingGate, pending, key, entry, completion, cancellationToken));
                     cancellationToken.ThrowIfCancellationRequested();
@@ -918,6 +918,9 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             }
         }
     }
+
+    private InvalidOperationException DuplicateRequest(object pending, string message) =>
+        ReferenceEquals(pending, _spawning) ? new SimDuplicateRequestException(message) : new InvalidOperationException(message);
 
     /// <summary>The name of the last answer that matched no pending request: it is written to the log when a request times out.</summary>
     private volatile string? _lastUnmatchedAnswer;

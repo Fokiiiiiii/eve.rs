@@ -250,6 +250,7 @@ internal sealed class FakeSim : ISimulation
 
     /// <summary>What a launched fighter squadron is answered with: the session it is known by, or a reason.</summary>
     public SimSpawnReply? FighterLaunchAnswer { get; set; }
+    public bool RejectFighterLaunchRegistration { get; set; }
 
     public Task<SimSpawnReply> LaunchFighterAsync(SimLaunchFighter launch, CancellationToken cancellationToken = default)
     {
@@ -258,6 +259,8 @@ internal sealed class FakeSim : ISimulation
             throw new SimUnavailableException("the simulation is not running");
         }
         Heard.Enqueue(launch);
+        if (RejectFighterLaunchRegistration)
+            throw new SimDuplicateRequestException("The spawn request is already registered.");
         return Task.FromResult(FighterLaunchAnswer is { } answer ? answer with { RequestId = launch.RequestId } : new SimSpawnReply(launch.RequestId, (ulong)Heard.Count + (1UL << 62), null));
     }
 

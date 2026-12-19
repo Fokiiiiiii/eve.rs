@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Eve.Characters;
+using Eve.Dogma;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
@@ -21,6 +23,7 @@ public sealed class SpaceFightersRemainderTests
     private const long Target = 980_050_000_077;
     private const int Templar = 23_055; // slot 0 AttackM, slot 1 microwarpdrive, slot 2 missiles
     private const int Shadow = 2_948; // slot 2 kamikaze
+    private const int Archon = 23_757;
 
     private static ServiceCall Call(string method, ClientSession session, params PyValue[] args) =>
         new() { Method = method, Args = args, Session = session };
@@ -30,13 +33,237 @@ public sealed class SpaceFightersRemainderTests
     private static SpaceFighters Host(FakeSim sim, Rig rig) => new(sim, rig.Ships, rig.Statics, _ => SolarSystem);
 
     /// <summary>A squadron item of the pilot, out in the solar system (as a launch leaves it).</summary>
-    private static async Task<long> SquadronInSpaceAsync(Rig rig, long owner, int type, long quantity)
+    private static Task<long> SquadronInSpaceAsync(Rig rig, long owner, int type, long quantity)
+        => CreateSquadronAsync(rig, owner, type, quantity, SolarSystem, CharacterShips.InSpaceFlag);
+
+    private static async Task<long> CreateSquadronAsync(Rig rig, long owner, int type, long quantity, long location, int flag)
     {
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        var id = await rig.Items.CreateAsync(connection, transaction, new NewItem(type, owner, SolarSystem, CharacterShips.InSpaceFlag, quantity, false));
+        var id = await rig.Items.CreateAsync(connection, transaction, new NewItem(type, owner, location, flag, quantity, false));
         await transaction.CommitAsync();
         return id;
+    }
+
+    private static bool IsTubeStatus(Events.Event notice, string state, int tube = 159) =>
+        notice.Name == "OnFighterTubeTaskStatus" && Events.Number(notice.Args[0]) == tube
+        && JsSemantics.PlainText(notice.Args[1]) == state;
+
+    [Fact]
+    public void Fighter_hull_applies_owner_and_fitting_modifiers_before_scaling_squadron_health()
+    {
+        const int speed = 37, shield = 263, bonusAttribute = 900_001;
+        const int hullType = 900_100, fighterType = 900_101, moduleType = 900_102, skillType = 900_103;
+        const long owner = 1, carrier = 2, fighter = 3, module = 4, skill = 5;
+        var velocityBonus = new EffectDef(1, "ownerFighterSpeed", EffectDef.Passive,
+            [new Modifier(ModifierFunc.OwnerRequiredSkill, "charID", Operation.PostPercent, speed, bonusAttribute, SkillTypeId: skillType)]);
+        var shieldBonus = new EffectDef(2, "fittingFighterShield", EffectDef.Passive,
+            [new Modifier(ModifierFunc.LocationRequiredSkill, "shipID", Operation.PostPercent, shield, bonusAttribute, SkillTypeId: skillType)]);
+        var type = new TypeDef(fighterType, 1, CharacterShips.FighterCategory,
+            new Dictionary<int, double> { [speed] = 250, [shield] = 800, [182] = skillType }, []);
+        var statics = new DogmaStatic([], [velocityBonus, shieldBonus],
+        [
+            new TypeDef(hullType, 1, 6, new Dictionary<int, double>(), []), type,
+            new TypeDef(skillType, 1, 16, new Dictionary<int, double> { [bonusAttribute] = 20 }, [velocityBonus.Id]),
+            new TypeDef(moduleType, 1, 7, new Dictionary<int, double> { [bonusAttribute] = 25 }, [shieldBonus.Id]),
+        ]);
+        var world = new DogmaWorld(statics, owner, carrier);
+        world.Add(new DogmaItem(owner, 1373, owner, carrier, ShipSnapshot.PilotFlag, ItemState.Online));
+        world.Add(new DogmaItem(carrier, hullType, owner, SolarSystem));
+        world.Add(new DogmaItem(skill, skillType, owner, owner, ShipSnapshot.SkillFlag));
+        world.Add(new DogmaItem(module, moduleType, owner, carrier, 19, ItemState.Online));
+        var character = new Character(owner, 1, string.Empty, 0, 1, 1, 1, 1, 1373, 1, null, null,
+            Rig.Station, Rig.Station, SolarSystem, 20_000_001, 10_000_001, carrier, DateTimeOffset.UnixEpoch, null, null);
+        var ship = new Item(carrier, hullType, owner, SolarSystem, 0, 1, true, null);
+        var snapshot = new ShipSnapshot { Character = character, Ship = ship, Fitted = [], Skills = [], World = world };
+        var squadron = new Item(fighter, fighterType, owner, SolarSystem, CharacterShips.InSpaceFlag, 3, false, null);
+
+        var hull = SpaceFighters.FighterHull(snapshot, squadron, type, 3);
+
+        Assert.Equal(300, hull.MaxVelocity);
+        Assert.Equal(3000, hull.Vitals!.ShieldCapacity);
+    }
+
+    [Fact]
+    public void Stored_control_state_distinguishes_abandonment_from_the_launch_origin()
+    {
+        var legacy = FighterFlightState.Read(StateOf(10, (2, 1, 0)))!;
+        Assert.False(legacy.Abandoned);
+        var released = FighterFlightState.Read((legacy with { Abandoned = true }).Write())!;
+        Assert.True(released.Abandoned);
+        Assert.Equal((10L, 159, 1), (released.Ship, released.Tube, released.Slots["2"].Charges.GetValueOrDefault()));
+    }
+
+    [PgFact]
+    public async Task Loading_and_changing_squadron_types_announces_ready_before_content()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: Archon);
+        var session = await rig.SessionAsync(pilot);
+        using var fighters = Host(new FakeSim(), rig);
+        foreach (var type in new[] { Templar, 23_057 })
+        {
+            var id = await CreateSquadronAsync(rig, pilot.CharacterId, type, 2, pilot.ShipId, CharacterShips.FighterBayFlag);
+            await fighters.LoadFightersToTubeAsync(Call("LoadFightersToTube", session, new PyLong(id), new PyInt(159)));
+            var notices = Events.Of(session).Where(e => IsTubeStatus(e, "READY") || e.Name == "OnFighterTubeContentUpdate").ToArray();
+            Assert.Equal(new[] { "OnFighterTubeTaskStatus", "OnFighterTubeContentUpdate" }, notices.Select(e => e.Name));
+            Assert.Equal(id, Events.Number(notices[1].Args[1]));
+            await fighters.UnloadTubeToFighterBayAsync(Call("UnloadTubeToFighterBay", session, new PyInt(159)));
+        }
+    }
+
+    [PgFact]
+    public async Task Launch_and_rebuild_use_the_carrier_bonus_to_fighter_velocity()
+    {
+        const int nidhoggur = 24_483, minmatarCarrier = 24_314;
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: nidhoggur);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, pilot.CharacterId, [new Eve.Skills.CharacterSkill(minmatarCarrier, 4, 0)]);
+            await transaction.CommitAsync();
+        }
+        var session = await rig.SessionAsync(pilot);
+        await CreateSquadronAsync(rig, pilot.CharacterId, Templar, 2, pilot.ShipId, 159);
+        var sim = new FakeSim();
+        using (var fighters = Host(sim, rig))
+        {
+            var result = await fighters.LaunchFightersFromTubesAsync(Call("LaunchFightersFromTubes", session, new PyList([new PyInt(159)])));
+            Assert.Empty(Assert.IsType<PyDict>(result).Entries);
+        }
+        using var restarted = Host(sim, rig);
+        await restarted.RebuildAsync(session, pilot.CharacterId);
+        var launches = sim.Heard.OfType<SimLaunchFighter>().ToArray();
+        Assert.Equal(2, launches.Length);
+        Assert.All(launches, launch => Assert.Equal(916.3, launch.Ship.MaxVelocity, 5));
+        Assert.NotEqual(launches[0].RequestId, launches[1].RequestId);
+    }
+
+    [PgFact]
+    public async Task A_fighter_whose_spawn_cannot_register_is_returned_to_its_tube_for_retry()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: Archon);
+        var session = await rig.SessionAsync(pilot);
+        var fighter = await CreateSquadronAsync(rig, pilot.CharacterId, Templar, 2, pilot.ShipId, 159);
+        var sim = new FakeSim { RejectFighterLaunchRegistration = true };
+        using var fighters = Host(sim, rig);
+        var call = Call("LaunchFightersFromTubes", session, new PyList([new PyInt(159)]));
+
+        Assert.Single(Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(call)).Entries);
+        var returned = (await rig.Items.GetAsync(fighter))!;
+        Assert.Equal((pilot.ShipId, 159), (returned.LocationId, returned.Flag));
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnFighterAddedToController");
+
+        sim.RejectFighterLaunchRegistration = false;
+        Assert.Empty(Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(call)).Entries);
+        Assert.Single(Events.Of(session), e => e.Name == "OnFighterAddedToController");
+        var launches = sim.Heard.OfType<SimLaunchFighter>().ToArray();
+        Assert.Equal(2, launches.Length);
+        Assert.NotEqual(launches[0].RequestId, launches[1].RequestId);
+    }
+
+    [PgFact]
+    public async Task Movement_cancels_recall_only_for_squadrons_that_took_the_order()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(pilot);
+        var first = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
+        var second = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 2);
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, first, StateOf(pilot.ShipId));
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, second, new FighterFlightState(pilot.ShipId, 160, []).Write());
+        var sim = new FakeSim();
+        using var fighters = Host(sim, rig);
+        await fighters.RebuildAsync(session, pilot.CharacterId);
+        var ids = new PyList([new PyLong(first), new PyLong(second)]);
+        await fighters.RecallFightersToTubesAsync(Call("RecallFightersToTubes", session, ids));
+        Assert.Equal(2, Events.Of(session).Count(e => IsTubeStatus(e, "RECALLING") || IsTubeStatus(e, "RECALLING", 160)));
+
+        sim.FighterAnswer = (_, _, _, _) => new CommandReply(true, 0, null)
+        {
+            Fighters = [new(second, "NO_TARGET"), new(first, "")],
+        };
+        await Assert.ThrowsAsync<MachoWrappedException>(() => fighters.ExecuteMovementCommandOnFightersAsync(
+            Call("ExecuteMovementCommandOnFighters", session, new PyList([new PyLong(second), new PyLong(first)]), new PyStr("ORBIT"), new PyLong(Target))).AsTask());
+        Assert.Single(Events.Of(session, clear: false), e => IsTubeStatus(e, "INSPACE"));
+        Assert.DoesNotContain(Events.Of(session), e => IsTubeStatus(e, "INSPACE", 160));
+
+        await fighters.ExecuteMovementCommandOnFightersAsync(Call("ExecuteMovementCommandOnFighters", session,
+            new PyList([new PyLong(second)]), new PyStr("GOTO_POINT"), Py.Tuple(new PyInt(10), new PyInt(20), new PyInt(30))));
+        Assert.Single(Events.Of(session), e => IsTubeStatus(e, "INSPACE", 160));
+        sim.FighterAnswer = null;
+        await fighters.RecallFightersToTubesAsync(Call("RecallFightersToTubes", session, ids));
+        Assert.Single(Events.Of(session), e => IsTubeStatus(e, "RECALLING"));
+    }
+
+    [PgFact]
+    public async Task Refuelling_follows_the_landed_squadron_and_finishes_on_the_current_connection()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: Archon);
+        var session = await rig.SessionAsync(pilot);
+        var fighter = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, fighter, StateOf(pilot.ShipId));
+        var spare = await CreateSquadronAsync(rig, pilot.CharacterId, Templar, 2, pilot.ShipId, CharacterShips.FighterBayFlag);
+        var sim = new FakeSim();
+        using var fighters = new SpaceFighters(sim, rig.Ships, rig.Statics, _ => SolarSystem, sessionOfCharacter: rig.CharacterSessions.Of);
+        await fighters.RebuildAsync(session, pilot.CharacterId);
+        sim.Say(new SimFighterSize((ulong)session.SessionId, fighter, 2));
+        sim.Say(new SimFighterSize((ulong)session.SessionId, fighter, 1));
+        sim.Say(new SimFighterLanded((ulong)session.SessionId, fighter));
+        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => IsTubeStatus(e, "REFUELLING")));
+        var landed = Events.Of(session).Single(e => e.Name == "OnFighterTubeContentUpdate");
+        Assert.Equal(1, Events.Number(landed.Args[3]));
+        Assert.Equal(1, (await rig.Items.GetAsync(fighter))!.Quantity);
+
+        await fighters.UnloadTubeToFighterBayAsync(Call("UnloadTubeToFighterBay", session, new PyInt(159)));
+        await fighters.LoadFightersToTubeAsync(Call("LoadFightersToTube", session, new PyLong(spare), new PyInt(159)));
+        Assert.Single(Events.Of(session), e => IsTubeStatus(e, "READY"));
+        await fighters.LoadFightersToTubeAsync(Call("LoadFightersToTube", session, new PyLong(fighter), new PyInt(160)));
+        var reloaded = Assert.Single(Events.Of(session), e => IsTubeStatus(e, "REFUELLING", 160));
+
+        var current = await rig.SessionAsync(pilot, id: 2);
+        await fighters.GetFightersForShipAsync(Call("GetFightersForShip", current));
+        current.RunAfterResponse();
+        var reconnected = Assert.Single(Events.Of(current), e => IsTubeStatus(e, "REFUELLING", 160));
+        Assert.Equal(Events.Number(reloaded.Args[3]), Events.Number(reconnected.Args[3]));
+        var launch = Call("LaunchFightersFromTubes", current, new PyList([new PyInt(159), new PyInt(160)]));
+        var blocked = Assert.Single(Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(launch)).Entries);
+        Assert.Equal(160, Events.Number(blocked.Key));
+        Assert.Equal("That squadron is still refuelling.", UserMessage(blocked.Value));
+        await Rig.UntilAsync(() => Events.Of(current, clear: false).Any(e => IsTubeStatus(e, "READY", 160)));
+        Assert.DoesNotContain(Events.Of(session), e => IsTubeStatus(e, "READY", 160));
+    }
+
+    [PgFact]
+    public async Task An_abandoned_squadron_stays_uncontrolled_after_rebuilding_with_a_replacement_in_its_tube()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: Archon);
+        var session = await rig.SessionAsync(pilot);
+        var abandoned = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, abandoned, StateOf(pilot.ShipId, (2, 1, 0)));
+        var sim = new FakeSim();
+        using (var fighters = Host(sim, rig))
+        {
+            await fighters.RebuildAsync(session, pilot.CharacterId);
+            await fighters.CmdAbandonFighterAsync(Call("CmdAbandonFighter", session, new PyLong(abandoned)));
+            sim.Say(new SimFighterReleased((ulong)session.SessionId, abandoned, [0, 0, 0]));
+            await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => e.Name == "OnFighterRemovedFromController"));
+            await CreateSquadronAsync(rig, pilot.CharacterId, Templar, 2, pilot.ShipId, 159);
+        }
+
+        var reconnected = await rig.SessionAsync(pilot, id: 2);
+        var fresh = new FakeSim();
+        using var restarted = Host(fresh, rig);
+        await restarted.RebuildAsync(reconnected, pilot.CharacterId);
+        Assert.Equal(SimFighterOrders.Abandon, Assert.Single(fresh.Heard.OfType<SimFighterOrder>()).Command);
+        Assert.DoesNotContain(Events.Of(reconnected), e => e.Name == "OnFighterAddedToController");
+        var state = Events.Items(await restarted.GetFightersForShipAsync(Call("GetFightersForShip", reconnected)));
+        Assert.Single(Assert.IsType<PyList>(state[0]).Items);
+        Assert.Empty(Assert.IsType<PyList>(state[1]).Items);
     }
 
     /// <summary>The state a squadron keeps on its item: the ship it came from, and its ability slots (charges and cooldown end in Unix milliseconds).</summary>
@@ -104,10 +331,6 @@ public sealed class SpaceFightersRemainderTests
     [PgFact]
     public async Task Landing_blocks_relaunch_until_the_notified_refuelling_deadline()
     {
-        static bool IsTubeStatus(Events.Event notice, string state) =>
-            notice.Name == "OnFighterTubeTaskStatus" && Events.Number(notice.Args[0]) == 159
-            && JsSemantics.PlainText(notice.Args[1]) == state;
-
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync();
         var session = await rig.SessionAsync(pilot);
@@ -132,7 +355,7 @@ public sealed class SpaceFightersRemainderTests
     }
 
     [PgFact]
-    public async Task Recall_batches_only_local_owned_fighters_and_answers_each_id()
+    public async Task Recall_and_movement_batch_only_local_owned_fighters()
     {
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync();
@@ -162,6 +385,10 @@ public sealed class SpaceFightersRemainderTests
         Assert.Equal(3, result.Entries.Count);
         Assert.Equal("That fighter is not in space.", UserMessage(result.Entries.Single(e => Events.Number(e.Key) == otherType).Value));
         Assert.Equal(new[] { second, first }, Assert.Single(sim.Heard.OfType<SimFighterOrder>()).FighterIds);
+        inventoryReads = 0;
+        await fighters.ExecuteMovementCommandOnFightersAsync(Call("ExecuteMovementCommandOnFighters", session, ids, new PyStr("STOP")));
+        Assert.Equal(1, inventoryReads);
+        Assert.Equal(new[] { second, first }, sim.Heard.OfType<SimFighterOrder>().Last().FighterIds);
     }
 
     [PgFact]
@@ -287,8 +514,7 @@ public sealed class SpaceFightersRemainderTests
         Assert.Equal(SimFighterOrders.Abandon, order.Command);
 
         sim.Say(new SimFighterReleased(order.SessionId, squadron, [0, 0, 0]));
-        var removed = Assert.Single(Events.Of(session), e => e.Name == "OnFighterRemovedFromController");
-        Assert.Equal([squadron, 159L], removed.Args.Select(Events.Number));
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnFighterRemovedFromController");
         sim.Say(new SimFighterSize(0, squadron, 2));
 
         await WaitAsync(async () => (await rig.Items.GetAsync(squadron))?.Quantity == 2);

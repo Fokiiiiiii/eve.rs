@@ -136,7 +136,6 @@ private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
     internal Func<long, long, long, int, IReadOnlyCollection<long>, ModuleCondition?, CancellationToken, Task<DroneScoop>> ReturnToBay { get; set; }
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _scoopLocks = new();
     private readonly ConcurrentDictionary<long, byte> _letGo = new();
-    private long _requests;
 
     private readonly Func<long, CancellationToken, Task<IReadOnlyDictionary<int, bool>>>? _readSettings;
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, SemaphoreSlim> _settingsLocks = new();
@@ -433,7 +432,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         var attackRange = Math.Max(type.Attributes.GetValueOrDefault(EntityAttackRangeAttribute, 0), Math.Max(weapon?.OptimalRange ?? 0, remoteReach));
         var mining = MiningProfile.From(snapshot.World, _statics, drone.Id);
         var work = new SimDroneWorkProfile(mining.MiningAmountM3, mining.CycleTimeMs, mining.WasteVolumeMultiplier, mining.WasteProbability, mining.AccessDifficultyBonus);
-        var launch = new SimLaunchDrone((ulong)Interlocked.Increment(ref _requests), (ulong)session.SessionId, ship, weapon, type.GraphicId, OrbitOf(type), attackRange, fraction, work, remote);
+        var launch = new SimLaunchDrone(SimClient.NextRequestId(), (ulong)session.SessionId, ship, weapon, type.GraphicId, OrbitOf(type), attackRange, fraction, work, remote);
         try
         {
             var reply = await _sim.LaunchDroneAsync(launch, cancellationToken).ConfigureAwait(false);
@@ -444,7 +443,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             _log?.Invoke($"drones: the simulation refused drone {drone.Id}: {reply.Error}");
             return reply.Error ?? string.Empty;
         }
-        catch (SimUnavailableException error)
+        catch (Exception error) when (error is SimUnavailableException or SimDuplicateRequestException)
         {
             _log?.Invoke($"drones: {error.Message}");
             return string.Empty;

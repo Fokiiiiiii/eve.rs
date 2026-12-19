@@ -91,7 +91,7 @@ public class FighterBayTests
     {
         await using var rig = await Rig.CreateAsync(staticFixtures: Rig.WithShipFixtures);
         var carrier = await CarrierAsync(rig);
-        var hangar = await rig.GiveAsync(carrier.CharacterId, Templar, singleton: false, quantity: 2);
+        var hangar = await rig.GiveAsync(carrier.CharacterId, Templar, singleton: false, quantity: 2, location: 60000001, flag: ItemFlags.Hangar);
         var notSquadron = await rig.GiveAsync(carrier.CharacterId, Tritanium, singleton: false, quantity: 10, location: carrier.ShipId, flag: CharacterShips.FighterBayFlag);
         var squadron = await SquadronInBayAsync(rig, carrier, Templar);
 
@@ -100,6 +100,52 @@ public class FighterBayTests
         Assert.Equal(FighterMoveRefusal.NoSuchTube, (await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, squadron, 164)).Refusal);
         var stored = await rig.Items.GetAsync(squadron);
         Assert.Equal((carrier.ShipId, CharacterShips.FighterBayFlag), (stored!.LocationId, stored.Flag));
+    }
+
+    [PgFact]
+    public async Task A_docked_carrier_loads_a_squadron_from_its_personal_hangar_and_leaves_the_remainder_there()
+    {
+        await using var rig = await Rig.CreateAsync(staticFixtures: Rig.WithShipFixtures);
+        var carrier = await CarrierAsync(rig);
+        var stack = await rig.GiveAsync(carrier.CharacterId, Templar, singleton: false, quantity: 8);
+        var original = (await rig.Items.GetAsync(stack))!;
+
+        var result = await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, stack, 159);
+
+        Assert.True(result.Accepted);
+        Assert.Equal((carrier.ShipId, 159, 6L), (result.Change!.After.LocationId, result.Change.After.Flag, result.Change.After.Quantity));
+        Assert.Equal((original.LocationId, ItemFlags.Hangar, 8L),
+            (result.Remainder!.PreviousLocationId, result.Remainder.PreviousFlag, result.Remainder.PreviousQuantity));
+        Assert.Equal(original with { Quantity = 2 }, await rig.Items.GetAsync(stack));
+    }
+
+    [PgFact]
+    public async Task Flying_squadrons_keep_their_class_slots_until_abandoned_or_destroyed()
+    {
+        await using var rig = await Rig.CreateAsync(staticFixtures: Rig.WithShipFixtures);
+        var carrier = await CarrierAsync(rig);
+        var system = (await rig.Ships.LoadAsync(carrier.CharacterId))!.Character.SolarSystemId;
+        var squadronIds = new List<long>();
+        foreach (var tube in new[] { 159, 160, 161 })
+        {
+            var squadron = await SquadronInBayAsync(rig, carrier, Templar);
+            Assert.True((await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, squadron, tube)).Accepted);
+            Assert.True((await rig.Ships.LaunchFighterFromTubeAsync(carrier.CharacterId, carrier.ShipId, tube, system)).Accepted);
+            squadronIds.Add(squadron);
+        }
+
+        var spare = await SquadronInBayAsync(rig, carrier, Templar);
+        Assert.Equal(FighterMoveRefusal.TubeOccupied,
+            (await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, spare, 159)).Refusal);
+        Assert.Equal(FighterMoveRefusal.ClassSlotsFull,
+            (await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, spare, 162)).Refusal);
+        await rig.Ships.SetSquadronAbandonedAsync(carrier.CharacterId, squadronIds[0], carrier.ShipId);
+        Assert.True((await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, spare, 162)).Accepted);
+        var next = await SquadronInBayAsync(rig, carrier, Templar);
+        Assert.Equal(FighterMoveRefusal.ClassSlotsFull,
+            (await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, next, 163)).Refusal);
+        await rig.Ships.RemoveFighterAsync(carrier.CharacterId, squadronIds[1]);
+        Assert.True((await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, next, 163)).Accepted);
     }
 
     [PgFact]

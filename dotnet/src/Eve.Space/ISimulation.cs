@@ -48,6 +48,9 @@ public sealed record CommandReply(bool Accepted, long At, string? Reason, double
 /// <summary>The simulation cannot be reached (it is not running, or the link broke).</summary>
 public sealed class SimUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
 
+/// <summary>A request could not be registered because another request already has the same spawn ID.</summary>
+public sealed class SimDuplicateRequestException(string message) : InvalidOperationException(message);
+
 /// <summary>What the service host asks of the space simulation and hears back from it.</summary>
 public interface ISimulation
 {

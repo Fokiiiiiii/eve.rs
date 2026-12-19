@@ -62,7 +62,7 @@ internal sealed partial class CharacterServicesComposition
     private Eve.Services.Space.SpaceFighters FighterProvider()
     {
         var fighters = new Eve.Services.Space.SpaceFighters(sim, ships, dogma, session => spaceSessions?.SolarSystemOf(session), message => Console.Error.WriteLine($"eve-host: fighters: {message}"),
-            systemId => spaceSessions?.SecurityOfSystem(systemId), session => spaceSessions?.RequirePublicMoveSettled(session));
+            systemId => spaceSessions?.SecurityOfSystem(systemId), session => spaceSessions?.RequirePublicMoveSettled(session), characterSessions.Of);
         if (spaceSessions is not null)
         {
             spaceSessions.PilotEntered = fighters.RebuildAsync;

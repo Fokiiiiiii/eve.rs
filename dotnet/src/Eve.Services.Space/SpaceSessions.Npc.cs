@@ -29,7 +29,6 @@ public sealed partial class SpaceSessions
     public const double DeathTestDelaySeconds = 2.0;
 
     private long _hulls;
-    private ulong _spawnRequests;
 
     /// <summary>
     /// <c>buildRandomDirection</c> of the reference's <c>shipDestruction.js</c> (a direction near the base direction, turned by a random angle and lifted a little),
@@ -116,7 +115,7 @@ public sealed partial class SpaceSessions
         return new HullField(type.Name, spawned.Count, DeathTestRadiusMeters, DeathTestDelaySeconds);
     }
 
-    private ulong NextSpawnRequest() => Interlocked.Increment(ref _spawnRequests);
+    private static ulong NextSpawnRequest() => SimClient.NextRequestId();
 
     /// <summary>Asks the simulation to make a ship that nobody flies; false when it refused (the reason is logged), a message for the client when it cannot be reached.</summary>
     private async Task<ulong?> SpawnAsync(

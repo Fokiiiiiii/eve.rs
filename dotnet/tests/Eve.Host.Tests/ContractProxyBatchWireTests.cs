@@ -153,7 +153,7 @@ public partial class HostServerTests
             new PyStr("external assignment"), new PyStr(""), new PyList([]),
             new PyInt(4), new PyList([]), PyBool.False, PyBool.False]))));
         Assert.Equal([new PyInt(6001)], externalAssignment.Items);
-        Assert.Equal(28, writer.CreatedRequest?.OutstandingLimit);
+        Assert.Equal(1, writer.CreatedRequest?.OutstandingLimit);
 
         var typeFilter = new PyDict([
             new KeyValuePair<PyValue, PyValue>(new PyInt(34), PyNone.Instance),

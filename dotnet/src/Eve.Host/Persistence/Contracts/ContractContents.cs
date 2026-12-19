@@ -5,15 +5,11 @@ namespace Eve.Host.Persistence;
 
 internal static class ContractContents
 {
-    public static async Task StageAsync(PgItemStore items, string schema, NpgsqlConnection connection,
+    public static Task StageAsync(PgItemStore items, string schema, NpgsqlConnection connection,
         NpgsqlTransaction transaction, long contractId, long rootId, long ownerId, long escrowOwner,
-        CancellationToken token)
-    {
-        var parents = new Queue<long>();
-        parents.Enqueue(rootId);
-        while (parents.TryDequeue(out var parent))
-        {
-            foreach (var child in await items.LockAllInLocationAsync(connection, transaction, parent, ownerId, token))
+        CancellationToken token) =>
+        MoveChildrenAsync(items, connection, transaction, rootId, ownerId, escrowOwner, token,
+            async (child, parent) =>
             {
                 await using var insert = new NpgsqlCommand($"""
                     INSERT INTO {schema}.contract_item_contents (contract_id, item_id, parent_id, type_id, quantity, flag)
@@ -26,7 +22,25 @@ internal static class ContractContents
                 insert.Parameters.AddWithValue(child.Singleton ? 1L : child.Quantity);
                 insert.Parameters.AddWithValue(child.Flag);
                 await insert.ExecuteNonQueryAsync(token);
-                await items.MoveToOwnerAsync(connection, transaction, child.Id, escrowOwner, parent, child.Flag, token);
+            });
+
+    public static Task TransferAsync(PgItemStore items, NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long rootId, long oldOwner, long newOwner, CancellationToken token) =>
+        MoveChildrenAsync(items, connection, transaction, rootId, oldOwner, newOwner, token);
+
+    private static async Task MoveChildrenAsync(PgItemStore items, NpgsqlConnection connection,
+        NpgsqlTransaction transaction, long rootId, long ownerId, long newOwner, CancellationToken token,
+        Func<Item, long, Task>? record = null)
+    {
+        var parents = new Queue<long>();
+        parents.Enqueue(rootId);
+        while (parents.TryDequeue(out var parent))
+        {
+            foreach (var child in await items.LockAllInLocationAsync(connection, transaction, parent, ownerId, token))
+            {
+                if (record is not null)
+                    await record(child, parent);
+                await items.MoveToOwnerAsync(connection, transaction, child.Id, newOwner, parent, child.Flag, token);
                 if (child.Singleton) parents.Enqueue(child.Id);
             }
         }

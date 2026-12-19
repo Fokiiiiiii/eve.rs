@@ -15,12 +15,21 @@ public sealed class PersistenceContractReadModel : IContractReadModel
     private const short Rejected = 6;
     private const short Failed = 7;
     private const long FileTimeTicksPerDay = 864_000_000_000L;
+    private const string AuctionIssuerStillToClaim = "c.contract_type = 2 AND c.status IN (0, 3)";
+    internal const string AuctionWinnerStillToClaim = "c.contract_type = 2 AND c.status IN (0, 2)";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
     private readonly string _sdeSchema;
     private readonly string _inventorySchema;
     private readonly string? _structureSchema;
+
+    internal static string WinningBidSql(string schema) => $"""
+        SELECT bidder_id, amount, bidder_is_corporation
+        FROM {schema}.contract_bids
+        WHERE contract_id = c.contract_id AND NOT is_refunded
+        ORDER BY amount DESC, created_at_filetime DESC, bid_id DESC LIMIT 1
+        """;
 
     public PersistenceContractReadModel(NpgsqlDataSource source, string schema = DefaultSchema,
         string sdeSchema = Eve.Sde.SdeReader.DefaultSchema, string inventorySchema = PgItemStore.DefaultSchema,
@@ -154,6 +163,26 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                 flag integer NOT NULL,
                 PRIMARY KEY (contract_id, item_id)
             );
+            """),
+        new Eve.Data.Migration("0013_contract_auction_manifests_and_expiry", """
+            UPDATE contract_records SET manifest_recorded = false
+            WHERE contract_type = 2 AND status IN (0, 2);
+            DROP INDEX contract_manifest_upgrade;
+            CREATE INDEX contract_manifest_upgrade ON contract_records (contract_id)
+                WHERE NOT manifest_recorded AND ((contract_type IN (1, 3) AND status IN (0, 1) AND date_completed_filetime = 0)
+                    OR (contract_type = 2 AND status IN (0, 2)));
+            UPDATE contract_records SET status = 0,
+                date_expired_filetime = LEAST(date_expired_filetime, date_completed_filetime - 1)
+            WHERE contract_type IN (1, 3) AND status = 3 AND date_completed_filetime > 0;
+            ALTER TABLE contract_records ADD COLUMN internal_assignment boolean;
+            UPDATE contract_records SET internal_assignment = (assignee_id = issuer_corporation_id AND assignee_id > 0)
+            WHERE availability <> 1 OR assignee_id = issuer_corporation_id;
+            CREATE INDEX contract_bids_active_bidder ON contract_bids (bidder_id, contract_id)
+                WHERE NOT is_refunded;
+            UPDATE contract_records c SET acceptor_wallet_account_key = b.wallet_account_key
+            FROM contract_bids b WHERE c.contract_id = b.contract_id AND c.acceptor_id = b.bidder_id
+                AND c.contract_type = 2 AND c.status IN (2, 3, 4) AND c.acceptor_is_corporation
+                AND b.bidder_is_corporation AND NOT b.is_refunded;
             """),
     ];
 
@@ -338,10 +367,14 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                 dismissed.Add((dismissalReader.GetInt64(0), dismissalReader.GetBoolean(1)));
         }
         await using var command = new NpgsqlCommand($"""
-            SELECT contract_id, issuer_id, issuer_corporation_id, is_corporation_issued,
+            SELECT c.contract_id, issuer_id, issuer_corporation_id, is_corporation_issued,
                    acceptor_id, assignee_id, status, start_station_id, end_station_id,
-                   date_accepted_filetime, date_expired_filetime, num_days, contract_type
-            FROM {_schema}.contract_records
+                   date_accepted_filetime, date_expired_filetime, num_days, contract_type,
+                   ({AuctionIssuerStillToClaim} AND date_expired_filetime < $3),
+                   COALESCE(winner.bidder_id, 0)
+            FROM {_schema}.contract_records c
+            LEFT JOIN LATERAL ({WinningBidSql(_schema)}) winner
+              ON ({AuctionWinnerStillToClaim} AND date_expired_filetime < $3)
             WHERE (status IN ($4, $5) AND
                    (issuer_id = $1 OR acceptor_id = $1 OR acceptor_id = $2 OR
                     (is_corporation_issued AND issuer_corporation_id = $2)))
@@ -350,7 +383,12 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                     (is_corporation_issued AND issuer_corporation_id = $2)))
                OR (status = $7 AND acceptor_id = ANY($8))
                OR (status = $6 AND assignee_id = ANY($9) AND date_expired_filetime >= $3)
-            ORDER BY contract_id
+               OR ({AuctionIssuerStillToClaim} AND date_expired_filetime < $3
+                   AND (CASE WHEN is_corporation_issued THEN issuer_corporation_id ELSE issuer_id END) = ANY($8))
+               OR ({AuctionWinnerStillToClaim} AND date_expired_filetime < $3 AND EXISTS (
+                   SELECT 1 FROM {_schema}.contract_bids b
+                   WHERE b.contract_id = c.contract_id AND NOT b.is_refunded AND b.bidder_id = ANY($8)))
+            ORDER BY c.contract_id
             """, connection);
         command.Parameters.AddWithValue(characterId);
         command.Parameters.AddWithValue(corporationId);
@@ -378,11 +416,17 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             var dateExpired = reader.GetInt64(10);
             var numDays = reader.GetInt32(11);
 
-            if (status is Rejected or Failed || status == Outstanding && dateExpired < nowFileTime)
+            var expiryNeedsAttention = status is Rejected or Failed ||
+                reader.GetInt16(12) != 2 && status == Outstanding && dateExpired < nowFileTime;
+            var issuerNeedsAuctionAttention = reader.GetBoolean(13);
+            var winningBidder = reader.GetInt64(14);
+            if (expiryNeedsAttention || issuerNeedsAuctionAttention || winningBidder > 0)
             {
-                var personal = (!isCorporationIssued && issuerId == characterId) || acceptorId == characterId;
+                var personal = ((expiryNeedsAttention || issuerNeedsAuctionAttention) && !isCorporationIssued && issuerId == characterId)
+                    || (expiryNeedsAttention && acceptorId == characterId) || winningBidder == characterId;
                 var corporation = corporationId > 0 &&
-                    ((isCorporationIssued && issuerCorporationId == corporationId) || acceptorId == corporationId);
+                    (((expiryNeedsAttention || issuerNeedsAuctionAttention) && isCorporationIssued && issuerCorporationId == corporationId)
+                     || (expiryNeedsAttention && acceptorId == corporationId) || winningBidder == corporationId);
                 if (personal && !dismissed.Contains((contractId, false)))
                     attention.Add(new ContractNeedsAttentionRow(contractId, 0));
                 if (corporation && !dismissed.Contains((contractId, true)))
@@ -404,9 +448,44 @@ public sealed class PersistenceContractReadModel : IContractReadModel
         return new ContractLoginInfo(attention, inProgress, assigned);
     }
 
+    public async ValueTask<(int Total, int External)> GetOutstandingCountsAsync(long characterId, long corporationId,
+        bool forCorporation, long nowFileTime, CancellationToken cancellationToken)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await CountOutstandingAsync(connection, null, _schema, forCorporation ? corporationId : characterId,
+            forCorporation, nowFileTime, cancellationToken);
+    }
+
+    internal static async Task<(int Total, int External)> CountOutstandingAsync(NpgsqlConnection connection,
+        NpgsqlTransaction? transaction, string schema, long owner, bool forCorporation, long now,
+        CancellationToken cancellationToken)
+    {
+        var issuer = forCorporation ? "issuer_corporation_id" : "issuer_id";
+        var side = forCorporation ? "is_corporation_issued" : "NOT is_corporation_issued";
+        await using var command = new NpgsqlCommand($"""
+            SELECT count(*)::integer, count(*) FILTER (WHERE NOT COALESCE(internal_assignment,
+                assignee_id > 0 AND assignee_id = issuer_corporation_id))::integer
+            FROM {schema}.contract_records
+            WHERE status = 0 AND date_expired_filetime >= $1 AND {side} AND {issuer} = $2
+            """, connection, transaction);
+        command.Parameters.AddWithValue(now);
+        command.Parameters.AddWithValue(owner);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            throw new InvalidOperationException("contract counts did not return a row");
+        return (reader.GetInt32(0), reader.GetInt32(1));
+    }
+
     public async ValueTask<ContractEscrowSummary> GetMyContractEscrowAsync(
         long characterId,
         long corporationId,
+        CancellationToken cancellationToken) =>
+        await GetMyContractEscrowAsync(characterId, corporationId, false, cancellationToken);
+
+    public async ValueTask<ContractEscrowSummary> GetMyContractEscrowAsync(
+        long characterId,
+        long corporationId,
+        bool includeCorporateBids,
         CancellationToken cancellationToken)
     {
         if (characterId <= 0)
@@ -416,7 +495,19 @@ public sealed class PersistenceContractReadModel : IContractReadModel
 
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand($"""
-            SELECT COALESCE(SUM(c.reward_escrow), 0),
+            SELECT COALESCE(SUM(c.reward_escrow), 0) + (
+                       SELECT COALESCE(SUM(collateral_escrow), 0)
+                       FROM {_schema}.contract_records
+                       WHERE contract_type = 3 AND status = 1 AND NOT acceptor_is_corporation AND acceptor_id = $1
+                   ) + (
+                       SELECT COALESCE(SUM(winner.amount), 0)
+                       FROM {_schema}.contract_records c
+                       CROSS JOIN LATERAL ({WinningBidSql(_schema)}) winner
+                       WHERE {AuctionIssuerStillToClaim}
+                         AND (winner.bidder_id = $1 OR ($3 > 0 AND winner.bidder_id = $3 AND winner.bidder_is_corporation))
+                         AND EXISTS (SELECT 1 FROM {_schema}.contract_bids bid
+                             WHERE bid.contract_id = c.contract_id AND NOT bid.is_refunded AND bid.bidder_id IN ($1, $3))
+                   ),
                    COALESCE(SUM(items.value_isk), 0)
             FROM {_schema}.contract_records AS c
             LEFT JOIN LATERAL (
@@ -432,6 +523,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             """, connection);
         command.Parameters.AddWithValue(characterId);
         command.Parameters.AddWithValue(corporationId);
+        command.Parameters.AddWithValue(includeCorporateBids ? corporationId : 0L);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
             throw new InvalidOperationException("contract escrow aggregate did not return a row");
@@ -581,9 +673,12 @@ public sealed class PersistenceContractReadModel : IContractReadModel
 
         var startLocation = LocationKind(query.LocationId);
         var endLocation = LocationKind(query.EndLocationId);
+        var searchedItems = query.ContractType == 1 && query.MaxPrice == 0
+            ? $"{_schema}.contract_requested_items"
+            : $"{_schema}.contract_items";
         var sortColumn = query.SortBy switch
         {
-            1 => "price_isk",
+            1 => "CASE WHEN contract_type = 1 THEN COALESCE(NULLIF(trunc(price_isk), 0), -trunc(reward_isk)) ELSE price_isk END",
             2 => "date_expired_filetime",
             3 => "start_station_id",
             4 => "start_system_id",
@@ -650,7 +745,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                         (@availability IS NULL AND (c.availability = 0 OR c.assignee_id IN (@character, @corporation, @alliance)))
                      OR (@availability = 0 AND c.availability = 0)
                      OR (@availability = 1 AND (c.issuer_id = @character OR c.issuer_corporation_id = @character OR c.acceptor_id = @character OR c.assignee_id = @character))
-                     OR (@availability = 2 AND (c.issuer_id = @corporation OR c.issuer_corporation_id = @corporation OR c.acceptor_id = @corporation OR c.assignee_id = @corporation))
+                     OR (@availability = 2 AND (c.issuer_id = @corporation OR c.issuer_corporation_id = @corporation OR c.acceptor_id = @corporation OR c.assignee_id = @corporation OR (@alliance > 0 AND c.assignee_id = @alliance)))
                      OR (@availability = 3 AND c.assignee_id = @alliance)
                   )
                   AND (@contractType IN (0, 11) OR (@contractType = 10 AND c.contract_type IN (1, 2)) OR c.contract_type = @contractType)
@@ -672,12 +767,12 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                   AND (@minVolume IS NULL OR COALESCE(c.courier_volume, volume_data.volume, 0) >= @minVolume)
                   AND (@maxVolume IS NULL OR COALESCE(c.courier_volume, volume_data.volume, 0) <= @maxVolume)
                   AND (cardinality(@itemTypes) = 0 OR EXISTS (
-                      SELECT 1 FROM {_schema}.contract_items AS item
+                      SELECT 1 FROM {searchedItems} AS item
                       WHERE item.contract_id = c.contract_id AND item.type_id = ANY(@itemTypes)
                   ))
                   AND (@itemCategory = 0 OR EXISTS (
                       SELECT 1
-                      FROM {_schema}.contract_items AS item
+                      FROM {searchedItems} AS item
                       JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
                       JOIN {_sdeSchema}.groups AS item_group ON item_group.key = item_type.doc->>'groupID'
                       WHERE item.contract_id = c.contract_id
@@ -685,14 +780,14 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                   ))
                   AND (@itemGroup = 0 OR EXISTS (
                       SELECT 1
-                      FROM {_schema}.contract_items AS item
+                      FROM {searchedItems} AS item
                       JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
                       WHERE item.contract_id = c.contract_id
                         AND (item_type.doc->>'groupID')::integer = @itemGroup
                   ))
                   AND (@itemTypeName = '' OR EXISTS (
                       SELECT 1
-                      FROM {_schema}.contract_items AS item
+                      FROM {searchedItems} AS item
                       JOIN {_sdeSchema}.types AS item_type ON item_type.key = item.type_id::text
                       WHERE item.contract_id = c.contract_id
                         AND (strpos(lower(COALESCE(item_type.doc->'name'->>'en', item_type.doc->>'name', '')), lower(@itemTypeName)) > 0
@@ -742,6 +837,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                 SELECT count(*)::integer AS bid_count, max(amount) FILTER (WHERE NOT is_refunded) AS current_bid
                 FROM {_schema}.contract_bids WHERE contract_id = page.contract_id
             ) AS bids ON TRUE
+            ORDER BY {sortColumn} {(descending ? "DESC" : "ASC")}, page.contract_id DESC
             """, connection))
         {
             command.Parameters.AddWithValue("now", nowFileTime);
@@ -919,11 +1015,9 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                 ((CASE WHEN c.is_corporation_issued THEN c.issuer_corporation_id ELSE c.issuer_id END = @owner
                   OR c.acceptor_id = @owner)
                  AND (c.status IN (6, 7) OR (c.contract_type <> 2 AND c.status = 0 AND c.date_expired_filetime < @now)))
-                OR (c.contract_type = 2 AND c.date_expired_filetime < @now AND (
-                    (c.status IN (0, 3) AND CASE WHEN c.is_corporation_issued THEN c.issuer_corporation_id ELSE c.issuer_id END = @owner)
-                    OR (c.status IN (0, 2) AND @owner = (
-                        SELECT bidder_id FROM {_schema}.contract_bids WHERE contract_id = c.contract_id AND NOT is_refunded
-                        ORDER BY amount DESC, created_at_filetime DESC, bid_id DESC LIMIT 1))
+                OR (c.date_expired_filetime < @now AND (
+                    ({AuctionIssuerStillToClaim} AND CASE WHEN c.is_corporation_issued THEN c.issuer_corporation_id ELSE c.issuer_id END = @owner)
+                    OR ({AuctionWinnerStillToClaim} AND @owner = (SELECT bidder_id FROM ({WinningBidSql(_schema)}) winner))
                 )))
               AND NOT EXISTS (
                   SELECT 1 FROM {_schema}.contract_notice_dismissals AS d

@@ -44,6 +44,7 @@ public sealed partial class HostServerTests
             CREATE TABLE "{sdeSchema}"."npcStations" (key text PRIMARY KEY, doc jsonb NOT NULL);
             CREATE TABLE "{sdeSchema}"."mapSolarSystems" (key text PRIMARY KEY, doc jsonb NOT NULL);
             CREATE TABLE "{sdeSchema}".types (key text PRIMARY KEY, doc jsonb NOT NULL);
+            CREATE TABLE "{sdeSchema}".groups (key text PRIMARY KEY, doc jsonb NOT NULL);
             """))
             await createSde.ExecuteNonQueryAsync();
 
@@ -67,12 +68,14 @@ public sealed partial class HostServerTests
                 await transaction.CommitAsync();
             }
 
-            long itemId;
+            long itemId, childId;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 itemId = await items.CreateAsync(connection, transaction,
-                    new NewItem(34, issuerId, stationId, ItemFlags.Hangar, Quantity: 1), CancellationToken.None);
+                    new NewItem(34, issuerId, stationId, ItemFlags.Hangar, Singleton: true), CancellationToken.None);
+                childId = await items.CreateAsync(connection, transaction,
+                    new NewItem(35, issuerId, itemId, ItemFlags.Cargo, Quantity: 2), CancellationToken.None);
                 await transaction.CommitAsync();
             }
 
@@ -154,7 +157,21 @@ public sealed partial class HostServerTests
 
             Assert.Same(PyBool.True, await CallAsync(previousBidderFront, previousBidderOpen, 1, "PlaceBid",
                 new PyInt(created.ContractId), new PyInt(10000), PyBool.False));
+            Assert.Same(PyBool.True, await CallAsync(previousBidderFront, previousBidderOpen, 10, "PlaceBid",
+                new PyInt(created.ContractId), new PyInt(11000), PyBool.False));
             Assert.Equal(new[] { ("OnContractCreated", "100") }, await ReadNotificationsAsync());
+            await using (var lowerBalance = source.CreateCommand($"""
+                UPDATE {walletSchema}.balances SET isk = 1000 WHERE owner_id = {winnerId} AND account_key = 1000
+                """))
+                await lowerBalance.ExecuteNonQueryAsync();
+            var shortfall = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+                writer.PlaceBidAsync(created.ContractId, winnerId, 201, 0, false, 1000, 20000, default).AsTask());
+            Assert.Equal("CustomInfo", shortfall.Message);
+            Assert.Equal(39000m, await wallets.AccountBalanceAsync(new WalletAccount(previousBidderId), default));
+            await using (var restoreBalance = source.CreateCommand($"""
+                UPDATE {walletSchema}.balances SET isk = 50000 WHERE owner_id = {winnerId} AND account_key = 1000
+                """))
+                await restoreBalance.ExecuteNonQueryAsync();
             Assert.Same(PyBool.True, await CallAsync(winnerFront, winnerOpen, 2, "PlaceBid",
                 new PyInt(created.ContractId), new PyInt(20000), PyBool.False));
             Assert.Equal(new[]
@@ -179,18 +196,35 @@ public sealed partial class HostServerTests
             }
             Assert.Equal(30000m, await wallets.AccountBalanceAsync(new WalletAccount(winnerId), CancellationToken.None));
             Assert.Equal(50000m, await wallets.AccountBalanceAsync(new WalletAccount(previousBidderId), CancellationToken.None));
+            Assert.Equal(20000m, (await readModel.GetMyContractEscrowAsync(winnerId, 0, default)).IskEscrow);
+            Assert.Equal(0m, (await readModel.GetMyContractEscrowAsync(previousBidderId, 0, default)).IskEscrow);
+            var now = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
+            Assert.Contains(new ContractNeedsAttentionRow(created.ContractId, 0),
+                (await readModel.GetLoginInfoAsync(winnerId, 201, 0, now, default)).NeedsAttention);
+            Assert.True(await writer.DismissNotificationAsync(created.ContractId, winnerId, 201, false, false, default));
+            Assert.Empty((await readModel.GetLoginInfoAsync(winnerId, 201, 0, now, default)).NeedsAttention);
             Assert.Equal(90000m, await wallets.AccountBalanceAsync(new WalletAccount(issuerId), CancellationToken.None));
             var escrowedItem = await items.GetAsync(created.EscrowItemIds.Single(), CancellationToken.None);
             Assert.NotNull(escrowedItem);
             Assert.Equal(1L, escrowedItem.OwnerId);
+            var rejected = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+                writer.DeleteContractAsync(created.ContractId, issuerId, issuerCorporationId, false, default).AsTask());
+            Assert.Equal("ConContractNotOutstanding", rejected.Message);
+            Assert.Equal(itemId, Assert.Single((await readModel.GetContractAsync(created.ContractId, default))!.Contract.Items,
+                row => row.ItemId == childId).ParentId);
 
             var issuerFront = await Handshaken(await ConnectAsync());
             var issuerOpen = Open(sessionId: 1_790_646_377_000UL * 15 + 1, userId: 100);
             await issuerFront.SendAsync(issuerOpen);
             _ = await issuerFront.ReceiveAsync();
+            var batch = Assert.IsType<PyTuple>(await CallAsync(issuerFront, issuerOpen, 11, "DeleteMultipleContracts",
+                new PyList([new PyInt(created.ContractId)])));
+            Assert.Empty(Assert.IsType<PyList>(batch.Items[0]).Items);
+            Assert.Equal(new PyInt(created.ContractId), Assert.Single(Assert.IsType<PyList>(batch.Items[1]).Items));
             Assert.Same(PyBool.True, await CallAsync(issuerFront, issuerOpen, 3, "FinishAuction",
                 new PyInt(created.ContractId), PyBool.True));
             Assert.Equal(200000m, await wallets.AccountBalanceAsync(new WalletAccount(issuerId), CancellationToken.None));
+            Assert.Equal(0m, (await readModel.GetMyContractEscrowAsync(winnerId, 0, default)).IskEscrow);
             await using (var sellerJournal = source.CreateCommand($"""
                 SELECT ref_type_id, amount FROM {walletSchema}.journal
                 WHERE owner_id = $1 AND reference_id = $2 AND ref_type_id IN (67, 73, 82)
@@ -237,6 +271,8 @@ public sealed partial class HostServerTests
             Assert.NotNull(deliveredItem);
             Assert.Equal((winnerId, stationId, ItemFlags.Hangar),
                 (deliveredItem.OwnerId, deliveredItem.LocationId, deliveredItem.Flag));
+            var deliveredChild = (await items.GetAsync(childId, default))!;
+            Assert.Equal((winnerId, itemId, ItemFlags.Cargo), (deliveredChild.OwnerId, deliveredChild.LocationId, deliveredChild.Flag));
             await using (var changes = source.CreateCommand($"""
                 SELECT (payload->>'characterId')::bigint, (payload->'inventory'->>'itemId')::bigint,
                        (payload->'inventory'->>'ownerId')::bigint

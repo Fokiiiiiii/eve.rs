@@ -229,7 +229,7 @@ public sealed partial class ContractProxyService(
                 throw MachoErrors.ThrowUserError("ConNotContractManager");
             walletAccountKey = (int)selectedWalletAccountKey;
         }
-        if (call.Session.GetInt("stationid") != info.StartStationId &&
+        if (call.Session.DockedLocationId != info.StartStationId &&
             (Inventory is null || !await Inventory.CanCreateRemoteContractAsync(info.StartStationId, issuerId,
                 corporationId, info.ForCorp && info.ItemList.Count > 0 ? info.StartStationDivision : null, call.Cancellation)))
             throw MachoErrors.ThrowUserError("ConNotInStation");
@@ -245,7 +245,8 @@ public sealed partial class ContractProxyService(
         var brokerRelations = isPrivate ? 0 : await skillLevel(issuerId, BrokerRelationsSkill, call.Cancellation);
 
         // The client gives the shared 500-contract allowance to assignments inside the issuer's corporation.
-        var limit = availability == 2 || assignedCharacterIsInIssuerCorporation ? ContractCreationLimits.MaxNumContracts
+        var internalAssignment = availability == 2 || assignedCharacterIsInIssuerCorporation;
+        var limit = internalAssignment ? ContractCreationLimits.MaxNumContracts
             : info.ForCorp ? ContractCreationLimits.Corporation(corporationContracting)
             : ContractCreationLimits.Personal(contracting, advanced);
         var brokerFeeAdjustment = isPrivate || readBrokerFeeAdjustment is null
@@ -278,7 +279,8 @@ public sealed partial class ContractProxyService(
             Collateral: info.Collateral,
             NumDays: courier ? info.NumDays : 0,
             RequestedItems: info.RequestedTypes,
-            AuctionAccountingLevel: info.ContractType == 2 ? accounting : 0);
+            AuctionAccountingLevel: info.ContractType == 2 ? accounting : 0,
+            InternalAssignment: internalAssignment);
 
         try
         {
@@ -694,7 +696,8 @@ public sealed partial class ContractProxyService(
         var characterId = call.Session.CharacterId
             ?? throw new InvalidOperationException("contract escrow reads require a character session");
         var (corporationId, _) = await ReadCurrentOrganizationIdsAsync(call);
-        var escrow = await store.GetMyContractEscrowAsync(characterId, corporationId, call.Cancellation);
+        var includeCorporateBids = corporationId > 0 && await HasContractManagerRoleAsync(call, characterId, corporationId);
+        var escrow = await store.GetMyContractEscrowAsync(characterId, corporationId, includeCorporateBids, call.Cancellation);
         return Eve.Services.Py.KeyVal(
             ("iskEscrow", Eve.Services.Py.Number((double)escrow.IskEscrow)),
             ("itemsEscrow", Eve.Services.Py.Number((double)escrow.ItemsEscrow)));
@@ -955,7 +958,7 @@ public sealed partial class ContractProxyService(
                 ("startStationID", new PyInt(contract.StartStationId)),
                 ("startSolarSystemID", new PyInt(entry.StartSolarSystemId)),
                 ("startRegionID", new PyInt(entry.StartRegionId)),
-                ("endStationID", new PyInt(contract.EndStationId)),
+                ("endStationID", contract.EndStationId == 0 ? PyNone.Instance : new PyInt(contract.EndStationId)),
                 ("endSolarSystemID", new PyInt(entry.EndSolarSystemId)),
                 ("endRegionID", new PyInt(entry.EndRegionId)),
                 ("price", Eve.Services.Py.Number((double)contract.Price)),

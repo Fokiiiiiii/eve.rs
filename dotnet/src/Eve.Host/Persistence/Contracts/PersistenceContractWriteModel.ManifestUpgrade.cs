@@ -5,6 +5,39 @@ namespace Eve.Host.Persistence;
 
 public sealed partial class PersistenceContractWriteModel
 {
+    internal async Task UpgradeOutstandingAssignmentsAsync(
+        Func<long, long, CancellationToken, ValueTask<bool>> isMember, CancellationToken token)
+    {
+        var assignments = new List<(long Assignee, long Corporation)>();
+        await using (var connection = await source.OpenConnectionAsync(token))
+        await using (var command = new NpgsqlCommand($"""
+            SELECT DISTINCT assignee_id, issuer_corporation_id FROM {_schema}.contract_records
+            WHERE internal_assignment IS NULL AND status = 0 AND date_expired_filetime >= $1
+            """, connection))
+        {
+            command.Parameters.AddWithValue(Eve.Services.Py.FileTimeFromUnixMs(nowUnixMs()));
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+                assignments.Add((reader.GetInt64(0), reader.GetInt64(1)));
+        }
+        if (assignments.Count == 0)
+            return;
+
+        var internalAssignments = new bool[assignments.Count];
+        for (var i = 0; i < assignments.Count; i++)
+            internalAssignments[i] = await isMember(assignments[i].Assignee, assignments[i].Corporation, token);
+
+        await using var update = source.CreateCommand($"""
+            UPDATE {_schema}.contract_records c SET internal_assignment = a.internal_assignment
+            FROM unnest($1::bigint[], $2::bigint[], $3::boolean[]) a(assignee_id, corporation_id, internal_assignment)
+            WHERE c.internal_assignment IS NULL AND c.assignee_id = a.assignee_id AND c.issuer_corporation_id = a.corporation_id
+            """);
+        update.Parameters.AddWithValue(assignments.Select(row => row.Assignee).ToArray());
+        update.Parameters.AddWithValue(assignments.Select(row => row.Corporation).ToArray());
+        update.Parameters.AddWithValue(internalAssignments);
+        await update.ExecuteNonQueryAsync(token);
+    }
+
     // Closed contracts no longer have an authoritative escrow inventory to reconstruct.
     internal async Task<int> UpgradeActiveManifestsAsync(CancellationToken token)
     {
@@ -12,7 +45,8 @@ public sealed partial class PersistenceContractWriteModel
         var pending = new List<long>();
         await using (var command = new NpgsqlCommand($"""
             SELECT contract_id FROM {_schema}.contract_records WHERE NOT manifest_recorded
-                AND contract_type IN (1, 3) AND status IN (0, 1) ORDER BY contract_id
+                AND ((contract_type IN (1, 3) AND status IN (0, 1) AND date_completed_filetime = 0)
+                    OR (contract_type = 2 AND status IN (0, 2))) ORDER BY contract_id
             """, connection))
         await using (var reader = await command.ExecuteReaderAsync(token))
             while (await reader.ReadAsync(token)) pending.Add(reader.GetInt64(0));
@@ -27,7 +61,8 @@ public sealed partial class PersistenceContractWriteModel
                 SELECT contract_type, status, plastic_wrap_item_id,
                        CASE WHEN is_corporation_issued THEN issuer_corporation_id ELSE issuer_id END, acceptor_id
                 FROM {_schema}.contract_records WHERE contract_id=$1 AND NOT manifest_recorded
-                    AND status IN (0, 1) FOR UPDATE
+                    AND ((contract_type IN (1, 3) AND status IN (0, 1) AND date_completed_filetime = 0)
+                        OR (contract_type = 2 AND status IN (0, 2))) FOR UPDATE
                 """, connection, tx))
             {
                 command.Parameters.AddWithValue(id);

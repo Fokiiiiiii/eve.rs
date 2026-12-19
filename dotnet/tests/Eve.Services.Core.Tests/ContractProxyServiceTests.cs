@@ -83,6 +83,7 @@ public sealed class ContractProxyServiceTests
         var bid = Assert.IsType<PyObject>(Assert.Single(Assert.IsType<PyList>(Value(entry, "bids")).Items));
         Assert.Equal(new PyInt(6250), Value(bid, "amount"));
         Assert.Equal(new PyInt(1234), Value(contract, "contractID"));
+        Assert.Same(PyNone.Instance, Value(contract, "endStationID"));
         Assert.Equal(new PyInt(30000001), Value(contract, "startSolarSystemID"));
         Assert.Equal(new PyInt(4), Value(contract, "startStationDivision"));
         Assert.Equal(new PyInt(1000), Value(contract, "issuerWalletKey"));
@@ -416,11 +417,26 @@ public sealed class ContractProxyServiceTests
         var request = Assert.Single(writer.Requests);
         Assert.Equal((42L, 84L, 3001L), (request.IssuerCharacterId, request.IssuerCorporationId, request.StartStationId));
         Assert.Equal((0, 0L, 1000), (request.Availability, request.AssigneeId, request.WalletAccountKey));
-        Assert.Equal(41, request.OutstandingLimit);
+        Assert.Equal(21, request.OutstandingLimit);
         Assert.Equal((10_000m, 10_000m, 100_000m), (request.BrokerFee, request.SalesTax, request.Deposit));
         Assert.Equal(new[] { 9001L }, request.Items.Select(item => item.ItemId));
         Assert.Equal(2L, Assert.Single(request.Items).Quantity);
         Assert.Equal((35, 4L), (Assert.Single(request.RequestedItems!).TypeId, Assert.Single(request.RequestedItems!).Quantity));
+    }
+
+    [Fact]
+    public async Task Contract_can_be_created_from_the_structure_the_pilot_is_docked_in()
+    {
+        var writer = new RecordingWriteModel();
+        var service = new ContractProxyService(new RecordingReadModel(), writer, (_, _, _) => ValueTask.FromResult(0));
+        var session = new ClientSession { CharacterId = 42 };
+        session.Set("structureid", new PyInt(3001));
+        session.Set("corpid", new PyInt(84));
+        await service.CreateContract(new ServiceCall
+        {
+            Method = "CreateContract", Args = [ContractInfo()], Session = session,
+        });
+        Assert.Equal(3001L, Assert.Single(writer.Requests).StartStationId);
     }
 
     [Fact]

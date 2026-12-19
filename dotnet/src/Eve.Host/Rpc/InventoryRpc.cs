@@ -61,6 +61,7 @@ internal sealed partial class CharacterServicesComposition
             structureCores: structureInventory,
             moveControlledFitting: (session, structureId, itemId, flag, token) =>
                 RequireStructureControl().MoveFittingAsync(session, structureId, itemId, flag, ships, structureControlReadModel, solarSystems, token)));
+        marketInventoryBroker.CanDockForContractsAsync = StructureDockingAllowedAsync;
         var inventoryBroker = new IndustryInventoryChangePublisher(marketInventoryBroker, industryMonitor);
         var characterEnergy = new Eve.Services.Space.Beacons.AnalysisBeaconStore(source, spaceSchema);
 

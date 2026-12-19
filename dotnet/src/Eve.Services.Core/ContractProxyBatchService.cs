@@ -55,45 +55,16 @@ public sealed partial class ContractProxyService
             ?? throw new InvalidOperationException("contract count reads require a character session");
         var (corporationId, _) = await ReadCurrentOrganizationIdsAsync(call);
         var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        var personal = await CountOutstandingContractsAsync(store, characterId, corporationId, characterId, nowFileTime, false, call);
+        var personal = await store.GetOutstandingCountsAsync(characterId, corporationId, false, nowFileTime, call.Cancellation);
         var corporation = corporationId > 0
-            ? await CountOutstandingContractsAsync(store, characterId, corporationId, corporationId, nowFileTime, true, call)
-            : 0;
+            ? await store.GetOutstandingCountsAsync(characterId, corporationId, true, nowFileTime, call.Cancellation)
+            : default;
 
         return Eve.Services.Py.KeyVal(
-            ("nonCorpForMyChar", new PyInt(personal)),
-            ("myCorpTotal", new PyInt(corporation)),
-            ("nonCorpForMyCorp", new PyInt(corporation)),
-            ("myCharTotal", new PyInt(personal)));
-    }
-
-    private static async ValueTask<int> CountOutstandingContractsAsync(
-        IContractReadModel store,
-        long characterId,
-        long corporationId,
-        long ownerId,
-        long nowFileTime,
-        bool corporationIssuer,
-        ServiceCall call)
-    {
-        var count = 0;
-        long? startContractId = null;
-        while (true)
-        {
-            var bundle = await store.GetContractListForOwnerAsync(characterId, corporationId, ownerId,
-                0, 0, null, 100, startContractId, nowFileTime, call.Cancellation);
-            foreach (var contract in bundle.Contracts)
-            {
-                if (corporationIssuer
-                    ? contract.IsCorporationIssued && contract.IssuerCorporationId == ownerId
-                    : !contract.IsCorporationIssued && contract.IssuerId == ownerId)
-                    count++;
-            }
-
-            if (bundle.Contracts.Count < 100)
-                return count;
-            startContractId = bundle.Contracts[^1].ContractId;
-        }
+            ("nonCorpForMyChar", new PyInt(personal.External)),
+            ("myCorpTotal", new PyInt(corporation.Total)),
+            ("nonCorpForMyCorp", new PyInt(corporation.External)),
+            ("myCharTotal", new PyInt(personal.Total)));
     }
 
     [Method("CollectMyPageInfo")]
@@ -104,10 +75,10 @@ public sealed partial class ContractProxyService
             ?? throw new InvalidOperationException("contract page reads require a character session");
         var (corporationId, allianceId) = await ReadCurrentOrganizationIdsAsync(call);
         var now = Eve.Services.Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        var personalOpen = await ReadOwnerContractsAsync(store, characterId, corporationId, characterId, 0, now, call);
+        var personalOpen = await store.GetOutstandingCountsAsync(characterId, corporationId, false, now, call.Cancellation);
         var corporationOpen = corporationId > 0
-            ? await ReadOwnerContractsAsync(store, characterId, corporationId, corporationId, 0, now, call)
-            : [];
+            ? await store.GetOutstandingCountsAsync(characterId, corporationId, true, now, call.Cancellation)
+            : default;
         var pageInfo = await store.GetLoginInfoAsync(characterId, corporationId, allianceId, now, call.Cancellation);
         var personalProgress = await store.GetMyCurrentContractListAsync(
             characterId, corporationId, true, false, now, call.Cancellation);
@@ -119,10 +90,6 @@ public sealed partial class ContractProxyService
             ? await store.GetMyBidsAsync(characterId, corporationId, true, now, call.Cancellation)
             : new ContractReadBundle([]);
 
-        var personalOutstandingCount = personalOpen.Count(row =>
-            !row.IsCorporationIssued && row.IssuerId == characterId);
-        var corporationOutstandingCount = corporationOpen.Count(row =>
-            row.IsCorporationIssued && row.IssuerCorporationId == corporationId);
         var assigned = pageInfo.AssignedToMe
             .DistinctBy(row => row.ContractId)
             .Select(row => (PyValue)Eve.Services.Py.Tuple(
@@ -132,9 +99,9 @@ public sealed partial class ContractProxyService
 
         return Eve.Services.Py.KeyVal(
             ("numInProgressCorp", new PyInt(corporationProgress.Contracts.Count)),
-            ("numOutstandingContractsNonCorp", new PyInt(personalOutstandingCount)),
-            ("numOutstandingContractsForCorp", new PyInt(corporationOutstandingCount)),
-            ("numOutstandingContracts", new PyInt(personalOutstandingCount + corporationOutstandingCount)),
+            ("numOutstandingContractsNonCorp", new PyInt(personalOpen.Total)),
+            ("numOutstandingContractsForCorp", new PyInt(corporationOpen.Total)),
+            ("numOutstandingContracts", new PyInt(personalOpen.Total + corporationOpen.Total)),
             ("numBiddingOn", new PyInt(personalBids.Contracts.Count)),
             ("numRequiresAttentionCorp", new PyInt(pageInfo.NeedsAttention.Count(row => row.State == 1))),
             ("numInProgress", new PyInt(personalProgress.Contracts.Count)),
@@ -142,31 +109,6 @@ public sealed partial class ContractProxyService
             ("outstandingContracts", Eve.Services.Py.List(assigned)),
             ("numRequiresAttention", new PyInt(pageInfo.NeedsAttention.Count(row => row.State == 0))),
             ("numContractsLeftCorp", new PyInt(0)));
-    }
-
-    private static async ValueTask<IReadOnlyList<ContractReadSnapshot>> ReadOwnerContractsAsync(
-        IContractReadModel store,
-        long characterId,
-        long corporationId,
-        long ownerId,
-        int status,
-        long nowFileTime,
-        ServiceCall call)
-    {
-        var contracts = new List<ContractReadSnapshot>();
-        long? startContractId = null;
-        while (true)
-        {
-            var bundle = await store.GetContractListForOwnerAsync(characterId, corporationId, ownerId,
-                status, 0, null, 100, startContractId, nowFileTime, call.Cancellation);
-            contracts.AddRange(bundle.Contracts);
-            if (bundle.Contracts.Count < 100)
-                return contracts;
-            var nextStartContractId = bundle.Contracts[^1].ContractId;
-            if (nextStartContractId == startContractId)
-                return contracts;
-            startContractId = nextStartContractId;
-        }
     }
 
 }

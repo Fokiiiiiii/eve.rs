@@ -75,6 +75,18 @@ public sealed class ContractWriteModelTests
                 endStationId: 700, numDays: 7, items: [])));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(30)]
+    [InlineData(365)]
+    public void Courier_delivery_period_is_independent_of_listing_expiry(int numDays) =>
+        ContractCreationRules.ValidateItemExchangeTerms(Request(contractType: 3, endStationId: 700, numDays: numDays));
+
+    [Fact]
+    public void Courier_delivery_period_has_a_365_day_maximum() =>
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            ContractCreationRules.ValidateItemExchangeTerms(Request(contractType: 3, endStationId: 700, numDays: 366)));
+
     [Fact]
     public void Outstanding_limit_must_be_within_the_client_maximum()
     {
@@ -86,9 +98,10 @@ public sealed class ContractWriteModelTests
     [Fact]
     public void Contract_limits_follow_the_client_skill_tables()
     {
-        Assert.Equal(28, ContractCreationLimits.Personal(0, 0));
-        Assert.Equal(46, ContractCreationLimits.Personal(5, 5));
-        Assert.Equal(5, ContractCreationLimits.Corporation(0));
+        Assert.Equal(1, ContractCreationLimits.Personal(0, 0));
+        Assert.Equal(41, ContractCreationLimits.Personal(5, 5));
+        Assert.Equal(10, ContractCreationLimits.Corporation(0));
+        Assert.Equal(60, ContractCreationLimits.Corporation(5));
         Assert.Throws<ArgumentOutOfRangeException>(() => ContractCreationLimits.Personal(6, 0));
     }
 

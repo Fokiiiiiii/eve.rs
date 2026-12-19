@@ -52,6 +52,8 @@ public sealed partial class InvBrokerService(
 
         CorporationOffice,
 
+        PlasticWrap,
+
         CustomsOffice,
 
         /// <summary>The current corporation's one-way Capsuleer Deliveries inventory.</summary>
@@ -343,7 +345,7 @@ public sealed partial class InvBrokerService(
     }
 
     private async Task<IReadOnlyList<Item>> StationItemsAsync(
-        ClientSession session, long characterId, long stationId, CancellationToken cancellationToken)
+        ClientSession session, long characterId, long stationId, CancellationToken cancellationToken, bool includeDeliveries = false)
     {
         var visible = new List<Item>(await items.InLocationAsync(stationId, characterId, cancellationToken));
         var corporationId = CorporationIdOf(session);
@@ -351,11 +353,11 @@ public sealed partial class InvBrokerService(
             return visible;
 
         var divisions = (await items.InLocationAsync(stationId, corporationId, cancellationToken))
-            .Where(item => ItemFlags.IsCorporationHangar(item.Flag))
+            .Where(item => ItemFlags.IsCorporationHangar(item.Flag) || includeDeliveries && item.Flag == ItemFlags.CorpDeliveries)
             .GroupBy(item => item.Flag);
         foreach (var division in divisions)
         {
-            if (await CorporationAccessAsync(characterId, corporationId, stationId, division.Key,
+            if (division.Key == ItemFlags.CorpDeliveries || await CorporationAccessAsync(characterId, corporationId, stationId, division.Key,
                     CorporationHangarOperation.Query, cancellationToken))
                 visible.AddRange(division);
         }
@@ -373,18 +375,23 @@ public sealed partial class InvBrokerService(
         return await RowsAsync(contents, cancellationToken);
     }
 
+    public Func<long, long, CancellationToken, Task<bool>>? CanDockForContractsAsync { get; set; }
+    public Func<long, long, long, CancellationToken, ValueTask>? OpenContractPackageAsync { get; set; }
+
     public async ValueTask<bool> CanCreateRemoteContractAsync(long stationId, long characterId, long corporationId,
         int? takeDivision, CancellationToken cancellationToken) =>
-        stations.Get(stationId) is not null && (takeDivision is not { } flag ||
+        (stations.Get(stationId) is not null || CanDockForContractsAsync is { } canDock &&
+            await canDock(characterId, stationId, cancellationToken)) && (takeDivision is not { } flag ||
             await CorporationAccessAsync(characterId, corporationId, stationId, flag, CorporationHangarOperation.Take, cancellationToken));
 
-    private bool IsContractLocation(ClientSession session, long stationId) =>
-        stationId > 0 && (StationOf(session) == stationId || stations.Get(stationId) is not null);
+    private async ValueTask<bool> IsContractLocationAsync(ClientSession session, long stationId, long characterId, CancellationToken token) =>
+        stationId > 0 && (StationOf(session) == stationId ||
+            await CanCreateRemoteContractAsync(stationId, characterId, 0, null, token));
 
     public async ValueTask<IReadOnlyList<ItemRow>> GetContractDockableItemsAsync(
         ClientSession session, long stationId, bool forCorporation, CancellationToken cancellationToken)
     {
-        if (!IsContractLocation(session, stationId) || session.CharacterId is not { } character)
+        if (session.CharacterId is not { } character || !await IsContractLocationAsync(session, stationId, character, cancellationToken))
             return [];
         var ownerId = forCorporation ? CorporationIdOf(session) : character;
         if (ownerId <= 0)
@@ -397,12 +404,20 @@ public sealed partial class InvBrokerService(
                 if (ItemFlags.IsCorporationHangar(division.Key) && await CorporationAccessAsync(character, ownerId,
                     stationId, division.Key, CorporationHangarOperation.Query, cancellationToken))
                     visible.AddRange(division);
+            if (await CorporationAccessAsync(character, ownerId, stationId, ItemFlags.CorpDeliveries,
+                CorporationHangarOperation.Query, cancellationToken))
+                visible.AddRange((await items.InLocationAsync(stationId, ownerId, cancellationToken))
+                    .Where(item => item.Flag == ItemFlags.CorpDeliveries));
             return await RowsAsync(visible.OrderBy(item => item.Id), cancellationToken);
         }
-        var itemsAtStation = await StationItemsAsync(session, character, stationId, cancellationToken);
+        var canQueryDeliveries = forCorporation && await CorporationAccessAsync(character, ownerId, stationId,
+            ItemFlags.CorpDeliveries, CorporationHangarOperation.Query, cancellationToken);
+        var itemsAtStation = forCorporation
+            ? await StationItemsAsync(session, character, stationId, cancellationToken, canQueryDeliveries)
+            : await items.InLocationAsync(stationId, character, cancellationToken);
         return await RowsAsync(itemsAtStation
             .Where(item => item.OwnerId == ownerId && (forCorporation
-                ? ItemFlags.IsCorporationHangar(item.Flag)
+                ? ItemFlags.IsCorporationHangar(item.Flag) || canQueryDeliveries && item.Flag == ItemFlags.CorpDeliveries
                 : item.Flag == 4))
             .OrderBy(item => item.Id), cancellationToken);
     }
@@ -411,8 +426,8 @@ public sealed partial class InvBrokerService(
         ClientSession session, long stationId, long containerId, bool forCorporation, int flagId,
         CancellationToken cancellationToken)
     {
-        if (containerId <= 0 || !IsContractLocation(session, stationId)
-            || session.CharacterId is not { } character)
+        if (containerId <= 0 || session.CharacterId is not { } character
+            || !await IsContractLocationAsync(session, stationId, character, cancellationToken))
             return [];
         var ownerId = forCorporation ? CorporationIdOf(session) : character;
         if (ownerId <= 0 || await items.GetAsync(containerId, cancellationToken) is not { } container
@@ -424,12 +439,12 @@ public sealed partial class InvBrokerService(
 
         if (forCorporation)
         {
-            var flagAllowed = ItemFlags.IsCorporationHangar(container.Flag) || container.Flag == 4;
-            var selectedFlagAllowed = flagId <= 0 || ItemFlags.IsCorporationHangar(flagId) || flagId == 4;
+            var flagAllowed = ItemFlags.IsCorporationHangar(container.Flag) || container.Flag is ItemFlags.Hangar or ItemFlags.CorpDeliveries;
+            var selectedFlagAllowed = flagId <= 0 || ItemFlags.IsCorporationHangar(flagId) || flagId is ItemFlags.Hangar or ItemFlags.CorpDeliveries;
             var sameDivision = flagId <= 0 || container.Flag == flagId
                 || container.Flag == 4 && flagId == 115 || container.Flag == 115 && flagId == 4;
             if (!flagAllowed || !selectedFlagAllowed || !sameDivision
-                || !(container.LocationId == stationId
+                || !(container.LocationId == stationId && container.Flag != ItemFlags.CorpDeliveries
                     ? await CanAccessCorporationItemAsync(session, container, CorporationHangarOperation.Query, cancellationToken)
                     : await CorporationAccessAsync(character, ownerId, stationId, container.Flag, CorporationHangarOperation.Query, cancellationToken)))
                 return [];
@@ -708,6 +723,12 @@ public sealed partial class InvBrokerService(
                 ? Bind(new Context(Kind.Ship, item.Id, 0, CharacterShips.CargoFlag), call.Session)
                 : None;
         }
+        else if (OpenContractPackageAsync is not null && item is
+                 { TypeId: ItemVolumes.PlasticWrapTypeId, Singleton: true, Flag: ItemFlags.Hangar }
+                 && item.OwnerId == character && item.LocationId == station)
+        {
+            result = Bind(new Context(Kind.PlasticWrap, id, 0), call.Session);
+        }
         else if (item.OwnerId == character
             && await ships.IsOwnedDockedContainerAsync(id, character, station, call.Cancellation))
         {
@@ -725,6 +746,16 @@ public sealed partial class InvBrokerService(
         if (result is PyNone)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
         return await CompleteInventoryRpcAsync(call, result);
+    }
+
+    [Method("BreakPlasticWrap")]
+    public async ValueTask<PyValue> BreakPlasticWrap(ServiceCall call)
+    {
+        if (ContextOf(call) is not { Kind: Kind.PlasticWrap } wrap || OpenContractPackageAsync is not { } open ||
+            call.Session.CharacterId is not { } character || DockedLocationOf(call.Session) is not { } station)
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+        await open(wrap.ItemId, character, station, call.Cancellation);
+        return PyNone.Instance;
     }
 
     /// <summary>

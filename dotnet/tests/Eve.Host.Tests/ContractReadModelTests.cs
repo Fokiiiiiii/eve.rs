@@ -11,6 +11,46 @@ namespace Eve.Host.Tests;
 public sealed class ContractReadModelTests
 {
     [PgFact]
+    public async Task Corporate_auction_claim_records_the_bid_wallet_division()
+    {
+        var schema = $"contract_bid_wallet_{Guid.NewGuid():N}";
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await PersistenceContractReadModel.MigrateAsync(source, schema);
+        try
+        {
+            const long nowMs = 1_800_000_000_000;
+            var now = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
+            await using (var seed = source.CreateCommand($"""
+                INSERT INTO {schema}.contract_records
+                    (contract_id, issuer_id, contract_type, status, start_station_id, date_expired_filetime, created_at_filetime)
+                VALUES (1, 100, 2, 0, 600, $1, $2);
+                INSERT INTO {schema}.contract_bids
+                    (contract_id, bidder_id, amount, created_at_filetime, bidder_is_corporation, wallet_account_key)
+                VALUES (1, 200, 5000, $2, true, 1002);
+                """))
+            {
+                seed.Parameters.AddWithValue(now - 1);
+                seed.Parameters.AddWithValue(now - 2);
+                await seed.ExecuteNonQueryAsync();
+            }
+            var jobs = new ContractExpiryJobs(source, new PgItemStore(source, schema),
+                new WalletTransactions(source, schema), new Eve.Scheduler.DurableScheduler(source, () => nowMs, schema: schema), schema);
+            Assert.True(await jobs.ClaimAuctionAsync(1, nowMs, 300, 200, false, true, default));
+            await using var record = source.CreateCommand($"""
+                SELECT acceptor_id, acceptor_wallet_account_key FROM {schema}.contract_records WHERE contract_id = 1
+                """);
+            await using var row = await record.ExecuteReaderAsync();
+            Assert.True(await row.ReadAsync());
+            Assert.Equal((200L, 1002), (row.GetInt64(0), row.GetInt32(1)));
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Login_notices_find_corporation_issues_by_corporation_even_when_another_member_issued_them()
     {
         var schema = $"contract_login_{Guid.NewGuid():N}";
@@ -1004,12 +1044,19 @@ public sealed class ContractReadModelTests
             await using (var read = source.CreateCommand($"SELECT count(*) FROM {contractsSchema}.contract_records"))
                 Assert.Equal(1L, (long)(await read.ExecuteScalarAsync())!);
 
+            await writer.CreateContractAsync(Request(1, 500) with
+            {
+                Availability = 1, AssigneeId = 300, InternalAssignment = true, Items = [], BrokerFee = 0,
+            }, default);
             var second = await writer.CreateContractAsync(Request(1, 2), CancellationToken.None);
+            var limits = await new PersistenceContractReadModel(source, contractsSchema).GetOutstandingCountsAsync(
+                100, 200, false, Eve.Services.Py.FileTimeFromUnixMs(1_800_000_000_000), default);
+            Assert.Equal((3, 2), limits);
             Assert.Equal(998m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
             Assert.NotEqual(first.ContractId, second.ContractId);
             Assert.Equal(2, (await itemStore.GetAsync(itemId, CancellationToken.None))!.Quantity);
             await using (var read = source.CreateCommand($"SELECT count(*) FROM {contractsSchema}.contract_records"))
-                Assert.Equal(2L, (long)(await read.ExecuteScalarAsync())!);
+                Assert.Equal(3L, (long)(await read.ExecuteScalarAsync())!);
         }
         finally
         {
@@ -1161,6 +1208,34 @@ public sealed class ContractReadModelTests
             Assert.Equal(new[] { (11L, 7002L), (10L, 7001L) }, page.Contracts.Select(row =>
                 (row.Contract.ContractId, Assert.Single(row.Contract.Items).ItemId)));
 
+            await using (var buys = source.CreateCommand($"""
+                INSERT INTO "{schema}".contract_records
+                    (contract_id, issuer_id, issuer_corporation_id, contract_type, status, availability,
+                     assignee_id, start_station_id, date_expired_filetime, created_at_filetime, reward_isk)
+                SELECT id, 100, 400, 1, 0, 3, 300, 600, $1, $2, 1101 - id
+                FROM generate_series(1000, 1100) id;
+                INSERT INTO "{schema}".contract_requested_items (contract_id, type_id, quantity)
+                SELECT id, 34, 1 FROM generate_series(1000, 1100) id;
+                """))
+            {
+                buys.Parameters.AddWithValue(now + 1);
+                buys.Parameters.AddWithValue(now - 1);
+                await buys.ExecuteNonQueryAsync();
+            }
+            var buyQuery = query with
+            {
+                Availability = 2, ContractType = 1, LocationId = 0, EndLocationId = 0, MinPrice = null, MaxPrice = 0,
+                MinVolume = null, MaxVolume = null, ExcludeTrade = false, ExcludeMultiple = false, Description = null,
+                SecurityClasses = [], SortDirection = 0,
+            };
+            var firstBuys = await store.SearchContractsAsync(buyQuery, now, default);
+            var lastBuy = await store.SearchContractsAsync(buyQuery with { StartNum = 100 }, now, default);
+            Assert.Equal(101, firstBuys.NumFound);
+            Assert.Equal(Enumerable.Range(1000, 100).Select(id => (long)id), firstBuys.Contracts.Select(row => row.Contract.ContractId));
+            Assert.Equal(1100L, Assert.Single(lastBuy.Contracts).Contract.ContractId);
+            Assert.Equal(101, (await store.GetLoginInfoAsync(42, 200, 300, now, default)).AssignedToMe.Count(row => row.AssigneeId == 300));
+            Assert.Empty((await store.SearchContractsAsync(buyQuery with { AllianceId = 301 }, now, default)).Contracts);
+
             foreach (var (status, issuerDue, winnerDue) in new[] { (0, true, true), (2, false, true),
                          (3, true, false), (4, false, false) })
             {
@@ -1175,6 +1250,12 @@ public sealed class ContractReadModelTests
                 Assert.Equal(issuerDue, await NeedsClaim(100));
                 Assert.Equal(winnerDue, await NeedsClaim(98));
                 Assert.False(await NeedsClaim(99));
+                async Task<bool> HasNotice(long actor) =>
+                    (await store.GetLoginInfoAsync(actor, 200, 0, now, default)).NeedsAttention
+                        .Any(row => row.ContractId == 10 && row.State == 0);
+                Assert.Equal(issuerDue, await HasNotice(100));
+                Assert.Equal(winnerDue, await HasNotice(98));
+                Assert.False(await HasNotice(99));
             }
         }
         finally
@@ -1537,7 +1618,7 @@ public sealed class ContractReadModelTests
             read.Parameters.AddWithValue(created.ContractId);
             await using var reader = await read.ExecuteReaderAsync();
             Assert.True(await reader.ReadAsync());
-            Assert.Equal((short)3, reader.GetInt16(0));
+            Assert.Equal((short)0, reader.GetInt16(0));
             Assert.Equal(0m, reader.GetDecimal(1));
             await reader.DisposeAsync();
             await using var notices = source.CreateCommand($"SELECT array_agg(payload->>'name' ORDER BY id) FROM {eventsSchema}.outbox WHERE topic = $1 AND payload->>'name' <> 'OnItemChange'");

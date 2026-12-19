@@ -148,6 +148,36 @@ public interface IContractReadModel
         long corporationId,
         CancellationToken cancellationToken);
 
+    ValueTask<ContractEscrowSummary> GetMyContractEscrowAsync(long characterId, long corporationId,
+        bool includeCorporateBids, CancellationToken cancellationToken) =>
+        GetMyContractEscrowAsync(characterId, corporationId, cancellationToken);
+
+    async ValueTask<(int Total, int External)> GetOutstandingCountsAsync(long characterId, long corporationId,
+        bool forCorporation, long nowFileTime, CancellationToken cancellationToken)
+    {
+        var owner = forCorporation ? corporationId : characterId;
+        var total = 0;
+        var external = 0;
+        long? after = null;
+        while (true)
+        {
+            var page = await GetContractListForOwnerAsync(characterId, corporationId, owner, 0, 0,
+                null, 100, after, nowFileTime, cancellationToken);
+            foreach (var row in page.Contracts)
+            {
+                if (row.IsCorporationIssued != forCorporation ||
+                    (forCorporation ? row.IssuerCorporationId : row.IssuerId) != owner)
+                    continue;
+                total++;
+                if (row.AssigneeId == 0 || row.AssigneeId != row.IssuerCorporationId)
+                    external++;
+            }
+            if (page.Contracts.Count < 100)
+                return (total, external);
+            after = page.Contracts[^1].ContractId;
+        }
+    }
+
     ValueTask<ContractReadBundle> GetMyBidsAsync(
         long characterId,
         long corporationId,

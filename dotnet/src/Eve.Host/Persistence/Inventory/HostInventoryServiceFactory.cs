@@ -118,6 +118,8 @@ public static class HostInventoryServiceFactory
                 member,
                 stationId,
                 await corporations.TitlesAsync(corporationId, token));
+            if (divisionFlag == ItemFlags.CorpDeliveries)
+                return (roles.CorpRole & Eve.Corporations.CorporationRoles.MarketDeliveries) != 0;
             return Eve.Corporations.CorporationRoles.HasHangarAccess(
                 roles,
                 stationId,

@@ -26,7 +26,8 @@ public sealed record CreateItemExchangeRequest(
     decimal Collateral = 0,
     int NumDays = 0,
     IReadOnlyList<ContractRequestedItem>? RequestedItems = null,
-    int AuctionAccountingLevel = 0);
+    int AuctionAccountingLevel = 0,
+    bool InternalAssignment = false);
 
 /// <summary>A type the acceptor must supply (requestItemTypeList entry); stored as terms, not escrowed.</summary>
 public sealed record ContractRequestedItem(int TypeId, long Quantity);
@@ -93,7 +94,7 @@ public static class ContractCreationRules
         Require(request.ContractType is >= 1 and <= 3, nameof(request.ContractType));
         Require(request.EndStationId >= 0, nameof(request.EndStationId));
         Require(request.Collateral >= 0, nameof(request.Collateral));
-        Require(request.NumDays is >= 0 and <= 28, nameof(request.NumDays));
+        Require(request.NumDays is >= 0 and <= 365, nameof(request.NumDays));
         Require(request.Availability is >= 0 and <= 3, nameof(request.Availability));
         Require(request.AssigneeId >= 0, nameof(request.AssigneeId));
         Require(ItemExchangeExpiryOptions.Contains(request.ExpiryMinutes), nameof(request.ExpiryMinutes));
@@ -129,7 +130,8 @@ public static class ContractCreationRules
             throw new ArgumentException("only courier contracts require a destination and duration", nameof(request.EndStationId));
         if (request.Availability == 0 && request.AssigneeId != 0 || request.Availability != 0 && request.AssigneeId == 0)
             throw new ArgumentException("public contracts have no assignee and restricted contracts require one", nameof(request.AssigneeId));
-        if (request.IsCorporationIssued && request.StartStationDivision is < 115 or > 121 ||
+        if (request.IsCorporationIssued && request.StartStationDivision != Eve.Inventory.ItemFlags.CorpDeliveries &&
+            (request.StartStationDivision is < 115 or > 121) ||
             !request.IsCorporationIssued && request.StartStationDivision != 4)
             throw new ArgumentException("the selected division does not match the issuer", nameof(request.StartStationDivision));
     }

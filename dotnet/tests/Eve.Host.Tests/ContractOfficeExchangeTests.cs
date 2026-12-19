@@ -12,10 +12,11 @@ namespace Eve.Host.Tests;
 public sealed class ContractOfficeExchangeTests
 {
     [Theory]
-    [InlineData(600)]
-    [InlineData(8101)]
-    [InlineData(8102)]
-    public async Task Assigned_member_receives_office_container_with_nested_contents(long officeRoot)
+    [InlineData(600, ItemFlags.CorpSAG1)]
+    [InlineData(8101, ItemFlags.CorpSAG1)]
+    [InlineData(8102, ItemFlags.CorpSAG1)]
+    [InlineData(600, ItemFlags.CorpDeliveries)]
+    public async Task Assigned_member_receives_corporate_container_with_nested_contents(long officeRoot, int division)
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
@@ -41,17 +42,17 @@ public sealed class ContractOfficeExchangeTests
             await using (var connection = await source.OpenConnectionAsync())
             await using (var tx = await connection.BeginTransactionAsync())
             {
-                outer = await items.CreateAsync(connection, tx, new NewItem(1001, 200, officeRoot, ItemFlags.CorpSAG1, Singleton: true));
+                outer = await items.CreateAsync(connection, tx, new NewItem(1001, 200, officeRoot, division, Singleton: true));
                 inner = await items.CreateAsync(connection, tx, new NewItem(1002, 200, outer, ItemFlags.Cargo, Singleton: true));
                 cargo = await items.CreateAsync(connection, tx, new NewItem(1003, 200, inner, ItemFlags.Cargo, Quantity: 3));
                 await tx.CommitAsync();
             }
             var writer = new PersistenceContractWriteModel(source, items, new WalletTransactions(source, schema),
                 () => 1_800_000_000_000, schema, offices: new CorporationOfficeStore(source, schema),
-                sdeSchema: schema, hangarAccess: (actor, corp, station, division, operation, _) => ValueTask.FromResult(
-                    actor == 100 && corp == 200 && station == 600 && division == ItemFlags.CorpSAG1 &&
+                sdeSchema: schema, hangarAccess: (actor, corp, station, requestedDivision, operation, _) => ValueTask.FromResult(
+                    actor == 100 && corp == 200 && station == 600 && division == requestedDivision &&
                     operation == Eve.Services.Inventory.CorporationHangarOperation.Take));
-            var request = new CreateItemExchangeRequest(100, 200, true, 600, ItemFlags.CorpSAG1, 1, 300,
+            var request = new CreateItemExchangeRequest(100, 200, true, 600, division, 2, 200,
                 1440, 0, 0, 0, 0, 0, 1000, "", "", [new ContractOfferedItem(outer, 1)], 1);
             var created = await writer.CreateContractAsync(request, default);
             var denied = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
@@ -72,7 +73,7 @@ public sealed class ContractOfficeExchangeTests
             await using (var connection = await source.OpenConnectionAsync())
             await using (var tx = await connection.BeginTransactionAsync())
             {
-                parcel = await items.CreateAsync(connection, tx, new NewItem(1001, 200, officeRoot, ItemFlags.CorpSAG1));
+                parcel = await items.CreateAsync(connection, tx, new NewItem(1001, 200, officeRoot, division));
                 await tx.CommitAsync();
             }
             var courier = await writer.CreateContractAsync(request with { ContractType = 3, EndStationId = 601,
@@ -84,5 +85,57 @@ public sealed class ContractOfficeExchangeTests
             await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
             await cleanup.ExecuteNonQueryAsync();
         }
+    }
+
+    [PgFact]
+    public async Task Corporate_acceptance_uses_the_personal_spare_and_transfers_its_contents()
+    {
+        var schema = $"contract_spare_{Guid.NewGuid():N}";
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync(contractsSchema: schema);
+        var acceptor = await rig.CreateCharacterAsync();
+        await rig.AddCorporationMemberAsync(acceptor);
+        var corporation = (await rig.Characters.GetAsync(acceptor))!.CorporationId;
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        const int requestedType = 1001;
+        const long issuer = 100;
+        long active, corporateCopy;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            active = await items.CreateAsync(connection, transaction,
+                new NewItem(requestedType, acceptor, rig.Station, ItemFlags.Hangar, Singleton: true));
+            corporateCopy = await items.CreateAsync(connection, transaction,
+                new NewItem(requestedType, corporation, rig.Station, ItemFlags.CorpDeliveries, Singleton: true));
+            await rig.Characters.SetShipAsync(connection, transaction, acceptor, active);
+            await transaction.CommitAsync();
+        }
+        var writer = new PersistenceContractWriteModel(rig.Source, items, new WalletTransactions(rig.Source, rig.WalletSchema),
+            () => rig.NowUnixMs, schema, characters: rig.Characters);
+        var request = new CreateItemExchangeRequest(issuer, 200, false, rig.Station, ItemFlags.Hangar, 0, 0,
+            1440, 0, 0, 0, 0, 0, 1000, "", "", [], 1,
+            RequestedItems: [new ContractRequestedItem(requestedType, 1)]);
+        var contract = await writer.CreateContractAsync(request, default);
+        var refused = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+            writer.AcceptItemExchangeAsync(contract.ContractId, acceptor, corporation, 0, true, 1000, default).AsTask());
+        Assert.Equal("ConNotEnoughItems", refused.Message);
+
+        long spare, cargo;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            spare = await items.CreateAsync(connection, transaction,
+                new NewItem(requestedType, acceptor, rig.Station, ItemFlags.Hangar, Singleton: true));
+            cargo = await items.CreateAsync(connection, transaction,
+                new NewItem(1002, acceptor, spare, ItemFlags.Cargo, Quantity: 2));
+            await transaction.CommitAsync();
+        }
+        var accepted = await writer.AcceptItemExchangeAsync(contract.ContractId, acceptor, corporation, 0, true, 1000, default);
+        Assert.Equal(corporation, accepted.AcceptorId);
+        Assert.Equal(active, (await rig.Characters.GetAsync(acceptor))!.ShipId);
+        Assert.Equal(acceptor, (await items.GetAsync(active))!.OwnerId);
+        Assert.Equal(corporation, (await items.GetAsync(corporateCopy))!.OwnerId);
+        Assert.Equal(issuer, (await items.GetAsync(spare))!.OwnerId);
+        var deliveredCargo = (await items.GetAsync(cargo))!;
+        Assert.Equal((issuer, spare, ItemFlags.Cargo), (deliveredCargo.OwnerId, deliveredCargo.LocationId, deliveredCargo.Flag));
     }
 }

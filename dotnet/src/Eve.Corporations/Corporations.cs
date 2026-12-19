@@ -64,6 +64,7 @@ public static class CorporationRoles
     public const long Accountant = 256;
     public const long JuniorAccountant = 4503599627370496;
     public const long Trader = 18014398509481984;
+    public const long MarketDeliveries = Accountant | JuniorAccountant | Trader;
     public const long Diplomat = 17179869184;
     public const long ChatManager = 36_028_797_018_963_968L;
     public const long All = long.MaxValue & ~((7L << 4) | (31L << 36));

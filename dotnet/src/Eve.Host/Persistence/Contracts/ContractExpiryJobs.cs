@@ -136,8 +136,9 @@ public sealed class ContractExpiryJobs(
         long bidderId = 0;
         bool bidderIsCorporation = false;
         decimal amount = 0;
+        var bidderWalletKey = 1000;
         await using (var command = new NpgsqlCommand($"""
-            SELECT bidder_id, bidder_is_corporation, amount
+            SELECT bidder_id, bidder_is_corporation, amount, wallet_account_key
             FROM {_schema}.contract_bids
             WHERE contract_id = $1 AND NOT is_refunded
             ORDER BY amount DESC, created_at_filetime DESC, bid_id DESC LIMIT 1
@@ -151,6 +152,7 @@ public sealed class ContractExpiryJobs(
                 bidderId = reader.GetInt64(0);
                 bidderIsCorporation = reader.GetBoolean(1);
                 amount = reader.GetDecimal(2);
+                bidderWalletKey = reader.GetInt32(3);
             }
         }
         var ownsWinner = bidderId > 0 && (bidderIsCorporation
@@ -189,6 +191,7 @@ public sealed class ContractExpiryJobs(
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken)) returnedItems.Add(reader.GetInt64(0));
             }
+            await ContractContents.ReleaseAsync(items, _schema, connection, transaction, contractId, EscrowOwnerId, issuerOwner, cancellationToken);
             foreach (var itemId in returnedItems)
                 await MoveAndNotifyAsync(connection, transaction, contractId, itemId, issuerOwner, stationId, issuerItemFlag, corporationIssued, cancellationToken);
             // Public auction deposits are forfeited when no bidder wins the auction.
@@ -227,6 +230,7 @@ public sealed class ContractExpiryJobs(
         }
         else
         {
+            await ContractContents.ReleaseAsync(items, _schema, connection, transaction, contractId, EscrowOwnerId, bidderId, cancellationToken);
             var offeredItems = new List<long>();
             await using (var command = new NpgsqlCommand(
                 $"SELECT item_id FROM {_schema}.contract_items WHERE contract_id = $1 AND in_crate ORDER BY item_id", connection, transaction))
@@ -246,7 +250,7 @@ public sealed class ContractExpiryJobs(
 
         await using (var update = new NpgsqlCommand($"""
             UPDATE {_schema}.contract_records
-            SET status = $2, acceptor_id = $3, acceptor_is_corporation = $4,
+            SET status = $2, acceptor_id = $3, acceptor_is_corporation = $4, acceptor_wallet_account_key = $9,
                 date_completed_filetime = CASE WHEN $2 = 4 THEN $5 ELSE date_completed_filetime END,
                 deposit_isk = CASE WHEN $6 THEN 0 ELSE deposit_isk END,
                 sales_tax_isk = CASE WHEN $7 THEN $8 ELSE sales_tax_isk END
@@ -261,6 +265,7 @@ public sealed class ContractExpiryJobs(
             update.Parameters.AddWithValue(isIssuer || bidderId == 0);
             update.Parameters.AddWithValue(bidderId > 0 && isIssuer);
             update.Parameters.AddWithValue(settledTax);
+            update.Parameters.AddWithValue(bidderWalletKey);
             await update.ExecuteNonQueryAsync(cancellationToken);
         }
         if (nextStatus == 4)
@@ -295,7 +300,8 @@ public sealed class ContractExpiryJobs(
                    issuer_item_flag, plastic_wrap_item_id, status, date_accepted_filetime, num_days,
                    acceptor_id, acceptor_is_corporation, collateral_escrow
             FROM {_schema}.contract_records
-            WHERE contract_id = $1 AND (status = 0 OR ($2 AND contract_type = 3 AND status = 1)) FOR UPDATE
+            WHERE contract_id = $1 AND date_completed_filetime = 0
+              AND (status = 0 OR ($2 AND contract_type = 3 AND status = 1)) FOR UPDATE
             """, connection, transaction))
         {
             command.Parameters.AddWithValue(contractId);
@@ -447,7 +453,8 @@ public sealed class ContractExpiryJobs(
             await returned.ExecuteNonQueryAsync(cancellationToken);
         }
         await using (var expired = new NpgsqlCommand($"""
-            UPDATE {_schema}.contract_records SET status = 3, date_completed_filetime = $2,
+            UPDATE {_schema}.contract_records SET date_completed_filetime = $2,
+                date_expired_filetime = LEAST(date_expired_filetime, $2 - 1),
                 reward_escrow = 0, plastic_wrap_item_id = 0
             WHERE contract_id = $1 AND status = 0
             """, connection, transaction))

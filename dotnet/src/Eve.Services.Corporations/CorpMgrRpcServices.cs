@@ -163,8 +163,8 @@ public sealed partial class CorpMgrService
     public async ValueTask<PyValue> GetAssetInventory(ServiceCall call)
     {
         var corporationId = CorpMgrLong(call.Arg(0));
-        await RequireAssetAuthorityAsync(call, corporationId, call.Cancellation);
         var bucket = AssetBucket(call.Arg(1));
+        await RequireAssetAuthorityAsync(call, corporationId, call.Cancellation, bucket == "deliveries");
         var snapshot = await BuildAssetSnapshotAsync(corporationId, bucket, null, call.Cancellation);
         return CachedAssets(AssetLocationsRowset(bucket, snapshot.Locations));
     }
@@ -174,8 +174,8 @@ public sealed partial class CorpMgrService
     {
         var corporationId = CorpMgrLong(call.Arg(0));
         var locationId = CorpMgrLong(call.Arg(1));
-        await RequireAssetAuthorityAsync(call, corporationId, call.Cancellation);
         var bucket = AssetBucket(call.Arg(2));
+        await RequireAssetAuthorityAsync(call, corporationId, call.Cancellation, bucket == "deliveries");
         var snapshot = await BuildAssetSnapshotAsync(corporationId, bucket, locationId, call.Cancellation);
         return CachedAssets(AssetItemsRowset(snapshot.Items));
     }
@@ -256,7 +256,7 @@ public sealed partial class CorpMgrService
     }
 
     private async ValueTask RequireAssetAuthorityAsync(
-        ServiceCall call, long corporationId, CancellationToken cancellationToken)
+        ServiceCall call, long corporationId, CancellationToken cancellationToken, bool marketDeliveries = false)
     {
         var characterId = call.Session.CharacterId;
         var sessionCorporationId = call.Session.GetInt("corporationID") ?? call.Session.GetInt("corpid") ?? 0;
@@ -271,7 +271,9 @@ public sealed partial class CorpMgrService
         var roles = CorporationRoles.Session(
             corporation, member, character.StationId,
             await store.TitlesAsync(corporationId, cancellationToken)).CorpRole;
-        if ((roles & (CorporationRoles.Accountant | CorporationRoles.JuniorAccountant)) == 0)
+        var allowedRoles = marketDeliveries ? CorporationRoles.MarketDeliveries :
+            CorporationRoles.Accountant | CorporationRoles.JuniorAccountant;
+        if ((roles & allowedRoles) == 0)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
     }
 

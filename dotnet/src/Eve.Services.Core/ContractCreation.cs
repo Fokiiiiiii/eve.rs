@@ -165,15 +165,10 @@ public static class ContractCreationLimits
 {
     public const int MaxNumContracts = 500;
 
-    // NUM_CONTRACTS_BY_SKILL, NUM_CONTRACTS_BY_ADVSKILL and NUM_CONTRACTS_BY_SKILL_CORP in eve/common/script/util/contractscommon.py.
-    private static readonly int[] ByContracting = [7, 16, 17, 18, 19, 20];
-    private static readonly int[] ByAdvancedContracting = [21, 22, 23, 24, 25, 26];
-    private static readonly int[] ByCorporationContracting = [5, 26, 27, 28, 29, 30];
-
     public static int Personal(int contractingLevel, int advancedContractingLevel) =>
-        ByContracting[Level(contractingLevel)] + ByAdvancedContracting[Level(advancedContractingLevel)];
+        1 + 4 * (Level(contractingLevel) + Level(advancedContractingLevel));
 
-    public static int Corporation(int corporationContractingLevel) => ByCorporationContracting[Level(corporationContractingLevel)];
+    public static int Corporation(int corporationContractingLevel) => 10 * (1 + Level(corporationContractingLevel));
 
     private static int Level(int level) => level is >= 0 and <= 5
         ? level

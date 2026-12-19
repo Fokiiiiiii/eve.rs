@@ -1,6 +1,7 @@
 using Eve.Data;
 using Eve.Host.Persistence;
 using Eve.Inventory;
+using Eve.Services.Core;
 using Eve.Wallet;
 using Npgsql;
 using Xunit;
@@ -9,8 +10,11 @@ namespace Eve.Host.Tests;
 
 public sealed class ContractCourierDeadlineTests
 {
-    [Fact]
-    public async Task Remote_acceptance_keeps_package_at_pickup_and_overdue_collateral_until_issuer_fails()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Courier_failure_settles_once_with_intact_destroyed_or_opened_package(bool destroyed, bool opened)
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
@@ -93,6 +97,7 @@ public sealed class ContractCourierDeadlineTests
 
             await using (var catalog = source.CreateCommand($"""
                 CREATE TABLE {contractsSchema}.types (key text PRIMARY KEY, doc jsonb NOT NULL);
+                CREATE TABLE {contractsSchema}.groups (key text PRIMARY KEY, doc jsonb NOT NULL);
                 INSERT INTO {contractsSchema}.types VALUES ('34', jsonb_build_object('groupID', 18, 'volume', 1.25));
                 """))
                 await catalog.ExecuteNonQueryAsync();
@@ -101,7 +106,21 @@ public sealed class ContractCourierDeadlineTests
                 contractsSchema, expiryJobs, events, sdeSchema: contractsSchema);
             Assert.Equal(0, await writer.UpgradeActiveManifestsAsync(default));
             Assert.Equal(-250L, (await items.GetAsync(wrapId, default))!.Quantity);
+            await using (var lowBalance = source.CreateCommand($"""
+                UPDATE {walletSchema}.balances SET isk = 100 WHERE owner_id = {acceptorId} AND account_key = 1000
+                """))
+                await lowBalance.ExecuteNonQueryAsync();
+            var insufficient = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+                writer.AcceptContractAsync(contractId, acceptorId, 301, 0, false, 1000, 3002, default).AsTask());
+            Assert.Equal("CustomInfo", insufficient.Message);
+            Assert.Equal(1L, (await items.GetAsync(wrapId, default))!.OwnerId);
+            await using (var restoreBalance = source.CreateCommand($"""
+                UPDATE {walletSchema}.balances SET isk = 100000 WHERE owner_id = {acceptorId} AND account_key = 1000
+                """))
+                await restoreBalance.ExecuteNonQueryAsync();
             await writer.AcceptContractAsync(contractId, acceptorId, 301, 0, false, 1000, 3002, CancellationToken.None);
+            var readModel = new PersistenceContractReadModel(source, contractsSchema, contractsSchema);
+            Assert.Equal(5_000m, (await readModel.GetMyContractEscrowAsync(acceptorId, 301, default)).IskEscrow);
             Assert.Equal(3001L, (await items.GetAsync(wrapId, CancellationToken.None))!.LocationId);
             Assert.Equal(95_000m, await wallets.AccountBalanceAsync(new WalletAccount(acceptorId), CancellationToken.None));
             Assert.False(await expiryJobs.SettleExpiredAsync(contractId, nowMs + (long)TimeSpan.FromHours(23).TotalMilliseconds,
@@ -112,6 +131,22 @@ public sealed class ContractCourierDeadlineTests
             Assert.False(await expiryJobs.SettleExpiredAsync(contractId, clockMs, CancellationToken.None));
             Assert.Equal(100_000m, await wallets.AccountBalanceAsync(new WalletAccount(issuerId), CancellationToken.None));
             Assert.NotNull(await items.GetAsync(wrapId, CancellationToken.None));
+            if (destroyed)
+            {
+                await using var connection = await source.OpenConnectionAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                await items.DeleteAsync(connection, transaction, wrapId, default);
+                await transaction.CommitAsync();
+                await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+                    writer.CompleteContractAsync(contractId, 4, acceptorId, 301, 0, 3002, false, default).AsTask());
+            }
+            if (opened)
+            {
+                await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+                    writer.BreakPlasticWrapAsync(wrapId, acceptorId, 3002, default).AsTask());
+                await writer.BreakPlasticWrapAsync(wrapId, acceptorId, 3001, default);
+            }
+            Assert.True(await writer.CompleteContractAsync(contractId, 7, issuerId, 200, 0, 3001, false, CancellationToken.None));
             Assert.True(await writer.CompleteContractAsync(contractId, 7, issuerId, 200, 0, 3001, false, CancellationToken.None));
 
             await using (var contract = source.CreateCommand(
@@ -128,9 +163,12 @@ public sealed class ContractCourierDeadlineTests
             Assert.Equal(107_000m, await wallets.AccountBalanceAsync(new WalletAccount(issuerId), CancellationToken.None));
             Assert.Equal(95_000m, await wallets.AccountBalanceAsync(new WalletAccount(acceptorId), CancellationToken.None));
             Assert.Null(await items.GetAsync(wrapId, CancellationToken.None));
+            Assert.Equal(0m, (await readModel.GetMyContractEscrowAsync(acceptorId, 301, default)).IskEscrow);
             var contentsAfterFailure = await items.GetAsync(contentId, CancellationToken.None);
-            Assert.NotNull(contentsAfterFailure);
-            Assert.Equal((acceptorId, 3001L), (contentsAfterFailure.OwnerId, contentsAfterFailure.LocationId));
+            if (destroyed)
+                Assert.Null(contentsAfterFailure);
+            else
+                Assert.Equal((acceptorId, 3001L), (contentsAfterFailure!.OwnerId, contentsAfterFailure.LocationId));
             await using var itemState = source.CreateCommand(
                 $"SELECT in_crate FROM {contractsSchema}.contract_items WHERE contract_id=$1 AND item_id=$2");
             itemState.Parameters.AddWithValue(contractId);

@@ -197,7 +197,7 @@ internal static class HostComposition
             var contractWriter = new Eve.Host.Persistence.PersistenceContractWriteModel(source, contractItems, contractWallets,
                 clock, contractSchema, contractExpiryJobs, foundations.Events,
                 new Eve.Corporations.CorporationOfficeStore(source, Env("EVE_CORPORATIONS_SCHEMA", Eve.Corporations.CorporationStore.DefaultSchema)),
-                hangarAccess: HostInventoryServiceFactory.HangarAccessOf(contractCorporations));
+                hangarAccess: HostInventoryServiceFactory.HangarAccessOf(contractCorporations), characters: contractCharacters);
             contractWriteModel = contractWriter;
             legacy = await LegacyGameStoreComposition.OpenAsync(source, foundations.Events);
             var chatState = legacy.Cache;
@@ -233,6 +233,7 @@ internal static class HostComposition
                 using var metadata = File.OpenText(Path.Combine(simulationSdeDirectory, "_sde.jsonl"));
                 await VerifySimulationSdeBuildAsync(clientBuild, metadata);
             }
+            await contractWriter.UpgradeOutstandingAssignmentsAsync(IsCharacterInCurrentCorporationAsync, CancellationToken.None);
             var unresolved = await contractWriter.UpgradeActiveManifestsAsync(CancellationToken.None);
             if (unresolved > 0)
                 Console.Error.WriteLine($"eve-host: {unresolved} active contract manifests could not be reconciled with escrow inventory");
@@ -544,6 +545,23 @@ internal static class HostComposition
                 return await controlTowerOperation(call).ConfigureAwait(false);
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("POS management is not available on this server.")));
         };
+        var contractInventory = characterServices.Count > 0
+            ? CharacterServicesComposition.SingleRegisteredService<InvBrokerService>(characterServices)
+            : null;
+        if (contractInventory is not null && contractWriteModel is Eve.Host.Persistence.PersistenceContractWriteModel contractPersistence)
+        {
+            contractInventory.OpenContractPackageAsync = async (wrapId, characterId, locationId, token) =>
+            {
+                try
+                {
+                    await contractPersistence.BreakPlasticWrapAsync(wrapId, characterId, locationId, token);
+                }
+                catch (ContractUserErrorException error)
+                {
+                    throw MachoErrors.ThrowUserError(error.Message, error.Values.ToArray());
+                }
+            };
+        }
         foreach (var service in CoreServices.Create(
             omegaAccounts, now, calendarStore, calendarAudience,
             authentication: authentication,
@@ -575,9 +593,7 @@ internal static class HostComposition
             posMgrOperation: posMgrOperation,
             contractReadModel: contractReadModel,
             contractWriteModel: contractWriteModel,
-            contractInventoryReader: characterServices.Count > 0
-                ? CharacterServicesComposition.SingleRegisteredService<InvBrokerService>(characterServices)
-                : null,
+            contractInventoryReader: contractInventory,
             contractSkillLevel: contractSkillLevel,
             isCharacterInCurrentCorporation: isCharacterInCurrentCorporation,
             calendarSessions: characterSessions,

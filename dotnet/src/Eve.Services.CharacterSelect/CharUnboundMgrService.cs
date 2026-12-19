@@ -34,7 +34,7 @@ public sealed partial class CharUnboundMgrService(
     Func<DateTimeOffset>? clock = null,
     Func<int, CancellationToken, Task<IReadOnlyList<Character>>>? readCharactersForAccount = null,
     Func<long, CancellationToken, Task<Character?>>? readCharacterById = null,
-    Func<string, CancellationToken, Task<bool>>? isCharacterNameTaken = null,
+    Func<string[], CancellationToken, Task<IReadOnlySet<string>>>? readTakenNameKeys = null,
     Func<long, int, CancellationToken, Task>? writeCharacterGender = null,
     Func<long, int, int, int, CancellationToken, Task>? writeCharacterBloodline = null,
     Func<CreationRequest, CancellationToken, Task<CreationOutcome>>? createCharacter = null,
@@ -149,12 +149,8 @@ public sealed partial class CharUnboundMgrService(
 
     [Method("GetQAStarterSystemIDs")]
     public PyValue GetQAStarterSystemIDs(ServiceCall call) => new PyList([
-        .. CreationCatalog.Schools
-            .Select(school => catalog.StarterFor(school.CorporationId)?.SolarSystemId)
-            .Where(systemId => systemId is > 0)
-            .Select(systemId => systemId!.Value)
-            .Distinct()
-            .OrderBy(systemId => systemId)
+        .. catalog.QaStarterSystemIds
+            .Order()
             .Select(systemId => (PyValue)new PyInt(systemId)),
     ]);
 
@@ -195,15 +191,29 @@ public sealed partial class CharUnboundMgrService(
     public async ValueTask<PyValue> GetValidRandomName(ServiceCall call)
     {
         var race = Int(call.Arg(0));
-        string name;
-        var attempts = 0;
-        do
+        var candidates = RandomNames.ShuffledCandidates(race, random);
+        var token = Token(call);
+        var tried = new HashSet<string>(StringComparer.Ordinal);
+        while (true)
         {
-            name = RandomNames.Generate(race, random);
+            token.ThrowIfCancellationRequested();
+            var keys = candidates.Select(CharacterNames.Key).ToArray();
+            var taken = await (readTakenNameKeys?.Invoke(keys, token) ?? characters.ReadTakenNameKeysAsync(keys, token));
+            for (var i = 0; i < candidates.Length; i++)
+            {
+                if (!taken.Contains(keys[i]))
+                    return new PyStr(candidates[i]);
+            }
+            tried.UnionWith(keys);
+
+            candidates = new string[16];
+            for (var i = 0; i < candidates.Length;)
+            {
+                var candidate = FormattableString.Invariant($"{RandomNames.Generate(race, random)} {random.NextInt64(1_000_000_000_000):D12}");
+                if (tried.Add(CharacterNames.Key(candidate)))
+                    candidates[i++] = candidate;
+            }
         }
-        while (++attempts < 20 &&
-            await (isCharacterNameTaken?.Invoke(name, Token(call)) ?? characters.NameTakenAsync(name, Token(call))));
-        return new PyStr(name);
     }
 
     [Method("ValidateNameEx")]
@@ -318,7 +328,11 @@ public sealed partial class CharUnboundMgrService(
             ancestryId,
             schoolId,
             Appearance(call.Arg(5)),
-            Appearance(call.Arg(6)));
+            Appearance(call.Arg(6)))
+        {
+            QaStarterSystemId = GameMasterRoles.Has(call.Session, GameMasterRoles.Qa) &&
+                TryWireInt(call.Arg(9), out var qaSystemId) ? qaSystemId : null,
+        };
         var outcome = await (createCharacter?.Invoke(request, Token(call)) ?? creation.CreateAsync(request, Token(call)));
         if (outcome is Created newCharacter && sendWelcomeMailAsync is not null)
             await sendWelcomeMailAsync(newCharacter.CharacterId, Token(call));

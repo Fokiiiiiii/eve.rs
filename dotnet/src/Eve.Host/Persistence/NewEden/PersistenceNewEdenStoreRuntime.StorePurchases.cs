@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using Eve.Characters;
 using Eve.GameStore;
 using Eve.Host.PublicGateway;
 using Eve.Identity;
@@ -122,8 +123,9 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                 return ToPyValue(savedResponse);
             }
 
-            var accountCharacters = await characters.ForAccountAsync(checked((int)payerAccountId), cancellationToken).ConfigureAwait(false);
-            var accountCharacterIds = accountCharacters.Select(character => character.Id).ToArray();
+            var accountId = checked((int)payerAccountId);
+            await PgCharacterStore.LockAccountAsync(connection, transaction, accountId, cancellationToken).ConfigureAwait(false);
+            var accountCharacterIds = await characters.IdsForAccountAsync(connection, transaction, accountId, cancellationToken).ConfigureAwait(false);
             if (!accountCharacterIds.Contains(payerId))
                 return PyNone.Instance;
             if (totalCost > 0)

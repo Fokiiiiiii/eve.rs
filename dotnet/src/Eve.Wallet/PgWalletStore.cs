@@ -10,6 +10,7 @@ public sealed record BalanceWithLastIskChange(Balance? Balance, decimal LastIskC
 public sealed partial class PgWalletStore
 {
     public const string DefaultSchema = "wallet";
+    private const string StartingGrantOperationKey = "character-creation";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -173,7 +174,8 @@ public sealed partial class PgWalletStore
         await using var command = _source.CreateCommand($"""
             SELECT requested.owner_id, balances.isk, balances.plex,
                    COALESCE((
-                       SELECT amount FROM {_schema}.journal
+                       SELECT CASE WHEN operation_key = '{StartingGrantOperationKey}' THEN 0::numeric ELSE amount END
+                       FROM {_schema}.journal
                        WHERE owner_id = requested.owner_id AND account_key = 1000
                        ORDER BY id DESC LIMIT 1
                    ), 0::numeric)

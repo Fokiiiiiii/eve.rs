@@ -176,6 +176,34 @@ public sealed class PgSkillStore
         return result;
     }
 
+    /// <summary>Inserts a new character's full starting skill set in the caller's transaction.</summary>
+    public async Task GrantStartingSkillsAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        long characterId,
+        IReadOnlyList<CharacterSkill> skills,
+        CancellationToken cancellationToken = default)
+    {
+        if (skills.Count == 0)
+            return;
+
+        await using var command = new NpgsqlCommand($"""
+            INSERT INTO {_schema}.character_skills (character_id, type_id, level, skill_points)
+            SELECT $1, type_id, level, skill_points
+            FROM unnest($2::integer[], $3::smallint[], $4::bigint[]) AS starting(type_id, level, skill_points)
+            """, connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = characterId },
+                new() { Value = skills.Select(skill => skill.TypeId).ToArray() },
+                new() { Value = skills.Select(skill => (short)skill.Level).ToArray() },
+                new() { Value = skills.Select(skill => skill.SkillPoints).ToArray() },
+            },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     /// <summary>Gives a character skills inside the caller's transaction (a skill it already has is replaced).</summary>
     public async Task GrantAsync(
         NpgsqlConnection connection,

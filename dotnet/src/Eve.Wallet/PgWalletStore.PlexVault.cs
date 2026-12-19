@@ -7,6 +7,43 @@ public sealed record PlexVaultStatistics(long? EarliestMs, long Income, long Exp
 
 public sealed partial class PgWalletStore
 {
+    /// <summary>Opens a character wallet and records its initial grants while the caller holds the account lock.</summary>
+    public async Task OpenWithStartingGrantsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long ownerId, long accountId,
+        IReadOnlyCollection<long> existingOwnerIds, decimal isk, long plex, long timestampMs, CancellationToken cancellationToken = default)
+    {
+        if (isk > WalletLimits.MaximumIsk)
+            throw new MoneyLimitException();
+        var previousPlex = plex > 0
+            ? SumPlex(await ReadPlexBalancesAsync(connection, transaction, existingOwnerIds, cancellationToken))
+            : 0L;
+        var vaultBalance = checked(previousPlex + plex);
+
+        const int gmCashTransferRefType = 3;
+        await using var command = new NpgsqlCommand($"""
+            WITH opened AS (
+                INSERT INTO {_schema}.balances (owner_id, isk, plex)
+                VALUES ($1, $2, $3)
+                RETURNING owner_id, isk, plex
+            ), isk_grant AS (
+                INSERT INTO {_schema}.journal (owner_id, counterparty_id, ref_type_id, amount, balance, reason, time_ms, operation_key, reference_id)
+                SELECT owner_id, owner_id, $4, isk, isk, 'Initial character creation ISK grant', $5, '{StartingGrantOperationKey}', owner_id
+                FROM opened WHERE isk <> 0
+            )
+            INSERT INTO {_schema}.plex_vault_log (account_id, timestamp_ms, amount, resulting_balance)
+            SELECT $6, $5, plex, $7 FROM opened WHERE plex > 0
+            """, connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = ownerId }, new() { Value = isk }, new() { Value = plex },
+                new() { Value = gmCashTransferRefType }, new() { Value = timestampMs },
+                new() { Value = accountId }, new() { Value = vaultBalance },
+            },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<long> ReadPlexVaultBalanceAsync(
         IReadOnlyCollection<long> ownerIds, CancellationToken cancellationToken = default) =>
         SumPlex(await ReadPlexBalancesAsync(ownerIds, cancellationToken));

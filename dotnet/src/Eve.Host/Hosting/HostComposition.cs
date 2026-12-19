@@ -373,7 +373,7 @@ internal static class HostComposition
                 (await gatewayCharacters.ForAccountAsync(checked((int)account), token)).Select(character => character.Id).ToArray();
             var skinrGateway = new PublicGateway.ShipSkinrSequencingGateway(source, skinrStore, skinrCatalog,
                 skinrSkills, skinrSkillTypeIds, contractItems, Env("EVE_INVENTORY_SCHEMA", PgItemStore.DefaultSchema),
-                skinrWallets, foundations.Scheduler, notices, skinrSessions, legacy?.Cache, clock, PlexOwners,
+                skinrWallets, foundations.Scheduler, notices, skinrSessions, legacy?.Cache, clock, gatewayCharacters.IdsForAccountAsync,
                 (character, token) => space is not null && skinrSessions.Of(character) is { } session
                     ? space.VisibleShipIdsAsync(session, token)
                     : Task.FromResult<IReadOnlyList<long>>([]));

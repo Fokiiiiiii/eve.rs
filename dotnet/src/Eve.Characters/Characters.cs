@@ -416,7 +416,7 @@ public sealed partial class PgCharacterStore
 
     /// <summary>
     /// Serialises the creations of one account (until the transaction ends), so that two at once cannot both take the
-    /// last free slot.
+    /// last free slot. Vault spending also takes this lock before reading wallet owners so it cannot miss a new grant.
     /// </summary>
     public static async Task LockAccountAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int accountId, CancellationToken cancellationToken = default)
     {
@@ -429,13 +429,17 @@ public sealed partial class PgCharacterStore
 
     private const int AccountLockClass = 0x43484152; // "CHAR"
 
-    public async Task<int> CountForAccountAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int accountId, CancellationToken cancellationToken = default)
+    public async Task<long[]> IdsForAccountAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int accountId, CancellationToken cancellationToken = default)
     {
-        await using var command = new NpgsqlCommand($"SELECT count(*) FROM {_schema}.characters WHERE account_id = $1 AND deleted_at IS NULL", connection, transaction)
+        await using var command = new NpgsqlCommand($"SELECT id FROM {_schema}.characters WHERE account_id = $1 AND deleted_at IS NULL", connection, transaction)
         {
             Parameters = { new() { Value = accountId } },
         };
-        return (int)(long)(await command.ExecuteScalarAsync(cancellationToken))!;
+        var ids = new List<long>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            ids.Add(reader.GetInt64(0));
+        return ids.ToArray();
     }
 
     /// <summary>Whether a character has this name (in any spelling that folds to the same key).</summary>
@@ -444,6 +448,17 @@ public sealed partial class PgCharacterStore
         await using var command = _source.CreateCommand($"SELECT EXISTS (SELECT 1 FROM {_schema}.characters WHERE name_key = $1)");
         command.Parameters.Add(new NpgsqlParameter { Value = CharacterNames.Key(name) });
         return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    public async Task<IReadOnlySet<string>> ReadTakenNameKeysAsync(string[] nameKeys, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand($"SELECT name_key FROM {_schema}.characters WHERE name_key = ANY($1)");
+        command.Parameters.Add(new NpgsqlParameter { Value = nameKeys });
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            taken.Add(reader.GetString(0));
+        return taken;
     }
 
     /// <summary>The id of the character with this name (in any spelling that folds to the same key), or null.</summary>

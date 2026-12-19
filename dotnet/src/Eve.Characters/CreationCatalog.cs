@@ -45,6 +45,7 @@ public sealed class CreationCatalog
     private readonly Dictionary<long, StarterLocation> _starters;
     private readonly Dictionary<int, School> _schools;
     private readonly IReadOnlyDictionary<int, StarterLocation>? _schoolStarters;
+    private readonly Dictionary<int, StarterLocation> _qaStarters;
 
     public CreationCatalog(IEnumerable<Race> races, IEnumerable<Bloodline> bloodlines, IEnumerable<StarterLocation> starters,
         IEnumerable<School>? schools = null, IReadOnlyDictionary<int, StarterLocation>? schoolStarters = null)
@@ -54,6 +55,11 @@ public sealed class CreationCatalog
         _starters = starters.ToDictionary(s => s.CorporationId);
         _schools = (schools ?? Schools).ToDictionary(s => s.Id);
         _schoolStarters = schoolStarters;
+        _qaStarters = Schools.Select(school => StarterFor(school.CorporationId))
+            .OfType<StarterLocation>()
+            .Where(location => location.SolarSystemId > 0)
+            .GroupBy(location => location.SolarSystemId)
+            .ToDictionary(group => group.Key, group => group.OrderBy(location => location.StationId).First());
     }
 
     public IReadOnlyCollection<Race> Races => _races.Values;
@@ -68,6 +74,10 @@ public sealed class CreationCatalog
     public Bloodline? Bloodline(int id) => _bloodlines.GetValueOrDefault(id);
 
     public StarterLocation? StarterFor(long corporationId) => _starters.GetValueOrDefault(corporationId);
+
+    public IEnumerable<int> QaStarterSystemIds => _qaStarters.Keys;
+
+    public StarterLocation? QaStarterFor(int systemId) => _qaStarters.GetValueOrDefault(systemId);
 
     public StarterLocation? StarterForSchool(School school) =>
         _schoolStarters is null ? StarterFor(school.CorporationId) : _schoolStarters.GetValueOrDefault(school.Id);

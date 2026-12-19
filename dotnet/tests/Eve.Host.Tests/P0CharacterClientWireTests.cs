@@ -209,8 +209,8 @@ public partial class HostServerTests
             readCharactersForAccount: (account, _) => Task.FromResult<IReadOnlyList<Character>>(
                 characters.Values.Where(character => character.AccountId == account).OrderBy(character => character.Id).ToArray()),
             readCharacterById: (id, _) => Task.FromResult<Character?>(characters.GetValueOrDefault(id)),
-            isCharacterNameTaken: (name, _) => Task.FromResult(characters.Values.Any(character =>
-                StringComparer.OrdinalIgnoreCase.Equals(character.Name, name))),
+            readTakenNameKeys: (keys, _) => Task.FromResult<IReadOnlySet<string>>(characters.Values
+                .Select(character => CharacterNames.Key(character.Name)).Intersect(keys, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal)),
             writeCharacterGender: (id, gender, _) =>
             {
                 characters[id] = characters[id] with { Gender = gender };

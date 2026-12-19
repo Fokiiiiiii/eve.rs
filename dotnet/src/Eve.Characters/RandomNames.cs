@@ -22,9 +22,20 @@ public static class RandomNames
     /// <summary>A name in the flavour of <paramref name="raceId"/> (any race when unknown); it satisfies <see cref="CharacterNames.Validate"/>.</summary>
     public static string Generate(int raceId, Random random)
     {
-        var (first, last) = Pools.TryGetValue(raceId, out var pool) ? pool : Pools[Pools.Keys.ElementAt(random.Next(Pools.Count))];
+        var (first, last) = Pool(raceId, random);
         return $"{first[random.Next(first.Length)]} {last[random.Next(last.Length)]}";
     }
+
+    public static string[] ShuffledCandidates(int raceId, Random random)
+    {
+        var (firstNames, lastNames) = Pool(raceId, random);
+        var candidates = (from first in firstNames from last in lastNames select $"{first} {last}").ToArray();
+        random.Shuffle(candidates);
+        return candidates;
+    }
+
+    private static (string[] First, string[] Last) Pool(int raceId, Random random) =>
+        Pools.TryGetValue(raceId, out var pool) ? pool : Pools[Pools.Keys.ElementAt(random.Next(Pools.Count))];
 
     public static IEnumerable<int> Races => Pools.Keys;
 }

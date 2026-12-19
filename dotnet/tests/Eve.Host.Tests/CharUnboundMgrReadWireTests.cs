@@ -21,7 +21,7 @@ public partial class HostServerTests
             ]);
         var service = new CharUnboundMgrService(
             null!, null!, null!, null!, null!, null!, catalog, null!, [],
-            new Random(1), isCharacterNameTaken: (_, _) => Task.FromResult(false));
+            new Random(1), readTakenNameKeys: (_, _) => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>()));
 
         var machoVersion = new PyDict([
             new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1)),
@@ -51,5 +51,33 @@ public partial class HostServerTests
         Assert.Equal(PyBool.True, await CallAsync(4, "ToggleValidation"));
         var name = Assert.IsType<PyBytes>(await CallAsync(5, "GetValidRandomName", Py.Tuple(new PyInt(1))));
         Assert.NotEmpty(System.Text.Encoding.UTF8.GetString(name.Value.Span));
+    }
+
+    [Fact]
+    public async Task Random_name_rpc_returns_a_checked_candidate_after_the_race_pool_is_taken()
+    {
+        var checkedNames = new HashSet<string>(StringComparer.Ordinal);
+        var batchCount = 0;
+        string? availableKey = null;
+        var service = new CharUnboundMgrService(
+            null!, null!, null!, null!, null!, null!, null!, null!, [],
+            new Random(7), readTakenNameKeys: (keys, _) =>
+            {
+                batchCount++;
+                Assert.All(keys, key => Assert.True(checkedNames.Add(key)));
+                if (batchCount == 1)
+                    return Task.FromResult<IReadOnlySet<string>>(keys.ToHashSet(StringComparer.Ordinal));
+
+                availableKey = keys[^1];
+                return Task.FromResult<IReadOnlySet<string>>(keys.SkipLast(1).ToHashSet(StringComparer.Ordinal));
+            });
+        var call = new ServiceCall { Method = "GetValidRandomName", Args = [new PyInt(4)], Session = new ClientSession() };
+
+        var name = Assert.IsType<PyStr>(await service.GetValidRandomName(call)).Value;
+
+        Assert.Equal(2, batchCount);
+        Assert.Equal(availableKey, CharacterNames.Key(name));
+        Assert.Equal(NameCheck.Valid, CharacterNames.Validate(name));
+        Assert.True(char.IsAsciiDigit(name[^1]));
     }
 }

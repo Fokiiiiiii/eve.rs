@@ -180,9 +180,37 @@ public class CreationTests
     }
 
     [PgFact]
+    public async Task Appearance_bloodline_is_independent_of_empire_starter_assets()
+    {
+        await using var s = await PgSchemas.CreateAsync();
+        var created = Assert.IsType<Created>(await Creation(s).CreateAsync(Request(Guid.NewGuid().ToString("N"), bloodline: 3)));
+
+        var character = Assert.IsType<Character>(await s.Characters.GetAsync(created.CharacterId));
+        Assert.Equal((1, 3, 1375, 35, 1000045L), (character.RaceId, character.BloodlineId, character.TypeId, character.SchoolId, character.CorporationId));
+        Assert.Equal(601, (await s.Items.GetAsync(created.ShipId))!.TypeId);
+        Assert.Equal(Skills.StartingSet(1), await s.Skills.ForCharacterAsync(created.CharacterId));
+        var (doll, _) = await s.Characters.AppearanceAsync(created.CharacterId);
+        Assert.Equal(new byte[] { 1, 2 }, doll);
+    }
+
+    [PgFact]
     public async Task The_character_starts_with_the_skills_of_its_race_at_their_points()
     {
         await using var s = await PgSchemas.CreateAsync();
+        await using var check = s.Source.CreateCommand($"""
+            CREATE FUNCTION {s.SkillsSchema}.check_starting_skill_batch() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF (SELECT count(*) FROM granted) <> 3 THEN
+                    RAISE EXCEPTION 'Expected the full starting skill batch';
+                END IF;
+                RETURN NULL;
+            END;
+            $$;
+            CREATE TRIGGER starting_skill_batch AFTER INSERT ON {s.SkillsSchema}.character_skills
+                REFERENCING NEW TABLE AS granted FOR EACH STATEMENT
+                EXECUTE FUNCTION {s.SkillsSchema}.check_starting_skill_batch();
+            """);
+        await check.ExecuteNonQueryAsync();
         var created = Assert.IsType<Created>(await Creation(s).CreateAsync(Request("Ann Lee")));
         Assert.Equal(
             new CharacterSkill[] { new(3300, 4, 45255), new(3301, 1, 250), new(3315, 0, 0) },
@@ -199,6 +227,29 @@ public class CreationTests
         var rich = new CharacterCreation(s.Source, s.Characters, s.Items, s.Skills, Skills, s.Wallets, new StartingWallet(Isk: 5m, Plex: 7), Catalog, s.Modules);
         var other = Assert.IsType<Created>(await rich.CreateAsync(Request("Bob Roe", account: 2)));
         Assert.Equal(new Balance(other.CharacterId, 5m, 7), await s.Wallets.GetAsync(other.CharacterId));
+    }
+
+    [PgFact]
+    public async Task Starting_grants_are_recorded_in_the_wallet_and_account_plex_vault()
+    {
+        await using var s = await PgSchemas.CreateAsync();
+        var creation = new CharacterCreation(s.Source, s.Characters, s.Items, s.Skills, Skills, s.Wallets,
+            new StartingWallet(Isk: 5.25m, Plex: 7), Catalog, s.Modules);
+        var journal = new WalletTransactions(s.Source, s.WalletSchema);
+        var created = await Task.WhenAll(Enumerable.Range(0, 2)
+            .Select(_ => creation.CreateAsync(Request(Guid.NewGuid().ToString("N")))));
+        var owners = created.Select(outcome => Assert.IsType<Created>(outcome).CharacterId).ToArray();
+        foreach (var owner in owners)
+        {
+            var isk = Assert.Single(await journal.JournalAsync(owner));
+            Assert.Equal((3, 5.25m, 5.25m, (long?)owner), (isk.RefTypeId, isk.Amount, isk.Balance, isk.ReferenceId));
+        }
+        var entries = await s.Wallets.ReadPlexLogIdsAsync(1);
+        Assert.Equal(2, entries.Count);
+        var current = Assert.IsType<PlexVaultEntry>(await s.Wallets.ReadPlexLogAsync(1, entries[0]));
+        Assert.Equal((7L, 14L), (current.Amount, current.ResultingBalance));
+        Assert.Equal(14L, (await s.Wallets.ReadPlexStatisticsAsync(1)).Income);
+        Assert.Equal(14L, await s.Wallets.ReadPlexVaultBalanceAsync(owners));
     }
 
     [PgFact]
@@ -271,7 +322,6 @@ public class CreationTests
         var creation = Creation(s);
         var refused = new CreationRefused(CreationRefusal.InvalidChoice);
         Assert.Equal(refused, await creation.CreateAsync(Request("Pilot A", race: 16)));      // no such playable race
-        Assert.Equal(refused, await creation.CreateAsync(Request("Pilot B", bloodline: 3)));  // bloodline 3 is race 2's
         Assert.Equal(refused, await creation.CreateAsync(Request("Pilot C", bloodline: 99)));
         Assert.Equal(refused, await creation.CreateAsync(Request("Pilot D", gender: 3)));
         Assert.Equal(refused, await creation.CreateAsync(Request("Pilot E", race: 4, bloodline: 5)));

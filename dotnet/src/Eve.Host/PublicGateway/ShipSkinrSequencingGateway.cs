@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Eve.Characters;
 using Eve.GameStore;
 using Eve.Host.Persistence;
 using Eve.Inventory;
@@ -30,7 +31,7 @@ internal sealed class ShipSkinrSequencingGateway(
     CharacterSessions sessions,
     GameStoreCache? cosmetics,
     Func<long>? clock = null,
-    Func<long, CancellationToken, Task<long[]>>? plexOwners = null,
+    Func<NpgsqlConnection, NpgsqlTransaction, int, CancellationToken, Task<long[]>>? plexOwners = null,
     Func<long, CancellationToken, Task<IReadOnlyList<long>>>? visibleShips = null)
 {
     private const string Prefix = "eve_public.cosmetic.ship.skin.thirdparty.";
@@ -444,7 +445,6 @@ internal sealed class ShipSkinrSequencingGateway(
         var jobId = Guid.NewGuid();
         IReadOnlyList<InventoryChange> binderChanges = [];
         byte[] editorConfigurations;
-        var ownerIds = await plexOwners(account, cancellationToken);
         PlexVaultEntry payment;
 
         await using (var connection = await source.OpenConnectionAsync(cancellationToken))
@@ -461,6 +461,9 @@ internal sealed class ShipSkinrSequencingGateway(
                 return replay is null ? Error(409, "SEQUENCE_RECEIPT_INCOMPLETE", responseType) : Success(responseType, EncodeInitiateResponse(replay));
             }
 
+            var accountId = checked((int)account);
+            await PgCharacterStore.LockAccountAsync(connection, transaction, accountId, cancellationToken);
+            var ownerIds = await plexOwners(connection, transaction, accountId, cancellationToken);
             var activeJobs = await ActiveJobCountAsync(connection, transaction, character, cancellationToken);
             if (activeJobs >= policy.MaxConcurrentJobs) return Error(490, "SKINR_JOB_LIMIT", responseType);
             var components = SequenceComponents(request.Payload, design.Layout, quantity);

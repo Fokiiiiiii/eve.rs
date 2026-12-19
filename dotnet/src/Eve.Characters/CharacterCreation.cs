@@ -9,7 +9,10 @@ namespace Eve.Characters;
 
 /// <summary>What a player chose on the creation screen.</summary>
 public sealed record CreationRequest(
-    int AccountId, string Name, int RaceId, int BloodlineId, int Gender, int AncestryId, int SchoolId, byte[]? DollInfo, byte[]? PortraitInfo);
+    int AccountId, string Name, int RaceId, int BloodlineId, int Gender, int AncestryId, int SchoolId, byte[]? DollInfo, byte[]? PortraitInfo)
+{
+    public int? QaStarterSystemId { get; init; }
+}
 
 public enum CreationRefusal
 {
@@ -66,16 +69,28 @@ public sealed class CharacterCreation(
         var race = catalog.Race(request.RaceId);
         var bloodline = catalog.Bloodline(request.BloodlineId);
         var school = catalog.SchoolFor(request.SchoolId, request.RaceId);
-        if (race is null || bloodline is null || bloodline.RaceId != race.Id || school is null || request.Gender is < 0 or > 2
+        if (race is null || bloodline is null || catalog.Race(bloodline.RaceId) is null || school is null || request.Gender is < 0 or > 2
             || catalog.StarterForSchool(school) is not { } start)
         {
             return new CreationRefused(CreationRefusal.InvalidChoice);
+        }
+        if (request.QaStarterSystemId is { } systemId && systemId != start.SolarSystemId &&
+            catalog.QaStarterFor(systemId) is { } qaStart)
+        {
+            start = start with
+            {
+                StationId = qaStart.StationId,
+                SolarSystemId = qaStart.SolarSystemId,
+                ConstellationId = qaStart.ConstellationId,
+                RegionId = qaStart.RegionId,
+            };
         }
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await PgCharacterStore.LockAccountAsync(connection, transaction, request.AccountId, cancellationToken);
-        if (await characters.CountForAccountAsync(connection, transaction, request.AccountId, cancellationToken) >= SlotsPerAccount)
+        var existingCharacterIds = await characters.IdsForAccountAsync(connection, transaction, request.AccountId, cancellationToken);
+        if (existingCharacterIds.Length >= SlotsPerAccount)
         {
             return new CreationRefused(CreationRefusal.SlotsFull);
         }
@@ -121,8 +136,9 @@ public sealed class CharacterCreation(
         await characters.SetShipAsync(connection, transaction, characterId, shipId, cancellationToken);
         var starting = skillCatalog.StartingSet(race.Id)
             ?? throw new InvalidOperationException($"race {race.Id} starts with a skill that is not in the skill catalog: the static data does not agree with itself");
-        await skills.GrantAsync(connection, transaction, characterId, starting, cancellationToken);
-        await wallet.OpenAsync(connection, transaction, characterId, startingWallet.Isk, startingWallet.Plex, cancellationToken);
+        await skills.GrantStartingSkillsAsync(connection, transaction, characterId, starting, cancellationToken);
+        await wallet.OpenWithStartingGrantsAsync(connection, transaction, characterId, request.AccountId, existingCharacterIds,
+            startingWallet.Isk, startingWallet.Plex, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new Created(characterId, shipId);
     }

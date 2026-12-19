@@ -703,7 +703,8 @@ public class CharUnboundMgrTests
                 "character selection projection test", Harness.ClockUnixMs, "selection-positive");
             await transaction.CommitAsync();
         }
-        Assert.Empty(await h.WalletTransactions.JournalAsync(ordinaryFactionCharacterId));
+        var openingGrant = Assert.Single(await h.WalletTransactions.JournalAsync(ordinaryFactionCharacterId));
+        Assert.Equal(100_000m, openingGrant.Amount);
 
         var noWarsData = Assert.IsType<PyTuple>(await h.CallAsync(session, "GetCharacterSelectionData"));
         Assert.Equal(4, noWarsData.Items.Count);
@@ -924,6 +925,32 @@ public class CharUnboundMgrTests
 
         var ids = (PyList)await h.CallAsync(session, "GetQAStarterSystemIDs");
         Assert.Equal(new PyList([new PyInt(30000001), new PyInt(30002775)]), ids);
+    }
+
+    [PgFact]
+    public async Task Qa_starter_system_changes_character_and_ship_location_without_changing_school()
+    {
+        await using var h = await Harness.CreateAsync();
+        var (qa, _) = await h.LoginAsync("qa-starter");
+        qa.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+        var (regular, _) = await h.LoginAsync("ordinary-starter");
+
+        async Task<Character> CreateAtOtherSystemAsync(ClientSession session)
+        {
+            var id = Assert.IsType<PyInt>(await h.CallAsync(session, "CreateCharacterWithDoll",
+                new PyStr(Guid.NewGuid().ToString("N")), new PyInt(1), new PyInt(1), new PyInt(1), new PyInt(0), Doll, Portrait,
+                new PyInt(35), PyNone.Instance, new PyInt(30000001)));
+            return Assert.IsType<Character>(await h.Characters.GetAsync(id.Value));
+        }
+
+        var moved = await CreateAtOtherSystemAsync(qa);
+        Assert.Equal((60000001L, 60000001L, 30000001, 20000001, 10000001),
+            (moved.StationId, moved.HomeStationId, moved.SolarSystemId, moved.ConstellationId, moved.RegionId));
+        Assert.Equal((35, 1000045L, (long?)500001), (moved.SchoolId, moved.CorporationId, moved.FactionId));
+        Assert.Equal(moved.StationId, (await h.Items.GetAsync(moved.ShipId!.Value))!.LocationId);
+
+        var normal = await CreateAtOtherSystemAsync(regular);
+        Assert.Equal(60000610L, normal.StationId);
     }
 
     [PgFact]

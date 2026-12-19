@@ -20,9 +20,14 @@ public sealed partial class CorporationStore
     private const long VoteFiletimeEpoch = 116444736000000000L;
     private const long VoteTicksPerDay = 864_000_000_000L;
     private const string VoteCaseColumns = "id,corporation_id,creator_id,vote_case_text,description,vote_type,options_payload,option_count,parameter,parameter1,parameter2,start_filetime,end_filetime,sanction_in_effect,sanction_expires_filetime";
-    private static readonly AsyncLocal<List<(long CorporationId,long VoteCaseId)>?> PendingVoteResolutions = new();
+    private static readonly AsyncLocal<List<VoteResolution>?> PendingVoteResolutions = new();
 
     public event Action<long,long>? VoteCaseResolved;
+    public event Func<long,CeoVoteChange,Task>? CeoVoteResolved;
+
+    private sealed record VoteResolution(long CorporationId,long VoteCaseId,CeoVoteChange? Leadership);
+    public sealed record CeoVoteChange(long FormerCeoId,long NewCeoId,
+        Member? FormerBefore,Member? FormerAfter,Member? CandidateBefore,Member? CandidateAfter);
 
     public sealed record CorporationVoteCase(long VoteCaseId,long CorporationId,long CreatorId,string VoteCaseText,
         string Description,int VoteType,byte[] OptionsMarshal,int OptionCount,long? Parameter,long? Parameter1,long? Parameter2,
@@ -33,6 +38,7 @@ public sealed partial class CorporationStore
     public sealed record CorporationVoteBallot(long ShareholderId,long OptionId,long VotingPower,long CreatedMs);
     public sealed record CorporationVoteSanction(long VoteCaseId,long CorporationId,int VoteType,long? Parameter,
         long? Parameter1,long? Parameter2,bool InEffect,long Expires,long? TimeActedUpon,long? TimeRescinded);
+    public sealed record VoteSanctionOutcome(Member? ExpelledMember,decimal? PreviousIssuedShares,decimal? IssuedShares);
 
     public long VoteNowFiletime => checked(VoteFiletimeEpoch + _now() * 10_000L);
 
@@ -363,9 +369,8 @@ public sealed partial class CorporationStore
         return weights;
     }
 
-    public async Task ActivateSanctionedVoteAsync(long corporationId,long actorId,long voteCaseId,CancellationToken token = default)
-    {
-        await WriteAsync<bool>(async (connection,tx) =>
+    public Task<VoteSanctionOutcome> ActivateSanctionedVoteAsync(long corporationId,long actorId,long voteCaseId,CancellationToken token = default) =>
+        WriteAsync(async (connection,tx) =>
         {
             await ResolveExpiredVotesInTransactionAsync(connection,tx,corporationId,token,actorId);
             var corporation = await GetAsync(connection,tx,corporationId,true,token) ??
@@ -425,20 +430,25 @@ public sealed partial class CorporationStore
             if (!passed || winningOption != 0)
                 throw new CorporationError("CORPORATION_VOTE_NOT_PASSED");
 
+            Member? expelledMember = null;
+            decimal? previousIssuedShares = null;
+            decimal? issuedShares = null;
             switch (voteType)
             {
                 case VoteCreateShares:
                     if (parameter is null or <= 0)
                         throw new CorporationError("CORPORATION_INVALID_VOTE_CASE");
+                    previousIssuedShares = await IssuedSharesAsync(connection,tx,corporationId,token);
                     await CreditSharesInTransactionAsync(connection,tx,corporationId,corporationId,parameter.Value,token);
+                    issuedShares = previousIssuedShares + parameter.Value;
                     break;
                 case VoteExpelMember:
                     if (parameter is null or <= 0 || parameter == corporation.CeoId)
                         throw new CorporationError("CORPORATION_MEMBER_NOT_EXPULSION_ELIGIBLE");
                     var character = await _characters.LockAndGetAsync(connection,tx,parameter.Value,token)
                         ?? throw new CorporationError("CHARACTER_NOT_FOUND");
-                    if (character.CorporationId != corporationId ||
-                        await MemberAsync(connection,tx,parameter.Value,token) is null)
+                    expelledMember = await MemberAsync(connection,tx,parameter.Value,token);
+                    if (character.CorporationId != corporationId || expelledMember?.CorporationId != corporationId)
                         throw new CorporationError("CORPORATION_MEMBER_NOT_FOUND");
                     var npcCorporationId = Eve.Characters.CreationCatalog.ResolveSchool(
                         character.SchoolId,character.RaceId)?.CorporationId ?? 1000004;
@@ -469,9 +479,8 @@ public sealed partial class CorporationStore
                 """,corporationId,voteCaseId,actorId,now);
             if (await update.ExecuteNonQueryAsync(token) != 1)
                 throw new CorporationError("CORPORATION_SANCTION_ALREADY_APPLIED");
-            return true;
+            return new VoteSanctionOutcome(expelledMember,previousIssuedShares,issuedShares);
         },token);
-    }
 
 public async Task ResolveAllExpiredVotesAsync(CancellationToken token = default)
     {
@@ -535,6 +544,7 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
 
         foreach (var vote in due)
         {
+            CeoVoteChange? leadershipChange = null;
             var optionWeights = await TallyVoteOptionsAsync(connection,tx,vote.Id,vote.OptionCount,token);
             var winningWeight = optionWeights.Max();
             var winningOption = Array.IndexOf(optionWeights,winningWeight);
@@ -544,18 +554,19 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
             {
                 case VoteRunForCeo:
                 {
-                    var oldCeoId = await PriorVoteCeoAsync(connection,tx,vote.Id,token)
+                    var (oldCeoId,oldMasks,oldTitleMask) = await PriorVoteCeoAsync(connection,tx,vote.Id,token)
                         ?? throw new CorporationError("CORPORATION_VOTE_ROLE_SNAPSHOT_MISSING");
                     var current = await GetAsync(connection,tx,corporationId,false,token);
                     if (vote.Parameter != vote.Creator || current is null ||
                         current.CeoId != oldCeoId || !current.CeoRolesSuspended)
                         throw new CorporationError("CORPORATION_CEO_CHANGED");
+                    Member? candidateBefore = null;
                     if (passed)
                     {
                         var candidate = await _characters.LockAndGetAsync(connection,tx,vote.Creator,token);
-                        var member = await MemberAsync(connection,tx,vote.Creator,token);
+                        candidateBefore = await MemberAsync(connection,tx,vote.Creator,token);
                         if (candidate is null || candidate.CorporationId != corporationId ||
-                            member is null || member.CorporationId != corporationId)
+                            candidateBefore?.CorporationId != corporationId)
                             passed = false;
                     }
                     if (passed)
@@ -575,6 +586,10 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
                             if (await director.ExecuteNonQueryAsync(token) != 2)
                                 throw new CorporationError("CORPORATION_MEMBER_NOT_FOUND");
                         await DeleteVoteMemberRoleSnapshotAsync(connection,tx,vote.Id,oldCeoId,token);
+                        var formerAfter = await MemberAsync(connection,tx,oldCeoId,token);
+                        var formerBefore = formerAfter is null ? null : formerAfter with { Masks=oldMasks,TitleMask=oldTitleMask };
+                        leadershipChange = new(oldCeoId,vote.Creator,formerBefore,formerAfter,candidateBefore,
+                            await MemberAsync(connection,tx,vote.Creator,token));
                     }
                     else
                     {
@@ -585,6 +600,7 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
                             if (await restoreCeo.ExecuteNonQueryAsync(token) != 1)
                                 throw new CorporationError("CORPORATION_CEO_CHANGED");
                         await RestoreVoteMemberRoleSnapshotAsync(connection,tx,vote.Id,corporationId,oldCeoId,token);
+                        leadershipChange = new(oldCeoId,oldCeoId,null,null,null,null);
                     }
                     break;
                 }
@@ -642,7 +658,7 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
                 VALUES($1,$2,$3,$4,$5,$6)
                 """,vote.Id,corporationId,(long)winningOption,passed,now,optionWeights);
             await resolved.ExecuteNonQueryAsync(token);
-            PendingVoteResolutions.Value?.Add((corporationId,vote.Id));
+            PendingVoteResolutions.Value?.Add(new(corporationId,vote.Id,leadershipChange));
         }
     }
 
@@ -739,14 +755,18 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
             throw new CorporationError("CORPORATION_MEMBER_NOT_FOUND");
     }
 
-    private async Task<long?> PriorVoteCeoAsync(NpgsqlConnection connection,NpgsqlTransaction tx,long voteCaseId,CancellationToken token)
+    private async Task<(long CeoId,RoleMasks Masks,int TitleMask)?> PriorVoteCeoAsync(
+        NpgsqlConnection connection,NpgsqlTransaction tx,long voteCaseId,CancellationToken token)
     {
         await using var command = Command(connection,tx,$"""
-            SELECT prior_ceo_id FROM {_schema}.vote_member_role_snapshots
+            SELECT prior_ceo_id,roles,grantable_roles,roles_hq,grantable_hq,roles_base,grantable_base,
+                   roles_other,grantable_other,title_mask FROM {_schema}.vote_member_role_snapshots
             WHERE vote_case_id=$1
             """,voteCaseId);
-        var value = await command.ExecuteScalarAsync(token);
-        return value is null or DBNull ? null : Convert.ToInt64(value,System.Globalization.CultureInfo.InvariantCulture);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token) || reader.IsDBNull(0)) return null;
+        return (reader.GetInt64(0),new RoleMasks(reader.GetInt64(1),reader.GetInt64(2),reader.GetInt64(3),
+            reader.GetInt64(4),reader.GetInt64(5),reader.GetInt64(6),reader.GetInt64(7),reader.GetInt64(8)),reader.GetInt32(9));
     }
 
     private async Task RestoreVoteMemberRoleSnapshotAsync(NpgsqlConnection connection,NpgsqlTransaction tx,long voteCaseId,

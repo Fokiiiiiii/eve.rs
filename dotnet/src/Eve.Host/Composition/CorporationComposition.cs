@@ -71,10 +71,13 @@ internal sealed partial class CharacterServicesComposition
         }
         if (item is null || item.OwnerId != corporationId || item.TypeId != typeId ||
             !locationMatches || !Eve.Inventory.ItemFlags.IsCorporationHangar(item.Flag) ||
-            !item.Singleton || item.BlueprintCopy || type?.GroupId != 9)
+            !IsLockableBlueprint(item,type))
             throw new Eve.Corporations.CorporationError("CORPORATION_VOTE_BLUEPRINT_NOT_LOCKABLE");
         await items.SetBlueprintLockedAsync(connection, transaction, corporationId, itemId, locked, cancellationToken);
     }
+
+    internal static bool IsLockableBlueprint(Eve.Inventory.Item item,Eve.Inventory.ItemType? type) =>
+        item.Singleton && !item.BlueprintCopy && type?.CategoryId == 9;
 
     private async Task CorporationStores()
     {
@@ -83,12 +86,24 @@ internal sealed partial class CharacterServicesComposition
         corporations.ItemLockChanged += change => Eve.Services.Corporations.ItemLockingService.NotifyChanged(characterSessions, change);
         corporations.VoteCaseResolved += (corporationId, voteCaseId) =>
             Eve.Services.Corporations.VoteManagerService.NotifyResolved(characterSessions, corporationId, voteCaseId);
+        corporationLogin = new Eve.Services.Corporations.CorporationLoginHook(corporations, characters, WarFactionSessionOfAsync);
+        corporations.CeoVoteResolved += async (corporationId, change) =>
+        {
+            try
+            {
+                await Eve.Services.Corporations.VoteManagerService.NotifyCeoVoteResolvedAsync(
+                    characterSessions, corporationLogin, corporationId, change);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"eve-host: CEO vote session refresh failed: {error.GetType().Name}");
+            }
+        };
         await corporations.SeedNpcAsync(sde);
         foundations.Scheduler.Register("corporation.votes.resolve",
             async (_, token) => await corporations.ResolveAllExpiredVotesAsync(token));
         await foundations.Scheduler.EnsureRecurringAsync(
             "corporation.votes.resolve", "resolve", TimeSpan.FromMinutes(1));
-        corporationLogin = new Eve.Services.Corporations.CorporationLoginHook(corporations, characters, WarFactionSessionOfAsync);
         marketSchema = Env("EVE_MARKET_SCHEMA", Eve.Market.MarketStore.DefaultSchema);
         await Eve.Market.MarketStore.MigrateAsync(source, marketSchema);
         market = new Eve.Market.MarketStore(source, marketSchema);

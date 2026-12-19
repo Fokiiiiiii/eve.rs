@@ -68,18 +68,30 @@ internal static class CorporationNotificationAdapter
         Member? before,Member? after)
     {
         if (sessions is null) return;
-        var payload = Py.Tuple(CorporationWire.Id(corporationId),CorporationWire.Id(characterId),MemberChange(before,after));
+        PyValue[] payload = [CorporationWire.Id(corporationId),CorporationWire.Id(characterId),MemberChange(before,after)];
         call.Session.AfterResponse(() =>
         {
+            IEnumerable<ClientSession> recipients = sessions.OfCorporation(corporationId);
+            if (before is not null && before.CorporationId != corporationId)
+                recipients = recipients.Concat(sessions.OfCorporation(before.CorporationId));
+            if (after is not null && after.CorporationId != corporationId && after.CorporationId != before?.CorporationId)
+                recipients = recipients.Concat(sessions.OfCorporation(after.CorporationId));
             var sent = new HashSet<ClientSession>();
-            foreach (var session in sessions.OfCorporation(corporationId))
-            {
-                sent.Add(session);
-                Send(session,"OnCorporationMemberChanged","corpid",payload.Items.ToArray());
-            }
+            foreach (var session in recipients)
+                if (sent.Add(session))
+                    Send(session,"OnCorporationMemberChanged","corpid",payload);
             if (sessions.Of(characterId) is { } member && sent.Add(member))
-                Send(member,"OnCorporationMemberChanged","clientID",payload.Items.ToArray());
+                Send(member,"OnCorporationMemberChanged","clientID",payload);
         });
+    }
+
+    public static void MemberRolesChanged(CharacterSessions sessions,long corporationId,Member before,Member after)
+    {
+        var change = MemberChange(before,after);
+        if (change.Entries.Count == 0) return;
+        PyValue[] payload = [CorporationWire.Id(corporationId),CorporationWire.Id(after.CharacterId),change];
+        foreach (var session in sessions.OfCorporation(corporationId))
+            Send(session,"OnCorporationMemberChanged","corpid",payload);
     }
 
     public static void TitleChanged(CharacterSessions? sessions,ServiceCall call,long corporationId,

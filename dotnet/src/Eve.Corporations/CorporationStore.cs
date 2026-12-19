@@ -485,33 +485,40 @@ public sealed partial class CorporationStore
     {
         for (var attempt = 0; ; attempt++)
         {
-            await using var connection = await _source.OpenConnectionAsync(token);
-            await using var transaction = await connection.BeginTransactionAsync(isolationLevel,token);
             var lockChanges = new List<ItemLockChange>();
-            var voteResolutions = new List<(long CorporationId,long VoteCaseId)>();
-            PendingItemLockChanges.Value = lockChanges;
-            PendingVoteResolutions.Value = voteResolutions;
-            try
+            var voteResolutions = new List<VoteResolution>();
+            T result;
+            await using (var connection = await _source.OpenConnectionAsync(token))
+            await using (var transaction = await connection.BeginTransactionAsync(isolationLevel,token))
             {
-                var result = await action(connection,transaction);
-                await transaction.CommitAsync(token);
-                PendingItemLockChanges.Value = null;
-                PendingVoteResolutions.Value = null;
-                NotifyItemLockChanges(lockChanges);
-                foreach (var (corporationId,voteCaseId) in voteResolutions)
-                    VoteCaseResolved?.Invoke(corporationId,voteCaseId);
-                return result;
+                PendingItemLockChanges.Value = lockChanges;
+                PendingVoteResolutions.Value = voteResolutions;
+                try
+                {
+                    result = await action(connection,transaction);
+                    await transaction.CommitAsync(token);
+                }
+                catch (PostgresException error) when (attempt < 3 && error.SqlState is "40001" or "40P01")
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    await Task.Delay(5 * (attempt + 1),token);
+                    continue;
+                }
+                finally
+                {
+                    PendingItemLockChanges.Value = null;
+                    PendingVoteResolutions.Value = null;
+                }
             }
-            catch (PostgresException error) when (attempt < 3 && error.SqlState is "40001" or "40P01")
+            NotifyItemLockChanges(lockChanges);
+            foreach (var (corporationId,voteCaseId,leadership) in voteResolutions)
             {
-                await transaction.RollbackAsync(CancellationToken.None);
-                await Task.Delay(5 * (attempt + 1),token);
+                if (leadership is not null && CeoVoteResolved is { } handlers)
+                    foreach (Func<long,CeoVoteChange,Task> notify in handlers.GetInvocationList())
+                        await notify(corporationId,leadership);
+                VoteCaseResolved?.Invoke(corporationId,voteCaseId);
             }
-            finally
-            {
-                PendingItemLockChanges.Value = null;
-                PendingVoteResolutions.Value = null;
-            }
+            return result;
         }
     }
 
@@ -645,6 +652,27 @@ public sealed partial class CorporationStore
     {
         await using var command = _source.CreateCommand($"SELECT id,character_id,corporation_id,started_ms,ended_ms,deleted FROM {_schema}.employment WHERE character_id=$1 ORDER BY started_ms DESC,id DESC");
         command.Parameters.Add(new NpgsqlParameter { Value = character });
+        return await ReadEmploymentAsync(command,token);
+    }
+
+    public async Task<IReadOnlyList<Employment>> EmploymentJoinsAsync(long corporation,long character,long fromMs,long toMs,
+        int limit,CancellationToken token = default)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT id,character_id,corporation_id,started_ms,ended_ms,deleted FROM {_schema}.employment
+            WHERE character_id=$1 AND corporation_id=$2 AND started_ms >= $3 AND started_ms < $4
+            ORDER BY started_ms DESC,id DESC LIMIT $5
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = character });
+        command.Parameters.Add(new NpgsqlParameter { Value = corporation });
+        command.Parameters.Add(new NpgsqlParameter { Value = fromMs });
+        command.Parameters.Add(new NpgsqlParameter { Value = toMs });
+        command.Parameters.Add(new NpgsqlParameter { Value = limit });
+        return await ReadEmploymentAsync(command,token);
+    }
+
+    private static async Task<IReadOnlyList<Employment>> ReadEmploymentAsync(NpgsqlCommand command,CancellationToken token)
+    {
         var result = new List<Employment>();
         await using var r = await command.ExecuteReaderAsync(token);
         while (await r.ReadAsync(token)) result.Add(new Employment(r.GetInt64(0),r.GetInt64(1),r.GetInt64(2),r.GetInt64(3),r.IsDBNull(4) ? null : r.GetInt64(4),r.GetBoolean(5)));

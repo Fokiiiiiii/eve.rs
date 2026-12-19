@@ -173,8 +173,10 @@ public sealed partial class CorporationStore
     public async Task<Application> RespondAsync(long actor,long applicationId,int status,string text,string response,CancellationToken token = default) =>
         (await RespondWithOutcomeAsync(actor, applicationId, status, text, response, token)).Application;
 
-    public Task<(Application Application, bool Changed)> RespondWithOutcomeAsync(long actor,long applicationId,int status,string text,string response,CancellationToken token = default) =>
-        WriteAsync<(Application Application, bool Changed)>(async (connection,tx) =>
+    public sealed record ApplicationOutcome(Application Application,bool Changed,Member? PreviousMember = null,Member? NewMember = null);
+
+    public Task<ApplicationOutcome> RespondWithOutcomeAsync(long actor,long applicationId,int status,string text,string response,CancellationToken token = default) =>
+        WriteAsync(async (connection,tx) =>
         {
             Application application;
             await using (var command = Command(connection,tx,$"SELECT {ApplicationColumns} FROM {_schema}.applications WHERE id=$1 FOR UPDATE",applicationId))
@@ -188,7 +190,7 @@ public sealed partial class CorporationStore
                     : status == 4 && await HasRoleAsync(connection,tx,corp,actor,CorporationRoles.PersonnelManager,token);
                 if (!authorized || status != application.Status || text != application.Text || response != application.Response)
                     throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                return (application, false);
+                return new ApplicationOutcome(application,false);
             }
             if (status is 1 or 2 or 3 or 7)
             {
@@ -203,20 +205,26 @@ public sealed partial class CorporationStore
             }
             else throw new CorporationError("CORPORATION_ACCESS_DENIED");
             var now = _now();
+            Member? previousMember = null;
+            Member? newMember = null;
             if (status == 2)
             {
                 await using (var count = Command(connection,tx,$"SELECT count(*) FROM {_schema}.members WHERE corporation_id=$1 AND character_id<>$2",corp.Id,corp.CeoId))
                     if ((long)(await count.ExecuteScalarAsync(token))! >= corp.MemberLimit) throw new CorporationError("CORPORATION_FULL");
                 var character = await _characters.LockAndGetAsync(connection,tx,application.CharacterId,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
                 await CanLeaveAsync(connection,tx,character,token);
+                previousMember = await MemberAsync(connection,tx,character.Id,token);
                 await MoveAsync(connection,tx,character,corp.Id,corp.AllianceId,now,false,token);
+                newMember = await MemberAsync(connection,tx,character.Id,token);
                 await using var others = Command(connection,tx,$"UPDATE {_schema}.applications SET status=7,archived=true,updated_ms=$2 WHERE character_id=$1 AND id<>$3 AND NOT archived",character.Id,now,applicationId);
                 await others.ExecuteNonQueryAsync(token);
             }
             var terminal = status is 2 or 3 or 4 or 7;
             await using (var update = Command(connection,tx,$"UPDATE {_schema}.applications SET text=$2,status=$3,response=$4,updated_ms=$5,archived=$6 WHERE id=$1",applicationId,text,status,response,now,terminal))
                 await update.ExecuteNonQueryAsync(token);
-            return (application with { Text = text,Status = status,Response = response,UpdatedMs = now,Archived = terminal }, true);
+            return new ApplicationOutcome(
+                application with { Text = text,Status = status,Response = response,UpdatedMs = now,Archived = terminal },
+                true,previousMember,newMember);
         },token);
 
     private async Task CanLeaveAsync(NpgsqlConnection connection,NpgsqlTransaction tx,Character character,CancellationToken token)

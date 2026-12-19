@@ -91,11 +91,11 @@ public sealed class CorporationSharesHostWireTests
             Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(replay)), issuerSession));
             await bus.PumpAsync();
             Assert.Single(Notifications(ownerSink)); Assert.Single(Notifications(issuerSink));
-            var portfolio = CRowsetRows(Result(await Invoke(ownerSession, ownerSink, "GetSharesByShareholder", new PyInt(1))))
+            var portfolio = CRowsetRows(Result(await Invoke(ownerSession, ownerSink, "GetSharesByShareholder", PyBool.True)))
                 .Select(Values).ToDictionary(row => Number(row[1]), row => Number(row[2]));
             Assert.Equal(1000, portfolio[owner.Id]); Assert.Equal(125, portfolio[issuer.Id]);
-            var shareholders = Rows(Result(await Invoke(ownerSession, ownerSink, "GetShareholders", new PyLong(issuer.Id))))
-                .Select(Values).ToDictionary(row => Number(row[0]), row => Number(row[2]));
+            var shareholders = Assert.IsType<PyObjectEx>(Result(await Invoke(ownerSession, ownerSink, "GetShareholders", new PyLong(issuer.Id))))
+                .Dict.ToDictionary(entry => Number(entry.Key),entry => Number(Values(entry.Value)[3]));
             Assert.Equal(125, shareholders[owner.Id]);
             Assert.Equal(MachoMessage.ErrorResponse, PacketType(await Invoke(memberSession, memberSink, "GetShareholders", new PyLong(issuer.Id))));
             Assert.Equal(MachoMessage.ErrorResponse, PacketType(await Invoke(issuerSession, issuerSink, "GetShareholders", new PyLong(owner.Id))));
@@ -184,12 +184,6 @@ public sealed class CorporationSharesHostWireTests
         return rowset.List;
     }
 
-    private static IReadOnlyList<PyValue> Rows(PyValue value)
-    {
-        var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args);
-        var lines = fields.Entries.Single(x => x.Key switch { PyStr text => text.Value == "lines", PyBytes bytes => System.Text.Encoding.UTF8.GetString(bytes.Value.Span) == "lines", _ => false }).Value;
-        return Assert.IsType<PyList>(lines).Items;
-    }
     private static IReadOnlyList<PyValue> Values(PyValue row) => row switch
     {
         PyList list => list.Items,

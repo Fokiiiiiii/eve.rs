@@ -108,9 +108,12 @@ public sealed partial class CorpMgrService
             !await CanAuditMembersAsync(call, corporationId, call.Cancellation))
             return Py.Tuple(emptyEvents, emptyRoles);
 
-        IReadOnlyList<CorpMgrAuditEvent> auditEvents = readAuditEvents is null
-            ? Array.Empty<CorpMgrAuditEvent>()
-            : await readAuditEvents(corporationId, memberId, fromFiletime, toFiletime, pageSize, call.Cancellation);
+        IReadOnlyList<CorpMgrAuditEvent> auditEvents = readAuditEvents is not null
+            ? await readAuditEvents(corporationId, memberId, fromFiletime, toFiletime, pageSize, call.Cancellation)
+            : (await store.EmploymentJoinsAsync(corporationId, memberId, AuditBound(fromFiletime, long.MinValue),
+                AuditBound(toFiletime, long.MaxValue), pageSize, call.Cancellation))
+                .Select(entry => new CorpMgrAuditEvent(entry.Id, Py.FileTimeFromUnixMs(entry.StartedMs), 44,
+                    entry.CharacterId, entry.CorporationId)).ToArray();
 
         var eventRows = auditEvents
             .Where(entry => entry.CharacterId == memberId &&
@@ -131,15 +134,16 @@ public sealed partial class CorpMgrService
         var roleChanges = new List<RoleHistoryRow>();
         foreach (var entry in history)
         {
-            var oldRoles = RoleMask(entry.OldRolesJson, "Roles");
-            var newRoles = RoleMask(entry.NewRolesJson, "Roles");
-            if (oldRoles != newRoles)
-                roleChanges.Add(new RoleHistoryRow(entry.ChangedMs, false, oldRoles, newRoles, entry.ActorId));
-
-            var oldGrantable = RoleMask(entry.OldRolesJson, "GrantableRoles");
-            var newGrantable = RoleMask(entry.NewRolesJson, "GrantableRoles");
-            if (oldGrantable != newGrantable)
-                roleChanges.Add(new RoleHistoryRow(entry.ChangedMs, true, oldGrantable, newGrantable, entry.ActorId));
+            using var before = JsonDocument.Parse(entry.OldRolesJson);
+            using var after = JsonDocument.Parse(entry.NewRolesJson);
+            foreach (var (name, grantable) in AuditRoleFields)
+            {
+                var oldMask = AuditRoleMask(before.RootElement, name);
+                var newMask = AuditRoleMask(after.RootElement, name);
+                if (oldMask != newMask)
+                    roleChanges.Add(new RoleHistoryRow(entry.ChangedMs, grantable, oldMask, newMask, entry.ActorId));
+            }
+            if (roleChanges.Count >= pageSize) break;
         }
 
         var roleRows = roleChanges
@@ -594,10 +598,18 @@ public sealed partial class CorpMgrService
         return false;
     }
 
-    private static long RoleMask(string json, string name)
+    private static readonly (string Name, bool Grantable)[] AuditRoleFields =
+    [
+        ("Roles", false), ("GrantableRoles", true), ("AtHq", false), ("GrantableHq", true),
+        ("AtBase", false), ("GrantableBase", true), ("AtOther", false), ("GrantableOther", true)
+    ];
+
+    private static long AuditBound(long filetime, long unbounded) =>
+        filetime <= 0 ? unbounded : (filetime - 1) / 10000L + 1 - FiletimeUnixEpoch / 10000L;
+
+    private static long AuditRoleMask(JsonElement root, string name)
     {
-        using var document = JsonDocument.Parse(json);
-        var source = TryProperty(document.RootElement, "Masks", out var masks) ? masks : document.RootElement;
+        var source = TryProperty(root, "Masks", out var masks) ? masks : root;
         return TryProperty(source, name, out var value) ? JsonLong(value) : 0;
     }
 

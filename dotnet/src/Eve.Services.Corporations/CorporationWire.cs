@@ -44,7 +44,7 @@ public static class CorporationWire
             ? factionId
             : null;
 
-    public static (string Key,PyValue Value)[] Fields(Corporation c,int members,bool allowWar = false) =>
+    public static (string Key,PyValue Value)[] Fields(Corporation c,int members,bool allowWar = false,decimal? issuedShares = null) =>
     [
         ("corporationID",new PyInt(c.Id)),("corporationName",new PyStr(c.Name)),
         ("ticker",new PyStr(c.Ticker)),("tickerName",new PyStr(c.Ticker)),
@@ -54,7 +54,7 @@ public static class CorporationWire
         ("stationID",Id(c.StationId)),("deleted",new PyInt(c.Deleted ? 1 : 0)),
         ("taxRate",Py.Number((double)c.TaxRate)),("loyaltyPointTaxRate",Py.Number((double)c.LoyaltyPointTaxRate)),
         ("friendlyFire",new PyInt(c.FriendlyFire ? 1 : 0)),("memberCount",new PyInt(members)),("memberLimit",new PyInt(c.MemberLimit)),
-        ("shares",Setting(c,"shares",new PyInt(c.IsNpc ? 0 : 1000))),
+        ("shares",issuedShares is { } total ? ShareCount(total) : Setting(c,"shares",new PyInt(c.IsNpc ? 0 : 1000))),
         ("allowWar",PyValue.Of(allowWar)),("allowedMemberRaceIDs",Setting(c,"allowedMemberRaceIDs",new PyInt(0))),
         ("corporationType",Setting(c,"corporationType",new PyInt(0))),("minimumJoinStanding",Setting(c,"minimumJoinStanding",new PyInt(0))),
         ("sendCharTerminationMessage",PyBool.True),("createDate",Time(c.CreatedMs)),
@@ -71,31 +71,41 @@ public static class CorporationWire
         c.Settings.TryGetProperty("divisionNames",out var names) && names.TryGetProperty(index.ToString(),out var name)
             ? new PyStr(name.GetString() ?? "") : new PyStr(index <= 7 ? $"Division {index}" : $"Wallet Division {index-7}");
 
-    public static PyValue Row(Corporation c,int members,bool allowWar = false)
+    internal static PyValue ShareCount(decimal shares) => shares <= long.MaxValue
+        ? new PyInt((long)shares) : new PyBigInteger(new System.Numerics.BigInteger(shares));
+
+    public static PyValue Row(Corporation c,int members,bool allowWar = false,decimal? issuedShares = null)
     {
-        var fields = Fields(c,members,allowWar);
+        var fields = Fields(c,members,allowWar,issuedShares);
         return Py.Row(fields.Select(f => f.Key), fields.Select(f => f.Value));
     }
 
-    public static PyValue PublicInfo(Corporation c,int members,bool allowWar = false)
+    public static PyValue PublicInfo(Corporation c,int members,bool allowWar = false,decimal? issuedShares = null)
     {
         string[] keys = ["corporationID","corporationName","ticker","tickerName","ceoID","creatorID","allianceID","warFactionID",
             "description","stationID","shares","deleted","url","taxRate","loyaltyPointTaxRate","friendlyFire","allowWar","memberCount",
             "applicationsEnabled","isRecruiting","shape1","shape2","shape3","color1","color2","color3","typeface"];
-        var fields = Fields(c,members,allowWar).ToDictionary(f => f.Key,f => f.Value);
+        var fields = Fields(c,members,allowWar,issuedShares).ToDictionary(f => f.Key,f => f.Value);
         return Py.KeyVal([.. keys.Select(key => (key,fields[key]))]);
     }
 
     internal static Descriptor DescriptorOf(params (string Name,int Type)[] columns) => Descriptor.FromHeader(new PyObjectEx(ObjectExKind.Ex1,
         Py.Tuple(new PyToken("blue.DBRowDescriptor"),Py.Tuple(Py.Tuple([.. columns.Select(c => (PyValue)Py.Tuple(new PyStr(c.Name),new PyInt(c.Type)))]))),[],[]));
 
-    private static readonly string[] ShareholderColumns = ["shareholderID","corporationID","shares"];
     private static readonly Descriptor ShareholderDescriptor = DescriptorOf(
         ("shareholderID",3),("corporationID",3),("shares",3));
+    private static readonly Descriptor ShareholderRosterDescriptor = DescriptorOf(
+        ("shareholderID",3),("corporationID",3),("shareholderCorporationID",3),("shares",20));
 
-    public static PyValue ShareholdersRowset(IEnumerable<(long ShareholderId,long CorporationId,long Shares)> holdings) =>
-        Py.Rowset(ShareholderColumns,holdings.Select(holding => (PyValue)Py.List(
-            new PyInt(holding.ShareholderId),new PyInt(holding.CorporationId),new PyInt(holding.Shares))));
+    public static PyValue ShareholdersRowset(
+        IEnumerable<(long ShareholderId,long CorporationId,long? ShareholderCorporationId,long Shares)> holdings) =>
+        new PyObjectEx(ObjectExKind.Ex2,
+            Py.Tuple(Py.Tuple(new PyToken("carbon.common.script.sys.crowset.CIndexedRowset")),
+                Py.Dict(("header",ShareholderRosterDescriptor.Header),("idName",new PyStr("shareholderID")),
+                    ("columnName",new PyStr("shareholderID")))),[],
+            [.. holdings.Select(holding => new KeyValuePair<PyValue,PyValue>(new PyInt(holding.ShareholderId),
+                new PyPackedRow(ShareholderRosterDescriptor,[new PyInt(holding.ShareholderId),
+                    new PyInt(holding.CorporationId),Id(holding.ShareholderCorporationId),new PyLong(holding.Shares)])))]);
 
     public static PyValue ShareholderCRowset(IEnumerable<(long ShareholderId,long CorporationId,long Shares)> holdings) =>
         Py.CRowset(ShareholderDescriptor, holdings.Select(holding => new PyPackedRow(ShareholderDescriptor,
@@ -238,11 +248,14 @@ private static readonly (string Name,int Type)[] MemberTrackingColumns =
 
 [Eve.Services.Service("voteManager")]
 public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore store,
-    Eve.Services.CharacterSessions? characterSessions = null)
+    Eve.Services.CharacterSessions? characterSessions = null,
+    Eve.Characters.PgCharacterStore? characters = null,
+    CorporationLoginHook? corporationLogin = null)
 {
     private const int VoteCaseStatusAll = 0;
     private const int VoteCaseStatusClosed = 1;
     private const int VoteCaseStatusOpen = 2;
+    private const int VoteRunForCeo = 0;
     private const int VoteGeneral = 4;
 
     [Eve.Services.Method("GetVoteCasesByCorporation")]
@@ -295,8 +308,20 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
         }
         else if (options is PyTuple tuple && tuple.Items.Count == 5)
         {
-            rows.Add(OptionRow(vote,0,tuple.Items[0],vote.Parameter,vote.Parameter1,vote.Parameter2));
-            rows.Add(OptionRow(vote,1,tuple.Items[1],0L,vote.Parameter1,vote.Parameter2));
+            PyValue yes = tuple.Items[0];
+            PyValue no = tuple.Items[1];
+            if (vote.VoteType == VoteRunForCeo)
+            {
+                if (yes is PyTuple)
+                {
+                    var candidate = characters is not null && vote.Parameter is { } candidateId
+                        ? await characters.GetAsync(candidateId,call.Cancellation) : null;
+                    yes = new PyWString(candidate is null ? "Elect the candidate as CEO" : $"Elect {candidate.Name} as CEO");
+                }
+                if (no is PyTuple) no = new PyWString("Keep the current CEO");
+            }
+            rows.Add(OptionRow(vote,0,yes,vote.Parameter,vote.Parameter1,vote.Parameter2));
+            rows.Add(OptionRow(vote,1,no,0L,vote.Parameter1,vote.Parameter2));
         }
         return VoteOptionsRowset(rows);
     }
@@ -359,7 +384,7 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
             throw new Eve.Corporations.CorporationError("CORPORATION_ACCESS_DENIED");
         await store.InsertVoteAsync(corporationId,voteCaseId,actorId,
             Number(call.Arg(2)),call.Cancellation);
-        NotifyCorporationAfterResponse(call, corporationId, voteCaseId, "OnVoteCast");
+        NotifyCorporationAfterResponse(call, corporationId, voteCaseId, "OnVoteCast", call.Session);
         return PyNone.Instance;
     }
 
@@ -391,16 +416,26 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
     {
         var corporationId = CurrentCorporation(call.Session);
         var voteCaseId = Number(call.Arg(0));
-        await store.ActivateSanctionedVoteAsync(corporationId,call.Session.CharacterId ?? 0,
+        var outcome = await store.ActivateSanctionedVoteAsync(corporationId,call.Session.CharacterId ?? 0,
             voteCaseId,call.Cancellation);
+        if (outcome.ExpelledMember is { } expelled)
+        {
+            CorporationNotificationAdapter.MemberChanged(characterSessions,call,corporationId,expelled.CharacterId,expelled,null);
+            if (corporationLogin is not null && characterSessions?.Of(expelled.CharacterId) is { } session)
+                await corporationLogin.OnCharacterEnteredAsync(session,expelled.CharacterId,call.Cancellation);
+        }
+        if (outcome.PreviousIssuedShares is { } previous && outcome.IssuedShares is { } current)
+            CorporationNotificationAdapter.CorporationChanged(characterSessions,call,corporationId,"shares",
+                CorporationWire.ShareCount(previous),CorporationWire.ShareCount(current));
         NotifyCorporationAfterResponse(call, corporationId, voteCaseId, "OnSanctionedActionChanged");
         return PyNone.Instance;
     }
 
-    private void NotifyCorporationAfterResponse(Eve.Services.ServiceCall call,long corporationId,long voteCaseId,string name)
+    private void NotifyCorporationAfterResponse(Eve.Services.ServiceCall call,long corporationId,long voteCaseId,string name,
+        Eve.Services.ClientSession? voter = null)
     {
         if (characterSessions is null) return;
-        call.Session.AfterResponse(() => NotifyCorporation(characterSessions,corporationId,voteCaseId,name));
+        call.Session.AfterResponse(() => NotifyCorporation(characterSessions,corporationId,voteCaseId,name,voter));
     }
 
     public static void NotifyResolved(Eve.Services.CharacterSessions sessions,long corporationId,long voteCaseId)
@@ -409,12 +444,37 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
         NotifyCorporation(sessions,corporationId,voteCaseId,"OnSanctionedActionChanged");
     }
 
-    private static void NotifyCorporation(Eve.Services.CharacterSessions sessions,long corporationId,long voteCaseId,string name)
+    public static async Task NotifyCeoVoteResolvedAsync(Eve.Services.CharacterSessions sessions,CorporationLoginHook login,
+        long corporationId,CorporationStore.CeoVoteChange change)
     {
+        if (change.FormerBefore is { } formerBefore && change.FormerAfter is { } formerAfter)
+            CorporationNotificationAdapter.MemberRolesChanged(sessions,corporationId,formerBefore,formerAfter);
+        if (change.CandidateBefore is { } before && change.CandidateAfter is { } after)
+            CorporationNotificationAdapter.MemberRolesChanged(sessions,corporationId,before,after);
+        CorporationNotificationAdapter.CorporationChanged(sessions,corporationId,"ceoID",
+            CorporationWire.Id(change.FormerCeoId),CorporationWire.Id(change.NewCeoId));
+        if (sessions.Of(change.FormerCeoId) is { } former)
+            await login.OnCharacterEnteredAsync(former,change.FormerCeoId,CancellationToken.None);
+        if (change.NewCeoId != change.FormerCeoId && sessions.Of(change.NewCeoId) is { } next)
+            await login.OnCharacterEnteredAsync(next,change.NewCeoId,CancellationToken.None);
+    }
+
+    private static void NotifyCorporation(Eve.Services.CharacterSessions sessions,long corporationId,long voteCaseId,string name,
+        Eve.Services.ClientSession? voter = null)
+    {
+        var notifiedVoter = false;
         foreach (var session in sessions.All())
         {
             if ((session.GetInt("corpid") ?? session.GetInt("corporationID")) != corporationId) continue;
-            try { session.SendNotification(name,"corpid",new PyInt(corporationId),new PyInt(voteCaseId)); }
+            Send(session,"corpid");
+            notifiedVoter |= voter is not null && session.CharacterId == voter.CharacterId;
+        }
+        if (voter is not null && !notifiedVoter)
+            Send(voter,"clientID");
+
+        void Send(Eve.Services.ClientSession session,string idType)
+        {
+            try { session.SendNotification(name,idType,new PyInt(corporationId),new PyInt(voteCaseId)); }
             catch (Exception) { }
         }
     }
@@ -443,8 +503,8 @@ public sealed partial class VoteManagerService(Eve.Corporations.CorporationStore
         PyValue text,long? parameter,long? parameter1,long? parameter2)
     {
         var weight = vote.OptionWeights?[optionId] ?? 0m;
-        PyValue votesFor = weight <= long.MaxValue ? new PyInt((long)weight) : new PyBigInteger(new System.Numerics.BigInteger(weight));
-        return Py.List(new PyInt(vote.VoteCaseId),new PyInt(optionId),text,Optional(parameter),Optional(parameter1),Optional(parameter2),votesFor);
+        return Py.List(new PyInt(vote.VoteCaseId),new PyInt(optionId),text,Optional(parameter),Optional(parameter1),
+            Optional(parameter2),new PyReal((double)weight));
     }
 
     private static PyValue Filetime(long? value) => value is { } time ? new PyLong(time) : PyNone.Instance;

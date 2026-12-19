@@ -13,6 +13,21 @@ public sealed record CorporationShareChange(long CorporationId,long ShareholderI
 
 public sealed partial class CorporationStore
 {
+    public async Task<decimal> IssuedSharesAsync(long corporationId,CancellationToken token = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        return await IssuedSharesAsync(connection,null,corporationId,token);
+    }
+
+    private async Task<decimal> IssuedSharesAsync(NpgsqlConnection connection,NpgsqlTransaction? tx,long corporationId,
+        CancellationToken token)
+    {
+        await using var command = Command(connection,tx,$"""
+            SELECT COALESCE(sum(shares),0) FROM {_schema}.vote_shareholders WHERE corporation_id=$1
+            """,corporationId);
+        return (decimal)(await command.ExecuteScalarAsync(token))!;
+    }
+
     public Func<NpgsqlConnection,NpgsqlTransaction,CorporationShareChange,CancellationToken,Task>? ShareChangeWriter { get; set; }
 
     private Task PublishShareChangeAsync(NpgsqlConnection connection,NpgsqlTransaction tx,long corporationId,long shareholderId,long before,long after,CancellationToken token) =>
@@ -103,19 +118,12 @@ public sealed partial class CorporationStore
         var owner = await GetAsync(connection,tx,actor.CorporationId,true,token);
         var issuer = await GetAsync(connection,tx,issuerId,false,token);
         if (owner is null || owner.IsNpc || owner.Deleted || owner.CeoId != actorId || owner.CeoRolesSuspended ||
-            issuer is null || issuer.IsNpc || issuer.Deleted || owner.Id == issuerId ||
-            await ShareCountAsync(connection,tx,issuerId,owner.Id,token) <= 0)
+            issuer is null || issuer.IsNpc || issuer.Deleted || owner.Id == issuerId)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        var result = new List<CorporationShareholding>();
-        await using (var command = Command(connection,tx,$"""
-            SELECT shareholder_id,corporation_id,shares FROM {_schema}.vote_shareholders
-            WHERE corporation_id=$1 ORDER BY shareholder_id
-            """,issuerId))
-        await using (var reader = await command.ExecuteReaderAsync(token))
-            while (await reader.ReadAsync(token))
-                result.Add(new(reader.GetInt64(0),reader.GetInt64(1),reader.GetInt64(2)));
+        var shares = await ShareCountAsync(connection,tx,issuerId,owner.Id,token);
+        if (shares <= 0) throw new CorporationError("CORPORATION_ACCESS_DENIED");
         await tx.CommitAsync(token);
-        return result;
+        return [new(owner.Id,issuerId,shares)];
     }
 
     public async Task<Eve.Wallet.WalletSettlement> DistributeDividendAsync(
@@ -189,9 +197,14 @@ public sealed partial class CorporationStore
         },token);
     }
 
-    public async Task ExecuteMemberGrantsAsync(long corporationId,long actorId,IReadOnlyList<long> targetIds,
+    public Task<IReadOnlyList<(Member Before,Member After)>> ExecuteMemberGrantsAsync(long corporationId,long actorId,IReadOnlyList<long> targetIds,
         IReadOnlyList<CorporationMemberGrant> grants,int walletAccountKey,string? operationKey,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        ExecuteMemberGrantsAsync(corporationId,actorId,targetIds,grants,walletAccountKey,operationKey,null,null,token);
+
+    public async Task<IReadOnlyList<(Member Before,Member After)>> ExecuteMemberGrantsAsync(long corporationId,long actorId,
+        IReadOnlyList<long> targetIds,IReadOnlyList<CorporationMemberGrant> grants,int walletAccountKey,string? operationKey,
+        Func<Member,Member>? updateMember,string? memberActionFingerprint,CancellationToken token = default)
     {
         if (targetIds.Count == 0 || grants.Count == 0) throw new CorporationError("CORPORATION_INVALID_MEMBER_GRANT");
         if (corporationId <= 0 || actorId <= 0 ||
@@ -219,12 +232,19 @@ public sealed partial class CorporationStore
         var stableKey = ShareOperationKey(operationKey);
         var fingerprint = ShareOperationFingerprint("memberGrants",corporationId,actorId,
             new { targetIds,grants,walletAccountKey });
-        var settlements = new List<Eve.Wallet.WalletSettlement>();
-        await WriteAsync(async (connection,tx) =>
+        if (memberActionFingerprint is not null)
+            fingerprint = ShareOperationFingerprint("memberActions",corporationId,actorId,
+                new { targetIds,grants,walletAccountKey,memberActionFingerprint });
+        var result = await WriteAsync(async (connection,tx) =>
         {
-            if (await ShareOperationWasAppliedAsync(connection,tx,stableKey,fingerprint,token)) return true;
-            var actor = await _characters.LockAndGetAsync(connection,tx,actorId,token)
-                ?? throw new CorporationError("CHARACTER_NOT_FOUND");
+            var settlements = new List<Eve.Wallet.WalletSettlement>();
+            IReadOnlyList<(Member Before,Member After)> changes = [];
+            if (await ShareOperationWasAppliedAsync(connection,tx,stableKey,fingerprint,token)) return (settlements,changes);
+            var people = new Dictionary<long,Character>();
+            foreach (var id in targetIds.Append(actorId).Distinct().Order())
+                people[id] = await _characters.LockAndGetAsync(connection,tx,id,token)
+                    ?? throw new CorporationError("CHARACTER_NOT_FOUND");
+            var actor = people[actorId];
             var corporation = await GetAsync(connection,tx,corporationId,true,token)
                 ?? throw new CorporationError("CORPORATION_NOT_FOUND");
             if (corporation.IsNpc || corporation.Deleted || actor.CorporationId != corporationId)
@@ -241,11 +261,9 @@ public sealed partial class CorporationStore
                 (roles & CorporationRoles.WalletTakeRole(walletAccountKey)) == 0)
                 throw new CorporationError("CORPORATION_ACCESS_DENIED");
 
-            foreach (var targetId in targetIds.Order())
+            foreach (var targetId in targetIds)
             {
-                var target = await _characters.LockAndGetAsync(connection,tx,targetId,token)
-                    ?? throw new CorporationError("CHARACTER_NOT_FOUND");
-                if (target.CorporationId != corporationId ||
+                if (people[targetId].CorporationId != corporationId ||
                     await MemberAsync(connection,tx,targetId,token) is null)
                     throw new CorporationError("CORPORATION_ACCESS_DENIED");
             }
@@ -271,10 +289,13 @@ public sealed partial class CorporationStore
                     }
                 }
             }
+            if (updateMember is not null)
+                changes = await UpdateMembersInTransactionAsync(connection,tx,actorId,targetIds,updateMember,token);
             await RecordShareOperationAsync(connection,tx,stableKey,fingerprint,token);
-            return true;
+            return (settlements,changes);
         },token);
-        _wallets.AnnounceSettlements([.. settlements]);
+        _wallets.AnnounceSettlements([.. result.settlements]);
+        return result.changes;
     }
 
 private static string ShareOperationKey(string? operationKey) =>

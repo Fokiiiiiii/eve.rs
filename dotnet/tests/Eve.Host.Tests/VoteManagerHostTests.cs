@@ -13,6 +13,17 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [Fact]
+    public void Blueprint_votes_validate_the_category_and_require_an_original()
+    {
+        var item = new Eve.Inventory.Item(1, 2, 3, 4, 115, 1, true, null);
+        var blueprint = new Eve.Inventory.ItemType(item.TypeId, 105, 9);
+        Assert.True(CharacterServicesComposition.IsLockableBlueprint(item, blueprint));
+        Assert.False(CharacterServicesComposition.IsLockableBlueprint(item, blueprint with { GroupId = 9, CategoryId = 6 }));
+        Assert.False(CharacterServicesComposition.IsLockableBlueprint(item with { BlueprintCopy = true }, blueprint));
+        Assert.False(CharacterServicesComposition.IsLockableBlueprint(item with { Singleton = false }, blueprint));
+    }
+
     private sealed class VoteNotificationSink : IPacketSink
     {
         public List<Eve.Marshal.PyValue> Packets { get; } = [];
@@ -174,7 +185,8 @@ public partial class HostServerTests
             Assert.Contains(Assert.IsType<Eve.Marshal.PyDict>(await Rpc(16, "GetCorpSanctionedActions" )).Entries,
                 entry => entry.Key.Equals(sanctionedVoteId));
             Assert.IsType<Eve.Marshal.PyNone>(await Rpc(17, "ActivateSanctionedAction", sanctionedVoteId));
-            await AssertVoteNotification(notificationSink, 5, "OnSanctionedActionChanged");
+            await AssertVoteNotification(notificationSink, 6, "OnSanctionedActionChanged");
+            Assert.Equal("OnCorporationChanged", VoteNotificationName(notificationSink.Packets[4]));
             Assert.Equal(1_200L, (await store.ShareholdersAsync(corporation.Id)).Single().Shares);
         }
         finally

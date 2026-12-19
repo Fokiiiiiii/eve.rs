@@ -77,7 +77,7 @@ internal sealed partial class CharacterServicesComposition
             officeManager,
             new Eve.Services.Corporations.StandingMgrService(foundations.Reads, corporations, now),
             CharacterWarsInfo,
-            new Eve.Services.Corporations.VoteManagerService(corporations, characterSessions),
+            new Eve.Services.Corporations.VoteManagerService(corporations, characterSessions, characters, corporationLogin),
             new Eve.Services.Corporations.ItemLockingService(corporations),
             new Eve.Services.Corporations.CorpStationMgrService(corporations, characterSessions, StandingTowardAsync, StationPlace,
                 StationStandingRulesAsync, now),

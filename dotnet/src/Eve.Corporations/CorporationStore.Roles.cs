@@ -77,86 +77,100 @@ public sealed partial class CorporationStore
     public async Task<Member> UpdateMemberAsync(long actor,Member desired,CancellationToken token = default) =>
         (await UpdateMembersAsync(actor,[desired],token)).Single();
 
-    public Task<IReadOnlyList<Member>> UpdateMembersAsync(long actor,IReadOnlyList<Member> updates,CancellationToken token = default) =>
-        WriteAsync<IReadOnlyList<Member>>(async (connection,tx) =>
+    public async Task<IReadOnlyList<Member>> UpdateMembersAsync(long actor,IReadOnlyList<Member> updates,CancellationToken token = default)
+    {
+        var requests = updates.ToDictionary(member => member.CharacterId);
+        var changes = await UpdateMemberActionsAsync(actor,updates.Select(member => member.CharacterId).ToArray(),
+            member => requests[member.CharacterId],token);
+        return changes.Select(change => change.After).ToArray();
+    }
+
+    public Task<IReadOnlyList<(Member Before,Member After)>> UpdateMemberActionsAsync(long actor,IReadOnlyList<long> targetIds,
+        Func<Member,Member> update,CancellationToken token = default) =>
+        WriteAsync((connection,tx) => UpdateMembersInTransactionAsync(connection,tx,actor,targetIds,update,token),token);
+
+    private async Task<IReadOnlyList<(Member Before,Member After)>> UpdateMembersInTransactionAsync(
+        NpgsqlConnection connection,NpgsqlTransaction tx,long actor,IReadOnlyList<long> targetIds,Func<Member,Member> updateMember,
+        CancellationToken token)
+    {
+        var people = new Dictionary<long,Eve.Characters.Character>();
+        foreach (var id in targetIds.Append(actor).Distinct().Order())
+            people[id] = await _characters.LockAndGetAsync(connection,tx,id,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
+        var actorCharacter = people[actor];
+        var corp = await GetAsync(connection,tx,actorCharacter.CorporationId,true,token) ?? throw new CorporationError("CORPORATION_NOT_FOUND");
+        if (corp.IsNpc || corp.Deleted) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+        var actorMember = await MemberAsync(connection,tx,actor,token) ?? throw new CorporationError("CORPORATION_ACCESS_DENIED");
+        var titles = await TitlesAsync(connection,tx,corp.Id,token);
+        var ceo = corp.CeoId == actor && !corp.CeoRolesSuspended;
+        var administrator = ceo || (CorporationRoles.Session(corp,actorMember,actorCharacter.StationId,titles).AtAll & CorporationRoles.Director) != 0;
+        var grantables = Masks(CorporationRoles.GrantableFor(corp,actorMember,actorCharacter.CorporationId,titles));
+        var results = new List<(Member Before,Member After)>();
+        foreach (var target in targetIds)
         {
-            var people = new Dictionary<long,Eve.Characters.Character>();
-            foreach (var id in updates.Select(m => m.CharacterId).Append(actor).Distinct().Order())
-                people[id] = await _characters.LockAndGetAsync(connection,tx,id,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
-            var actorCharacter = people[actor];
-            var corp = await GetAsync(connection,tx,actorCharacter.CorporationId,true,token) ?? throw new CorporationError("CORPORATION_NOT_FOUND");
-            if (corp.IsNpc || corp.Deleted) throw new CorporationError("CORPORATION_ACCESS_DENIED");
-            var actorMember = await MemberAsync(connection,tx,actor,token) ?? throw new CorporationError("CORPORATION_ACCESS_DENIED");
-            var titles = await TitlesAsync(connection,tx,corp.Id,token);
-            var ceo = corp.CeoId == actor && !corp.CeoRolesSuspended;
-            var administrator = ceo || (CorporationRoles.Session(corp,actorMember,actorCharacter.StationId,titles).AtAll & CorporationRoles.Director) != 0;
-            var grantables = Masks(CorporationRoles.GrantableFor(corp,actorMember,actorCharacter.CorporationId,titles));
-            var results = new List<Member>();
-            foreach (var request in updates)
+            var old = await MemberAsync(connection,tx,target,token) ?? throw new CorporationError("MEMBER_NOT_FOUND");
+            if (old.CorporationId != corp.Id || people[old.CharacterId].CorporationId != corp.Id) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            var request = updateMember(old);
+            var next = request with { CorporationId = old.CorporationId,StartedMs = old.StartedMs,StasisUntilMs = old.StasisUntilMs };
+            if (next.Title.Length > 100) next = next with { Title = next.Title[..100] };
+            var before = Masks(old.Masks);
+            var after = Masks(next.Masks);
+            for (var i = 0; i < after.Length; i++)
+                if (!CorporationRoles.IsKnown(after[i],AllowedMasks[i])) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            if (next.TitleMask is < 0 or > 65535 || next.AccountKey != old.AccountKey) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            var targetCeo = corp.CeoId == old.CharacterId;
+            var director = (old.Masks.Roles & CorporationRoles.Director) != 0;
+            var transition = director != ((next.Masks.Roles & CorporationRoles.Director) != 0);
+            var metadataSame = next.Title == old.Title && next.BaseId == old.BaseId && next.DivisionId == old.DivisionId && next.SquadronId == old.SquadronId;
+            var selfResign = actor == old.CharacterId && !targetCeo && next.BlockRoles && next.Masks == new RoleMasks() && next.TitleMask == 0 && metadataSame;
+            var selfSetBlock = actor == old.CharacterId && next.Masks == old.Masks && next.TitleMask == old.TitleMask && metadataSame;
+            if (!selfResign && !selfSetBlock)
             {
-                var old = await MemberAsync(connection,tx,request.CharacterId,token) ?? throw new CorporationError("MEMBER_NOT_FOUND");
-                if (old.CorporationId != corp.Id || people[old.CharacterId].CorporationId != corp.Id) throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                var next = request with { CorporationId = old.CorporationId,StartedMs = old.StartedMs,StasisUntilMs = old.StasisUntilMs };
-                if (next.Title.Length > 100) next = next with { Title = next.Title[..100] };
-                var before = Masks(old.Masks);
-                var after = Masks(next.Masks);
-                for (var i = 0; i < after.Length; i++)
-                    if (!CorporationRoles.IsKnown(after[i],AllowedMasks[i])) throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                if (next.TitleMask is < 0 or > 65535 || next.AccountKey != old.AccountKey) throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                var targetCeo = corp.CeoId == old.CharacterId;
-                var director = (old.Masks.Roles & CorporationRoles.Director) != 0;
-                var transition = director != ((next.Masks.Roles & CorporationRoles.Director) != 0);
-                var metadataSame = next.Title == old.Title && next.BaseId == old.BaseId && next.DivisionId == old.DivisionId && next.SquadronId == old.SquadronId;
-                var selfResign = actor == old.CharacterId && !targetCeo && next.BlockRoles && next.Masks == new RoleMasks() && next.TitleMask == 0 && metadataSame;
-                var selfAllow = actor == old.CharacterId && !next.BlockRoles && next.Masks == old.Masks && next.TitleMask == old.TitleMask && metadataSame;
-                if (!selfResign && !selfAllow)
+                if (next.BlockRoles != old.BlockRoles) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+                if (transition)
                 {
-                    if (next.BlockRoles != old.BlockRoles) throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                    if (transition)
-                    {
-                        if (!ceo || targetCeo) throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                        next = next with { Masks = new RoleMasks((next.Masks.Roles & CorporationRoles.Director) != 0 ? 1 : 0),TitleMask = 0 };
-                        after = Masks(next.Masks);
-                    }
-                    for (var i = 0; i < after.Length; i++)
-                    {
-                        if (after[i] == before[i]) continue;
-                        if (targetCeo || (director && !transition) || (old.BlockRoles && (after[i] & ~before[i]) != 0))
-                            throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                        if (transition) continue;
-                        if (i % 2 == 1)
-                        {
-                            if (!administrator) throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                        }
-                        else if (!administrator)
-                        {
-                            if (((before[i] ^ after[i]) & ~grantables[i+1]) != 0 || (i == 4 && old.BaseId != actorMember.BaseId))
-                                throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                        }
-                    }
-                    if ((!metadataSame || next.TitleMask != old.TitleMask) && (!administrator || (targetCeo && !ceo)))
-                        throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                    if (next.TitleMask != old.TitleMask && (director || (old.BlockRoles && (next.TitleMask & ~old.TitleMask) != 0)))
-                        throw new CorporationError("CORPORATION_ACCESS_DENIED");
+                    if (!ceo || targetCeo) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+                    next = next with { Masks = new RoleMasks((next.Masks.Roles & CorporationRoles.Director) != 0 ? 1 : 0),TitleMask = 0 };
+                    after = Masks(next.Masks);
                 }
-                if (next == old) { results.Add(old); continue; }
-                var promoted = !director && (next.Masks.Roles & CorporationRoles.Director) != 0;
-                var removed = !promoted && (before.Where((mask,i) => (mask & ~after[i]) != 0).Any() || (old.TitleMask & ~next.TitleMask) != 0);
-                if (removed) next = next with { StasisUntilMs = Math.Max(old.StasisUntilMs ?? 0,checked(_now() + 86400000)) };
-                await using (var update = Command(connection,tx,$"""
-                    UPDATE {_schema}.members SET title=$2,roles=$3,grantable_roles=$4,roles_hq=$5,grantable_hq=$6,
-                        roles_base=$7,grantable_base=$8,roles_other=$9,grantable_other=$10,base_id=$11,title_mask=$12,
-                        block_roles=$13,division_id=$14,squadron_id=$15,role_stasis_ms=$16 WHERE character_id=$1
-                    """,old.CharacterId,next.Title,after[0],after[1],after[2],after[3],after[4],after[5],after[6],after[7],
-                    next.BaseId,next.TitleMask,next.BlockRoles,next.DivisionId,next.SquadronId,next.StasisUntilMs))
-                    await update.ExecuteNonQueryAsync(token);
-                await using (var audit = Command(connection,tx,$"INSERT INTO {_schema}.role_history(corporation_id,character_id,actor_id,time_ms,old_roles,new_roles) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb)",
-                    corp.Id,old.CharacterId,actor,_now(),JsonSerializer.Serialize(old),JsonSerializer.Serialize(next)))
-                    await audit.ExecuteNonQueryAsync(token);
-                results.Add(next);
+                for (var i = 0; i < after.Length; i++)
+                {
+                    if (after[i] == before[i]) continue;
+                    if (targetCeo || (director && !transition) || (old.BlockRoles && (after[i] & ~before[i]) != 0))
+                        throw new CorporationError("CORPORATION_ACCESS_DENIED");
+                    if (transition) continue;
+                    if (i % 2 == 1)
+                    {
+                        if (!administrator) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+                    }
+                    else if (!administrator)
+                    {
+                        if (((before[i] ^ after[i]) & ~grantables[i+1]) != 0 || (i == 4 && old.BaseId != actorMember.BaseId))
+                            throw new CorporationError("CORPORATION_ACCESS_DENIED");
+                    }
+                }
+                if ((!metadataSame || next.TitleMask != old.TitleMask) && (!administrator || (targetCeo && !ceo)))
+                    throw new CorporationError("CORPORATION_ACCESS_DENIED");
+                if (next.TitleMask != old.TitleMask && ((director && !ceo) || (old.BlockRoles && (next.TitleMask & ~old.TitleMask) != 0)))
+                    throw new CorporationError("CORPORATION_ACCESS_DENIED");
             }
-            return results;
-        },token);
+            if (next == old) { results.Add((old,old)); continue; }
+            var promoted = !director && (next.Masks.Roles & CorporationRoles.Director) != 0;
+            var removed = !promoted && (before.Where((mask,i) => (mask & ~after[i]) != 0).Any() || (old.TitleMask & ~next.TitleMask) != 0);
+            if (removed) next = next with { StasisUntilMs = Math.Max(old.StasisUntilMs ?? 0,checked(_now() + 86400000)) };
+            await using (var update = Command(connection,tx,$"""
+                UPDATE {_schema}.members SET title=$2,roles=$3,grantable_roles=$4,roles_hq=$5,grantable_hq=$6,
+                    roles_base=$7,grantable_base=$8,roles_other=$9,grantable_other=$10,base_id=$11,title_mask=$12,
+                    block_roles=$13,division_id=$14,squadron_id=$15,role_stasis_ms=$16 WHERE character_id=$1
+                """,old.CharacterId,next.Title,after[0],after[1],after[2],after[3],after[4],after[5],after[6],after[7],
+                next.BaseId,next.TitleMask,next.BlockRoles,next.DivisionId,next.SquadronId,next.StasisUntilMs))
+                await update.ExecuteNonQueryAsync(token);
+            await using (var audit = Command(connection,tx,$"INSERT INTO {_schema}.role_history(corporation_id,character_id,actor_id,time_ms,old_roles,new_roles) VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb)",
+                corp.Id,old.CharacterId,actor,_now(),JsonSerializer.Serialize(old),JsonSerializer.Serialize(next)))
+                await audit.ExecuteNonQueryAsync(token);
+            results.Add((old,next));
+        }
+        return results;
+    }
 
     public sealed record RoleHistoryRecord(
         long CharacterId, long CorporationId, long ActorId, long ChangedMs, string OldRolesJson, string NewRolesJson);

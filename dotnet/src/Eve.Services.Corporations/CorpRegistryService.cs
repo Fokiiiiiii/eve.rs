@@ -34,7 +34,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         if (await Current(call) is not { } corp) return PyNone.Instance;
         var memberCount = await store.MemberCountAsync(corp.Id,call.Cancellation);
         return CorporationWire.Row(corp,memberCount,
-            readWarEligibility is not null && await readWarEligibility(corp.Id,call.Cancellation));
+            readWarEligibility is not null && await readWarEligibility(corp.Id,call.Cancellation),
+            corp.IsNpc ? null : await store.IssuedSharesAsync(corp.Id,call.Cancellation));
     }
 
     private static long Number(PyValue value) => value switch
@@ -161,8 +162,13 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         }
         else
             holdings = await store.ForeignShareholdersForCeoAsync(corporationId,actor,call.Cancellation);
+        var shareholderCorporations = (await characters.GetManyAsync(
+            holdings.Select(holding => holding.ShareholderId),call.Cancellation))
+            .ToDictionary(character => character.Id,character => character.CorporationId);
         return CorporationWire.ShareholdersRowset(holdings.Select(holding =>
-            (holding.ShareholderId,holding.CorporationId,holding.Shares)));
+            (holding.ShareholderId,holding.CorporationId,
+                shareholderCorporations.TryGetValue(holding.ShareholderId,out var affiliation) ? (long?)affiliation : null,
+                holding.Shares)));
     }
 
     [Method("GetSharesByShareholder")]
@@ -174,7 +180,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
 
         var ownerId = actor;
         long? corporationFilter = null;
-        if (call.Args.Count > 0 && Number(call.Arg(0)) == 1)
+        if (call.Arg(0) is PyBool { Value:true } || Number(call.Arg(0)) == 1)
         {
             if (await Current(call) is not { IsNpc:false,Deleted:false } corporation ||
                 !await CanReadShares(call))
@@ -248,60 +254,59 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             actions.Add((Number(values[0]),values[1],values[2]));
         }
 
-        var hasGive = actions.Any(action => action.Verb == ctvGive);
-        if (hasGive && actions.Any(action => action.Verb != ctvGive))
-            throw new CorporationError("CORPORATION_ACCESS_DENIED");
-
-        var members = await store.MembersAsync(corp.Id,call.Cancellation);
-        var membersById = members.ToDictionary(member => member.CharacterId);
-        if (targetIDs.Any(target => !membersById.ContainsKey(target)))
+        var members = await store.MembersByIdsAsync(corp.Id,targetIDs,call.Cancellation);
+        if (members.Count != targetIDs.Length)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         if (actions.Count == 0)
             return PyNone.Instance;
 
-        if (hasGive)
+        var memberActions = actions.Where(action => action.Verb != ctvGive).ToArray();
+        var grants = new List<CorporationMemberGrant>();
+        foreach (var action in actions.Where(action => action.Verb == ctvGive))
         {
-            var grants = new List<Eve.Corporations.CorporationMemberGrant>(actions.Count);
-            foreach (var action in actions)
-            {
-                var property = Number(action.Property);
-                if (action.Verb != ctvGive || property is not (6 or 7) ||
-                    action.Value is not PyInt and not PyLong and not PyReal)
-                    throw new CorporationError("CORPORATION_ACCESS_DENIED");
-                if (action.Value is PyReal real && !double.IsFinite(real.Value))
-                    throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            var property = Number(action.Property);
+            if (property is not (6 or 7) || action.Value is not PyInt and not PyLong and not PyReal ||
+                action.Value is PyReal real && !double.IsFinite(real.Value))
+                throw new CorporationError("CORPORATION_ACCESS_DENIED");
 
-                decimal amount;
-                try { amount = DecimalValue(action.Value); }
-                catch (OverflowException) { throw new CorporationError("CORPORATION_ACCESS_DENIED"); }
-                if (amount <= 0m)
-                    throw new CorporationError("CORPORATION_INVALID_MEMBER_GRANT");
-                grants.Add(new Eve.Corporations.CorporationMemberGrant((int)property,amount));
-            }
-
-            if (grants.Count == 0)
+            decimal amount;
+            try { amount = DecimalValue(action.Value); }
+            catch (OverflowException) { throw new CorporationError("CORPORATION_ACCESS_DENIED"); }
+            if (amount <= 0m)
                 throw new CorporationError("CORPORATION_INVALID_MEMBER_GRANT");
+            grants.Add(new CorporationMemberGrant((int)property,amount));
+        }
+
+        IReadOnlyList<(Member Before,Member After)> changed;
+        if (grants.Count > 0)
+        {
             var walletAccountKey = CorporationWalletKey(new PyInt(
                 call.Session.GetInt("corpAccountKey") ?? call.Session.GetInt("corpaccountkey") ?? 1000));
             var callId = Number(call.CallId);
             var operationKey = callId > 0
                 ? $"corporation-share:{corp.Id}:{actor}:{callId}"
                 : Guid.NewGuid().ToString("N");
-            await store.ExecuteMemberGrantsAsync(corp.Id,actor,targetIDs,grants,walletAccountKey,operationKey,call.Cancellation);
-            return PyNone.Instance;
+            // Fingerprint the requested actions so a retry has the same identity after the masks have changed.
+            var fingerprint = memberActions.Length == 0 ? null : Convert.ToBase64String(MarshalCodec.Encode(
+                new PyList([.. memberActions.Select(action => Py.Tuple(new PyInt(action.Verb),action.Property,action.Value))])));
+            changed = await store.ExecuteMemberGrantsAsync(corp.Id,actor,targetIDs,grants,walletAccountKey,operationKey,
+                memberActions.Length == 0 ? null : ApplyActions,fingerprint,call.Cancellation);
         }
+        else if (targetIDs.Length > 0)
+            changed = await store.UpdateMemberActionsAsync(actor,targetIDs,ApplyActions,call.Cancellation);
+        else
+            changed = [];
 
-        if (targetIDs.Length == 0)
-            return PyNone.Instance;
+        foreach (var (before,after) in changed)
+            CorporationNotificationAdapter.MemberChanged(characterSessions,call,corp.Id,after.CharacterId,before,after);
+        await RefreshRoleSessionsAsync(changed.Select(change => change.After.CharacterId),call);
+        return PyNone.Instance;
 
-        var updates = new List<Member>();
-        var beforeById = new Dictionary<long,Member>();
-        foreach (var target in targetIDs)
+        Member ApplyActions(Member member)
         {
-            var member = membersById[target];
             var row = new List<PyValue>
             {
-                new PyInt(target),PyNone.Instance,PyNone.Instance,PyNone.Instance,
+                new PyInt(member.CharacterId),PyNone.Instance,PyNone.Instance,PyNone.Instance,
                 new PyLong(member.Masks.Roles),new PyLong(member.Masks.GrantableRoles),
                 new PyLong(member.Masks.AtHq),new PyLong(member.Masks.GrantableHq),
                 new PyLong(member.Masks.AtBase),new PyLong(member.Masks.GrantableBase),
@@ -309,7 +314,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                 CorporationWire.Id(member.BaseId),new PyInt(member.TitleMask),PyNone.Instance
             };
 
-            foreach (var action in actions)
+            foreach (var action in memberActions)
             {
                 var (index,allowed) = Text(action.Property) switch
                 {
@@ -353,16 +358,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                     throw new CorporationError("CORPORATION_ACCESS_DENIED");
             }
 
-            var (before,after) = await MemberUpdate(target,row,true,corp.Id,call.Cancellation);
-            beforeById.Add(target,before);
-            updates.Add(after);
+            return ApplyMemberUpdate(member,row,true);
         }
-
-        var changed = await store.UpdateMembersAsync(actor,updates,call.Cancellation);
-        foreach (var member in changed)
-            CorporationNotificationAdapter.MemberChanged(characterSessions,call,corp.Id,member.CharacterId,beforeById[member.CharacterId],member);
-        await RefreshRoleSessionsAsync(updates.Select(member => member.CharacterId),call);
-        return PyNone.Instance;
     }
 
     [Method("GetNumberOfPotentialCEOs")]
@@ -450,11 +447,12 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             if (!charactersById.TryGetValue(member.CharacterId,out var character))
                 continue;
 
+            var masks = includeImplied ? EffectiveMemberMasks(corporation,member,titles) : member.Masks;
             bool? matched = null;
             foreach (var criterion in criteria)
             {
-                var next = Matches(member,character,titles,criterion.Property,criterion.Operator,criterion.Value,
-                    includeImplied,searchTitles);
+                var next = Matches(member,character,titles,masks,criterion.Property,criterion.Operator,criterion.Value,
+                    searchTitles);
                 if (matched is null || criterion.Join is null)
                     matched = next;
                 else if (criterion.Join == 2)
@@ -469,19 +467,19 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
 
         return new PyList(results);
 
-        static bool Matches(Member member,Character character,IReadOnlyList<CorporationTitle> titles,string property,
-            long op,PyValue rawValue,bool includeImplied,bool searchTitles)
+        static bool Matches(Member member,Character character,IReadOnlyList<CorporationTitle> titles,RoleMasks masks,
+            string property,long op,PyValue rawValue,bool searchTitles)
         {
             if (op is >= 9 and <= 13)
             {
                 var expected = Text(rawValue).ToLowerInvariant();
                 if (expected.Length == 0)
                     return true;
-                return StringCandidates(member,character,titles,property,includeImplied,searchTitles)
+                return StringCandidates(member,character,titles,masks,property,searchTitles)
                     .Any(candidate => StringMatch(candidate,expected,op));
             }
 
-            var left = NumericValue(member,character,titles,property,includeImplied);
+            var left = NumericValue(member,character,masks,property);
             var right = Number(rawValue);
             return op switch
             {
@@ -498,7 +496,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         }
 
         static IEnumerable<string> StringCandidates(Member member,Character character,IReadOnlyList<CorporationTitle> titles,
-            string property,bool includeImplied,bool searchTitles)
+            RoleMasks masks,string property,bool searchTitles)
         {
             if (property == "characterID")
             {
@@ -521,41 +519,12 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                 "startDateTime" or "locationID" or "factionID" or "roles" or "grantableRoles" or
                 "rolesAtHQ" or "grantableRolesAtHQ" or "rolesAtBase" or "grantableRolesAtBase" or
                 "rolesAtOther" or "grantableRolesAtOther" or "accountKey" or "blockRoles")
-                yield return NumericValue(member,character,titles,property,includeImplied)
+                yield return NumericValue(member,character,masks,property)
                     .ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        static long NumericValue(Member member,Character character,IReadOnlyList<CorporationTitle> titles,string property,
-            bool includeImplied)
-        {
-            long roles = property switch
-            {
-                "roles" => member.Masks.Roles,
-                "grantableRoles" => member.Masks.GrantableRoles,
-                "rolesAtHQ" => member.Masks.AtHq,
-                "grantableRolesAtHQ" => member.Masks.GrantableHq,
-                "rolesAtBase" => member.Masks.AtBase,
-                "grantableRolesAtBase" => member.Masks.GrantableBase,
-                "rolesAtOther" => member.Masks.AtOther,
-                "grantableRolesAtOther" => member.Masks.GrantableOther,
-                _ => 0
-            };
-            if (includeImplied && property is ("roles" or "grantableRoles" or "rolesAtHQ" or "grantableRolesAtHQ" or
-                "rolesAtBase" or "grantableRolesAtBase" or "rolesAtOther" or "grantableRolesAtOther"))
-                foreach (var title in AssignedTitles(member,titles))
-                    roles |= property switch
-                    {
-                        "roles" => title.Masks.Roles,
-                        "grantableRoles" => title.Masks.GrantableRoles,
-                        "rolesAtHQ" => title.Masks.AtHq,
-                        "grantableRolesAtHQ" => title.Masks.GrantableHq,
-                        "rolesAtBase" => title.Masks.AtBase,
-                        "grantableRolesAtBase" => title.Masks.GrantableBase,
-                        "rolesAtOther" => title.Masks.AtOther,
-                        _ => title.Masks.GrantableOther
-                    };
-
-            return property switch
+        static long NumericValue(Member member,Character character,RoleMasks masks,string property) =>
+            property switch
             {
                 "characterID" => member.CharacterId,
                 "corporationID" => member.CorporationId,
@@ -568,11 +537,16 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                 "factionID" => character.FactionId ?? 0,
                 "accountKey" => member.AccountKey,
                 "blockRoles" => member.BlockRoles ? 1 : 0,
-                "roles" or "grantableRoles" or "rolesAtHQ" or "grantableRolesAtHQ" or
-                    "rolesAtBase" or "grantableRolesAtBase" or "rolesAtOther" or "grantableRolesAtOther" => roles,
+                "roles" => masks.Roles,
+                "grantableRoles" => masks.GrantableRoles,
+                "rolesAtHQ" => masks.AtHq,
+                "grantableRolesAtHQ" => masks.GrantableHq,
+                "rolesAtBase" => masks.AtBase,
+                "grantableRolesAtBase" => masks.GrantableBase,
+                "rolesAtOther" => masks.AtOther,
+                "grantableRolesAtOther" => masks.GrantableOther,
                 _ => 0
             };
-        }
 
         static IEnumerable<CorporationTitle> AssignedTitles(Member member,IReadOnlyList<CorporationTitle> titles) =>
             titles.Where(title => title.Id > 0 && (title.Id & (title.Id-1)) == 0 &&
@@ -759,7 +733,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     public async ValueTask<PyValue> GetMemberTrackingInfoSimple(ServiceCall call)
     {
         return CorporationWire.MemberTrackingCRowset(await Current(call) is { } corporation
-            ? await MemberTrackingRows(call,corporation,includePrivateDetails:false)
+            ? await MemberTrackingRows(call,corporation,await store.TitlesAsync(corporation.Id,call.Cancellation),includePrivateDetails:false)
             : []);
     }
 
@@ -776,14 +750,31 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         var roles = CorporationRoles.Session(corporation,member,character.StationId,titles).CorpRole;
         if ((roles & CorporationRoles.Director) == 0)
             throw CorporationAccessDenied();
-        return CorporationWire.MemberTrackingCRowset(await MemberTrackingRows(call,corporation,includePrivateDetails:true));
+        return CorporationWire.MemberTrackingCRowset(await MemberTrackingRows(call,corporation,titles,includePrivateDetails:true));
     }
 
-    private async Task<IReadOnlyList<PyValue[]>> MemberTrackingRows(ServiceCall call,Corporation corporation,bool includePrivateDetails)
+    private static RoleMasks EffectiveMemberMasks(Corporation corporation,Member member,IReadOnlyList<CorporationTitle> titles)
+    {
+        if (member.TitleMask == 0 && member.CharacterId != corporation.CeoId &&
+            (member.Masks.Roles & CorporationRoles.Director) == 0)
+            return member.Masks;
+        var roles = CorporationRoles.Session(corporation,member,null,titles);
+        return CorporationRoles.GrantableFor(corporation,member,member.CorporationId,titles) with
+        {
+            Roles = roles.AtAll, AtHq = roles.AtHq, AtBase = roles.AtBase, AtOther = roles.AtOther
+        };
+    }
+
+    private async Task<IReadOnlyList<PyValue[]>> MemberTrackingRows(ServiceCall call,Corporation corporation,
+        IReadOnlyList<CorporationTitle> titles,bool includePrivateDetails)
     {
         var members = await store.MembersAsync(corporation.Id,call.Cancellation);
         var charactersById = (await characters.GetManyAsync(
             members.Select(member => member.CharacterId),call.Cancellation)).ToDictionary(character => character.Id);
+        var shipsById = includePrivateDetails && items is not null
+            ? (await items.GetManyAsync(charactersById.Values.Where(character => character.ShipId.HasValue)
+                .Select(character => character.ShipId!.Value),call.Cancellation)).ToDictionary(ship => ship.Id)
+            : null;
         var nowFileTime = Number(CorporationWire.Time(now()));
         const long fileTimeTicksPerHour = 36_000_000_000;
         var rows = new List<PyValue[]>(members.Count);
@@ -798,20 +789,20 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             else if (character.LastLogoffAt is { } lastLogoff)
                 lastOnline = new PyInt(Math.Max(0,(nowFileTime-lastLogoff.ToFileTime())/fileTimeTicksPerHour));
             PyValue shipTypeId = PyValue.None;
-            if (includePrivateDetails && items is not null && character.ShipId is { } shipId &&
-                await items.GetAsync(shipId,call.Cancellation) is { } ship)
+            if (character.ShipId is { } shipId && shipsById?.TryGetValue(shipId,out var ship) == true)
                 shipTypeId = new PyInt(ship.TypeId);
+            var masks = EffectiveMemberMasks(corporation,member,titles);
 
             rows.Add([
                 CorporationWire.Id(member.CharacterId),CorporationWire.Id(member.CorporationId),
-                new PyWString(member.Title),new PyLong(member.Masks.Roles),new PyLong(member.Masks.GrantableRoles),
+                new PyWString(member.Title),new PyLong(masks.Roles),new PyLong(masks.GrantableRoles),
                 CorporationWire.Id(member.BaseId),CorporationWire.Time(member.StartedMs),
                 includePrivateDetails && session?.CharacterEnteredFiletime is { } entered ? new PyLong(entered) : PyValue.None,
                 includePrivateDetails && character.LastLogoffAt is { } ended ? new PyLong(ended.ToFileTime()) : PyValue.None,lastOnline,
                 includePrivateDetails && character.SolarSystemId > 0 ? new PyLong(character.SolarSystemId) : PyValue.None,shipTypeId,
-                VisibleRole(member.Masks.AtHq),VisibleRole(member.Masks.GrantableHq),
-                VisibleRole(member.Masks.AtBase),VisibleRole(member.Masks.GrantableBase),
-                VisibleRole(member.Masks.AtOther),VisibleRole(member.Masks.GrantableOther),
+                VisibleRole(masks.AtHq),VisibleRole(masks.GrantableHq),
+                VisibleRole(masks.AtBase),VisibleRole(masks.GrantableBase),
+                VisibleRole(masks.AtOther),VisibleRole(masks.GrantableOther),
                 includePrivateDetails ? CorporationWire.Id(character.DirectFactionId ?? character.FactionId) : PyValue.None
             ]);
         }
@@ -996,15 +987,13 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             throw new CorporationError("CORPORATION_APPLICATION_TEXT_TOO_LONG");
         if (responseText.Length > 1000)
             throw new CorporationError("CORPORATION_APPLICATION_RESPONSE_TOO_LONG");
-        var before = await store.MemberAsync(application.CharacterId,call.Cancellation);
-        var (updated, changed) = await store.RespondWithOutcomeAsync(actor,applicationId,status,applicationText,responseText,call.Cancellation);
-        if (!changed) return PyNone.Instance;
+        var outcome = await store.RespondWithOutcomeAsync(actor,applicationId,status,applicationText,responseText,call.Cancellation);
+        if (!outcome.Changed) return PyNone.Instance;
+        var updated = outcome.Application;
         await NotifyApplicationChangedAsync(call,updated,actor);
-        Member? after = status == 2
-            ? await store.MemberAsync(updated.CharacterId,call.Cancellation)
-            : before;
-        if (before != after)
-            CorporationNotificationAdapter.MemberChanged(characterSessions,call,corporation,updated.CharacterId,before,after);
+        if (outcome.PreviousMember != outcome.NewMember)
+            CorporationNotificationAdapter.MemberChanged(characterSessions,call,corporation,
+                updated.CharacterId,outcome.PreviousMember,outcome.NewMember);
         if (status == 2)
             await new CorporationLoginHook(store,characters,readWarFaction).OnCharacterEnteredAsync(call.Session,actor,call.Cancellation);
         return PyNone.Instance;
@@ -1296,6 +1285,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             };
             CorporationNotificationAdapter.MemberChanged(characterSessions,call,corp.Id,actor,actorBefore,actorAfter);
             CorporationNotificationAdapter.MemberChanged(characterSessions,call,corp.Id,successor,successorBefore,successorAfter);
+            CorporationNotificationAdapter.CorporationChanged(characterSessions,call,corp.Id,"ceoID",
+                CorporationWire.Id(actor),CorporationWire.Id(successor));
             await RefreshRoleSessionsAsync([actor,successor],call);
             return PyNone.Instance;
         }
@@ -1509,6 +1500,11 @@ private static int MemberFieldInteger(PyValue value)
     {
         var old = await store.MemberAsync(character,token);
         if (old is null || old.CorporationId != corporation) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+        return (old,ApplyMemberUpdate(old,values,bulk));
+    }
+
+    private static Member ApplyMemberUpdate(Member old,IReadOnlyList<PyValue> values,bool bulk)
+    {
         PyValue At(int index) => index < values.Count ? values[index] : PyNone.Instance;
         long OptionalMask(int index,long current,long allowed) => At(index) is PyNone ? current : RoleMask(At(index),allowed);
         var masks = new RoleMasks(OptionalMask(4,old.Masks.Roles,CorporationRoles.Administrative),
@@ -1518,15 +1514,17 @@ private static int MemberFieldInteger(PyValue value)
             OptionalMask(10,old.Masks.AtOther,CorporationRoles.Locational),OptionalMask(11,old.Masks.GrantableOther,CorporationRoles.Locational));
         var titleMask = At(13) is PyNone ? old.TitleMask : (int)RoleMask(At(13),65535);
         var blockRoles = At(14) is PyNone ? old.BlockRoles : BlockRoles(At(14));
-        var baseId = At(12) is PyNone ? old.BaseId : PositiveId(At(12));
-        var after = old with
+        // The client sends all eight masks with the base picker, including None for No Base.
+        // A block/resign request also carries the base slot but leaves it unset.
+        var editsBase = At(14) is PyNone && Enumerable.Range(4,8).All(index => At(index) is not PyNone);
+        var baseId = At(12) is PyNone && !editsBase ? old.BaseId : PositiveId(At(12));
+        return old with
         {
             Title = bulk || At(1) is PyNone ? old.Title : Text(At(1))[..Math.Min(100,Text(At(1)).Length)],
             DivisionId = bulk || At(2) is PyNone ? old.DivisionId : MemberFieldInteger(At(2)),
             SquadronId = bulk || At(3) is PyNone ? old.SquadronId : MemberFieldInteger(At(3)),
             Masks = masks,TitleMask = titleMask,BlockRoles = blockRoles,BaseId = baseId
         };
-        return (old,after);
     }
 
     private static CorporationTitle Title(IReadOnlyList<PyValue> values)

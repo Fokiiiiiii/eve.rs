@@ -2,7 +2,7 @@ namespace Eve.Ships.Tests;
 
 /// <summary>
 /// The pure mining yield, with explicit rolls. The expected numbers are the EveJS reference's <c>computeMiningResult</c> (miningMath.js)
-/// run with the same rolls, except the drone cases, which are the floor rule worked out by hand.
+/// run with the same rolls, with the client's inclusive integer waste roll and the drone's floor rule.
 /// </summary>
 public class MiningYieldTests
 {
@@ -43,13 +43,18 @@ public class MiningYieldTests
     }
 
     [Theory]
-    [InlineData(0.999999d)]
-    [InlineData(1d)]
-    public void A_full_probability_wastes_at_the_top_roll_and_a_roll_of_one_is_read_as_the_top_percent(double roll)
+    [InlineData(34, 33.99d / 101, 50L)]
+    [InlineData(34, 34d / 101, 0L)]
+    [InlineData(34.25, 34.99d / 101, 50L)]
+    [InlineData(34.25, 35d / 101, 0L)]
+    [InlineData(100, 99.99d / 101, 50L)]
+    [InlineData(100, 100d / 101, 0L)]
+    [InlineData(100, 1d, 0L)]
+    public void Waste_compares_the_probability_to_an_integer_between_zero_and_one_hundred(double probability, double roll, long expected)
     {
-        var result = MiningYield.ComputeMiningResult(Module(1, 0.01, wasteMultiplier: 0.5, wasteProbability: 100), Rolls(waste: roll));
+        var result = MiningYield.ComputeMiningResult(Module(1, 0.01, wasteMultiplier: 0.5, wasteProbability: probability), Rolls(waste: roll));
 
-        Assert.Equal((100L, 50L), (result.NormalQuantity, result.WastedQuantity));
+        Assert.Equal((100L, expected), (result.NormalQuantity, result.WastedQuantity));
     }
 
     [Theory]
@@ -217,13 +222,15 @@ public class MiningYieldTests
         Assert.Equal((5L, 2L, false, 0L), (result.NormalQuantity, result.WastedQuantity, result.Critical, result.CriticalQuantity));
     }
 
-    [Fact]
-    public void A_drone_ignores_its_rounding_and_crit_rolls_at_the_top()
+    [Theory]
+    [InlineData(99.99d / 101, 2L)]
+    [InlineData(100d / 101, 0L)]
+    public void A_drone_uses_the_same_waste_roll_without_randomized_rounding_or_critical_yield(double roll, long expectedWaste)
     {
         var result = MiningYield.ComputeMiningResult(Drone(2.9, 0.5, wasteMultiplier: 0.5, wasteProbability: 100, critMultiplier: 0.5, critProbability: 1),
-            Rolls(waste: 0.999999, normal: 0.999999, wasteRounding: 0.999999, crit: 0, critRounding: 0.999999));
+            Rolls(waste: roll, normal: 0.999999, wasteRounding: 0.999999, crit: 0, critRounding: 0.999999));
 
-        Assert.Equal((5L, 2L, false), (result.NormalQuantity, result.WastedQuantity, result.Critical));
+        Assert.Equal((5L, expectedWaste, false), (result.NormalQuantity, result.WastedQuantity, result.Critical));
     }
 
     [Fact]

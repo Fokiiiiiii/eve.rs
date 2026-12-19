@@ -302,6 +302,10 @@ public sealed partial class SpaceContainers
             {
                 return WorkOutcome.Refuse("NOT_CONTROLLED");
             }
+            if (cycle.Command == SimDroneCommands.MineRepeatedly)
+            {
+                await _space.PrepareFlownShipDogmaAsync(session, ship, CancellationToken.None);
+            }
             controlRange = ship.World.Get(cycle.OwnerId, ModuleMaxRangeAttribute);
             if (!double.IsFinite(controlRange) || controlRange <= 0)
             {
@@ -381,7 +385,8 @@ public sealed partial class SpaceContainers
                 (long)cycle.CycleId, _cycles, _spaceItems, _events, (int)(session.GetInt("corporationID") ?? session.GetInt("corpid") ?? 0),
                 nowUnixMs: _nowUnixMs(), naturalBelt: !MiningTargets.IsGasCloud(_statics, targetType) && targetSpace.MoonExtractionId == 0 &&
                     _space.BeltsOfSystem(cycle.SolarSystemId).Any(belt => belt.Id == targetSpace.LauncherId),
-                volatilityRoll: cycle.IsModule ? VolatilityRoll : null);
+                volatilityRoll: cycle.IsModule ? VolatilityRoll : null,
+                prepareDogma: cycle.IsModule ? (snapshot, ct) => _space.PrepareFlownShipDogmaAsync(session, snapshot, ct) : null);
             if (mined.Accepted && mined.Depleted)
             {
                 _placed.TryRemove(cycle.TargetId, out _);
@@ -405,13 +410,20 @@ public sealed partial class SpaceContainers
                 session.SendNotification(
                     "OnOreMined", "charid", Eve.Services.Ships.ShipNotifications.OreMined(cycle.TargetId, cycle.OwnerId, mined.OreTypeId, yield));
             }
-            if (mined.BurnedCrystal is { } crystal)
+            if (mined.CrystalChange is { } change)
             {
+                var crystal = change.Crystal;
                 var chargeKey = Py.Tuple(InventoryWire.Id(cycle.ShipId), new PyInt(crystal.Flag), new PyInt(crystal.TypeId));
-                session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList([
-                    ShipNotifications.AttributeChange(cycle.CharacterId, chargeKey, ShipSnapshot.QuantityCharge,
-                        Py.FileTimeFromUnixMs(_nowUnixMs()), crystal.Quantity, 0),
-                ]));
+                var attribute = change.BurnedOut ? ShipSnapshot.QuantityCharge : _statics.AttributeId("damage");
+                if (attribute is { } attributeId)
+                {
+                    var oldValue = change.BurnedOut ? crystal.Quantity : change.PreviousDamage;
+                    var newValue = change.BurnedOut ? 0 : change.Damage;
+                    session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList([
+                        ShipNotifications.AttributeChange(cycle.CharacterId, chargeKey, attributeId,
+                            Py.FileTimeFromUnixMs(_nowUnixMs()), oldValue, newValue),
+                    ]));
+                }
             }
             return new WorkOutcome(mined.Accepted, mined.Reason, mined.UnitsRemaining, mined.DeliveredUnits, mined.Depleted,
                 DepletedUnits: mined.DepletedUnits);

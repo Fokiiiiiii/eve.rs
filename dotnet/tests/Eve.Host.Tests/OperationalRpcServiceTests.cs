@@ -184,8 +184,11 @@ public sealed class OperationalRpcServiceTests
             document.RootElement, new ItemType(456, 11, 1)));
     }
 
-    [Fact]
-    public async Task Compress_item_in_space_returns_the_six_value_reference_tuple()
+    [Theory]
+    [InlineData(40L)]
+    [InlineData(50L)]
+    [InlineData(30L)]
+    public async Task Compress_item_in_space_reports_the_six_values_of_the_committed_stack(long committedQuantity)
     {
         var item = new Item(55, 123, 20, 400, 5, 40, false, null);
         IService service = new InSpaceCompressionMgrRpcService(
@@ -194,7 +197,7 @@ public sealed class OperationalRpcServiceTests
             {
                 Assert.Equal(item.Id, current.Id);
                 Assert.Equal(901, facilityId);
-                return ValueTask.FromResult<SpaceCompressionResult?>(new(55, 123, 40, 55, 456, 40));
+                return ValueTask.FromResult<SpaceCompressionResult?>(new(55, 123, committedQuantity, 55, 456, committedQuantity));
             });
 
         var actual = await service.CallAsync(Call(
@@ -204,10 +207,10 @@ public sealed class OperationalRpcServiceTests
         Assert.Equal(Py.Tuple(
             new PyLong(55),
             new PyInt(123),
-            new PyLong(40),
+            new PyLong(committedQuantity),
             new PyLong(55),
             new PyInt(456),
-            new PyLong(40)), actual);
+            new PyLong(committedQuantity)), actual);
     }
 
     [Fact]

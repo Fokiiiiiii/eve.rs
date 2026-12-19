@@ -6,13 +6,15 @@ namespace Eve.Ships.Tests;
 /// </summary>
 public class MiningRollsTests
 {
-    [Fact]
-    public void A_module_reuses_its_waste_and_crit_draws_rescaled_to_the_share_of_the_chance_that_fired()
+    [Theory]
+    [InlineData(34, 34)]
+    [InlineData(34.25, 35)]
+    public void A_module_reuses_its_waste_and_crit_draws_rescaled_to_the_share_of_the_chance_that_fired(double probability, int winningRolls)
     {
-        // a 34 % waste chance and a draw of 0.17 is half of it; a 5 % crit chance and a draw of 0.025 is half of it
-        var rolls = MiningRolls.ForModule(0.17, 0.3, 0.025, 34, 0.05);
+        var midpoint = winningRolls / 202d;
+        var rolls = MiningRolls.ForModule(midpoint, 0.3, 0.025, probability, 0.05);
 
-        Assert.Equal(0.17, rolls.Waste);
+        Assert.Equal(midpoint, rolls.Waste);
         Assert.Equal(0.3, rolls.NormalRounding);
         Assert.Equal(0.5, rolls.WasteRounding, 9);
         Assert.Equal(0.025, rolls.Crit);

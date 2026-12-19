@@ -1034,8 +1034,8 @@ public sealed partial class SpaceSessions
         return snapshot;
     }
 
-    /// <summary>Uses the same active fitting and buffs as the simulation when comparing stance attributes.</summary>
-    public async Task PrepareStanceDogmaAsync(ClientSession session, ShipSnapshot snapshot, CancellationToken cancellationToken)
+    /// <summary>Applies the active fitting and buffs used by the simulation to a flown ship's snapshot.</summary>
+    public async Task PrepareFlownShipDogmaAsync(ClientSession session, ShipSnapshot snapshot, CancellationToken cancellationToken)
     {
         if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot) && !IsStructureObserver(session)
             && pilot.CharacterId == snapshot.Character.Id && pilot.ShipId == snapshot.Ship.Id

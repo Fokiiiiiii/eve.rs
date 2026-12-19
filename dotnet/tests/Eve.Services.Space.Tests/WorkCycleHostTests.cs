@@ -60,6 +60,53 @@ public class WorkCycleHostTests
     }
 
     [PgFact]
+    public async Task A_mining_cycle_uses_the_range_of_the_current_fleet_boost()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (flying, rock) = await MiningPilotAsync(rig, asteroidQuantity: 1000);
+        StartModule(rig, flying);
+        var snapshot = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(flying.Character));
+        var range = snapshot.World.Get(flying.Module, 54);
+        Assert.True(range > 0);
+        rig.Sim.MeasureAnswer = range * 1.1;
+
+        Assert.Equal("OUT_OF_RANGE", (await SettleAsync(rig, ModuleCycle(flying, flying.Module, rock, 301))).Reason);
+
+        rig.Space.Buffs.Apply(snapshot.Ship.Id, rig.Statics.BuffCollections[23], 20, rig.Now, 60_000);
+        var boosted = await SettleAsync(rig, ModuleCycle(flying, flying.Module, rock, 302));
+        Assert.True(boosted.Accepted, boosted.Reason);
+        Assert.True(boosted.DeliveredUnits > 0);
+
+        rig.Now += 60_001;
+        Assert.Equal("OUT_OF_RANGE", (await SettleAsync(rig, ModuleCycle(flying, flying.Module, rock, 303))).Reason);
+        Assert.Equal(boosted.UnitsRemaining, (await rig.Items.GetAsync(rock))!.Quantity);
+    }
+
+    [PgFact]
+    public async Task A_cloud_that_ignores_mining_waste_only_loses_the_yield_reported_to_the_client_and_ledger()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var cloudType = await TypeIdAsync(rig, "Chartreuse Cytoserocin");
+        var minerType = await TypeIdAsync(rig, "Gas Cloud Scoop II");
+        var (flying, cloud) = await MiningPilotAsync(rig, asteroidQuantity: 1000,
+            asteroidTypeId: cloudType, minerTypeId: minerType);
+        var facts = await MiningFactsAsync(rig);
+        StartModule(rig, flying);
+
+        var result = await SettleAsync(rig, ModuleCycle(flying, flying.Module, cloud, 304,
+            miningAmountM3: 100, wasteProbability: 34, critProbability: 0, wasteRoll: 0));
+        await rig.Events.PumpAsync();
+
+        Assert.True(result.Accepted, result.Reason);
+        Assert.True(result.DeliveredUnits > 0);
+        Assert.Equal(1000 - result.DeliveredUnits, (await rig.Items.GetAsync(cloud))!.Quantity);
+        var notice = SingleOreMinedNotice(flying);
+        Assert.Equal(result.DeliveredUnits, Number(notice, "quantity_removed"));
+        Assert.Equal(0, Number(notice, "amountWasted"));
+        Assert.Equal(0, Assert.Single(facts).QuantityWasted);
+    }
+
+    [PgFact]
     public async Task A_module_cycle_in_reach_is_granted_its_yield_from_the_rock_and_recorded()
     {
         await using var rig = await Rig.CreateAsync();

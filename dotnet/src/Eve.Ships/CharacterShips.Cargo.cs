@@ -13,7 +13,9 @@ namespace Eve.Ships;
 /// <summary>The answer to one mining cycle. <c>Mined</c> is the yield of a cycle that was granted now (null for a refusal and for a cycle answered from its record).</summary>
 public sealed record DroneMiningCommit(
     bool Accepted, string Reason, long UnitsRemaining, long DeliveredUnits, bool Depleted, ShipChanged? Change, MiningResult? Mined = null,
-    int OreTypeId = 0, long DepletedUnits = 0, Item? BurnedCrystal = null);
+    int OreTypeId = 0, long DepletedUnits = 0, MiningCrystalChange? CrystalChange = null);
+
+public sealed record MiningCrystalChange(Item Crystal, bool BurnedOut, double PreviousDamage, double Damage);
 
 /// <summary>The numbers of one mining cycle as the miner has them: the volume it mines, the waste and the critical yield (a chance is 0 to 1, a waste chance a percent).</summary>
 public sealed record MiningNumbers(double YieldM3, double WasteVolumeMultiplier, double WasteProbability, double CritProbability, double CritQuantityMultiplier);
@@ -367,7 +369,8 @@ private sealed record ShipHoldRule(
     public async Task<DroneMiningCommit> MineAsteroidAsync(
         long characterId, long shipId, int solarSystemId, long minerId, long asteroidId, MiningSource kind, MiningNumbers numbers, MiningRolls rolls,
         long cycleId, PgWorkCycleLedger ledger, PgSpaceItemStore spaceItems, IFactBus events, int corporationId, CancellationToken cancellationToken = default,
-        long? nowUnixMs = null, bool naturalBelt = false, Func<double>? volatilityRoll = null)
+        long? nowUnixMs = null, bool naturalBelt = false, Func<double>? volatilityRoll = null,
+        Func<ShipSnapshot, CancellationToken, Task>? prepareDogma = null)
     {
         static bool IsRoll(double value) => value >= 0d && value <= 1d;
         if (!double.IsFinite(numbers.YieldM3) || numbers.YieldM3 <= 0 || !double.IsFinite(numbers.WasteVolumeMultiplier)
@@ -424,6 +427,10 @@ private sealed record ShipHoldRule(
         {
             return new(false, "NO_TARGET", asteroid.Quantity, 0, false, null);
         }
+        if (kind == MiningSource.Drone && !MiningTargets.CanMineWithDrone(statics, type, minerType))
+        {
+            return new(false, "NO_TARGET", asteroid.Quantity, 0, false, null);
+        }
         var miningHoldFlags = gas ? new[] { 135, 134 }
             : CanAddToShipHold(181, yieldType, false, 1) ? new[] { 181, 134 }
             : new[] { 182, 134 };
@@ -456,9 +463,11 @@ private sealed record ShipHoldRule(
         {
             return new(false, "CARGO_FULL", asteroid.Quantity, 0, false, null);
         }
+        var ignoresWaste = statics.AttributeId("ignoreMiningWaste") is { } ignoreWaste
+            && (type.Attributes.GetValueOrDefault(ignoreWaste) > 0 || yieldType.Attributes.GetValueOrDefault(ignoreWaste) > 0);
         // the yield is the one function both sources use (MiningYield): a drone rounds down and gets no critical yield, a module does both
         var mined = MiningYield.ComputeMiningResult(
-            new MiningCycle(kind, numbers.YieldM3, unitVolume, asteroid.Quantity, numbers.WasteVolumeMultiplier, numbers.WasteProbability,
+            new MiningCycle(kind, numbers.YieldM3, unitVolume, asteroid.Quantity, numbers.WasteVolumeMultiplier, ignoresWaste ? 0 : numbers.WasteProbability,
                 numbers.CritQuantityMultiplier, numbers.CritProbability, ClampFactor: clampFactor),
             rolls);
         if (kind == MiningSource.Drone && mined.NormalQuantity <= 0)
@@ -498,7 +507,7 @@ private sealed record ShipHoldRule(
         if (remaining == 0 && naturalBelt && moonField is { MoonExtractionId: 0 })
             await spaceItems.ScheduleReplenishmentAsync(connection, transaction, asteroidId,
                 NextBeltReplenishmentMs(nowUnixMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), cancellationToken);
-        Item? burnedCrystal = null;
+        MiningCrystalChange? crystalChange = null;
         if (kind == MiningSource.Module && volatilityRoll is not null && snapshot.ChargeOf(miner) is { Quantity: > 0 } loaded)
         {
             await statics.EnsureTypesAsync([loaded.TypeId], cancellationToken);
@@ -506,20 +515,28 @@ private sealed record ShipHoldRule(
                 && statics.AttributeId("crystalVolatilityChance") is { } chanceId
                 && statics.AttributeId("crystalVolatilityDamage") is { } damageId
                 && await items.LockAndGetAsync(connection, transaction, loaded.Id, cancellationToken) is { Quantity: > 0 } crystal
-                && crystal.LocationId == shipId && crystal.Flag == miner.Flag && crystal.OwnerId == characterId && crystal.TypeId == loaded.TypeId
-                && (await ApplyCrystalVolatilityAsync(connection, transaction, crystal, volatilityRoll(),
-                    crystalType.Attributes.GetValueOrDefault(chanceId), crystalType.Attributes.GetValueOrDefault(damageId), cancellationToken)).Broke)
+                && crystal.LocationId == shipId && crystal.Flag == miner.Flag && crystal.OwnerId == characterId && crystal.TypeId == loaded.TypeId)
             {
-                burnedCrystal = crystal;
+                if (prepareDogma is not null)
+                {
+                    await prepareDogma(snapshot, cancellationToken);
+                }
+                var wear = await ApplyCrystalVolatilityAsync(connection, transaction, crystal, volatilityRoll(),
+                    snapshot.World.Get(crystal.Id, chanceId), crystalType.Attributes.GetValueOrDefault(damageId), cancellationToken);
+                var previous = CrystalDamageState.DamageOf(crystal);
+                if (wear.Broke || wear.Hit && wear.Damage > previous)
+                {
+                    crystalChange = new(crystal, wear.Broke, previous, wear.Damage);
+                }
             }
         }
-        var reason = burnedCrystal is null ? "" : "CRYSTAL_BURNED_OUT";
+        var reason = crystalChange is { BurnedOut: true } ? "CRYSTAL_BURNED_OUT" : "";
         await ledger.RecordAsync(connection, transaction,
             new WorkCycleRecord(minerId, cycleId, true, reason, remaining, delivered, remaining == 0, mined.DepletedQuantity), cancellationToken);
         // the fact of the grant is written with it (the mining ledger and every other reader take it from the bus), so a rolled-back grant announces nothing
         if (mined.TransferredQuantity > 0 || mined.WastedQuantity > 0)
         {
-            var yieldKind = gas ? "gas" : statics.GroupName(type.GroupId).Equals("Ice", StringComparison.OrdinalIgnoreCase) ? "ice" : "ore";
+            var yieldKind = gas ? "gas" : MiningTargets.IsIce(statics, type) ? "ice" : "ore";
             if (moonField is { MoonExtractionId: > 0 }
                 && (moonField.MoonStructureId <= 0 || moonField.MoonId <= 0 || moonField.MoonOwnerCorporationId <= 0))
             {
@@ -534,7 +551,7 @@ private sealed record ShipHoldRule(
         await transaction.CommitAsync(cancellationToken);
         events.Wake();
         return new(true, reason, remaining, delivered, remaining == 0,
-            change is null ? null : new ShipChanged(change.After.Id, shipId, [], [], [change]), mined, yieldTypeId, mined.DepletedQuantity, burnedCrystal);
+            change is null ? null : new ShipChanged(change.After.Id, shipId, [], [], [change]), mined, yieldTypeId, mined.DepletedQuantity, crystalChange);
     }
 
     /// <summary>

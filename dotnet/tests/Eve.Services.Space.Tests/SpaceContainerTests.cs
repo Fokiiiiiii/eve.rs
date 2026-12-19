@@ -694,6 +694,60 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task A_mining_crystal_reports_committed_damage_once_and_uses_the_current_preservation_boost()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig, shipTypeId: Rig.Cockroach);
+        var character = flying.Character.CharacterId;
+        var ship = flying.Character.ShipId;
+        var session = (ulong)flying.Session.SessionId;
+        var system = (int)flying.Session.GetInt("solarsystemid")!.Value;
+        const int stripMiner = 17912, crystalType = 60276, veldspar = 1230, slot = ItemFlags.HiSlot0;
+        await rig.Statics.EnsureTypesAsync([stripMiner, crystalType]);
+        var crystalAttributes = rig.Statics.Type(crystalType)!.Attributes;
+        var chance = crystalAttributes[rig.Statics.AttributeId("crystalVolatilityChance")!.Value];
+        var damage = crystalAttributes[rig.Statics.AttributeId("crystalVolatilityDamage")!.Value];
+        var damageAttribute = rig.Statics.AttributeId("damage")!.Value;
+        long module, crystal;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            module = await rig.Items.CreateAsync(connection, transaction, new NewItem(stripMiner, character, ship, slot, 1, true));
+            crystal = await rig.Items.CreateAsync(connection, transaction, new NewItem(crystalType, character, ship, slot, 1, true));
+            await transaction.CommitAsync();
+        }
+        var (rock, _) = await rig.Ships.CreateAsteroidAsync(veldspar, system, 0, 1_000, [1000, 2000, 3000], [1, 0, 0], 25, rig.SpaceItems);
+        rig.Space.StartModuleForTest(session, module);
+        rig.Containers.VolatilityRoll = () => chance * 0.9;
+        rig.Sim.MeasureAnswer = 100;
+        rig.Space.Buffs.Apply(ship, rig.Statics.BuffCollections[25], -20, rig.Now, 60_000);
+        Events.Of(flying.Session);
+        var cycle = new SimModuleWorkCycle(session, character, ship, system, module, rock.Id, 305, SimDroneCommands.MineRepeatedly,
+            10, 0, 0, 0, 0, 0, 0.5, 0.5, 0.5);
+
+        var protectedResult = await WorkCycleHostTests.SettleAsync(rig, cycle);
+        Assert.True(protectedResult.Accepted, protectedResult.Reason);
+        Assert.Equal(0, CrystalDamageState.DamageOf((await rig.Items.GetAsync(crystal))!));
+        Assert.DoesNotContain(Events.Of(flying.Session), e => e.Name == "OnModuleAttributeChanges");
+
+        rig.Now += 60_001;
+        var expired = cycle with { CycleId = 306 };
+        var unprotectedResult = await WorkCycleHostTests.SettleAsync(rig, expired);
+        Assert.True(unprotectedResult.Accepted, unprotectedResult.Reason);
+        Assert.Equal(damage, CrystalDamageState.DamageOf((await rig.Items.GetAsync(crystal))!));
+        var changed = Assert.Single(Events.Of(flying.Session), e => e.Name == "OnModuleAttributeChanges");
+        var attribute = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(Assert.Single(changed.Args)).Items));
+        Assert.Equal(Py.Tuple(InventoryWire.Id(ship), new PyInt(slot), new PyInt(crystalType)), attribute.Items[2]);
+        Assert.Equal(new PyInt(damageAttribute), attribute.Items[3]);
+        Assert.Equal(new PyReal(damage), attribute.Items[5]);
+        Assert.Equal(new PyReal(0), attribute.Items[6]);
+
+        Assert.Equal(unprotectedResult, await WorkCycleHostTests.SettleAsync(rig, expired));
+        Assert.DoesNotContain(Events.Of(flying.Session), e => e.Name == "OnModuleAttributeChanges");
+        Assert.Equal(damage, CrystalDamageState.DamageOf((await rig.Items.GetAsync(crystal))!));
+    }
+
+    [PgFact]
     public async Task A_mining_crystal_burns_out_with_the_committed_yield_and_unloads_from_client_dogma()
     {
         await using var rig = await Rig.CreateAsync();
@@ -744,6 +798,37 @@ public class SpaceContainerTests
         await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimModuleWorkResult>().Count(result => result.CycleId == 51) == 2);
         Assert.Equal(granted, rig.Sim.Heard.OfType<SimModuleWorkResult>().Last());
         Assert.DoesNotContain(Events.Of(flying.Session), e => e.Name is "OnOreMined" or "OnModuleAttributeChanges");
+    }
+
+    [PgTheory]
+    [InlineData(43699, 1230, false)]
+    [InlineData(10246, 16262, false)]
+    [InlineData(43699, 16262, true)]
+    [InlineData(10246, 1230, true)]
+    public async Task A_drone_harvests_only_a_rock_from_its_mining_family(int droneType, int rockType, bool compatible)
+    {
+        await using var rig = await Rig.CreateAsync();
+        const int endurance = 37135;
+        var flying = await FlyingWithCargoAsync(rig, shipTypeId: endurance);
+        var character = flying.Character.CharacterId;
+        var ship = flying.Character.ShipId;
+        var system = (int)flying.Session.GetInt("solarsystemid")!.Value;
+        var drone = await DroneInSpaceAsync(rig, character, system, droneType);
+        var (rock, _) = await rig.Ships.CreateAsteroidAsync(rockType, system, 0, 20_000,
+            [1000, 2000, 3000], [1, 0, 0], 25, rig.SpaceItems);
+        rig.Sim.MeasureAnswer = 100;
+
+        rig.Sim.Say(new SimDroneWorkCycle((ulong)flying.Session.SessionId, character, ship, system, drone, rock.Id, 307,
+            SimDroneCommands.MineRepeatedly, 1000, 0, 0, 0, 0.5));
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimDroneWorkResult>().Any(r => r.CycleId == 307));
+
+        var result = Assert.Single(rig.Sim.Heard.OfType<SimDroneWorkResult>(), r => r.CycleId == 307);
+        Assert.Equal(compatible, result.Accepted);
+        Assert.Equal(compatible ? "" : "NO_TARGET", result.Reason);
+        Assert.Equal(compatible, result.DeliveredUnits > 0);
+        Assert.Equal(20_000 - result.DeliveredUnits, (await rig.Items.GetAsync(rock.Id))!.Quantity);
+        var cargo = await rig.Items.InContainerAsync(ship);
+        Assert.Equal(result.DeliveredUnits, cargo.Where(item => item.TypeId == rockType).Sum(item => item.Quantity));
     }
 
     [PgTheory]

@@ -14,7 +14,7 @@ public enum MiningSource
 
 /// <summary>
 /// The random draws of one mining cycle, each a uniform value from 0 to 1 that the caller supplies. The yield never draws its own.
-/// <c>Waste</c> is compared as a whole percent, <c>floor(Waste * 100)</c>, as the reference does. The other four are thresholds for
+/// <c>Waste</c> represents a uniform integer from 0 through 100, as in the client. The other four are thresholds for
 /// the randomized rounding (the remainder rounds up when it is greater than the roll) and the critical chance (it fires when the chance
 /// is greater than the roll). A roll the source does not use is still checked for range, and then ignored.
 /// </summary>
@@ -25,7 +25,10 @@ public readonly record struct MiningRolls(double Waste, double NormalRounding, d
     /// draw of their own on the wire, so each reuses its branch's draw, rescaled to a fresh uniform value: a draw below a chance is uniform on [0, chance).
     /// </summary>
     public static MiningRolls ForModule(double wasteRoll, double roundingRoll, double critRoll, double wasteProbability, double critProbability) => new(
-        wasteRoll, roundingRoll, Share(wasteRoll, wasteProbability / 100d), critRoll, Share(critRoll, critProbability));
+        wasteRoll, roundingRoll, Share(wasteRoll, WasteChance(wasteProbability)), critRoll, Share(critRoll, critProbability));
+
+    // Each integer strictly below the percentage contributes one of the 101 equally likely outcomes.
+    internal static double WasteChance(double probability) => Math.Ceiling(Math.Clamp(probability, 0d, 100d)) / 101d;
 
     private static double Share(double roll, double chance) => chance > 0 ? Math.Min(1d, roll / chance) : 0d;
 }
@@ -109,13 +112,12 @@ public static class MiningYield
         var source = cycle.Source;
         var clampFactor = Math.Clamp(cycle.ClampFactor, 0d, 1d);
         var efficiency = Math.Clamp(cycle.Efficiency, 0d, 1d);
-        var wasteProbability = Math.Clamp(cycle.WasteProbability, 0d, 100d);
         var wasteMultiplier = Math.Max(0d, cycle.WasteVolumeMultiplier);
         var critMultiplier = Math.Max(0d, cycle.CritQuantityMultiplier);
         var critProbability = Math.Clamp(cycle.CritProbability, 0d, 1d);
 
         var normalVolume = cycle.Volume * clampFactor;
-        var wastedVolume = normalVolume > 0 && wasteProbability > WastePercent(rolls.Waste)
+        var wastedVolume = normalVolume > 0 && rolls.Waste < MiningRolls.WasteChance(cycle.WasteProbability)
             ? normalVolume * wasteMultiplier * efficiency
             : 0d;
 
@@ -141,9 +143,6 @@ public static class MiningYield
         var whole = Math.Truncate(numeric);
         return source == MiningSource.Module && numeric - whole > roll ? whole + 1d : whole;
     }
-
-    /// <summary>The integer percent the waste roll stands for (the reference clamps the roll below one, so 99 is the top).</summary>
-    private static int WastePercent(double roll) => (int)Math.Floor(Math.Clamp(roll, 0d, 0.999999d) * 100d);
 
     private static long ToQuantity(double whole)
     {

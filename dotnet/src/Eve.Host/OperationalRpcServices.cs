@@ -229,7 +229,6 @@ public sealed partial class InSpaceCompressionMgrRpcService(
         if (result is null ||
             result.SourceItemId != item.Id ||
             result.SourceTypeId != item.TypeId ||
-            result.SourceQuantity != item.Quantity ||
             result.SourceTypeId <= 0 ||
             result.SourceQuantity <= 0 ||
             result.OutputItemId <= 0 ||

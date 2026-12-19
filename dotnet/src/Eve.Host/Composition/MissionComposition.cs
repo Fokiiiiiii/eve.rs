@@ -142,7 +142,7 @@ internal sealed partial class CharacterServicesComposition
 
         var snapshot = await ships.LoadShipAsync(characterId, shipId, cancellationToken);
         if (snapshot is not null && spaceSessions is { } space && characterSessions.Of(characterId) is { } pilot)
-            await space.PrepareStanceDogmaAsync(pilot, snapshot, cancellationToken);
+            await space.PrepareFlownShipDogmaAsync(pilot, snapshot, cancellationToken);
         await dogma.EnsureTypesAsync([modifierTypeId], cancellationToken);
         foreach (var modifier in modifiers)
             await items.DeleteAsync(connection, transaction, modifier.Id, cancellationToken);

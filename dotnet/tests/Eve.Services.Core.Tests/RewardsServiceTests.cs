@@ -19,6 +19,22 @@ public sealed class RewardsServiceTests
         Assert.Equal(MarshalCodec.Encode(expected), MarshalCodec.Encode(result));
     }
 
+    [Fact]
+    public async Task Delayed_rewards_include_the_lp_type_and_omit_empty_groups()
+    {
+        var service = new RewardsService((groups, _) =>
+        {
+            Assert.Equal([8L, 9L], groups);
+            return Task.FromResult<IReadOnlyDictionary<long, long>>(new Dictionary<long, long> { [8] = 400, [9] = 0 });
+        });
+
+        var reply = await service.CallAsync(Call("GetDelayedRewardsByGroupIDs", Py.Tuple(new PyInt(8), new PyInt(9))));
+
+        var expected = new PyDict([new(new PyInt(8),
+            new PyList([Py.KeyVal(("rewardTypeID", new PyInt(1)), ("rewardQuantity", new PyInt(400)))]))]);
+        Assert.Equal(MarshalCodec.Encode(expected), MarshalCodec.Encode(reply));
+    }
+
     [Theory]
     [InlineData("loginCampaignManager", "GetActiveCampaigns", "list")]
     [InlineData("loginCampaignManager", "GetCampaignData", "dict")]

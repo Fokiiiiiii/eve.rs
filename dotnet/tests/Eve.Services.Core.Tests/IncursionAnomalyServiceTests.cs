@@ -63,6 +63,19 @@ public sealed class IncursionAnomalyServiceTests
     }
 
     [Fact]
+    public async Task Map_uses_none_for_a_system_without_a_localized_incursion_name()
+    {
+        var service = NewService("map", [
+            Json("""{"templateNameID":0,"systems":[{"locationID":30000142,"sceneType":4},{"locationID":30000143,"sceneType":3,"templateNameID":987}]}"""),
+        ]);
+
+        var rowset = Assert.IsType<PyObject>(await service.CallAsync(Request("GetSystemsInIncursions").Call));
+        var rows = List(Fields(rowset)["lines"]);
+        Assert.IsType<PyNone>(List(rows[0])[2]);
+        Assert.Equal(987L, Int(List(rows[1])[2]));
+    }
+
+    [Fact]
     public async Task Tale_manager_sends_current_system_incursion_tales_in_client_wire_shape()
     {
         var active = new[]

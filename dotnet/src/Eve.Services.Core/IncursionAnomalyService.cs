@@ -246,7 +246,6 @@ public sealed class IncursionAnomalyService : IService
 
     private static PyValue BuildTaleData(long systemId, JsonObject incursion)
     {
-        var influenceData = incursion["influenceData"] as JsonObject ?? incursion;
         var incursedSystems = ResolveIncursedSystems(incursion);
         var hasChat = incursion["hasChat"] is not JsonValue hasChatValue ||
                       !hasChatValue.TryGetValue<bool>(out var enabled) || enabled;
@@ -264,11 +263,7 @@ public sealed class IncursionAnomalyService : IService
             ("lastUpdated", Py.Number(Number(incursion["lastUpdated"]))),
             ("decayRate", Py.Number(Number(incursion["decayRate"]))),
             ("graceTime", Py.Number(Number(incursion["graceTime"]))),
-            ("influenceData", Py.KeyVal(
-                ("influence", Py.Number(Number(influenceData["influence"]))),
-                ("lastUpdated", Py.Number(Number(influenceData["lastUpdated"]))),
-                ("decayRate", Py.Number(Number(influenceData["decayRate"]))),
-                ("graceTime", Py.Number(Number(influenceData["graceTime"]))))),
+            ("influenceData", BuildInfluenceData(incursion)),
             ("hasFinalEncounter", PyValue.Of(Truthy(incursion["hasFinalEncounter"]))),
             ("effects", PyListFrom(incursion["effects"])),
             ("rewardGroupID", Py.Number(Positive(incursion["rewardGroupID"]))),
@@ -278,7 +273,17 @@ public sealed class IncursionAnomalyService : IService
             ("musicState", Truthy(incursion["musicState"]) ? ToPyValue(incursion["musicState"]) : PyNone.Instance));
     }
 
-    private static void PublishTaleData(ClientSession session, long systemId, IReadOnlyList<JsonObject> incursions)
+    public static PyValue BuildInfluenceData(JsonObject incursion)
+    {
+        var data = incursion["influenceData"] as JsonObject ?? incursion;
+        return Py.KeyVal(
+            ("influence", Py.Number(Number(data["influence"]))),
+            ("lastUpdated", Py.FileTimeLong(Positive(data["lastUpdated"]))),
+            ("decayRate", Py.Number(Number(data["decayRate"]))),
+            ("graceTime", Py.Number(Number(data["graceTime"]))));
+    }
+
+    public static void PublishTaleData(ClientSession session, long systemId, IReadOnlyList<JsonObject> incursions)
     {
         if (systemId <= 0)
             return;
@@ -338,7 +343,7 @@ public sealed class IncursionAnomalyService : IService
         }
 
         return systemId > 0
-            ? new PyList([Py.Number(systemId), Py.Number(sceneType), Py.Number(templateNameId)])
+            ? new PyList([Py.Number(systemId), Py.Number(sceneType), templateNameId > 0 ? Py.Number(templateNameId) : PyNone.Instance])
             : null;
     }
 

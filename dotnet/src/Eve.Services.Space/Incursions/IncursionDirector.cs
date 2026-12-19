@@ -29,8 +29,11 @@ public sealed class IncursionDirector
     /// <summary>When a band has no free constellation to spawn in, it tries again after this long.</summary>
     public static readonly TimeSpan NoConstellationRetry = TimeSpan.FromHours(1);
 
-    /// <summary>The site origins are drawn within this distance of the system's origin, in metres.</summary>
+    /// <summary>Random displacement around an encounter's placement, in metres.</summary>
     private const double SiteSpread = 50_000;
+    private const double SiteClearance = 1_000_000_000;
+    private const double SiteSeparation = 10_000_000;
+    private const decimal IncursionBountyMultiplier = 0.5m;
 
     private const string MigrationText = """
         CREATE TABLE incursions (
@@ -84,6 +87,7 @@ public sealed class IncursionDirector
     private readonly DungeonWaveDirector _sites;
     private readonly string _schema;
     private readonly Func<double> _random;
+    private readonly Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlyList<int>, CancellationToken, Task<IReadOnlyDictionary<int, double>>> _celestialEdges;
 
     /// <summary>The constellations of each band (the ones with a system of that band), each with its systems, in id order.</summary>
     private readonly Dictionary<IncursionBand, List<int>> _constellationsOfBand = [];
@@ -93,15 +97,20 @@ public sealed class IncursionDirector
     private readonly SolarSystemCatalog _systems;
     private readonly HashSet<int> _eligibleConstellations = [];
 
+    public Func<IReadOnlyList<int>, long?, CancellationToken, Task>? NotifyChangedAsync { get; set; }
+
     public IncursionDirector(
         NpgsqlDataSource source, ContentRuntime content, DurableScheduler scheduler, DungeonWaveDirector sites, EventBus bus, SolarSystemCatalog systems,
-        StargateGraph stargates, string schema, Func<double>? random = null)
+        StargateGraph stargates, string schema,
+        Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlyList<int>, CancellationToken, Task<IReadOnlyDictionary<int, double>>> celestialEdges,
+        Func<double>? random = null)
     {
         ArgumentNullException.ThrowIfNull(systems);
         ArgumentNullException.ThrowIfNull(stargates);
         (_source, _content, _scheduler, _sites, _bus, _stargates) = (source, content, scheduler, sites, bus, stargates);
         _schema = Sql.CheckSchema(schema);
         _systems = systems;
+        _celestialEdges = celestialEdges;
         _random = random ?? Random.Shared.NextDouble;
         foreach (SolarSystemInfo system in systems.Systems.OrderBy(s => s.Id))
         {
@@ -147,7 +156,7 @@ public sealed class IncursionDirector
                     AND (ended_ms IS NULL OR ended_ms > $3))
             """), cancellationToken, system.ConstellationId, systemId, occurredAtMs);
         // The bounty penalty is fixed in all active phases (EveJS incursionSystemEffectContract.js).
-        return active is true ? 0.5m : 1m;
+        return active is true ? IncursionBountyMultiplier : 1m;
     }
 
     /// <summary>Creates the director's tables in the schema (the space schema of the host). Applied once; a second start changes nothing.</summary>
@@ -155,7 +164,7 @@ public sealed class IncursionDirector
         Eve.Data.Migrations.ApplyAsync(source, schema, [new Eve.Data.Migration("001_incursions", MigrationText), new Eve.Data.Migration("002_incursion_roles", RolesText)], cancellationToken);
 
     /// <summary>
-    /// Registers the jobs, and fills each band that has never had an incursion to its capacity. Call it before the scheduler starts.
+    /// Registers the jobs and seeds slots with neither an active incursion nor a scheduled replacement. Call it before the scheduler starts.
     /// </summary>
     public async Task AttachAsync()
     {
@@ -163,39 +172,55 @@ public sealed class IncursionDirector
         _scheduler.Register(PhaseJob, (context, token) => PhaseAsync(context, token));
         _scheduler.Register(SitesJob, (context, token) => SitesAsync(context, token));
         _bus.Subscribe(CompletedSubscriber, ["content." + DungeonWaveDirector.Kind + ".completed"], (context, token) => OnSiteCompletedAsync(context, token));
+        var replacements = (await _scheduler.ListAsync(SpawnJob, limit: int.MaxValue))
+            .Where(job => job.State is "pending" or "running")
+            .ToLookup(job => JsonSerializer.Deserialize<SpawnDue>(job.PayloadJson, JsonSerializerOptions.Web)?.Band);
         await using var connection = await _source.OpenConnectionAsync();
         foreach (IncursionBand band in Enum.GetValues<IncursionBand>())
         {
-            // a band that has had an incursion keeps its respawn timers across a restart: only a band never used is filled
-            if ((long)(await Sql.ScalarAsync(connection, null, Q("SELECT count(*) FROM {schema}.incursions WHERE band = $1"), CancellationToken.None, IncursionRules.NameOf(band)))! > 0)
+            var bandName = IncursionRules.NameOf(band);
+            var active = (long)(await Sql.ScalarAsync(connection, null,
+                Q("SELECT count(*) FROM {schema}.incursions WHERE band = $1 AND ended_ms IS NULL"), CancellationToken.None, bandName))!;
+            var scheduled = replacements[bandName].Select(job => job.Key).ToHashSet(StringComparer.Ordinal);
+            var missing = IncursionRules.Capacity(band) - active - scheduled.Count;
+            for (var slot = 0; missing > 0; slot++)
             {
-                continue;
-            }
-            for (var slot = 0; slot < IncursionRules.Capacity(band); slot++)
-            {
+                var key = $"fill:{bandName}:{slot}";
+                if (!scheduled.Add(key))
+                    continue;
                 await _scheduler.ScheduleAsync(new JobSpec(SpawnJob, _scheduler.Now)
                 {
-                    Key = $"fill:{IncursionRules.NameOf(band)}:{slot}",
-                    Payload = new SpawnDue(IncursionRules.NameOf(band)),
+                    Key = key,
+                    Payload = new SpawnDue(bandName),
                     OnDuplicate = OnDuplicate.Keep,
                 });
+                missing--;
             }
         }
     }
 
     /// <summary>The incursions that are not gone, as the map reads them (the report row of the client, see <c>BuildIncursionReport</c>).</summary>
-    public async Task<IReadOnlyList<JsonObject>> ReadActiveAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<JsonObject>> ReadActiveAsync(CancellationToken cancellationToken = default) =>
+        ReadActiveAsync(null, cancellationToken);
+
+    public async Task<IReadOnlyList<JsonObject>> ReadActiveAsync(int? systemId, CancellationToken cancellationToken)
     {
+        if (systemId is { } requestedSystem &&
+            (_systems.Get(requestedSystem) is not { } info || !_eligibleConstellations.Contains(info.ConstellationId)))
+            return [];
+
         var rows = new List<JsonObject>();
         var finalEncounters = new List<(long Instance, JsonObject Report)>();
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using (var command = Sql.Command(connection, null, Q("""
             SELECT i.id, i.staging_system_id, i.systems, i.phase, i.influence, i.reward_group_id, i.started_ms,
-                   i.hq_system_id, i.vanguard_systems, i.assault_systems, mothership.instance_id
+                   i.hq_system_id, i.vanguard_systems, i.assault_systems, mothership.instance_id,
+                   (SELECT MAX(s.completed_ms) FROM {schema}.incursion_sites s
+                       WHERE s.incursion_id = i.id AND s.role <> 'mothership')
             FROM {schema}.incursions i
             LEFT JOIN {schema}.incursion_sites mothership ON mothership.incursion_id = i.id AND mothership.site_index = $1
-            WHERE i.ended_ms IS NULL ORDER BY i.id
-            """), MothershipIndex))
+            WHERE i.ended_ms IS NULL AND ($2::integer IS NULL OR $2 = ANY(i.systems)) ORDER BY i.id
+            """), MothershipIndex, (object?)systemId ?? DBNull.Value))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
@@ -203,7 +228,7 @@ public sealed class IncursionDirector
                 var staging = reader.GetInt32(1);
                 var systems = reader.GetFieldValue<int[]>(2);
                 var phase = IncursionRules.PhaseNamed(reader.GetString(3)) ?? IncursionPhase.Mobilized;
-                var startedMs = reader.GetInt64(6);
+                var updatedMs = reader.IsDBNull(11) ? reader.GetInt64(6) : reader.GetInt64(11);
                 var systemRows = new JsonArray(SystemRow(staging, IncursionRules.StagingSceneType));
                 if (!reader.IsDBNull(7))
                 {
@@ -226,12 +251,18 @@ public sealed class IncursionDirector
                     ["stagingSolarSystemID"] = (long)staging,
                     ["aggressorFactionID"] = IncursionRules.AggressorFactionId,
                     ["state"] = (long)IncursionRules.StateOf(phase),
-                    ["influence"] = reader.GetDouble(4),
-                    ["lastUpdated"] = (startedMs + 11_644_473_600_000L) * 10_000L,
+                    ["influence"] = PlayerInfluence(reader.GetDouble(4)),
+                    ["lastUpdated"] = (updatedMs + 11_644_473_600_000L) * 10_000L,
                     ["decayRate"] = 0d,
                     ["graceTime"] = 0d,
                     ["hasFinalEncounter"] = false,
-                    ["effects"] = new JsonArray(),
+                    ["effects"] = new JsonArray(new JsonObject
+                    {
+                        ["name"] = "effectIcon_tax",
+                        ["texturePath"] = "res:/UI/Texture/classes/InfluenceBar/effectTax.png",
+                        ["hint"] = "UI/Incursion/HUD/SystemEffectTaxHint",
+                        ["isScalable"] = false,
+                    }),
                     ["rewardGroupID"] = reader.GetInt64(5),
                     ["incursedSystems"] = new JsonArray(systems.Select(system => (JsonNode)JsonValue.Create((long)system)!).ToArray()),
                     ["systems"] = systemRows,
@@ -263,6 +294,9 @@ public sealed class IncursionDirector
         ["sceneType"] = (long)sceneType,
         ["templateNameID"] = 0L,
     };
+
+    private static double PlayerInfluence(double enemyInfluence) =>
+        Math.Clamp(IncursionRules.FullInfluence - enemyInfluence, 0d, IncursionRules.FullInfluence);
 
     /// <summary>The loyalty points pending on each of the reward groups that a live incursion uses (<c>rewardMgr.GetDelayedRewardsByGroupIDs</c>).</summary>
     public async Task<IReadOnlyDictionary<long, long>> PendingLoyaltyPointsAsync(IReadOnlyList<long> rewardGroupIds, CancellationToken cancellationToken = default)
@@ -313,11 +347,7 @@ public sealed class IncursionDirector
         var free = (_constellationsOfBand.TryGetValue(band, out var candidates) ? candidates : new List<int>()).Where(c => !busy.Contains(c)).ToList();
         if (free.Count == 0)
         {
-            await context.ScheduleAsync(new JobSpec(SpawnJob, context.NowMs + (long)NoConstellationRetry.TotalMilliseconds)
-            {
-                Key = $"retry:{due.Band}:{context.NowMs}",
-                Payload = due,
-            }, cancellationToken);
+            context.RunAgainAt(context.NowMs + (long)NoConstellationRetry.TotalMilliseconds);
             return;
         }
         int constellation = free[Pick(free.Count)];
@@ -330,11 +360,7 @@ public sealed class IncursionDirector
         if (members.Any(s => !jumps.ContainsKey(s.Id)))
         {
             // a system the gates do not reach from the staging one: the layout cannot be made now, the band tries again later
-            await context.ScheduleAsync(new JobSpec(SpawnJob, context.NowMs + (long)NoConstellationRetry.TotalMilliseconds)
-            {
-                Key = $"retry:{due.Band}:{context.NowMs}",
-                Payload = due,
-            }, cancellationToken);
+            context.RunAgainAt(context.NowMs + (long)NoConstellationRetry.TotalMilliseconds);
             return;
         }
         var (headquarters, vanguards, assaults) = IncursionRules.LayoutOf(members.Where(s => s.Id != staging)
@@ -349,6 +375,7 @@ public sealed class IncursionDirector
             headquarters, vanguards.ToArray(), assaults.ToArray()))!;
         await context.ScheduleAsync(PhaseSpec(id, IncursionPhase.Established, nowMs + (long)IncursionRules.EstablishedLength.TotalMilliseconds), cancellationToken);
         await context.ScheduleAsync(new JobSpec(SitesJob, nowMs) { Key = $"sites:{id}", Payload = new IncursionRef(id) }, cancellationToken);
+        context.AfterCommit(token => OnChangedAsync(systems, null, token));
     }
 
     private async Task PhaseAsync(JobContext context, CancellationToken cancellationToken)
@@ -359,14 +386,16 @@ public sealed class IncursionDirector
             return;
         }
         await using var command = Sql.Command(context.Connection, context.Transaction,
-            Q("SELECT phase, band FROM {schema}.incursions WHERE id = $1 FOR UPDATE"), due.IncursionId);
+            Q("SELECT phase, band, systems FROM {schema}.incursions WHERE id = $1 FOR UPDATE"), due.IncursionId);
         string? phase = null;
         string band = "";
+        int[] systems = [];
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             if (await reader.ReadAsync(cancellationToken))
             {
                 (phase, band) = (reader.GetString(0), reader.GetString(1));
+                systems = reader.GetFieldValue<int[]>(2);
             }
         }
 
@@ -379,6 +408,7 @@ public sealed class IncursionDirector
         if (from == IncursionPhase.Withdrawing)
         {
             await EndAsync(context.Connection, context.Transaction, due.IncursionId, band, "withdrawn", nowMs, cancellationToken);
+            context.AfterCommit(token => OnChangedAsync(systems, due.IncursionId, token));
             return;
         }
         var next = from == IncursionPhase.Established ? IncursionPhase.Mobilized : IncursionPhase.Withdrawing;
@@ -399,13 +429,13 @@ public sealed class IncursionDirector
     {
         IncursionRef due = context.Payload<IncursionRef>()!;
         int staging, headquarters;
-        int[] vanguards, assaults;
+        int[] vanguards, assaults, systems;
         string phase, band;
         long startedMs;
         double influence;
         // Site jobs for the same incursion must not make placement decisions concurrently.
         await using (var command = Sql.Command(context.Connection, context.Transaction,
-            Q("SELECT staging_system_id, hq_system_id, vanguard_systems, assault_systems, phase, band, started_ms, influence FROM {schema}.incursions WHERE id = $1 FOR NO KEY UPDATE"), due.IncursionId))
+            Q("SELECT staging_system_id, hq_system_id, vanguard_systems, assault_systems, phase, band, started_ms, influence, systems FROM {schema}.incursions WHERE id = $1 FOR NO KEY UPDATE"), due.IncursionId))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             if (!await reader.ReadAsync(cancellationToken))
@@ -415,6 +445,7 @@ public sealed class IncursionDirector
             (staging, headquarters) = (reader.GetInt32(0), reader.GetInt32(1));
             (vanguards, assaults) = (reader.GetFieldValue<int[]>(2), reader.GetFieldValue<int[]>(3));
             (phase, band, startedMs, influence) = (reader.GetString(4), reader.GetString(5), reader.GetInt64(6), reader.GetDouble(7));
+            systems = reader.GetFieldValue<int[]>(8);
         }
         if (phase == IncursionRules.NameOf(IncursionPhase.Ended))
         {
@@ -444,14 +475,14 @@ public sealed class IncursionDirector
         {
             planned.Add((AssaultIndex + index, IncursionSiteRole.Assault, assaults[index], IncursionRules.AssaultDungeonIds));
         }
-        foreach (var (index, role, system, dungeons) in planned)
+        // A recorded slot is one encounter for this incursion. Content deduplicates only active instances.
+        var missing = planned.Where(site => !made.Contains(site.Index)).ToArray();
+        var celestialEdges = missing.Length == 0 ? null : await _celestialEdges(context.Connection, context.Transaction,
+            missing.Select(site => site.System).Distinct().ToArray(), cancellationToken);
+        foreach (var (index, role, system, dungeons) in missing)
         {
-            // A recorded slot is one encounter for this incursion. Content deduplicates only active instances.
-            if (made.Contains(index))
-            {
-                continue;
-            }
-            var (dungeon, origin) = (dungeons[Pick(dungeons.Count)], RandomOrigin());
+            var dungeon = dungeons[Pick(dungeons.Count)];
+            var origin = SiteOrigin(celestialEdges![system], role == IncursionSiteRole.Staging ? index : 0);
             var start = await _sites.StartForSystemAsync(system, origin, dungeon, $"incursion:{due.IncursionId}:site:{index}", IncursionRules.MaximumLifetime,
                 context.Connection, context.Transaction, cancellationToken);
             if (start.InstanceId is not { } instance)
@@ -478,19 +509,21 @@ public sealed class IncursionDirector
             return;
         }
         var mothershipDungeon = IncursionRules.MothershipDungeonId(IncursionRules.BandNamed(band)!.Value);
-        var mothership = await _sites.StartForSystemAsync(headquarters, RandomOrigin(), mothershipDungeon, $"incursion:{due.IncursionId}:mothership",
+        var finalEdges = await _celestialEdges(context.Connection, context.Transaction, [headquarters], cancellationToken);
+        var mothershipOrigin = SiteOrigin(finalEdges[headquarters], 1);
+        var mothership = await _sites.StartForSystemAsync(headquarters, mothershipOrigin, mothershipDungeon, $"incursion:{due.IncursionId}:mothership",
             IncursionRules.MaximumLifetime, context.Connection, context.Transaction, cancellationToken);
         if (mothership.InstanceId is not { } mothershipInstance)
         {
             throw new InvalidOperationException($"incursion {due.IncursionId} mothership: {mothership.Refusal}");
         }
-        var mothershipOrigin = RandomOrigin();
         await Sql.ExecuteAsync(context.Connection, context.Transaction,
             Q("""
             INSERT INTO {schema}.incursion_sites (incursion_id, site_index, dungeon_id, origin_x, origin_y, origin_z, instance_id, role, solar_system_id)
             VALUES ($1, $2, $3, $4, $5, $6, $7, 'mothership', $8) ON CONFLICT (incursion_id, site_index) DO NOTHING
             """),
             cancellationToken, due.IncursionId, MothershipIndex, mothershipDungeon, mothershipOrigin[0], mothershipOrigin[1], mothershipOrigin[2], mothershipInstance, headquarters);
+        context.AfterCommit(token => OnChangedAsync(systems, null, token));
     }
 
     private async Task<bool> HeadquartersDoneAsync(JobContext context, long incursionId, CancellationToken cancellationToken) =>
@@ -521,7 +554,8 @@ public sealed class IncursionDirector
         }
         string band;
         string phase;
-        await using (var command = Sql.Command(context.Connection, context.Transaction, Q("SELECT band, phase FROM {schema}.incursions WHERE id = $1 FOR UPDATE"), incursionId))
+        int[] systems;
+        await using (var command = Sql.Command(context.Connection, context.Transaction, Q("SELECT band, phase, systems FROM {schema}.incursions WHERE id = $1 FOR UPDATE"), incursionId))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             if (!await reader.ReadAsync(cancellationToken))
@@ -529,6 +563,7 @@ public sealed class IncursionDirector
                 return;
             }
             (band, phase) = (reader.GetString(0), reader.GetString(1));
+            systems = reader.GetFieldValue<int[]>(2);
         }
         if (phase == IncursionRules.NameOf(IncursionPhase.Ended))
         {
@@ -536,7 +571,23 @@ public sealed class IncursionDirector
         }
         if (role == IncursionRules.NameOf(IncursionSiteRole.Mothership))
         {
+            // Final encounters created before the boss wave was added can still finish their escort wave.
+            var site = await _content.GetAsync(instanceId, cancellationToken);
+            var dungeon = site?.Data<DungeonInstanceData>();
+            if (dungeon is null || IncursionRules.MothershipProfile(dungeon.DungeonID) is not { } boss)
+            {
+                throw new InvalidOperationException($"incursion {incursionId} has no mothership definition for instance {instanceId}");
+            }
+            if (!dungeon.Waves.Any(wave => wave.SpawnQuery == boss))
+            {
+                await Sql.ExecuteAsync(context.Connection, context.Transaction,
+                    Q("DELETE FROM {schema}.incursion_sites WHERE instance_id = $1"), cancellationToken, instanceId);
+                await _scheduler.ScheduleAsync(context.Connection, context.Transaction,
+                    new JobSpec(SitesJob, _scheduler.Now) { Key = $"mothership:{incursionId}", Payload = new IncursionRef(incursionId) }, cancellationToken);
+                return;
+            }
             await EndAsync(context.Connection, context.Transaction, incursionId, band, "mothership_defeated", _scheduler.Now, cancellationToken);
+            context.AfterCommit(token => OnChangedAsync(systems, incursionId, token));
             return;
         }
         long total = (long)(await Sql.ScalarAsync(context.Connection, context.Transaction,
@@ -548,7 +599,11 @@ public sealed class IncursionDirector
         // the sites job looks at the influence again: the mothership starts when it is gone and the headquarters site is done
         await _scheduler.ScheduleAsync(context.Connection, context.Transaction,
             new JobSpec(SitesJob, _scheduler.Now) { Key = $"sites:{incursionId}:done:{instanceId}", Payload = new IncursionRef(incursionId) }, cancellationToken);
+        context.AfterCommit(token => OnChangedAsync(systems, null, token));
     }
+
+    private Task OnChangedAsync(IReadOnlyList<int> systems, long? endedTale, CancellationToken cancellationToken) =>
+        NotifyChangedAsync?.Invoke(systems, endedTale, cancellationToken) ?? Task.CompletedTask;
 
     private async Task EndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long incursionId, string band, string reason, long nowMs, CancellationToken cancellationToken)
     {
@@ -580,7 +635,8 @@ public sealed class IncursionDirector
 
     private int Pick(int count) => Math.Min(count - 1, (int)Math.Floor(_random() * count));
 
-    private double[] RandomOrigin() => [Offset(), Offset(), Offset()];
+    private double[] SiteOrigin(double celestialEdge, int slot) =>
+        [Offset(), celestialEdge + SiteClearance + slot * SiteSeparation + Offset(), Offset()];
 
     private double Offset() => (_random() * 2 - 1) * SiteSpread;
 

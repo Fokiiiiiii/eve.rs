@@ -43,6 +43,20 @@ public sealed class WavePlannerTests
         Assert.Equal((WaveTrigger.OnLoad, 8, "owner data"), (wave.Trigger, wave.Amount, wave.TriggerSource));
     }
 
+    [Theory]
+    [InlineData(5158, "parity_incursion_sansha_2192_the_kundalini_manifest")]
+    [InlineData(5201, "parity_incursion_sansha_3071_uroborus")]
+    public void An_incursion_final_encounter_requires_its_own_mothership(long dungeonId, string bossProfile)
+    {
+        var plan = WavePlanner.Plan(Official(dungeonId), Rules).Plan!;
+
+        Assert.Collection(plan.Waves,
+            escorts => Assert.Equal((WaveTrigger.OnLoad, 8, "sanshas_deadspace_pve"),
+                (escorts.Trigger, escorts.Amount, escorts.SpawnQuery)),
+            boss => Assert.Equal((WaveTrigger.WaveCleared, 1, bossProfile),
+                (boss.Trigger, boss.Amount, boss.SpawnQuery)));
+    }
+
     [Fact]
     public void A_wave_that_needs_a_room_trigger_the_runtime_does_not_have_refuses_the_dungeon_with_the_trigger_named()
     {

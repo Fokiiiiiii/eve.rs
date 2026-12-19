@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Eve.Dungeons.Incursions;
 
 namespace Eve.Dungeons;
 
@@ -182,6 +183,10 @@ public static class WavePlanner
                 return Refuse(dungeon.DungeonID, "the first wave waits for a wave before it, and there is none");
             }
             planned.Add(new PlannedWave(index, trigger, delay, wave.SpawnQuery!, wave.Amount!.Value, source));
+        }
+        if (IncursionRules.MothershipProfile(dungeon.DungeonID) is { } mothership)
+        {
+            planned.Add(new PlannedWave(planned.Count + 1, WaveTrigger.WaveCleared, 0, mothership, 1, "incursion final encounter"));
         }
         return new WavePlanAnswer(new WavePlan(dungeon.DungeonID, planned), null);
     }

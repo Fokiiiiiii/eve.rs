@@ -698,9 +698,13 @@ internal sealed partial class CharacterServicesComposition
             await Eve.Services.Space.Incursions.IncursionDirector.MigrateAsync(source, spaceSchema);
             stargateGraph = await Eve.Universe.StargateGraph.LoadAsync(sde);
             var incursions = new Eve.Services.Space.Incursions.IncursionDirector(source, foundations.Content, foundations.Scheduler, dungeonWaves, foundations.Events, solarSystems,
-                stargateGraph, spaceSchema);
+                stargateGraph, spaceSchema, ReadIncursionCelestialEdgesAsync);
             await incursions.AttachAsync();
             incursionDirector = incursions;
+            var incursionNotices = new IncursionNotices(characterSessions, incursions.ReadActiveAsync,
+                message => Console.Error.WriteLine($"eve-host: {message}"));
+            characterEntryHooks.Add(incursionNotices);
+            incursions.NotifyChangedAsync = incursionNotices.OnChangedAsync;
             spaceSessions.ReadIncursionBountyMultiplierAsync = incursions.BountyMultiplierAsync;
             if (cosmicSites is { } sitesOfWaves)
             {

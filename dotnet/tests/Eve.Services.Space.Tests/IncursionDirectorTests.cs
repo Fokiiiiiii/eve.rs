@@ -27,13 +27,15 @@ public sealed class IncursionDirectorTests
     private static readonly TimeSpan Mobilized = TimeSpan.FromHours(48);
     private static readonly TimeSpan Established = TimeSpan.FromDays(1);
     private static readonly TimeSpan Withdrawing = TimeSpan.FromHours(24);
+    private const double CelestialEdge = 10_000_000_000;
 
     [PgFact]
     public async Task Bounty_penalty_applies_to_systems_inside_the_incursion_at_kill_time()
     {
         await using var rig = await IncursionRig.CreateAsync();
         await rig.RunDueAsync();
-        var systems = (await rig.ReadActiveAsync()).SelectMany(row => row["incursedSystems"]!.AsArray())
+        var reports = await rig.ReadActiveAsync();
+        var systems = reports.SelectMany(row => row["incursedSystems"]!.AsArray())
             .Select(system => (int)system!.GetValue<long>()).ToHashSet();
         var affected = systems.First();
         var unaffected = rig.Systems.Systems.First(system => !systems.Contains(system.Id)).Id;
@@ -42,6 +44,14 @@ public sealed class IncursionDirectorTests
         Assert.Equal(1m, await rig.Director.BountyMultiplierAsync(affected, Start - 1, null, CancellationToken.None));
         Assert.Equal(0.5m, await rig.Director.BountyMultiplierAsync(affected, Start, null, CancellationToken.None));
         Assert.Equal(1m, await rig.Director.BountyMultiplierAsync(unaffected, Start, null, CancellationToken.None));
+        Assert.All(reports, report =>
+        {
+            var effect = Assert.Single(report["effects"]!.AsArray())!.AsObject();
+            Assert.Equal("effectIcon_tax", effect["name"]!.GetValue<string>());
+            Assert.Equal("res:/UI/Texture/classes/InfluenceBar/effectTax.png", effect["texturePath"]!.GetValue<string>());
+            Assert.Equal("UI/Incursion/HUD/SystemEffectTaxHint", effect["hint"]!.GetValue<string>());
+            Assert.False(effect["isScalable"]!.GetValue<bool>());
+        });
 
         rig.Advance(Mobilized + Established + Withdrawing);
         await rig.RunDueAsync();
@@ -67,7 +77,7 @@ public sealed class IncursionDirectorTests
         Assert.All(rows, row =>
         {
             Assert.Equal((long)IncursionRules.StateEstablished, row["state"]!.GetValue<long>());
-            Assert.Equal(1.0, row["influence"]!.GetValue<double>());
+            Assert.Equal(0.0, row["influence"]!.GetValue<double>());
             Assert.Equal(IncursionRules.StagingRewardGroupId, row["rewardGroupID"]!.GetValue<long>());
             var band = rig.BandOf(row);
             Assert.All(row["incursedSystems"]!.AsArray(), system =>
@@ -78,10 +88,57 @@ public sealed class IncursionDirectorTests
         Assert.Equal(ExpectedSites(rows), sites.Count);
         Assert.All(sites, site => Assert.Equal(DungeonWaveDirector.NoPilotOwner, site.Owner));
         Assert.All(sites, site => Assert.Contains(site.Definition.Replace("dungeon.", ""), AllSiteTemplates().Select(id => id.ToString())));
+        var catalog = DungeonCatalog.LoadEmbedded();
+        Assert.All(sites, site =>
+        {
+            var data = site.Data<DungeonInstanceData>()!;
+            var dungeon = Assert.IsType<DungeonFound>(catalog.GetDungeon(data.DungeonID)).Dungeon;
+            var layout = DungeonRoomLayout.Build(dungeon, data.Origin, rig.Waves.GateRadii);
+            Assert.All(layout.Rooms, room => Assert.True(room.Anchor[1] > CelestialEdge));
+            Assert.All(layout.Gates, gate => Assert.True(gate.Position[1] - gate.Radius > CelestialEdge));
+        });
 
         Assert.Equal(sites.Count, rig.Spawner.Batches.Count);
 
         Assert.Contains(rig.Spawner.Batches, batch => batch.Query == "Sansha PVE Deadspace Hostiles");
+    }
+
+    [PgFact]
+    public async Task Concurrent_failed_spawn_slots_keep_separate_retries_across_restart()
+    {
+        await using var rig = await IncursionRig.CreateAsync(isolateNullSystem: true);
+        await rig.RunDueAsync();
+        Assert.Single(await rig.ReadActiveAsync(), row => rig.BandOf(row) == IncursionBand.NullSec);
+
+        rig.RandomUnit = 0;
+        rig.Advance(IncursionDirector.NoConstellationRetry);
+        await rig.RestartAsync();
+        await rig.RunDueAsync();
+        Assert.Equal(2, (await rig.ReadActiveAsync()).Count(row => rig.BandOf(row) == IncursionBand.NullSec));
+
+        rig.RandomUnit = 0.99;
+        rig.Advance(IncursionDirector.NoConstellationRetry);
+        await rig.RunDueAsync();
+        Assert.Equal(3, (await rig.ReadActiveAsync()).Count(row => rig.BandOf(row) == IncursionBand.NullSec));
+    }
+
+    [PgFact]
+    public async Task Restart_fills_a_slot_whose_retry_was_lost_without_moving_the_remaining_retry()
+    {
+        await using var rig = await IncursionRig.CreateAsync(isolateNullSystem: true);
+        await rig.RunDueAsync();
+        var waiting = await rig.Scheduler.ListAsync(IncursionDirector.SpawnJob, "pending");
+        Assert.Equal(2, waiting.Count);
+        Assert.True(await rig.Scheduler.CancelAsync(IncursionDirector.SpawnJob, waiting[0].Key!));
+
+        rig.RandomUnit = 0;
+        await rig.RestartAsync();
+        await rig.RunDueAsync();
+
+        Assert.Equal(2, (await rig.ReadActiveAsync()).Count(row => rig.BandOf(row) == IncursionBand.NullSec));
+        var retry = Assert.Single(await rig.Scheduler.ListAsync(IncursionDirector.SpawnJob, "pending"));
+        Assert.Equal(waiting[1].Id, retry.Id);
+        Assert.Equal(waiting[1].RunAtMs, retry.RunAtMs);
     }
 
     [PgFact]
@@ -260,7 +317,7 @@ public sealed class IncursionDirectorTests
         IncursionRules.StagingDungeonIds.Concat(IncursionRules.VanguardDungeonIds).Concat(IncursionRules.AssaultDungeonIds).Concat(IncursionRules.HeadquartersDungeonIds);
 
     [PgFact]
-    public async Task Completing_a_site_lowers_the_influence_by_its_share_and_a_site_is_counted_once()
+    public async Task Completing_a_site_raises_reported_player_influence_once()
     {
         await using var rig = await IncursionRig.CreateAsync();
         await rig.RunDueAsync();
@@ -274,8 +331,13 @@ public sealed class IncursionDirectorTests
         await rig.CompleteAsync(staging);
         await rig.CompleteAsync(staging);
         var after = (await rig.ReadActiveAsync()).Single(r => r["taleID"]!.GetValue<long>() == tale);
-        Assert.Equal(1.0 - 1.0 / total, after["influence"]!.GetValue<double>(), 9);
+        Assert.Equal(1.0 / total, after["influence"]!.GetValue<double>(), 9);
         Assert.Equal((long)IncursionRules.StateEstablished, after["state"]!.GetValue<long>());
+
+        foreach (var site in sites.Where(site => site.Instance != staging).Take(total / 2 - 1))
+            await rig.CompleteAsync(site.Instance);
+        var halfway = (await rig.ReadActiveAsync()).Single(r => r["taleID"]!.GetValue<long>() == tale);
+        Assert.Equal((double)(total / 2) / total, halfway["influence"]!.GetValue<double>(), 9);
     }
 
     [PgFact]
@@ -342,7 +404,13 @@ public sealed class IncursionDirectorTests
         }
         var mothership = (await rig.SitesOfAsync(tale)).Single(site => site.Role == "mothership");
         Assert.Equal(headquarters.System, mothership.System);
-        Assert.Equal(0.0, (await rig.ReadActiveAsync()).Single(r => r["taleID"]!.GetValue<long>() == tale)["influence"]!.GetValue<double>());
+        Assert.Equal(1.0, (await rig.ReadActiveAsync()).Single(r => r["taleID"]!.GetValue<long>() == tale)["influence"]!.GetValue<double>());
+
+        var escortObjective = Assert.Single(await rig.Content.ObjectivesOfAsync(mothership.Instance), objective => objective.State == "active");
+        await rig.ProgressAsync(mothership.Instance, escortObjective.Id, escortObjective.Target);
+        Assert.Null(await rig.EndReasonAsync(tale));
+        var mothershipObjective = Assert.Single(await rig.Content.ObjectivesOfAsync(mothership.Instance), objective => objective.State == "active");
+        Assert.Equal(1d, mothershipObjective.Target);
 
         await rig.CompleteAsync(mothership.Instance);
         Assert.DoesNotContain(await rig.ReadActiveAsync(), r => r["taleID"]!.GetValue<long>() == tale);
@@ -451,10 +519,11 @@ public sealed class IncursionDirectorTests
     ]);
 
     /// <summary>A synthetic gate chain through every system of the universe, in id order: each system is some jumps from every other.</summary>
-    private static StargateGraph Stargates(SolarSystemCatalog systems)
+    private static StargateGraph Stargates(SolarSystemCatalog systems, bool isolateNullSystem)
     {
         var ids = systems.Systems.Select(s => s.Id).OrderBy(id => id).ToList();
-        return new StargateGraph(ids.Zip(ids.Skip(1), (a, b) => (a, b)));
+        return new StargateGraph(ids.Zip(ids.Skip(1), (a, b) => (a, b))
+            .Where(edge => !isolateNullSystem || (edge.a != 3025 && edge.b != 3025)));
     }
 
     /// <summary>The incursion runtime over its own schemas, the director attached, a clock the test moves; a restart makes new runtime objects over the same records.</summary>
@@ -462,15 +531,16 @@ public sealed class IncursionDirectorTests
     {
         private readonly NpgsqlDataSource _source;
         private readonly string[] _schemas;
-        private readonly double _unit;
+        private readonly bool _isolateNullSystem;
         private readonly Random _random = new(7);
         private long _now = Start;
 
-        private IncursionRig(NpgsqlDataSource source, string[] schemas, double unit)
+        private IncursionRig(NpgsqlDataSource source, string[] schemas, double unit, bool isolateNullSystem)
         {
             _source = source;
             _schemas = schemas;
-            _unit = unit;
+            RandomUnit = unit;
+            _isolateNullSystem = isolateNullSystem;
             Spawner = new FakeSpawner();
             Systems = Universe();
             Scheduler = new DurableScheduler(source, () => _now, null, schemas[0]);
@@ -480,6 +550,7 @@ public sealed class IncursionDirectorTests
         }
 
         public FakeSpawner Spawner { get; }
+        public double RandomUnit { get; set; }
         public SolarSystemCatalog Systems { get; }
         public DurableScheduler Scheduler { get; private set; }
         public EventBus Bus { get; private set; }
@@ -487,7 +558,7 @@ public sealed class IncursionDirectorTests
         public DungeonWaveDirector Waves { get; private set; } = null!;
         public IncursionDirector Director { get; private set; }
 
-        public static async Task<IncursionRig> CreateAsync(double unit = 0.5)
+        public static async Task<IncursionRig> CreateAsync(double unit = 0.5, bool isolateNullSystem = false)
         {
             var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
             var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -498,7 +569,7 @@ public sealed class IncursionDirectorTests
             await ContentRuntime.MigrateAsync(source, schemas[2]);
             await DungeonWaveDirector.MigrateAsync(source, schemas[3]);
             await IncursionDirector.MigrateAsync(source, schemas[4]);
-            var rig = new IncursionRig(source, schemas, unit);
+            var rig = new IncursionRig(source, schemas, unit, isolateNullSystem);
             await rig.AttachAsync();
             return rig;
         }
@@ -506,7 +577,9 @@ public sealed class IncursionDirectorTests
         private IncursionDirector NewDirector()
         {
             Waves = new DungeonWaveDirector(_source, Content, Scheduler, Bus, DungeonCatalog.LoadEmbedded(), WaveRules.LoadEmbedded(), new NpcSelector(NpcAuthority.Load()), Spawner, _schemas[3]);
-            return new IncursionDirector(_source, Content, Scheduler, Waves, Bus, Systems, Stargates(Systems), _schemas[4], () => _unit < 0 ? _random.NextDouble() : _unit);
+            return new IncursionDirector(_source, Content, Scheduler, Waves, Bus, Systems, Stargates(Systems, _isolateNullSystem), _schemas[4],
+                (_, _, systems, _) => Task.FromResult<IReadOnlyDictionary<int, double>>(systems.ToDictionary(system => system, _ => CelestialEdge)),
+                () => RandomUnit < 0 ? _random.NextDouble() : RandomUnit);
         }
 
         private async Task AttachAsync()
@@ -599,6 +672,17 @@ public sealed class IncursionDirectorTests
 
         /// <summary>The loyalty points the live incursions still owe (the director's pending value; it stays zero until the payout has a source).</summary>
         public async Task<long> CountLivePendingLpAsync() => (await Director.PendingLoyaltyPointsAsync([IncursionRules.StagingRewardGroupId])).Values.Sum();
+
+        public async Task ProgressAsync(long instanceId, string objectiveId, double amount)
+        {
+            await using (var connection = await _source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await Content.ProgressAsync(connection, transaction, instanceId, objectiveId, amount);
+                await transaction.CommitAsync();
+            }
+            await RunDueAsync();
+        }
 
         public async Task CompleteAsync(long instanceId)
         {

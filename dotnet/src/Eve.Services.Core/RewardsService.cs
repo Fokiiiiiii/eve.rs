@@ -110,6 +110,8 @@ public sealed class EmptyLoginRewardCallbacks : ILoginRewardCallbacks
 
 public sealed class RewardsService(Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyDictionary<long, long>>>? pendingLoyaltyPoints = null) : IService
 {
+    private const int LoyaltyPointsRewardType = 1;
+
     public string Name => "rewardMgr";
 
     public bool HasMethod(string method) => method is
@@ -124,8 +126,7 @@ public sealed class RewardsService(Func<IReadOnlyList<long>, CancellationToken, 
     };
 
     /// <summary>
-    /// <c>GetDelayedRewardsByGroupIDs(groupIDs)</c>: a dict from each group to its rows, each row carrying the <c>rewardQuantity</c> the client shows (the loyalty points
-    /// delayed on the group). The points come from the live incursions that use the group; a group with none has no key, as the client expects.
+    /// <c>GetDelayedRewardsByGroupIDs(groupIDs)</c>: the typed delayed-reward rows for each group with points to show.
     /// </summary>
     private async ValueTask<PyValue> DelayedRewardsAsync(ServiceCall call)
     {
@@ -150,9 +151,9 @@ public sealed class RewardsService(Func<IReadOnlyList<long>, CancellationToken, 
             return new PyDict([]);
         }
         var pending = await pendingLoyaltyPoints(groupIds, call.Cancellation);
-        return new PyDict(pending.Select(group => new KeyValuePair<PyValue, PyValue>(
+        return new PyDict(pending.Where(group => group.Value > 0).Select(group => new KeyValuePair<PyValue, PyValue>(
             Py.Number(group.Key),
-            new PyList([Py.KeyVal(("rewardQuantity", Py.Number(group.Value)))]))).ToArray());
+            new PyList([Py.KeyVal(("rewardTypeID", new PyInt(LoyaltyPointsRewardType)), ("rewardQuantity", Py.Number(group.Value)))]))).ToArray());
     }
 }
 

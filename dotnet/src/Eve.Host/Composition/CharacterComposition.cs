@@ -248,15 +248,17 @@ internal sealed partial class CharacterServicesComposition
             (typeId, token) => itemTypes.GetAsync(typeId, token), lpStoreCache, progress: ProjectDiscoveryTutorials);
         loyaltyAnnouncer = new LoyaltyPointAnnouncer(loyaltyPoints, characterSessions);
         insuranceReadModel = new PersistenceInsuranceReadModel(source, mailStore, itemTypes);
+        var insuranceNotices = new InsuranceContractNotifications(foundations.Scheduler);
         insuranceWriteModel = new PersistenceInsuranceWriteModel(
             source, items, mailStore, mailStoreOwner.Fence, economyWallets, insuranceReadModel,
             (recipientId, shipId, amount, defaultPayout, lossId, token) =>
                 mailSendWriter.WriteInsurancePayoutNotificationAsync(
                     recipientId, shipId, amount, defaultPayout, lossId, token),
-            now, corporationOfficeStore);
+            now, corporationOfficeStore, insuranceNotices);
         items.ShipInsuranceInvalidator = insuranceWriteModel;
         await insuranceWriteModel.MigrateLegacyRowsAsync();
         InsuranceSettlementJob.Register(foundations.Scheduler, insuranceWriteModel.SettleDurableLossAsync);
+        insuranceNotices.Register(insuranceWriteModel.QueueExpiredNoticeAsync, mailSendWriter.WriteInsuranceContractNotificationAsync);
         insuranceService = new Eve.Services.Core.InsuranceService(
             insuranceReadModel, now, insuranceWriteModel,
             async (characterId, corporationId, cancellationToken) =>

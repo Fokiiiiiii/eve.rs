@@ -1,6 +1,9 @@
 using Eve.Characters;
 using Eve.Content;
 using Eve.Inventory;
+using Eve.Scheduler;
+using Eve.Services;
+using Eve.Services.Space;
 using Eve.Ships;
 using Eve.Universe;
 using Npgsql;
@@ -28,7 +31,8 @@ public sealed class AbyssalDeathSettlementProcessor(
     PgItemStore items,
     ItemTypeCatalog itemTypes,
     CreationCatalog creation,
-    StationCatalog stations)
+    StationCatalog stations,
+    DurableScheduler scheduler)
 {
     // These are the target build's client corpse types used by SpaceSessions.Death.cs.
     private const int CorpseTypeMale = 25;
@@ -89,9 +93,19 @@ public sealed class AbyssalDeathSettlementProcessor(
             request.ShipId,
             wreckTypeId,
             request.SettlementKey,
-            cancellationToken, runSpaceScope: wreckTypeId is null ? null : scope).ConfigureAwait(false);
+            cancellationToken, runSpaceScope: wreckTypeId is null ? null : scope,
+            inTransaction: (connection, transaction, lost, token) => InsuranceSettlementJob.ScheduleAsync(
+                scheduler, connection, transaction,
+                new ShipLoss(request.RecipientCharacterId, lost.Ship.Id, lost.Ship.TypeId,
+                    ShipLossCause.Unknown, request.SpaceLocationId, 0)
+                {
+                    OccurredAtFiletime = request.LossFiletime is > 0 ? request.LossFiletime.Value
+                        : Py.FileTimeFromUnixMs(request.RequestedAtMs),
+                },
+                scheduler.Now, token)).ConfigureAwait(false);
         if (shipDeath is not null)
         {
+            scheduler.Wake();
             capsuleId = shipDeath.Capsule?.Id
                 ?? throw new InvalidDataException("The Abyssal participant's hull loss did not create a capsule.");
         }

@@ -815,6 +815,9 @@ public sealed class AbyssalContentRuntime
             DeathSettlementKey = participant.DeathSettlementKey ?? BuildDeathSettlementKey(data.ContentId, participant.CharacterId),
             DeathSettlementCause = cause,
             DeathSettlementRequestedAtMs = participant.DeathSettlementRequestedAtMs ?? now,
+            DeathSettlementLossFiletime = participant.DeathSettlementRequestedAtMs is null
+                ? request.OccurredAtFiletime
+                : participant.DeathSettlementLossFiletime,
             DeathSettlementWreckTypeId = participant.DeathSettlementRequestedAtMs is null
                 ? request.WreckTypeId
                 : participant.DeathSettlementWreckTypeId,
@@ -1253,7 +1256,8 @@ private async Task QueueTerminalDeathSettlementRequestsAsync(
                 data.SpaceLocationId,
                 participant.CurrentRoomIndex,
                 requestedAtMs,
-                participant.DeathSettlementWreckTypeId),
+                participant.DeathSettlementWreckTypeId,
+                participant.DeathSettlementLossFiletime),
             Prefix(instanceId) + "death-settlement-request:" + settlementKey,
             cancellationToken);
     }

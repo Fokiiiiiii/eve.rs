@@ -6,7 +6,10 @@ using Eve.Data;
 using Eve.Dogma;
 using Eve.Fitting;
 using Eve.Inventory;
+using Eve.Scheduler;
 using Eve.Sde;
+using Eve.Services;
+using Eve.Services.Core;
 using Eve.Ships;
 using Eve.Skills;
 using Eve.Services.Space;
@@ -20,13 +23,21 @@ namespace Eve.Host.Tests;
 public sealed class AbyssalDeathSettlementProcessorTests
 {
     [PgFact]
-    public async Task Run_expiry_retry_reloads_clone_rows_and_cleans_up_when_the_host_has_no_resident()
+    public Task Run_expiry_retry_reloads_clone_rows_and_cleans_up_when_the_host_has_no_resident() =>
+        SettleAndResumeAsync(AbyssalDeathSettlementCause.RunExpired, null);
+
+    [PgFact]
+    public Task Combat_loss_persists_the_simulation_time_for_insurance_once() =>
+        SettleAndResumeAsync(AbyssalDeathSettlementCause.ShipDestroyed, Py.FileTimeFromUnixMs(0) + 1);
+
+    private static async Task SettleAndResumeAsync(AbyssalDeathSettlementCause cause, long? lossFiletime)
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL is not set");
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         var suffix = Guid.NewGuid().ToString("N");
-        string[] schemas = [$"abyssal_dc_{suffix}", $"abyssal_di_{suffix}", $"abyssal_ds_{suffix}", $"abyssal_df_{suffix}"];
+        string[] schemas = [$"abyssal_dc_{suffix}", $"abyssal_di_{suffix}", $"abyssal_ds_{suffix}", $"abyssal_df_{suffix}",
+            $"abyssal_dj_{suffix}"];
 
         try
         {
@@ -34,6 +45,8 @@ public sealed class AbyssalDeathSettlementProcessorTests
             await PgItemStore.MigrateAsync(source, schemas[1]);
             await PgSkillStore.MigrateAsync(source, schemas[2]);
             await PgModuleStateStore.MigrateAsync(source, schemas[3]);
+            await DurableScheduler.MigrateAsync(source, schemas[4]);
+            await using var scheduler = new DurableScheduler(source, () => 2, schema: schemas[4]);
 
             var sde = new SdeReader(source);
             var statics = await DogmaStatic.LoadAsync(sde);
@@ -95,7 +108,7 @@ public sealed class AbyssalDeathSettlementProcessorTests
                 $"abyssal:{contentId}:death:{characterId}",
                 characterId,
                 shipId,
-                AbyssalDeathSettlementCause.RunExpired,
+                cause,
                 new AbyssalParticipantOrigin(
                     starter.SolarSystemId,
                     starter.StationId,
@@ -105,16 +118,24 @@ public sealed class AbyssalDeathSettlementProcessorTests
                 spaceSystemId,
                 2,
                 1,
-                null);
+                null,
+                lossFiletime);
 
             var processor = new AbyssalDeathSettlementProcessor(
-                ships, characters, items, itemTypes, creation, stations);
+                ships, characters, items, itemTypes, creation, stations, scheduler);
             var first = await processor.SettleAsync(request, wreckTypeId: null);
 
             // A process restart loses local state. The retry must reconstruct the completed clone from its persisted rows.
             var restartedProcessor = new AbyssalDeathSettlementProcessor(
-                ships, characters, items, itemTypes, creation, stations);
+                ships, characters, items, itemTypes, creation, stations, scheduler);
             var second = await restartedProcessor.SettleAsync(request, wreckTypeId: null);
+            Assert.Single(await scheduler.ListAsync(InsuranceSettlementJob.Kind));
+            var loss = Assert.IsType<JobInfo>(await scheduler.FindAsync(InsuranceSettlementJob.Kind, $"ship:{shipId}"));
+            var payload = Assert.IsType<InsuranceLossSettlementRequest>(
+                System.Text.Json.JsonSerializer.Deserialize<InsuranceLossSettlementRequest>(
+                    loss.PayloadJson, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+            Assert.Equal((shipId, characterId, race.ShipTypeId, lossFiletime ?? Py.FileTimeFromUnixMs(request.RequestedAtMs)),
+                (payload.ShipId, payload.FinalOwnerId, payload.ShipTypeId, payload.LossDateFileTime));
             var persistedCharacter = await characters.GetAsync(second.CharacterId)
                 ?? throw new InvalidDataException("The completed clone character was not persisted.");
             var persistedShip = await items.GetAsync(second.ReplacementShipId)

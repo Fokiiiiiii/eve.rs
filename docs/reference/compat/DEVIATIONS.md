@@ -5686,6 +5686,10 @@ EveJS cancels without a notification (`insuranceRuntime.js:1373-1381`). The clie
 
 The insurance RPCs accept positive integer ship IDs. Fractional or malformed values are refused before the read model or purchase writer can act on the truncated ID. `InsuranceServiceTests.Fractional_ship_identifiers_are_refused_before_read_or_purchase` covers both reads and purchases.
 
+## Insurance purchases from the active ship's cargo
+
+V24.02 offers insurance for an assembled hull in the docked pilot's own ship cargo (`menucheckers/baseCheckers.py:555-562`, `menucheckers/itemCheckers.py:380-399`). EveJS's `isShipAtDockableForInsurance` accepts only the location itself and corporation office roots (`insuranceRuntime.js:564-575`). eve.rs accepts cargo in the active ship after verifying the carrier's owner and docked location. The PostgreSQL regression is `Purchase_rechecks_assembly_and_accepts_only_cargo_in_the_docked_active_ship`.
+
 ## Fitting bulk batch bound (2026-10-20)
 
 `SaveManyFittings` and `DeleteManyFittings` refuse raw lists above the owner collection limit before validating each fitting or querying/mutating the store. Character collections cap at 500 entries; corporation and alliance collections cap at 600. Individual fit-data lists retain the existing 500-item cap. `FittingMgrServicesTests.Fitting_bulk_batches_refuse_raw_counts_before_validation_or_deletion` covers oversized save and delete batches.

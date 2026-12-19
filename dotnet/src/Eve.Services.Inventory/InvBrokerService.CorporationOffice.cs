@@ -15,16 +15,21 @@ public sealed record NpcCorporationOffice(long OfficeId, long ItemId, long Corpo
 
 public sealed partial class InvBrokerService
 {
-    private async ValueTask<NpcCorporationOffice?> NpcOfficeAtAsync(ClientSession session, CancellationToken token)
+    private async ValueTask<NpcCorporationOffice?> OfficeAtAsync(ClientSession session, CancellationToken token)
     {
         var corporation = CorporationIdOf(session);
         return readNpcCorporationOffice is not null && corporation > 0 && session.CharacterId is not null
-            && StationOf(session) is { } station && stations.Get(station) is not null
-            ? await readNpcCorporationOffice(corporation, station, token) : null;
+            && DockedLocationOf(session) is { } location && location > 0
+            ? await readNpcCorporationOffice(corporation, location, token) : null;
     }
 
+    private ValueTask<NpcCorporationOffice?> NpcOfficeAtAsync(ClientSession session, CancellationToken token) =>
+        StationOf(session) is { } station && stations.Get(station) is not null
+            ? OfficeAtAsync(session, token)
+            : ValueTask.FromResult<NpcCorporationOffice?>(null);
+
     private async ValueTask<NpcCorporationOffice?> CurrentOfficeAsync(Context context, ClientSession session, CancellationToken token) =>
-        context.Office is { } office && await NpcOfficeAtAsync(session, token) == office ? office : null;
+        context.Office is { } office && await OfficeAtAsync(session, token) == office ? office : null;
 
     private static IEnumerable<int> CorporationDivisionFlags() =>
         Enumerable.Range(ItemFlags.CorpSAG1, ItemFlags.CorpSAG7 - ItemFlags.CorpSAG1 + 1).Append(ItemFlags.CorpDeliveries);

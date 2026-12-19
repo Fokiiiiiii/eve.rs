@@ -37,6 +37,26 @@ namespace Eve.Host;
 
 internal sealed partial class CharacterServicesComposition
 {
+    private async Task<IReadOnlySet<long>> ReadOfficeItemVisibilityAsync(
+        ClientSession session, IReadOnlyList<Item> candidates, CancellationToken token)
+    {
+        var visible = new HashSet<long>();
+        var corporationId = session.GetInt("corporationID") ?? session.GetInt("corpid") ?? 0;
+        if (session.CharacterId is not { } characterId || session.DockedLocationId is not { } locationId ||
+            corporationId <= 0 ||
+            await corporationOfficeStore.ActiveAtStationAsync(corporationId, locationId, token) is not { } office)
+            return visible;
+
+        var authorize = HostInventoryServiceFactory.HangarAccessOf(corporations);
+        foreach (var division in candidates.Where(item => item.OwnerId == corporationId &&
+                     office.HoldsLocation(item.LocationId) && ItemFlags.IsCorporationHangar(item.Flag)).GroupBy(item => item.Flag))
+        {
+            if (await authorize(characterId, corporationId, locationId, division.Key, CorporationHangarOperation.Query, token))
+                visible.UnionWith(division.Select(item => item.Id));
+        }
+        return visible;
+    }
+
     /// <summary>Character select, lookup, security, faction warfare, fighters, ess and resource services, ship kill counter.</summary>
     /// <summary>The fighter provider: a pilot that enters space takes up the squadrons its character has out there (a restart leaves them in space).</summary>
     private Eve.Services.Space.SpaceFighters FighterProvider()
@@ -125,11 +145,12 @@ internal sealed partial class CharacterServicesComposition
                 readAdjustedPrices: adjustedPrices.GetAllAsync,
                 readStructureNames: async (ids, cancellationToken) =>
                 {
-                    var structures = await structureDirectoryReadModel.GetStructureInfosAsync(ids, cancellationToken);
+                    var structures = await structureStore.SearchNamesAsync(cancellationToken, ids);
                     return structures
-                        .Where(entry => !string.IsNullOrWhiteSpace(entry.Value.ItemName))
-                        .ToDictionary(entry => entry.Key, entry => entry.Value.ItemName!);
-                }),
+                        .Where(entry => !string.IsNullOrWhiteSpace(entry.Name))
+                        .ToDictionary(entry => entry.Id, entry => entry.Name);
+                },
+                readOfficeItemVisibility: ReadOfficeItemVisibilityAsync),
             Eve.Services.Core.CoreServices.CreateLookupService(LookupDirectory),
             new Eve.Services.Core.SearchQueryService(LookupDirectory,
                 agentMissionAgentRows.Where(agent => agentOwnerById.ContainsKey(agent.AgentId))

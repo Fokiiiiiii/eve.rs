@@ -29,6 +29,7 @@ using Eve.Services.Skills;
 using Eve.Services.Slash;
 using Eve.Services.Space;
 using Eve.Space;
+using Eve.Structures;
 using Eve.Services.Station;
 using Eve.Services.Wallet;
 using static Eve.Host.HostConfiguration;
@@ -39,7 +40,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
 {
     private static int? SettingIdForService(long serviceId) => serviceId switch
     {
-        DockingServiceId or 2 or 8 or 9 or 11 => DockAccessSettingId,
+        DockingServiceId or 2 or 8 or StructureServiceIds.Insurance or 11 => DockAccessSettingId,
         4 => 3,
         5 => 4,
         6 => 23,
@@ -182,13 +183,11 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         long ownerCorporationId,
         (long CharacterId, Eve.Relations.Affiliation Affiliation) access,
         JsonObject profileState,
-        JsonObject accessGroupState)
+        JsonObject accessGroupState,
+        Eve.Sde.SdeRow? typeRow)
     {
-        var serviceStates = structure["serviceStates"] as JsonObject;
-        if (serviceStates is null)
-            return new PyDict([]);
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
-        foreach (var (key, node) in serviceStates)
+        foreach (var (key, node) in ServiceStates(structure, typeRow))
         {
             if (!long.TryParse(key, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var serviceId) ||
@@ -208,6 +207,26 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                 new PyInt(1)));
         }
         return new PyDict(entries);
+    }
+
+    private const string InsuranceServiceKey = "9";
+
+    private static JsonNode? DefaultInsuranceState(JsonObject structure, Eve.Sde.SdeRow? typeRow) =>
+        typeRow is not null && IsDockableUpwellGroup(SdeInteger(typeRow, "groupID")) &&
+        Integer(structure["state"]) != StructureState.Unanchored && !Truthy(structure["unanchoring"])
+            ? JsonValue.Create(ServiceState.Online)
+            : null;
+
+    private static IEnumerable<KeyValuePair<string, JsonNode?>> ServiceStates(
+        JsonObject structure, Eve.Sde.SdeRow? typeRow)
+    {
+        var stored = structure["serviceStates"] as JsonObject;
+        if (stored is not null)
+            foreach (var service in stored)
+                yield return service;
+
+        if (stored?.ContainsKey(InsuranceServiceKey) != true && DefaultInsuranceState(structure, typeRow) is { } state)
+            yield return new(InsuranceServiceKey, state);
     }
 
     private static PyValue NpcStationDirectoryPayload(Eve.Universe.Station station, IReadOnlyList<int> stationServiceIds)
@@ -361,12 +380,12 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         CancellationToken cancellationToken)
     {
         var context = await ReadStructureSettingsContextAsync(characterId, structureId, cancellationToken);
-        if (context is null || context.Value.Structure["serviceStates"] is not JsonObject services)
+        if (context is not { } access)
             return new PyDict([]);
 
-        var access = context.Value;
+        var typeRow = await InsuranceServiceTypeAsync(access.Structure, cancellationToken);
         var result = new List<KeyValuePair<PyValue, PyValue>>();
-        foreach (var (key, node) in services)
+        foreach (var (key, node) in ServiceStates(access.Structure, typeRow))
         {
             if (!long.TryParse(key, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var serviceId) ||
@@ -383,7 +402,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                     settingId.Value))
                 continue;
             var state = Integer(node, long.MinValue);
-            if (state == long.MinValue)
+            if (state == long.MinValue || serviceId == StructureServiceIds.Insurance && state != ServiceState.Online)
                 continue;
             result.Add(new KeyValuePair<PyValue, PyValue>(new PyInt(serviceId), new PyInt(state)));
         }
@@ -465,12 +484,15 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         if (SettingIdForService(serviceId) is null)
             return PyNone.Instance;
         var context = await ReadStructureSettingsContextAsync(characterId, structureId, cancellationToken);
-        return ServiceValue(context, serviceId);
+        var typeRow = context is { } access && serviceId == StructureServiceIds.Insurance
+            ? await InsuranceServiceTypeAsync(access.Structure, cancellationToken)
+            : null;
+        return ServiceValue(context, serviceId, typeRow);
     }
 
-    internal static PyValue ServiceValue(StructureSettingsContext? context, long serviceId)
+    internal static PyValue ServiceValue(StructureSettingsContext? context, long serviceId, Eve.Sde.SdeRow? typeRow = null)
     {
-        if (context is not { } current || !HasService(current, serviceId))
+        if (context is not { } current || !HasService(current, serviceId, typeRow))
             return PyNone.Instance;
 
         var settingId = SettingIdForService(serviceId);
@@ -515,24 +537,37 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         if (SettingIdForService(serviceId) is null)
             return false;
         var context = await ReadStructureSettingsContextAsync(characterId, structureId, cancellationToken);
-        return context is { } access && HasService(access, serviceId);
+        if (context is not { } access)
+            return false;
+        var typeRow = serviceId == StructureServiceIds.Insurance
+            ? await InsuranceServiceTypeAsync(access.Structure, cancellationToken)
+            : null;
+        return HasService(access, serviceId, typeRow);
     }
 
-    private static bool HasService(StructureSettingsContext access, long serviceId)
+    private async ValueTask<Eve.Sde.SdeRow?> InsuranceServiceTypeAsync(JsonObject structure, CancellationToken token) =>
+        (structure["serviceStates"] as JsonObject)?.ContainsKey(InsuranceServiceKey) == true
+            ? null
+            : (await ReadStructureTypeRowsAsync([structure], token)).GetValueOrDefault(Integer(structure["typeID"]));
+
+    private static bool HasService(StructureSettingsContext access, long serviceId, Eve.Sde.SdeRow? typeRow)
     {
         var settingId = SettingIdForService(serviceId);
         if (settingId is null)
             return false;
 
-        return ProfileSettingAllows(
+        var key = serviceId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var stored = access.Structure["serviceStates"] as JsonObject;
+        var state = stored?.ContainsKey(key) == true || serviceId != StructureServiceIds.Insurance
+            ? stored?[key]
+            : DefaultInsuranceState(access.Structure, typeRow);
+        return Integer(state) == ServiceState.Online && ProfileSettingAllows(
                 access.Structure,
                 access.OwnerCorporationId,
                 (access.CharacterId, access.Affiliation),
                 access.ProfileState,
                 access.AccessGroupState,
-                settingId.Value) &&
-            access.Structure["serviceStates"] is JsonObject services &&
-            Integer(services[serviceId.ToString(System.Globalization.CultureInfo.InvariantCulture)]) == 1;
+                settingId.Value);
     }
 
     public async ValueTask<bool> CharacterHasSettingAsync(

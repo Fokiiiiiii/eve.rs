@@ -107,7 +107,7 @@ public sealed partial class CharacterShips(
     }
 
     /// <summary>One character's changes to its ships and items happen one after the other.</summary>
-    private static async Task LockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)
+    public static async Task LockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection, transaction) { Parameters = { new() { Value = characterId } } };
         await command.ExecuteNonQueryAsync(cancellationToken);

@@ -41,7 +41,10 @@ public sealed record ShipLossItem(int TypeId, long Quantity);
 
 /// <param name="Contents">What the ship held when it was destroyed (its modules and cargo, destroyed or in the wreck); the loss value of the ship is its base price and these.</param>
 public sealed record ShipLoss(long CharacterId, long ShipId, int ShipTypeId, ShipLossCause Cause, int SolarSystemId, long KillerCharacterId,
-    IReadOnlyList<ShipLossItem>? Contents = null);
+    IReadOnlyList<ShipLossItem>? Contents = null)
+{
+    public long OccurredAtFiletime { get; init; }
+}
 
 /// <summary>An attacker aggregated by ship and weapon for one player's destruction.</summary>
 /// <param name="WarFactionId">The pilot's effective war faction from the damage-time session; null for old or non-pilot records.</param>

@@ -221,6 +221,24 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         Assert.Equal("paid", (await reads.GetContractForShipAsync(2, CancellationToken.None))?.Status);
     }
 
+    [Fact]
+    public void Loss_jobs_run_immediately_and_use_simulation_time_for_policy_coverage()
+    {
+        const long now = 100_000;
+        var lossTime = Py.FileTimeFromUnixMs(now - 1) + 9_999;
+        var loss = new ShipLoss(10, 20, 587, ShipLossCause.Npc, 30_000_142, 0) { OccurredAtFiletime = lossTime };
+        var job = InsuranceSettlementJob.Spec(loss, now);
+        var payload = Assert.IsType<InsuranceLossSettlementRequest>(job.Payload);
+        var policy = new InsuranceContractSnapshot(1, loss.ShipId, loss.ShipTypeId, loss.CharacterId,
+            InsuranceOwnerKind.Character, 1, lossTime - 10_000, lossTime + 1, "active");
+        Assert.Equal(now, job.RunAtMs);
+        Assert.Equal(lossTime, payload.LossDateFileTime);
+        Assert.Equal(10_000, InsuranceQuotes.PayoutForLoss(10_000, policy, payload.LossDateFileTime, false));
+        Assert.Equal(4_000, InsuranceQuotes.PayoutForLoss(10_000, policy, Py.FileTimeFromUnixMs(job.RunAtMs), false));
+        Assert.Equal(Py.FileTimeFromUnixMs(now), Assert.IsType<InsuranceLossSettlementRequest>(
+            InsuranceSettlementJob.Spec(loss with { OccurredAtFiletime = 0 }, now).Payload).LossDateFileTime);
+    }
+
     [PgFact]
     public async Task Committed_loss_retries_after_restart_and_credits_the_wallet_once()
     {
@@ -234,7 +252,10 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         await store.EnsureSchemaAsync();
         await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, _prefix);
         var time = 100_000L;
-        var loss = new ShipLoss(100, 200, 587, ShipLossCause.Npc, 300, 0);
+        var loss = new ShipLoss(100, 200, 587, ShipLossCause.Npc, 300, 0)
+        {
+            OccurredAtFiletime = Py.FileTimeFromUnixMs(time - 10) + 1,
+        };
         var reads = new PersistenceInsuranceReadModel(source, store, new ItemTypeCatalog(new SdeReader(source)));
         var notified = 0;
         var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
@@ -255,6 +276,15 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
                 if (++notified == 1) throw new IOException("Notification unavailable");
             }, () => time);
         await writer.MigrateLegacyRowsAsync();
+        var policy = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            contractID = 1, shipID = loss.ShipId, ownerID = loss.CharacterId, typeID = loss.ShipTypeId,
+            fraction = 1, status = "active",
+            startDate = loss.OccurredAtFiletime - 1, endDate = loss.OccurredAtFiletime + 1,
+        });
+        await store.ApplyChangesAsync(PersistenceInsuranceWriteModel.Table,
+            [new RowUpsert(PersistenceInsuranceWriteModel.ContractKey(loss.ShipId), policy),
+             new RowUpsert("lastContractID", "1")], [], owner.Fence);
         var wallets = new PgWalletStore(source, walletSchema);
         await using (var scheduler = new DurableScheduler(source, () => time, schema: jobs))
         await using (var connection = await source.OpenConnectionAsync())
@@ -286,7 +316,7 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         Assert.Equal(1, await restarted.RunDueAsync());
         var pending = Assert.IsType<JobInfo>(await restarted.FindAsync(InsuranceSettlementJob.Kind, "ship:200"));
         var balance = (await wallets.GetAsync(loss.CharacterId))!.Isk;
-        Assert.True(balance > 0);
+        Assert.Equal(price / 100m, balance);
         time = pending.RunAtMs;
         Assert.Equal(1, await restarted.RunDueAsync());
         Assert.Null(await restarted.FindAsync(InsuranceSettlementJob.Kind, "ship:200"));
@@ -294,6 +324,151 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         Assert.Equal(new[] { InsuranceMutationStatus.Applied, InsuranceMutationStatus.AlreadyInsured }, purchases);
         Assert.Equal(balance, (await wallets.GetAsync(loss.CharacterId))!.Isk);
         Assert.Equal("200", Assert.Single(await store.LoadRowsAsync("insuranceSettlements")).Key);
+    }
+
+    [PgFact]
+    public async Task Purchase_rechecks_assembly_and_accepts_only_cargo_in_the_docked_active_ship()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var walletSchema = Schema("EVE_WALLET_SCHEMA");
+        await PgWalletStore.MigrateAsync(source, walletSchema);
+        var inventorySchema = Schema("EVE_INVENTORY_SCHEMA");
+        await PgItemStore.MigrateAsync(source, inventorySchema);
+        var items = new PgItemStore(source, inventorySchema);
+        await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+        await store.EnsureSchemaAsync();
+        await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, _prefix);
+        var reads = new PersistenceInsuranceReadModel(source, store, new ItemTypeCatalog(new SdeReader(source)));
+        const long now = 1_700_000_000_000, characterId = 100, stationId = 60000004;
+        const int hullType = 587, carrierType = 28606;
+        const decimal openingBalance = 1_000_000m;
+        var wallets = new PgWalletStore(source, walletSchema);
+        var writer = new PersistenceInsuranceWriteModel(source, items, store, owner.Fence, new WalletTransactions(source, walletSchema),
+            reads, (_, _, _, _, _, _) => Task.CompletedTask, () => now);
+        await writer.MigrateLegacyRowsAsync();
+        long carrier, cargoHull, packagedHull, otherCargo;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await wallets.OpenAsync(connection, transaction, characterId, openingBalance, 0);
+            Task<long> Create(int type, long location, int flag) =>
+                items.CreateAsync(connection, transaction, new NewItem(type, characterId, location, flag, Singleton: true));
+            carrier = await Create(carrierType, stationId, ItemFlags.Hangar);
+            var otherCarrier = await Create(carrierType, stationId, ItemFlags.Hangar);
+            cargoHull = await Create(hullType, carrier, Eve.Ships.CharacterShips.CargoFlag);
+            otherCargo = await Create(hullType, otherCarrier, Eve.Ships.CharacterShips.CargoFlag);
+            packagedHull = await Create(hullType, stationId, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+
+        IService service = new InsuranceService(reads, () => now, writer);
+        var session = new ClientSession { SessionId = 1, CharacterId = characterId };
+        session.Set("stationid", new PyInt(stationId));
+        session.Set("shipid", new PyLong(carrier));
+        var price = Cents(await service.CallAsync(Call(session, "GetInsurancePrice", 1, new PyInt(hullType))));
+        var quote = InsuranceQuotes.ForFullPayoutValue(price).First();
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.False((await items.RepackageAsync(connection, transaction, packagedHull, ship: true))!.Singleton);
+            await transaction.CommitAsync();
+        }
+
+        Task<PyValue> Buy(long id) => service.CallAsync(Call(session, "InsureShip", 2,
+            new PyLong(id), new PyReal(quote.PremiumCents / 100d), PyBool.False)).AsTask();
+        foreach (var invalid in new[] { packagedHull, otherCargo })
+        {
+            var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Buy(invalid));
+            Assert.Equal("InsCouldNotFindItem", refusal.Error.UserErrorMessage);
+            Assert.Null(await reads.GetContractForShipAsync(invalid, CancellationToken.None));
+        }
+        Assert.Equal(openingBalance, (await wallets.GetAsync(characterId))!.Isk);
+        Assert.Same(PyNone.Instance, await Buy(cargoHull));
+        Assert.Equal(openingBalance - quote.PremiumCents / 100m, (await wallets.GetAsync(characterId))!.Isk);
+        Assert.Equal(characterId, (await reads.GetContractForShipAsync(cargoHull, CancellationToken.None))?.OwnerId);
+    }
+
+    [PgFact]
+    public async Task Contract_notices_follow_committed_purchases_replacement_repackaging_and_expiry()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var jobSchema = Schema("EVE_SCHEDULER_SCHEMA");
+        var walletSchema = Schema("EVE_WALLET_SCHEMA");
+        var inventorySchema = Schema("EVE_INVENTORY_SCHEMA");
+        await DurableScheduler.MigrateAsync(source, jobSchema);
+        await PgWalletStore.MigrateAsync(source, walletSchema);
+        await PgItemStore.MigrateAsync(source, inventorySchema);
+        var items = new PgItemStore(source, inventorySchema);
+        await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+        await store.EnsureSchemaAsync();
+        await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, _prefix);
+        const long actorId = 100, corporationId = 101, stationId = 60000004;
+        var time = 100_000L;
+        await using var scheduler = new DurableScheduler(source, () => time, schema: jobSchema);
+        var notices = new InsuranceContractNotifications(scheduler);
+        var reads = new PersistenceInsuranceReadModel(source, store, new ItemTypeCatalog(new SdeReader(source)));
+        var writer = new PersistenceInsuranceWriteModel(source, items, store, owner.Fence, new WalletTransactions(source, walletSchema),
+            reads, (_, _, _, _, _, _) => Task.CompletedTask, () => time, notices: notices);
+        items.ShipInsuranceInvalidator = writer;
+        await writer.MigrateLegacyRowsAsync();
+        var wallets = new PgWalletStore(source, walletSchema);
+        long personalHull, corporationHull;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await wallets.OpenAsync(connection, transaction, actorId, 1_000_000, 0);
+            await wallets.OpenAsync(connection, transaction, corporationId, 1_000_000, 0);
+            personalHull = await items.CreateAsync(connection, transaction, new NewItem(587, actorId, stationId, ItemFlags.Hangar, Singleton: true));
+            corporationHull = await items.CreateAsync(connection, transaction,
+                new NewItem(587, corporationId, stationId, ItemFlags.CorpSAG1, Singleton: true));
+            await transaction.CommitAsync();
+        }
+
+        var price = (await reads.GetInsurancePricesCentsAsync([587], CancellationToken.None))[587];
+        var premium = InsuranceQuotes.ForFullPayoutValue(price).First().PremiumCents;
+        var actor = new InsuranceActorSnapshot(actorId, corporationId, CorporationRoles.Accountant, stationId, 0, 0);
+        var start = Py.FileTimeFromUnixMs(time);
+        var end = Py.FileTimeFromUnixMs(time + 10);
+        var purchase = new InsurancePurchaseCommand(actor, personalHull, premium, false, false, start, end);
+        Assert.Equal(InsuranceMutationStatus.Applied, (await writer.InsureShipAsync(purchase, CancellationToken.None)).Status);
+        Assert.Equal(InsuranceMutationStatus.Applied, (await writer.InsureShipAsync(
+            purchase with { ReplaceExisting = true }, CancellationToken.None)).Status);
+        Assert.Equal(InsuranceMutationStatus.Applied, (await writer.InsureShipAsync(
+            purchase with { ShipId = corporationHull, IsCorporation = true }, CancellationToken.None)).Status);
+
+        async Task Repackage(bool commit)
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            Assert.NotNull(await items.RepackageAsync(connection, transaction, corporationHull, ship: true));
+            if (commit)
+                await transaction.CommitAsync();
+        }
+        await Repackage(commit: false);
+        await using var restarted = new DurableScheduler(source, () => time, schema: jobSchema);
+        var delivered = new System.Collections.Concurrent.ConcurrentQueue<InsuranceContractNotice>();
+        new InsuranceContractNotifications(restarted).Register(writer.QueueExpiredNoticeAsync, (notice, _) =>
+        {
+            delivered.Enqueue(notice);
+            return Task.CompletedTask;
+        });
+        Assert.Equal(3, await restarted.RunDueAsync());
+        Assert.All(delivered, notice =>
+        {
+            Assert.Equal(InsuranceContractNotice.Issued, notice.NotificationType);
+            Assert.Equal(actorId, notice.RecipientId);
+        });
+        await Repackage(commit: true);
+        Assert.Equal(1, await restarted.RunDueAsync());
+        var invalidated = Assert.Single(delivered, notice => notice.NotificationType == InsuranceContractNotice.Invalidated);
+        Assert.Equal((corporationHull, actorId, (int?)3), (invalidated.ShipId, invalidated.RecipientId, invalidated.Reason));
+        time += 10;
+        await restarted.RunDueAsync();
+        var expired = Assert.Single(delivered, notice => notice.NotificationType == InsuranceContractNotice.Expired);
+        Assert.Equal(personalHull, expired.ShipId);
+        Assert.Equal((await reads.GetContractForShipAsync(personalHull, CancellationToken.None))?.ContractId, expired.ContractId);
+        Assert.Equal(0, await restarted.RunDueAsync());
+        Assert.Equal(delivered.Count, delivered.Select(notice => notice.Key).Distinct().Count());
     }
 
     [PgFact]
@@ -353,7 +528,7 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             shipId = await new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA")).CreateAsync(
-                connection, transaction, new NewItem(rifterTypeId, characterId, station.Id, ItemFlags.Hangar, 1));
+                connection, transaction, new NewItem(rifterTypeId, characterId, station.Id, ItemFlags.Hangar, 1, Singleton: true));
             await transaction.CommitAsync();
         }
 
@@ -445,7 +620,7 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             payoutShipId = await new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA")).CreateAsync(
-                connection, transaction, new NewItem(rifterTypeId, characterId, station.Id, ItemFlags.Hangar, 1));
+                connection, transaction, new NewItem(rifterTypeId, characterId, station.Id, ItemFlags.Hangar, 1, Singleton: true));
             await transaction.CommitAsync();
         }
         var payoutQuote = Assert.Single(InsuranceQuotes.ForFullPayoutValue(Cents(price)), item => item.FractionPercent == 50);

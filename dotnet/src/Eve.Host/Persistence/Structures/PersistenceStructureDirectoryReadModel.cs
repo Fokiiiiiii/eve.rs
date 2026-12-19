@@ -271,7 +271,8 @@ public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStru
                     ownerCorporationId,
                     (characterId, affiliation),
                     profiles,
-                    accessGroups);
+                    accessGroups,
+                    typeRow);
                 info = StructureInfoPayload(structureId, structure, typeRow, services);
             }
             else
@@ -385,13 +386,16 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
         var profiles = await readTable("structureProfiles", cancellationToken);
         var accessGroups = await readTable("accessGroups", cancellationToken);
         var access = (characterId, affiliation);
+        var typeRows = await ReadStructureTypeRowsAsync(
+            candidateRows.Where(entry => dockableIds.Contains(entry.Id)).Select(entry => entry.Row), cancellationToken);
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var (structureId, structure) in candidateRows)
         {
             if (!dockableIds.Contains(structureId))
                 continue;
             var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
-            var services = CharacterDirectoryServices(structure, ownerCorporationId, access, profiles, accessGroups);
+            var services = CharacterDirectoryServices(structure, ownerCorporationId, access, profiles, accessGroups,
+                typeRows.GetValueOrDefault(Integer(structure["typeID"])));
             entries.Add(new KeyValuePair<PyValue, PyValue>(
                 InventoryWire.Id(structureId),
                 Py.KeyVal(
@@ -731,7 +735,7 @@ public async ValueTask<bool> IsValidWarHQAsync(
             var groupId = SdeInteger(type, "groupID");
             // The published SDE puts category on groups; citadels, engineering complexes and refineries are dockable.
             var dockable = groupId > 0
-                ? groupId is 1404 or 1406 or 1657 && groups.TryGetValue(groupId, out var group) && SdeInteger(group, "categoryID") == 65
+                ? IsDockableUpwellGroup(groupId) && groups.TryGetValue(groupId, out var group) && SdeInteger(group, "categoryID") == 65
                 : SdeInteger(type, "categoryID") == 65 && SdeBoolean(type, "dockable");
             if (!dockable ||
                 !systems.TryGetValue(solarSystemId, out var system) ||
@@ -842,6 +846,8 @@ public async ValueTask<bool> IsValidWarHQAsync(
         long OwnerAllianceId,
         long CharacterId,
         Eve.Relations.Affiliation Affiliation);
+
+    private static bool IsDockableUpwellGroup(long groupId) => groupId is 1404 or 1406 or 1657;
 
     internal async ValueTask<StructureSettingsContext?> ReadStructureSettingsContextAsync(
         long characterId,

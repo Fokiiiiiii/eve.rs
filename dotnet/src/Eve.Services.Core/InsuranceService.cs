@@ -37,6 +37,7 @@ public sealed record InsuranceActorSnapshot(
     long CorporationWalletKey = 1000)
 {
     public bool IsDocked => StationId > 0 || StructureId > 0;
+    public long ActiveShipId { get; init; }
 }
 
 public sealed record InsuranceQuote(int FractionPercent, long PremiumCents, long PayoutCents);
@@ -620,7 +621,10 @@ private readonly IInsuranceWriteModel? _writeModel;
             PositiveSessionValue(session, "stationid"),
             PositiveSessionValue(session, "structureid"),
             PositiveSessionValue(session, "solarsystemid2", "solarsystemid"),
-            session.GetInt("corpAccountKey") ?? session.GetInt("corpaccountkey") ?? 1000);
+            session.GetInt("corpAccountKey") ?? session.GetInt("corpaccountkey") ?? 1000)
+        {
+            ActiveShipId = PositiveSessionValue(session, "shipid"),
+        };
     }
 
     private static bool TryBoolean(PyValue? value, out bool result)

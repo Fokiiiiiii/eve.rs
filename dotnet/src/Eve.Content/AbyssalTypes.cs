@@ -213,6 +213,7 @@ public sealed record AbyssalParticipantData(
     public long? DeathSettlementReceiptAtMs { get; init; }
 
     public int? DeathSettlementWreckTypeId { get; init; }
+    public long? DeathSettlementLossFiletime { get; init; }
 }
 
 public sealed record AbyssalRoomState(
@@ -282,7 +283,8 @@ public sealed record AbyssalRoomGateActivationRequest(long InstanceId, int Locat
 
 public sealed record AbyssalEndGateActivationRequest(long InstanceId, int LocationId, long GateMarkerId, long ActivatingCharacterId);
 
-public sealed record AbyssalParticipantDestroyedRequest(long InstanceId, long CharacterId, long ShipId, string Reason, int? WreckTypeId = null);
+public sealed record AbyssalParticipantDestroyedRequest(long InstanceId, long CharacterId, long ShipId, string Reason,
+    int? WreckTypeId = null, long? OccurredAtFiletime = null);
 
 public sealed record AbyssalParticipantDeathSettlementRequestedEvent(
     long InstanceId,
@@ -295,7 +297,8 @@ public sealed record AbyssalParticipantDeathSettlementRequestedEvent(
     int SpaceLocationId,
     int RoomOrdinal,
     long RequestedAtMs,
-    int? WreckTypeId);
+    int? WreckTypeId,
+    long? LossFiletime = null);
 
 public sealed record AbyssalParticipantDestructionSettlementRequest(long InstanceId, long CharacterId, long ShipId, string SettlementKey);
 

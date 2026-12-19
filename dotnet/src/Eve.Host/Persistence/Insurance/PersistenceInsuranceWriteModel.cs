@@ -44,12 +44,14 @@ sealed class PersistenceInsuranceWriteModel(
     Eve.Services.Core.IInsuranceReadModel readModel,
     Func<long, long, decimal, bool, long, CancellationToken, Task> notifyInsurancePayout,
     Func<long> nowUnixMs,
-    Eve.Corporations.CorporationOfficeStore? offices = null) : Eve.Services.Core.IInsuranceWriteModel, Eve.Inventory.IShipInsuranceInvalidator
+    Eve.Corporations.CorporationOfficeStore? offices = null,
+    InsuranceContractNotifications? notices = null) : Eve.Services.Core.IInsuranceWriteModel, Eve.Inventory.IShipInsuranceInvalidator
 {
     internal const string Table = "insuranceContracts";
     private const string ContractsRow = "contractsByShipID";
     internal static readonly string ContractPrefix = ContractsRow + GameStoreTables.RowKeySeparator;
     private const string LastContractRow = "lastContractID";
+    private const string ExpirationMigrationRow = "expirationNoticesScheduled";
     private const string SettlementTable = "insuranceSettlements";
     private const int InsuranceRefType = 19;
     private const long PendInsuranceCorporationId = 1_000_113;
@@ -109,6 +111,28 @@ sealed class PersistenceInsuranceWriteModel(
                 ({PersistenceInsuranceReadModel.OwnerIdSql}, {PersistenceInsuranceReadModel.CorporationOwnerSql})
             """, connection, transaction);
         await ownerIndex.ExecuteNonQueryAsync();
+        if (notices is not null && await store.ReadRowAsync(connection, transaction, Table, ExpirationMigrationRow) is null)
+        {
+            var expirations = new List<(InsuranceContractNotice Notice, long Expires)>();
+            await using (var policies = new NpgsqlCommand($"""
+                SELECT key, doc::text FROM "{store.Schema}"."{Table}"
+                WHERE starts_with(key, $1) AND COALESCE(NULLIF(doc->>'status', ''), 'active') ~* '^active$'
+                """, connection, transaction))
+            {
+                policies.Parameters.AddWithValue(ContractPrefix);
+                await using var reader = await policies.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var key = reader.GetString(0);
+                    if (JsonNode.Parse(reader.GetString(1)) is JsonObject row &&
+                        Contract(row, long.TryParse(key.AsSpan(ContractPrefix.Length), out var shipId) ? shipId : 0)
+                            is { EndDateFileTime: > 0 } contract)
+                        expirations.Add((Notice(contract, row, InsuranceContractNotice.Expired), contract.EndDateFileTime));
+                }
+            }
+            await notices.RestoreExpirationsAsync(connection, transaction, expirations);
+            await store.ApplyChangesAsync(connection, transaction, Table, [new RowUpsert(ExpirationMigrationRow, "true")], [], ownerFence);
+        }
         await transaction.CommitAsync();
     }
 
@@ -127,13 +151,15 @@ sealed class PersistenceInsuranceWriteModel(
         {
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            if (!command.IsCorporation && command.Actor.ActiveShipId > 0)
+                await CharacterShips.LockAsync(connection, transaction, command.Actor.CharacterId, cancellationToken);
             var ship = await items.LockAndGetAsync(connection, transaction, command.ShipId, cancellationToken);
             var ownerKind = command.IsCorporation
                 ? Eve.Services.Core.InsuranceOwnerKind.Corporation
                 : Eve.Services.Core.InsuranceOwnerKind.Character;
             var ownerId = command.IsCorporation ? command.Actor.CorporationId : command.Actor.CharacterId;
-            if (ship is null || ship.OwnerId != ownerId || !CorrectHangar(command.IsCorporation, ship.Flag) ||
-                !await AtInsuranceLocationAsync(connection, transaction, ship, command.Actor, cancellationToken))
+            if (ship is not { Singleton: true } || ship.OwnerId != ownerId || !CorrectHangar(command.IsCorporation, ship.Flag) ||
+                !await AtInsuranceLocationAsync(connection, transaction, ship, command.Actor, cancellationToken, allowActiveShipCargo: true))
                 return Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible, ownerId);
 
             await LockInsuranceContractsAsync(connection, transaction, cancellationToken);
@@ -169,7 +195,10 @@ sealed class PersistenceInsuranceWriteModel(
                 ["status"] = "active",
             };
             if (command.IsCorporation)
+            {
                 purchased["corpAccountKey"] = account.AccountKey;
+                purchased["insuredByCharacterID"] = command.Actor.CharacterId;
+            }
 
             var balance = await AdjustInsuranceWalletAsync(
                 connection, transaction, account, -command.PremiumCents / 100m, "Insurance premium",
@@ -178,8 +207,20 @@ sealed class PersistenceInsuranceWriteModel(
                 connection, transaction, Table,
                 [new RowUpsert(shipKey, purchased.ToJsonString()), new RowUpsert(LastContractRow, Key(contractId))],
                 [], ownerFence, cancellationToken);
+            if (notices is not null)
+            {
+                if (current is not null && NeedsExpirationNotice(current, currentContract, command.StartDateFileTime))
+                    await notices.ScheduleAsync(connection, transaction, Notice(currentContract!, current, InsuranceContractNotice.Expired),
+                        cancellationToken);
+                var issued = new InsuranceContractNotice(contractId, ship.Id, ship.TypeId,
+                    command.Actor.CharacterId, InsuranceContractNotice.Issued);
+                await notices.ScheduleAsync(connection, transaction, issued, cancellationToken);
+                await notices.ScheduleAsync(connection, transaction, issued with { NotificationType = InsuranceContractNotice.Expired },
+                    cancellationToken, command.EndDateFileTime);
+            }
             await transaction.CommitAsync(cancellationToken);
             wallets.AnnounceCommitted(new WalletBalanceChange(ownerId, account.AccountKey, balance));
+            notices?.Wake();
             return Result(Eve.Services.Core.InsuranceMutationStatus.Applied, ownerId, command.PremiumCents);
         }
         catch (Eve.Wallet.InsufficientFundsException error)
@@ -341,6 +382,9 @@ sealed class PersistenceInsuranceWriteModel(
 
             if (contractRow is not null)
             {
+                if (notices is not null && NeedsExpirationNotice(contractRow, contract, request.LossDateFileTime))
+                    await notices.ScheduleAsync(connection, transaction, Notice(contract!, contractRow, InsuranceContractNotice.Expired),
+                        cancellationToken);
                 contractRow["status"] = !defaultPayout && payoutCents > 0 ? "paid" : "void";
                 await store.ApplyChangesAsync(connection, transaction, Table,
                     [new RowUpsert(shipKey, contractRow.ToJsonString())], [], ownerFence, cancellationToken);
@@ -363,6 +407,7 @@ sealed class PersistenceInsuranceWriteModel(
             await transaction.CommitAsync(cancellationToken);
             if (payoutCents > 0)
                 wallets.AnnounceCommitted(new WalletBalanceChange(ownerId, account.AccountKey, balance));
+            notices?.Wake();
             return new(Result(Eve.Services.Core.InsuranceMutationStatus.Applied, ownerId, payoutCents),
                 notificationCharacterId, request.ShipId, defaultPayout);
         }
@@ -447,6 +492,15 @@ sealed class PersistenceInsuranceWriteModel(
         if (!shouldInvalidate)
             return Result(Eve.Services.Core.InsuranceMutationStatus.AlreadyApplied, contract.OwnerId);
 
+        if (notices is not null)
+        {
+            if (NeedsExpirationNotice(row, contract, request.InvalidatedAtFileTime))
+                await notices.ScheduleAsync(connection, transaction, Notice(contract, row, InsuranceContractNotice.Expired), cancellationToken);
+            else if (!ExpiredAt(contract, request.InvalidatedAtFileTime))
+                await notices.ScheduleAsync(connection, transaction,
+                    Notice(contract, row, InsuranceContractNotice.Invalidated, request.Reason == InsuranceInvalidationReason.Repackaged ? 3 : 1),
+                    cancellationToken);
+        }
         row["status"] = "void";
         row["invalidatedAt"] = request.InvalidatedAtFileTime;
         row["invalidationReason"] = request.Reason.ToString();
@@ -474,7 +528,10 @@ sealed class PersistenceInsuranceWriteModel(
             await LockInsuranceContractsAsync(connection, transaction, cancellationToken);
             var result = await InvalidateShipInTransactionAsync(connection, transaction, request, cancellationToken);
             if (result.Status == Eve.Services.Core.InsuranceMutationStatus.Applied)
+            {
                 await transaction.CommitAsync(cancellationToken);
+                notices?.Wake();
+            }
             return result;
         }
         finally
@@ -495,19 +552,27 @@ sealed class PersistenceInsuranceWriteModel(
 
     private async ValueTask<bool> AtInsuranceLocationAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, Item ship, InsuranceActorSnapshot actor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool allowActiveShipCargo = false)
     {
         if (ship.LocationId <= 0)
             return false;
+        var dockedLocation = actor.StationId > 0 ? actor.StationId : actor.StructureId;
         if (ship.OwnerId == actor.CharacterId)
-            return ship.Flag == ItemFlags.Hangar &&
-                (ship.LocationId == actor.StationId || ship.LocationId == actor.StructureId);
+        {
+            if (ship.Flag == ItemFlags.Hangar && (ship.LocationId == actor.StationId || ship.LocationId == actor.StructureId))
+                return true;
+            return allowActiveShipCargo && ship.Flag == CharacterShips.CargoFlag &&
+                ship.LocationId == actor.ActiveShipId && ship.Id != actor.ActiveShipId &&
+                await items.LockAndGetAsync(connection, transaction, actor.ActiveShipId, cancellationToken) is
+                    { Singleton: true, Flag: ItemFlags.Hangar } carrier &&
+                carrier.OwnerId == actor.CharacterId && carrier.LocationId == dockedLocation;
+        }
         if (actor.CorporationId <= 0 || ship.OwnerId != actor.CorporationId || !ItemFlags.IsCorporationHangar(ship.Flag))
             return false;
         if (ship.LocationId == actor.StationId || ship.LocationId == actor.StructureId)
             return true;
-        return offices is not null && actor.StationId > 0 && actor.CorporationId > 0 &&
-            await offices.GetAsync(connection, transaction, actor.CorporationId, actor.StationId,
+        return offices is not null && dockedLocation > 0 &&
+            await offices.GetAsync(connection, transaction, actor.CorporationId, dockedLocation,
                 cancellationToken: cancellationToken) is { } office &&
             office.HoldsLocation(ship.LocationId);
     }
@@ -553,6 +618,43 @@ sealed class PersistenceInsuranceWriteModel(
         Enum.IsDefined(contract.OwnerKind) && contract.Fraction > 0 && contract.Fraction <= 1 &&
         string.Equals(contract.Status, "active", StringComparison.OrdinalIgnoreCase) &&
         contract.StartDateFileTime > 0 && contract.StartDateFileTime <= fileTime && contract.EndDateFileTime > fileTime;
+
+    private static bool ExpiredAt(InsuranceContractSnapshot? contract, long fileTime) =>
+        contract is { EndDateFileTime: > 0 } && contract.EndDateFileTime <= fileTime &&
+        ActiveAt(contract, contract.EndDateFileTime - 1);
+
+    private static bool NeedsExpirationNotice(JsonObject row, InsuranceContractSnapshot? contract, long fileTime) =>
+        ExpiredAt(contract, fileTime) &&
+        !(row["expirationNoticeQueued"] is JsonValue marker && marker.TryGetValue<bool>(out var queued) && queued);
+
+    private static InsuranceContractNotice Notice(InsuranceContractSnapshot contract, JsonObject row, int notificationType,
+        int? reason = null) =>
+        new(contract.ContractId, contract.ShipId, contract.TypeId,
+            contract.OwnerKind == InsuranceOwnerKind.Character ? contract.OwnerId : Number(row["insuredByCharacterID"]),
+            notificationType, reason);
+
+    internal async Task QueueExpiredNoticeAsync(InsuranceContractNotice notice, CancellationToken token)
+    {
+        if (notices is null)
+            return;
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        // A committed hull loss has its own job and uses the actual destruction time to determine coverage.
+        if (await items.LockAndGetAsync(connection, transaction, notice.ShipId, token) is null)
+            return;
+        await LockInsuranceContractsAsync(connection, transaction, token);
+        var key = ContractKey(notice.ShipId);
+        var row = await ReadObjectAsync(connection, transaction, Table, key, token);
+        var contract = Contract(row, notice.ShipId);
+        if (row is null || contract?.ContractId != notice.ContractId ||
+            !NeedsExpirationNotice(row, contract, Py.FileTimeFromUnixMs(nowUnixMs())))
+            return;
+        row["expirationNoticeQueued"] = true;
+        await store.ApplyChangesAsync(connection, transaction, Table, [new RowUpsert(key, row.ToJsonString())], [], ownerFence, token);
+        await notices.ScheduleAsync(connection, transaction, notice, token);
+        await transaction.CommitAsync(token);
+        notices.Wake();
+    }
 
     private static long Number(JsonNode? value) =>
         long.TryParse(value?.ToString(), System.Globalization.NumberStyles.Integer,

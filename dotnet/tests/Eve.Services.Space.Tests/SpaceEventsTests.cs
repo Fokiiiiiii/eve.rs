@@ -359,11 +359,17 @@ public class SpaceEventsTests
         var spawn = await SpawnAsync(rig, session);
         var type = (await rig.Items.GetAsync(c.ShipId))!.TypeId;
 
-        rig.Sim.Say(ShipDestroyed(session, c.ShipId, spawn.Ship.ShipId));
+        var destroyed = ShipDestroyed(session, c.ShipId, spawn.Ship.ShipId) with
+        {
+            OccurredAtFiletime = Py.FileTimeFromUnixMs(1_700_000_000_000) + 1,
+        };
+        rig.Sim.Say(destroyed);
         await Rig.UntilAsync(() => lost.Count == 1);
 
-        // the contents (what the ship held) are told too; this test is about the type, the cause and the place
-        Assert.Equal(new ShipLoss(c.CharacterId, c.ShipId, type, ShipLossCause.Npc, (int)session.GetInt("solarsystemid")!.Value, 0), Assert.Single(lost) with { Contents = null });
+        Assert.Equal(new ShipLoss(c.CharacterId, c.ShipId, type, ShipLossCause.Npc, (int)session.GetInt("solarsystemid")!.Value, 0)
+        {
+            OccurredAtFiletime = destroyed.OccurredAtFiletime,
+        }, Assert.Single(lost) with { Contents = null });
     }
 
     [PgFact]

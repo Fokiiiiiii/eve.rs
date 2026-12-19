@@ -125,7 +125,7 @@ public sealed partial class InvBrokerService(
             if (contexts.Length==0) continue;
             try
             {
-                var office = await NpcOfficeAtAsync(observer, CancellationToken.None);
+                var office = await OfficeAtAsync(observer, CancellationToken.None);
                 if (office is null && (hasCorporationOffice is null
                     || !await hasCorporationOffice(corporationId, stationId.Value, CancellationToken.None))) continue;
                 contexts = contexts.Where(context => context.Office is null || context.Office == office).ToArray();
@@ -689,7 +689,7 @@ public sealed partial class InvBrokerService(
         {
             result = Bind(new Context(Kind.Hangar, station, 0), call.Session);
         }
-        else if (await NpcOfficeAtAsync(call.Session, call.Cancellation) is { } office && office.Matches(id)
+        else if (await OfficeAtAsync(call.Session, call.Cancellation) is { } office && office.Matches(id)
             && call.Session.CharacterId is { } member && await CorporationAccessAsync(member, office.CorporationId,
                 office.StationId, ItemFlags.CorpSAG1, CorporationHangarOperation.Deposit, call.Cancellation))
         {

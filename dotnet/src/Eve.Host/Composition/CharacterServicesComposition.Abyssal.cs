@@ -28,7 +28,8 @@ internal sealed partial class CharacterServicesComposition
     {
         abyssalCatalog = await AbyssalStaticCatalog.LoadAsync(sde).ConfigureAwait(false);
         abyssalRuntime = new AbyssalContentRuntime(foundations.Content, foundations.Events, foundations.Scheduler);
-        abyssalDeathSettlement = new AbyssalDeathSettlementProcessor(ships, characters, items, itemTypes, catalog, stations);
+        abyssalDeathSettlement = new AbyssalDeathSettlementProcessor(
+            ships, characters, items, itemTypes, catalog, stations, foundations.Scheduler);
         if (spaceSessions is null)
         {
             // Abyssal runs need the simulation session facade; keep the rest of the host available when simulation is disabled.
@@ -939,8 +940,9 @@ internal sealed partial class CharacterServicesComposition
             notice.InstanceId,
             notice.CharacterId,
             notice.ShipId,
-            "ship-destroyed",
-            notice.Destroyed.WreckKind?.TypeId),
+             "ship-destroyed",
+             notice.Destroyed.WreckKind?.TypeId,
+             notice.Destroyed.OccurredAtFiletime),
         cancellationToken).ConfigureAwait(false);
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     foundations.Events.Wake();

@@ -1225,7 +1225,8 @@ public sealed partial class AbyssalHostFlowTests
             Field("dungeonReadModel", new PersistenceDungeonReadModel(
                 (table, ct) => sde.ReadAsync(table, cancellationToken: ct), foundations.Content.ActiveByKindAsync,
                 (_, _) => Task.FromResult(new System.Text.Json.Nodes.JsonObject()), () => rig!.Now));
-            Field("abyssalDeathSettlement", new AbyssalDeathSettlementProcessor(ships, characters, items, itemTypes, creation, stations));
+            Field("abyssalDeathSettlement", new AbyssalDeathSettlementProcessor(
+                ships, characters, items, itemTypes, creation, stations, foundations.Scheduler));
             Field("abyssalPublicationLock", new SemaphoreSlim(1, 1));
             Field("abyssalRoomSpawnReservation", reservation);
             Field("abyssalNotifications", new AbyssalNotificationAdapter(sessions));

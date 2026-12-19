@@ -24,7 +24,8 @@ public sealed partial class ConfigService(
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<Corporation>>>? readCorporations = null,
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<Alliance>>>? readAlliances = null,
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyList<Character>>>? readCharacters = null,
-    Func<CancellationToken, Task<IReadOnlyDictionary<int, double>>>? readAdjustedPrices = null)
+    Func<CancellationToken, Task<IReadOnlyDictionary<int, double>>>? readAdjustedPrices = null,
+    Func<ClientSession, IReadOnlyList<Item>, CancellationToken, Task<IReadOnlySet<long>>>? readOfficeItemVisibility = null)
 {
     private static readonly string[] OwnerColumns = ["ownerID", "ownerName", "typeID", "gender", "ownerNameID"];
     private static readonly string[] CorporationColumns =
@@ -246,8 +247,7 @@ public sealed partial class ConfigService(
 
     /// <summary>
     /// The locations asked for: NPC stations and solar systems from static data, deployed structures from persistent state,
-    /// and owned inventory items. Structure rows carry the stored name, no solar system, zero coordinates and an ID label.
-    /// Unknown and foreign items have no row.
+    /// and visible inventory items. Structure rows carry the stored name, no solar system, zero coordinates and an ID label.
     /// </summary>
     [Method("GetMultiLocationsEx")]
     public async ValueTask<PyValue> GetMultiLocationsEx(ServiceCall call)
@@ -258,6 +258,28 @@ public sealed partial class ConfigService(
         var structureNames = readStructureNames is null || structureIds.Length == 0
             ? new Dictionary<long, string>()
             : await readStructureNames(structureIds, call.Cancellation);
+        var itemRows = new Dictionary<long, Item>();
+        var dockedLocation = call.Session.DockedLocationId;
+        var dockedStructure = call.Session.GetInt("structureid");
+        var corporationId = call.Session.GetInt("corporationID") ?? call.Session.GetInt("corpid");
+        var localSystem = call.Session.GetInt("solarsystemid2");
+        if (items is not null && dogma is not null && call.Session.CharacterId is { } characterId)
+        {
+            var candidates = await items.GetManyAsync(structureIds.Where(id =>
+                !structureNames.TryGetValue(id, out var name) || string.IsNullOrWhiteSpace(name)), call.Cancellation);
+            var corporateItems = candidates.Where(item => item.OwnerId != characterId &&
+                item.OwnerId == corporationId && ItemFlags.IsCorporationHangar(item.Flag)).ToArray();
+            var officeItems = readOfficeItemVisibility is not null && corporateItems.Length > 0
+                ? await readOfficeItemVisibility(call.Session, corporateItems, call.Cancellation)
+                : null;
+            foreach (var item in candidates)
+            {
+                if (item.OwnerId == characterId || officeItems?.Contains(item.Id) == true)
+                    itemRows.Add(item.Id, item);
+            }
+            await dogma.EnsureTypesAsync(itemRows.Values.Select(item => item.TypeId).Distinct(), call.Cancellation);
+        }
+
         var rows = new List<PyTuple>(ids.Length);
         foreach (var id in ids)
         {
@@ -277,20 +299,24 @@ public sealed partial class ConfigService(
             {
                 rows.Add(LocationRow(id, structureName, null));
             }
-            else if (items is not null && dogma is not null && call.Session.CharacterId is { } characterId
-                && await items.GetAsync(id, call.Cancellation) is { } item && item.OwnerId == characterId)
+            else if (itemRows.TryGetValue(id, out var item))
             {
-                await dogma.EnsureTypesAsync([item.TypeId], call.Cancellation);
-                var name = item.CustomName ?? dogma.Type(item.TypeId)?.Name;
-                if (string.IsNullOrWhiteSpace(name))
+                var type = dogma!.Type(item.TypeId);
+                var owned = item.OwnerId == call.Session.CharacterId;
+                var name = item.CustomName ?? type?.Name;
+                if (string.IsNullOrWhiteSpace(name) || (!owned && type?.CategoryId != 6))
                 {
                     LogRejectedIdentifiers(call.Method, [PyValue.Of(id)]);
                     continue;
                 }
-                if (stations.Get(item.LocationId) is { } itemStation)
+                var locationId = owned ? item.LocationId : dockedLocation.GetValueOrDefault();
+                if (stations.Get(locationId) is { } itemStation)
                     rows.Add(LocationRow(id, name, itemStation.SolarSystemId, itemStation.X, itemStation.Y, itemStation.Z));
-                else if (item.LocationId <= int.MaxValue && solarSystems.Get((int)item.LocationId) is { } itemSystem)
+                else if (locationId <= int.MaxValue && solarSystems.Get((int)locationId) is { } itemSystem)
                     rows.Add(LocationRow(id, name, itemSystem.Id));
+                else if (locationId == dockedLocation && locationId == dockedStructure &&
+                    (!owned || item.Flag == ItemFlags.Hangar))
+                    rows.Add(LocationRow(id, name, localSystem is > 0 and <= int.MaxValue ? (int)localSystem.Value : null));
                 else
                     LogRejectedIdentifiers(call.Method, [PyValue.Of(id)]);
             }

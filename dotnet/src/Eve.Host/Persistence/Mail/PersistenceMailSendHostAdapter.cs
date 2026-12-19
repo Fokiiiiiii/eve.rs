@@ -586,6 +586,10 @@ public sealed class PersistenceMailSendHostAdapter(
             new JsonObject { ["itemID"] = shipId, ["amount"] = amount, ["payout"] = defaultPayout },
             $"insurance-payout:{lossId}", cancellationToken);
 
+    internal Task WriteInsuranceContractNotificationAsync(InsuranceContractNotice notice, CancellationToken token) =>
+        WriteNotificationAsync(notice.RecipientId, 1_000_113, notice.NotificationType, 11,
+            notice.WireData(), notice.Key, token);
+
     /// <summary>Persists and delivers a war notice using the V24.01 war notification group.</summary>
     public Task WriteWarNotificationAsync(
         long recipientId, long senderId, int typeId, JsonObject data, string idempotencyKey,

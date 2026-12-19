@@ -748,7 +748,10 @@ public sealed partial class SpaceSessions
             : destroyed.KillerShipId != 0 && _npcShips.ContainsKey(destroyed.KillerShipId) ? ShipLossCause.Npc
             : ShipLossCause.Unknown;
         return new ShipLoss(characterId, ship.Id, ship.TypeId, cause, solarSystemId, cause == ShipLossCause.Player ? killer!.CharacterId : 0,
-            [.. changes.Select(change => new ShipLossItem(change.Item.TypeId, change.Item.Quantity))]);
+            [.. changes.Select(change => new ShipLossItem(change.Item.TypeId, change.Item.Quantity))])
+        {
+            OccurredAtFiletime = destroyed.OccurredAtFiletime,
+        };
     }
 
     private void RaisePodLost(Pilot pilot, Item capsule, SimDestroyed destroyed, IReadOnlyList<Item> implants)

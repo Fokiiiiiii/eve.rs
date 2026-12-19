@@ -11,14 +11,18 @@ internal static class InsuranceSettlementJob
     internal const string Kind = "insurance.settle";
 
     internal static Task ScheduleAsync(DurableScheduler scheduler, NpgsqlConnection connection,
-        NpgsqlTransaction transaction, ShipLoss loss, long lossTimeMs, CancellationToken token) =>
-        scheduler.ScheduleAsync(connection, transaction, new JobSpec(Kind, lossTimeMs)
+        NpgsqlTransaction transaction, ShipLoss loss, long runAtMs, CancellationToken token) =>
+        scheduler.ScheduleAsync(connection, transaction, Spec(loss, runAtMs), token);
+
+    internal static JobSpec Spec(ShipLoss loss, long runAtMs) =>
+        new(Kind, runAtMs)
         {
             Key = $"ship:{loss.ShipId}",
             OnDuplicate = OnDuplicate.Keep,
-            Payload = new InsuranceLossSettlementRequest(loss.ShipId, loss.ShipId, Py.FileTimeFromUnixMs(lossTimeMs),
+            Payload = new InsuranceLossSettlementRequest(loss.ShipId, loss.ShipId,
+                loss.OccurredAtFiletime > 0 ? loss.OccurredAtFiletime : Py.FileTimeFromUnixMs(runAtMs),
                 loss.Cause == ShipLossCause.Concord, loss.CharacterId, 0, loss.ShipTypeId),
-        }, token);
+        };
 
     internal static void Register(DurableScheduler scheduler,
         Func<InsuranceLossSettlementRequest, CancellationToken, ValueTask<InsuranceMutationResult>> settle) =>

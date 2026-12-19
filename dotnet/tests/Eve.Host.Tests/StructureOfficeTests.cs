@@ -309,6 +309,86 @@ public sealed class StructureOfficeTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task Upwell_insurance_lists_office_hulls_and_primes_only_visible_ship_names()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
+        var actor = await SeedPilotAsync(_prefix + "1", Outsider);
+        var denied = await SeedPilotAsync(_prefix + "2", Outsider);
+        await SeedWorldAsync(source, actor, CorporationRoles.RentOffice | CorporationRoles.Accountant, Balance);
+        await using (var connection = await source.OpenConnectionAsync())
+        {
+            await Exec(connection, null,
+                $"INSERT INTO {Schema("EVE_CORPORATIONS_SCHEMA")}.members (corporation_id, character_id, roles, started_ms) VALUES ($1, $2, $3, 0)",
+                Outsider, denied, CorporationRoles.Accountant);
+        }
+
+        var host = await HostComposition.BuildAsync(Settings());
+        try
+        {
+            var session = PilotAtStructure(actor, Outsider);
+            session.Set("solarsystemid2", new PyInt(Jita));
+            var owner = await ScalarAsync<long>(
+                $"SELECT ceo_id FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.corporations WHERE id = $1", Corporation);
+            var settings = host.Registry.Lookup("structureSettings")!;
+            var services = Assert.IsType<PyDict>(await settings.CallAsync(
+                Call(PilotAtStructure(owner, Corporation), "CharacterGetServices", 1, new PyInt(StructureId))));
+            Assert.Contains(services.Entries, service => service.Key == new PyInt(StructureServiceIds.Insurance)
+                && service.Value == new PyInt(ServiceState.Online));
+            Assert.Same(PyBool.False, await settings.CallAsync(
+                Call(session, "CharacterHasService", 2, new PyInt(StructureId), new PyInt(StructureServiceIds.Insurance))));
+
+            await host.Registry.Lookup("officeManager")!.CallAsync(Call(session, "RentOffice", 3, new PyLong(OutsiderRent)));
+            var office = Assert.IsType<CorporationOffice>(await new CorporationOfficeStore(source, Schema("EVE_CORPORATIONS_SCHEMA"))
+                .ActiveAtStationAsync(Outsider, StructureId));
+            var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+            long personal, shared;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                personal = await items.CreateAsync(connection, transaction,
+                    new NewItem(587, actor, StructureId, ItemFlags.Hangar, Singleton: true, CustomName: "Personal Hull"));
+                shared = await items.CreateAsync(connection, transaction,
+                    new NewItem(587, Outsider, office.OfficeFolderId, CorpSag1, Singleton: true, CustomName: "Office Hull"));
+                await transaction.CommitAsync();
+            }
+
+            var broker = host.Registry.Lookup("invbroker")!;
+            async Task<PyList> ListOffice(ClientSession pilot)
+            {
+                var bind = Assert.IsType<PySubStruct>(await broker.CallAsync(
+                    Call(pilot, "GetInventoryFromId", 4, InventoryWire.Id(office.OfficeId), InventoryWire.Id(StructureId))));
+                var fields = Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(bind.Value).Decoded);
+                var oid = Assert.IsType<PyStr>(fields.Items[0]).Value;
+                return Assert.IsType<PyList>(await broker.CallAsync(new ServiceCall
+                {
+                    Session = pilot, Method = "List", Args = [], CallId = new PyInt(5), BoundObjectId = oid,
+                }));
+            }
+            var itemRow = Assert.IsType<PyPackedRow>(Assert.Single((await ListOffice(session)).Items));
+            Assert.Equal(InventoryWire.Id(shared), itemRow.Values[0]);
+            Assert.Empty((await ListOffice(PilotAtStructure(denied, Outsider))).Items);
+
+            var config = host.Registry.Lookup("config")!;
+            var ids = new PyList([InventoryWire.Id(shared), InventoryWire.Id(personal), InventoryWire.Id(StructureId), new PyInt(42)]);
+            async Task<string[]> Names(ClientSession pilot)
+            {
+                var payload = Assert.IsType<PyTuple>(await config.CallAsync(Call(pilot, "GetMultiLocationsEx", 6, ids)));
+                return Assert.IsType<PyTuple>(payload.Items[1]).Items
+                    .Select(row => Assert.IsType<PyStr>(Assert.IsType<PyTuple>(row).Items[1]).Value).ToArray();
+            }
+            Assert.Equal(new[] { "Office Hull", "Personal Hull", "Office Structure" }, await Names(session));
+            Assert.Equal(new[] { "Office Structure" }, await Names(PilotAtStructure(denied, Outsider)));
+            var structureStore = new StructureStore(source, Schema("EVE_STRUCTURES_SCHEMA"));
+            Assert.Empty(await structureStore.SearchNamesAsync(structureIds: [shared, personal]));
+            Assert.Equal(StructureId, Assert.Single(await structureStore.SearchNamesAsync(structureIds: [shared, StructureId])).Id);
+        }
+        finally
+        {
+            await host.ShutdownAsync();
+        }
+    }
+
+    [PgFact]
     public async Task A_changed_structure_rent_requires_a_fresh_quote_before_charging()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));

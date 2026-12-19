@@ -318,7 +318,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
 
     public static async Task<Rig> CreateAsync(TimeSpan? protection = null, TimeSpan? jumpCloak = null, bool npcLoot = false, Eve.Npc.BeltRatConfig? beltRats = null, Eve.Scheduler.LocalTimers? localTimers = null, Eve.Npc.NpcAuthority? npcAuthority = null,
         IReadOnlyDictionary<int, Eve.Universe.ClientSystemFlags>? clientFlags = null,
-        Func<DogmaStatic, Task<DogmaStatic>>? staticsOverride = null, int? maxFleetJoinRequests = null)
+        Func<DogmaStatic, Task<DogmaStatic>>? staticsOverride = null, int? maxFleetJoinRequests = null, double? homeSystemSecurity = null)
     {
         localTimers ??= CooldownElapsedTimers();
         CharacterNames.EnsureUnicodeSupport();
@@ -432,7 +432,15 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         {
             statics = await customizeStatics(statics);
         }
-        return new Rig(source, suffix, statics, creation, catalog, await StationCatalog.LoadAsync(sde), await SolarSystemCatalog.LoadAsync(sde, clientFlags), modules, protection ?? Timeout.InfiniteTimeSpan, jumpCloak ?? Timeout.InfiniteTimeSpan, npcLoot, beltRats, localTimers, npcAuthority, maxFleetJoinRequests);
+        var stations = await StationCatalog.LoadAsync(sde);
+        var systems = await SolarSystemCatalog.LoadAsync(sde, clientFlags);
+        if (homeSystemSecurity is { } security)
+        {
+            var homeSystem = stations.Get(Station)!.SolarSystemId;
+            systems = new SolarSystemCatalog(systems.Systems.Select(system =>
+                system.Id == homeSystem ? system with { Security = security } : system));
+        }
+        return new Rig(source, suffix, statics, creation, catalog, stations, systems, modules, protection ?? Timeout.InfiniteTimeSpan, jumpCloak ?? Timeout.InfiniteTimeSpan, npcLoot, beltRats, localTimers, npcAuthority, maxFleetJoinRequests);
     }
 
     public string InventorySchema => _schemas[1];

@@ -37,6 +37,8 @@ public class PlayerDeathTests
         await using var _ = rig;
         var system = session.GetInt("solarsystemid")!.Value;
         rig.Ships.SalvageRewardRoll = () => 0.99;
+        const long lootFleetId = 42;
+        rig.Space.FleetIdOfAsync = (character, _) => Task.FromResult<long?>(character == c.CharacterId ? lootFleetId : null);
 
         rig.Sim.Say(Destroyed(session, c.ShipId, FrigateWreck));
         await rig.Space.QuiesceAsync();
@@ -65,6 +67,7 @@ public class PlayerDeathTests
         Assert.Equal((system, 26506, c.ShipId, 47.0), (wreck.Scene.LocationId, wreckItem.TypeId, wreck.LauncherId, wreck.Radius));
         Assert.Equal(Place, wreck.Position);
         Assert.Equal(new SimCredit(c.CharacterId, character.CorporationId, character.AllianceId ?? 0, character.FactionId ?? 0), wreck.Credit);
+        Assert.Equal(lootFleetId, wreck.LootFleetId);
         var heard = rig.Sim.Heard.ToArray();
         Assert.Equal(Array.IndexOf(heard, respawn) + 1, Array.IndexOf(heard, wreck));
         Assert.True(rig.Space.IsInSpace(session));
@@ -72,6 +75,7 @@ public class PlayerDeathTests
         // the keeping of the wreck is background work of the sessions: the quiesce above has waited for it
         var kept = await rig.SpaceItems.GetAsync(wreck.WreckId);
         Assert.NotNull(kept);
+        Assert.Equal(lootFleetId, kept.LootFleetId);
         Assert.Equal((system, 186, Rig.ClockMs + (long)SpaceContainers.CanLifetime.TotalMilliseconds), (kept!.SolarSystemId, kept.GroupId, kept.ExpiresAtMs));
         var rewards = await new Eve.Ships.PgWreckSalvageStore(rig.Source, rig.SpaceSchema).GetAsync(wreck.WreckId);
         Assert.NotNull(rewards);

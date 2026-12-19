@@ -728,7 +728,8 @@ private sealed record ShipHoldRule(
                 : wreckSpace.Radius;
             containerSpace = new SpaceItem(
                 canId, solarSystemId, wreckSpace.Position, wreckSpace.Direction, radius, canType.GroupId, wreckSpace.LauncherId,
-                wreckSpace.CharacterId, wreckSpace.CorporationId, wreckSpace.AllianceId, wreckSpace.WarFactionId, containerExpiresAtMs);
+                wreckSpace.CharacterId, wreckSpace.CorporationId, wreckSpace.AllianceId, wreckSpace.WarFactionId, containerExpiresAtMs,
+                LootFleetId: wreckSpace.LootFleetId);
             await spaceItems.SaveAsync(connection, transaction, containerSpace, cancellationToken);
         }
         foreach (var (salvageType, quantity) in salvageRewards)

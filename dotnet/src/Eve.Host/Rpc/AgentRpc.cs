@@ -50,6 +50,11 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.FleetIdOfAsync = (characterId, token) => fleetStore.FleetIdForCharacterAsync(characterId, token);
             spaceSessions.FleetMatesAmongAsync = fleetStore.FleetMatesAmongAsync;
         }
+        if (spaceContainers is not null)
+        {
+            spaceContainers.FleetMembersOfAsync = fleetStore.MembersOfCharacterAsync;
+            spaceContainers.FleetSessionOf = FleetSessionForCharacter;
+        }
         return AgentRpcServices();
     }
 

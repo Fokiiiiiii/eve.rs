@@ -350,6 +350,11 @@ public class WorkCycleHostTests
         var result = await SettleAsync(rig, SalvageCycle(flying, flying.Module, wreckId, 6));
 
         Assert.True(result.Accepted, result.Reason);
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimRemoveWreck>().Any(message => message.WreckId == wreckId));
+        var heard = rig.Sim.Heard.ToArray();
+        var removal = Assert.Single(heard.OfType<SimRemoveWreck>(), message => message.WreckId == wreckId);
+        Assert.Equal(0, removal.Effect);
+        Assert.True(Array.IndexOf(heard, result) < Array.IndexOf(heard, removal));
         var product = Assert.Single(await rig.Items.InContainerAsync(flying.Session.GetInt("shipid")!.Value), item =>
             rig.Statics.GroupName(rig.Statics.Type(item.TypeId)!.GroupId) == "Salvaged Materials");
         Assert.Equal(1L, product.Quantity);
@@ -438,6 +443,7 @@ public class WorkCycleHostTests
         await rig.Events.PumpAsync();
 
         Assert.Equal((true, "", 1L, 0L, false), (result.Accepted, result.Reason, result.UnitsRemaining, result.DeliveredUnits, result.Complete));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimRemoveWreck>(), message => message.WreckId == wreck);
         var (name, body) = Assert.Single(RemoteMessagesOf(flying));
         Assert.Equal("SalvagingFailure", name);
         var type = Events.Items(body.Entries.Single(entry => JsSemantics.StringValue(entry.Key) == "type").Value);

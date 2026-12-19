@@ -38,19 +38,8 @@ public sealed partial class CharacterShips
             ? statics.FactionName((int)warFactionId)
             : "";
         var identity = $"{factionName} {wreckType.Name}";
-        var size = identity.Contains("Capital", StringComparison.OrdinalIgnoreCase)
-            || identity.Contains("Carrier", StringComparison.OrdinalIgnoreCase)
-            || identity.Contains("Dreadnought", StringComparison.OrdinalIgnoreCase)
-            || identity.Contains("Titan", StringComparison.OrdinalIgnoreCase)
-            || identity.Contains("Freighter", StringComparison.OrdinalIgnoreCase)
-            ? 3
-            : identity.Contains("Battleship", StringComparison.OrdinalIgnoreCase)
-                ? 2
-                : identity.Contains("Cruiser", StringComparison.OrdinalIgnoreCase)
-                    || identity.Contains("Battlecruiser", StringComparison.OrdinalIgnoreCase)
-                    ? 1
-                    : 0;
-        var emptyChance = size switch { 0 => 0.22, 1 => 0.14, 2 => 0.08, _ => 0.02 };
+        var size = SalvageWreckSizeOf(identity);
+        var emptyChance = size switch { WreckSize.Small => 0.22, WreckSize.Medium => 0.14, WreckSize.Large => 0.08, _ => 0.02 };
         double Roll()
         {
             var value = SalvageRewardRoll();
@@ -63,9 +52,15 @@ public sealed partial class CharacterShips
 
         var pool = BuildSalvagePool(
             ClassifySalvageFaction(identity),
-            IsLargeSalvageWreck(identity),
+            size >= WreckSize.Large,
             products.Select(product => (product.TypeId, product.Name)).ToArray());
-        var rollCount = size switch { 3 => 4 + (int)(Roll() * 5), 2 => 1 + (int)(Roll() * 3), 1 => 1 + (int)(Roll() * 2), _ => 1 };
+        var rollCount = size switch
+        {
+            WreckSize.Capital => 4 + (int)(Roll() * 5),
+            WreckSize.Large => 1 + (int)(Roll() * 3),
+            WreckSize.Medium => 1 + (int)(Roll() * 2),
+            _ => 1,
+        };
         var rewards = new Dictionary<int, long>();
         for (var index = 0; index < rollCount; index++)
         {
@@ -74,7 +69,13 @@ public sealed partial class CharacterShips
             {
                 continue;
             }
-            var quantity = size switch { 3 => 2 + (long)(Roll() * 4), 2 => 1 + (long)(Roll() * 3), 1 => 1 + (long)(Roll() * 2), _ => 1 };
+            var quantity = size switch
+            {
+                WreckSize.Capital => 2 + (long)(Roll() * 4),
+                WreckSize.Large => 1 + (long)(Roll() * 3),
+                WreckSize.Medium => 1 + (long)(Roll() * 2),
+                _ => 1,
+            };
             rewards[selectedTypeId] = rewards.GetValueOrDefault(selectedTypeId) + quantity;
         }
         return rewards.Select(reward => (reward.Key, reward.Value)).ToArray();
@@ -172,8 +173,20 @@ public sealed partial class CharacterShips
         return "generic";
     }
 
-    internal static bool IsLargeSalvageWreck(string source) =>
-        SalvageSourceMatches(source, @"\b(titan|supercarrier|carrier|dreadnought|freighter|capital|force auxiliary|fax|large|battleship|battlecruiser|industrial command|command ship|marauder|black ops)\b");
+    internal enum WreckSize { Small, Medium, Large, Capital }
+
+    internal static WreckSize SalvageWreckSizeOf(string source)
+    {
+        if (SalvageSourceMatches(source, @"\b(titan|supercarrier|carrier|dreadnought|freighter|capital|force auxiliary|fax)\b"))
+            return WreckSize.Capital;
+        if (SalvageSourceMatches(source, @"\b(large|battleship|battlecruiser|industrial command|command ship|marauder|black ops)\b"))
+            return WreckSize.Large;
+        if (SalvageSourceMatches(source, @"\b(medium|cruiser|destroyer)\b"))
+            return WreckSize.Medium;
+        return WreckSize.Small;
+    }
+
+    internal static bool IsLargeSalvageWreck(string source) => SalvageWreckSizeOf(source) >= WreckSize.Large;
 
     private static bool SalvageSourceMatches(string source, string pattern) =>
         System.Text.RegularExpressions.Regex.IsMatch(source, pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);

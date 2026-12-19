@@ -381,7 +381,7 @@ public sealed partial class CharacterShips
                 && !(authorizeMaintenanceArray is not null && item.Flag == ShipMaintenanceBayFlag))
             || personalSourceFlag is { } sourceFlag && (item.OwnerId != characterId || item.Flag != sourceFlag))
             return new NothingHappened();
-        await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
+        await statics.EnsureTypesAsync([item.TypeId, container.TypeId], cancellationToken);
         if (authorizeMaintenanceArray is not null &&
             (toShip && item.Flag != ContainerFlag ||
              !CanAddToShipHold(ShipMaintenanceBayFlag, statics.Type(item.TypeId), item.Singleton, item.Quantity) ||
@@ -419,12 +419,9 @@ public sealed partial class CharacterShips
             split = await items.MoveStackAsync(connection, transaction, item, moving, owner, destinationId, destinationFlag, cancellationToken);
         else
         {
-            if (authorizeMaintenanceArray is not null && owner != item.OwnerId)
-            {
-                foreach (var child in await items.TreeAsync(connection, transaction, item.Id, cancellationToken))
-                    if (child.Id != item.Id && child.OwnerId != owner)
-                        await items.MoveToOwnerAsync(connection, transaction, child.Id, owner, child.LocationId, child.Flag, cancellationToken);
-            }
+            if ((authorizeMaintenanceArray is not null && owner != item.OwnerId) ||
+                (toShip && IsWreck(container) && IsAssembledCargoContainer(item)))
+                await TransferContainerContentsAsync(connection, transaction, item.Id, owner, cancellationToken);
             await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, destinationId, destinationFlag, cancellationToken);
         }
         if (beforeCommit is not null)
@@ -435,6 +432,19 @@ public sealed partial class CharacterShips
             ? new List<ItemChanged> { new(item with { Quantity = item.Quantity - created.Quantity }, item.LocationId, item.Flag, item.Quantity), new(created, 0, created.Flag, 0) }
             : [new ItemChanged(item with { OwnerId = owner, LocationId = destinationId, Flag = destinationFlag }, item.LocationId, item.Flag, item.Quantity, item.OwnerId)];
         return new ShipChanged(split?.Id ?? item.Id, ship.Id, [], [], stacks);
+    }
+
+    private bool IsWreck(Item container) => statics.Type(container.TypeId)?.GroupId == 186;
+
+    private bool IsAssembledCargoContainer(Item item) =>
+        item.Singleton && statics.Type(item.TypeId) is { } type && IsCargoContainerType(type);
+
+    private async Task TransferContainerContentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long containerId, long ownerId, CancellationToken cancellationToken)
+    {
+        foreach (var child in await items.TreeAsync(connection, transaction, containerId, cancellationToken))
+            if (child.Id != containerId && child.OwnerId != ownerId)
+                await items.MoveToOwnerAsync(connection, transaction, child.Id, ownerId, child.LocationId, child.Flag, cancellationToken);
     }
 
     /// <summary>
@@ -454,24 +464,31 @@ public sealed partial class CharacterShips
         if (quantity is <= 0 || await LoadAsync(characterId, cancellationToken) is not { } snapshot || snapshot.Ship.Flag != InSpaceFlag)
             return new NothingHappened();
         var ship = snapshot.Ship;
-        if (betweenHolds != (containerId == ship.Id) || !betweenHolds
-            && (await items.LockAndGetAsync(connection, transaction, containerId, cancellationToken) is not { } container
-                || container.LocationId != ship.LocationId))
+        if (betweenHolds != (containerId == ship.Id))
             return new NothingHappened();
+        var fromWreck = false;
+        if (!betweenHolds)
+        {
+            if (await items.LockAndGetAsync(connection, transaction, containerId, cancellationToken) is not { } container
+                || container.LocationId != ship.LocationId)
+                return new NothingHappened();
+            await statics.EnsureTypesAsync([container.TypeId], cancellationToken);
+            fromWreck = IsWreck(container);
+        }
         var destinationFlag = requestedFlag ?? CargoFlag;
         if (!IsShipHoldFlag(destinationFlag)) return new NothingHappened();
         return await MoveSpaceHoldBatchAsync(connection, transaction, snapshot, itemIds, containerId,
             ship.OwnerId, destinationFlag, quantity,
             item => (!betweenHolds || item.OwnerId == characterId && IsShipHoldFlag(item.Flag) && item.Flag != destinationFlag)
                 && (personalSourceFlag is null || item.OwnerId == characterId && item.Flag == personalSourceFlag),
-            cancellationToken, beforeCommit);
+            cancellationToken, beforeCommit, fromWreck);
     }
 
     private async Task<ShipOutcome> MoveSpaceHoldBatchAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, ShipSnapshot destination,
         IReadOnlyList<long> itemIds, long fromId, long owner, int destinationFlag, long? quantity, Func<Item, bool> mayMove,
         CancellationToken cancellationToken,
-        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null)
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool fromWreck = false)
     {
         var ship = destination.Ship;
         var batch = new List<Item>();
@@ -512,6 +529,8 @@ public sealed partial class CharacterShips
             }
             else
             {
+                if (fromWreck && IsAssembledCargoContainer(item))
+                    await TransferContainerContentsAsync(connection, transaction, item.Id, owner, cancellationToken);
                 await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, ship.Id, destinationFlag, cancellationToken);
                 moved = item with { OwnerId = owner, LocationId = ship.Id, Flag = destinationFlag };
                 stacks.Add(new ItemChanged(moved, item.LocationId, item.Flag, item.Quantity, item.OwnerId));

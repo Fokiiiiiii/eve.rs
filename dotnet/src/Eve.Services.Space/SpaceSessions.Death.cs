@@ -248,6 +248,8 @@ public sealed partial class SpaceSessions
             var wreckTypeId = abandoned.ShipTypeId == CharacterShips.CapsuleTypeId
                 ? null
                 : destroyed.WreckKind?.TypeId;
+            var lootFleetId = wreckTypeId is not null && FleetIdOfAsync is { } fleetOf
+                ? await fleetOf(abandoned.OwnerCharacterId, CancellationToken.None) ?? 0 : 0;
             var damageTaken = 0d;
             var killmailAttackers = abandoned.CombatLogoff
                 ? TakeKillmailAttackers(destroyed.ShipId, destroyed.KillerShipId, out damageTaken, out _)
@@ -307,7 +309,7 @@ public sealed partial class SpaceSessions
                         await persistOfflineDeath(connection, transaction, lost, token);
                     if (lost.Wreck is { } leftWreck && destroyed.WreckKind is not null)
                         await KeepWreckInTransactionAsync(connection, transaction, leftWreck.Id, abandoned.SolarSystemId, destroyed.ShipId, destroyed,
-                            new SimCredit(abandoned.OwnerCharacterId, abandoned.OwnerCorporationId, abandoned.OwnerAllianceId, abandoned.OwnerWarFactionId), token);
+                             new SimCredit(abandoned.OwnerCharacterId, abandoned.OwnerCorporationId, abandoned.OwnerAllianceId, abandoned.OwnerWarFactionId), lootFleetId, token);
                     if (lost.Ship.TypeId != CharacterShips.CapsuleTypeId)
                     {
                         committedLoss = ShipLossOf(abandoned.OwnerCharacterId, abandoned.SolarSystemId,
@@ -369,7 +371,7 @@ public sealed partial class SpaceSessions
                     destroyed.Radius,
                     destroyed.ShipId,
                     new SimCredit(abandoned.OwnerCharacterId, abandoned.OwnerCorporationId, abandoned.OwnerAllianceId, abandoned.OwnerWarFactionId),
-                    death.Changes.All(change => change.Destroyed)));
+                    death.Changes.All(change => change.Destroyed), lootFleetId));
             }
         }
         catch (Exception error)
@@ -386,14 +388,14 @@ public sealed partial class SpaceSessions
     /// </summary>
     private async Task KeepWreckInTransactionAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long wreckId, int solarSystemId, long launcherId,
-        SimDestroyed destroyed, SimCredit credit, CancellationToken cancellationToken)
+        SimDestroyed destroyed, SimCredit credit, long lootFleetId, CancellationToken cancellationToken)
     {
         if (_spaceItems is null)
             return;
         await _spaceItems.SaveAsync(connection, transaction, new SpaceItem(
             wreckId, solarSystemId, destroyed.Position, destroyed.Direction, destroyed.Radius, WreckGroup, launcherId,
             credit.CharacterId, credit.CorporationId, credit.AllianceId, credit.WarFactionId,
-            _nowUnixMs() + (long)SpaceContainers.CanLifetime.TotalMilliseconds), cancellationToken).ConfigureAwait(false);
+            _nowUnixMs() + (long)SpaceContainers.CanLifetime.TotalMilliseconds, LootFleetId: lootFleetId), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Settles a combat-logoff hull destroyed after its in-memory owner map was lost on Host restart.</summary>
@@ -557,6 +559,8 @@ public sealed partial class SpaceSessions
                 pilot.ShipId, destroyed.KillerShipId, out var killmailDamageTaken, out _);
             ShipLoss? committedLoss = null;
             var bountySharers = await CaptureBountySharersAsync(destroyed.KillerShipId, killmailAttackers);
+            var lootFleetId = destroyed.WreckKind is not null && FleetIdOfAsync is { } fleetOf
+                ? await fleetOf(pilot.CharacterId, CancellationToken.None) ?? 0 : 0;
             death = await _transitions.ExecuteAsync(
                 token => _ships.DestroyShipAsync(
                       pilot.CharacterId, pilot.ShipId, destroyed.WreckKind?.TypeId, seed, token,
@@ -566,7 +570,7 @@ public sealed partial class SpaceSessions
                                lost.Ship, lost.Changes, destroyed, selfDestruct);
                           if (lost.Wreck is { } leftWreck && destroyed.WreckKind is not null)
                               await KeepWreckInTransactionAsync(connection, transaction, leftWreck.Id, pilot.SolarSystemId, pilot.ShipId, destroyed,
-                                  new SimCredit(lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0, lost.Character.FactionId ?? 0), innerToken);
+                                   new SimCredit(lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0, lost.Character.FactionId ?? 0), lootFleetId, innerToken);
                           if (QueueInsuranceSettlementAsync is { } queue)
                               await queue(connection, transaction, loss, innerToken);
                           if (RecordDynamicBountyLossInTransactionAsync is { } recordLoss &&
@@ -630,7 +634,7 @@ public sealed partial class SpaceSessions
                                 lost.Character.CorporationId,
                                 lost.Character.AllianceId ?? 0,
                                 lost.Character.FactionId ?? 0),
-                            lost.Changes.All(change => change.Destroyed));
+                            lost.Changes.All(change => change.Destroyed), lootFleetId);
                     }
                 },
                 async (result, transitionToken) =>

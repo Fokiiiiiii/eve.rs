@@ -902,10 +902,14 @@ public class SpaceContainerTests
     }
 
     [PgTheory]
-    [InlineData("Amarr Frigate Wreck", 0.0, 0L)]
-    [InlineData("Amarr Frigate Wreck", 0.99, 1L)]
-    [InlineData("Amarr Battleship Wreck", 0.99, 9L)]
-    public async Task Salvage_cycles_retry_failed_access_and_replace_the_wreck_without_losing_its_contents(string wreckName, double rewardRoll, long expectedQuantity)
+    [InlineData("Amarr Frigate Wreck", 0.0, 0L, true)]
+    [InlineData("Amarr Frigate Wreck", 0.99, 1L, false)]
+    [InlineData("Amarr Battleship Wreck", 0.99, 9L, false)]
+    [InlineData("Caldari Battlecruiser Wreck", 0.10, 1L, false)]
+    [InlineData("Caldari Destroyer Wreck", 0.18, 1L, false)]
+    [InlineData("Caldari Destroyer Wreck", 0.99, 4L, false)]
+    public async Task Salvage_cycles_retry_failed_access_and_preserve_loot_and_rights(
+        string wreckName, double rewardRoll, long expectedQuantity, bool abandoned)
     {
         await using var rig = await Rig.CreateAsync();
         rig.Ships.SalvageRewardRoll = () => rewardRoll;
@@ -926,9 +930,12 @@ public class SpaceContainerTests
             warFactionId: amarrFactionId);
         var wreckId = made.Wreck.Id;
         var lootId = Assert.Single(made.Contents).Id;
+        var fleetId = abandoned ? 0L : 42L;
+        var rightsOwner = abandoned ? 0 : flying.Character.CharacterId;
+        var rightsFaction = abandoned ? 0 : amarrFactionId;
         await rig.SpaceItems.SaveAsync(new Eve.Ships.SpaceItem(
             wreckId, system, [1000, 2000, 3000], [1, 0, 0], 14, wreckType.GroupId, flying.Character.ShipId,
-            flying.Character.CharacterId, 0, 0, amarrFactionId, long.MaxValue));
+            rightsOwner, 0, 0, rightsFaction, long.MaxValue, LootFleetId: fleetId));
         var savedRewards = await new Eve.Ships.PgWreckSalvageStore(rig.Source, rig.SpaceSchema).GetAsync(wreckId);
         Assert.NotNull(savedRewards);
         Assert.Equal(expectedQuantity, savedRewards!.Sum(reward => reward.Quantity));
@@ -990,7 +997,8 @@ public class SpaceContainerTests
         {
             var product = Assert.Single(products);
             Assert.Equal(expectedQuantity, product.Quantity);
-            Assert.Equal("Malfunctioning Shield Emitter", rig.Statics.Type(product.TypeId)!.Name);
+            if (rewardRoll == 0.99)
+                Assert.Equal("Malfunctioning Shield Emitter", rig.Statics.Type(product.TypeId)!.Name);
         }
         else
         {
@@ -1010,7 +1018,10 @@ public class SpaceContainerTests
         var replacement = Assert.IsType<Eve.Space.SimPlaceWreck>(Assert.Single(rig.Sim.Heard.Skip(heard).OfType<Eve.Space.SimPlaceWreck>()));
         var can = (await rig.Items.GetAsync(replacement.WreckId))!;
         Assert.Equal(lootId, Assert.Single(await rig.Items.InContainerAsync(can.Id)).Id);
-        Assert.Equal(can.Id, (await rig.SpaceItems.GetAsync(can.Id))!.ItemId);
+        var saved = (await rig.SpaceItems.GetAsync(can.Id))!;
+        Assert.Equal((can.Id, rightsOwner, fleetId), (saved.ItemId, saved.CharacterId, saved.LootFleetId));
+        Assert.Equal(new Eve.Space.SimCredit(rightsOwner, 0, 0, rightsFaction), replacement.Credit);
+        Assert.Equal(fleetId, replacement.LootFleetId);
         Assert.Contains(Events.Of(flying.Session), e => e.Name == "OnItemChange");
     }
     [PgFact]

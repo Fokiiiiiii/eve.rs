@@ -46,6 +46,156 @@ public class LootAllTests
     private static Task<bool?> LootAsync(Flying f, params long[] ids) =>
         f.Rig.Containers.MoveAllAsync(f.Session, ids, f.Can, f.Character.ShipId, CancellationToken.None);
 
+    private const long WreckOwner = 777_000_001;
+
+    private static async Task<Item> ForeignWreckAsync(Flying f, long corporationId, long fleetId, params long[] contents)
+    {
+        var rig = f.Rig;
+        var system = rig.Space.SolarSystemOf(f.Session)!.Value;
+        const int typeId = 26506;
+        await rig.Statics.EnsureTypesAsync([typeId]);
+        var can = (await rig.SpaceItems.GetAsync(f.Can))!;
+        long wreckId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            wreckId = await rig.Items.CreateAsync(connection, transaction, new(typeId, WreckOwner, system, ItemFlags.InSpace, Singleton: true));
+            foreach (var id in contents)
+                await rig.Items.MoveToOwnerAsync(connection, transaction, id, WreckOwner, wreckId, ItemFlags.Cargo);
+            await transaction.CommitAsync();
+        }
+        await rig.SpaceItems.SaveAsync(can with
+        {
+            ItemId = wreckId, GroupId = 186, CharacterId = WreckOwner, CorporationId = corporationId, LootFleetId = fleetId,
+        });
+        return (await rig.Items.GetAsync(wreckId))!;
+    }
+
+    [PgTheory]
+    [InlineData(0.0)]
+    [InlineData(-0.5)]
+    public async Task Nullsec_allows_viewing_taking_and_abandoning_foreign_wreck_loot(double security)
+    {
+        await using var rig = await Rig.CreateAsync(homeSystemSecurity: security);
+        var f = await WithACanAsync(rig);
+        var first = await ForeignWreckAsync(f, 98_000_002, 0, f.First);
+        var second = await ForeignWreckAsync(f, 98_000_003, 0, f.Second);
+
+        Assert.Equal(security, rig.Space.SecurityOfSystem(rig.Space.SolarSystemOf(f.Session)!.Value));
+        Assert.True(await rig.Containers.MayViewFromAsync(f.Session, first, default));
+        Assert.Equal(f.First, await rig.Containers.MoveAsync(f.Session, f.First, first.Id, f.Character.ShipId, null, default));
+        Assert.True(await rig.Containers.MoveAllAsync(f.Session, [f.Second], second.Id, f.Character.ShipId, default));
+        await rig.Containers.AbandonLootAsync(f.Session, [first.Id, second.Id], default);
+        Assert.Equal(0L, (await rig.SpaceItems.GetAsync(first.Id))!.CharacterId);
+        Assert.Equal(0L, (await rig.SpaceItems.GetAsync(second.Id))!.CharacterId);
+    }
+
+    [PgFact]
+    public async Task Shared_npc_corporation_grants_no_wreck_rights_but_shared_fleet_grants_take_and_tractor_rights()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var f = await WithACanAsync(rig);
+        var characterId = f.Character.CharacterId;
+        var schema = $"cwl_{Guid.NewGuid():N}"[..16];
+        rig.KeepSchemas(schema);
+        await Eve.Crimewatch.PgCrimewatchStore.MigrateAsync(rig.Source, schema);
+        var crimewatch = new Eve.Crimewatch.PgCrimewatchStore(rig.Source, schema);
+        rig.Containers.CrimewatchStore = crimewatch;
+        await crimewatch.SetSafetyAsync(characterId, Eve.Crimewatch.SafetyLevel.Full, rig.Now);
+        var corporation = (await rig.Characters.GetAsync(characterId))!.CorporationId;
+        Assert.InRange(corporation, 1_000_000L, 1_999_999L);
+        const long fleetId = 42;
+        var npcCorp = await ForeignWreckAsync(f, corporation, 0, f.First);
+        var fleet = await ForeignWreckAsync(f, 98_000_002, fleetId, f.Second);
+        rig.Space.FleetIdOfAsync = (member, _) => Task.FromResult<long?>(member == characterId ? fleetId : null);
+
+        Assert.False(await rig.Containers.MayTakeFromAsync(f.Session, npcCorp, default));
+        Assert.False(await rig.Space.MayPullAsync!(characterId, npcCorp.Id, default));
+        Assert.Equal("SafetyActivated", UserError(await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Containers.MoveAsync(f.Session, f.First, npcCorp.Id, f.Character.ShipId, null, default))).Name);
+        Assert.True(await rig.Containers.MayTakeFromAsync(f.Session, fleet, default));
+        Assert.True(await rig.Space.MayPullAsync!(characterId, fleet.Id, default));
+        Assert.True(await rig.Containers.MoveAllAsync(f.Session, [f.Second], fleet.Id, f.Character.ShipId, default));
+        Assert.False((await crimewatch.StateOfAsync(characterId)).IsSuspect(rig.Now));
+
+        await crimewatch.SetSafetyAsync(characterId, Eve.Crimewatch.SafetyLevel.Partial, rig.Now);
+        Assert.Equal(f.First, await rig.Containers.MoveAsync(f.Session, f.First, npcCorp.Id, f.Character.ShipId, null, default));
+        Assert.True((await crimewatch.StateOfAsync(characterId)).IsSuspect(rig.Now));
+    }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Taking_an_assembled_container_from_a_wreck_transfers_the_items_inside(bool batch)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var f = await WithACanAsync(rig);
+        var wreck = await ForeignWreckAsync(f, 98_000_002, 0);
+        await rig.SpaceItems.SaveAsync((await rig.SpaceItems.GetAsync(wreck.Id))! with { CharacterId = 0, CorporationId = 0 });
+        const int smallStandardContainer = 3297;
+        long container;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            container = await rig.Items.CreateAsync(connection, transaction,
+                new(smallStandardContainer, WreckOwner, wreck.Id, ItemFlags.Hangar, Singleton: true));
+            await rig.Items.MoveToOwnerAsync(connection, transaction, f.First, WreckOwner, container, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+
+        if (batch)
+            Assert.True(await rig.Containers.MoveAllAsync(f.Session, [container], wreck.Id, f.Character.ShipId, default));
+        else
+            Assert.Equal(container, await rig.Containers.MoveAsync(f.Session, container, wreck.Id, f.Character.ShipId, null, default));
+
+        var item = (await rig.Items.GetAsync(f.First))!;
+        Assert.Equal((f.Character.CharacterId, container, ItemFlags.Hangar, 100L), (item.OwnerId, item.LocationId, item.Flag, item.Quantity));
+    }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Fleet_loot_history_reports_committed_wreck_quantities_to_fleet_members(bool batch)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var f = await WithACanAsync(rig);
+        var member = await rig.NewCharacterAsync($"Test {Guid.NewGuid().ToString("N")[..8]}");
+        var memberSession = await rig.SessionAsync(member, 2);
+        var outsider = await rig.NewCharacterAsync($"Test {Guid.NewGuid().ToString("N")[..8]}");
+        var outsiderSession = await rig.SessionAsync(outsider, 3);
+        var fleetId = await rig.FleetStore.CreateAsync(f.Character.CharacterId);
+        Assert.True(await rig.FleetStore.InviteAsync(fleetId, f.Character.CharacterId, member.CharacterId,
+            FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+        Assert.NotNull(await rig.FleetStore.JoinAsync(fleetId, member.CharacterId));
+        rig.Space.FleetIdOfAsync = rig.FleetStore.FleetIdForCharacterAsync;
+        rig.Containers.FleetMembersOfAsync = rig.FleetStore.MembersOfCharacterAsync;
+        rig.Containers.FleetSessionOf = rig.CharacterSessions.Of;
+        var wreck = await ForeignWreckAsync(f, 98_000_002, fleetId, f.First, f.Second);
+
+        if (batch)
+            Assert.True(await rig.Containers.MoveAllAsync(f.Session, [f.First, f.Second], wreck.Id, f.Character.ShipId,
+                destinationFlag: null, quantity: 7, cancellationToken: default));
+        else
+            Assert.NotNull(await rig.Containers.MoveAsync(f.Session, f.First, wreck.Id, f.Character.ShipId, 7, default));
+
+        foreach (var recipient in new[] { f.Session, memberSession })
+        {
+            var notice = Assert.Single(Events.Of(recipient), e => e.Name == "OnFleetLootEvent");
+            Assert.Equal("fleetid", notice.IdType);
+            var payload = Assert.IsType<PyDict>(Assert.Single(notice.Args));
+            var expectedTypes = batch ? new[] { Tritanium, Pyerite } : new[] { Tritanium };
+            Assert.Equal(expectedTypes, payload.Entries.Select(entry =>
+            {
+                var key = Assert.IsType<PyTuple>(entry.Key);
+                Assert.Equal(f.Character.CharacterId, Events.Number(key.Items[0]));
+                Assert.Equal(7L, Events.Number(entry.Value));
+                return (int)Events.Number(key.Items[1]);
+            }));
+        }
+        Assert.DoesNotContain(Events.Of(outsiderSession), e => e.Name == "OnFleetLootEvent");
+        Assert.Equal(93L, (await rig.Items.GetAsync(f.First))!.Quantity);
+    }
+
     [PgFact]
     public async Task MultiAdd_moves_multiple_stacks_from_the_ammunition_hold_to_cargo_in_space()
     {

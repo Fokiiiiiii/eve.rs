@@ -197,6 +197,8 @@ public sealed partial class SpaceContainers
                 _sim.ModuleWorkResult(new SimModuleWorkResult(
                     cycle.SessionId, cycle.OwnerId, cycle.TargetId, cycle.CycleId, outcome.Accepted, outcome.Reason, outcome.Remaining,
                     outcome.Delivered, outcome.Complete, outcome.DepletedUnits));
+                if (cycle.Command == SimDroneCommands.Salvage && outcome.Accepted && outcome.Complete)
+                    _sim.RemoveWreck(cycle.TargetId, 0);
             }
             else
             {
@@ -486,7 +488,8 @@ public sealed partial class SpaceContainers
                     SimSceneKey.SolarSystem(cycle.SolarSystemId), container.Id, containerSpace.GroupId,
                     new SimWreckKind(container.TypeId, container.CustomName ?? containerType?.Name ?? "Cargo Container", containerType?.GraphicId ?? 0),
                     containerSpace.Position, containerSpace.Direction, containerSpace.Radius, containerSpace.LauncherId,
-                    new SimCredit(containerSpace.CharacterId, containerSpace.CorporationId, containerSpace.AllianceId, containerSpace.WarFactionId), false));
+                    new SimCredit(containerSpace.CharacterId, containerSpace.CorporationId, containerSpace.AllianceId, containerSpace.WarFactionId),
+                    false, containerSpace.LootFleetId));
             }
             catch (Exception error)
             {

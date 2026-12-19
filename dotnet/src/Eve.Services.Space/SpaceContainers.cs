@@ -9,6 +9,7 @@ using Eve.Services.Ships;
 using Eve.Ships;
 using Npgsql;
 using Eve.Space;
+using Eve.Universe;
 
 namespace Eve.Services.Space;
 
@@ -37,6 +38,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     private const int CanGroup = 12;
     private const int WreckGroup = 186;
+    private const long NpcCorporationFirst = 1_000_000, NpcCorporationLimit = 2_000_000;
     private const int AnalysisBeaconGroup = 4137;
     private const int CanDestructionEffect = 3;
     private const int RemovedCanLocation = 10;
@@ -76,6 +78,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     public Func<double> VolatilityRoll { get; set; } = Random.Shared.NextDouble;
     public PgCrimewatchStore? CrimewatchStore { get; set; }
     public Func<long, CancellationToken, Task>? SyncCrimewatchAsync { get; set; }
+    public Func<long, CancellationToken, Task<IReadOnlyList<long>>>? FleetMembersOfAsync { get; set; }
+    public Func<long, ClientSession?>? FleetSessionOf { get; set; }
     private readonly System.Collections.Concurrent.ConcurrentDictionary<long, byte> _abandonedLoot = new();
 
     public SpaceContainers(
@@ -221,16 +225,17 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return true;
         }
         rights ??= await _spaceItems.GetAsync(container.Id, cancellationToken);
-        if (IsAbandoned(rights))
-        {
-            return true;
-        }
-        if (rights is { LootFleetId: > 0 } && _space.FleetIdOfAsync is { } fleetOf &&
+        return rights is not null && (IsAbandoned(rights) || await HasSharedLootRightsAsync(characterId, rights, cancellationToken));
+    }
+
+    private async Task<bool> HasSharedLootRightsAsync(long characterId, SpaceItem rights, CancellationToken cancellationToken)
+    {
+        if (rights.LootFleetId > 0 && _space.FleetIdOfAsync is { } fleetOf &&
             await fleetOf(characterId, cancellationToken) == rights.LootFleetId)
         {
             return true;
         }
-        return rights is { CorporationId: > 0 }
+        return rights.CorporationId > 0 && rights.CorporationId is not (>= NpcCorporationFirst and < NpcCorporationLimit)
             && await _ships.CharacterAsync(characterId, cancellationToken) is { } pilot
             && rights.CorporationId == pilot.CorporationId;
     }
@@ -242,7 +247,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await ValidatePosProductionInventoryAsync(session, container, "viewputtake", cancellationToken);
         if (_statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
             return await OpenContainerAsync(session, container.Id, "NotCloseEnoughToOpen", cancellationToken) is { IsSite: true };
-        return await MayTakeFromAsync(characterId, container, cancellationToken);
+        return IsFreeWreckLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken);
     }
 
     public async Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken)
@@ -256,6 +261,12 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 && await OpenContainerAsync(session, container.Id, "NotCloseEnoughToOpen", cancellationToken) is not null);
     }
 
+    private bool IsFreeWreckLoot(ClientSession session, Item container) =>
+        _statics.Type(container.TypeId)?.GroupId == WreckGroup
+        && container.CustomInfo?.StartsWith("analysis_beacon_", StringComparison.Ordinal) != true
+        && _space.SolarSystemOf(session) is { } system && container.LocationId == system
+        && _space.SecurityOfSystem(system) is { } security && Security.IsZeroSec(Security.ClassFromLevel(security));
+
     private int? WreckTheftSystem(ClientSession session, Item container) =>
         _statics.Type(container.TypeId)?.GroupId == WreckGroup
         && container.CustomInfo?.StartsWith("analysis_beacon_", StringComparison.Ordinal) != true
@@ -266,7 +277,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     private async Task<Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>?> WreckTheftAsync(
         ClientSession session, long characterId, Item container, CancellationToken cancellationToken)
     {
-        if (await MayTakeFromAsync(characterId, container, cancellationToken))
+        if (IsFreeWreckLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken))
             return null;
         if (WreckTheftSystem(session, container) is not { } system || CrimewatchStore is not { } crimewatch
             || await crimewatch.SafetyOfAsync(characterId, cancellationToken) > SafetyLevel.Partial)
@@ -288,7 +299,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     }
 
     /// <summary>
-    /// Whether the pilot may pull the wreck or can with a tractor beam: the rights that its stored loot rights give (the same rights as taking from it:
+    /// Whether the pilot has the stored rights to pull the wreck or can with a tractor beam.
     /// </summary>
     private async Task<bool?> MayPullAsync(long characterId, long wreckId, CancellationToken cancellationToken)
     {
@@ -305,9 +316,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         {
             return true;
         }
-        return rights.CorporationId > 0
-            && await _ships.CharacterAsync(characterId, cancellationToken) is { } pilot
-            && pilot.CorporationId == rights.CorporationId;
+        return await HasSharedLootRightsAsync(characterId, rights, cancellationToken);
     }
 
     private static bool IsAbandoned(SpaceItem? item) =>
@@ -335,7 +344,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             if (IsPosShipMaintenanceArray(container))
                 continue;
             var rights = await _spaceItems.GetAsync(containerId, cancellationToken);
-            if (!await MayTakeFromAsync(characterId, container, cancellationToken, rights))
+            if (!IsFreeWreckLoot(session, container) && !await MayTakeFromAsync(characterId, container, cancellationToken, rights))
             {
                 throw MachoErrors.ThrowUserError("SafetyActivated");
             }
@@ -440,7 +449,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 if (customs || maintenanceArray)
                     SendContainerItemChanges(session, stacks);
                 else
+                {
                     await TellMoveAsync(session, shipId, container, toShip, site, wasEmpty, stacks, targetFlag, cancellationToken);
+                    if (toShip)
+                        await TellFleetLootAsync(session, characterId, shipId, container, stacks);
+                }
                 return changed.ItemId;
             default:
                 if (maintenanceArray) throw MachoErrors.ThrowUserError("FakeItemNotFound");
@@ -532,10 +545,46 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 if (customs)
                     SendContainerItemChanges(session, stacks);
                 else
+                {
                     await TellMoveAllAsync(session, shipId, container, site, stacks, flag, cancellationToken);
+                    await TellFleetLootAsync(session, characterId, shipId, container, stacks);
+                }
                 return true;
             default:
                 return false;
+        }
+    }
+
+    private async Task TellFleetLootAsync(ClientSession session, long characterId, long shipId, Item container, IReadOnlyList<ItemChanged> stacks)
+    {
+        if (FleetMembersOfAsync is not { } membersOf || (!IsCan(container) && _statics.Type(container.TypeId)?.GroupId != WreckGroup))
+            return;
+
+        try
+        {
+            var members = await membersOf(characterId, CancellationToken.None);
+            if (members.Count == 0)
+                return;
+
+            var entries = stacks.Where(stack => stack.After.LocationId == shipId && stack.After.OwnerId == characterId)
+                .GroupBy(stack => stack.After.TypeId)
+                .Select(items => new KeyValuePair<PyValue, PyValue>(Py.Tuple(InventoryWire.Id(characterId), new PyInt(items.Key)),
+                    InventoryWire.Id(items.Sum(stack => stack.After.Quantity))))
+                .ToArray();
+            if (entries.Length == 0)
+                return;
+
+            var payload = new PyDict(entries);
+            foreach (var member in members)
+            {
+                var recipient = member == characterId ? session : FleetSessionOf?.Invoke(member);
+                if (recipient?.CharacterId == member)
+                    recipient.SendNotification("OnFleetLootEvent", "fleetid", payload);
+            }
+        }
+        catch (Exception error)
+        {
+            _log?.Invoke($"loot from {container.Id} was moved but its fleet notification failed: {error.Message}");
         }
     }
 

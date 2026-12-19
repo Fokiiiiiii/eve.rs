@@ -513,6 +513,7 @@ public sealed partial class SpaceSessions
         var arrivalFileTime = 0L;
         try
         {
+            await SettleWormholeArrivalAsync(pilot, jumped);
             var transition = await _transitions.ExecuteAsync(
                 token =>
                 {

@@ -1288,12 +1288,15 @@ impl Scene {
         &self.system
     }
 
-    fn has_abandoned_drone(&self) -> bool {
-        self.drones.keys().any(|session| self.controller_of_drone(*session) == Some(0))
+    fn has_persistent_drone(&self) -> bool {
+        self.drones.iter().any(|(&session, drone)| {
+            matches!(drone.task, crate::drones::Task::AwaitingScoop { .. })
+                || self.controller_of_drone(session) == Some(0)
+        })
     }
 
     /// Whether no player or persistent scene state keeps this scene; NPCs alone do not.
-    fn is_empty_without_abandoned_drones(&self) -> bool {
+    fn is_empty_without_drones(&self) -> bool {
         // a scene with a wormhole end in it is kept: the host placed the end for a ship that is coming (the poll drops empty scenes)
         self.abyssal.is_none()
             && self.widowed.is_empty()
@@ -1314,13 +1317,13 @@ impl Scene {
             })
     }
 
-    /// Whether only let-go player drones keep this scene available.
-    pub(crate) fn kept_only_for_abandoned_drones(&self) -> bool {
-        self.has_abandoned_drone() && self.is_empty_without_abandoned_drones()
+    /// Abandoned drones and drones awaiting an inventory decision can wait in a dormant scene.
+    pub(crate) fn kept_only_for_drones(&self) -> bool {
+        self.has_persistent_drone() && self.is_empty_without_drones()
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.has_abandoned_drone() && self.is_empty_without_abandoned_drones()
+        !self.has_persistent_drone() && self.is_empty_without_drones()
     }
 
     /// The wreck with this item id, if it is in the scene.

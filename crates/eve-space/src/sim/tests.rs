@@ -923,11 +923,7 @@ fn aggression_settings_update_the_current_controller_and_acknowledge_without_dro
     }
 }
 
-#[test]
-fn finishing_a_scoop_acknowledges_only_after_the_drone_left_the_scene() {
-    let mut sim = sim();
-    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
-    let drone_id = 9_988_400_003_716;
+fn launch_nearby_drone(sim: &mut Sim, drone_id: i64) {
     let mut drone = spec();
     drone.ship_id = drone_id;
     drone.character_id = 0;
@@ -947,6 +943,60 @@ fn finishing_a_scoop_acknowledges_only_after_the_drone_left_the_scene() {
         .unwrap()
         .launch_drone(SESSION, drone, flight, NOON)
         .unwrap();
+}
+
+#[test]
+fn last_logoff_keeps_each_scoop_until_the_host_decides() {
+    let key = SceneKey::solar_system(SYSTEM);
+    let ids = [9_988_400_003_716, 9_988_400_003_717];
+    for commit_last in [true, false] {
+        let mut sim = undocked();
+        for id in ids {
+            launch_nearby_drone(&mut sim, id);
+        }
+        let left = sim.handle(Message::Leave { session_id: SESSION, why: 1 }, NOON).unwrap();
+        assert!(!sim.sessions.contains_key(&SESSION));
+        for (index, id) in ids.into_iter().enumerate() {
+            assert!(left.iter().any(|m| matches!(m,
+                Message::DroneScooped { session_id: SESSION, drone_id, .. } if *drone_id == id)));
+            let now = NOON + (index as i64 + 1) * SECOND;
+            sim.poll(now);
+            assert!(sim.scenes.contains_key(&key));
+            let finish = Message::DroneCommand {
+                session_id: SESSION,
+                command: 11,
+                target_id: i64::from(index == 0 || commit_last),
+                drone_ids: vec![id],
+                control_range: 0.0,
+            };
+            let reply = sim.handle(finish.clone(), now).unwrap();
+            assert!(reply.iter().any(|m| matches!(m,
+                Message::DroneResults { session_id: SESSION, command: 11, results }
+                    if results == &[(id, String::new())])));
+            if index == 1 && !commit_last {
+                let retry = sim.handle(finish, now).unwrap();
+                assert!(matches!(&retry[..], [Message::DroneResults { results, .. }]
+                    if results == &[(id, "SCOOP_NOT_PENDING".to_string())]));
+            }
+        }
+        sim.poll(NOON + 3 * SECOND);
+        if commit_last {
+            assert!(!sim.scenes.contains_key(&key));
+        } else {
+            let scene = &sim.scenes[&key];
+            let remaining = scene.session_of(ids[1]).unwrap();
+            assert_eq!(scene.controller_of_drone(remaining), Some(0));
+            assert!(!scene.scoop_pending(remaining));
+        }
+    }
+}
+
+#[test]
+fn finishing_a_scoop_acknowledges_only_after_the_drone_left_the_scene() {
+    let mut sim = sim();
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    let drone_id = 9_988_400_003_716;
+    launch_nearby_drone(&mut sim, drone_id);
 
     for (command, target_id, now) in [(4, 0, NOON + 1), (10, 0, NOON + 2)] {
         sim.handle(
@@ -4671,6 +4721,27 @@ fn gated_sim() -> Sim {
 
 fn jump_command(gate: i64, leads_to: i64) -> Message {
     Message::Command { session_id: SESSION, command: 9, args: vec![gate as f64, leads_to as f64] }
+}
+
+#[test]
+fn combat_logoff_cancels_a_reserved_jump_before_the_hull_changes_sessions() {
+    use crate::scene::tests::{ARRIVAL_GATE, NEAR_GATE, OTHER_SYSTEM};
+    let mut sim = gated_sim();
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    let reserved = sim.handle(jump_command(NEAR_GATE, ARRIVAL_GATE), NOON).unwrap();
+    assert!(reserved.iter().any(|m| matches!(m, Message::Jumping { session_id: SESSION, .. })));
+    sim.handle(Message::Leave { session_id: SESSION, why: 5 }, NOON + SECOND).unwrap();
+    let after = sim.poll(NOON + 6 * SECOND);
+    assert!(!after.iter().any(|m| matches!(m, Message::Jumped { .. })));
+    assert!(!sim.scenes.contains_key(&SceneKey::solar_system(OTHER_SYSTEM)));
+    let scene = SceneKey::solar_system(SYSTEM);
+    let ship_id = spec().ship_id;
+    let removed = sim
+        .handle(Message::RemoveUnpilotedShip { request_id: 1, scene, ship_id }, NOON + 7 * SECOND)
+        .unwrap();
+    assert!(matches!(removed.last(), Some(Message::RemoveUnpilotedShipReply { outcome: Ok(true), .. })));
+    sim.poll(NOON + 8 * SECOND);
+    assert!(sim.scenes.is_empty());
 }
 
 #[test]

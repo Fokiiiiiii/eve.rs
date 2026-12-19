@@ -919,15 +919,17 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     {
         var tracked = _launched.Values.Concat(_abandoned.Values).DistinctBy(drone => drone.ItemId).ToArray();
         var lifetime = new CancellationTokenSource();
-        Interlocked.Exchange(ref _sceneLifetime, lifetime).Cancel();
-        foreach (var scoop in _pendingScoops.Values)
-            scoop.Completion.TrySetCanceled();
-        _launched.Clear();
-        _abandoned.Clear();
-        _letGo.Clear();
-        _pendingBayItems.Clear();
         lock (_lossRecoveryLock)
+        {
+            Interlocked.Exchange(ref _sceneLifetime, lifetime).Cancel();
+            foreach (var scoop in _pendingScoops.Values)
+                scoop.Completion.TrySetCanceled();
+            _launched.Clear();
+            _abandoned.Clear();
+            _letGo.Clear();
+            _pendingBayItems.Clear();
             _lossRecovery = RecoverLostDronesAsync(tracked, lifetime.Token);
+        }
     }
 
     private Task WaitForLossRecoveryAsync(CancellationToken cancellationToken)
@@ -950,16 +952,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 var pilots = tracked.GroupBy(drone => drone.CharacterId).ToDictionary(group => group.Key, group => group.First().Pilot);
                 foreach (var change in changes)
                 {
-                    if (!pilots.TryGetValue(change.After.OwnerId, out var pilot))
-                        continue;
-                    try
-                    {
-                        ShipNotifications.SendItemChange(pilot, change, RowOf);
-                    }
-                    catch (Exception error)
-                    {
-                        _log?.Invoke($"drones: recovered drone {change.After.Id} could not be announced: {error.Message}");
-                    }
+                    if (pilots.TryGetValue(change.After.OwnerId, out var pilot))
+                        NotifyRecoveredDrone(pilot, change);
                 }
                 return;
             }
@@ -976,12 +970,24 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
     }
 
+    private void NotifyRecoveredDrone(ClientSession pilot, ItemChanged change)
+    {
+        try
+        {
+            ShipNotifications.SendItemChange(pilot, change, RowOf);
+        }
+        catch (Exception error)
+        {
+            _log?.Invoke($"drones: recovered drone {change.After.Id} could not be announced: {error.Message}");
+        }
+    }
+
     /// <summary>Waits for this character's in-flight scoops before a reconnect reads the drone bay.</summary>
     public async Task WaitForPendingScoopsAsync(long characterId, CancellationToken cancellationToken)
     {
-        await WaitForLossRecoveryAsync(cancellationToken).ConfigureAwait(false);
         while (true)
         {
+            await WaitForLossRecoveryAsync(cancellationToken).ConfigureAwait(false);
             var pending = _returning.Values
                 .Where(scoop => scoop.CharacterId == characterId && !scoop.Completion.Task.IsCompleted)
                 .Select(scoop => scoop.Completion.Task)
@@ -1029,7 +1035,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                         ? await _ships.ScoopAbandonedDroneAsync(pending.CharacterId, pending.ShipId, id, pending.SolarSystemId, stillOut, stored, token)
                         : await ReturnToBay(pending.CharacterId, pending.ShipId, id, pending.SolarSystemId, stillOut, stored, token);
                     // Commit may have succeeded before the connection reported a failure.
-                    if (outcome is DroneNotThere && delay > 100 && await _ships.ItemAsync(id, token) is { } row
+                    if (outcome is DroneNotThere && await _ships.ItemAsync(id, token) is { } row
                         && row.OwnerId == pending.CharacterId && row.LocationId == pending.ShipId && row.Flag == CharacterShips.DroneBayFlag)
                         outcome = new DroneScooped(new ItemChanged(row, pending.SolarSystemId, CharacterShips.InSpaceFlag, row.Quantity));
                     break;
@@ -1052,7 +1058,23 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 {
                     var finished = await _sim.DroneCommandAsync(
                         controller, SimDroneCommands.FinishScoop, outcome is DroneScooped ? 1 : 0, [id], 0, token).ConfigureAwait(false);
-                    if (finished.Drones.FirstOrDefault(result => result.DroneId == id) is not { Reason.Length: 0 })
+                    var reason = finished.Drones.FirstOrDefault(result => result.DroneId == id)?.Reason;
+                    if (reason == "SCOOP_NOT_PENDING" && outcome is not DroneScooped)
+                        break;
+                    if (reason == "NOT_CONTROLLED")
+                    {
+                        // A lost scene or a lost acknowledgment cannot undo a committed inventory move.
+                        if (outcome is not DroneScooped)
+                        {
+                            var drone = pending.Drone;
+                            var recovered = await _ships.RecoverStrandedDroneAsync(drone.CharacterId, id, drone.SolarSystemId, token);
+                            (abandoned ? _abandoned : _launched).TryRemove(new KeyValuePair<long, Launched>(id, drone));
+                            if (recovered is not null)
+                                NotifyRecoveredDrone(drone.Pilot, recovered);
+                        }
+                        break;
+                    }
+                    if (reason != "")
                         throw new SimUnavailableException($"the simulation did not finish the scoop of drone {id}");
                     break;
                 }
@@ -1091,6 +1113,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
         finally
         {
+            if (token.IsCancellationRequested)
+                _pendingBayItems.TryRemove(id, out _);
             _returning.TryRemove(new KeyValuePair<long, PendingScoop>(id, pending));
         }
     }

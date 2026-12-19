@@ -48,6 +48,8 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
 
         public int SolarSystemId { get; set; } = solarSystemId;
 
+        public ConcurrentDictionary<SimJumped, WormholePassage>? UnconfirmedWormholes;
+
         /// <summary>The scene the simulator currently owns for this ship; unlike SolarSystemId it includes an Abyssal run and room.</summary>
         public SimSceneKey SimulationScene { get; set; } = SimSceneKey.SolarSystem(solarSystemId);
 
@@ -1437,7 +1439,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     EndTetherPilot(pilot);
                     Background(() => FinishDockingAsync(pilot, docked.StationId, docked.Condition));
                     break;
-                case SimJumped jumped when _pilots.TryGetValue(jumped.SessionId, out var jumper):
+                case SimJumped jumped when _pilots.TryGetValue(jumped.SessionId, out var jumper)
+                    && jumper.SolarSystemId == jumped.FromSystem:
                     _warping.TryRemove(jumped.SessionId, out _);
                     EndTetherPilot(jumper);
                     Background(() => FinishJumpAsync(jumper, jumped));

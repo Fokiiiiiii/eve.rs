@@ -1,5 +1,7 @@
 # Deviations from the reference server
 
+- **Wormhole passage timing.** EveJS starts polarization at handoff and ignores an already closed pair (`wormholeMgrService.js:203-209`, `wormholeRuntime.js:2216-2239`). To keep the same five-minute deadline for timely and lost replies, eve.rs uses the original admission time. A matching arrival after timeout still accounts for the passage if the connection closed in flight, without reopening it or scheduling another replacement.
+
 - **Drone reconnect cache (2026-12-16).** V24's `OnGodmaPrimeItem` scatters an `OnItemChange` from the prime row (`eve/client/script/environment/godma.py:387-410`), and `clientDogmaLocation.OnDroneStateChange2` creates a drone-bay fallback item when the drone was not primed first (`eve/client/script/dogma/clientDogmaLocation.py:1398-1410`). Reconnect therefore primes before the state notice, then sends the system/flag 0 item change after the launch settle delay, only while the drone and pilot remain in that scene. EveJS emits only state/activity notifications (`invCache.py:1213-1214`, `droneRuntime.js:6437-6447`).
 
 ## Wallet journal owner fields (2026-12-15)

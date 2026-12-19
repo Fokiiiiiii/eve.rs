@@ -457,6 +457,42 @@ public class DroneHostTests
             && notice.Args[0] is PyPackedRow row && Events.Number(row.Values[0]) == flying.Drone);
     }
 
+    [PgTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_missing_scoop_releases_entry_and_recovers_only_the_missing_drone(bool committed)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithADroneAsync(rig);
+        var shipId = flying.Session.GetInt("shipid")!.Value;
+        await LaunchAsync(flying);
+        long other;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            other = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(Hobgoblin, flying.Character, flying.System, CharacterShips.InSpaceFlag, 1, true));
+            await transaction.CommitAsync();
+        }
+        if (!committed)
+            rig.Drones.ReturnToBay = (_, _, _, _, _, _, _) => Task.FromResult<DroneScoop>(new DroneNotThere());
+        rig.Sim.DroneAnswer = (_, _, _, ids) => new CommandReply(true, 0, null)
+        {
+            Drones = [new SimDroneResult(ids.Single(), "NOT_CONTROLLED")],
+        };
+
+        rig.Sim.Say(new SimDroneScooped((ulong)flying.Session.SessionId, flying.Drone, SimCondition.Full));
+        await rig.Drones.WaitForPendingScoopsAsync(flying.Character, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        var finish = Assert.Single(rig.Sim.Heard.OfType<SimDroneCommand>(), command => command.Command == SimDroneCommands.FinishScoop);
+        Assert.Equal(committed ? 1L : 0L, finish.TargetId);
+        Assert.False(rig.Drones.IsScoopPending(flying.Drone));
+        Assert.Null(rig.Drones.DamageOwnerOf(flying.Drone));
+        var recovered = Assert.IsType<Item>(await rig.Items.GetAsync(flying.Drone));
+        Assert.Equal((shipId, CharacterShips.DroneBayFlag), (recovered.LocationId, recovered.Flag));
+        Assert.Equal(CharacterShips.InSpaceFlag, (await rig.Items.GetAsync(other))!.Flag);
+    }
+
     [PgFact]
     public async Task A_combat_logoff_sends_its_reason_and_reentry_sees_the_scooped_drone_once()
     {

@@ -751,7 +751,7 @@ impl Scene {
     }
 
     pub fn poll(&mut self, now: i64) -> Vec<Out> {
-        if self.kept_only_for_abandoned_drones() {
+        if self.kept_only_for_drones() {
             // Forget NPC schedules, but still apply single-shot object deadlines without advancing scene time.
             self.dormant_since.get_or_insert(now);
             let mut told = self.remove_non_drone_npcs(now);

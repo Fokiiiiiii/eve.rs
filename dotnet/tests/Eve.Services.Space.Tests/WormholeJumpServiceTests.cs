@@ -347,6 +347,66 @@ public sealed class WormholeJumpServiceTests
         Assert.Equal(jumpsBeforeReturn, rig.Sim.Heard.OfType<SimCommand>().Count(command => command.Code == SimCommands.Jump));
     }
 
+    [PgTheory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task A_wormhole_arrival_charges_once_even_if_the_command_times_out(bool timeout, bool arriveBeforeTimeout, bool closedInFlight)
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var world = await JWorld.CreateAsync(rig, Type(1001, 1e9, 1e8));
+        var (session, character, oid) = await PilotInJSpaceAsync(rig);
+        var end = Assert.Single(await world.World.EndsInSystemAsync(JSystem));
+        var arrival = new SimJumped((ulong)session.SessionId, JSystem, end.BodyId, KSystem, end.DestinationEnd);
+        var mass = (await rig.Space.ActiveShipMassAsync(session, CancellationToken.None))!.Value;
+        var expected = await world.World.PreviewAsync(end.BodyId / 2, mass);
+        Assert.NotNull(expected);
+        var started = rig.Now;
+        rig.Sim.JumpHandler = (_, _) =>
+        {
+            if (arriveBeforeTimeout)
+                rig.Sim.Say(arrival);
+            if (timeout)
+                throw new SimUnavailableException("No answer before deadline");
+            return Task.FromResult(new CommandReply(true, 0, null, null, KSystem, end.DestinationEnd));
+        };
+
+        Task<PyValue> Jump() => rig.Space.WormholeJumpAsync(session, end.BodyId, oid, CancellationToken.None);
+        if (timeout)
+            await Assert.ThrowsAsync<MachoWrappedException>(Jump);
+        else
+            await Jump();
+        if (!arriveBeforeTimeout)
+        {
+            if (timeout)
+                Assert.Null(await rig.Space.PolarizationOfAsync(end.BodyId, character.CharacterId));
+            if (closedInFlight)
+            {
+                await using var db = await rig.Source.OpenConnectionAsync();
+                await using var transaction = await db.BeginTransactionAsync();
+                var row = await world.World.Store.GetAsync(db, transaction, end.BodyId / 2, forUpdate: true);
+                Assert.NotNull(row);
+                await world.World.Store.UpdateAsync(db, transaction, row with { Active = false });
+                await transaction.CommitAsync();
+            }
+            rig.Now += 4_000;
+            rig.Sim.Say(arrival);
+        }
+        await Rig.UntilAsync(() => session.GetInt("solarsystemid") == KSystem);
+        rig.Sim.Say(arrival);
+        await rig.Space.QuiesceAsync();
+
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        var stored = await world.World.Store.GetAsync(connection, null, end.BodyId / 2, forUpdate: false);
+        Assert.NotNull(stored);
+        Assert.Equal(!closedInFlight, stored.Active);
+        Assert.Equal(expected.MassKg, stored.MassKg);
+        Assert.Equal(started + (long)WormholeRules.Polarization.TotalMilliseconds,
+            await world.World.PolarizedUntilAsync(end.DestinationEnd, character.CharacterId, rig.Now));
+        Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.Jump);
+    }
+
     [PgFact]
     public async Task An_unavailable_destination_refuses_the_rpc_without_debit_or_polarization()
     {

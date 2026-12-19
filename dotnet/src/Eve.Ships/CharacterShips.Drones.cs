@@ -201,9 +201,13 @@ public sealed partial class CharacterShips
         int solarSystemId,
         long shipId,
         CancellationToken cancellationToken,
-        ICollection<ItemChanged>? changes = null)
+        ICollection<ItemChanged>? changes = null,
+        Item? onlyDrone = null)
     {
-        var strays = (await items.InLocationAsync(solarSystemId, characterId, cancellationToken)).Where(i => i.Flag == InSpaceFlag && i.Id != shipId && i.Singleton).ToList();
+        IReadOnlyList<Item> candidates = onlyDrone is null
+            ? await items.InLocationAsync(solarSystemId, characterId, cancellationToken)
+            : [onlyDrone];
+        var strays = candidates.Where(i => i.LocationId == solarSystemId && i.Flag == InSpaceFlag && i.Id != shipId && i.Singleton).ToList();
         if (strays.Count == 0)
         {
             return 0;
@@ -233,10 +237,23 @@ public sealed partial class CharacterShips
         return returned;
     }
 
-    /// <summary>Returns drone items left in space when the simulation lost its scenes to their owners' station hangars.</summary>
-    public async Task<IReadOnlyList<ItemChanged>> RecoverStrandedDronesAfterSimulationLossAsync(CancellationToken cancellationToken = default)
+    /// <summary>Recover just the missing ball. Other drones in the same system may still be flying.</summary>
+    internal async Task<ItemChanged?> RecoverStrandedDroneAsync(long characterId, long droneId, int systemId, CancellationToken cancellationToken)
     {
-        var inSpace = await items.InFlagAsync(InSpaceFlag, cancellationToken).ConfigureAwait(false);
+        var drone = await items.GetAsync(droneId, cancellationToken);
+        if (drone is not { Flag: InSpaceFlag } || drone.OwnerId != characterId || drone.LocationId != systemId)
+            return null;
+        return (await RecoverStrandedDronesAsync(drone, cancellationToken)).SingleOrDefault();
+    }
+
+    public Task<IReadOnlyList<ItemChanged>> RecoverStrandedDronesAfterSimulationLossAsync(CancellationToken cancellationToken = default) =>
+        RecoverStrandedDronesAsync(null, cancellationToken);
+
+    private async Task<IReadOnlyList<ItemChanged>> RecoverStrandedDronesAsync(Item? onlyDrone, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<Item> inSpace = onlyDrone is null
+            ? await items.InFlagAsync(InSpaceFlag, cancellationToken).ConfigureAwait(false)
+            : [onlyDrone];
         if (inSpace.Count == 0)
             return [];
 
@@ -251,6 +268,13 @@ public sealed partial class CharacterShips
             await using var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             await LockAsync(connection, transaction, owner.Key, cancellationToken).ConfigureAwait(false);
+            if (onlyDrone is not null)
+            {
+                var current = await items.LockAndGetAsync(connection, transaction, onlyDrone.Id, cancellationToken);
+                if (current is not { Flag: InSpaceFlag } || current.OwnerId != owner.Key || current.LocationId != onlyDrone.LocationId)
+                    continue;
+                onlyDrone = current;
+            }
             if (await characters.LockAndGetAsync(connection, transaction, owner.Key, cancellationToken).ConfigureAwait(false) is not { } character)
                 continue;
             var hangar = character.StationId > 0 ? character.StationId : character.HomeStationId;
@@ -264,7 +288,7 @@ public sealed partial class CharacterShips
                 && activeShip.LocationId is > 0 and <= int.MaxValue)
             {
                 await RecoverDronesAsync(connection, transaction, owner.Key, (int)activeShip.LocationId, activeShip.Id,
-                    cancellationToken, bayChanges).ConfigureAwait(false);
+                    cancellationToken, bayChanges, onlyDrone).ConfigureAwait(false);
                 changes.AddRange(bayChanges);
             }
             var recoveredToBay = bayChanges.Select(change => change.After.Id).ToHashSet();

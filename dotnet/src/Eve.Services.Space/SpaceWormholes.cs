@@ -86,6 +86,28 @@ public sealed partial class SpaceSessions
 
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _wormholeTransitGates = new();
 
+    private sealed record WormholePassage(double MassKg, long StartedMs);
+
+    private async Task SettleWormholeArrivalAsync(Pilot pilot, SimJumped arrival)
+    {
+        if (Wormholes is not { } world || !_wormholeTransitGates.TryGetValue(arrival.FromGate / 2, out var gate))
+            return;
+
+        // Arrival can race the command timeout. Wait for the original transaction to commit or roll back.
+        await gate.WaitAsync();
+        try
+        {
+            if (pilot.UnconfirmedWormholes is not { } pending || !pending.TryGetValue(arrival, out var passage))
+                return;
+            await world.TransitAsync(arrival.FromGate / 2, passage.MassKg, passage.StartedMs, characterId: pilot.CharacterId);
+            pending.TryRemove(arrival, out _);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     /// <summary>The wormhole scene and its state, serialized independently for each solar system.</summary>
     private sealed class WormholeSystemScene
     {
@@ -359,15 +381,28 @@ public sealed partial class SpaceSessions
         {
             var now = _nowUnixMs();
             var mass = await ShipMassAsync(pilot, cancellationToken);
+            var arrival = end is null ? null : new SimJumped((ulong)session.SessionId, pilot.SolarSystemId, endId,
+                end.DestinationSystemId, end.DestinationEnd);
             CommandReply? reply = null;
             WormholeJumpAttempt attempt;
             try
             {
                 attempt = await world.AttemptJumpAsync(endId, pilot.SolarSystemId, pilot.CharacterId, mass, now, async token =>
                 {
-                    reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.Jump, [endId, 0], token);
+                    try
+                    {
+                        reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.Jump, [endId, 0], token);
+                    }
+                    catch (Exception error) when (arrival is not null && error is SimUnavailableException or OperationCanceledException)
+                    {
+                        // Only a matching arrival proves an unanswered command actually took this passage.
+                        LazyInitializer.EnsureInitialized(ref pilot.UnconfirmedWormholes).TryAdd(arrival, new(mass, now));
+                        throw;
+                    }
                     return reply.Accepted && reply.DestinationSystem is not null;
                 }, cancellationToken);
+                if (attempt.Accepted && arrival is not null)
+                    pilot.UnconfirmedWormholes?.TryRemove(arrival, out _);
             }
             catch (SimUnavailableException error)
             {

@@ -161,6 +161,8 @@ impl Scene {
         out.extend(self.release_drones(session, logoff_at, now));
 
         if leaves_hull {
+            // A reserved jump belongs to the departing pilot. The offline hull stays at the saved pose.
+            pilot.jump = None;
             let fake_session = (1_u64 << 61).saturating_add(self.next_entry());
             // Preserve the client's ballpark while its active ship changes.
             if pilot.bound && why != Departure::CombatLogoff {
@@ -223,7 +225,7 @@ impl Scene {
 
         self.remove_pending_crime_events(ship_id);
         out.extend(self.announce_departure(session, ship_id, now));
-        if clean_kept_scene && self.kept_only_for_abandoned_drones() {
+        if clean_kept_scene && self.kept_only_for_drones() {
             self.dormant_since = Some(now);
             self.freeze_abandoned_drones(now);
             out.extend(self.remove_non_drone_npcs(now));

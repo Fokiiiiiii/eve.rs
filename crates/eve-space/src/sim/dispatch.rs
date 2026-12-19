@@ -1785,26 +1785,29 @@ impl Sim {
                 let mut out = Vec::new();
                 let mut results = Vec::with_capacity(drone_ids.len());
                 for drone_id in drone_ids {
-                    let mut completed = false;
+                    let mut reason = Some("NOT_CONTROLLED");
                     if let Some(scene) = self.scene_of(session_id)
                         && let Some(drone) = scene.session_of(drone_id)
                         && scene.scoop_pending_for(drone, session_id)
                     {
                         out.extend(scene.finish_scoop(session_id, drone, target_id == 1, now));
-                        completed = true;
+                        reason = None;
                     }
-                    if !completed {
+                    if reason.is_some() {
                         for scene in self.scenes.values_mut() {
                             if let Some(drone) = scene.session_of(drone_id) {
                                 if scene.scoop_pending_for(drone, session_id) {
                                     out.extend(scene.finish_scoop(session_id, drone, target_id == 1, now));
-                                    completed = true;
+                                    reason = None;
+                                } else if target_id == 0 {
+                                    // A retried rollback must not recover a live drone as a missing ball.
+                                    reason = Some("SCOOP_NOT_PENDING");
                                 }
                                 break;
                             }
                         }
                     }
-                    results.push((drone_id, (!completed).then_some("NOT_CONTROLLED")));
+                    results.push((drone_id, reason));
                 }
                 out.push(Out::DroneResults { session: session_id, command: 11, results });
                 out

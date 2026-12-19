@@ -138,12 +138,13 @@ public sealed class WormholeWorld
     }
 
     /// <summary>One ship's transit: its mass comes off the wormhole and a collapse is raised to <paramref name="sink"/> (captured) or <see cref="Changed"/>.</summary>
-    public async Task<TransitResult> TransitAsync(long connectionId, double shipMassKg, long nowMs, Action<WormholeChange>? sink = null, CancellationToken cancellationToken = default)
+    public async Task<TransitResult> TransitAsync(long connectionId, double shipMassKg, long nowMs, Action<WormholeChange>? sink = null,
+        CancellationToken cancellationToken = default, long characterId = 0)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var changes = new List<WormholeChange>();
-        var result = await Jobs.TransitAsync(connection, transaction, connectionId, shipMassKg, nowMs, cancellationToken, changes.Add);
+        var result = await Jobs.TransitAsync(connection, transaction, connectionId, shipMassKg, nowMs, cancellationToken, changes.Add, characterId);
         await transaction.CommitAsync(cancellationToken);
         foreach (var change in changes)
         {

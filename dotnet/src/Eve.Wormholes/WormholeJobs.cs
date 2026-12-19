@@ -128,7 +128,7 @@ public sealed class WormholeJobs
     {
         var stored = await _store.GetAsync(connection, transaction, connectionId, forUpdate: true, cancellationToken)
             ?? throw new InvalidOperationException($"wormhole connection {connectionId} does not exist");
-        if (!stored.Active)
+        if (!stored.Active && characterId == 0)
         {
             return new TransitResult(TransitOutcome.Refused, 0, WormholeMassState.Collapsed);
         }
@@ -138,8 +138,23 @@ public sealed class WormholeJobs
             return result;
         }
         if (characterId > 0)
+        {
+            // A confirmed arrival may race another transit or a retry after a lost commit response.
+            // The original admission checked polarization under this same row lock at nowMs.
+            if (await _store.PolarizedUntilAsync(connection, transaction, characterId, connectionId, nowMs, cancellationToken) is not null)
+                return stored.Active
+                    ? new TransitResult(TransitOutcome.Passed, stored.MassKg, WormholeRules.MassStateOf(stored.MassKg, stored.MaxStableMassKg))
+                    : new TransitResult(TransitOutcome.Collapsed, stored.MassKg, WormholeMassState.Collapsed);
             await _store.SetPolarizationAsync(connection, transaction, characterId, connectionId,
                 nowMs + (long)WormholeRules.Polarization.TotalMilliseconds, cancellationToken);
+            if (!stored.Active)
+            {
+                // Expiry or another ship already closed the connection. Never schedule a second replacement.
+                if (stored.MassKg != result.MassKg)
+                    await _store.UpdateAsync(connection, transaction, stored with { MassKg = result.MassKg }, cancellationToken);
+                return new TransitResult(TransitOutcome.Collapsed, result.MassKg, WormholeMassState.Collapsed);
+            }
+        }
         if (result.Outcome == TransitOutcome.Passed)
         {
             await _store.UpdateAsync(connection, transaction, stored with { MassKg = result.MassKg }, cancellationToken);

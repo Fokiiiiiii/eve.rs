@@ -441,6 +441,26 @@ public class SimClientTests
     }
 
     [Fact]
+    public async Task A_timed_out_wormhole_jump_still_delivers_its_arrival_after_a_late_reply()
+    {
+        var stream = new GatedWriteStream();
+        stream.ReleaseWrites();
+        await using var client = new SimClient(_ => Task.FromResult<Stream>(stream), null, null, TimeSpan.FromMilliseconds(200));
+        var received = new TaskCompletionSource<SimMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Received += message => received.TrySetResult(message);
+        client.Start();
+        await Until(() => client.IsConnected);
+
+        var jump = client.CommandAsync(7, SimCommands.Jump, [100, 0]);
+        await stream.OutboundWriteStarted.Task.WaitAsync(Patience);
+        await Assert.ThrowsAsync<SimUnavailableException>(() => Within(jump));
+        var arrival = new SimJumped(7, 31_000_001, 100, 30_000_001, 101);
+        stream.Reply(new SimJumping(7, SimCommands.Jump, arrival.ToSystem, arrival.ToGate));
+        stream.Reply(arrival);
+        Assert.Equal(arrival, await Within(received.Task));
+    }
+
+    [Fact]
     public async Task A_jump_is_answered_with_where_the_ship_is_going_and_the_arrival_is_handed_on()
     {
         var (sim, client) = await ConnectedAsync(message => message switch

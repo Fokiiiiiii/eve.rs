@@ -635,7 +635,7 @@ impl Scene {
         let mut changes = Vec::new();
         if let Some(previous_base) = pilot.incoming.base {
             let base = crate::ewar::Base::of(&spec);
-            if base == previous_base && spec.range_stack == pilot.ship.spec.range_stack {
+            if base == previous_base && spec.attribute_stacks == pilot.ship.spec.attribute_stacks {
                 let current = &pilot.ship.spec;
                 spec.max_velocity = current.max_velocity;
                 spec.signature_radius = current.signature_radius;
@@ -648,8 +648,7 @@ impl Scene {
                 if in_warp {
                     spec.max_velocity = pilot.ship.spec.max_velocity;
                 }
-                changes =
-                    pilot.incoming.worked(&base, spec.range_stack.as_ref()).apply_to(&mut spec, in_warp);
+                changes = pilot.incoming.worked(&base, &spec.attribute_stacks).apply_to(&mut spec, in_warp);
             }
         }
         let old = std::mem::replace(&mut pilot.ship.spec, spec);

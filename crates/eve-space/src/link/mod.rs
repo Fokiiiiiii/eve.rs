@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 120;
+pub const PROTOCOL_VERSION: u16 = 121;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
@@ -1879,6 +1879,7 @@ pub enum Message {
         turret: Option<Box<Turret>>,
         action: Option<Box<Action>>,
         fallback_capacitor_need: f64,
+        off: Option<Box<crate::modules::Numbers>>,
         /// The attributes the client is told at the change (its item is the module).
         changes: Vec<Change>,
     },

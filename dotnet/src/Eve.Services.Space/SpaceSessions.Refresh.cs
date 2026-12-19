@@ -48,7 +48,7 @@ public sealed partial class SpaceSessions
         new(sessionId, moduleId, effect.DurationMs, effect.CapacitorNeed,
             effect.Turret is { } turret ? turret with { Charge = turret.Charge is { } charge ? charge with { Rounds = 0 } : null } : null,
             effect.OnChanges, effect.Action is SimAction.Charged charged ? charged with { Charges = 0 } : effect.Action,
-            effect.FallbackCapacitorNeed);
+            effect.FallbackCapacitorNeed, effect.Off);
 
     /// <summary>
     /// Stops the modules of a pilot's ship that its buffs block (activationBlocked, 1349: the disallowed weapons of a fleet grant): each running one is deactivated as
@@ -114,9 +114,8 @@ public sealed partial class SpaceSessions
         if (pilot.RunningModules.IsEmpty) return;
         foreach (var (moduleId, running) in pilot.RunningModules.ToArray())
         {
-            if (running.Stopping) continue;
             var made = ModulePackages.Of(snapshot, _statics, moduleId, running.EffectName, running.TargetId, running.Repeat, running.Aim, running.AimEnd, AutoReloadsOf(pilot));
-            if (made.Effect is not { } effect)
+            if (made.Effect is not { } effect || (running.Stopping && effect.Off is null))
             {
                 continue;
             }

@@ -125,7 +125,8 @@ impl Scene {
         };
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
         // a refresh the host sent takes effect at this cycle's start, before what the cycle costs is worked out
-        let refresh = refresh_running(&mut pilot.modules.running[index], session, owner, at);
+        let refresh =
+            refresh_running(&mut pilot.modules.running[index], &pilot.ship.spec, session, owner, at);
         let run = pilot.modules.running[index].clone();
         let cycle_capacitor_need = if run.rounds.is_some_and(|rounds| rounds <= 0) {
             run.effect.fallback_capacitor_need
@@ -1304,7 +1305,13 @@ impl Scene {
 
 /// Brings a refresh the host sent (`UpdateEffect`) to a running effect: the cycle, the capacitor it costs, the turret and the attributes the client is told.
 /// Returns the attribute change the client is told, if the refresh changes any.
-fn refresh_running(run: &mut Running, session: SessionId, owner: i64, at: i64) -> Option<Out> {
+fn refresh_running(
+    run: &mut Running,
+    spec: &crate::ship::ShipSpec,
+    session: SessionId,
+    owner: i64,
+    at: i64,
+) -> Option<Out> {
     let update = run.pending_update.take()?;
     let lines: Vec<Value> = update
         .changes
@@ -1317,7 +1324,9 @@ fn refresh_running(run: &mut Running, session: SessionId, owner: i64, at: i64) -
                 .rev()
                 .find(|known| known.item_id == change.item_id && known.attribute_id == change.attribute_id)
                 .map_or(0.0, |known| known.value);
-            attribute_change(owner, change.item_id, change.attribute_id, at, real(change.value), real(old))
+            let value =
+                if run.effect.on.is_some() { movement_change_value(spec, change) } else { change.value };
+            attribute_change(owner, change.item_id, change.attribute_id, at, real(value), real(old))
         })
         .collect();
     run.effect.duration_ms = update.duration_ms;

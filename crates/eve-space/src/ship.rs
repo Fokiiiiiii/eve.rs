@@ -23,9 +23,10 @@ pub struct ShipStance {
     pub stance: i32,
 }
 
-/// The fitted PostPercent row for lock range, before the sim adds cycling modifiers.
+/// A PostPercent row before the simulation adds its cycling modifiers.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RangeStack {
+pub struct AttributeStack {
+    pub attribute_id: i32,
     pub basis: f64,
     pub floor: f64,
     pub cap: f64,
@@ -61,7 +62,7 @@ pub struct ShipSpec {
     pub shield_recharge_ms: f64,
     /// How far the ship can lock a target, in metres, measured between surfaces (`maxTargetRange`).
     pub max_target_range: f64,
-    pub range_stack: Option<RangeStack>,
+    pub attribute_stacks: Vec<AttributeStack>,
     /// How many targets it can lock at once (`maxLockedTargets`, the lower of the ship's and the pilot's).
     pub max_locked_targets: i32,
     /// How fast it locks (`scanResolution`, in mm) and how big it looks to a ship that locks it (`signatureRadius`, in metres).

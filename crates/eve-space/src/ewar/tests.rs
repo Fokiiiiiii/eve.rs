@@ -1,6 +1,71 @@
 use super::*;
 
 #[test]
+fn a_rifters_higgs_and_webs_share_the_negative_velocity_row() {
+    let mut base = Base {
+        max_velocity: 114.0625,
+        signature_radius: 35.0,
+        max_target_range: 22_500.0,
+        scan_resolution: 660.0,
+        sensor_strength: [0.0, 8.0, 0.0, 0.0],
+    };
+    let row = crate::ship::AttributeStack {
+        attribute_id: MAX_VELOCITY,
+        basis: 456.25,
+        floor: 0.0,
+        cap: f64::MAX,
+        percents: vec![-75.0],
+    };
+    let mut incoming = Incoming::default();
+    for module in 1..=9 {
+        incoming.upsert(1, module, Lasting::Web { percent: -50.0 }, 100);
+        if module == 1 {
+            assert!(
+                (incoming.worked(&base, std::slice::from_ref(&row)).max_velocity - 64.4955011).abs() < 1e-6
+            );
+        }
+    }
+    base.max_velocity = 456.25;
+    assert!((incoming.worked(&base, &[]).max_velocity - 73.5547677).abs() < 1e-6);
+}
+
+#[test]
+fn a_rifters_signal_amplifier_and_active_sensor_booster_share_the_scan_and_ladar_rows() {
+    let base = Base {
+        max_velocity: 365.0,
+        signature_radius: 35.0,
+        max_target_range: 28_125.0,
+        scan_resolution: 924.0,
+        sensor_strength: [0.0, 11.2, 0.0, 0.0],
+    };
+    let row = |attribute_id, basis, fitted| crate::ship::AttributeStack {
+        attribute_id,
+        basis,
+        floor: 0.0,
+        cap: f64::MAX,
+        percents: vec![fitted],
+    };
+    let rows = [row(SCAN_RESOLUTION, 825.0, 12.0), row(SENSOR_STRENGTH[1], 8.0, 40.0)];
+    let mut incoming = Incoming::default();
+    incoming.upsert(
+        1,
+        1,
+        Lasting::Damp {
+            range_percent: 25.0,
+            resolution_percent: 25.0,
+            gravimetric_percent: 40.0,
+            ladar_percent: 40.0,
+            magnetometric_percent: 40.0,
+            radar_percent: 40.0,
+        },
+        100,
+    );
+    let boosted = incoming.worked(&base, &rows);
+    assert!((boosted.scan_resolution - 1138.803598).abs() < 1e-6);
+    assert!((boosted.sensor_strength[1] - 15.093658).abs() < 1e-6);
+}
+
+#[test]
 fn modifiers_of_one_attribute_stack_with_the_games_penalty_from_the_strongest_down() {
     // one web is the whole of it, a second counts 86.9%, a third 57.1%, a fourth 28.3%
     assert!((stacked([-50.0]) - 0.5).abs() < 1e-9);
@@ -46,7 +111,7 @@ fn disruptions_of_the_turrets_stack_with_the_penalty_and_lapse_with_their_record
         scan_resolution: 500.0,
         sensor_strength: [10.0, 20.0, 30.0, 40.0],
     };
-    assert_eq!(incoming.worked(&base, None), base);
+    assert_eq!(incoming.worked(&base, &[]), base);
 }
 
 #[test]
@@ -104,7 +169,7 @@ fn a_record_is_renewed_by_the_same_module_and_the_numbers_are_worked_from_the_ba
         },
         100,
     );
-    let worked = incoming.worked(&base, None);
+    let worked = incoming.worked(&base, &[]);
     assert!((worked.max_velocity - 240.0).abs() < 1e-9, "{worked:?}");
     assert!((worked.signature_radius - 50.0).abs() < 1e-9);
     assert!(
@@ -164,7 +229,7 @@ fn a_positive_remote_sensor_boost_stacks_refreshes_and_expires_across_all_sensor
         let boosts: Vec<_> = incoming.records.iter().filter(|r| r.source == 1 && r.module == 10).collect();
         assert_eq!(boosts.len(), 1);
         assert_eq!(boosts[0].until, 200);
-        let worked = incoming.worked(&base, None);
+        let worked = incoming.worked(&base, &[]);
         assert!((worked.max_target_range - 18_750.0).abs() < 1e-9, "{worked:?}");
         assert!((worked.scan_resolution - 405.0).abs() < 1e-9, "{worked:?}");
         let once = [12.0, 26.0, 42.0, 60.0];

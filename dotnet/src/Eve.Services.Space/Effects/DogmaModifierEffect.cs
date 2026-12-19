@@ -112,10 +112,7 @@ internal sealed class DogmaModifierEffect : ShipEffect
                 return null;
             }
             using var assumed = module.World.Assume(module.ModuleId, state);
-            return new SimNumbers(
-                module.World.Get(shipId, ModuleAttributes.Mass),
-                module.World.Get(shipId, ModuleAttributes.MaxVelocity),
-                module.World.Get(shipId, ModuleAttributes.SignatureRadius));
+            return PropulsionEffect.ActiveNumbers(module.Snapshot) ?? SimShips.MovementOf(module.World, shipId);
         }
         IReadOnlyList<SimChange> Changes(ItemState state)
         {

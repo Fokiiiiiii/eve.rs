@@ -282,12 +282,15 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.GateRules = await Eve.Services.Space.Gates.GateRules.LoadAsync(sde, clientDirectory);
 
             var beaconEffects = await Eve.Universe.WormholeEffects.LoadAsync(sde);
+            await dogma.EnsureTypesAsync(beaconEffects.Values.Select(beacon => beacon.TypeId));
+            var beaconModifiers = beaconEffects.Values.ToDictionary(beacon => beacon.TypeId,
+                beacon => Eve.Dogma.SystemEnvironment.EffectOf(dogma, beacon.TypeId));
             var environments = new Dictionary<int, IReadOnlyList<Eve.Dogma.EffectDef>>();
             foreach (var system in Eve.Universe.JSpaceSystems.Load())
             {
                 if (system.Effect is { } effectName && system.EffectClass is int effectClass
                     && beaconEffects.TryGetValue((effectName, effectClass), out var beacon)
-                    && Eve.Dogma.SystemEnvironment.EffectOf(beacon.TypeId, effectName, beacon.Modifiers, dogma.AttributeId).Effect is { } environment)
+                    && beaconModifiers[beacon.TypeId] is { } environment)
                 {
                     environments[system.Id] = [environment];
                 }

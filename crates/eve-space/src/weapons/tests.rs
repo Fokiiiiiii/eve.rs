@@ -1624,6 +1624,7 @@ fn a_launcher_refresh_preserves_the_current_missile_and_the_rounds_left() {
             action: None,
             changes: vec![],
         },
+        None,
     );
     assert!(rounds_left(&scene.poll(now + 2 * SECOND)).is_empty());
     assert_eq!(rounds_left(&scene.poll(now + 5 * SECOND / 2)), [2]);
@@ -2586,7 +2587,7 @@ fn a_refresh_of_a_running_effect_takes_effect_at_the_start_of_its_next_cycle() {
         fallback_capacitor_need: 0.0,
         changes: vec![Change { item_id: NPC_SHIP, attribute_id: 51, value: 4_000.0 }],
     };
-    assert!(scene.update_effect(npc, NPC_SHIP, update.clone()).is_empty());
+    assert!(scene.update_effect(npc, NPC_SHIP, update.clone(), None).is_empty());
     let mut shots = Vec::new();
     let mut told = Vec::new();
     let mut at = now;

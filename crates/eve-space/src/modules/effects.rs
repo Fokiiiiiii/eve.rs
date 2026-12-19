@@ -989,14 +989,14 @@ impl Scene {
             }
         }
         let mut out = Vec::new();
-        let changes = Self::changes_told(session, owner, &run.effect, &run.effect.off_changes, at);
         let error = out_of_rounds.then(|| no_charges(run.effect.module_type));
         let off = Self::effect_told(session, owner, ship_id, &run, at, false, run.cycle_start, error);
         let stamp = self.next_stamp(at);
-        let mut actions = match run.effect.off {
+        let mut actions = match run.effect.off.as_ref() {
             Some(numbers) => self.renumber(session, numbers, at, stamp),
             None => Vec::new(),
         };
+        let changes = self.changes_told(session, owner, &run.effect, &run.effect.off_changes, at);
         // the beam stops on its beacon, if it has one, and the beacon goes after it
         let beacon = self.beacon_of(run.effect.module_id);
         let fx_target = if beacon > 0 { beacon } else { run.effect.target_id };

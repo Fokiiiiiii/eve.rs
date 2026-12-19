@@ -1,80 +1,81 @@
-using Eve.Dogma;
-
 namespace Eve.Dogma.Tests;
 
-/// <summary>A system's beacon as dogma modifiers: the multipliers and bonuses reach the attribute of their base, and the names with no base are listed.</summary>
 public sealed class SystemEnvironmentTests
 {
-    private static int? Attribute(string name) => name switch
+    [Theory]
+    [InlineData(30844, 267, 0.4, 0.54)] // C1 Pulsar, armor EM
+    [InlineData(30849, 274, 0.8, 0.08)] // C1 Wolf Rayet, shield thermal
+    public void A_rifter_uses_the_beacons_resonance_operation(int beaconId, int resonance, double baseResonance, double expectedResistance)
     {
-        "maxTargetRange" => 1,
-        "armorEmDamageResonance" => 2,
-        "capacitorCapacity" => 3,
-        _ => null,
-    };
+        const int hull = 587, ship = 10, module = 11;
+        var effect = new EffectDef(1, "systemResistance", EffectDef.System,
+            [new Modifier(ModifierFunc.Item, "shipID", Operation.PostPercent, resonance, 900)]);
+        var statics = new DogmaStatic([], [effect],
+        [
+            new TypeDef(hull, 25, 6, new Dictionary<int, double> { [resonance] = baseResonance }, []),
+            new TypeDef(900, 1, 7, new Dictionary<int, double> { [resonance] = baseResonance }, []),
+            new TypeDef(beaconId, 920, 2, new Dictionary<int, double> { [900] = 15 }, [effect.Id]),
+        ]);
+        var world = new DogmaWorld(statics, shipId: ship);
+        world.Add(new DogmaItem(ship, hull, 1, 0));
+        world.Add(new DogmaItem(module, 900, 1, ship));
+        world.SetBuffs(ship, [Assert.IsType<EffectDef>(SystemEnvironment.EffectOf(statics, beaconId))]);
 
-    [Fact]
-    public void A_multiplier_is_a_post_multiplication_and_a_bonus_a_post_percentage_of_the_base_attribute()
-    {
-        var beacon = new Dictionary<string, double>
-        {
-            ["maxTargetRangeMultiplier"] = 2.0,
-            ["armorEmDamageResistanceBonus"] = 50.0,
-            ["capacitorCapacityMultiplier"] = 1.3,
-        };
-
-        var (effect, notApplied) = SystemEnvironment.EffectOf(30854, "Class 6 Black Hole Effects", beacon, Attribute);
-
-        Assert.NotNull(effect);
-        Assert.Equal(EffectDef.Passive, effect.Category);
-        Assert.Equal("environment:Class 6 Black Hole Effects", effect.Name);
-        Assert.Empty(notApplied);
-        var item = effect.Modifiers.Where(m => m.Func == ModifierFunc.Item).ToArray();
-        Assert.Equal(
-            // a resistance bonus of 50 percent is a resonance 50 percent smaller (the SDE names the resonance)
-            new[] { (2, Operation.PostPercent, -50.0), (3, Operation.PostMul, 1.3), (1, Operation.PostMul, 2.0) },
-            item.Select(m => (m.ModifiedAttributeId, m.Operation, m.Literal!.Value)).ToArray());
-        // the ship and the items located in it (its modules) get the same modifiers
-        Assert.Equal(item.Length, effect.Modifiers.Count(m => m.Func == ModifierFunc.Location));
+        Assert.Equal(expectedResistance, 1 - world.Get(ship, resonance), 9);
+        Assert.Equal(baseResonance, world.Get(module, resonance));
+        world.SetBuffs(ship, []);
+        Assert.Equal(baseResonance, world.Get(ship, resonance));
     }
 
     [Fact]
-    public void A_name_with_no_base_attribute_is_listed_and_a_beacon_with_none_has_no_effect()
+    public void A_drakes_scourge_heavy_missile_gets_the_black_hole_missile_multiplier()
     {
-        var beacon = new Dictionary<string, double> { ["shieldBonusMultiplier"] = 0.85, ["rechargeRateMultiplier"] = 1.15 };
+        const int drake = 24698, launcher = 501, missile = 209, beacon = 30845;
+        const int pilot = 1, ship = 10, module = 11, charge = 12, velocity = 37, missileOperation = 3319;
+        var role = new EffectDef(6175, "battlecruiserMissileRange", EffectDef.Passive,
+            [new Modifier(ModifierFunc.OwnerRequiredSkill, "charID", Operation.PostPercent, velocity, 2043, SkillTypeId: missileOperation)]);
+        var chargeBonus = new EffectDef(4002, "systemMissileVelocity", EffectDef.System,
+            [new Modifier(ModifierFunc.OwnerRequiredSkill, "charID", Operation.PostMul, velocity, 1469, SkillTypeId: missileOperation)]);
+        var shipBonus = new EffectDef(4003, "systemMaxVelocity", EffectDef.System,
+            [new Modifier(ModifierFunc.Item, "shipID", Operation.PostMul, velocity, 1470)]);
+        var statics = new DogmaStatic([], [role, chargeBonus, shipBonus],
+        [
+            new TypeDef(drake, 419, 6, new Dictionary<int, double> { [velocity] = 150, [2043] = 25 }, [role.Id]),
+            new TypeDef(launcher, 510, 7, new Dictionary<int, double> { [182] = 3324, [183] = missileOperation }, []),
+            new TypeDef(missile, 385, 8, new Dictionary<int, double> { [velocity] = 4300, [182] = 3324, [183] = missileOperation }, []),
+            new TypeDef(beacon, 920, 2, new Dictionary<int, double> { [1469] = 1.15, [1470] = 1.30 }, [chargeBonus.Id, shipBonus.Id]),
+        ]);
+        var world = new DogmaWorld(statics, pilot, ship);
+        world.Add(new DogmaItem(pilot, 0, pilot, 0));
+        world.Add(new DogmaItem(ship, drake, pilot, 0));
+        world.Add(new DogmaItem(module, launcher, pilot, ship, 11, ItemState.Online));
+        world.Add(new DogmaItem(charge, missile, pilot, ship, 11));
+        world.SetBuffs(ship, [Assert.IsType<EffectDef>(SystemEnvironment.EffectOf(statics, beacon))]);
 
-        var (effect, notApplied) = SystemEnvironment.EffectOf(30846, "Class 1 Cataclysmic Variable Effects", beacon, Attribute);
-
-        Assert.Null(effect);
-        Assert.Equal(new[] { "rechargeRateMultiplier", "shieldBonusMultiplier" }, notApplied);
+        Assert.Equal(195, world.Get(ship, velocity), 9);
+        Assert.Equal(6181.25, world.Get(charge, velocity), 9);
+        world.SetBuffs(ship, []);
+        Assert.Equal(5375, world.Get(charge, velocity), 9);
     }
 
-    [Fact]
-    public void The_environment_of_a_system_changes_the_ship_and_the_modules_in_it_and_nothing_once_it_is_taken_away()
+    [PgFact]
+    public async Task Pinned_sde_beacons_apply_to_the_rifter_and_drake_fits()
     {
-        const long Owner = 1, Ship = 100, Module = 101;
-        const int ShipType = 1, ModuleType = 2, Speed = 20, Rate = 21;
-        var statics = new DogmaStatic(
-            [],
-            [],
-            [
-                new TypeDef(ShipType, 1, 6, new Dictionary<int, double> { [Speed] = 100 }, []),
-                new TypeDef(ModuleType, 1, 7, new Dictionary<int, double> { [Rate] = 10 }, []),
-            ]);
-        var world = new DogmaWorld(statics, 0, Ship);
-        world.Add(new DogmaItem(Ship, ShipType, Owner, 0, 0, ItemState.Online));
-        world.Add(new DogmaItem(Module, ModuleType, Owner, Ship, 11, ItemState.Online));
-        var beacon = new Dictionary<string, double> { ["maxTargetRangeMultiplier"] = 2.0, ["capacitorCapacityMultiplier"] = 0.5 };
-        var attributes = new Dictionary<string, int> { ["maxTargetRange"] = Speed, ["capacitorCapacity"] = Rate };
-        var (effect, _) = SystemEnvironment.EffectOf(30854, "Class 6 Black Hole Effects", beacon, name => attributes.TryGetValue(name, out var id) ? id : null);
-        Assert.NotNull(effect);
+        var statics = await DogmaStatic.LoadAsync(await PgFactAttribute.SdeAsync());
+        await statics.EnsureTypesAsync([587, 24698, 501, 209, 30844, 30845, 30849]);
+        const long pilot = 1, ship = 10, charge = 12;
+        var world = new DogmaWorld(statics, pilot, ship);
+        world.Add(new DogmaItem(pilot, 0, pilot, 0));
+        world.Add(new DogmaItem(ship, 587, pilot, 0));
+        world.SetBuffs(ship, [Assert.IsType<EffectDef>(SystemEnvironment.EffectOf(statics, 30844))]);
+        Assert.Equal(0.54, 1 - world.Get(ship, 267), 9);
+        world.SetBuffs(ship, [Assert.IsType<EffectDef>(SystemEnvironment.EffectOf(statics, 30849))]);
+        Assert.Equal(0.08, 1 - world.Get(ship, 274), 9);
 
-        world.SetBuffs(Ship, [effect]);
-        Assert.Equal(200, world.Get(Ship, Speed));
-        Assert.Equal(5, world.Get(Module, Rate));
-
-        world.SetBuffs(Ship, []);
-        Assert.Equal(100, world.Get(Ship, Speed));
-        Assert.Equal(10, world.Get(Module, Rate));
+        world.Add(new DogmaItem(ship, 24698, pilot, 0));
+        world.Add(new DogmaItem(11, 501, pilot, ship, 11, ItemState.Online));
+        world.Add(new DogmaItem(charge, 209, pilot, ship, 11));
+        world.SetBuffs(ship, [Assert.IsType<EffectDef>(SystemEnvironment.EffectOf(statics, 30845))]);
+        Assert.Equal(6181.25, world.Get(charge, 37), 9);
     }
 }

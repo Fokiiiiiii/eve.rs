@@ -91,10 +91,14 @@ public static class BuiltInEffects
     /// <summary>The activation block a running module puts on what needs its skill, and the strength of it (the client's 1349 and 1350).</summary>
     public const int ActivationBlocked = 1349, ActivationBlockedStrength = 1350;
 
-    public static IReadOnlyList<Modifier> ClientModifiers(int effectId) =>
-        effectId == BastionMode
-            ? [new Modifier(ModifierFunc.LocationRequiredSkill, "shipID", Operation.ModAdd, ActivationBlocked, ActivationBlockedStrength, SkillTypeId: MicroJumpDriveOperation)]
-            : [];
+    public static IReadOnlyList<Modifier> ClientModifiers(int effectId) => effectId switch
+    {
+        BastionMode => [new Modifier(ModifierFunc.LocationRequiredSkill, "shipID", Operation.ModAdd, ActivationBlocked, ActivationBlockedStrength, SkillTypeId: MicroJumpDriveOperation)],
+        6731 => [OnShip(Operation.ModAdd, 4, 796)], // Afterburner: massAddition -> mass
+        6730 => [OnShip(Operation.ModAdd, 4, 796), OnShip(Operation.PostPercent, 552, 554)], // Microwarpdrive adds signatureRadiusBonus
+        3380 => [OnShip(Operation.PostPercent, 4, 1131), OnShip(Operation.PostPercent, 37, 1076), OnShip(Operation.PostPercent, 552, 554)], // Warp disruption field generator
+        _ => [],
+    };
 
     /// <summary>The static data's effects with these in place of the ones they replace, and without the unwanted ones.</summary>
     public static IEnumerable<EffectDef> Merge(IEnumerable<EffectDef> fromStaticData)

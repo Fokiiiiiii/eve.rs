@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 120;
+    public const ushort ProtocolVersion = 121;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1012,7 +1012,13 @@ public static partial class SimCodec
                 var fallback = r.F64();
                 if (!double.IsFinite(fallback) || fallback < 0)
                     throw new SimLinkException(SimLinkError.BadValue, "update fallback cost");
-                message = new SimUpdateEffect(session, module, duration, capacitor, turret, changes, action, fallback);
+                var off = r.U8() switch
+                {
+                    0 => null,
+                    1 => ReadNumbers(ref r),
+                    _ => throw new SimLinkException(SimLinkError.BadValue, "update off numbers"),
+                };
+                message = new SimUpdateEffect(session, module, duration, capacitor, turret, changes, action, fallback, off);
                 break;
             }
             case Kind.BuffState:

@@ -333,7 +333,41 @@ pub(super) fn read_ids(reader: &mut Reader) -> Result<Vec<i64>, DecodeError> {
 }
 
 pub(super) fn read_numbers(reader: &mut Reader) -> Result<Numbers, DecodeError> {
-    Ok(Numbers { mass: reader.f64()?, max_velocity: reader.f64()?, signature_radius: reader.f64()? })
+    Ok(Numbers {
+        mass: reader.f64()?,
+        max_velocity: reader.f64()?,
+        signature_radius: reader.f64()?,
+        attribute_stacks: read_attribute_stacks(reader)?,
+    })
+}
+
+pub(super) fn read_attribute_stacks(
+    reader: &mut Reader,
+) -> Result<Vec<crate::ship::AttributeStack>, DecodeError> {
+    let count = reader.u32()? as usize;
+    if count > reader.data.len() / 32 {
+        return Err(DecodeError::Truncated);
+    }
+    (0..count)
+        .map(|_| {
+            let attribute_id = reader.i32()?;
+            let (basis, floor, cap) = (reader.f64()?, reader.f64()?, reader.f64()?);
+            let count = reader.u32()? as usize;
+            if count > reader.data.len() / 8 {
+                return Err(DecodeError::Truncated);
+            }
+            let percents: Vec<_> = (0..count).map(|_| reader.f64()).collect::<Result<_, _>>()?;
+            if !basis.is_finite()
+                || !floor.is_finite()
+                || !cap.is_finite()
+                || floor > cap
+                || percents.iter().any(|p| !p.is_finite())
+            {
+                return Err(DecodeError::BadValue("ship attribute modifiers"));
+            }
+            Ok(crate::ship::AttributeStack { attribute_id, basis, floor, cap, percents })
+        })
+        .collect()
 }
 
 pub(super) fn read_changes(reader: &mut Reader) -> Result<Vec<Change>, DecodeError> {

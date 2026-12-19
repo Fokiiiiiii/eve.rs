@@ -31,13 +31,13 @@ internal sealed class WarpDisruptSphereEffect : ShipEffect
         var (duration, capacitor, durationAttribute) = module.Cycle();
         var shipId = module.Snapshot.Ship.Id;
         var range = module.World.Get(module.ModuleId, WarpScrambleRange);
-        double Ship(int attribute) => module.World.Get(shipId, attribute);
-        double Percent(int attribute) => module.World.Get(module.ModuleId, attribute) / 100.0;
-        var mass = Ship(Mass);
-        var maxVelocity = Ship(MaxVelocity);
-        var signature = Ship(SignatureRadius);
-        var on = new SimNumbers(mass * (1 + Percent(MassBonusPercentage)), maxVelocity * (1 + Percent(VelocityModifier)), signature * (1 + Percent(SignatureBonus)));
-        var off = new SimNumbers(mass, maxVelocity, signature);
+        SimNumbers Numbers(ItemState state)
+        {
+            using var assumed = module.World.Assume(module.ModuleId, state);
+            return PropulsionEffect.ActiveNumbers(module.Snapshot) ?? SimShips.MovementOf(module.World, shipId);
+        }
+        var on = Numbers(ItemState.Active);
+        var off = Numbers(ItemState.Online);
         IReadOnlyList<SimChange> Told(SimNumbers numbers) =>
         [
             new(module.ModuleId, CapacitorNeed, capacitor),

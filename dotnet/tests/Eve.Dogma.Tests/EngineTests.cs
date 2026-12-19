@@ -52,6 +52,91 @@ public class EngineTests
     }
 
     [Fact]
+    public void A_probe_applies_one_virus_strength_bonus_to_a_dual_skill_analyzer()
+    {
+        const int archaeology = 13278, hacking = 21718, bonus = 1918, strength = 1910;
+        var effect = new EffectDef(5460, "minigameVirusStrengthBonus", EffectDef.Passive,
+        [
+            Mod(ModifierFunc.LocationRequiredSkill, "shipID", Operation.ModAdd, strength, bonus, skill: archaeology),
+            Mod(ModifierFunc.LocationRequiredSkill, "shipID", Operation.ModAdd, strength, bonus, skill: hacking),
+        ]);
+        var statics = new DogmaStatic([], [effect],
+        [
+            new TypeDef(586, 25, 6, new Dictionary<int, double> { [bonus] = 5 }, [effect.Id]),
+            new TypeDef(41533, 1322, 7, new Dictionary<int, double> { [strength] = 20, [182] = archaeology, [183] = hacking }, []),
+        ]);
+        var world = new DogmaWorld(statics, Char, Ship);
+        world.Add(new DogmaItem(Ship, 586, Char, 0));
+        world.Add(new DogmaItem(Module, 41533, Char, Ship, 11, ItemState.Online));
+
+        Assert.Equal(25, world.Get(Module, strength));
+    }
+
+    [Fact]
+    public void Distinct_capital_nanobot_accelerators_each_apply_once_to_a_capital_hull_repairer()
+    {
+        const int thanatos = 23911, repairer = 41511, accelerator = 31067, repair = 3393, capitalRepair = 21803;
+        const int duration = 73, bonus = 312;
+        Modifier ReducesDuration(int skill) =>
+            Mod(ModifierFunc.LocationRequiredSkill, "shipID", Operation.PostPercent, duration, bonus, skill: skill);
+        var effects = new[]
+        {
+            new EffectDef(272, "repairSystemsDuration", EffectDef.Passive, [ReducesDuration(repair)]),
+            new EffectDef(1635, "capitalRepairSystemsDuration", EffectDef.Passive, [ReducesDuration(capitalRepair)]),
+        };
+        var statics = new DogmaStatic([new AttributeDef(duration, "duration", 0, true, true, 5)], effects,
+        [
+            new TypeDef(thanatos, 547, 6, new Dictionary<int, double>(), []),
+            new TypeDef(repairer, 62, 7, new Dictionary<int, double> { [duration] = 60_000, [182] = repair, [183] = capitalRepair }, []),
+            new TypeDef(accelerator, 1, 7, new Dictionary<int, double> { [bonus] = -15 }, [272, 1635]),
+            new TypeDef(repair, 1, 16, new Dictionary<int, double> { [bonus] = -25 }, [272]),
+            new TypeDef(capitalRepair, 1, 16, new Dictionary<int, double> { [bonus] = -5 }, [1635]),
+        ]);
+        var world = new DogmaWorld(statics, Char, Ship);
+        world.Add(new DogmaItem(Ship, thanatos, Char, 0));
+        world.Add(new DogmaItem(Module, repairer, Char, Ship, 11, ItemState.Online));
+        world.Add(new DogmaItem(Skill, repair, Char, Char));
+        world.Add(new DogmaItem(Skill + 1000, capitalRepair, Char, Char));
+        world.Add(new DogmaItem(200, accelerator, Char, Ship, 92));
+
+        Assert.Equal(36_337.5, world.Get(Module, duration), 6);
+        world.Add(new DogmaItem(201, accelerator, Char, Ship, 93));
+        Assert.Equal(36_337.5 * 0.85, world.Get(Module, duration), 6);
+    }
+
+    [PgFact]
+    public async Task Dual_skill_fits_count_each_hacking_and_repair_source_once()
+    {
+        const int probe = 586, analyzer = 41533, coherenceImplant = 27260, archaeology = 13278, hacking = 21718;
+        const int thanatos = 23911, repairer = 41511, accelerator = 31067, repairSystems = 3393, capitalRepairSystems = 21803;
+        var statics = await DogmaStatic.LoadAsync(await PgFactAttribute.SdeAsync());
+        await statics.EnsureTypesAsync([probe, analyzer, coherenceImplant, archaeology, hacking, thanatos, repairer, accelerator, repairSystems, capitalRepairSystems]);
+        var world = new DogmaWorld(statics, Char, Ship);
+        void Skill(long id, int type, int level)
+        {
+            world.Add(new DogmaItem(id, type, Char, Char));
+            world.SetValue(id, DogmaWorld.SkillLevel, level);
+        }
+
+        world.Add(new DogmaItem(Ship, probe, Char, 0));
+        world.Add(new DogmaItem(Module, analyzer, Char, Ship, 11, ItemState.Online));
+        world.Add(new DogmaItem(Implant, coherenceImplant, Char, Char));
+        Skill(200, archaeology, 3);
+        Skill(201, hacking, 4);
+        Assert.Equal(25, world.Get(Module, 1910));
+        Assert.Equal(95, world.Get(Module, 1909));
+
+        world.Add(new DogmaItem(Ship, thanatos, Char, 0));
+        world.Add(new DogmaItem(Module, repairer, Char, Ship, 11, ItemState.Online));
+        world.Add(new DogmaItem(202, accelerator, Char, Ship, 92));
+        Skill(203, repairSystems, 5);
+        Skill(204, capitalRepairSystems, 1);
+        Assert.Equal(36_337.5, world.Get(Module, 73), 6);
+        world.Add(new DogmaItem(205, accelerator, Char, Ship, 93));
+        Assert.Equal(36_337.5 * 0.85, world.Get(Module, 73), 6);
+    }
+
+    [Fact]
     public void An_attribute_the_type_does_not_have_takes_the_attribute_default()
     {
         var world = Fit(Operation.ModAdd, 1, 0);
@@ -230,12 +315,12 @@ public class EngineTests
         // the client's unnerfed categories (dogma/const.py: skill, implant, ship, charge, subsystem) include the charge (8): a loaded charge's two
         // percentages on its module are applied in full; the same two on a module are penalised. The charge reaches its module through `otherID`.
         const int ChargeType = 501;
-        var chargeEffect = new EffectDef(1, "charge", 0, [Mod(ModifierFunc.Item, "otherID", Operation.PostPercent, 8, 6), Mod(ModifierFunc.Item, "otherID", Operation.PostPercent, 8, 6)]);
-        var moduleEffect = new EffectDef(2, "module", 0, [Mod(ModifierFunc.Item, "itemID", Operation.PostPercent, 8, 6), Mod(ModifierFunc.Item, "itemID", Operation.PostPercent, 8, 6)]);
+        var chargeEffect = new EffectDef(1, "charge", 0, [Mod(ModifierFunc.Item, "otherID", Operation.PostPercent, 8, 6), Mod(ModifierFunc.Item, "otherID", Operation.PostPercent, 8, 327)]);
+        var moduleEffect = new EffectDef(2, "module", 0, [Mod(ModifierFunc.Item, "itemID", Operation.PostPercent, 8, 6), Mod(ModifierFunc.Item, "itemID", Operation.PostPercent, 8, 327)]);
         var statics = new DogmaStatic(Attributes, [chargeEffect, moduleEffect],
         [
             new TypeDef(Ship, 25, 6, new Dictionary<int, double> { [8] = 100 }, []),
-            new TypeDef(ChargeType, 500, 8, new Dictionary<int, double> { [6] = 10 }, [1]),
+            new TypeDef(ChargeType, 500, 8, new Dictionary<int, double> { [6] = 10, [327] = 10 }, [1]),
             new TypeDef(Module, 40, 7, new Dictionary<int, double> { [8] = 100 }, []),
         ]);
         var world = new DogmaWorld(statics, characterId: 1, shipId: 1000);
@@ -247,12 +332,12 @@ public class EngineTests
         var moduleStatics = new DogmaStatic(Attributes, [moduleEffect],
         [
             new TypeDef(Ship, 25, 6, new Dictionary<int, double> { [8] = 100 }, []),
-            new TypeDef(Module, 40, 7, new Dictionary<int, double> { [6] = 10, [8] = 100 }, [2]),
+            new TypeDef(Module, 40, 7, new Dictionary<int, double> { [6] = 10, [327] = 10, [8] = 100 }, [2]),
         ]);
         var penalised = new DogmaWorld(moduleStatics, characterId: 1, shipId: 1000);
         penalised.Add(new DogmaItem(1000, Ship, 1, 5));
         penalised.Add(new DogmaItem(2000, Module, 1, 1000, 19));
-        Assert.True(penalised.Get(2000, 8) < 100 * 1.1 * 1.1, penalised.Get(2000, 8).ToString());
+        Assert.Equal(110 * (1 + 0.1 * Math.Exp(-Math.Pow(1 / 2.67, 2))), penalised.Get(2000, 8), 9);
     }
 
     [Fact]

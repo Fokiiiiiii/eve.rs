@@ -59,8 +59,10 @@ public class ModuleEffectsTests
     [InlineData("moduleBonusMicrowarpdrive", 500)]
     public void A_ship_refresh_includes_active_propulsion_and_recomputes_it_after_a_fit_change(string name, int signatureBonus)
     {
-        var (snapshot, statics, module, ship) = Fixture(6731, name, EffectDef.Activation,
+        var effect = signatureBonus == 0 ? 6731 : 6730;
+        var (snapshot, statics, module, ship) = Fixture(effect, name, EffectDef.Activation,
             new Dictionary<int, double> { [6] = 5, [73] = 10000, [796] = 500000, [20] = 115, [567] = 1500000, [554] = signatureBonus },
+            modifiers: BuiltInEffects.ClientModifiers(effect),
             shipAttributes: new Dictionary<int, double> { [4] = 1067000, [37] = 456.25, [552] = 35 });
         var start = ModulePackages.Of(snapshot, statics, module, name, 0, 1).Effect!;
         snapshot.World.SetState(module, ItemState.Active);
@@ -72,6 +74,58 @@ public class ModuleEffectsTests
         Assert.Equal(35 * (1 + signatureBonus / 100d), updated.SignatureRadius);
         snapshot.World.SetState(module, ItemState.Online);
         Assert.Null(Effects.PropulsionEffect.ActiveNumbers(snapshot));
+    }
+
+    [Theory]
+    [InlineData(6731, "moduleBonusAfterburner", 34266, 3134000, 176.844, 35)]
+    [InlineData(6730, "moduleBonusMicrowarpdrive", 1405, 1567000, 0, 230.077)]
+    public void Rifter_propulsion_uses_the_dogma_mass_and_signature_rows(
+        int effectId, string effectName, int fittingType, double mass, double speed, double signature)
+    {
+        const int rifter = 587;
+        var afterburner = effectId == 6731;
+        var drive = afterburner ? 439 : 434;
+        Modifier ShipModifier(int attribute, int source) => new(ModifierFunc.Item, "shipID", Operation.PostPercent, attribute, source);
+        var fitting = new EffectDef(1, "fitting", EffectDef.Passive, afterburner
+            ? [ShipModifier(4, 1131), ShipModifier(37, 315), ShipModifier(70, 151)] : [ShipModifier(552, 554)]);
+        var skills = new EffectDef(2, "skills", EffectDef.Passive, [ShipModifier(37, 315), ShipModifier(70, 151)]);
+        var effect = new EffectDef(effectId, effectName, EffectDef.Activation, BuiltInEffects.ClientModifiers(effectId)) { DurationAttributeId = 73 };
+        var statics = new DogmaStatic(
+            [new(4, "mass", 0, false, true, 9), new(37, "maxVelocity", 0, false, true, 4),
+             new(70, "agility", 0, false, true, 5), new(552, "signatureRadius", 0, false, true, 5)],
+            [fitting, skills, effect],
+            [
+                new TypeDef(rifter, 25, 6, new Dictionary<int, double> { [4] = 1067000, [37] = 365, [70] = 3.2, [552] = 35 }, []),
+                new TypeDef(drive, 46, 7, new Dictionary<int, double> { [796] = 500000, [20] = afterburner ? 115 : 500, [567] = 1500000, [554] = 500, [73] = 10000 }, [effectId]),
+                new TypeDef(fittingType, 1, 7, new Dictionary<int, double> { [1131] = 100, [315] = -75, [151] = -55, [554] = 11 }, [fitting.Id]),
+                new TypeDef(3449, 1, 16, new Dictionary<int, double> { [315] = afterburner ? 25 : 0, [151] = -25 }, [skills.Id]),
+                new TypeDef(3327, 1, 16, new Dictionary<int, double> { [151] = -10 }, [skills.Id]),
+            ]);
+        var (snapshot, module) = ModuleRuleTests.FittedModule(statics, rifter, drive);
+        var ship = snapshot.Ship.Id;
+        var pilot = snapshot.Character.Id;
+        snapshot.World.Add(new DogmaItem(module + 1, fittingType, pilot, ship, 92));
+        snapshot.World.Add(new DogmaItem(module + 2, 3449, pilot, pilot));
+        snapshot.World.Add(new DogmaItem(module + 3, 3327, pilot, pilot));
+
+        var on = ModulePackages.Of(snapshot, statics, module, effectName, 0, 1).Effect!.On!;
+        Assert.Equal(mass, on.Mass);
+        Assert.Equal(signature, on.SignatureRadius, 3);
+        if (afterburner)
+        {
+            Assert.Equal(speed, on.MaxVelocity, 3);
+            Assert.Equal(4.223, Math.Log(4) * on.Mass * snapshot.World.Get(ship, 70) / 1_000_000, 3);
+        }
+        else
+        {
+            var row = Assert.Single(on.AttributeStacks!, row => row.AttributeId == 552);
+            Assert.Equal(new[] { 500d, 11d }, row.Percents.OrderDescending());
+        }
+
+        snapshot.World.SetState(module, ItemState.Active);
+        var spec = SimShips.Of(snapshot, statics);
+        Assert.Equal(on.Mass, spec.Mass);
+        Assert.Equal(on.SignatureRadius, spec.SignatureRadius);
     }
 
     [Fact]
@@ -162,21 +216,32 @@ public class ModuleEffectsTests
     public void The_ship_sends_fitted_range_modifiers_without_counting_the_cycling_booster_twice()
     {
         var range = new Modifier(ModifierFunc.Item, "shipID", Operation.PostPercent, 76, 309);
-        var statics = new DogmaStatic([new AttributeDef(76, "maxTargetRange", 0, false, true, 5, MaxAttributeId: 797)],
-            [new EffectDef(1, "fittedRange", EffectDef.Online, [range]), new EffectDef(2670, "sensorBoosterActivePercentage", EffectDef.Activation, [range])],
-            [new TypeDef(1, 1, 6, new Dictionary<int, double> { [76] = 40_000, [797] = 70_000 }, []),
-             new TypeDef(2, 2, 7, new Dictionary<int, double> { [309] = 50 }, [2670]),
-             new TypeDef(3, 3, 7, new Dictionary<int, double> { [309] = 25 }, [1])]);
+        var scan = new Modifier(ModifierFunc.Item, "shipID", Operation.PostPercent, 564, 566);
+        var ladar = new Modifier(ModifierFunc.Item, "shipID", Operation.PostPercent, 209, 1028);
+        var statics = new DogmaStatic(
+            [new AttributeDef(76, "maxTargetRange", 0, false, true, 5, MaxAttributeId: 797),
+             new AttributeDef(564, "scanResolution", 0, false, true, 5), new AttributeDef(209, "scanLadarStrength", 0, false, true, 5)],
+            [new EffectDef(1, "signalAmplifier", EffectDef.Online, [range, scan, ladar]),
+             new EffectDef(2670, "sensorBoosterActivePercentage", EffectDef.Activation, [range, scan, ladar])],
+            [new TypeDef(1, 1, 6, new Dictionary<int, double> { [76] = 40_000, [797] = 70_000, [564] = 825, [209] = 8 }, []),
+             new TypeDef(2, 2, 7, new Dictionary<int, double> { [309] = 50, [566] = 25, [1028] = 40 }, [2670]),
+             new TypeDef(3, 3, 7, new Dictionary<int, double> { [309] = 25, [566] = 12, [1028] = 40 }, [1])]);
         var (snapshot, module) = ModuleRuleTests.FittedModule(statics, 1, 2);
         snapshot.World.Add(new DogmaItem(module + 1, 3, snapshot.Character.Id, snapshot.Ship.Id, 12, ItemState.Online));
         snapshot.World.SetState(module, ItemState.Active);
         Assert.Equal(70_000, snapshot.World.Get(snapshot.Ship.Id, 76));
         var ship = SimShips.Of(snapshot, statics);
         Assert.Equal(50_000, ship.MaxTargetRange);
-        var stack = Assert.IsType<Eve.Space.SimRangeStack>(ship.RangeStack);
+        var stack = Assert.Single(ship.AttributeStacks!, row => row.AttributeId == 76);
         Assert.Equal((40_000d, 70_000d), (stack.Basis, stack.Cap));
         Assert.Equal(25d, Assert.Single(stack.Percents));
         Assert.Equal(70_000, snapshot.World.Get(snapshot.Ship.Id, 76));
+        Assert.Equal(924, ship.ScanResolution, 9);
+        Assert.Equal(11.2, ship.Sensors!.Ladar, 9);
+        Assert.Equal(12, Assert.Single(Assert.Single(ship.AttributeStacks!, row => row.AttributeId == 564).Percents));
+        Assert.Equal(40, Assert.Single(Assert.Single(ship.AttributeStacks!, row => row.AttributeId == 209).Percents));
+        Assert.Equal(1138.804, snapshot.World.Get(snapshot.Ship.Id, 564), 3);
+        Assert.Equal(15.094, snapshot.World.Get(snapshot.Ship.Id, 209), 3);
     }
 
     [Fact]

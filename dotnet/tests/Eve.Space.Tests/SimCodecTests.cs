@@ -51,8 +51,7 @@ public class SimCodecTests
         VitalsOf(s["vitals"]!), ConditionOf(s["condition"]!), SensorsOf(s), s["droneDamageMultiplier"] is { } drone ? (double)drone : 1d,
         s["stance"] is { } stance ? new SimShipStance((int)stance["oldStance"]!, long.Parse((string)stance["switchedAt"]!, CultureInfo.InvariantCulture), (int)stance["stance"]!) : null,
         (double?)s["warpCapacitorNeed"] ?? 0d, (bool?)s["warpBubbleImmune"] ?? false, (double?)s["hullWarpScrambleStatus"] ?? 0d,
-        s["rangeStack"] is { } row ? new SimRangeStack((double)row["basis"]!, (double)row["floor"]!, (double)row["cap"]!,
-            ((JsonArray)row["percents"]!).Select(p => (double)p!).ToArray()) : null,
+        AttributeStacksOf(s),
         (s["compressionFacilities"] as JsonArray)?.Select(f => new SimCompressionFacility((int)f!["typeListId"]!, (int)f["range"]!)).ToArray());
 
     private static SimSensors SensorsOf(JsonNode s)
@@ -70,7 +69,13 @@ public class SimCodecTests
 
     private static SimCondition ConditionOf(JsonNode c) => new((double)c["damage"]!, (double)c["armorDamage"]!, (double)c["shieldCharge"]!, (double)c["charge"]!);
 
-    private static SimNumbers? NumbersOf(JsonNode? n) => n is null ? null : new SimNumbers((double)n["mass"]!, (double)n["maxVelocity"]!, (double)n["signatureRadius"]!);
+    private static SimAttributeStack[]? AttributeStacksOf(JsonNode item) =>
+        (item["attributeStacks"] as JsonArray)?.Select(row => new SimAttributeStack((int)row!["attributeId"]!,
+            (double)row["basis"]!, (double)row["floor"]!, (double)row["cap"]!,
+            ((JsonArray)row["percents"]!).Select(p => (double)p!).ToArray())).ToArray();
+
+    private static SimNumbers? NumbersOf(JsonNode? n) =>
+        n is null ? null : new SimNumbers((double)n["mass"]!, (double)n["maxVelocity"]!, (double)n["signatureRadius"]!, AttributeStacksOf(n));
 
     private static SimChange[] ChangesOf(JsonNode n) => [.. ((JsonArray)n).Select(c => new SimChange(Wide(c!, "itemId"), (int)c!["attributeId"]!, (double)c["value"]!))];
 
@@ -632,7 +637,7 @@ public class SimCodecTests
                 c["crystalDamage"] is JsonNode damage ? (double)damage : null),
             "UpdateEffect" => new SimUpdateEffect(Session(), Wide(c, "moduleId"), (double)c["durationMs"]!, (double)c["capacitorNeed"]!,
                 c["turret"] is null ? null : TurretOf(c["turret"]!), ChangesOf(c["changes"]!),
-                c["action"] is { } action ? ActionOf(action) : null, (double?)c["fallbackCapacitorNeed"] ?? 0),
+                c["action"] is { } action ? ActionOf(action) : null, (double?)c["fallbackCapacitorNeed"] ?? 0, NumbersOf(c["off"])),
             "AdjustCharge" => new SimAdjustCharge(
                 (ulong)Wide(c, "requestId"), Session(), Wide(c, "moduleId"), (int)c["chargeType"]!,
                 (string)c["op"]! == "add" ? new SimChargeOp.Add(Wide(c, "capacity"), Wide(c, "available"), CrystalWearOf(c["crystalWear"])) : new SimChargeOp.Remove(Wide(c, "quantity"))),

@@ -2098,20 +2098,6 @@ public class SpaceServiceTests
         return (snapshot, Of(21857), Of(3638), Of(3651));
     }
 
-    [Fact]
-    public void An_afterburner_makes_the_ship_heavier_by_its_mass_and_faster_by_its_speed_factor_over_the_new_mass()
-    {
-        // a sample hull with a 1MN Civilian Afterburner exercises mass and speed scaling.
-        var (on, off) = ModulePackages.Propulsion(1_163_000, 339.25, 52, 500_000, 60, 1_500_000, 0);
-        Assert.Equal(new SimNumbers(1_663_000, 522.848918, 52), on);
-        Assert.Equal(new SimNumbers(1_163_000, 339.25, 52), off);
-        // a microwarpdrive also makes the ship look bigger, by its signature bonus (a percentage)
-        var (bigger, _) = ModulePackages.Propulsion(1_163_000, 339.25, 52, 500_000, 60, 1_500_000, 25);
-        Assert.Equal(65, bigger.SignatureRadius);
-        // a ship with no mass has nothing to be boosted
-        Assert.Equal(339.25, ModulePackages.Propulsion(0, 339.25, 52, 0, 60, 1_500_000, 0).On.MaxVelocity);
-    }
-
     [PgFact]
     public async Task What_the_simulation_is_asked_to_run_for_an_afterburner_is_what_the_reference_told_the_client()
     {
@@ -2121,8 +2107,8 @@ public class SpaceServiceTests
         var made = ModulePackages.Of(snapshot, rig.Statics, afterburner, "moduleBonusAfterburner", 0, 1000);
         var package = made.Effect!;
         Assert.Equal((afterburner, 21857, 6731, "effects.Afterburner", 10_000.0, 5.0, 1000, 0L), (package.ModuleId, package.ModuleType, package.EffectId, package.Fx, package.DurationMs, package.CapacitorNeed, package.Repeat, package.TargetId));
-        Assert.Equal(new SimNumbers(1_670_000, 1_769.760479, 30), package.On);
-        Assert.Equal(new SimNumbers(1_170_000, 1_150, 30), package.Off);
+        Assert.Equal((1_670_000d, 1_769.760479, 30d), (package.On!.Mass, package.On.MaxVelocity, package.On.SignatureRadius));
+        Assert.Equal((1_170_000d, 1_150d, 30d), (package.Off!.Mass, package.Off.MaxVelocity, package.Off.SignatureRadius));
         // the module's speed factor, the capacitor it needs and the length of its cycle, then the ship's mass, top speed and signature, as recorded
         var ship = snapshot.Ship.Id;
         Assert.Equal(
@@ -2691,7 +2677,8 @@ public class SpaceServiceTests
         Assert.Equal(ModuleResult.Done, answer);
         var told = Events.Of(session);
         Assert.Equal(["OnInvulnCancelled"], told.Select(e => e.Name));
-        var heard = Assert.IsType<SimActivate>(rig.Sim.Heard.Last());
+        // the propulsion mass is a dogma modifier, so the ship's new spec may follow the activation
+        var heard = rig.Sim.Heard.OfType<SimActivate>().Last();
         Assert.Equal(((ulong)session.SessionId, afterburner, "effects.Afterburner"), (heard.SessionId, heard.Effect.ModuleId, heard.Effect.Fx));
         // the protection has ended: a second effect tells nothing more
         rig.Sim.ActivateAnswer = new CommandReply(true, 0, null);

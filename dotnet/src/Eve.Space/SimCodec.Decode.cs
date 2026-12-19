@@ -419,25 +419,7 @@ public static partial class SimCodec
         {
             throw new SimLinkException(SimLinkError.BadValue, "invalid ship warp attributes");
         }
-        SimRangeStack? rangeStack = null;
-        switch (r.U8())
-        {
-            case 0: break;
-            case 1:
-                var basis = r.F64();
-                var floor = r.F64();
-                var cap = r.F64();
-                var length = r.U32();
-                if (length > r.Remaining / 8)
-                    throw new SimLinkException(SimLinkError.Truncated, "truncated targeting range modifiers");
-                var percents = new double[length];
-                for (var i = 0; i < percents.Length; ++i) percents[i] = r.F64();
-                if (!double.IsFinite(basis) || !double.IsFinite(floor) || !double.IsFinite(cap) || floor > cap || percents.Any(p => !double.IsFinite(p)))
-                    throw new SimLinkException(SimLinkError.BadValue, "invalid targeting range modifiers");
-                rangeStack = new(basis, floor, cap, percents);
-                break;
-            default: throw new SimLinkException(SimLinkError.BadValue, "invalid targeting range modifier flag");
-        }
+        var attributeStacks = ReadAttributeStacks(ref r);
         var facilityCount = r.U32();
         if (facilityCount > r.Remaining / 8)
             throw new SimLinkException(SimLinkError.Truncated, "truncated compression facilities");
@@ -445,7 +427,33 @@ public static partial class SimCodec
         if (facilities is not null)
             for (var i = 0; i < facilities.Length; i++)
                 facilities[i] = new(r.I32(), r.I32());
-        return new SimShip(shipId, characterId, typeId, groupId, categoryId, name, ownerId, corporationId, allianceId, warFactionId, security, radius, mass, maxVelocity, agility, warpSpeed, shieldRecharge, maxTargetRange, scanResolution, signatureRadius, maxLockedTargets, capacitorCapacity, capacitorRecharge, modules, vitals, condition, sensors, droneDamageMultiplier, stance, warpCapacitorNeed, warpBubbleImmune == 1, hullWarpScrambleStatus, rangeStack, facilities);
+        return new SimShip(shipId, characterId, typeId, groupId, categoryId, name, ownerId, corporationId, allianceId, warFactionId, security, radius, mass, maxVelocity, agility, warpSpeed, shieldRecharge, maxTargetRange, scanResolution, signatureRadius, maxLockedTargets, capacitorCapacity, capacitorRecharge, modules, vitals, condition, sensors, droneDamageMultiplier, stance, warpCapacitorNeed, warpBubbleImmune == 1, hullWarpScrambleStatus, attributeStacks, facilities);
+    }
+
+    private static SimAttributeStack[]? ReadAttributeStacks(ref Reader r)
+    {
+        var count = r.U32();
+        if (count == 0)
+            return null;
+        if (count > r.Remaining / 32)
+            throw new SimLinkException(SimLinkError.Truncated, "truncated ship attribute stacks");
+        var stacks = new SimAttributeStack[count];
+        for (var j = 0; j < stacks.Length; ++j)
+        {
+            var attribute = r.I32();
+            var basis = r.F64();
+            var floor = r.F64();
+            var cap = r.F64();
+            var length = r.U32();
+            if (length > r.Remaining / 8)
+                throw new SimLinkException(SimLinkError.Truncated, "truncated ship attribute modifiers");
+            var percents = new double[length];
+            for (var i = 0; i < percents.Length; ++i) percents[i] = r.F64();
+            if (!double.IsFinite(basis) || !double.IsFinite(floor) || !double.IsFinite(cap) || floor > cap || percents.Any(p => !double.IsFinite(p)))
+                throw new SimLinkException(SimLinkError.BadValue, "invalid ship attribute modifiers");
+            stacks[j] = new(attribute, basis, floor, cap, percents);
+        }
+        return stacks;
     }
 
     private static SimCondition ReadCondition(ref Reader r) => new(r.F64(), r.F64(), r.F64(), r.F64());
@@ -466,7 +474,7 @@ public static partial class SimCodec
         return new SimVitals(shield, armor, structure, resonances, pinned == 1);
     }
 
-    private static SimNumbers ReadNumbers(ref Reader r) => new(r.F64(), r.F64(), r.F64());
+    private static SimNumbers ReadNumbers(ref Reader r) => new(r.F64(), r.F64(), r.F64(), ReadAttributeStacks(ref r));
 
     /// <summary>
     /// The ships a command burst reaches (protocol 43): a count, then each ship's id. A count the frame cannot hold is refused before it is read. None (a count of

@@ -65,7 +65,7 @@ pub(crate) fn spec() -> ShipSpec {
         warp_capacitor_need: 0.0,
         warp_bubble_immune: false,
         hull_warp_scramble_status: 0.0,
-        range_stack: None,
+        attribute_stacks: Vec::new(),
         compression_facilities: Vec::new(),
         // an Ibis's points, with resistances made up so that each kind of damage does something different to each layer
         vitals: crate::health::Vitals {

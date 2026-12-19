@@ -247,12 +247,13 @@ public sealed record SimShip(
     double SecurityStatus, double Radius, double Mass, double MaxVelocity, double Agility, double WarpSpeedAu, double ShieldRechargeMs,
     double MaxTargetRange, double ScanResolution, double SignatureRadius, int MaxLockedTargets, double CapacitorCapacity, double CapacitorRechargeSeconds, IReadOnlyList<SimModule> Modules,
     SimVitals? Vitals = null, SimCondition? Condition = null, SimSensors? Sensors = null, double DroneDamageMultiplier = 1d, SimShipStance? Stance = null,
-    double WarpCapacitorNeed = 0d, bool WarpBubbleImmune = false, double HullWarpScrambleStatus = 0d, SimRangeStack? RangeStack = null,
+    double WarpCapacitorNeed = 0d, bool WarpBubbleImmune = false, double HullWarpScrambleStatus = 0d, IReadOnlyList<SimAttributeStack>? AttributeStacks = null,
     IReadOnlyList<SimCompressionFacility>? CompressionFacilities = null);
 
 public readonly record struct SimCompressionFacility(int TypeListId, int Range);
 
-public sealed record SimRangeStack(double Basis, double Floor, double Cap, IReadOnlyList<double> Percents);
+/// <summary>The fitted PostPercent row that simulation-owned effects on the same attribute join.</summary>
+public sealed record SimAttributeStack(int AttributeId, double Basis, double Floor, double Cap, IReadOnlyList<double> Percents);
 
 /// <summary>What a ship holds against a jammer and a neutraliser: the strength of its sensors (gravimetric, ladar, magnetometric, radar; the strongest counts), how much of a jam it takes (<c>ECMResistance</c>: 1 for an ordinary ship, 0 for one that cannot be jammed) and how much of an energy neutralisation it takes (<c>energyWarfareResistance</c>, 2045: 1 for an ordinary ship, 0 for one that cannot be neutralised; protocol 27).</summary>
 public sealed record SimSensors(double Gravimetric, double Ladar, double Magnetometric, double Radar, double EcmResistance, double EnergyWarfareResistance)
@@ -462,7 +463,7 @@ public sealed record SimTargets(ulong SessionId, byte Command, bool Pending, IRe
 public sealed record SimTargetRefused(ulong SessionId, byte Command, string Reason, int TargetType, double DesiredRange, double ActualDistance) : SimMessage;
 
 /// <summary>The ship's numbers an effect changes.</summary>
-public sealed record SimNumbers(double Mass, double MaxVelocity, double SignatureRadius);
+public sealed record SimNumbers(double Mass, double MaxVelocity, double SignatureRadius, IReadOnlyList<SimAttributeStack>? AttributeStacks = null);
 
 /// <summary>A value the client is told an item now has.</summary>
 public sealed record SimChange(long ItemId, int AttributeId, double Value);
@@ -574,7 +575,7 @@ public sealed record SimBuffState(ulong SessionId, long ShipId, IReadOnlyList<Si
 /// cycle costs the capacitor, the turret's numbers and the attributes the client is told. The simulation applies it at the start of the next cycle; nothing is answered.
 /// </summary>
 public sealed record SimUpdateEffect(ulong SessionId, long ModuleId, double DurationMs, double CapacitorNeed, SimTurret? Turret,
-    IReadOnlyList<SimChange> Changes, SimAction? Action = null, double FallbackCapacitorNeed = 0) : SimMessage;
+    IReadOnlyList<SimChange> Changes, SimAction? Action = null, double FallbackCapacitorNeed = 0, SimNumbers? Off = null) : SimMessage;
 
 /// <summary>The answer to <see cref="SimAdjustCharge"/>: whether the gun runs (when it does not, the host has its rounds and nothing was changed), the rounds it had and the rounds it has.</summary>
 public sealed record SimChargeAdjusted(ulong RequestId, bool Running, long Before, long After, int ChargeTypeId = 0, SimCrystalWear? RemovedWear = null) : SimMessage;

@@ -298,7 +298,7 @@ pub fn recorded_ship(race: &Value, ball: &[u8], direction: Vec3) -> Ship {
         warp_capacitor_need: 0.0,
         warp_bubble_immune: false,
         hull_warp_scramble_status: 0.0,
-        range_stack: None,
+        attribute_stacks: Vec::new(),
         compression_facilities: Vec::new(),
         vitals: Vitals {
             shield_capacity: 220.0,

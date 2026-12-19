@@ -318,7 +318,8 @@ public sealed class DogmaWorld
         {
             foreach (var modifier in effect.Modifiers)
             {
-                var domain = Resolve(item, modifier.Domain);
+                var domain = buff && effect.Category == EffectDef.System && modifier.Domain == "charID"
+                    ? (CharacterId == 0 ? -1 : CharacterId) : Resolve(item, modifier.Domain);
                 if (domain < 0)
                 {
                     continue;
@@ -480,12 +481,13 @@ public sealed class DogmaWorld
     public (double Basis, double? Floor, double? Cap, IReadOnlyList<double> Percents)? PostPercentRow(long itemId, int attributeId)
     {
         if (Item(itemId) is not { } item || _static.Attribute(attributeId) is not { Stackable: false } def
-            || !Sources().TryGetValue(attributeId, out var sources)
-            || !sources.Any(source => source.Modifier.Operation == Operation.PostPercent && PenalisedSource(source) && Reaches(source, item)))
+            || (def.MinAttributeId <= 0 && def.MaxAttributeId <= 0 &&
+                (!Sources().TryGetValue(attributeId, out var sources) || !sources.Any(source =>
+                    Reaches(source, item) && (source.Modifier.Operation == Operation.PostAssign ||
+                        (source.Modifier.Operation == Operation.PostPercent && PenalisedSource(source)))))))
             return null;
         var row = new SplitRow();
         var basis = Compute(item, attributeId, row);
-        if (row.Percents.Count == 0) return null;
         if (row.Pinned)
         {
             var value = Get(itemId, attributeId);
@@ -560,6 +562,7 @@ public sealed class DogmaWorld
             return value;
         }
         var incoming = new List<(Operation Op, double Value, bool Penalised)>();
+        HashSet<(Operation Op, long Item, int Attribute, int? Beacon)>? seen = candidates.Count > 1 ? [] : null;
         foreach (var source in candidates)
         {
             if (!Reaches(source, item))
@@ -567,6 +570,12 @@ public sealed class DogmaWorld
                 continue;
             }
             var op = source.Modifier.Operation;
+            // Static attributes have one identity per source item. Each attached beacon has its own static attributes.
+            // Other literal modifiers (such as timed buffs) are independent sources.
+            var beacon = source.Buff && source.Effect.Category == EffectDef.System ? (int?)source.Effect.Id : null;
+            if ((source.Modifier.Literal is null || beacon is not null) && seen is not null
+                && !seen.Add((op, source.Item.Id, source.Modifier.ModifyingAttributeId, beacon)))
+                continue;
             var penalised = !stackable && Operations.IsPenalisable(op) && PenalisedSource(source);
             incoming.Add((op, source.Modifier.Literal ?? Get(source.Item.Id, source.Modifier.ModifyingAttributeId), penalised));
         }

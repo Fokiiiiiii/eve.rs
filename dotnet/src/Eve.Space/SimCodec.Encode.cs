@@ -270,6 +270,7 @@ public static partial class SimCodec
         w.F64(n.Mass);
         w.F64(n.MaxVelocity);
         w.F64(n.SignatureRadius);
+        WriteAttributeStacks(w, n.AttributeStacks);
     }
 
     private static void WriteChanges(Writer w, IReadOnlyList<SimChange> changes)
@@ -831,15 +832,7 @@ private static void WriteStructureDamageCorrelation(
         w.F64(s.WarpCapacitorNeed);
         w.U8(s.WarpBubbleImmune ? (byte)1 : (byte)0);
         w.F64(s.HullWarpScrambleStatus);
-        w.U8(s.RangeStack is null ? (byte)0 : (byte)1);
-        if (s.RangeStack is { } stack)
-        {
-            w.F64(stack.Basis);
-            w.F64(stack.Floor);
-            w.F64(stack.Cap);
-            w.U32((uint)stack.Percents.Count);
-            foreach (var percent in stack.Percents) w.F64(percent);
-        }
+        WriteAttributeStacks(w, s.AttributeStacks);
         w.U32((uint)(s.CompressionFacilities?.Count ?? 0));
         if (s.CompressionFacilities is { } facilities)
             foreach (var facility in facilities)
@@ -847,6 +840,22 @@ private static void WriteStructureDamageCorrelation(
                 w.I32(facility.TypeListId);
                 w.I32(facility.Range);
             }
+    }
+
+    private static void WriteAttributeStacks(Writer w, IReadOnlyList<SimAttributeStack>? stacks)
+    {
+        w.U32((uint)(stacks?.Count ?? 0));
+        if (stacks is null)
+            return;
+        foreach (var stack in stacks)
+        {
+            w.I32(stack.AttributeId);
+            w.F64(stack.Basis);
+            w.F64(stack.Floor);
+            w.F64(stack.Cap);
+            w.U32((uint)stack.Percents.Count);
+            foreach (var percent in stack.Percents) w.F64(percent);
+        }
     }
 
     private static void WriteSceneKey(Writer w, SimSceneKey scene)
@@ -1538,6 +1547,8 @@ private static void WriteStructureDamageCorrelation(
                 w.U8(m.Action is null ? (byte)0 : (byte)1);
                 if (m.Action is { } updatedAction) WriteAction(w, updatedAction);
                 w.F64(m.FallbackCapacitorNeed);
+                w.U8(m.Off is null ? (byte)0 : (byte)1);
+                if (m.Off is { } updatedOff) WriteNumbers(w, updatedOff);
                 break;
             case SimAdjustCharge m:
                 w.U8(Kind.AdjustCharge);

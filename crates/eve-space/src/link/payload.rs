@@ -1593,6 +1593,7 @@ impl Message {
                 changes,
                 action,
                 fallback_capacitor_need,
+                off,
             } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&module_id.to_le_bytes());
@@ -1611,6 +1612,10 @@ impl Message {
                     put_action(&mut out, action);
                 }
                 out.extend_from_slice(&fallback_capacitor_need.to_le_bytes());
+                out.push(u8::from(off.is_some()));
+                if let Some(off) = off {
+                    put_numbers(&mut out, off);
+                }
             }
             Self::ChargeAdjusted { request_id, running, before, after, charge_type, removed_wear } => {
                 out.extend_from_slice(&request_id.to_le_bytes());

@@ -37,6 +37,7 @@ impl Scene {
 
     /// Effect attribute changes and the current cycle duration, sent to the pilot.
     pub(super) fn changes_told(
+        &self,
         session: SessionId,
         owner: i64,
         effect: &Effect,
@@ -47,13 +48,19 @@ impl Scene {
         if changes.is_empty() {
             return None;
         }
+        let spec = self
+            .pilots
+            .get(&session)
+            .filter(|_| effect.on.is_some() || effect.off.is_some())
+            .map(|pilot| &pilot.ship.spec);
         let lines: Vec<Value> = changes
             .iter()
             .map(|c| {
+                let effective = spec.map_or(c.value, |spec| movement_change_value(spec, c));
                 let value = if c.attribute_id == DURATION || (launcher && c.attribute_id == CYCLE) {
-                    real(c.value)
+                    real(effective)
                 } else {
-                    number(c.value)
+                    number(effective)
                 };
                 attribute_change(owner, c.item_id, c.attribute_id, when, value, Value::None)
             })
@@ -138,18 +145,23 @@ impl Scene {
     pub(super) fn renumber(
         &mut self,
         session: SessionId,
-        numbers: Numbers,
+        numbers: &Numbers,
         at: i64,
         stamp: u32,
     ) -> Vec<Value> {
         self.rebase_coast_for_mass_change(session, numbers.mass, at);
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        let stacks = &mut pilot.ship.spec.attribute_stacks;
+        stacks.retain(|row| {
+            !matches!(row.attribute_id, crate::ewar::MAX_VELOCITY | crate::ewar::SIGNATURE_RADIUS)
+        });
+        stacks.extend(numbers.attribute_stacks.iter().cloned());
         // what other ships' modules do to this ship is worked on the numbers its own effects give it
         let held = pilot.incoming.base.map(|mut base| {
             base.max_velocity = numbers.max_velocity;
             base.signature_radius = numbers.signature_radius;
             pilot.incoming.base = Some(base);
-            pilot.incoming.worked(&base, pilot.ship.spec.range_stack.as_ref())
+            pilot.incoming.worked(&base, stacks)
         });
         let wanted_velocity = held.map_or(numbers.max_velocity, |worked| worked.max_velocity);
         let wanted_signature = held.map_or(numbers.signature_radius, |worked| worked.signature_radius);
@@ -686,7 +698,7 @@ impl Scene {
         out.push(Self::charge_told(session, owner, ship_id, now, after, before));
         let stamp = self.next_stamp(now);
         let ship = id(ship_id);
-        if let Some(numbers) = run.effect.on {
+        if let Some(numbers) = run.effect.on.as_ref() {
             let actions = self.renumber(session, numbers, now, stamp);
             if !actions.is_empty() {
                 out.extend(self.tell_all(session, actions));
@@ -714,9 +726,9 @@ impl Scene {
         let fx = self.tell_all(session, fx_actions);
         if run.effect.turret.is_some() {
             out.extend(fx);
-            out.extend(Self::changes_told(session, owner, &run.effect, &run.effect.on_changes, now));
+            out.extend(self.changes_told(session, owner, &run.effect, &run.effect.on_changes, now));
         } else {
-            out.extend(Self::changes_told(session, owner, &run.effect, &run.effect.on_changes, now));
+            out.extend(self.changes_told(session, owner, &run.effect, &run.effect.on_changes, now));
             out.extend(fx);
         }
         out.push(Self::effect_told(session, owner, ship_id, &run, now, true, now, None));
@@ -872,6 +884,7 @@ impl Scene {
         session: SessionId,
         module_id: i64,
         update: PendingUpdate,
+        off: Option<Numbers>,
     ) -> Vec<Out> {
         if !self.pilots.contains_key(&session)
             && self
@@ -879,10 +892,14 @@ impl Scene {
                 .is_some_and(|id| self.structure_modules.contains_key(&id))
         {
             return self.with_controlled_structure_modules(0, |scene| {
-                scene.update_effect(session, module_id, update)
+                scene.update_effect(session, module_id, update, off)
             });
         }
         if let Some(run) = self.running_mut(session, module_id) {
+            // A refit can change what the ship returns to even when this cycle is the last.
+            if off.is_some() {
+                run.effect.off = off;
+            }
             run.pending_update = Some(update);
         }
         Vec::new()

@@ -395,27 +395,7 @@ pub(super) fn read_ship(reader: &mut Reader) -> Result<ShipSpec, DecodeError> {
     {
         return Err(DecodeError::BadValue("ship warp attributes"));
     }
-    let range_stack = match reader.u8()? {
-        0 => None,
-        1 => {
-            let (basis, floor, cap) = (reader.f64()?, reader.f64()?, reader.f64()?);
-            let count = reader.u32()? as usize;
-            if count > reader.data.len() / 8 {
-                return Err(DecodeError::Truncated);
-            }
-            let percents: Vec<_> = (0..count).map(|_| reader.f64()).collect::<Result<_, _>>()?;
-            if !basis.is_finite()
-                || !floor.is_finite()
-                || !cap.is_finite()
-                || floor > cap
-                || percents.iter().any(|p| !p.is_finite())
-            {
-                return Err(DecodeError::BadValue("targeting range modifiers"));
-            }
-            Some(crate::ship::RangeStack { basis, floor, cap, percents })
-        }
-        _ => return Err(DecodeError::BadValue("targeting range modifier flag")),
-    };
+    let attribute_stacks = super::decode::read_attribute_stacks(reader)?;
     let facility_count = reader.u32()? as usize;
     if facility_count > reader.data.len() / 8 {
         return Err(DecodeError::Truncated);
@@ -424,7 +404,7 @@ pub(super) fn read_ship(reader: &mut Reader) -> Result<ShipSpec, DecodeError> {
         .map(|_| Ok((reader.i32()?, reader.i32()?)))
         .collect::<Result<_, DecodeError>>()?;
     Ok(ShipSpec {
-        range_stack,
+        attribute_stacks,
         compression_facilities,
         stance,
         ship_id,
@@ -2297,6 +2277,11 @@ impl Message {
                 if !fallback_capacitor_need.is_finite() || fallback_capacitor_need < 0.0 {
                     return Err(DecodeError::BadValue("update fallback cost"));
                 }
+                let off = match r.u8()? {
+                    0 => None,
+                    1 => Some(Box::new(read_numbers(&mut r)?)),
+                    _ => return Err(DecodeError::BadValue("update off numbers")),
+                };
                 Message::UpdateEffect {
                     session_id,
                     module_id,
@@ -2306,6 +2291,7 @@ impl Message {
                     changes,
                     action,
                     fallback_capacitor_need,
+                    off,
                 }
             }
             kind::CHARGE_ADJUSTED => {

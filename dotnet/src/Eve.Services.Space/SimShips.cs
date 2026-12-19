@@ -110,8 +110,11 @@ internal static class SimShips
         var ownerId = isStructure ? ship.OwnerId : character.Id;
         var corporationId = isStructure ? checked((int)ship.OwnerId) : (int)character.CorporationId;
         var (bubbleImmune, scrambleStatus) = PassiveInterdictionOf(snapshot);
-        var (range, resolution, sensors, stack) = TargetingBase(snapshot);
+        var (range, resolution, sensors, targetingStacks) = TargetingBase(snapshot);
         var propulsion = Effects.PropulsionEffect.ActiveNumbers(snapshot);
+        var movementStacks = propulsion is null ? MovementStacks(snapshot.World, ship.Id) : propulsion.AttributeStacks;
+        var stacks = targetingStacks is null ? movementStacks
+            : movementStacks is null ? targetingStacks : [.. targetingStacks, .. movementStacks];
         double Attribute(int id) => snapshot.World.Get(ship.Id, id);
         return new SimShip(
             ship.Id, character.Id, ship.TypeId, type?.GroupId ?? 0, type?.CategoryId ?? 0, ship.CustomName ?? type?.Name ?? "", ownerId,
@@ -123,12 +126,16 @@ internal static class SimShips
                 snapshot.WeaponBanks.FirstOrDefault(bank => bank.Key == module.Id || bank.Value.Contains(module.Id)).Key))],
             VitalsOf(snapshot), ConditionOf(snapshot.Condition), sensors, DroneDamageMultiplierOf(snapshot), StanceOf(snapshot),
             WarpCapacitorNeed: Attribute(WarpCapacitorNeed),
-            WarpBubbleImmune: bubbleImmune, HullWarpScrambleStatus: scrambleStatus, RangeStack: stack,
+            WarpBubbleImmune: bubbleImmune, HullWarpScrambleStatus: scrambleStatus, AttributeStacks: stacks,
             CompressionFacilities: (compressionFacilities ?? Effects.CompressionFacilities.Of(snapshot, statics))
                 .Select(facility => new SimCompressionFacility(facility.Key, facility.Value)).ToArray());
     }
 
-    private static (double Range, double Resolution, SimSensors Sensors, SimRangeStack? Stack) TargetingBase(ShipSnapshot snapshot)
+    private static readonly int[] TargetingAttributes =
+        [MaxTargetRange, ScanResolution, GravimetricStrength, LadarStrength, MagnetometricStrength, RadarStrength];
+    private static readonly int[] MovementAttributes = [MaxVelocity, SignatureRadius];
+
+    private static (double Range, double Resolution, SimSensors Sensors, IReadOnlyList<SimAttributeStack>? Stacks) TargetingBase(ShipSnapshot snapshot)
     {
         var world = snapshot.World;
         var ship = snapshot.Ship.Id;
@@ -140,16 +147,29 @@ internal static class SimShips
                 if (world.Item(module.Id) is { State: >= ItemState.Active } item
                     && world.RunningEffects(item).Any(effect => effect.Name == "sensorBoosterActivePercentage"))
                     (scopes ??= []).Add(world.Assume(item.Id, ItemState.Online));
-            var stack = world.PostPercentRow(ship, MaxTargetRange) is { } row
-                ? new SimRangeStack(row.Basis, row.Floor ?? 0, row.Cap ?? double.MaxValue, row.Percents)
-                : null;
-            return (world.Get(ship, MaxTargetRange), world.Get(ship, ScanResolution), SensorsOf(id => world.Get(ship, id), _ => true), stack);
+            var stacks = AttributeStacks(world, ship, TargetingAttributes);
+            return (world.Get(ship, MaxTargetRange), world.Get(ship, ScanResolution), SensorsOf(id => world.Get(ship, id), _ => true), stacks);
         }
         finally
         {
             if (scopes is not null)
                 for (var i = scopes.Count - 1; i >= 0; --i) scopes[i].Dispose();
         }
+    }
+
+    internal static SimNumbers MovementOf(DogmaWorld world, long ship) => new(
+        world.Get(ship, Mass), world.Get(ship, MaxVelocity), world.Get(ship, SignatureRadius), MovementStacks(world, ship));
+
+    private static IReadOnlyList<SimAttributeStack>? MovementStacks(DogmaWorld world, long ship) =>
+        AttributeStacks(world, ship, MovementAttributes);
+
+    private static IReadOnlyList<SimAttributeStack>? AttributeStacks(DogmaWorld world, long ship, int[] attributes)
+    {
+        List<SimAttributeStack>? stacks = null;
+        foreach (var attribute in attributes)
+            if (world.PostPercentRow(ship, attribute) is { } row)
+                (stacks ??= []).Add(new SimAttributeStack(attribute, row.Basis, row.Floor ?? 0, row.Cap ?? double.MaxValue, row.Percents));
+        return stacks;
     }
 
     private static (bool BubbleImmune, double ScrambleStatus) PassiveInterdictionOf(ShipSnapshot snapshot)

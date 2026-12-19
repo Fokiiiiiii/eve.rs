@@ -62,11 +62,12 @@ pub(crate) const MICROWARPDRIVE: i32 = 6730;
 const SAMPLE_TOLERANCE_GJ: f64 = 1.0;
 
 /// The numbers of a ship that a running effect changes.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Numbers {
     pub mass: f64,
     pub max_velocity: f64,
     pub signature_radius: f64,
+    pub attribute_stacks: Vec<crate::ship::AttributeStack>,
 }
 
 /// A value the client is told an item now has.
@@ -75,6 +76,18 @@ pub struct Change {
     pub item_id: i64,
     pub attribute_id: i32,
     pub value: f64,
+}
+
+fn movement_change_value(spec: &crate::ship::ShipSpec, change: &Change) -> f64 {
+    if change.item_id != spec.ship_id {
+        return change.value;
+    }
+    match change.attribute_id {
+        4 => spec.mass,
+        crate::ewar::MAX_VELOCITY => spec.max_velocity,
+        crate::ewar::SIGNATURE_RADIUS => spec.signature_radius,
+        _ => change.value,
+    }
 }
 
 /// When in a cycle what an effect does to the scene is done: the repair of a shield booster is made as the cycle begins, that of an armor repairer as it ends

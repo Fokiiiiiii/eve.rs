@@ -52,8 +52,8 @@ pub(crate) fn rolls_under(roll: f64, chance: f64) -> bool {
 }
 
 /// The ship attributes the client is told of as they change.
-const MAX_VELOCITY: i32 = 37;
-const SIGNATURE_RADIUS: i32 = 552;
+pub(crate) const MAX_VELOCITY: i32 = 37;
+pub(crate) const SIGNATURE_RADIUS: i32 = 552;
 const MAX_TARGET_RANGE: i32 = 76;
 const SCAN_RESOLUTION: i32 = 564;
 
@@ -282,54 +282,60 @@ impl Incoming {
     }
 
     /// The numbers of the ship with what lands on it worked into `base`.
-    pub(crate) fn worked(&self, base: &Base, range_stack: Option<&crate::ship::RangeStack>) -> Base {
-        let mut range_mods = self
-            .records
-            .iter()
-            .filter_map(|record| match record.what {
-                Lasting::Damp { range_percent, .. } if range_percent != 0.0 => Some(range_percent),
-                _ => None,
-            })
-            .peekable();
-        let max_target_range = if range_mods.peek().is_none() {
-            base.max_target_range
-        } else if let Some(row) = range_stack {
-            let factor = stacked_with_limit(row.percents.iter().copied().chain(range_mods), 8);
-            (row.basis * factor).clamp(row.floor, row.cap)
-        } else {
-            base.max_target_range * stacked(range_mods)
+    pub(crate) fn worked(&self, base: &Base, stacks: &[crate::ship::AttributeStack]) -> Base {
+        // These cycling effects all use PostPercent. Only that row joins the fitted sources.
+        // The client zips each sign with its eight denominators (stackingNurfedAttribute.py:12-13,97-100).
+        const LIMIT: usize = 8;
+        let value = |attribute, local, pick: fn(&Lasting) -> Option<f64>| {
+            let mut projected =
+                self.records.iter().filter_map(|r| pick(&r.what)).filter(|p| *p != 0.0).peekable();
+            if projected.peek().is_none() {
+                return local;
+            }
+            if let Some(row) = stacks.iter().find(|row| row.attribute_id == attribute) {
+                let factor = stacked_with_limit(row.percents.iter().copied().chain(projected), LIMIT);
+                (row.basis * factor).clamp(row.floor, row.cap)
+            } else {
+                local * stacked_with_limit(projected, LIMIT)
+            }
         };
         Base {
-            max_velocity: base.max_velocity
-                * self.factor(|w| match w {
-                    Lasting::Web { percent } | Lasting::Tackle { web_percent: percent, .. } => Some(*percent),
-                    _ => None,
-                }),
-            signature_radius: base.signature_radius
-                * self.factor(|w| match w {
-                    Lasting::Paint { percent } => Some(*percent),
-                    _ => None,
-                }),
-            max_target_range,
-            scan_resolution: base.scan_resolution
-                * self.factor(|w| match w {
-                    Lasting::Damp { resolution_percent, .. } => Some(*resolution_percent),
-                    _ => None,
-                }),
+            max_velocity: value(MAX_VELOCITY, base.max_velocity, |w| match w {
+                Lasting::Web { percent } | Lasting::Tackle { web_percent: percent, .. } => Some(*percent),
+                _ => None,
+            }),
+            signature_radius: value(SIGNATURE_RADIUS, base.signature_radius, |w| match w {
+                Lasting::Paint { percent } => Some(*percent),
+                _ => None,
+            }),
+            max_target_range: value(MAX_TARGET_RANGE, base.max_target_range, |w| match w {
+                Lasting::Damp { range_percent, .. } => Some(*range_percent),
+                _ => None,
+            }),
+            scan_resolution: value(SCAN_RESOLUTION, base.scan_resolution, |w| match w {
+                Lasting::Damp { resolution_percent, .. } => Some(*resolution_percent),
+                _ => None,
+            }),
             sensor_strength: std::array::from_fn(|index| {
-                let factor = self.factor(|w| match w {
-                    Lasting::Damp {
-                        gravimetric_percent,
-                        ladar_percent,
-                        magnetometric_percent,
-                        radar_percent,
-                        ..
-                    } => Some(
-                        [*gravimetric_percent, *ladar_percent, *magnetometric_percent, *radar_percent][index],
-                    ),
-                    _ => None,
-                });
-                base.sensor_strength[index] * factor
+                let pickers: [fn(&Lasting) -> Option<f64>; 4] = [
+                    |w| {
+                        if let Lasting::Damp { gravimetric_percent, .. } = w {
+                            Some(*gravimetric_percent)
+                        } else {
+                            None
+                        }
+                    },
+                    |w| if let Lasting::Damp { ladar_percent, .. } = w { Some(*ladar_percent) } else { None },
+                    |w| {
+                        if let Lasting::Damp { magnetometric_percent, .. } = w {
+                            Some(*magnetometric_percent)
+                        } else {
+                            None
+                        }
+                    },
+                    |w| if let Lasting::Damp { radar_percent, .. } = w { Some(*radar_percent) } else { None },
+                ];
+                value(SENSOR_STRENGTH[index], base.sensor_strength[index], pickers[index])
             }),
         }
     }
@@ -607,7 +613,7 @@ impl Scene {
         let worked = if pilot.incoming.is_empty() {
             base
         } else {
-            pilot.incoming.worked(&base, pilot.ship.spec.range_stack.as_ref())
+            pilot.incoming.worked(&base, &pilot.ship.spec.attribute_stacks)
         };
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
         // a ship in warp keeps the numbers it has until it is out (what it was given is worked in then)

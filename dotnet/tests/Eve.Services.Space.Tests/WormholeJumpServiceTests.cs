@@ -599,7 +599,8 @@ public sealed class WormholeJumpServiceTests
         var (session, _, oid) = await PilotInJSpaceAsync(rig);
         var end = Assert.Single(await world.World.EndsInSystemAsync(JSystem));
         // the destination's beacon raises the ship's maximum velocity by 30 percent (the attribute of the dogma layer)
-        var environment = SystemEnvironment.EffectOf(1, "Class 7 Test Effects", new Dictionary<string, double> { ["maxVelocityMultiplier"] = 1.3 }, name => name == "maxVelocity" ? 37 : null).Effect!;
+        var environment = new EffectDef(1, "systemMaxVelocity", EffectDef.System,
+            [new Modifier(ModifierFunc.Item, "shipID", Operation.PostMul, 37, 1470, Literal: 1.3)]);
         rig.Space.SystemEnvironment = id => id == KSystem ? [environment] : [];
         var inspections = new List<int>();
         rig.Space.ApplyContrabandPenaltyAsync = (_, _, systemId, _) =>

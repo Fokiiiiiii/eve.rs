@@ -54,8 +54,18 @@ pub(crate) fn afterburner() -> Effect {
         target_id: 0,
         turret: None,
         action: None,
-        on: Some(Numbers { mass: 1_663_000.0, max_velocity: 522.848918, signature_radius: 28.0 }),
-        off: Some(Numbers { mass: 1_163_000.0, max_velocity: 339.25, signature_radius: 28.0 }),
+        on: Some(Numbers {
+            mass: 1_663_000.0,
+            max_velocity: 522.848918,
+            signature_radius: 28.0,
+            attribute_stacks: Vec::new(),
+        }),
+        off: Some(Numbers {
+            mass: 1_163_000.0,
+            max_velocity: 339.25,
+            signature_radius: 28.0,
+            attribute_stacks: Vec::new(),
+        }),
         on_changes: vec![
             Change { item_id: MODULE, attribute_id: 20, value: 60.0 },
             Change { item_id: MODULE, attribute_id: 73, value: 10_000.0 },
@@ -67,6 +77,66 @@ pub(crate) fn afterburner() -> Effect {
             Change { item_id: spec().ship_id, attribute_id: 37, value: 339.25 },
         ],
     }
+}
+
+#[test]
+fn a_rifters_microwarpdrive_joins_the_painter_stack_until_the_refitted_stop_state() {
+    use crate::ewar::{Lasting, SIGNATURE_RADIUS};
+    use crate::ship::AttributeStack;
+
+    let row = |percents| AttributeStack {
+        attribute_id: SIGNATURE_RADIUS,
+        basis: 35.0,
+        floor: 0.0,
+        cap: f64::MAX,
+        percents,
+    };
+    let mut ship = spec();
+    ship.signature_radius = 38.85; // Inertial Stabilizers II on a Rifter.
+    ship.attribute_stacks = vec![row(vec![11.0])];
+    let mut scene = Scene::new(system());
+    scene.undock(A, ship, STATION, NOON).unwrap();
+    let pilot = scene.pilots.get_mut(&A).unwrap();
+    pilot.incoming.base = Some(crate::ewar::Base::of(&pilot.ship.spec));
+    pilot.incoming.upsert(2, 12, Lasting::Paint { percent: 25.0 }, NOON + 20 * SECOND);
+    scene.retune(A, NOON);
+
+    let mut drive = afterburner();
+    drive.effect_id = MICROWARPDRIVE;
+    drive.repeat = 1;
+    let on = drive.on.as_mut().unwrap();
+    on.signature_radius = 230.076672;
+    on.attribute_stacks = vec![row(vec![500.0, 11.0])];
+    let off = drive.off.as_mut().unwrap();
+    off.signature_radius = 38.85;
+    off.attribute_stacks = vec![row(vec![11.0])];
+    scene.activate(A, drive, NOON + SECOND);
+    let powered = 35.0
+        * 6.0
+        * (1.0 + 0.25 * (-1.0_f64 / 2.67_f64.powi(2)).exp())
+        * (1.0 + 0.11 * (-4.0_f64 / 2.67_f64.powi(2)).exp());
+    assert!((scene.pilots[&A].ship.spec.signature_radius - powered).abs() < 1e-8);
+
+    scene.update_effect(
+        A,
+        MODULE,
+        PendingUpdate {
+            duration_ms: 10_000.0,
+            capacitor_need: 5.0,
+            fallback_capacitor_need: 0.0,
+            action: None,
+            turret: None,
+            changes: vec![],
+        },
+        Some(Numbers {
+            mass: 1_067_000.0,
+            max_velocity: 365.0,
+            signature_radius: 35.0,
+            attribute_stacks: vec![],
+        }),
+    );
+    scene.poll(NOON + 11 * SECOND);
+    assert_eq!(scene.pilots[&A].ship.spec.signature_radius, 43.75);
 }
 
 fn micro_jump_drive() -> Effect {
@@ -879,6 +949,7 @@ fn a_mwd_signature_increase_retimes_an_incoming_lock_and_finishes_it_at_the_new_
         mass: ship.mass,
         max_velocity: ship.max_velocity,
         signature_radius: ship.signature_radius * 6.0,
+        attribute_stacks: Vec::new(),
     });
     scene.activate(A, microwarp_drive, at);
 
@@ -1025,6 +1096,7 @@ fn a_booster_switches_amount_duration_and_cost_together_at_the_next_cycle() {
             })),
             changes: vec![],
         },
+        None,
     );
     let boundary = t + 5 * SECOND;
     let before = layers(&scene, boundary).shield;
@@ -5621,7 +5693,7 @@ fn web_lands_on(scene: &Scene, session: SessionId) -> bool {
         scan_resolution: 100.0,
         sensor_strength: [1.0; 4],
     };
-    scene.pilots[&session].incoming.worked(&base, None).max_velocity < base.max_velocity
+    scene.pilots[&session].incoming.worked(&base, &[]).max_velocity < base.max_velocity
 }
 
 #[test]

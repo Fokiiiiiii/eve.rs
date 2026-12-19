@@ -19,13 +19,6 @@ internal static class ModulePackages
     /// </summary>
     public readonly record struct Result(SimEffect? Effect, string? Reason, int ModuleType, string ModuleName, Action? Accepted = null);
 
-    /// <summary>
-    /// A propulsion module's numbers. The ship is heavier by the module's mass addition, and faster by the module's speed factor (a percentage) times its
-    /// speed boost factor divided by that new mass; a microwarpdrive also makes the ship look bigger (its signature bonus, a percentage).
-    /// </summary>
-    public static (SimNumbers On, SimNumbers Off) Propulsion(double mass, double maxVelocity, double signatureRadius, double massAddition, double speedFactor, double speedBoostFactor, double signatureBonus) =>
-        PropulsionEffect.Numbers(mass, maxVelocity, signatureRadius, massAddition, speedFactor, speedBoostFactor, signatureBonus);
-
     /// <summary>The effect of the script loaded in the module, when the script's type carries the requested effect (a focus script of a field generator).</summary>
     private static EffectDef? ScriptEffectOf(ShipSnapshot snapshot, DogmaStatic statics, Item module, string effectName)
     {

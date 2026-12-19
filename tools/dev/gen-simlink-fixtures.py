@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 120
+PROTOCOL_VERSION = 121
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -140,11 +140,7 @@ def ship(m):
     else:
         body += b"\x01" + struct.pack("<i", stance["oldStance"]) + i64(stance["switchedAt"]) + struct.pack("<i", stance["stance"])
     body += struct.pack("<dBd", m.get("warpCapacitorNeed", 0.0), m.get("warpBubbleImmune", False), m.get("hullWarpScrambleStatus", 0.0))
-    row = m.get("rangeStack")
-    body += struct.pack("<B", row is not None)
-    if row is not None:
-        body += struct.pack("<dddI", row["basis"], row["floor"], row["cap"], len(row["percents"]))
-        body += b"".join(struct.pack("<d", p) for p in row["percents"])
+    body += attribute_stacks(m)
     facilities = m.get("compressionFacilities", [])
     return body + struct.pack("<I", len(facilities)) + b"".join(
         struct.pack("<ii", facility["typeListId"], facility["range"]) for facility in facilities)
@@ -159,7 +155,15 @@ def condition(c):
     return struct.pack("<4d", c["damage"], c["armorDamage"], c["shieldCharge"], c["charge"])
 
 def numbers(n):
-    return struct.pack("<3d", n["mass"], n["maxVelocity"], n["signatureRadius"])
+    return struct.pack("<3d", n["mass"], n["maxVelocity"], n["signatureRadius"]) + attribute_stacks(n)
+
+def attribute_stacks(item):
+    rows = item.get("attributeStacks", [])
+    body = struct.pack("<I", len(rows))
+    for row in rows:
+        body += struct.pack("<idddI", row["attributeId"], row["basis"], row["floor"], row["cap"], len(row["percents"]))
+        body += b"".join(struct.pack("<d", p) for p in row["percents"])
+    return body
 
 def changes(items):
     return struct.pack("<I", len(items)) + b"".join(
@@ -744,7 +748,8 @@ def build(m):
         return frame(k, u64(m["sessionId"]) + i64(m["moduleId"]) + struct.pack("<2d", m["durationMs"], m["capacitorNeed"])
                      + (bytes([0]) if not t else bytes([1]) + turret(t)) + changes(m["changes"])
                      + (bytes([1]) + action(m["action"]) if "action" in m else bytes([0]))
-                     + struct.pack("<d", m.get("fallbackCapacitorNeed", 0.0)))
+                     + struct.pack("<d", m.get("fallbackCapacitorNeed", 0.0))
+                     + (bytes([1]) + numbers(m["off"]) if "off" in m else bytes([0])))
     if k == "AdjustCharge":
         add = m["op"] == "add"
         return frame(k, u64(m["requestId"]) + u64(m["sessionId"]) + i64(m["moduleId"]) + struct.pack("<i", m["chargeType"])
@@ -1196,7 +1201,8 @@ valid = [
     {"name": "new ship numbers", "kind": "ShipSpec", "sessionId": "1790646377000015", "ship": IBIS},
     {"name": "new ship numbers with warp attributes", "kind": "ShipSpec", "sessionId": "1790646377000015",
      "ship": dict(IBIS, warpCapacitorNeed=0.00002, warpBubbleImmune=True, hullWarpScrambleStatus=-2.0,
-                  rangeStack=dict(basis=40000.0, floor=0.0, cap=300000.0, percents=[25.0]),
+                  attributeStacks=[dict(attributeId=76, basis=40000.0, floor=0.0, cap=300000.0, percents=[25.0]),
+                                   dict(attributeId=564, basis=825.0, floor=0.0, cap=1.7976931348623157e308, percents=[12.0])],
                   compressionFacilities=[dict(typeListId=334, range=44000)])},
     {"name": "new ship numbers with a tactical mode switched", "kind": "ShipSpec", "sessionId": "1790646377000015",
      "ship": dict(IBIS, stance={"oldStance": 1, "switchedAt": "134000000000000000", "stance": 3})},
@@ -1227,7 +1233,8 @@ valid = [
     {"name": "activate an afterburner", "kind": "Activate", "sessionId": "1790646377000015",
      "effect": {"moduleId": "9988400001940", "moduleType": 21857, "effectId": 6731, "fx": "effects.Afterburner",
                 "durationMs": 10000.0, "capacitorNeed": 5.0, "repeat": 1000, "targetId": "0",
-                "on": {"mass": 1663000.0, "maxVelocity": 522.848918, "signatureRadius": 52.0},
+                "on": {"mass": 1663000.0, "maxVelocity": 522.848918, "signatureRadius": 52.0,
+                       "attributeStacks": [dict(attributeId=37, basis=522.848918, floor=0.0, cap=1.7976931348623157e308, percents=[])]},
                 "off": {"mass": 1163000.0, "maxVelocity": 339.25, "signatureRadius": 52.0},
                 "onChanges": [{"itemId": "9988400001940", "attributeId": 20, "value": 60.0},
                               {"itemId": "9988400001939", "attributeId": 37, "value": 522.848918}],
@@ -1526,6 +1533,10 @@ valid = [
      "changes": [{"itemId": "9988400002719", "attributeId": 6, "value": 2.5}, {"itemId": "9988400002719", "attributeId": 51, "value": 4500.0}]},
     {"name": "a refresh of a running module with no gun", "kind": "UpdateEffect", "sessionId": "1790646377000015",
      "moduleId": "9988400002721", "durationMs": 3000.0, "capacitorNeed": 0.0, "changes": []},
+    {"name": "a propulsion refresh carries the refitted attributes to restore when it stops", "kind": "UpdateEffect",
+     "sessionId": "1790646377000015", "moduleId": "9988400001940", "durationMs": 10000.0, "capacitorNeed": 5.0, "changes": [],
+     "off": {"mass": 2134000.0, "maxVelocity": 114.0625, "signatureRadius": 35.0,
+             "attributeStacks": [dict(attributeId=37, basis=456.25, floor=0.0, cap=1.7976931348623157e308, percents=[-75.0])]}},
     {"name": "rounds of a gun that runs changed", "kind": "ChargeAdjusted", "requestId": "41", "running": True, "before": "3", "after": "80", "chargeTypeId": 222},
     {"name": "rounds of a gun that does not run", "kind": "ChargeAdjusted", "requestId": "44", "running": False, "before": "0", "after": "0", "chargeTypeId": 0},
     {"name": "removed worn crystal", "kind": "ChargeAdjusted", "requestId": "45", "running": True, "before": "1", "after": "0", "chargeTypeId": 23071,

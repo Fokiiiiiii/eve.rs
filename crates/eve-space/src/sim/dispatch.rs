@@ -1558,6 +1558,7 @@ impl Sim {
                 changes,
                 action,
                 fallback_capacitor_need,
+                off,
             } => {
                 match self.scene_of(session_id) {
                     Some(scene) => scene.update_effect(
@@ -1571,6 +1572,7 @@ impl Sim {
                             fallback_capacitor_need,
                             changes,
                         },
+                        off.map(|numbers| *numbers),
                     ),
                     // a session that is not in space has no effect that runs to refresh
                     None => Vec::new(),

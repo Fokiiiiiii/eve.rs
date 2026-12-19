@@ -104,6 +104,8 @@ public class CommandBurstHostTests
         var snapshot = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(ally.Character));
         SimEffect AfterburnerEffect() => Assert.IsType<SimEffect>(ModulePackages.Of(
             snapshot, rig.Statics, propulsion, "moduleBonusAfterburner", targetId: 0, repeat: 1).Effect);
+        static (double Mass, double Speed, double Signature) Movement(SimNumbers numbers) =>
+            (numbers.Mass, numbers.MaxVelocity, numbers.SignatureRadius);
         var before = AfterburnerEffect();
         Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(ally.Session, propulsion, "moduleBonusAfterburner", 0, 1000, CancellationToken.None));
         var work = BurstCycle(source, 1, ShipIdOf(source), ShipIdOf(ally)) with { ChargeTypeId = rapidDeployment };
@@ -116,14 +118,14 @@ public class CommandBurstHostTests
             && state.Entries.Any(entry => entry.CollectionId == rapidDeploymentBuff && entry.Value > 0 && entry.RemainingMs > 0));
         await rig.Space.PrepareSpaceDogmaAsync(ally.Session, snapshot, CancellationToken.None);
         var after = AfterburnerEffect();
-        Assert.Equal(before.Off, after.Off);
+        Assert.Equal(Movement(before.Off!), Movement(after.Off!));
         Assert.True(Assert.IsType<SimNumbers>(after.On).MaxVelocity > Assert.IsType<SimNumbers>(before.On).MaxVelocity);
         var refreshed = rig.Sim.Heard.OfType<SimShipChanged>().Last(change => change.SessionId == (ulong)ally.Session.SessionId).Ship;
-        Assert.Equal(after.On, new SimNumbers(refreshed.Mass, refreshed.MaxVelocity, refreshed.SignatureRadius));
+        Assert.Equal(Movement(after.On!), (refreshed.Mass, refreshed.MaxVelocity, refreshed.SignatureRadius));
         rig.Now = (long)rig.Space.Buffs.StateOf(ShipIdOf(ally), rig.Now).Single(entry => entry.CollectionId == rapidDeploymentBuff).ExpiresAtMs + 1;
         await rig.Containers.SweepAsync();
         var expired = rig.Sim.Heard.OfType<SimShipChanged>().Last(change => change.SessionId == (ulong)ally.Session.SessionId).Ship;
-        Assert.Equal(before.On, new SimNumbers(expired.Mass, expired.MaxVelocity, expired.SignatureRadius));
+        Assert.Equal(Movement(before.On!), (expired.Mass, expired.MaxVelocity, expired.SignatureRadius));
     }
 
     [PgFact]

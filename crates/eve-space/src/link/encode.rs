@@ -115,8 +115,18 @@ pub(super) fn put_ship(out: &mut Vec<u8>, ship: &ShipSpec) {
     out.extend_from_slice(&ship.warp_capacitor_need.to_le_bytes());
     out.push(u8::from(ship.warp_bubble_immune));
     out.extend_from_slice(&ship.hull_warp_scramble_status.to_le_bytes());
-    out.push(u8::from(ship.range_stack.is_some()));
-    if let Some(stack) = &ship.range_stack {
+    put_attribute_stacks(out, &ship.attribute_stacks);
+    out.extend_from_slice(&(ship.compression_facilities.len() as u32).to_le_bytes());
+    for (type_list, range) in &ship.compression_facilities {
+        out.extend_from_slice(&type_list.to_le_bytes());
+        out.extend_from_slice(&range.to_le_bytes());
+    }
+}
+
+fn put_attribute_stacks(out: &mut Vec<u8>, stacks: &[crate::ship::AttributeStack]) {
+    out.extend_from_slice(&(stacks.len() as u32).to_le_bytes());
+    for stack in stacks {
+        out.extend_from_slice(&stack.attribute_id.to_le_bytes());
         for value in [stack.basis, stack.floor, stack.cap] {
             out.extend_from_slice(&value.to_le_bytes());
         }
@@ -125,17 +135,13 @@ pub(super) fn put_ship(out: &mut Vec<u8>, ship: &ShipSpec) {
             out.extend_from_slice(&percent.to_le_bytes());
         }
     }
-    out.extend_from_slice(&(ship.compression_facilities.len() as u32).to_le_bytes());
-    for (type_list, range) in &ship.compression_facilities {
-        out.extend_from_slice(&type_list.to_le_bytes());
-        out.extend_from_slice(&range.to_le_bytes());
-    }
 }
 
 pub(super) fn put_numbers(out: &mut Vec<u8>, numbers: &Numbers) {
     for number in [numbers.mass, numbers.max_velocity, numbers.signature_radius] {
         out.extend_from_slice(&number.to_le_bytes());
     }
+    put_attribute_stacks(out, &numbers.attribute_stacks);
 }
 
 pub(super) fn put_changes(out: &mut Vec<u8>, changes: &[Change]) {

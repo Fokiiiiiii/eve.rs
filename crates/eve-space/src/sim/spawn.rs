@@ -95,6 +95,7 @@ impl Sim {
                     turret: Some(weapon.turret.clone()),
                     changes: Vec::new(),
                 },
+                None,
             ));
         }
         if let Some(pilot) = scene.pilots.get_mut(&session_id) {

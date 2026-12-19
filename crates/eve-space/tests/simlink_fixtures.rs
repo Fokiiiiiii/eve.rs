@@ -296,12 +296,7 @@ fn ship_of(case: &Value) -> ShipSpec {
         warp_capacitor_need: case["warpCapacitorNeed"].as_f64().unwrap_or_default(),
         warp_bubble_immune: case["warpBubbleImmune"].as_bool().unwrap_or_default(),
         hull_warp_scramble_status: case["hullWarpScrambleStatus"].as_f64().unwrap_or_default(),
-        range_stack: case.get("rangeStack").map(|s| eve_space::ship::RangeStack {
-            basis: s["basis"].as_f64().unwrap(),
-            floor: s["floor"].as_f64().unwrap(),
-            cap: s["cap"].as_f64().unwrap(),
-            percents: s["percents"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect(),
-        }),
+        attribute_stacks: attribute_stacks_of(case),
         compression_facilities: case["compressionFacilities"].as_array().map_or_else(Vec::new, |list| {
             list.iter()
                 .map(|entry| {
@@ -405,15 +400,33 @@ fn turret_of(w: &Value) -> Turret {
     }
 }
 
+fn attribute_stacks_of(case: &Value) -> Vec<eve_space::ship::AttributeStack> {
+    case["attributeStacks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| eve_space::ship::AttributeStack {
+            attribute_id: s["attributeId"].as_i64().unwrap() as i32,
+            basis: s["basis"].as_f64().unwrap(),
+            floor: s["floor"].as_f64().unwrap(),
+            cap: s["cap"].as_f64().unwrap(),
+            percents: s["percents"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect(),
+        })
+        .collect()
+}
+
+fn numbers_of(v: &Value) -> Numbers {
+    Numbers {
+        mass: v["mass"].as_f64().unwrap(),
+        max_velocity: v["maxVelocity"].as_f64().unwrap(),
+        signature_radius: v["signatureRadius"].as_f64().unwrap(),
+        attribute_stacks: attribute_stacks_of(v),
+    }
+}
+
 fn effect_of(case: &Value) -> Effect {
     let number = |v: &Value, field: &str| v[field].as_f64().unwrap_or_else(|| panic!("{field} in {v}"));
-    let numbers = |v: &Value| {
-        (!v.is_null()).then(|| Numbers {
-            mass: number(v, "mass"),
-            max_velocity: number(v, "maxVelocity"),
-            signature_radius: number(v, "signatureRadius"),
-        })
-    };
+    let numbers = |v: &Value| (!v.is_null()).then(|| numbers_of(v));
     let changes = |v: &Value| -> Vec<Change> {
         v.as_array()
             .unwrap()
@@ -1678,6 +1691,7 @@ fn message_of(case: &Value) -> Message {
                 Box::new(effect.action.unwrap())
             }),
             fallback_capacitor_need: case["fallbackCapacitorNeed"].as_f64().unwrap_or_default(),
+            off: case.get("off").map(|off| Box::new(numbers_of(off))),
         },
         "AdjustCharge" => Message::AdjustCharge {
             request_id: wide(case, "requestId") as u64,

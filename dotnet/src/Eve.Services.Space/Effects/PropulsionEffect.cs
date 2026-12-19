@@ -23,27 +23,20 @@ internal sealed class PropulsionEffect : ShipEffect
             if (snapshot.World.Item(fitted.Id) is not { State: >= ItemState.Active } item) continue;
             foreach (var effect in snapshot.World.RunningEffects(item))
                 if (effect.Name is Afterburner or Microwarpdrive)
-                    return Of(snapshot, fitted.Id, effect.Name == Microwarpdrive).On;
+                    return Active(snapshot.World, snapshot.Ship.Id, fitted.Id, item.State);
         }
         return null;
     }
 
-    private static (SimNumbers On, SimNumbers Off) Of(ShipSnapshot snapshot, long moduleId, bool microwarpdrive)
+    private static SimNumbers Active(DogmaWorld world, long ship, long moduleId, ItemState state)
     {
-        var ship = snapshot.Ship.Id;
-        double Get(long item, int attribute) => snapshot.World.Get(item, attribute);
-        return Numbers(Get(ship, Mass), Get(ship, MaxVelocity), Get(ship, SignatureRadius), Get(moduleId, MassAddition),
-            Get(moduleId, SpeedFactor), Get(moduleId, SpeedBoostFactor), microwarpdrive ? Get(moduleId, SignatureBonus) : 0);
-    }
-
-    /// <summary>A propulsion module's numbers: see the class summary.</summary>
-    public static (SimNumbers On, SimNumbers Off) Numbers(double mass, double maxVelocity, double signatureRadius, double massAddition, double speedFactor, double speedBoostFactor, double signatureBonus)
-    {
-        var heavier = mass + massAddition;
-        var boost = heavier > 0 ? speedFactor / 100.0 * speedBoostFactor / heavier : 0.0;
-        return (
-            new SimNumbers(Six(heavier), Six(maxVelocity * (1 + boost)), Six(signatureRadius * (1 + signatureBonus / 100.0))),
-            new SimNumbers(Six(mass), Six(maxVelocity), Six(signatureRadius)));
+        using var active = world.Item(moduleId)?.State == state ? null : world.Assume(moduleId, state);
+        var mass = world.Get(ship, Mass);
+        var multiplier = mass > 0 ? 1 + world.Get(moduleId, SpeedFactor) / 100.0 * world.Get(moduleId, SpeedBoostFactor) / mass : 1.0;
+        using var speed = world.Assume(moduleId, state,
+            [new Modifier(ModifierFunc.Item, "shipID", Operation.PostMul, MaxVelocity, 0, Literal: multiplier)]);
+        var numbers = SimShips.MovementOf(world, ship);
+        return numbers with { Mass = Six(numbers.Mass), MaxVelocity = Six(numbers.MaxVelocity), SignatureRadius = Six(numbers.SignatureRadius) };
     }
 
     protected override SimEffect Build(ModuleEffectContext module)
@@ -54,7 +47,14 @@ internal sealed class PropulsionEffect : ShipEffect
         var effect = module.Effect;
         double Get(long item, int attribute) => world.Get(item, attribute);
         var microwarpdrive = effect.Name.Trim().Equals(Microwarpdrive, StringComparison.OrdinalIgnoreCase);
-        var (on, off) = Of(module.Snapshot, moduleId, microwarpdrive);
+        var state = world.Item(moduleId)?.State == ItemState.Overloaded ? ItemState.Overloaded : ItemState.Active;
+        var on = Active(world, ship, moduleId, state);
+        SimNumbers off;
+        using (world.Assume(moduleId, ItemState.Online))
+        {
+            var numbers = SimShips.MovementOf(world, ship);
+            off = numbers with { Mass = Six(numbers.Mass), MaxVelocity = Six(numbers.MaxVelocity), SignatureRadius = Six(numbers.SignatureRadius) };
+        }
         var duration = effect.DurationAttributeId > 0 ? Get(moduleId, effect.DurationAttributeId) : 0;
         var capacitor = effect.DischargeAttributeId > 0 ? Get(moduleId, effect.DischargeAttributeId) : 0;
         var moduleAttributes = new List<int> { SpeedFactor, effect.DischargeAttributeId, effect.DurationAttributeId };

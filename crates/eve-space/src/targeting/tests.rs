@@ -577,8 +577,13 @@ fn fitted_and_cycling_range_bonuses_share_one_penalty_at_the_lock_boundary() {
     let (mut scene, t) = crowd(2);
     let mut fitted = spec_of(1);
     fitted.max_target_range = 50_000.0;
-    fitted.range_stack =
-        Some(crate::ship::RangeStack { basis: 40_000.0, floor: 0.0, cap: 300_000.0, percents: vec![25.0] });
+    fitted.attribute_stacks = vec![crate::ship::AttributeStack {
+        attribute_id: 76,
+        basis: 40_000.0,
+        floor: 0.0,
+        cap: 300_000.0,
+        percents: vec![25.0],
+    }];
     scene.respec(B, fitted, t);
     scene.hold_for(
         B,

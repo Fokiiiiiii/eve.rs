@@ -188,17 +188,28 @@ public class MarketCoherenceTests
         var sessions = new CharacterSessions();
         var seller = await ViewerAsync(r, sessions, await r.Actor("Seller", 10_000m), 221);
         var buyer = await ViewerAsync(r, sessions, await r.Actor("Buyer"), 222);
+        var observer = await ViewerAsync(r, sessions, await r.Actor(), 223);
         var orderId = await PlaceSellAsync(r, seller);
         Assert.Single(Asks(await BookAsync(buyer, 1)));   // cached with the order in it
+        observer.Session.Set("solarsystemid2", new PyInt(r.Station.SolarSystemId));
+        var observed = await BookAsync(observer, 1);
+        Assert.Single(Asks(observed));
+        var details = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(observed).Args).Items[0]);
+        var sessionField = details.Entries.Single(entry => JsSemantics.PlainText(entry.Key) == "sessionInfo").Value;
+        Assert.Equal("regionid", JsSemantics.PlainText(sessionField));
+        observer.Session.Set("solarsystemid2", new PyInt(r.Station.SolarSystemId + 1));
 
         await buyer.Proxy.PlaceBuyOrder(Call(buyer.Session, "PlaceBuyOrder", 5, new PyInt(r.Station.Id), new PyInt(Tritanium), new PyReal(9),
             new PyInt(4), new PyInt(-1), new PyInt(1), new PyInt(0), PyBool.False, PyNone.Instance));
 
         AssertInvalidated(buyer, "GetOrders", "34");
+        AssertInvalidated(observer, "GetOrders", "34");
         AssertInvalidated(seller, "GetCharOrders");
         AssertNotified(seller, "Filled", orderId);
         Assert.DoesNotContain(Invalidations(buyer.Outbox), line => line.Contains("GetCharOrders"));
         Assert.Empty(Asks(await BookAsync(buyer, 2)));
+        observer.Session.Set("solarsystemid2", new PyInt(r.Station.SolarSystemId));
+        Assert.Empty(Asks(await BookAsync(observer, 2)));
     }
 
     [PgFact]

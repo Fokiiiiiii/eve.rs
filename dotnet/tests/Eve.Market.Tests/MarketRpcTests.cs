@@ -22,6 +22,8 @@ public class MarketRpcTests
 
     private static PyDict Fields(PyValue value) => Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args);
     private static PyValue Field(PyDict dict, string name) => dict.Entries.Single(e => JsSemantics.PlainText(e.Key) == name).Value;
+    private static PyDict CacheDetails(PyValue value) =>
+        Assert.IsType<PyDict>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(value).Args).Items[0]);
 
     private static string? NotificationName(PyValue packet)
     {
@@ -129,19 +131,25 @@ public class MarketRpcTests
         var structure = location with { StationId = 9_000_000_001_001 };
         var directory = new TestStructureMarket(structure, 98_000_001, 1);
         r.Trading.StructureDirectory = directory;
-        await r.Book.SeedNpcAsync([new("station-ask", Tritanium, false, 10, 1, -1, location, r.Now)]);
+        await r.Book.SeedNpcAsync([
+            new("station-only", 35, false, 10, 1, -1, location, r.Now),
+            new("station-ask", Tritanium, false, 10, 1, -1, location, r.Now),
+            new("structure-ask", Tritanium, false, 11, 1, -1, structure, r.Now),
+            new("structure-only", 36, false, 12, 1, -1, structure, r.Now)]);
 
         Task<PyValue> Read(long id) => seat.Proxy.GetOrders(Call(seat.Session, "GetOrders", id, new PyInt(Tritanium))).AsTask();
         static PyTuple Cache(PyValue value) => Assert.IsType<PyTuple>(Assert.IsType<PyObject>(value).Args);
-        static string? Policy(PyValue value) => JsSemantics.PlainText(Field(Assert.IsType<PyDict>(Cache(value).Items[0]), "versionCheck"));
+        static string? Policy(PyValue value) => JsSemantics.PlainText(Field(CacheDetails(value), "versionCheck"));
         static IReadOnlyList<PyValue> Asks(PyValue value) =>
             Assert.IsType<PyObjectEx>(Assert.IsType<PyTuple>(Received(value)).Items[0]).List;
 
-        Assert.Equal("run", Policy(await Read(1)));
-        await r.Book.SeedNpcAsync([new("structure-ask", Tritanium, false, 11, 1, -1, structure, r.Now)]);
+        Assert.Equal("always", Policy(await seat.Proxy.GetOrders(Call(seat.Session, "GetOrders", 1, new PyInt(35)))));
         var before = await Read(2);
         Assert.Equal("always", Policy(before));
         Assert.Equal(2, Asks(before).Count);
+        var systemBefore = await seat.Proxy.GetSystemAsks(Call(seat.Session, "GetSystemAsks", 4));
+        Assert.Equal("always", Policy(systemBefore));
+        Assert.Contains(Assert.IsType<PyDict>(Received(systemBefore)).Entries, entry => entry.Key == new PyInt(36));
 
         directory.Allowed = false;
         var after = await Read(3);
@@ -149,6 +157,69 @@ public class MarketRpcTests
         Assert.Single(Asks(after));
         Assert.NotEqual(Assert.IsType<PyList>(Cache(before).Items[2]).Items[1],
             Assert.IsType<PyList>(Cache(after).Items[2]).Items[1]);
+        var systemAfter = await seat.Proxy.GetSystemAsks(Call(seat.Session, "GetSystemAsks", 5));
+        Assert.DoesNotContain(Assert.IsType<PyDict>(Received(systemAfter)).Entries, entry => entry.Key == new PyInt(36));
+    }
+
+    [PgFact]
+    public async Task A_local_buy_order_uses_any_offered_range_while_a_remote_buy_still_needs_visibility()
+    {
+        await using var r = await TradeRig.Create();
+        var actor = await r.Actor();
+        var seat = await SeatAsync(r, actor);
+        var local = MarketLocation.From(r.Station);
+        var structure = local with { StationId = 9_000_000_001_001 };
+        r.Trading.StructureDirectory = new TestStructureMarket(structure, 98_000_001, 1);
+        await using (var c = await r.Source.OpenConnectionAsync())
+        await using (var tx = await c.BeginTransactionAsync())
+        {
+            await r.Skills.GrantAsync(c, tx, actor, [new Eve.Skills.CharacterSkill(16598, 1, 0)]);
+            await tx.CommitAsync();
+        }
+
+        ServiceCall Buy(long callId, long stationId) => Call(seat.Session, "PlaceBuyOrder", callId,
+            new PyLong(stationId), new PyInt(Tritanium), new PyReal(10), new PyInt(1), new PyInt(MarketRules.RangeRegion),
+            new PyInt(1), new PyInt(1), PyBool.False);
+        Assert.Equal(PyNone.Instance, await seat.Proxy.PlaceBuyOrder(Buy(1, local.StationId)));
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => seat.Proxy.PlaceBuyOrder(Buy(2, structure.StationId)).AsTask());
+        Assert.Equal("Your Visibility skill does not allow a buy order with that range.",
+            JsSemantics.PlainText(Field(UserError(refusal).Arguments, "info")));
+        seat.Session.Set("stationid", PyNone.Instance);
+        refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => seat.Proxy.PlaceBuyOrder(Buy(3, local.StationId)).AsTask());
+        Assert.Equal("Your Visibility skill does not allow a buy order with that range.",
+            JsSemantics.PlainText(Field(UserError(refusal).Arguments, "info")));
+        var order = Assert.Single(await r.Trading.OwnerOrdersAsync(actor, false, false));
+        Assert.Equal(MarketRules.RangeRegion, order.Order.Range);
+    }
+
+    [PgFact]
+    public async Task A_structure_sale_skips_a_better_regional_bid_at_another_location()
+    {
+        await using var r = await TradeRig.Create();
+        var seller = await r.Actor();
+        var seat = await SeatAsync(r, seller);
+        var station = MarketLocation.From(r.Station);
+        var structure = station with { StationId = 9_000_000_001_001 };
+        r.Trading.StructureDirectory = new TestStructureMarket(structure, 98_000_001, 1);
+        long itemId;
+        await using (var c = await r.Source.OpenConnectionAsync())
+        await using (var tx = await c.BeginTransactionAsync())
+        {
+            await r.Characters.SetStationAsync(c, tx, seller, structure.StationId);
+            itemId = await r.Items.CreateAsync(c, tx, new NewItem(Tritanium, seller, structure.StationId, ItemFlags.Hangar, 1));
+            await tx.CommitAsync();
+        }
+        var bids = await r.Book.SeedNpcAsync([
+            new("remote-bid", Tritanium, true, 200, 1, MarketRules.RangeRegion, station, r.Now),
+            new("local-bid", Tritanium, true, 100, 1, MarketRules.RangeStation, structure, r.Now)]);
+        var sale = Py.KeyVal(("typeID", new PyInt(Tritanium)), ("itemID", new PyLong(itemId)), ("quantity", new PyInt(1)),
+            ("stationID", new PyLong(structure.StationId)), ("price", new PyReal(100)));
+
+        Assert.Equal(PyBool.True, await seat.Proxy.PlaceMultiSellOrder(Call(seat.Session, "PlaceMultiSellOrder", 1,
+            new PyList([sale]), PyBool.False, new PyInt(0))));
+        var remaining = Assert.Single((await r.Book.BookAsync(station.RegionId, Tritanium, r.Now)).Bids);
+        Assert.Equal(bids[0].Id, remaining.Id);
+        Assert.Equal(1, remaining.VolumeRemaining);
     }
 
     [PgFact]
@@ -282,6 +353,36 @@ public class MarketRpcTests
             Assert.Equal(Tritanium, Num(line.Items[2]));
             Assert.Equal(r.Station.Id, Num(line.Items[3]));
         }
+    }
+
+    [PgFact]
+    public async Task Ask_summaries_report_only_the_quantity_available_at_the_displayed_price_and_location()
+    {
+        await using var r = await TradeRig.Create();
+        var seat = await SeatAsync(r, await r.Actor());
+        var local = MarketLocation.From(r.Station);
+        var structure = local with { StationId = 9_000_000_001_001 };
+        r.Trading.StructureDirectory = new TestStructureMarket(structure, 98_000_001, 1);
+        await r.Book.SeedNpcAsync([
+            new("best", Tritanium, false, 10, 1, -1, local, r.Now),
+            new("same-price", Tritanium, false, 10, 2, -1, local, r.Now),
+            new("higher-price", Tritanium, false, 11, 5, -1, local, r.Now),
+            new("other-location", Tritanium, false, 20, 99, -1, structure, r.Now)]);
+
+        var regional = Assert.IsType<PyDict>(Received(await seat.Proxy.GetRegionBest(Call(seat.Session, "GetRegionBest", 1))));
+        var best = Fields(Assert.Single(regional.Entries).Value);
+        Assert.Equal(10, Num(Field(best, "price")));
+        Assert.Equal(3, Num(Field(best, "volRemaining")));
+        Assert.Equal(local.StationId, Num(Field(best, "stationID")));
+
+        var system = await seat.Proxy.GetSystemAsks(Call(seat.Session, "GetSystemAsks", 2));
+        Assert.Equal("always", JsSemantics.PlainText(Field(CacheDetails(system), "versionCheck")));
+        var rows = Assert.IsType<PyDict>(Received(system));
+        var row = Assert.IsType<PyObjectEx>(Assert.Single(rows.Entries).Value);
+        var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(row.Header).Items[1]);
+        var line = Assert.IsType<PyList>(args.Items[1]);
+        Assert.Equal(3, Num(line.Items[1]));
+        Assert.Equal(local.StationId, Num(line.Items[3]));
     }
 
     [PgFact]
@@ -735,7 +836,29 @@ public class MarketRpcTests
     }
 
     [PgFact]
-    public async Task A_corporation_order_row_carries_its_wallet_division_as_keyID()
+    public async Task Market_order_history_rechecks_access_for_role_changes_in_the_same_session()
+    {
+        await using var r = await TradeRig.Create();
+        var (founder, corporationId, _) = await CorporationHistoryAsync(r);
+        var character = await JoinHistoryCorporationAsync(r, founder, corporationId, Guid.NewGuid().ToString("N")[..12]);
+        var seat = await SeatAsync(r, character);
+        var member = (await r.Corporations.MemberAsync(character))!;
+        Task<PyValue> History(long callId) =>
+            seat.Proxy.GetMarketOrderHistory(Call(seat.Session, "GetMarketOrderHistory", callId)).AsTask();
+
+        var before = await History(1);
+        Assert.Equal("always", JsSemantics.PlainText(Field(CacheDetails(before), "versionCheck")));
+        Assert.Empty(MarketHistoryRows(before));
+
+        await r.Corporations.UpdateMemberAsync(founder, member with { Masks = new RoleMasks(CorporationRoles.Accountant) });
+        Assert.Single(MarketHistoryRows(await History(2)));
+
+        await r.Corporations.UpdateMemberAsync(founder, member);
+        Assert.Empty(MarketHistoryRows(await History(3)));
+    }
+
+    [PgFact]
+    public async Task Personal_and_corporation_orders_have_exportable_columns_and_the_issuing_character()
     {
         // GetCorporationOrders rows: keyID is the division (accountKey), not 1000 (G1). quote.py:442-443 names the division from it.
         await using var r = await TradeRig.Create();
@@ -752,10 +875,25 @@ public class MarketRpcTests
         var seat = await SeatAsync(r, actor);
         await seat.Proxy.PlaceBuyOrder(Call(seat.Session, "PlaceBuyOrder", 10, new PyInt(r.Station.Id), new PyInt(Tritanium), new PyReal(5),
             new PyInt(2), new PyInt(-1), new PyInt(1), new PyInt(90), PyBool.True, PyNone.Instance));
-        var rows = Assert.IsType<PyObject>(Received(await seat.Proxy.GetCorporationOrders(Call(seat.Session, "GetCorporationOrders", 11))));
-        var line = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(Field(Fields(rows), "lines")).Items));
-        Assert.Equal(new PyInt(1006), line.Items[18]);
-        Assert.Equal(new PyInt(1), line.Items[14]);
+        await seat.Proxy.PlaceBuyOrder(Call(seat.Session, "PlaceBuyOrder", 11, new PyInt(r.Station.Id), new PyInt(Tritanium), new PyReal(6),
+            new PyInt(2), new PyInt(-1), new PyInt(1), new PyInt(90), PyBool.False, PyNone.Instance));
+
+        AssertOrderRow(await seat.Proxy.GetCorporationOrders(Call(seat.Session, "GetCorporationOrders", 12)), 1, 1006);
+        AssertOrderRow(await seat.Proxy.GetCharOrders(Call(seat.Session, "GetCharOrders", 13)), 0, 1000);
+
+        void AssertOrderRow(PyValue value, int isCorp, int walletKey)
+        {
+            var fields = Fields(Received(value));
+            Assert.Equal(new PyToken("blue.DBRow"), Field(fields, "RowClass"));
+            var columns = Assert.IsType<PyList>(Field(fields, "columns")).Items.Select(JsSemantics.PlainText).ToArray();
+            var descriptor = Descriptor.FromHeader(Field(fields, "header"));
+            Assert.Equal(columns, descriptor.Columns.Select(column => column.Name));
+            var line = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(Field(fields, "lines")).Items));
+            Assert.Equal(columns.Length, line.Items.Count);
+            Assert.Equal(actor, Num(line.Items[Array.IndexOf(columns, "charID")]));
+            Assert.Equal(new PyInt(walletKey), line.Items[Array.IndexOf(columns, "keyID")]);
+            Assert.Equal(new PyInt(isCorp), line.Items[Array.IndexOf(columns, "isCorp")]);
+        }
     }
 
     [PgFact]
@@ -868,6 +1006,34 @@ public class MarketRpcTests
         Assert.Equal("CustomInfo", refusal.Error.UserErrorMessage);
         Assert.Equal(5m, (await r.Book.BookAsync(r.Station.RegionId, Tritanium, r.Now)).Bids.Single().Price);
         Assert.Empty(seat.Sink.Packets.Skip(1));
+    }
+
+    [PgFact]
+    public async Task A_partial_fill_invalidates_a_price_change_quote_until_the_remaining_volume_is_confirmed()
+    {
+        await using var r = await TradeRig.Create();
+        var buyer = await r.Actor(200_000m);
+        var seller = await r.Actor();
+        var seat = await SeatAsync(r, buyer);
+        var posted = await r.Trading.PlaceAsync(r.Buy(buyer, 100, 1000, 90), "post-bid");
+        var orderId = posted.OrderId!.Value;
+        var quotedAt = r.Now;
+        r.Now += MarketRules.ModificationDelayMs;
+        var sale = await r.Trading.PlaceAsync(r.Sell(seller, await r.Stock(seller, 999), 100, 999), "partial-fill");
+        Assert.Equal(999, sale.FilledQuantity);
+        var balance = (await r.WalletStore.GetAsync(buyer))!.Isk;
+
+        ServiceCall Modify(long callId, int volume) => Call(seat.Session, "ModifyCharOrder", callId,
+            new PyLong(orderId), new PyReal(90), PyBool.True, new PyLong(r.Station.Id), new PyInt(r.Station.SolarSystemId),
+            new PyReal(100), new PyInt(-1), new PyInt(volume), new PyLong(Py.FileTimeFromUnixMs(quotedAt)));
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => seat.Proxy.ModifyCharOrder(Modify(1, 1000)).AsTask());
+        Assert.Equal("That order has changed since it was shown. Reload the orders and try again.",
+            JsSemantics.PlainText(Field(UserError(refusal).Arguments, "info")));
+        Assert.Equal(balance, (await r.WalletStore.GetAsync(buyer))!.Isk);
+        Assert.Equal(100m, Assert.Single(await r.Trading.OwnerOrdersAsync(buyer, false, false)).Order.Price);
+
+        Assert.Equal(PyNone.Instance, await seat.Proxy.ModifyCharOrder(Modify(2, 1)));
+        Assert.Equal(balance-90m, (await r.WalletStore.GetAsync(buyer))!.Isk);
     }
 
     [PgFact]

@@ -94,7 +94,6 @@ public sealed class MarketTopology
         MarketRules.RangeStation => bid.StationId > 0 && bid.StationId == seller.StationId,
         MarketRules.RangeSolarSystem => bid.SolarSystemId > 0 && bid.SolarSystemId == seller.SolarSystemId,
         MarketRules.RangeEsiFourJumps => Jumps(bid.SolarSystemId,seller.SolarSystemId) <= 4,
-        MarketRules.RangeConstellation => bid.SolarSystemId > 0 && bid.ConstellationId == seller.ConstellationId,
         MarketRules.RangeRegion => bid.RegionId > 0 && bid.RegionId == seller.RegionId,
         > 0 => Jumps(bid.SolarSystemId,seller.SolarSystemId) <= range,
         _ => false,
@@ -103,7 +102,7 @@ public sealed class MarketTopology
     {
         MarketRules.RangeStation => ask.StationId > 0 && ask.StationId == buyer.StationId,
         MarketRules.RangeSolarSystem => ask.SolarSystemId > 0 && ask.SolarSystemId == buyer.SolarSystemId,
-        MarketRules.RangeConstellation => ask.SolarSystemId > 0 && ask.ConstellationId == buyer.ConstellationId,
+        MarketRules.RangeEsiFourJumps => Jumps(buyer.SolarSystemId,ask.SolarSystemId) <= 4,
         MarketRules.RangeRegion => ask.RegionId <= 0 || buyer.RegionId <= 0 || ask.RegionId == buyer.RegionId,
         > 0 => Jumps(buyer.SolarSystemId,ask.SolarSystemId) <= buyRange,
         _ => false,

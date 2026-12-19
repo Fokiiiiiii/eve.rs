@@ -110,7 +110,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             ? 0 : await StandingToward(actor,faction,token);
         var corpStanding = StandingToward is null ? 0 : await StandingToward(actor,venue.OwnerId,token);
         return MarketRules.Context(marketSkills,true,factionStanding,corpStanding,
-            warFaction:(int)warFaction,solarSystem:marketSolarSystem,factionWarfareUpgradeLevel:upgrade);
+            warFaction:(int)warFaction,solarSystem:marketSolarSystem,factionWarfareUpgradeLevel:upgrade,stationId:venue.Id);
     }
 
     private async Task<MarketVenue> ResolveVenueAsync(long actorId,long locationId,bool requireAccess,CancellationToken token)
@@ -138,8 +138,6 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         return StructureDirectory is { } directory && await directory.CanAccessMarketAsync(actorId,locationId,token);
     }
 
-    public bool IsStructureLocation(long locationId) => stations.Get(locationId) is null;
-
     /// <summary>
     /// Reads the book in (price, issue time, id) batches under FOR UPDATE and stops when filled; one final batch may contain unfilled rows.
     /// </summary>
@@ -149,7 +147,8 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         var walk=new MarketFillWalk(topology,typeId,buying,venue.Location,priceLimit,quantity,range,time);
         var held=new List<HeldOrder>();
         var visibility=new Dictionary<long,bool>();
-        long? stationId=buying && range==MarketRules.RangeStation ? venue.Id : null;
+        // When selling goods in a structure, only bids at that structure can take delivery.
+        long? stationId=(buying ? range==MarketRules.RangeStation : venue.IsStructure) ? venue.Id : null;
         HeldOrder? cursor=null;
         while (!walk.Filled)
         {
@@ -248,10 +247,10 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         return request;
     }
 
-    public Task<MarketReceipt> PlaceAsync(MarketRequest request,string operationKey,CancellationToken token = default)
+    public Task<MarketReceipt> PlaceAsync(MarketRequest request,string operationKey,CancellationToken token = default,long dockedLocationId = 0)
     {
         request=ValidatePlacement(request,operationKey);
-        return Write((c,tx) => PlaceWithinTransactionAsync(c,tx,request,operationKey,token),token);
+        return Write((c,tx) => PlaceWithinTransactionAsync(c,tx,request,operationKey,token,dockedLocationId:dockedLocationId),token);
     }
 
     /// <summary>Places every immediate multi-buy line inside one serializable market transaction.</summary>
@@ -277,7 +276,8 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
     }
 
     private async Task<MarketReceipt> PlaceWithinTransactionAsync(
-        NpgsqlConnection c,NpgsqlTransaction tx,MarketRequest request,string operationKey,CancellationToken token,bool immediateMultiBuy = false)
+        NpgsqlConnection c,NpgsqlTransaction tx,MarketRequest request,string operationKey,CancellationToken token,bool immediateMultiBuy = false,
+        long dockedLocationId = 0)
     {
         // A replay key must keep the same participants and terms; collisions are conflicts.
         await using (var guard = Command(c,tx,"SELECT pg_advisory_xact_lock(hashtextextended($1,0))","market:"+Schema+":command:"+operationKey))
@@ -323,14 +323,18 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         var location = station.Location;
 
         var duration = request.Duration;
-        if (!request.Buying || duration>0)
+        // The character's last station is retained after undock. Require the live docking location as well.
+        var localBuy = request.Buying && dockedLocationId == location.StationId &&
+            dockedLocationId == (actor.StructureId ?? actor.StationId);
+        if (!localBuy && (!request.Buying || duration>0))
         {
             if (topology.OrderDistance(current,location) > (request.Buying ? context.Limits.BuyRange : context.Limits.SellRange))
                 throw new MarketError("MARKET_REMOTE_SKILL_REQUIRED");
         }
         if (duration>0)
         {
-            if (request.Buying && request.Range > context.Limits.Visibility) throw new MarketError("MARKET_VISIBILITY_REQUIRED");
+            if (request.Buying && !localBuy && request.Range > context.Limits.Visibility)
+                throw new MarketError("MARKET_VISIBILITY_REQUIRED");
             if (request.ExpectedBrokerFee is { } quoted && double.IsFinite(quoted) && Math.Abs(quoted-context.BrokerCommissionRate)>0.0001)
                 throw new MarketError("MktBrokersFeeUnexpected2",("actualBrokerFeePerc",100*context.BrokerCommissionRate),("expectedBrokerFeePercentage",quoted));
             await using var count = Command(c,tx,$"SELECT count(*) FROM {Schema}.orders WHERE NOT is_npc AND actor_id=$1 AND state=0",actor.Id);
@@ -567,7 +571,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         (await CloseAsync(actorId,orderId,operationKey,false,token))!;
 
 public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPrice,string operationKey,CancellationToken token = default,
-        decimal? expectedPrice = null,long? expectedIssuedMs = null)
+        decimal? expectedPrice = null,long? expectedIssuedMs = null,long? expectedVolume = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(operationKey);
         if (newPrice <= 0 || newPrice > (decimal)MarketRules.MaximumOrderPrice)
@@ -613,9 +617,10 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                 return await Save(new(operationKey,orderId,0,0m,[],[]));
             if ((decimal)order.Row.IssuedMs+order.Row.Duration*86400000L<=time)
                 throw new MarketError("MARKET_ORDER_NOT_ACTIVE");
-            // Require the client's price and issue time to match the order; reject stale views.
+            // Check the quoted terms under the order lock before changing escrow or charging fees.
             if (expectedPrice is { } shownPrice && shownPrice != order.Row.Price ||
-                expectedIssuedMs is { } shownIssued && shownIssued != order.Row.IssuedMs)
+                expectedIssuedMs is { } shownIssued && shownIssued != order.Row.IssuedMs ||
+                expectedVolume is { } shownVolume && shownVolume != order.Row.VolumeRemaining && order.Row.Price != newPrice)
                 throw new MarketError("MARKET_ORDER_STALE");
             // Modification waits five minutes after the later of issue and last modification.
             var readyAt = Math.Max(order.Row.IssuedMs,await LastModifiedAsync(c,tx,orderId,token)) + MarketRules.ModificationDelayMs;

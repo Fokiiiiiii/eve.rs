@@ -122,7 +122,7 @@ public class ProtocolTests
             Eve.Market.MarketRules.RangeStation, location, 0, 90);
         var remote = order with { Location = location with { StationId = 20, SolarSystemId = 3 } };
         var book = MarketWire.Orders(new MarketBook([order,remote],[remote with { Bid = true }]),
-            new MarketTopology([(1,2),(2,3)]),location);
+            new MarketTopology([(1,2),(2,3)]),location,nowMs:0);
         var halves = Assert.IsType<PyTuple>(MarshalCodec.Decode(MarshalCodec.Encode(book))).Items;
         foreach (var half in halves)
         {

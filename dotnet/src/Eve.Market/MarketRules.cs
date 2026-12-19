@@ -16,7 +16,7 @@ public static class MarketRules
     public const double MaximumOrderPrice = 9223372036854.0;
     public const int RangeStation = -1;
     public const int RangeSolarSystem = 0;
-    public const int RangeConstellation = 4;
+    // Existing ESI imports store four jumps with this sentinel.
     public const int RangeEsiFourJumps = -4;
     public const int RangeRegion = 32767;
 
@@ -51,11 +51,15 @@ public static class MarketRules
     public static double RoundIsk(double amount) => double.IsFinite(amount) ? Math.Floor(amount * 100 + 0.5) / 100 : 0;
 
     public static MarketContext Context(MarketSkillLevels skills, bool isStation, double factionStanding = 0,
-        double corpStanding = 0, int warFaction = 0, int solarSystem = 0, int factionWarfareUpgradeLevel = 0)
+        double corpStanding = 0, int warFaction = 0, int solarSystem = 0, int factionWarfareUpgradeLevel = 0,
+        long stationId = 0)
     {
+        // Amarr VIII (Oris) halves the commission before warfare and standing adjustments, and halves sales tax.
+        var stationModifier = isStation && stationId == 60008494 ? 0.5 : 1.0;
         var broker = 3.0 / 100;
         if (isStation)
             broker -= Skill(skills.Broker) * 0.3 / 100;
+        broker *= stationModifier;
         // The factional warfare system upgrade cuts the commission 10 percent per level, before the standing discounts (the client's
         // facwarCommon.GetAdjustedFeePercentage in marketutil/brokerFee.py).
         broker *= 1 - 0.1 * factionWarfareUpgradeLevel;
@@ -64,6 +68,7 @@ public static class MarketRules
         var tax = SalesTaxPercent / 100;
         tax *= 1 - Skill(skills.Accounting) * 0.11;
         tax *= 1 - (solarSystem == 30100000 && warFaction is 500010 or 500011 ? 0.5 : 0);
+        tax *= stationModifier;
         return new MarketContext(broker, isStation ? 0 : 0.5 / 100, 0.5 + ModificationDiscountPerLevel * Skill(skills.Margin),
             new MarketLimits(5 + Skill(skills.Trade) * 4 + Skill(skills.Retail) * 8
                 + Skill(skills.Wholesale) * 16 + Skill(skills.Tycoon) * 32, tax,

@@ -115,6 +115,21 @@ public class RulesTests
     }
 
     [Fact]
+    public void The_station_discount_precedes_broker_standings_and_also_halves_sales_tax()
+    {
+        var skills=new MarketSkillLevels(Broker:2,Accounting:3);
+        var discounted=MarketRules.Context(skills,true,2,3,factionWarfareUpgradeLevel:2,stationId:60008494);
+        var standard=MarketRules.Context(skills,true,2,3,factionWarfareUpgradeLevel:2,stationId:60000001);
+
+        Assert.Equal(0.0084,discounted.BrokerCommissionRate,10);
+        Assert.Equal(0.018,standard.BrokerCommissionRate,10);
+        Assert.Equal(standard.Limits.TransactionTaxRate/2,discounted.Limits.TransactionTaxRate,10);
+        Assert.Equal(840,MarketRules.BrokerFee(discounted,null,100000).Amount);
+        Assert.Equal(210,MarketRules.BrokerFee(discounted,100000,50000).Amount);
+        Assert.Equal(2512.5,MarketRules.SalesTax(discounted,100000));
+    }
+
+    [Fact]
     public void Only_the_references_durations_and_ranges_are_accepted()
     {
         Assert.Equal(new[] { 0, 1, 3, 7, 14, 30, 90 }, Enumerable.Range(-2, 95).Where(MarketRules.IsAllowedDuration));

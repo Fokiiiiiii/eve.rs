@@ -30,7 +30,7 @@ public class TopologyTests
         Assert.False(topology.BidInRange(here,-1,sameSystem));
         Assert.True(topology.BidInRange(here,0,sameSystem));
         Assert.True(topology.BidInRange(here,4,neighbor));
-        Assert.False(topology.BidInRange(here,4,otherConstellation)); // 4 is the source constellation sentinel
+        Assert.True(topology.BidInRange(here,4,otherConstellation));
         Assert.True(topology.BidInRange(here,2,otherConstellation));
         Assert.False(topology.BidInRange(here,2,otherRegion));
         Assert.True(topology.BidInRange(here,32767,otherConstellation));
@@ -42,14 +42,17 @@ public class TopologyTests
     }
 
     [Fact]
-    public void Esi_four_jump_range_is_distinct_from_the_client_constellation_sentinel()
+    public void Four_jump_orders_cross_constellations_within_range_and_exclude_distant_systems()
     {
         var topology=new MarketTopology([(1,2),(2,3),(3,4),(4,5),(5,6)]);
         var origin=new MarketLocation(10,1,100,1000);
         var fourJumps=new MarketLocation(11,5,200,1000);
-        var fiveJumps=new MarketLocation(12,6,300,1000);
+        var fiveJumps=new MarketLocation(12,6,100,1000);
 
-        Assert.False(topology.BidInRange(origin,MarketRules.RangeConstellation,fourJumps));
+        Assert.True(topology.BidInRange(origin,4,fourJumps));
+        Assert.False(topology.BidInRange(origin,4,fiveJumps));
+        Assert.True(topology.AskInRange(fourJumps,origin,4));
+        Assert.False(topology.AskInRange(fiveJumps,origin,4));
         Assert.True(topology.BidInRange(origin,MarketRules.RangeEsiFourJumps,fourJumps));
         Assert.False(topology.BidInRange(origin,MarketRules.RangeEsiFourJumps,fiveJumps));
         Assert.Equal(4,MarketRules.RangeForClient(MarketRules.RangeEsiFourJumps));

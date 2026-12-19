@@ -177,11 +177,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             if (allowed) visible.Add(row);
         }
         return visible.GroupBy(row => row.Order.TypeId).Select(group =>
-        {
-            var best=group.OrderBy(row => row.Order.Price).ThenBy(row => row.Order.IssuedMs).ThenBy(row => row.Order.Id).First();
-            var quantity=group.Aggregate(0L,(total,row) => long.MaxValue-total<row.Quantity ? long.MaxValue : total+row.Quantity);
-            return (Order:best.Order,Quantity:quantity);
-        }).ToArray();
+            group.OrderBy(row => row.Order.Price).ThenBy(row => row.Order.IssuedMs).ThenBy(row => row.Order.Id).First()).ToArray();
     }
 
     private async Task<IReadOnlyList<MarketOrder>> VisibleOrders(
@@ -224,7 +220,8 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         }
         var entries=rows.Select(row=>new KeyValuePair<PyValue,PyValue>(
             new PyInt(row.Order.TypeId),MarketWire.BestByOrderRow(row.Order,row.Quantity))).ToArray();
-        return ObjectCaching.MethodResult(new PyDict(entries),now(),sessionInfo:"stationid",sessionInfoValue:new PyLong(locationId));
+        // The client keys by stationid, which is None at every structure.
+        return ObjectCaching.MethodResult(new PyDict(entries),now(),versionCheck:"always",sessionInfo:"stationid",sessionInfoValue:new PyLong(locationId));
     }
 
     [Method("GetSystemAsks")]
@@ -240,7 +237,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         }
         var entries=rows.Select(row=>new KeyValuePair<PyValue,PyValue>(
             new PyInt(row.Order.TypeId),MarketWire.BestByOrderRow(row.Order,row.Quantity))).ToArray();
-        return ObjectCaching.MethodResult(new PyDict(entries),now(),sessionInfo:"solarsystemid2");
+        return ObjectCaching.MethodResult(new PyDict(entries),now(),versionCheck:"always",sessionInfo:"solarsystemid2");
     }
 
     [Method("GetRegionBest")]
@@ -307,12 +304,13 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         }).Distinct().ToArray();
         if(typeIds.Length==0) return new PyDict([]);
         var region=await MarketRegion(call);
-        var entries=new List<KeyValuePair<PyValue,PyValue>>(typeIds.Length);
-        foreach(var typeId in typeIds)
+        var time=now();
+        var histories=region>0 ? await store.HistoriesAsync(region,typeIds,call.Cancellation) : null;
+        var entries=typeIds.Select(typeId =>
         {
-            var pair=MarketHistoryWire.Pair(now(),await HistoryForRegion(region,typeId,call.Cancellation));
-            entries.Add(new(new PyInt(typeId),new PyList([pair.Old,pair.New])));
-        }
+            var pair=MarketHistoryWire.Pair(time,histories?[typeId] ?? []);
+            return new KeyValuePair<PyValue,PyValue>(new PyInt(typeId),new PyList([pair.Old,pair.New]));
+        }).ToArray();
         return new PyDict(entries);
     }
 
@@ -325,29 +323,32 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         var locationId=MarketLocationId(call.Session,c?.StationId ?? 0);
         var viewer=c is null ? default : new MarketLocation(locationId,c.SolarSystemId,c.ConstellationId,c.RegionId);
         var book=c is null || type<=0 ? new MarketBook([],[]) : await store.BookAsync(c.RegionId,type,now(),call.Cancellation);
-        return await CachedOrderBook(call,book,viewer,"solarsystemid2");
+        return await CachedOrderBook(call,book,viewer);
     }
 
-    private async ValueTask<PyValue> CachedOrderBook(ServiceCall call,MarketBook book,MarketLocation viewer,string sessionInfo)
+    private async ValueTask<PyValue> CachedOrderBook(ServiceCall call,MarketBook book,MarketLocation viewer)
     {
         Dictionary<long,bool> access=new();
         if (call.Session.CharacterId is { } actorId)
             book=new MarketBook(await VisibleOrders(actorId,book.Asks,call.Cancellation,access),
                 await VisibleOrders(actorId,book.Bids,call.Cancellation,access));
-        // Access can change independently of orders, including at a structure currently hidden from the viewer.
-        var checkVersion=access.Keys.Any(trading.IsStructureLocation);
-        return ObjectCaching.MethodResult(MarketWire.Orders(book,topology,viewer),
-            now(),versionCheck:checkVersion ? "always" : "run",sessionInfo:sessionInfo);
+        // The client remembers the first policy per method. Structure access can change without an order mutation.
+        var time=now();
+        return ObjectCaching.MethodResult(MarketWire.Orders(book,topology,viewer,time),
+            time,versionCheck:"always",sessionInfo:"regionid");
     }
+
+    private static readonly (string Name,int Type)[] OwnerOrderColumns =
+    [
+        ("orderID",20),("typeID",3),("charID",20),("regionID",3),("stationID",20),("range",3),("bid",3),
+        ("price",5),("volEntered",20),("volRemaining",20),("issueDate",64),("minVolume",20),("contraband",3),
+        ("duration",3),("isCorp",3),("solarSystemID",3),("escrow",5),("constellationID",3),("keyID",3),
+        ("orderState",3),("lastStateChange",64),
+    ];
+    private static readonly PyValue OwnerOrderHeader=MarketWire.RowHeader(OwnerOrderColumns);
 
     private static PyValue OwnerOrderRowset(IReadOnlyList<MarketOwnedOrder> orders,bool? corporation)
     {
-        var columns=new[]
-        {
-            "orderID","typeID","charID","regionID","stationID","range","bid","price","volEntered","volRemaining",
-            "issueDate","minVolume","contraband","duration","isCorp","solarSystemID","escrow","constellationID",
-            "keyID","orderState","lastStateChange",
-        };
         var rows=orders.Select(owned =>
         {
             var order=owned.Order;
@@ -356,7 +357,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             // Client history uses state 2 with zero remaining for a completed order.
             var state=owned.State==1 ? 2 : owned.State;
             return (PyValue)Py.Tuple(
-                new PyLong(order.Id),new PyInt(order.TypeId),new PyInt(isCorp ? 0 : owned.ActorId),
+                new PyLong(order.Id),new PyInt(order.TypeId),new PyInt(owned.ActorId),
                 new PyInt(order.Location.RegionId),new PyLong(order.Location.StationId),new PyInt(order.Range),
                 new PyInt(order.Bid ? 1 : 0),Py.Number(MarketRules.RoundIsk((double)order.Price)),
                 new PyInt(order.VolumeEntered),new PyInt(order.VolumeRemaining),
@@ -366,7 +367,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
                 state==0 ? PyNone.Instance : new PyLong(Py.FileTimeFromUnixMs(
                     owned.LastStateChangeMs>0 ? owned.LastStateChangeMs : order.IssuedMs)));
         });
-        return Py.Rowset(columns,rows);
+        return MarketWire.DbRowset(OwnerOrderHeader,OwnerOrderColumns,rows);
     }
 
     [Method("GetCharOrders")]
@@ -431,7 +432,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             if (canReadCorporationHistory)
                 corporationOrders=await trading.OwnerOrdersAsync(actor,true,true,call.Cancellation);
             var history=characterOrders.Concat(corporationOrders).Where(order=>order.State!=0).ToArray();
-            return ObjectCaching.MethodResult(OwnerOrderRowset(history,null),now(),sessionInfo:"charid");
+            return ObjectCaching.MethodResult(OwnerOrderRowset(history,null),now(),versionCheck:"always",sessionInfo:"charid");
         }
         catch(Exception e) when(e is MarketError or Eve.Corporations.CorporationError or MoneyLimitException or InsufficientFundsException) { throw Error(e); }
     }
@@ -444,7 +445,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         var locationId=MarketLocationId(call.Session,character?.StationId ?? 0);
         var viewer=character is null ? default : new MarketLocation(locationId,character.SolarSystemId,character.ConstellationId,character.RegionId);
         var book=character is null || character.RegionId<=0 ? new MarketBook([],[]) : await store.BookAsync(character.RegionId,PlexTypeId,now(),call.Cancellation);
-        return await CachedOrderBook(call,book,viewer,"regionid");
+        return await CachedOrderBook(call,book,viewer);
     }
 
     [Method("GetPlexBest")]
@@ -486,7 +487,8 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             ExpectedBrokerFee:call.Arg(8) is PyReal quote ? quote.Value : call.Arg(8) is PyInt whole ? whole.Value : null);
         try
         {
-            var receipt=await trading.PlaceAsync(request,Key(call,"buy"),call.Cancellation);
+            var receipt=await trading.PlaceAsync(request,Key(call,"buy"),call.Cancellation,
+                dockedLocationId:MarketLocationId(call.Session,0));
             if(receipt.OrderId is null && receipt.FilledQuantity == 0)
                 throw MachoErrors.ThrowUserError("CustomInfo",("info",new PyStr("No matching sell orders were available at the requested price.")));
             await Publish(receipt,request,call.Session);
@@ -558,7 +560,8 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             await expiry.SweepAsync(call.Cancellation, readTriggered: true);
             var receipt=await trading.ModifyAsync(Actor(call),Integer(call.Arg(0)),Money(call.Arg(1)),Key(call,"modify"),call.Cancellation,
                 expectedPrice:call.Arg(5) is null or PyNone ? null : Money(call.Arg(5)),
-                expectedIssuedMs:call.Arg(8) is null or PyNone ? null : FileTimeToUnixMs(call.Arg(8)));
+                expectedIssuedMs:call.Arg(8) is null or PyNone ? null : FileTimeToUnixMs(call.Arg(8)),
+                expectedVolume:call.Arg(7) is null or PyNone ? null : Integer(call.Arg(7),-1));
             await Publish(receipt);
             return PyNone.Instance;
         }

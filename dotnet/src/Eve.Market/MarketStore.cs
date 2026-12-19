@@ -354,7 +354,7 @@ public sealed partial class MarketStore
             ),
             summaries AS (
                 SELECT DISTINCT ON (type_id{locationKey}) *,
-                    LEAST(SUM(vol_remaining) OVER (PARTITION BY type_id{locationKey}),9223372036854775807)::bigint AS total_ask_quantity
+                     LEAST(SUM(vol_remaining) OVER (PARTITION BY type_id,station_id,price),9223372036854775807)::bigint AS total_ask_quantity
                 FROM scoped
                 ORDER BY type_id{locationKey},price,issued_ms,id
             )
@@ -435,12 +435,16 @@ public sealed partial class MarketStore
         return rows;
     }
 
+    private const string DailyHistoryColumns = """
+        floor(time_ms/86400000.0)::bigint,MIN(price),MAX(price),SUM(gross)/SUM(quantity),
+        SUM(quantity)::bigint,COUNT(*)::bigint
+        """;
+
     public async Task<IReadOnlyList<MarketHistory>> HistoryAsync(int region,int type,long fromUnixDay,CancellationToken token = default,long? untilUnixDay = null)
     {
         var upperBound=untilUnixDay is null ? "" : "AND time_ms < $4::bigint*86400000";
         await using var command=_source.CreateCommand($"""
-            SELECT floor(time_ms/86400000.0)::bigint,MIN(price),MAX(price),SUM(gross)/SUM(quantity),
-                   SUM(quantity)::bigint,COUNT(*)::bigint
+            SELECT {DailyHistoryColumns}
             FROM {_schema}.fills
             WHERE region_id=$1 AND type_id=$2 AND time_ms >= $3::bigint*86400000 {upperBound}
             GROUP BY 1 ORDER BY 1
@@ -452,9 +456,27 @@ public sealed partial class MarketStore
             command.Parameters.Add(new NpgsqlParameter { Value=until });
         var rows=new List<MarketHistory>();
         await using var r=await command.ExecuteReaderAsync(token);
-        while(await r.ReadAsync(token)) rows.Add(new(r.GetInt64(0),r.GetDecimal(1),r.GetDecimal(2),r.GetDecimal(3),r.GetInt64(4),r.GetInt64(5)));
+        while(await r.ReadAsync(token)) rows.Add(ReadHistory(r));
         return rows;
     }
+
+    public async Task<ILookup<int,MarketHistory>> HistoriesAsync(int region,int[] types,CancellationToken token = default)
+    {
+        await using var command=_source.CreateCommand($"""
+            SELECT {DailyHistoryColumns},type_id FROM {_schema}.fills
+            WHERE region_id=$1 AND type_id=ANY($2) AND time_ms>=0
+            GROUP BY type_id,1 ORDER BY type_id,1
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value=region });
+        command.Parameters.Add(new NpgsqlParameter { Value=types });
+        var rows=new List<(int Type,MarketHistory History)>();
+        await using var reader=await command.ExecuteReaderAsync(token);
+        while(await reader.ReadAsync(token)) rows.Add((reader.GetInt32(6),ReadHistory(reader)));
+        return rows.ToLookup(row => row.Type,row => row.History);
+    }
+
+    private static MarketHistory ReadHistory(NpgsqlDataReader r) =>
+        new(r.GetInt64(0),r.GetDecimal(1),r.GetDecimal(2),r.GetDecimal(3),r.GetInt64(4),r.GetInt64(5));
 
 
 

@@ -466,6 +466,7 @@ public sealed class MarketHostTests : IAsyncLifetime
         var askResult=await market.CallAsync(Call(buyerSession,"GetStationAsks",4));
         var askDetails=Assert.IsType<PyDict>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(askResult).Args).Items[0]);
         Assert.Equal(new PyBytes("stationid"u8.ToArray()),Field(askDetails,"sessionInfo"));
+        Assert.Equal(new PyBytes("always"u8.ToArray()),Field(askDetails,"versionCheck"));
         Assert.Equal(new PyLong(structureId),Field(askDetails,"sessionInfoValue"));
         var asks=Assert.IsType<PyDict>(Received(askResult));
         Assert.Contains(asks.Entries,entry=>entry.Key==new PyInt(Tritanium));
@@ -482,6 +483,7 @@ public sealed class MarketHostTests : IAsyncLifetime
         var secondAskResult=await market.CallAsync(Call(buyerSession,"GetStationAsks",24));
         var secondAskDetails=Assert.IsType<PyDict>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(secondAskResult).Args).Items[0]);
         Assert.Equal(new PyBytes("stationid"u8.ToArray()),Field(secondAskDetails,"sessionInfo"));
+        Assert.Equal(new PyBytes("always"u8.ToArray()),Field(secondAskDetails,"versionCheck"));
         Assert.Equal(new PyLong(secondStructureId),Field(secondAskDetails,"sessionInfoValue"));
         var secondAsks=Assert.IsType<PyDict>(Received(secondAskResult));
         Assert.DoesNotContain(secondAsks.Entries,entry=>entry.Key==new PyInt(Tritanium));

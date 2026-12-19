@@ -198,6 +198,31 @@ public class MarketHistoryTests
         Assert.All(pair.Items, rowset => Assert.Empty(Lines(rowset)));
     }
 
+    [PgFact]
+    public async Task Batched_history_keeps_types_and_days_separate_and_includes_empty_pairs()
+    {
+        await using var r = await TradeRig.Create();
+        var buyer = await r.Actor(1_000_000m);
+        var today = r.Now / Day;
+        await ThreeDaysOfTradeAsync(r, buyer);
+        await r.Book.SeedNpcAsync([new("ask-mexallon", Mexallon, false, 25, 4, -1, Here(r), r.Now)]);
+        await BuyAsync(r, buyer, Mexallon, 25, 4, today * Day + 3_600_000, "day-mexallon");
+        var (session, proxy) = await ViewerAsync(r, buyer, 409);
+
+        var request = Call(session, "GetHistoryForManyTypeIDs", 1, PyValue.PythonSet([new PyInt(Tritanium), new PyInt(Mexallon), new PyInt(35)]));
+        var result = Assert.IsType<PyDict>(Received(await proxy.GetHistoryForManyTypeIDs(request)));
+        IReadOnlyList<PyValue> Pair(int type) =>
+            Assert.IsType<PyList>(Assert.Single(result.Entries, entry => entry.Key == new PyInt(type)).Value).Items;
+
+        var tritanium = Pair(Tritanium);
+        Assert.Equal(2, Lines(tritanium[0]).Count);
+        AssertRow(Assert.Single(Lines(tritanium[1])), today, low: 30, high: 30, average: 30, volume: 1, orders: 1);
+        var mexallon = Pair(Mexallon);
+        Assert.Empty(Lines(mexallon[0]));
+        AssertRow(Assert.Single(Lines(mexallon[1])), today, low: 25, high: 25, average: 25, volume: 4, orders: 1);
+        Assert.All(Pair(35), rowset => Assert.Empty(Lines(rowset)));
+    }
+
     /// <summary>A character at the given station (the rig's own actor helper puts every character at its station).</summary>
     private static async Task<long> ActorAtAsync(TradeRig rig, Station station, string name)
     {

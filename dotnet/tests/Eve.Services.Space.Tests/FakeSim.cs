@@ -774,7 +774,8 @@ internal sealed class FakeSim : ISimulation
 
     public void Command(ulong sessionId, byte code, params double[] args) => Heard.Enqueue(new SimCommand(sessionId, code, args));
 
-    public void ShipChanged(ulong sessionId, SimShip ship) => Heard.Enqueue(new SimShipChanged(sessionId, ship));
+    public void ShipChanged(ulong sessionId, SimShip ship, double? chargeGJ = null, IReadOnlyList<SimNpcWeapon>? droneWeapons = null) =>
+        Heard.Enqueue(new SimShipChanged(sessionId, ship, chargeGJ, droneWeapons));
 
     public void CrimewatchFlagActive(ulong sessionId, bool isCriminal, long expiresAtUnixMs) =>
         Heard.Enqueue(new SimCrimewatchFlagActive(sessionId, isCriminal, expiresAtUnixMs));

@@ -27,8 +27,8 @@ pub const HULL_DAMAGE: i32 = 3;
 /// The kinds of damage, in the order a vector of damage is written: em, thermal, kinetic, explosive.
 pub type Damage = [f64; 4];
 
-/// A shield within this many points of full is full (the reference settles it so).
-const FULL_SNAP_POINTS: f64 = 1.0;
+/// Stop periodic notifications near full without restoring the missing hit points.
+const SAMPLE_TOLERANCE_HP: f64 = 1.0;
 
 /// What a station's or an unhurtable thing's damage state says the shield's recharge is.
 pub const UNHURTABLE_TAU_MS: f64 = 110_000.0;
@@ -211,8 +211,7 @@ impl Health {
         &self.vitals
     }
 
-    /// The shield's fraction at `now`: it recharges along `C1/Cmax = (1 + (sqrt(C0/Cmax) - 1) * e^(-5 dt / T))²`, and is
-    /// full within a point of it.
+    /// The shield's fraction at `now`, following the same curve as the capacitor.
     pub fn shield_ratio_at(&self, now: i64) -> f64 {
         let capacity = self.vitals.shield_capacity;
         let start = self.condition.shield_charge;
@@ -223,9 +222,7 @@ impl Health {
         if seconds <= 0.0 || self.recharge_s <= 0.0 {
             return start;
         }
-        let root = 1.0 + (start.sqrt() - 1.0) * (-5.0 * seconds / self.recharge_s).exp();
-        let ratio = (root * root).clamp(0.0, 1.0);
-        if ratio >= 1.0 || capacity * (1.0 - ratio) <= FULL_SNAP_POINTS { 1.0 } else { ratio }
+        crate::modules::recharged(start, 1.0, self.recharge_s, seconds)
     }
 
     /// What it has taken at `now`, with the shield as it has recharged to.
@@ -551,7 +548,7 @@ impl Health {
     pub(crate) fn shield_told(&self, at: i64) -> Option<(f64, f64)> {
         let capacity = self.vitals.shield_capacity;
         let before = at - crate::modules::TICK;
-        if capacity <= 0.0 || self.shield_ratio_at(before) >= 1.0 {
+        if self.shield_sampling_done(before) {
             return None;
         }
         let (new, old) =
@@ -559,9 +556,8 @@ impl Health {
         (new != old).then_some((new, old))
     }
 
-    /// Whether the shield is full at `at`.
-    pub(crate) fn shield_full_at(&self, at: i64) -> bool {
-        self.vitals.shield_capacity <= 0.0 || self.shield_ratio_at(at) >= 1.0
+    fn shield_sampling_done(&self, at: i64) -> bool {
+        self.vitals.shield_capacity * (1.0 - self.shield_ratio_at(at)) <= SAMPLE_TOLERANCE_HP
     }
 }
 

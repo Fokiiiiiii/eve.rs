@@ -180,12 +180,15 @@ fn an_empty_shield_recharges_from_the_zero_fraction_sent_to_the_client() {
 }
 
 #[test]
-fn a_shield_within_a_point_of_full_is_full() {
-    let mut health = health();
-    health.apply(0, [0.0, 10.0, 0.0, 0.0]);
-    // it is a long time later: the curve has all but reached the top
-    assert_eq!(health.shield_ratio_at(3_000 * SECOND), 1.0);
-    assert!(health.shield_ratio_at(10 * SECOND) < 1.0);
+fn a_sub_point_shield_deficit_still_counts_when_absorbing_damage() {
+    let mut health = Health::new(
+        Vitals { shield_capacity: 450.0, ..frigate() },
+        625_000.0,
+        Condition { shield_charge: 449.0 / 450.0, ..Condition::FULL },
+        0,
+    );
+    let hit = health.apply(SECOND, [0.0, 600.0, 0.0, 0.0]).unwrap();
+    assert!((hit.taken.shield - 449.00796).abs() < 0.00001);
 }
 
 #[test]
@@ -478,16 +481,17 @@ fn the_shield_is_told_a_tick_after_a_hit_and_then_every_half_second_while_it_rec
 }
 
 #[test]
-fn the_stream_stops_when_the_shield_is_full() {
+fn the_stream_stops_while_the_shield_keeps_recharging() {
     let (mut scene, t) = crowd();
     scene.damage(ship_of(&spec()), [0.0, 5.0, 0.0, 0.0], t);
-    // a long time on: the shield is back and nothing more is told
+    // A long time on, the remaining deficit is below the notification threshold.
     let (_, t2) = poll_until(&mut scene, t, 1.0);
     let (out, t3) = poll_until(&mut scene, t2, 1_000.0);
     assert!(!attribute_lists(&out, A).is_empty());
     let (later, _) = poll_until(&mut scene, t3, 5.0);
     assert!(attribute_lists(&later, A).is_empty(), "{later:?}");
-    assert_eq!(scene.pilots[&A].ship.health.state_at(t3).shield, 1.0);
+    let health = &scene.pilots[&A].ship.health;
+    assert!(health.shield_ratio_at(t3) < health.shield_ratio_at(t3 + 5 * SECOND));
     // and the ship is no longer looked at for a stream that has ended
     assert_eq!(scene.pilots[&A].ship.health.next_sample, None);
 }

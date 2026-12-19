@@ -397,7 +397,7 @@ public static class SimCommands
 public sealed record SimCommand(ulong SessionId, byte Code, IReadOnlyList<double> Args) : SimMessage;
 
 /// <summary>New numbers for a ship in space.</summary>
-public sealed record SimShipChanged(ulong SessionId, SimShip Ship) : SimMessage;
+public sealed record SimShipChanged(ulong SessionId, SimShip Ship, double? ChargeGJ = null, IReadOnlyList<SimNpcWeapon>? DroneWeapons = null) : SimMessage;
 public sealed record SimCrimewatchFlagActive(ulong SessionId, bool IsCriminal, long ExpiresAtUnixMs) : SimMessage;
 public sealed record SimEmpireSentryOffense(ulong SessionId) : SimMessage;
 
@@ -573,7 +573,8 @@ public sealed record SimBuffState(ulong SessionId, long ShipId, IReadOnlyList<Si
 /// A refresh of a running effect (protocol 38, FP-C4b and FP-C5): an overheat, or a tracking computer that starts, stops or overheats, changes the cycle, what a
 /// cycle costs the capacitor, the turret's numbers and the attributes the client is told. The simulation applies it at the start of the next cycle; nothing is answered.
 /// </summary>
-public sealed record SimUpdateEffect(ulong SessionId, long ModuleId, double DurationMs, double CapacitorNeed, SimTurret? Turret, IReadOnlyList<SimChange> Changes) : SimMessage;
+public sealed record SimUpdateEffect(ulong SessionId, long ModuleId, double DurationMs, double CapacitorNeed, SimTurret? Turret,
+    IReadOnlyList<SimChange> Changes, SimAction? Action = null, double FallbackCapacitorNeed = 0) : SimMessage;
 
 /// <summary>The answer to <see cref="SimAdjustCharge"/>: whether the gun runs (when it does not, the host has its rounds and nothing was changed), the rounds it had and the rounds it has.</summary>
 public sealed record SimChargeAdjusted(ulong RequestId, bool Running, long Before, long After, int ChargeTypeId = 0, SimCrystalWear? RemovedWear = null) : SimMessage;

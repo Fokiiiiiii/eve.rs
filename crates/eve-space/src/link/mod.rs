@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 119;
+pub const PROTOCOL_VERSION: u16 = 120;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
@@ -1309,6 +1309,8 @@ pub enum Message {
     ShipSpec {
         session_id: u64,
         ship: Box<ShipSpec>,
+        charge_gj: Option<f64>,
+        drone_weapons: Vec<NpcWeapon>,
     },
     HeatProfile {
         session_id: u64,
@@ -1875,6 +1877,8 @@ pub enum Message {
         duration_ms: f64,
         capacitor_need: f64,
         turret: Option<Box<Turret>>,
+        action: Option<Box<Action>>,
+        fallback_capacitor_need: f64,
         /// The attributes the client is told at the change (its item is the module).
         changes: Vec<Change>,
     },

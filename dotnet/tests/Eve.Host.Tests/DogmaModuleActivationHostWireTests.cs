@@ -363,6 +363,7 @@ public partial class HostServerTests
         public ModuleResult? OfflineAnswer { get; set; } = ModuleResult.Done;
         public List<long> OfflineRequests { get; } = [];
         public List<string> Refreshes { get; } = [];
+        public double? LastChargeGJ { get; private set; }
         public Action<ClientSession>? OnRefresh { get; set; }
 
         public Task<ModuleResult?> ActivateAsync(ClientSession session, long moduleId, string effectName, long targetId, int repeat, CancellationToken cancellationToken, IReadOnlyList<double>? aim = null, IReadOnlyList<double>? aimEnd = null)
@@ -392,9 +393,10 @@ public partial class HostServerTests
         public Task<ModuleResult?> OverloadRackAsync(ClientSession session, long moduleId, bool active, CancellationToken cancellationToken) =>
             Task.FromResult<ModuleResult?>(ModuleResult.Done);
 
-        public Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken)
+        public Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken, double? chargeGJ = null)
         {
             Refreshes.Add("refresh");
+            LastChargeGJ = chargeGJ;
             OnRefresh?.Invoke(session);
             return Task.CompletedTask;
         }

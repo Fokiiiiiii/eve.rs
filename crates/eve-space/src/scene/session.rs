@@ -584,7 +584,18 @@ impl Scene {
     }
 
     /// The numbers of a ship in space changed (a skill finished, a module went on): the client is told the ones that differ.
-    pub fn respec(&mut self, session: SessionId, mut spec: ShipSpec, now: i64) -> Vec<Out> {
+    pub fn respec(&mut self, session: SessionId, spec: ShipSpec, now: i64) -> Vec<Out> {
+        self.refresh_ship(session, spec, None, Vec::new(), now)
+    }
+
+    pub(crate) fn refresh_ship(
+        &mut self,
+        session: SessionId,
+        mut spec: ShipSpec,
+        charge_gj: Option<f64>,
+        drone_weapons: Vec<crate::ship::NpcWeapon>,
+        now: i64,
+    ) -> Vec<Out> {
         if !self.pilots.contains_key(&session) {
             let Some(structure_id) = self.controlled_structure_id(session).filter(|id| *id == spec.ship_id)
             else {
@@ -649,7 +660,13 @@ impl Scene {
             now.old_stance = before.stance;
         }
         let new = &pilot.ship.spec;
-        if new.capacitor_capacity != old.capacitor_capacity
+        // A normal refit preserves live charge. Only a committed online payment replaces it.
+        if let Some(charge) = charge_gj.filter(|_| new.ship_id == old.ship_id) {
+            let capacity = new.capacitor_capacity;
+            let ratio = if capacity > 0.0 { charge / capacity } else { 0.0 };
+            pilot.modules.capacitor =
+                Some(crate::modules::Capacitor::filled(capacity, new.capacitor_recharge_s, ratio, now));
+        } else if new.capacitor_capacity != old.capacitor_capacity
             || new.capacitor_recharge_s != old.capacitor_recharge_s
         {
             pilot.modules.respec_capacitor(new.capacitor_capacity, new.capacitor_recharge_s, now);
@@ -701,6 +718,19 @@ impl Scene {
             actions.push(payload::action(stamp, "SetMaxSpeed", [ship_id, real(new.max_velocity)]));
         }
         let mut told: Vec<Out> = Self::health_told(session, owner, ship, now, &changes).into_iter().collect();
+        for weapon in drone_weapons {
+            // Hull weapons use the drone item ID. Preserve the AI task and its next shot time.
+            if let Some(drone) = self.session_of(weapon.module_id)
+                && self.controller_of_drone(drone) == Some(session)
+                && let Some(current) = self
+                    .pilots
+                    .get_mut(&drone)
+                    .and_then(|pilot| pilot.ship.npc.as_mut())
+                    .and_then(|npc| npc.combat.weapons.first_mut())
+            {
+                *current = weapon;
+            }
+        }
         if !actions.is_empty() {
             told.extend(self.tell_all(session, actions));
         }

@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 119
+PROTOCOL_VERSION = 120
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -694,7 +694,10 @@ def build(m):
         return frame(k, u64(m["sessionId"]) + bytes([m["command"], len(m["args"])])
                      + b"".join(struct.pack("<d", a) for a in m["args"]))
     if k == "ShipSpec":
-        return frame(k, u64(m["sessionId"]) + ship(m["ship"]))
+        weapons = m.get("droneWeapons", [])
+        charge = struct.pack("<Bd", 1, m["chargeGJ"]) if "chargeGJ" in m else bytes([0])
+        return frame(k, u64(m["sessionId"]) + ship(m["ship"]) + charge
+                     + struct.pack("<I", len(weapons)) + b"".join(map(weapon, weapons)))
     if k == "Notify":
         return frame(k, u64(m["sessionId"]) + s(m["notification"]) + s(m["idType"]) + b(bytes.fromhex(m["args"])))
     if k == "Docked":
@@ -739,7 +742,9 @@ def build(m):
     if k == "UpdateEffect":
         t = m.get("turret")
         return frame(k, u64(m["sessionId"]) + i64(m["moduleId"]) + struct.pack("<2d", m["durationMs"], m["capacitorNeed"])
-                     + (bytes([0]) if not t else bytes([1]) + turret(t)) + changes(m["changes"]))
+                     + (bytes([0]) if not t else bytes([1]) + turret(t)) + changes(m["changes"])
+                     + (bytes([1]) + action(m["action"]) if "action" in m else bytes([0]))
+                     + struct.pack("<d", m.get("fallbackCapacitorNeed", 0.0)))
     if k == "AdjustCharge":
         add = m["op"] == "add"
         return frame(k, u64(m["requestId"]) + u64(m["sessionId"]) + i64(m["moduleId"]) + struct.pack("<i", m["chargeType"])
@@ -2042,6 +2047,14 @@ valid += [
      "moduleId": "9988400002719", "chargeType": 23071, "op": "add", "capacity": "1", "available": "1",
      "crystalWear": {"volatilityChance": 1.0, "volatilityDamage": 0.00025, "hitPoints": 1.0, "damage": 0.375}},
 ]
+
+valid.extend([
+    {"name": "online payment and a refreshed drone weapon", "kind": "ShipSpec", "sessionId": "1790646377000015",
+     "ship": IBIS, "chargeGJ": 49.335, "droneWeapons": [next(c for c in valid if c["name"] == "launch of a drone")["weapon"]]},
+    {"name": "refreshed shield booster", "kind": "UpdateEffect", "sessionId": "1790646377000015",
+     "moduleId": "9988400002721", "durationMs": 1700.0, "capacitorNeed": 7.0, "changes": [],
+     "action": {"kind": "repair", "layer": "shield", "when": "start", "amount": 28.6}},
+])
 
 for case in valid:
     case["hex"] = build(case).hex()

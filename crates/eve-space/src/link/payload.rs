@@ -934,9 +934,17 @@ impl Message {
                     out.extend_from_slice(&arg.to_le_bytes());
                 }
             }
-            Self::ShipSpec { session_id, ship } => {
+            Self::ShipSpec { session_id, ship, charge_gj, drone_weapons } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 put_ship(&mut out, ship);
+                out.push(u8::from(charge_gj.is_some()));
+                if let Some(charge) = charge_gj {
+                    out.extend_from_slice(&charge.to_le_bytes());
+                }
+                out.extend_from_slice(&(drone_weapons.len() as u32).to_le_bytes());
+                for weapon in drone_weapons {
+                    put_weapon(&mut out, weapon);
+                }
             }
             Self::HeatProfile { session_id, profile } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
@@ -1576,7 +1584,16 @@ impl Message {
                     out.extend_from_slice(&entry.remaining_ms.to_le_bytes());
                 }
             }
-            Self::UpdateEffect { session_id, module_id, duration_ms, capacitor_need, turret, changes } => {
+            Self::UpdateEffect {
+                session_id,
+                module_id,
+                duration_ms,
+                capacitor_need,
+                turret,
+                changes,
+                action,
+                fallback_capacitor_need,
+            } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&module_id.to_le_bytes());
                 out.extend_from_slice(&duration_ms.to_le_bytes());
@@ -1589,6 +1606,11 @@ impl Message {
                     None => out.push(0),
                 }
                 put_changes(&mut out, changes);
+                out.push(u8::from(action.is_some()));
+                if let Some(action) = action {
+                    put_action(&mut out, action);
+                }
+                out.extend_from_slice(&fallback_capacitor_need.to_le_bytes());
             }
             Self::ChargeAdjusted { request_id, running, before, after, charge_type, removed_wear } => {
                 out.extend_from_slice(&request_id.to_le_bytes());

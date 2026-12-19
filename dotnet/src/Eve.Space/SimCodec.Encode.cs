@@ -1341,6 +1341,11 @@ private static void WriteStructureDamageCorrelation(
                 w.U8(Kind.ShipChanged);
                 w.U64(m.SessionId);
                 WriteShip(w, m.Ship);
+                w.U8(m.ChargeGJ.HasValue ? (byte)1 : (byte)0);
+                if (m.ChargeGJ is { } chargeGJ) w.F64(chargeGJ);
+                w.U32((uint)(m.DroneWeapons?.Count ?? 0));
+                if (m.DroneWeapons is { } weapons)
+                    foreach (var droneWeapon in weapons) WriteWeapon(w, droneWeapon);
                 break;
                     case SimCrimewatchFlagActive m:
                         w.U8(Kind.CrimewatchFlagActive);
@@ -1530,6 +1535,9 @@ private static void WriteStructureDamageCorrelation(
                     w.U8(0);
                 }
                 WriteChanges(w, m.Changes);
+                w.U8(m.Action is null ? (byte)0 : (byte)1);
+                if (m.Action is { } updatedAction) WriteAction(w, updatedAction);
+                w.F64(m.FallbackCapacitorNeed);
                 break;
             case SimAdjustCharge m:
                 w.U8(Kind.AdjustCharge);

@@ -164,12 +164,14 @@ public partial class HostServerTests
             });
             var capacitorChange = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(capacitorAttribute).Items[0]);
             Assert.Equal(capacity * 0.33, CapacitorNumber(capacitorChange.Items[5]), 6);
+            Assert.Equal(CapacitorNumber(capacitorChange.Items[5]), space.LastChargeGJ);
             Assert.Equal(capacity * 0.95, CapacitorNumber(capacitorChange.Items[6]), 6);
             Assert.Equal(ItemState.Online, (await moduleStates.StatesAsync([moduleId]))[moduleId]);
             Assert.Equal(ShipCondition.Full with { Charge = 0.33 }, await moduleStates.ShipConditionAsync(shipId));
 
             liveHealth.Current = new SpaceCondition(0, 0.33, 1, 0);
             var repeated = await SwitchAsync(5, "SetModuleOnline");
+            Assert.Null(space.LastChargeGJ);
             Assert.Equal(MachoMessage.CallRsp, repeated.Reply.Type);
             Assert.Equal(["OnMultiEvent", "OnOnlineCapacitorRefresh"], repeated.Notifications.Select(packet => packet.Dest.BroadcastId));
             Assert.DoesNotContain(CapacitorNotificationArguments(repeated.Notifications[0]).Items[0] is PyList rows
@@ -191,6 +193,7 @@ public partial class HostServerTests
             liveHealth.Current = new SpaceCondition(0, 0.95, 1, 0);
             var capacityBeforeBattery = (await ships.LoadShipAsync(characterId, shipId))!.World.Get(shipId, 482);
             var batteryOnline = await SwitchAsync(7, "SetModuleOnline", capacitorBatteryId);
+            Assert.Equal(capacityBeforeBattery * 0.33, Assert.IsType<double>(space.LastChargeGJ), 6);
             Assert.Equal(MachoMessage.CallRsp, batteryOnline.Reply.Type);
             Assert.Equal(["OnMultiEvent", "OnOnlineCapacitorRefresh"], batteryOnline.Notifications.Select(packet => packet.Dest.BroadcastId));
             var batteryRows = Assert.IsType<PyList>(CapacitorNotificationArguments(batteryOnline.Notifications[0]).Items[0]);

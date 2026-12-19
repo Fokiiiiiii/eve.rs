@@ -25,7 +25,7 @@ public sealed partial class SpaceSessions
     /// </summary>
     private sealed record RunningModule(
         string EffectName, long TargetId, int Repeat, IReadOnlyList<double>? Aim, IReadOnlyList<double>? AimEnd, byte[] Key, bool Reloads, long PerCycle, int ChargeTypeId,
-        Guid Generation, bool SettlesMining)
+        Guid Generation, bool Stopping = false)
     {
         // Shared by refreshes of this activation; reloads update it on the ordered charge lane.
         public sealed class LoadedCrystal(long itemId) { public long ItemId { get; set; } = itemId; }
@@ -39,19 +39,17 @@ public sealed partial class SpaceSessions
                 effectName, targetId, repeat, aim, aimEnd, SimCodec.Encode(UpdateOf(0, effect.ModuleId, effect)),
                 turretCharge?.Reloads == true,
                 turretCharge?.PerCycle ?? actionCharge?.ChargePerCycle ?? 0,
-                turretCharge?.TypeId ?? actionCharge?.ChargeTypeId ?? 0, Guid.NewGuid(),
-                effect.Action is SimAction.Mining);
+                turretCharge?.TypeId ?? actionCharge?.ChargeTypeId ?? 0, Guid.NewGuid());
         }
     }
 
     /// <summary>The refresh of a running effect: the numbers the simulation applies at its next cycle. The rounds are the simulation's (it spends them), so none is sent.</summary>
     private static SimUpdateEffect UpdateOf(ulong sessionId, long moduleId, SimEffect effect) =>
-        new(sessionId, moduleId, effect.DurationMs, effect.CapacitorNeed, effect.Turret is { } turret ? turret with { Charge = turret.Charge is { } charge ? charge with { Rounds = 0 } : null } : null, effect.OnChanges);
+        new(sessionId, moduleId, effect.DurationMs, effect.CapacitorNeed,
+            effect.Turret is { } turret ? turret with { Charge = turret.Charge is { } charge ? charge with { Rounds = 0 } : null } : null,
+            effect.OnChanges, effect.Action is SimAction.Charged charged ? charged with { Charges = 0 } : effect.Action,
+            effect.FallbackCapacitorNeed);
 
-    /// <summary>
-    /// Rebuilds each effect the pilot's modules run from the ship as it flies, and sends the simulation the ones whose numbers changed. Nothing is sent for an effect that
-    /// is unchanged (so a refresh that changes nothing is silent).
-    /// </summary>
     /// <summary>
     /// Stops the modules of a pilot's ship that its buffs block (activationBlocked, 1349: the disallowed weapons of a fleet grant): each running one is deactivated as
     /// its pilot asked, and the simulation ends it at the end of its cycle (track C6).
@@ -82,23 +80,24 @@ public sealed partial class SpaceSessions
             return;
         }
         var sessionId = (ulong)session.SessionId;
-        await SendShipAsync(sessionId, pilot, null, cancellationToken);
-        if (await ModuleShipAsync(pilot, cancellationToken) is { } snapshot)
-        {
-            TellBuffedDogmaAttributes(session, snapshot);
-        }
-        await RefreshRunningAsync(pilot, sessionId, cancellationToken);
+        await RefreshDogmaAsync(sessionId, pilot, cancellationToken, RefreshKind.Buffs);
     }
 
     /// <summary>The dogma cache is updated with the ship and module values that the buff changed.</summary>
-    private void TellBuffedDogmaAttributes(ClientSession session, ShipSnapshot snapshot)
+    private void TellBuffedDogmaAttributes(ClientSession session, ShipSnapshot snapshot, SimShip ship)
     {
         var info = new Eve.Services.Dogma.DogmaInfo(_statics);
         var fileTime = Py.FileTimeFromUnixMs(_nowUnixMs());
         var changes = info.ShipAttributes(snapshot)
             .Where(attribute => attribute.Key != Eve.Services.Dogma.DogmaInfo.Quantity)
             .Select(attribute => Eve.Services.Ships.ShipNotifications.AttributeChange(
-                snapshot.Character.Id, snapshot.Ship.Id, attribute.Key, fileTime, null, attribute.Value))
+                snapshot.Character.Id, snapshot.Ship.Id, attribute.Key, fileTime, null, attribute.Key switch
+                {
+                    Effects.ModuleAttributes.Mass => ship.Mass,
+                    Effects.ModuleAttributes.MaxVelocity => ship.MaxVelocity,
+                    Effects.ModuleAttributes.SignatureRadius => ship.SignatureRadius,
+                    _ => attribute.Value,
+                }))
             .Concat(snapshot.Fitted.SelectMany(module => info.ModuleAttributes(snapshot, module.Id)
                 .Where(attribute => attribute.Key != Eve.Services.Dogma.DogmaInfo.Quantity)
                 .Select(attribute => Eve.Services.Ships.ShipNotifications.AttributeChange(
@@ -110,21 +109,19 @@ public sealed partial class SpaceSessions
         }
     }
 
-    private async Task RefreshRunningAsync(Pilot pilot, ulong sessionId, CancellationToken cancellationToken)
+    private async Task RefreshRunningAsync(Pilot pilot, ulong sessionId, ShipSnapshot snapshot, CancellationToken cancellationToken)
     {
-        if (pilot.RunningModules.IsEmpty || !_sim.IsConnected || await ModuleShipAsync(pilot, cancellationToken) is not { } snapshot)
-        {
-            return;
-        }
+        if (pilot.RunningModules.IsEmpty) return;
         foreach (var (moduleId, running) in pilot.RunningModules.ToArray())
         {
+            if (running.Stopping) continue;
             var made = ModulePackages.Of(snapshot, _statics, moduleId, running.EffectName, running.TargetId, running.Repeat, running.Aim, running.AimEnd, AutoReloadsOf(pilot));
             if (made.Effect is not { } effect)
             {
                 continue;
             }
             var update = UpdateOf(sessionId, moduleId, effect);
-            var key = SimCodec.Encode(UpdateOf(0, moduleId, effect));
+            var key = SimCodec.Encode(update with { SessionId = 0 });
             if (key.AsSpan().SequenceEqual(running.Key))
             {
                 continue;
@@ -138,8 +135,16 @@ public sealed partial class SpaceSessions
                 PerCycle = turretCharge?.PerCycle ?? actionCharge?.ChargePerCycle ?? 0,
                 ChargeTypeId = turretCharge?.TypeId ?? actionCharge?.ChargeTypeId ?? 0
             };
-            if (pilot.RunningModules.TryUpdate(moduleId, refreshed, running))
+            if (!pilot.RunningModules.TryUpdate(moduleId, refreshed, running)) continue;
+            try
+            {
                 await _sim.UpdateEffectAsync(update, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                pilot.RunningModules.TryUpdate(moduleId, running, refreshed);
+                throw;
+            }
         }
     }
 }

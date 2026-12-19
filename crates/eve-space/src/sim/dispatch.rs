@@ -1549,7 +1549,16 @@ impl Sim {
                     }],
                 }
             }
-            Message::UpdateEffect { session_id, module_id, duration_ms, capacitor_need, turret, changes } => {
+            Message::UpdateEffect {
+                session_id,
+                module_id,
+                duration_ms,
+                capacitor_need,
+                turret,
+                changes,
+                action,
+                fallback_capacitor_need,
+            } => {
                 match self.scene_of(session_id) {
                     Some(scene) => scene.update_effect(
                         session_id,
@@ -1558,6 +1567,8 @@ impl Sim {
                             duration_ms,
                             capacitor_need,
                             turret: turret.map(|t| *t),
+                            action,
+                            fallback_capacitor_need,
                             changes,
                         },
                     ),
@@ -1570,9 +1581,10 @@ impl Sim {
                 // a session that is not in space has no ship whose buffs to tell
                 None => Vec::new(),
             },
-            Message::ShipSpec { session_id, ship } => {
-                self.scene_of(session_id).map(|s| s.respec(session_id, *ship, now)).unwrap_or_default()
-            }
+            Message::ShipSpec { session_id, ship, charge_gj, drone_weapons } => self
+                .scene_of(session_id)
+                .map(|s| s.refresh_ship(session_id, *ship, charge_gj, drone_weapons, now))
+                .unwrap_or_default(),
             _ => unreachable!("handle sends only the fitting messages here"),
         };
         self.forget_the_destroyed(&outs);

@@ -20,6 +20,7 @@ public class ShipModeEventTests
         Assert.True(started!.Ok, started.Reason);
         var stopped = await rig.Space.DeactivateAsync(flying.Session, flying.Module, SiegeEffect, CancellationToken.None);
         Assert.True(stopped!.Ok, stopped.Reason);
+        rig.Sim.Say(new Eve.Space.SimModuleEnded((ulong)flying.Session.SessionId, flying.Module, Eve.Space.SimModuleEndReasons.Done));
 
         // the subscriber is delivered by pumping the bus; the announcements are made off the calling thread, so the bus is pumped until they arrive
         for (var attempt = 0; attempt < 100 && Topics(rig).Count < 4; attempt++)

@@ -1602,6 +1602,38 @@ fn action_names(out: &[Out], session: SessionId) -> Vec<String> {
 }
 
 #[test]
+fn a_launcher_refresh_preserves_the_current_missile_and_the_rounds_left() {
+    let (mut scene, npc, now) = duel();
+    let mut turret = launcher(100.0, 30_000.0, 56.0);
+    turret.charge =
+        Some(Charge { type_id: 266, flag: 28, rounds: 4, per_cycle: 1, reloads: false, crystal_wear: None });
+    let mut effect = missile_effect(spec().ship_id, turret.clone());
+    effect.repeat = 4;
+    assert_eq!(rounds_left(&scene.activate(npc, effect, now)), [3]);
+    let first = scene.missiles().next().unwrap().id;
+    turret.charge.as_mut().unwrap().rounds = 0;
+    turret.raw_damage[2] = 30.0;
+    scene.update_effect(
+        npc,
+        NPC_SHIP,
+        crate::modules::PendingUpdate {
+            duration_ms: 4_000.0,
+            capacitor_need: 0.0,
+            fallback_capacitor_need: 0.0,
+            turret: Some(turret),
+            action: None,
+            changes: vec![],
+        },
+    );
+    assert!(rounds_left(&scene.poll(now + 2 * SECOND)).is_empty());
+    assert_eq!(rounds_left(&scene.poll(now + 5 * SECOND / 2)), [2]);
+    assert_eq!(scene.missiles().find(|m| m.id == first).unwrap().raw_damage[2], 38.115);
+    assert_eq!(scene.missiles().find(|m| m.id != first).unwrap().raw_damage[2], 30.0);
+    assert!(rounds_left(&scene.poll(now + 6 * SECOND)).is_empty());
+    assert_eq!(rounds_left(&scene.poll(now + 13 * SECOND / 2)), [1]);
+}
+
+#[test]
 fn a_launcher_makes_a_missile_of_its_own_that_the_client_is_given_as_a_ball_and_that_is_no_ship() {
     let (mut scene, npc, now) = duel();
     let started = scene.activate(npc, missile_effect(spec().ship_id, launcher(2_250.0, 2_000.0, 56.0)), now);
@@ -2550,6 +2582,8 @@ fn a_refresh_of_a_running_effect_takes_effect_at_the_start_of_its_next_cycle() {
         duration_ms: 4_000.0,
         capacitor_need: 0.0,
         turret: Some(refreshed),
+        action: None,
+        fallback_capacitor_need: 0.0,
         changes: vec![Change { item_id: NPC_SHIP, attribute_id: 51, value: 4_000.0 }],
     };
     assert!(scene.update_effect(npc, NPC_SHIP, update.clone()).is_empty());

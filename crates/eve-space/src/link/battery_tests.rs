@@ -105,10 +105,18 @@ fn ship_frames_refuse_a_radius_or_range_that_is_not_finite_or_is_negative() {
         crate::ship::ShipSpec { max_target_range: -5.0, ..good.clone() },
         crate::ship::ShipSpec { scan_resolution: f64::NAN, ..good.clone() },
     ] {
-        let frame = Message::ShipSpec { session_id: 7, ship: Box::new(corrupt.clone()) }.encode();
+        let frame = Message::ShipSpec {
+            charge_gj: None,
+            drone_weapons: vec![],
+            session_id: 7,
+            ship: Box::new(corrupt.clone()),
+        }
+        .encode();
         assert!(Message::decode(&frame[4..]).is_err(), "a ship with {corrupt:?} was decoded");
     }
-    let frame = Message::ShipSpec { session_id: 7, ship: Box::new(good) }.encode();
+    let frame =
+        Message::ShipSpec { charge_gj: None, drone_weapons: vec![], session_id: 7, ship: Box::new(good) }
+            .encode();
     assert!(Message::decode(&frame[4..]).is_ok(), "a valid ship is refused");
 }
 

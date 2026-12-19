@@ -109,9 +109,11 @@ not exist is the scene: which balls a system has, who is where, how commands cha
 - **A library called through FFI**: fastest, but couples lifetimes and memory (ADR 0002 rejected the same for
   the front).
 
-## Current SimLink kinds (protocol 119)
+## Current SimLink kinds (protocol 120)
 
-The current protocol version is 119 (`ProtocolVersion` in `dotnet/src/Eve.Space/SimCodec.cs` and `PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). A structure placement ends with the jump bridge destination solar system (i32, zero when unlinked or not a jump bridge). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
+The current protocol version is 120 (`ProtocolVersion` in `dotnet/src/Eve.Space/SimCodec.cs` and `PROTOCOL_VERSION` in `crates/eve-space/src/link/mod.rs`; `Hello` and `HelloAck` carry it). A structure placement ends with the jump bridge destination solar system (i32, zero when unlinked or not a jump bridge). The kind codes are in `crates/eve-space/src/link/kind.rs`, and `oracle/fixtures/simlink/messages.json` holds frames for the kinds below.
+
+Protocol 120 extends only the ship refresh (kind 8) with an optional absolute capacitor charge in GJ (u8 presence then f64) and a u32 count of drone hull weapons keyed by drone item ID. Only an online payment replaces live charge. Ordinary refreshes preserve simulation charge and drone shot timers. `UpdateEffect` (kind 61) appends an optional action (u8 presence then the activation action) and f64 fallback capacitor cost. The simulation applies them together with duration, cost and weapon at the next cycle, retaining its round count.
 
 Protocol 117 appends an `i64` loot fleet ID to `PlaceWreck`, including placements embedded in `EnsureAbyssalLootContainer`. Zero means the wreck has no fleet loot rights.
 

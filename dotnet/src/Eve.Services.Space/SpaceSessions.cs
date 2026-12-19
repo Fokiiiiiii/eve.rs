@@ -104,7 +104,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public Action? CancelExpiry { get; set; }
 
         /// <summary>
-        /// The modules of the ship that the simulation has accepted an activation for, and not yet a stop: their state is Active in dogma, so the
+        /// The modules whose cycles have not ended, including those stopping at the next boundary. Their state is Active in dogma, so the
         /// numbers the ship is told (its resonances, the hardeners) are those of the effects that run. A new pilot (undock, eject, boarding) starts with none.
         /// </summary>
         public ConcurrentDictionary<long, ItemState> ActiveModules { get; } = new();
@@ -113,6 +113,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public ConcurrentDictionary<long, RunningModule> RunningModules { get; } = new();
         public ConcurrentDictionary<(long ModuleId, int EffectId), ActiveModuleEffect> EffectCycles { get; } = new();
         public object ModuleLifecycleSync { get; } = new();
+        public SemaphoreSlim DogmaRefresh { get; } = new(1, 1);
 
         /// <summary>The module repairs under way (nanite paste): what each began with. Ended by a stop, or by the pilot leaving the ship (<see cref="CancelRepairsAsync"/>).</summary>
         public ConcurrentDictionary<long, ModuleRepairRecord> Repairs { get; } = new();
@@ -1583,8 +1584,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     if (moduleRemoved)
                     {
                         Eve.Services.Space.Effects.ProjectedEffect.MutadaptiveSpool.Reset(ended.ModuleId);
-                        Background(() => SendShipAsync(ended.SessionId, endedPilot, null, CancellationToken.None));
-                        Background(() => RefreshRunningAsync(endedPilot, ended.SessionId, CancellationToken.None));
+                        Background(() => RefreshDogmaAsync(ended.SessionId, endedPilot, CancellationToken.None, endedModule: ended.ModuleId));
                     }
                     break;
                 case SimRefused { Command: SimCommands.Stop, Reason: "IN_WARP" } inWarp when _pilots.TryGetValue(inWarp.SessionId, out var warping):

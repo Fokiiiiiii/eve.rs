@@ -31,7 +31,7 @@ public sealed partial class CharacterShips(
     private const int IsOnline = 2;
     private const int ChargeCategory = 8;
     private const int CapacitorCapacityAttribute = 482;
-    private const int CapacitorChargeAttribute = 18;
+    public const int CapacitorChargeAttribute = 18;
     private const double OnlineCapacitorChargePercent = 95;
     private const double OnlineCapacitorRemainder = 0.33;
     private const double Tolerance = 1e-9;

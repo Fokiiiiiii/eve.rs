@@ -73,7 +73,30 @@ public sealed class SpaceDrones : ISpaceDrones, ISpaceDroneBays, IDisposable
     /// <summary>A drone that is out: the item it is, the ship it belongs to and the pilot to tell.</summary>
     private sealed record Launched(
         long ItemId, int TypeId, long CharacterId, long CorporationId, long AllianceId, long WarFactionId,
-        long ShipId, int SolarSystemId, ulong Controller, ClientSession Pilot, IReadOnlyDictionary<int, double> Attributes, ModuleCondition Condition);
+        long ShipId, int SolarSystemId, ulong Controller, ClientSession Pilot, IReadOnlyDictionary<int, double> Attributes, ModuleCondition Condition,
+        Eve.Inventory.Mutation.ItemMutationRecord? Mutation, bool Armed);
+
+    internal IReadOnlyList<SimNpcWeapon>? WeaponsOf(ulong controller, ShipSnapshot snapshot)
+    {
+        // Add all hulls before evaluating dogma. Adding an item invalidates the world's attribute cache.
+        List<(long Id, TypeDef Type)>? hulls = null;
+        foreach (var (_, drone) in _launched)
+        {
+            if (!drone.Armed || drone.Controller != controller || drone.ShipId != snapshot.Ship.Id || drone.CharacterId != snapshot.Character.Id
+                || _statics.Type(drone.TypeId) is not { } type) continue;
+            var item = new Item(drone.ItemId, drone.TypeId, drone.CharacterId, drone.ShipId, CharacterShips.DroneBayFlag, 1, true, null);
+            snapshot.World.Add(ItemDogma.Of(item, drone.CharacterId, drone.ShipId, item.Flag, mutation: drone.Mutation));
+            (hulls ??= []).Add((item.Id, type));
+        }
+        if (hulls is null) return null;
+        var weapons = new List<SimNpcWeapon>(hulls.Count);
+        foreach (var (id, type) in hulls)
+        {
+            var flown = type with { Attributes = snapshot.World.Attributes(id) };
+            if (NpcArmament.HullWeapon(flown, id, _statics) is { } weapon) weapons.Add(weapon);
+        }
+        return weapons;
+    }
 
     private sealed class PendingScoop(Launched drone, ClientSession pilot, long characterId, long shipId, int solarSystemId)
     {
@@ -357,7 +380,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                     drone.Id, drone.TypeId, characterId,
                     snapshot.Character.CorporationId, snapshot.Character.AllianceId ?? 0, snapshot.Character.FactionId ?? 0,
                     shipId, system, controller, session, effective,
-                    launch.Condition is { } stored ? stored with { ShieldCharge = 1, Incapacitated = false } : ModuleCondition.Mended);
+                    launch.Condition is { } stored ? stored with { ShieldCharge = 1, Incapacitated = false } : ModuleCondition.Mended,
+                    launch.Mutation, weapon is not null);
                 _launched[drone.Id] = entry;
                 launchedNow.Add((launch, entry));
                 results.Add(InventoryWire.Id(drone.Id));

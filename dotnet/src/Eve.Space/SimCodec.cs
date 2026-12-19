@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 119;
+    public const ushort ProtocolVersion = 120;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -685,8 +685,24 @@ public static partial class SimCodec
                     break;
                 }
             case Kind.ShipChanged:
-                message = new SimShipChanged(r.U64(), ReadShip(ref r));
+            {
+                var session = r.U64();
+                var ship = ReadShip(ref r);
+                double? chargeGJ = r.U8() switch
+                {
+                    0 => null,
+                    1 => r.F64(),
+                    _ => throw new SimLinkException(SimLinkError.BadValue, "ship charge flag"),
+                };
+                if (chargeGJ is { } charge && (!double.IsFinite(charge) || charge < 0))
+                    throw new SimLinkException(SimLinkError.BadValue, "ship charge");
+                var count = r.U32();
+                if (count > r.Remaining / 28) throw new SimLinkException(SimLinkError.Truncated, "drone weapons");
+                var weapons = count == 0 ? null : new SimNpcWeapon[count];
+                for (var i = 0; i < count; i++) weapons![i] = ReadWeapon(ref r);
+                message = new SimShipChanged(session, ship, chargeGJ, weapons);
                 break;
+            }
                     case Kind.CrimewatchFlagActive:
                     {
                         var flagSession = r.U64();
@@ -986,7 +1002,17 @@ public static partial class SimCodec
                     1 => ReadTurret(ref r),
                     _ => throw new SimLinkException(SimLinkError.BadValue, "update turret"),
                 };
-                message = new SimUpdateEffect(session, module, duration, capacitor, turret, ReadChanges(ref r));
+                var changes = ReadChanges(ref r);
+                var action = r.U8() switch
+                {
+                    0 => null,
+                    1 => ReadAction(ref r),
+                    _ => throw new SimLinkException(SimLinkError.BadValue, "update action"),
+                };
+                var fallback = r.F64();
+                if (!double.IsFinite(fallback) || fallback < 0)
+                    throw new SimLinkException(SimLinkError.BadValue, "update fallback cost");
+                message = new SimUpdateEffect(session, module, duration, capacitor, turret, changes, action, fallback);
                 break;
             }
             case Kind.BuffState:

@@ -63,8 +63,13 @@ internal static class ModulePackages
         effect.Turret is { Charge: { Reloads: true } charge } turret ? effect with { Turret = turret with { Charge = charge with { Reloads = false } } } : effect;
 
     /// <param name="autoReload">The pilot's account is one the operator named for reloads from the hold (a bot with no client UI); false for a client.</param>
-    public static Result Of(ShipSnapshot snapshot, DogmaStatic statics, long moduleId, string effectName, long targetId, int repeat, IReadOnlyList<double>? aim = null, IReadOnlyList<double>? aimEnd = null, bool autoReload = false) =>
-        OfCore(snapshot, statics, moduleId, effectName, targetId, repeat, aim, aimEnd, autoReload, potential: false);
+    public static Result Of(ShipSnapshot snapshot, DogmaStatic statics, long moduleId, string effectName, long targetId, int repeat, IReadOnlyList<double>? aim = null, IReadOnlyList<double>? aimEnd = null, bool autoReload = false, bool overheated = false)
+    {
+        // Preview a preselected overload without publishing a running module before acceptance.
+        using var preview = overheated && snapshot.World.Item(moduleId) is { State: ItemState.Online }
+            ? snapshot.World.Assume(moduleId, ItemState.Overloaded) : null;
+        return OfCore(snapshot, statics, moduleId, effectName, targetId, repeat, aim, aimEnd, autoReload, potential: false);
+    }
 
     /// <summary>Read-only untargeted metrics input; never submits an activation or its Accepted callback.</summary>
     internal readonly record struct PotentialResult(double DurationMs, SimTurret? Turret, SimAction? Action, string? Reason);

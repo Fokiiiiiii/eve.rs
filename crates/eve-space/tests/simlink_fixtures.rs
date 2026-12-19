@@ -1513,7 +1513,12 @@ fn message_of(case: &Value) -> Message {
             expires_at_unix_ms: wide(case, "expiresAtUnixMs"),
         },
         "EmpireSentryOffense" => Message::EmpireSentryOffense { session_id: session_id() },
-        "ShipSpec" => Message::ShipSpec { session_id: session_id(), ship: Box::new(ship_of(&case["ship"])) },
+        "ShipSpec" => Message::ShipSpec {
+            session_id: session_id(),
+            ship: Box::new(ship_of(&case["ship"])),
+            charge_gj: case["chargeGJ"].as_f64(),
+            drone_weapons: case["droneWeapons"].as_array().into_iter().flatten().map(weapon_of).collect(),
+        },
         "Notify" => Message::Notify {
             session_id: session_id(),
             name: text(case, "notification"),
@@ -1664,6 +1669,15 @@ fn message_of(case: &Value) -> Message {
             capacitor_need: case["capacitorNeed"].as_f64().unwrap(),
             turret: case.get("turret").filter(|t| !t.is_null()).map(|t| Box::new(turret_of(t))),
             changes: changes_of(&case["changes"]),
+            action: case.get("action").map(|action| {
+                let effect = effect_of(&json!({
+                    "moduleId": case["moduleId"], "moduleType": 0, "effectId": 0, "fx": "",
+                    "durationMs": case["durationMs"], "capacitorNeed": case["capacitorNeed"],
+                    "repeat": 1, "targetId": "0", "onChanges": [], "offChanges": [], "action": action,
+                }));
+                Box::new(effect.action.unwrap())
+            }),
+            fallback_capacitor_need: case["fallbackCapacitorNeed"].as_f64().unwrap_or_default(),
         },
         "AdjustCharge" => Message::AdjustCharge {
             request_id: wide(case, "requestId") as u64,

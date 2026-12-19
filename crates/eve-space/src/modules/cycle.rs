@@ -1306,7 +1306,6 @@ impl Scene {
 /// Returns the attribute change the client is told, if the refresh changes any.
 fn refresh_running(run: &mut Running, session: SessionId, owner: i64, at: i64) -> Option<Out> {
     let update = run.pending_update.take()?;
-    let module_id = run.effect.module_id;
     let lines: Vec<Value> = update
         .changes
         .iter()
@@ -1316,13 +1315,15 @@ fn refresh_running(run: &mut Running, session: SessionId, owner: i64, at: i64) -
                 .on_changes
                 .iter()
                 .rev()
-                .find(|known| known.attribute_id == change.attribute_id)
+                .find(|known| known.item_id == change.item_id && known.attribute_id == change.attribute_id)
                 .map_or(0.0, |known| known.value);
-            attribute_change(owner, module_id, change.attribute_id, at, real(change.value), real(old))
+            attribute_change(owner, change.item_id, change.attribute_id, at, real(change.value), real(old))
         })
         .collect();
     run.effect.duration_ms = update.duration_ms;
     run.effect.capacitor_need = update.capacitor_need;
+    run.effect.fallback_capacitor_need = update.fallback_capacitor_need;
+    run.effect.action = update.action.map(|action| *action);
     run.effect.turret = update.turret;
     run.effect.on_changes = update.changes;
     (!lines.is_empty()).then(|| Out::Notify {

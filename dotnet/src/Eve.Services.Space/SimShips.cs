@@ -111,12 +111,13 @@ internal static class SimShips
         var corporationId = isStructure ? checked((int)ship.OwnerId) : (int)character.CorporationId;
         var (bubbleImmune, scrambleStatus) = PassiveInterdictionOf(snapshot);
         var (range, resolution, sensors, stack) = TargetingBase(snapshot);
+        var propulsion = Effects.PropulsionEffect.ActiveNumbers(snapshot);
         double Attribute(int id) => snapshot.World.Get(ship.Id, id);
         return new SimShip(
             ship.Id, character.Id, ship.TypeId, type?.GroupId ?? 0, type?.CategoryId ?? 0, ship.CustomName ?? type?.Name ?? "", ownerId,
             corporationId, isStructure ? 0 : (int)(character.AllianceId ?? 0), 0, isStructure ? 0 : securityStatus,
-            Attribute(Radius), Attribute(Mass), Attribute(MaxVelocity), Attribute(Agility), WarpSpeedAu(Attribute(BaseWarpSpeed), Attribute(WarpSpeedMultiplier)), Attribute(ShieldRechargeRate),
-            range, resolution, Attribute(SignatureRadius), LockLimit(Attribute(MaxLockedTargets), snapshot.World.Get(character.Id, MaxLockedTargets)),
+            Attribute(Radius), propulsion?.Mass ?? Attribute(Mass), propulsion?.MaxVelocity ?? Attribute(MaxVelocity), Attribute(Agility), WarpSpeedAu(Attribute(BaseWarpSpeed), Attribute(WarpSpeedMultiplier)), Attribute(ShieldRechargeRate),
+            range, resolution, propulsion?.SignatureRadius ?? Attribute(SignatureRadius), LockLimit(Attribute(MaxLockedTargets), snapshot.World.Get(character.Id, MaxLockedTargets)),
             Attribute(CapacitorCapacity), Attribute(RechargeRate) / 1000.0,
             [.. snapshot.Fitted.Select(module => new SimModule(module.Id, module.TypeId, module.Flag,
                 snapshot.WeaponBanks.FirstOrDefault(bank => bank.Key == module.Id || bank.Value.Contains(module.Id)).Key))],

@@ -4630,7 +4630,17 @@ fn new_numbers_for_a_ship_are_sent_on() {
     let mut sim = undocked();
     let mut faster = spec();
     faster.max_velocity = 500.0;
-    let out = sim.handle(Message::ShipSpec { session_id: SESSION, ship: Box::new(faster) }, NOON).unwrap();
+    let out = sim
+        .handle(
+            Message::ShipSpec {
+                charge_gj: None,
+                drone_weapons: vec![],
+                session_id: SESSION,
+                ship: Box::new(faster),
+            },
+            NOON,
+        )
+        .unwrap();
     assert_eq!(names(&out), ["DoDestinyUpdate"]);
 }
 
@@ -5077,7 +5087,15 @@ fn structure_observer_health_case(from_space: bool) {
         .health_snapshot()
         .vitals();
     simulation
-        .handle(Message::ShipSpec { session_id: SESSION, ship: Box::new(structure_spec) }, NOON)
+        .handle(
+            Message::ShipSpec {
+                charge_gj: None,
+                drone_weapons: vec![],
+                session_id: SESSION,
+                ship: Box::new(structure_spec),
+            },
+            NOON,
+        )
         .unwrap();
 
     let expected = vec![Message::Condition {
@@ -5179,7 +5197,15 @@ fn a_controlled_structure_accepts_a_module_against_its_own_ship_spec() {
     structure_spec.modules =
         vec![crate::ship::ModuleSpec { item_id: 77, type_id: 21857, flag: 27, bank_master_id: 0 }];
     simulation
-        .handle(Message::ShipSpec { session_id: SESSION, ship: Box::new(structure_spec) }, NOON)
+        .handle(
+            Message::ShipSpec {
+                charge_gj: None,
+                drone_weapons: vec![],
+                session_id: SESSION,
+                ship: Box::new(structure_spec),
+            },
+            NOON,
+        )
         .unwrap();
 
     let started = simulation
@@ -5249,7 +5275,15 @@ fn a_controlled_structure_accepts_a_module_against_its_own_ship_spec() {
     structure_spec.modules =
         vec![crate::ship::ModuleSpec { item_id: 77, type_id: 21857, flag: 27, bank_master_id: 0 }];
     simulation
-        .handle(Message::ShipSpec { session_id: SESSION, ship: Box::new(structure_spec) }, NOON + 11 * SECOND)
+        .handle(
+            Message::ShipSpec {
+                charge_gj: None,
+                drone_weapons: vec![],
+                session_id: SESSION,
+                ship: Box::new(structure_spec),
+            },
+            NOON + 11 * SECOND,
+        )
         .unwrap();
     let state = &simulation.scenes[&SceneKey::solar_system(SYSTEM)].structure_modules[&structure_id];
     assert!(
@@ -5356,7 +5390,15 @@ fn a_controlled_structure_uses_real_locks_for_remote_neutralizers() {
         crate::ship::ModuleSpec { item_id: 90, type_id: 35_921, flag: 28, bank_master_id: 0 },
     ];
     simulation
-        .handle(Message::ShipSpec { session_id: SESSION, ship: Box::new(structure_spec) }, NOON)
+        .handle(
+            Message::ShipSpec {
+                charge_gj: None,
+                drone_weapons: vec![],
+                session_id: SESSION,
+                ship: Box::new(structure_spec),
+            },
+            NOON,
+        )
         .unwrap();
 
     let mut effect = afterburner(88);

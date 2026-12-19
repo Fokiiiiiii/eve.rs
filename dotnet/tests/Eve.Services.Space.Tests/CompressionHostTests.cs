@@ -105,6 +105,8 @@ public class CompressionHostTests
         Assert.Equal(new SimCompressionFacility(range.Key, range.Value), Assert.Single(active.Ship.CompressionFacilities!));
 
         Assert.Equal(ModuleResult.Done, await rig.Space.DeactivateAsync(pilot.Session, pilot.Module, EffectName, CancellationToken.None));
+        rig.Sim.Say(new SimModuleEnded((ulong)pilot.Session.SessionId, pilot.Module, SimModuleEndReasons.Done));
+        await rig.Space.QuiesceAsync();
         Assert.Null(await rig.Space.CompressionFacilityOfAsync(pilot.ShipId, CancellationToken.None));
         Assert.Empty(rig.Sim.Heard.OfType<SimShipChanged>().Last(msg => msg.SessionId == (ulong)pilot.Session.SessionId)
             .Ship.CompressionFacilities!);

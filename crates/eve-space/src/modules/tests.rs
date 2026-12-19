@@ -399,6 +399,21 @@ fn an_effect_the_capacitor_cannot_pay_for_is_refused_and_costs_nothing() {
 }
 
 #[test]
+fn online_payment_replaces_charge_once_even_without_a_capacity_change() {
+    let (mut scene, t) = crowd();
+    let mut ship = spec();
+    ship.capacitor_capacity = 300.0;
+    scene.respec(A, ship.clone(), t);
+    scene.refresh_ship(A, ship.clone(), Some(99.0), vec![], t);
+    let cap = scene.pilots.get_mut(&A).unwrap().modules.capacitor.as_mut().unwrap();
+    assert_eq!(cap.draw(t, 5.0), (99.0, 94.0));
+    scene.respec(A, ship, t);
+    let mut module = afterburner();
+    module.capacitor_need = 95.0;
+    assert_eq!(labels(&scene.activate(A, module, t)), ["7:refused 17 NOT_ENOUGH_CAPACITOR"]);
+}
+
+#[test]
 fn refitting_the_capacitor_changes_module_payments_and_recharge() {
     let (mut scene, t) = crowd();
     let cap = scene.pilots.get_mut(&A).unwrap().modules.capacitor.as_mut().unwrap();
@@ -575,11 +590,12 @@ fn the_charge_is_told_at_once_and_then_every_half_second_a_tenth_of_a_second_on_
 }
 
 #[test]
-fn a_capacitor_within_a_gigajoule_of_full_is_full_and_that_is_not_told() {
-    let cap = Capacitor { capacity: 149.5, recharge_s: 55.25, charge: 148.6, at: NOON, next_sample: None };
-    assert_eq!(cap.charge_at(NOON), 149.5);
-    let cap = Capacitor { charge: 148.4, ..cap };
-    assert!(cap.charge_at(NOON) < 149.5);
+fn a_sub_point_draw_accumulates_even_after_recharge_notifications_stop() {
+    let mut cap = Capacitor::filled(250.0, 125.0, 1.0, NOON);
+    cap.draw(NOON, 0.6566);
+    let (before, after) = cap.draw(NOON + SECOND, 0.6566);
+    assert!((before - 249.3691).abs() < 0.0001);
+    assert!(after < 249.0);
     // a ship that draws a little and recharges past the threshold stops being told without a last word
     let (mut scene, t) = crowd();
     let mut small = afterburner();
@@ -988,6 +1004,38 @@ fn a_power_booster_transfers_to_its_own_ship_and_spends_one_charge_per_cycle() {
     );
     assert!(!scene.pilots[&A].modules.running.iter().any(|run| run.effect.module_id == MODULE));
     assert!(scene.pilots[&A].modules.capacitor.as_ref().unwrap().charge_at(later) > 0.0);
+}
+
+#[test]
+fn a_booster_switches_amount_duration_and_cost_together_at_the_next_cycle() {
+    let (mut scene, t) = hurt();
+    scene.activate(A, repairer(Layer::Shield, 26.0, Applies::CycleStart), t);
+    scene.update_effect(
+        A,
+        MODULE,
+        PendingUpdate {
+            duration_ms: 1_700.0,
+            capacitor_need: 7.0,
+            fallback_capacitor_need: 0.0,
+            turret: None,
+            action: Some(Box::new(Action::Repair {
+                layer: Layer::Shield,
+                amount: 28.6,
+                when: Applies::CycleStart,
+            })),
+            changes: vec![],
+        },
+    );
+    let boundary = t + 5 * SECOND;
+    let before = layers(&scene, boundary).shield;
+    let charge = scene.pilots[&A].modules.capacitor.as_ref().unwrap().charge_at(boundary);
+    // Health stores shield fractions to six decimals.
+    assert!((layers(&scene, t).shield - 26.0).abs() < 0.0002);
+    poll_until(&mut scene, t, 5.0);
+    assert!((layers(&scene, boundary).shield - before - 28.6).abs() < 0.0002);
+    let modules = &scene.pilots[&A].modules;
+    assert_eq!(modules.running[0].effect.duration_ms, 1_700.0);
+    assert_eq!(modules.capacitor.as_ref().unwrap().charge_at(boundary), charge - 7.0);
 }
 
 #[test]

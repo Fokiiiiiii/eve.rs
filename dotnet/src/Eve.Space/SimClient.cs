@@ -1412,7 +1412,8 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
 
     public void Command(ulong sessionId, byte code, params double[] args) => Send(new SimCommand(sessionId, code, args));
 
-    public void ShipChanged(ulong sessionId, SimShip ship) => Send(new SimShipChanged(sessionId, ship));
+    public void ShipChanged(ulong sessionId, SimShip ship, double? chargeGJ = null, IReadOnlyList<SimNpcWeapon>? droneWeapons = null) =>
+        Send(new SimShipChanged(sessionId, ship, chargeGJ, droneWeapons));
 
     public void CrimewatchFlagActive(ulong sessionId, bool isCriminal, long expiresAtUnixMs) =>
         Send(new SimCrimewatchFlagActive(sessionId, isCriminal, expiresAtUnixMs));

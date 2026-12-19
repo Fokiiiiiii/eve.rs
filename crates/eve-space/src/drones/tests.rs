@@ -331,6 +331,19 @@ fn a_drone_sent_at_a_rat_flies_at_it_fights_and_kills_it_and_the_pilots_log_tell
 }
 
 #[test]
+fn a_controller_refresh_changes_the_next_shot_without_restarting_the_drone() {
+    let (mut scene, drone, _) = launched();
+    let mut weapon = laser();
+    weapon.turret.raw_damage[1] = 53.76;
+    let next = LATER + SECOND;
+    scene.drones.get_mut(&drone).unwrap().next_shot = next;
+    let ship = scene.pilots[&PLAYER].ship.spec.clone();
+    scene.refresh_ship(PLAYER, ship, None, vec![weapon], LATER);
+    assert_eq!(scene.drones[&drone].next_shot, next);
+    assert_eq!(scene.drone_effect(drone, RAT_SHIP).unwrap().turret.unwrap().raw_damage[1], 53.76);
+}
+
+#[test]
 fn a_drone_whose_controller_deals_no_drone_damage_does_not_kill_the_rat_it_fights() {
     let (mut scene, _drone, _) = launched();
     scene.pilots.get_mut(&PLAYER).expect("the controller is in space").ship.spec.drone_damage_multiplier =

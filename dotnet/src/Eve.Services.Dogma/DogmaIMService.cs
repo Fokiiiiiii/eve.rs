@@ -335,7 +335,11 @@ public sealed partial class DogmaIMService(
                 ShipNotifications.Send(call.Session, character, changed, item => DogmaInfo.RowOf(item, statics.Type(item.TypeId)), Py.FileTimeFromUnixMs(nowUnixMs()));
                 if (modules is not null)
                 {
-                    await modules.RefreshShipAsync(call.Session, call.Cancellation);
+                    var payment = online && inSpaceCondition is not null
+                        ? changed.Events.OfType<AttributeChanged>().LastOrDefault(change =>
+                            change.ItemId == shipId && change.AttributeId == CharacterShips.CapacitorChargeAttribute)
+                        : null;
+                    await modules.RefreshShipAsync(call.Session, call.Cancellation, payment?.New);
                 }
                 return None;
             case ShipRefused refused:

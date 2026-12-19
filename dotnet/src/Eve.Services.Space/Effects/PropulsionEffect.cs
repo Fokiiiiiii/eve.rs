@@ -1,3 +1,5 @@
+using Eve.Dogma;
+using Eve.Ships;
 using Eve.Space;
 using static Eve.Services.Space.Effects.ModuleAttributes;
 
@@ -9,9 +11,30 @@ namespace Eve.Services.Space.Effects;
 /// </summary>
 internal sealed class PropulsionEffect : ShipEffect
 {
+    private const string Afterburner = "moduleBonusAfterburner";
     private const string Microwarpdrive = "moduleBonusMicrowarpdrive";
 
-    public override IReadOnlyCollection<string> EffectNames { get; } = ["moduleBonusAfterburner", Microwarpdrive];
+    public override IReadOnlyCollection<string> EffectNames { get; } = [Afterburner, Microwarpdrive];
+
+    internal static SimNumbers? ActiveNumbers(ShipSnapshot snapshot)
+    {
+        foreach (var fitted in snapshot.Fitted)
+        {
+            if (snapshot.World.Item(fitted.Id) is not { State: >= ItemState.Active } item) continue;
+            foreach (var effect in snapshot.World.RunningEffects(item))
+                if (effect.Name is Afterburner or Microwarpdrive)
+                    return Of(snapshot, fitted.Id, effect.Name == Microwarpdrive).On;
+        }
+        return null;
+    }
+
+    private static (SimNumbers On, SimNumbers Off) Of(ShipSnapshot snapshot, long moduleId, bool microwarpdrive)
+    {
+        var ship = snapshot.Ship.Id;
+        double Get(long item, int attribute) => snapshot.World.Get(item, attribute);
+        return Numbers(Get(ship, Mass), Get(ship, MaxVelocity), Get(ship, SignatureRadius), Get(moduleId, MassAddition),
+            Get(moduleId, SpeedFactor), Get(moduleId, SpeedBoostFactor), microwarpdrive ? Get(moduleId, SignatureBonus) : 0);
+    }
 
     /// <summary>A propulsion module's numbers: see the class summary.</summary>
     public static (SimNumbers On, SimNumbers Off) Numbers(double mass, double maxVelocity, double signatureRadius, double massAddition, double speedFactor, double speedBoostFactor, double signatureBonus)
@@ -31,9 +54,7 @@ internal sealed class PropulsionEffect : ShipEffect
         var effect = module.Effect;
         double Get(long item, int attribute) => world.Get(item, attribute);
         var microwarpdrive = effect.Name.Trim().Equals(Microwarpdrive, StringComparison.OrdinalIgnoreCase);
-        var (on, off) = Numbers(
-            Get(ship, Mass), Get(ship, MaxVelocity), Get(ship, SignatureRadius), Get(moduleId, MassAddition), Get(moduleId, SpeedFactor), Get(moduleId, SpeedBoostFactor),
-            microwarpdrive ? Get(moduleId, SignatureBonus) : 0);
+        var (on, off) = Of(module.Snapshot, moduleId, microwarpdrive);
         var duration = effect.DurationAttributeId > 0 ? Get(moduleId, effect.DurationAttributeId) : 0;
         var capacitor = effect.DischargeAttributeId > 0 ? Get(moduleId, effect.DischargeAttributeId) : 0;
         var moduleAttributes = new List<int> { SpeedFactor, effect.DischargeAttributeId, effect.DurationAttributeId };

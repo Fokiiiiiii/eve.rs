@@ -90,6 +90,8 @@ impl Sim {
                 crate::modules::PendingUpdate {
                     duration_ms: weapon.cycle_ms,
                     capacitor_need: weapon.capacitor_need,
+                    action: None,
+                    fallback_capacitor_need: 0.0,
                     turret: Some(weapon.turret.clone()),
                     changes: Vec::new(),
                 },

@@ -59,7 +59,7 @@ internal sealed class FakeModules : ISpaceModules
         return Task.FromResult(Answer);
     }
 
-    public Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken)
+    public Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken, double? chargeGJ = null)
     {
         Asked.Add("refresh ship");
         return Task.CompletedTask;

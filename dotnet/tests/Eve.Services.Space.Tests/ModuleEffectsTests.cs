@@ -38,6 +38,43 @@ public class ModuleEffectsTests
     }
 
     [Fact]
+    public void A_preheated_web_uses_its_longer_reach_before_acceptance_without_changing_the_fit()
+    {
+        var overload = new EffectDef(99, "overload", EffectDef.Overload,
+            [new Modifier(ModifierFunc.Item, "itemID", Operation.PostPercent, 54, 901)]);
+        var (snapshot, statics, module, _) = Fixture(10, "remoteWebifierFalloff", EffectDef.Target,
+            new Dictionary<int, double> { [6] = 5, [73] = 5000, [54] = 10000, [901] = 30, [20] = -50 },
+            additionalEffectIds: [overload.Id], additionalEffects: [overload]);
+        ModulePackages.Result Start(bool hot) =>
+            ModulePackages.Of(snapshot, statics, module, "remoteWebifierFalloff", 42, 1, overheated: hot);
+        Assert.Equal(13000, Assert.IsType<Eve.Space.SimAction.Remote>(Start(true).Effect!.Action).Optimal);
+        Assert.Equal(ItemState.Online, snapshot.World.Item(module)!.State);
+        Assert.Equal(10000, Assert.IsType<Eve.Space.SimAction.Remote>(Start(false).Effect!.Action).Optimal);
+        snapshot.World.SetState(module, ItemState.Offline);
+        Assert.Equal("MODULE_NOT_ONLINE", Start(true).Reason);
+    }
+
+    [Theory]
+    [InlineData("moduleBonusAfterburner", 0)]
+    [InlineData("moduleBonusMicrowarpdrive", 500)]
+    public void A_ship_refresh_includes_active_propulsion_and_recomputes_it_after_a_fit_change(string name, int signatureBonus)
+    {
+        var (snapshot, statics, module, ship) = Fixture(6731, name, EffectDef.Activation,
+            new Dictionary<int, double> { [6] = 5, [73] = 10000, [796] = 500000, [20] = 115, [567] = 1500000, [554] = signatureBonus },
+            shipAttributes: new Dictionary<int, double> { [4] = 1067000, [37] = 456.25, [552] = 35 });
+        var start = ModulePackages.Of(snapshot, statics, module, name, 0, 1).Effect!;
+        snapshot.World.SetState(module, ItemState.Active);
+        Assert.Equal(start.On, Effects.PropulsionEffect.ActiveNumbers(snapshot));
+        snapshot.World.SetValue(ship, 37, 500);
+        var updated = Effects.PropulsionEffect.ActiveNumbers(snapshot)!;
+        Assert.Equal(1567000, updated.Mass);
+        Assert.Equal(500 * (1 + 1.15 * 1500000 / updated.Mass), updated.MaxVelocity, 6);
+        Assert.Equal(35 * (1 + signatureBonus / 100d), updated.SignatureRadius);
+        snapshot.World.SetState(module, ItemState.Online);
+        Assert.Null(Effects.PropulsionEffect.ActiveNumbers(snapshot));
+    }
+
+    [Fact]
     public void A_module_carries_the_rules_the_simulation_enforces_from_its_type()
     {
         // maxGroupActive 763, disallowEarlyDeactivation 906, activationRequiresActiveIndustrialCore 3265, moduleReactivationDelay 669; a core effect says it is one

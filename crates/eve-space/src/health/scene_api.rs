@@ -256,7 +256,7 @@ impl Scene {
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
         let health = &mut pilot.ship.health;
         let told = health.shield_told(at);
-        health.next_sample = if health.shield_full_at(at) { None } else { Some(at + SAMPLE_EVERY) };
+        health.next_sample = if health.shield_sampling_done(at) { None } else { Some(at + SAMPLE_EVERY) };
         told.into_iter()
             .filter_map(|(new, old)| {
                 Self::health_told(session, owner, ship_id, at, &[(SHIELD_CHARGE, new, old)])

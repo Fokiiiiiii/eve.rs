@@ -58,8 +58,8 @@ pub(crate) const TICK: i64 = TICKS_PER_SECOND / 10;
 /// The dogma effect of a microwarpdrive (`moduleBonusMicrowarpdrive`): what a warp scrambler that blocks one keeps from running.
 pub(crate) const MICROWARPDRIVE: i32 = 6730;
 
-/// A capacitor within this many GJ of full is full (the reference settles it so).
-const FULL_SNAP: f64 = 1.0;
+/// Stop periodic notifications near full without crediting the remaining charge.
+const SAMPLE_TOLERANCE_GJ: f64 = 1.0;
 
 /// The numbers of a ship that a running effect changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -776,13 +776,12 @@ impl Capacitor {
     }
 
     pub(crate) fn charge_at(&self, now: i64) -> f64 {
-        let charge = recharged(
+        recharged(
             self.charge,
             self.capacity,
             self.recharge_s,
             (now - self.at) as f64 / TICKS_PER_SECOND as f64,
-        );
-        if self.capacity - charge <= FULL_SNAP { self.capacity } else { charge }
+        )
     }
 
     pub(crate) fn respec(&mut self, capacity: f64, recharge_s: f64, now: i64) {
@@ -974,6 +973,8 @@ pub(crate) struct Running {
 pub(crate) struct PendingUpdate {
     pub(crate) duration_ms: f64,
     pub(crate) capacitor_need: f64,
+    pub(crate) fallback_capacitor_need: f64,
+    pub(crate) action: Option<Box<Action>>,
     pub(crate) turret: Option<Turret>,
     pub(crate) changes: Vec<Change>,
 }

@@ -1496,13 +1496,11 @@ impl Scene {
         let (owner, ship) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
         let Some(capacitor) = pilot.modules.capacitor.as_mut() else { return Vec::new() };
         let (new, old) = (capacitor.charge_at(at), capacitor.charge_at(at - TICK));
-        if old >= capacitor.capacity {
-            // it was full a tick ago: nothing more is told
+        if capacitor.capacity - new <= SAMPLE_TOLERANCE_GJ {
             capacitor.next_sample = None;
             return Vec::new();
         }
-        // Report a charge change on every fifth tick, including the tick that fills the capacitor.
-        capacitor.next_sample = (new < capacitor.capacity).then_some(at + SAMPLE_EVERY);
+        capacitor.next_sample = Some(at + SAMPLE_EVERY);
         vec![Self::charge_told(session, owner, ship, at, new, old)]
     }
 }

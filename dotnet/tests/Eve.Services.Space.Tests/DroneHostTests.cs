@@ -743,6 +743,14 @@ public class DroneHostTests
         Assert.NotNull(launch.Weapon);
         var expectedDamage = baseWeapon.RawDamage.Select(damage => Eve.Npc.NpcArmament.Round6(damage * 1.1)).ToArray();
         Assert.Equal(expectedDamage, launch.Weapon.RawDamage);
+
+        Assert.Equal(ModuleResult.Done, await rig.Space.OfflineAsync(flying.Session, amplifier.Id, CancellationToken.None));
+        Assert.IsType<ShipChanged>(await rig.Ships.SetOnlineAsync(flying.Character, snapshot.Ship.Id, amplifier.Id, false));
+        await rig.Space.RefreshShipAsync(flying.Session, CancellationToken.None);
+        var refreshed = Assert.Single(rig.Sim.Heard.OfType<SimShipChanged>().Last().DroneWeapons!);
+        Assert.Equal(launch.Weapon.ModuleId, refreshed.ModuleId);
+        Assert.Equal(baseWeapon.RawDamage, refreshed.RawDamage);
+        Assert.Single(rig.Sim.Heard.OfType<SimLaunchDrone>());
     }
 
     // The drones of the SDE whose remote effects are the projected ones of the ship modules. Their numbers below are the attributes of each type in the SDE (3396210):

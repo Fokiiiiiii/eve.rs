@@ -189,7 +189,7 @@ public interface ISimulation
     /// <summary>Asks the simulation to run an effect; it answers <see cref="SimAccepted"/> or <see cref="SimRefused"/> under <see cref="SimCommands.Activate"/>.</summary>
     Task<CommandReply> ActivateAsync(ulong sessionId, SimEffect effect, CancellationToken cancellationToken = default);
 
-    void ShipChanged(ulong sessionId, SimShip ship);
+    void ShipChanged(ulong sessionId, SimShip ship, double? chargeGJ = null, IReadOnlyList<SimNpcWeapon>? droneWeapons = null);
 
     void CrimewatchFlagActive(ulong sessionId, bool isCriminal, long expiresAtUnixMs);
 

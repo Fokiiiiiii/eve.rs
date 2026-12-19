@@ -23,7 +23,14 @@ public class PolarizedHostTests
         Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(session, hardener, EmShieldEffect, 0, 1000, CancellationToken.None));
         Assert.Equal(bare * 0.5, ShieldEmOf(Assert.IsType<SimShipChanged>(rig.Sim.Heard.Last())), 9);
 
+        var id = (ulong)session.SessionId;
         Assert.Equal(ModuleResult.Done, await rig.Space.DeactivateAsync(session, hardener, EmShieldEffect, CancellationToken.None));
+        Assert.True(rig.Space.IsModuleActive(id, hardener));
+        await rig.Space.BuffedAsync(session, CancellationToken.None);
+        Assert.Equal(bare * 0.5, ShieldEmOf(rig.Sim.Heard.OfType<SimShipChanged>().Last()), 9);
+        rig.Sim.Say(new SimModuleEnded(id, hardener, SimModuleEndReasons.Done));
+        await rig.Space.QuiesceAsync();
+        Assert.False(rig.Space.IsModuleActive(id, hardener));
         Assert.Equal(bare, ShieldEmOf(Assert.IsType<SimShipChanged>(rig.Sim.Heard.Last())), 9);
 
         Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(session, hardener, EmShieldEffect, 0, 1000, CancellationToken.None));

@@ -50,7 +50,7 @@ public interface ISpaceModules
     /// Tells the simulation again what the ship in space is now (its resonances and numbers), after a module of it went online or offline. Nothing
     /// is sent for a session with no ship in space.
     /// </summary>
-    Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken);
+    Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken, double? chargeGJ = null);
 
     /// <summary>
     /// Starts the nanite paste repair of fitted modules (<c>InitiateModuleRepair</c>, <c>InitiateModuleRepairMany</c>): each module is started, short of

@@ -1434,7 +1434,24 @@ impl Message {
                 }
                 Message::Command { session_id, command, args }
             }
-            kind::SHIP_SPEC => Message::ShipSpec { session_id: r.u64()?, ship: Box::new(read_ship(&mut r)?) },
+            kind::SHIP_SPEC => {
+                let session_id = r.u64()?;
+                let ship = Box::new(read_ship(&mut r)?);
+                let charge_gj = match r.u8()? {
+                    0 => None,
+                    1 => Some(r.f64()?),
+                    _ => return Err(DecodeError::BadValue("ship charge flag")),
+                };
+                if charge_gj.is_some_and(|charge| !charge.is_finite() || charge < 0.0) {
+                    return Err(DecodeError::BadValue("ship charge"));
+                }
+                let count = r.u32()? as usize;
+                if count > r.data.len() / 28 {
+                    return Err(DecodeError::Truncated);
+                }
+                let drone_weapons = (0..count).map(|_| read_weapon(&mut r)).collect::<Result<_, _>>()?;
+                Message::ShipSpec { session_id, ship, charge_gj, drone_weapons }
+            }
             kind::HEAT_PROFILE => {
                 Message::HeatProfile { session_id: r.u64()?, profile: read_heat_profile(&mut r)? }
             }
@@ -2271,7 +2288,25 @@ impl Message {
                     _ => return Err(DecodeError::BadValue("update turret")),
                 };
                 let changes = read_changes(&mut r)?;
-                Message::UpdateEffect { session_id, module_id, duration_ms, capacitor_need, turret, changes }
+                let action = match r.u8()? {
+                    0 => None,
+                    1 => Some(Box::new(read_action(&mut r)?)),
+                    _ => return Err(DecodeError::BadValue("update action")),
+                };
+                let fallback_capacitor_need = r.f64()?;
+                if !fallback_capacitor_need.is_finite() || fallback_capacitor_need < 0.0 {
+                    return Err(DecodeError::BadValue("update fallback cost"));
+                }
+                Message::UpdateEffect {
+                    session_id,
+                    module_id,
+                    duration_ms,
+                    capacitor_need,
+                    turret,
+                    changes,
+                    action,
+                    fallback_capacitor_need,
+                }
             }
             kind::CHARGE_ADJUSTED => {
                 let request_id = r.u64()?;

@@ -61,6 +61,35 @@ public class MissileHostTests
     }
 
     [PgFact]
+    public async Task Offlining_a_ballistic_control_refreshes_the_running_launcher_from_the_committed_fit()
+    {
+        const int ballisticControlII = 22291;
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await ArmedInSpaceAsync(rig, loaded: true);
+        long control;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            control = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(ballisticControlII, character.CharacterId, character.ShipId, ItemFlags.LowSlot0, 1, true));
+            await rig.Modules.SetAsync(connection, transaction, control, ItemState.Online);
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(session, launcher, "missileLaunching", 980050000105, 1000, CancellationToken.None));
+        var started = Assert.Single(rig.Sim.Heard.OfType<SimActivate>()).Effect;
+        Assert.Equal(ModuleResult.Done, await rig.Space.OfflineAsync(session, control, CancellationToken.None));
+        Assert.Empty(rig.Sim.Updates);
+        Assert.IsType<Eve.Ships.ShipChanged>(await rig.Ships.SetOnlineAsync(character.CharacterId, character.ShipId, control, false));
+        await rig.Space.RefreshShipAsync(session, CancellationToken.None);
+        var updated = Assert.Single(rig.Sim.Updates);
+        Assert.Equal(launcher, updated.ModuleId);
+        Assert.True(updated.DurationMs > started.DurationMs);
+        Assert.True(updated.Turret!.RawDamage.Sum() < started.Turret!.RawDamage.Sum());
+        Assert.Equal(started.Turret.Charge! with { Rounds = 0 }, updated.Turret.Charge);
+        Assert.Single(rig.Sim.Heard.OfType<SimActivate>());
+    }
+
+    [PgFact]
     public async Task A_launcher_is_started_with_the_missile_its_charge_describes_after_the_skills_of_the_pilot()
     {
         await using var rig = await Rig.CreateAsync();

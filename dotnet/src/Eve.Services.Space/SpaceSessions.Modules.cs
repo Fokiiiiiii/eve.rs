@@ -264,7 +264,8 @@ public sealed partial class SpaceSessions
             .Where(other => other.Session.SessionId != session.SessionId && other.SolarSystemId == pilot.SolarSystemId)
             .Select(other => new TransportNeighbour(other.ShipId, _statics.Type(other.TypeId) is { } type && ShipSnapshot.CapitalGroupIds.Contains(type.GroupId)))
             .ToList();
-        var made = ModulePackages.Of(snapshot.WithNeighbours(neighbours), _statics, moduleId, effectName, targetId, repeat, aim, aimEnd, AutoReloadsOf(pilot));
+        var made = ModulePackages.Of(snapshot.WithNeighbours(neighbours), _statics, moduleId, effectName, targetId, repeat,
+            aim, aimEnd, AutoReloadsOf(pilot), overheated: pilot.Overheated.ContainsKey(moduleId));
         if (made.Effect is not { } package)
         {
             if (BatteryControlRefused is { } batteryRefused && await batteryRefused(session, moduleId, cancellationToken).ConfigureAwait(false))
@@ -568,9 +569,8 @@ public sealed partial class SpaceSessions
             {
                 await _ships.BurnOutModuleAsync(characterId, moduleId, cancellationToken).ConfigureAwait(false);
             }
-            await RefreshRunningAsync(pilot, id, cancellationToken).ConfigureAwait(false);
             AnnounceModeChange(pilot, snapshot, moduleId, started: true);
-            await SendShipAsync(id, pilot, snapshot, cancellationToken);
+            await RefreshDogmaAsync(id, pilot, cancellationToken, before: snapshot);
             made.Accepted?.Invoke();
 
             if (string.Equals(effectName, AnalyzerEffectName, StringComparison.OrdinalIgnoreCase) && analyzerChecks is not null)
@@ -617,7 +617,7 @@ public sealed partial class SpaceSessions
                 {
                     try
                     {
-                        await SendShipAsync(id, pilot, null, cancellationToken);
+                        await RefreshDogmaAsync(id, pilot, cancellationToken);
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
@@ -938,16 +938,17 @@ public sealed partial class SpaceSessions
             return ModuleResult.Refusal("MODULE_NOT_ACTIVE", module?.TypeId ?? 0, type?.Name ?? "");
         }
         var reply = await AskSimAsync(id, () => _sim.CommandAsync(id, SimCommands.Deactivate, [moduleId], cancellationToken), session);
-        if (reply.Accepted)
+        if (reply.Accepted && running is not null)
         {
-            // Deactivate is acknowledged before the mining grant is requested. Keep the module authorized until SimModuleEnded.
-            if (running is { SettlesMining: true })
-                return ModuleResult.Done;
-            Eve.Services.Space.Effects.ProjectedEffect.MutadaptiveSpool.StopAfterCurrentCycle(moduleId);
-            if (RemoveRunningGeneration(pilot, moduleId, running?.Generation))
-                AnnounceModeChange(pilot, snapshot, moduleId, started: false);
-            await SendShipAsync(id, pilot, snapshot, cancellationToken);
-            await RefreshRunningAsync(pilot, id, cancellationToken).ConfigureAwait(false);
+            // Acceptance requests a stop. The current cycle still owns its modifiers and any final grant.
+            lock (pilot.ModuleLifecycleSync)
+            {
+                if (pilot.RunningModules.TryGetValue(moduleId, out var current) && current.Generation == running.Generation)
+                {
+                    pilot.RunningModules[moduleId] = current with { Stopping = true };
+                    Effects.ProjectedEffect.MutadaptiveSpool.StopAfterCurrentCycle(moduleId);
+                }
+            }
         }
         return reply.Accepted ? ModuleResult.Done : ModuleResult.Refusal(reply.Reason == "NOT_ACTIVE" ? "MODULE_NOT_ACTIVE" : reply.Reason ?? "REFUSED", module?.TypeId ?? 0, type?.Name ?? "");
     }
@@ -1076,26 +1077,37 @@ public sealed partial class SpaceSessions
         }
     }
 
-    /// <summary>
-    /// The one path that tells the simulation what a ship in space is now: its resonances and numbers as dogma has them, with the modules the pilot
-    /// has started. With a previous snapshot, send only when the ship's vitals or compression facilities have changed.
-    /// </summary>
-    private async Task SendShipAsync(ulong sessionId, Pilot pilot, ShipSnapshot? before, CancellationToken cancellationToken)
+    private enum RefreshKind { Ship, Buffs, Heat }
+
+    // Serialize snapshot reads and sends so a background effect end cannot overwrite a later committed fit.
+    private async Task RefreshDogmaAsync(ulong sessionId, Pilot pilot, CancellationToken cancellationToken,
+        RefreshKind kind = RefreshKind.Ship, ShipSnapshot? before = null, double? chargeGJ = null, long? endedModule = null)
     {
-        if (!_sim.IsConnected || await ModuleShipAsync(pilot, cancellationToken) is not { } snapshot)
+        if (!_sim.IsConnected || kind == RefreshKind.Heat && pilot.RunningModules.IsEmpty) return;
+        await pilot.DogmaRefresh.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            return;
+            if (await ModuleShipAsync(pilot, cancellationToken) is not { } snapshot
+                || _pilots.GetValueOrDefault(sessionId) != pilot) return;
+            if (endedModule is { } stopped) AnnounceModeChange(pilot, snapshot, stopped, started: false);
+            if (kind != RefreshKind.Heat)
+            {
+                var facilities = Effects.CompressionFacilities.Of(snapshot, _statics);
+                if (before is null || !SameVitals(SimShips.VitalsOf(before), SimShips.VitalsOf(snapshot))
+                    || !facilities.SequenceEqual(Effects.CompressionFacilities.Of(before, _statics)))
+                {
+                    var status = IsStructureObserver(pilot.Session) ? 0 : await SecurityStatusAsync(pilot.CharacterId, cancellationToken);
+                    var ship = SimShips.Of(snapshot, _statics, status, facilities);
+                    _sim.ShipChanged(sessionId, ship, chargeGJ, _drones?.WeaponsOf(sessionId, snapshot));
+                    if (kind == RefreshKind.Buffs) TellBuffedDogmaAttributes(pilot.Session, snapshot, ship);
+                }
+            }
+            await RefreshRunningAsync(pilot, sessionId, snapshot, cancellationToken).ConfigureAwait(false);
         }
-        var compressionFacilities = Effects.CompressionFacilities.Of(snapshot, _statics);
-        if (before is not null && SameVitals(SimShips.VitalsOf(before), SimShips.VitalsOf(snapshot))
-            && compressionFacilities.SequenceEqual(Effects.CompressionFacilities.Of(before, _statics)))
+        finally
         {
-            return;
+            pilot.DogmaRefresh.Release();
         }
-        var securityStatus = IsStructureObserver(pilot.Session)
-            ? 0
-            : await SecurityStatusAsync(pilot.CharacterId, cancellationToken);
-        _sim.ShipChanged(sessionId, SimShips.Of(snapshot, _statics, securityStatus, compressionFacilities));
     }
 
     /// <summary>Whether two ships take and resist the same (the lists are compared by value; a record's equality would compare them by reference).</summary>
@@ -1125,7 +1137,7 @@ public sealed partial class SpaceSessions
     }
 
     /// <inheritdoc/>
-    public async Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken)
+    public async Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken, double? chargeGJ = null)
     {
         var id = (ulong)session.SessionId;
         if (!_pilots.TryGetValue(id, out var pilot))
@@ -1144,7 +1156,7 @@ public sealed partial class SpaceSessions
             _sim.ShipChanged(id, SimShips.Of(structure, _statics, 0));
             return;
         }
-        await SendShipAsync(id, pilot, null, cancellationToken);
+        await RefreshDogmaAsync(id, pilot, cancellationToken, chargeGJ: chargeGJ);
     }
 
     public async Task<ModuleResult?> OfflineAsync(ClientSession session, long moduleId, CancellationToken cancellationToken)
@@ -1162,7 +1174,8 @@ public sealed partial class SpaceSessions
         if (RemoveRunningGeneration(pilot, moduleId, beforeOffline?.Generation))
             AnnounceModeChange(pilot, snapshot, moduleId, started: false);
         Eve.Services.Space.Effects.ProjectedEffect.MutadaptiveSpool.Reset(moduleId);
-        await RefreshRunningAsync(pilot, id, cancellationToken).ConfigureAwait(false);
+        pilot.Overheated.TryRemove(moduleId, out _);
+        // SwitchAsync refreshes the other modules once the new fit has committed.
         return ModuleResult.Done;
     }
 
@@ -1192,7 +1205,7 @@ public sealed partial class SpaceSessions
         await _sim.SetHeatProfileAsync(id, SimShips.HeatProfileOf(snapshot, _statics), cancellationToken);
         await _sim.SetModuleOverheatAsync(id, moduleId, active, cancellationToken);
         MarkOverheated(overheating, [moduleId], active);
-        await RefreshRunningAsync(overheating, id, cancellationToken).ConfigureAwait(false);
+        await RefreshDogmaAsync(id, overheating, cancellationToken, RefreshKind.Heat).ConfigureAwait(false);
         return ModuleResult.Done;
     }
 
@@ -1228,7 +1241,7 @@ public sealed partial class SpaceSessions
         await _sim.SetHeatProfileAsync(id, SimShips.HeatProfileOf(snapshot, _statics), cancellationToken);
         await _sim.SetRackOverheatAsync(id, rack, active, cancellationToken);
         MarkOverheated(pilot, modules, active);
-        await RefreshRunningAsync(pilot, id, cancellationToken).ConfigureAwait(false);
+        await RefreshDogmaAsync(id, pilot, cancellationToken, RefreshKind.Heat).ConfigureAwait(false);
         return ModuleResult.Done with { ModuleIds = modules };
     }
 

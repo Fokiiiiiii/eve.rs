@@ -408,7 +408,8 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
                 quantities[(int)type] = RequiredPositive(value);
             }
         }
-        return new(NonNegativeLong(payload, "cost", 0), NonNegativeLong(payload, "tax", 0),
+        return new(WireField(payload, "cost") is null or PyNone ? null : NonNegativeLong(payload, "cost", 0),
+            NonNegativeLong(payload, "tax", 0),
             NonNegativeLong(payload, "time", 0), quantities);
     }
 

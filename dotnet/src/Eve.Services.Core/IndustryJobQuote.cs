@@ -2,13 +2,13 @@ using Eve.Marshal;
 
 namespace Eve.Services.Core;
 
-public sealed record IndustryJobQuote(long Cost, long Tax, long Time, IReadOnlyDictionary<int, long>? Materials)
+public sealed record IndustryJobQuote(long? Cost, long Tax, long Time, IReadOnlyDictionary<int, long>? Materials)
 {
     public void Validate(InstallCostParts parts, int seconds, IReadOnlyDictionary<int, long> required)
     {
-        // Job.validate treats a zero scalar or an empty request dictionary as unquoted.
-        if (Cost != 0 && Cost != parts.Cost)
-            throw new IndustryJobUserErrorException(IndustryJobValidationCode.MismatchCost, new PyInt(Cost), new PyInt(parts.Cost));
+        // A zero system index is a valid quote and can change before the player installs the job.
+        if (Cost is { } quotedCost && quotedCost != parts.Cost)
+            throw new IndustryJobUserErrorException(IndustryJobValidationCode.MismatchCost, new PyInt(quotedCost), new PyInt(parts.Cost));
         if (Tax != 0 && Tax != parts.Tax)
             throw new IndustryJobUserErrorException(IndustryJobValidationCode.MismatchTax, new PyInt(Tax), new PyInt(parts.Tax));
         if (Time != 0 && Time != seconds)

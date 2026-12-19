@@ -1000,6 +1000,22 @@ public sealed class PgItemStore
         return list;
     }
 
+    /// <summary>Reads only the items in the requested flag range, in inventory order.</summary>
+    public async Task<IReadOnlyList<Item>> InContainerSlotsAsync(
+        long locationId, int firstFlag, int lastFlag, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand(
+            $"SELECT {Columns} FROM {_schema}.items WHERE location_id = $1 AND flag BETWEEN $2 AND $3 ORDER BY id");
+        command.Parameters.AddWithValue(locationId);
+        command.Parameters.AddWithValue(firstFlag);
+        command.Parameters.AddWithValue(lastFlag);
+        var list = new List<Item>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            list.Add(Read(reader));
+        return list;
+    }
+
     /// <summary>Everything in a place, read inside the caller's transaction (a structure's fuel bay is read and burned under the structure's row lock).</summary>
     public async Task<IReadOnlyList<Item>> InContainerAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long locationId, CancellationToken cancellationToken = default)
     {

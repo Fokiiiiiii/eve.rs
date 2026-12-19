@@ -383,6 +383,14 @@ public sealed partial class StructureStore
 
     // ---- the legacy record ------------------------------------------------------------------------------------------------------------------------
 
+    public async Task<JsonObject?> ReadLegacyAsync(long structureId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        if (await GetAsync(connection, null, structureId, false, cancellationToken) is not { Snapshot.DestroyedMs: 0 } record)
+            return null;
+        return ToLegacy(record, await ServicesAsync(connection, null, structureId, cancellationToken));
+    }
+
     /// <summary>
     /// <c>serviceStates</c>, <c>stateEndsAt</c> ...). The directory, profile and asset-safety read models read this shape.
     /// </summary>

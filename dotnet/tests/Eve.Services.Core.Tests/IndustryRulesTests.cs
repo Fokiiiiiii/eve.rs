@@ -5,11 +5,37 @@ namespace Eve.Services.Core.Tests;
 
 public sealed class IndustryRulesTests
 {
+    [Fact]
+    public void Material_quantity_applies_blueprint_and_facility_bonuses_before_rounding()
+    {
+        Assert.Equal(8_662, IndustryRules.MaterialQuantity(1_842, 0.95, 5, 5, [0.99]));
+    }
+
+    [Fact]
+    public void Install_cost_multiplies_facility_discount_before_the_system_index()
+    {
+        var parts = IndustryRules.CostParts(10_000, 0.045, 0, false, IndustryRules.Manufacturing,
+            modifiersBeforeIndex: [0.97]);
+
+        Assert.Equal(437, parts.Cost);
+    }
+
+    [Fact]
+    public void A_submitted_zero_cost_is_checked_against_the_current_quote()
+    {
+        var quote = new IndustryJobQuote(0, 0, 0, null);
+        var parts = new InstallCostParts(3000, 0, 0, 0);
+
+        Assert.Throws<IndustryJobUserErrorException>(() => quote.Validate(parts, 0, new Dictionary<int, long>()));
+        (quote with { Cost = null }).Validate(parts, 0, new Dictionary<int, long>());
+    }
+
     [Theory]
     [InlineData(86, 0.9, 1, 1, 78)]
     [InlineData(1, 0.9, 10, 10, 10)]
     [InlineData(100, 1.0, 10, 10, 1000)]
     [InlineData(10, 1.015, 1, 1, 11)]
+    [InlineData(2, 1.0025, 1, 1, 2)]
     [InlineData(1, 1.0, 20, 2, 20)]
     public void Material_quantity_matches_client_round_then_ceil_and_per_run_floor(
         long baseQuantity, double modifier, long materialRuns, long runs, long expected)

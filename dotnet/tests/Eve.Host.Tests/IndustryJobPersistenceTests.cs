@@ -132,7 +132,7 @@ public sealed class IndustryJobPersistenceTests
         var before = await rig.Balance(owner);
 
         var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing,
-            quote: new(0, 86, ManufacturingTimeSeconds, null));
+            quote: new(null, 86, ManufacturingTimeSeconds, null));
 
         var baseCharge = IndustryRules.Total(IndustryRules.CostParts(860, 0, 0.10, false, IndustryRules.Manufacturing));
         Assert.Equal(baseCharge + securityTax, (await rig.JobRow(jobId)).Cost);
@@ -162,7 +162,7 @@ public sealed class IndustryJobPersistenceTests
         var before = await rig.Balance(owner);
 
         var job = await rig.Install(owner, blueprint, IndustryRules.Manufacturing, blueprintType: typeId,
-            quote: new(0, 4000, 0, null));
+            quote: new(null, 4000, 0, null));
 
         var cost = IndustryRules.Total(IndustryRules.CostParts(20_000, 0, 0.20, false, IndustryRules.Manufacturing));
         Assert.Equal(cost, (await rig.JobRow(job)).Cost);
@@ -215,7 +215,7 @@ public sealed class IndustryJobPersistenceTests
         await rig.Give(owner, Material, 86);
         var balance = await rig.Balance(owner);
 
-        var quote = new IndustryJobQuote(0, 85, ManufacturingTimeSeconds, new Dictionary<int, long> { [Material] = 86 });
+        var quote = new IndustryJobQuote(null, 85, ManufacturingTimeSeconds, new Dictionary<int, long> { [Material] = 86 });
         var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() =>
             rig.Install(owner, blueprint, IndustryRules.Manufacturing, quote: quote));
         Assert.Equal(IndustryJobValidationCode.MismatchTax, error.ValidationCode);
@@ -394,6 +394,39 @@ public sealed class IndustryJobPersistenceTests
         Assert.Equal((blueprint, 0L), await rig.JobResult(jobId));
         Assert.Empty(await rig.Items(owner, Blueprint));
         Assert.Equal(0, await rig.Quantity(owner, Material));
+    }
+
+    [PgFact]
+    public async Task Research_assembles_one_packaged_original_and_keeps_the_remaining_stack()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        foreach (var quantity in new[] { 1, 3 })
+            await CheckStackAsync(quantity);
+
+        async Task CheckStackAsync(int quantity)
+        {
+            var owner = await rig.Owner();
+            var stackId = await rig.Give(owner, Blueprint, quantity);
+
+            var jobId = await rig.Install(owner, stackId, IndustryRules.ResearchMaterial);
+            var (installedId, _) = await rig.JobResult(jobId);
+            Assert.Equal(quantity == 1, installedId == stackId);
+            Assert.True((await rig.Blueprint(installedId)).BlueprintLocked);
+
+            rig.Now += 1_000_000;
+            await rig.Complete(owner, jobId);
+            var researched = await rig.Blueprint(installedId);
+            Assert.True(researched.Singleton);
+            Assert.False(researched.BlueprintLocked);
+            Assert.Equal(1, researched.MaterialEfficiency);
+            if (quantity > 1)
+            {
+                var remaining = await rig.Blueprint(stackId);
+                Assert.False(remaining.Singleton);
+                Assert.Equal(quantity - 1, remaining.Quantity);
+                Assert.Equal(0, remaining.MaterialEfficiency);
+            }
+        }
     }
 
     [Fact]
@@ -677,7 +710,7 @@ internal sealed class IndustryRig : IAsyncDisposable
 
     private IndustryRig(
         NpgsqlDataSource source, SdeReader sde, StationCatalog stations, int? solarSystemId,
-        bool resolveIndustryLocations)
+        bool resolveIndustryLocations, ExpertSystemCatalog? expertCatalog, Eve.Dogma.DogmaStatic? dogma)
     {
         var id = Guid.NewGuid().ToString("N")[..12];
         _schemas = ["ij_mk_" + id, "ij_ch_" + id, "ij_wa_" + id, "ij_in_" + id, "ij_sk_" + id,
@@ -690,6 +723,7 @@ internal sealed class IndustryRig : IAsyncDisposable
         _wallets = new WalletTransactions(source, _schemas[2]);
         _items = new PgItemStore(source, _schemas[3]);
         _skills = new PgSkillStore(source, _schemas[4]);
+        ExpertStore = new PgExpertSystemStore(source, _schemas[4]);
         var corporations = new CorporationStore(source, _characters, _walletStore, _wallets, _skills, () => Now, _schemas[5]);
         _corporations = corporations;
         _offices = new CorporationOfficeStore(source, _schemas[5]);
@@ -716,7 +750,9 @@ internal sealed class IndustryRig : IAsyncDisposable
             (characterId, token) => ValueTask.FromResult<long?>(InstallerSystem ?? station.SolarSystemId),
             ReadyJobs,
             () => Now,
-            resolveIndustryLocations: locationResolver);
+             resolveIndustryLocations: locationResolver,
+             expertSystems: expertCatalog is null ? null : new ExpertSystems(expertCatalog, ExpertStore, () => Now),
+             dogma: dogma);
     }
 
     public long Now { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -726,6 +762,7 @@ internal sealed class IndustryRig : IAsyncDisposable
     public SdeReader Sde => _sde;
     public CorporationStore Corporations => _corporations;
     public CorporationOfficeStore Offices => _offices;
+    public PgExpertSystemStore ExpertStore { get; }
     public Station Station => _station;
     public string CorporationSchema => _schemas[5];
     public IReadOnlyList<IndustryJobLocation> IndustryLocations { get; set; } = [];
@@ -768,12 +805,15 @@ internal sealed class IndustryRig : IAsyncDisposable
     }
 
     public static async Task<IndustryRig> CreateAsync(
-        bool includeOffices = false, int? solarSystemId = null, bool resolveIndustryLocations = false)
+        bool includeOffices = false, int? solarSystemId = null, bool resolveIndustryLocations = false,
+        bool expertSystems = false, bool loadDogma = false)
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         var sde = new SdeReader(source);
         var stations = await StationCatalog.LoadAsync(sde);
-        var rig = new IndustryRig(source, sde, stations, solarSystemId, resolveIndustryLocations);
+        var rig = new IndustryRig(source, sde, stations, solarSystemId, resolveIndustryLocations,
+            expertSystems ? await ExpertSystemCatalog.LoadAsync(sde) : null,
+            loadDogma ? await Eve.Dogma.DogmaStatic.LoadAsync(sde) : null);
         await MarketStore.MigrateAsync(source, rig._schemas[0]);
         await PgCharacterStore.MigrateAsync(source, rig._schemas[1]);
         await PgWalletStore.MigrateAsync(source, rig._schemas[2]);

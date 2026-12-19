@@ -90,14 +90,17 @@ internal sealed partial class CharacterServicesComposition
 
         if (stationId > 0)
             return null;
-        var persisted = await structureDirectoryReadModel.GetStructureInfoAsync(facilityId, token);
-        if (persisted is not { PersistentlyDeployed: true })
-            return null;
-
-        var structures = await ReadGameStoreTableAsync("structures", token);
-        if (structures[facilityId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject structure)
+        if (await ReadIndustryStructureAsync(facilityId, token) is not { } structure)
             return null;
         return await ResolveIndustryStructureFacilityAsync(facilityId, solarSystemId, characterId, structure, token);
+    }
+
+    async ValueTask<JsonObject?> ReadIndustryStructureAsync(long facilityId, CancellationToken token)
+    {
+        var structure = await structureStore.ReadLegacyAsync(facilityId, token);
+        return structure is not null && PersistenceStructureDirectoryReadModel.IsPersistentlyDeployedStructure(structure, facilityId)
+            ? structure
+            : null;
     }
 
     async ValueTask<PersistenceIndustryJobOperations.IndustryFacility?> ResolveStarbaseAssemblyFacilityAsync(
@@ -207,21 +210,26 @@ internal sealed partial class CharacterServicesComposition
     }
 
     async ValueTask<PersistenceIndustryJobOperations.IndustryFacility?> ResolveIndustryStructureFacilityAsync(
-        long facilityId, long solarSystemId, long characterId, JsonObject structure, CancellationToken token)
+        long facilityId, long solarSystemId, long characterId, JsonObject structure, CancellationToken token,
+        bool includeOffline = false)
     {
         if (IndustryLong(structure["solarSystemID"]) != solarSystemId)
             return null;
 
         // The online service ids of the structure (its service modules) decide the activities it runs (IR.StructureActivities).
-        var services = structure["services"] as JsonObject ?? structure["serviceStates"] as JsonObject;
+        var services = structure["serviceStates"] as JsonObject ?? structure["services"] as JsonObject;
         var online = new List<int>();
+        var hasIndustryService = false;
         if (services is not null)
             foreach (var (key, value) in services)
-                if (int.TryParse(key, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var serviceId) &&
-                    IndustryLong(value) == 1)  // STRUCTURE_SERVICE_STATE.ONLINE
-                    online.Add(serviceId);
+                if (int.TryParse(key, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var serviceId))
+                {
+                    hasIndustryService |= StructureIndustryTaxSettingIds.ContainsKey(serviceId);
+                    if (IndustryLong(value) == Eve.Structures.ServiceState.Online)
+                        online.Add(serviceId);
+                }
         var activities = Eve.Services.Core.IndustryRules.StructureActivities(online);
-        if (activities.Count == 0)
+        if (activities.Count == 0 && (!includeOffline || !hasIndustryService))
             return null;
 
         var ownerCorporationId = IndustryLong(structure["ownerCorpID"] ?? structure["corporationID"]);
@@ -234,11 +242,14 @@ internal sealed partial class CharacterServicesComposition
         var timeMultiplier = IndustryDouble(structure["industryTimeMultiplier"], 1d);
         if (!double.IsFinite(timeMultiplier) || timeMultiplier <= 0)
             return null;
-        var serviceTaxes = await StructureIndustryServiceTaxesAsync(
-            facilityId, characterId, structure, services, taxRate, token);
+        var isOnline = activities.Count > 0;
+        var serviceTaxes = isOnline
+            ? await StructureIndustryServiceTaxesAsync(facilityId, characterId, structure, services, taxRate, token)
+            : new Dictionary<int, decimal>();
         return new PersistenceIndustryJobOperations.IndustryFacility(
-            facilityId, solarSystemId, ownerCorporationId, taxRate, timeMultiplier, true, null, null, activities,
-            await StructureBonusesAsync(facilityId, IndustryLong(structure["typeID"]), solarSystemId, token), serviceTaxes);
+            facilityId, solarSystemId, ownerCorporationId, taxRate, timeMultiplier, isOnline, null, null, activities,
+            isOnline ? await StructureBonusesAsync(facilityId, checked((int)IndustryLong(structure["typeID"])), solarSystemId, token) : [],
+            serviceTaxes);
     }
 
     async ValueTask<IReadOnlyDictionary<int, decimal>> StructureIndustryServiceTaxesAsync(
@@ -290,45 +301,26 @@ internal sealed partial class CharacterServicesComposition
     /// fitted in its rig slots (the items of its container in flags 92 to 99). The security band is the structure's system's.
     /// </summary>
     async ValueTask<IReadOnlyList<Eve.Services.Core.IndustryBonus>> StructureBonusesAsync(
-        long structureId, long typeId, long solarSystemId, CancellationToken token)
+        long structureId, int typeId, long solarSystemId, CancellationToken token)
     {
+        var rigs = await items.InContainerSlotsAsync(structureId, IndustryBonuses.FirstRigSlotFlag,
+            IndustryBonuses.LastRigSlotFlag, token);
+        await dogma.EnsureTypesAsync([typeId, .. rigs.Select(item => item.TypeId)], token);
         var bonuses = new List<Eve.Services.Core.IndustryBonus>();
-        if (typeId > 0)
+        if (dogma.Type(typeId) is { } hull)
+            bonuses.AddRange(IndustryBonuses.HullBonuses(hull.Attributes));
+        var security = solarSystems.Get(checked((int)solarSystemId))?.Security ?? 0d;
+        foreach (var item in rigs)
         {
-            var typeRows = await sde.ReadAsync("typeDogma", [typeId], token);
-            if (typeRows.Count > 0)
-                bonuses.AddRange(Eve.Services.Core.IndustryBonuses.HullBonuses(
-                    Eve.Services.Core.IndustryBonuses.ParseAttributes(typeRows[0].Doc)));
-        }
-        var systemRows = await sde.ReadAsync("mapSolarSystems", [solarSystemId], token);
-        var security = systemRows.Count > 0 && systemRows[0].Doc.TryGetProperty("securityStatus", out var status) &&
-            status.ValueKind == System.Text.Json.JsonValueKind.Number
-            ? status.GetDouble()
-            : 0d;
-        foreach (var item in await items.InContainerAsync(structureId, token))
-        {
-            if (!Eve.Services.Core.IndustryBonuses.IsRigSlot(item.Flag) ||
-                await ReadRigFitAsync(item.TypeId, token) is not { } rig)
+            if (dogma.Type(item.TypeId) is not { } rig)
                 continue;
-            bonuses.AddRange(Eve.Services.Core.IndustryBonuses.RigBonuses(rig, security));
+            var modifiers = rig.EffectIds.SelectMany(effectId => dogma.Effect(effectId)?.Modifiers ?? [])
+                .Where(modifier => modifier.Domain == "structureID" && modifier.Func == ModifierFunc.Item &&
+                    modifier.Operation == Operation.PostPercent && modifier.ModifyingAttributeId > 0)
+                .Select(modifier => new RigModifier(modifier.ModifiedAttributeId, modifier.ModifyingAttributeId)).ToArray();
+            bonuses.AddRange(IndustryBonuses.RigBonuses(new RigFit(rig.TypeId, rig.Attributes, modifiers), security));
         }
         return bonuses;
-    }
-
-    /// <summary>A fitted rig's SDE dogma: its typeDogma row and the dogmaEffects rows of its effects (null for an unknown type).</summary>
-    async ValueTask<Eve.Services.Core.RigFit?> ReadRigFitAsync(int typeId, CancellationToken token)
-    {
-        var typeRows = await sde.ReadAsync("typeDogma", [(long)typeId], token);
-        if (typeRows.Count == 0)
-            return null;
-        var effects = new List<System.Text.Json.JsonElement>();
-        foreach (var effectId in Eve.Services.Core.IndustryBonuses.EffectIds(typeRows[0].Doc))
-        {
-            var rows = await sde.ReadAsync("dogmaEffects", [(long)effectId], token);
-            if (rows.Count > 0)
-                effects.Add(rows[0].Doc);
-        }
-        return Eve.Services.Core.IndustryBonuses.ParseRig(typeId, typeRows[0].Doc, effects);
     }
 
     /// <summary>
@@ -355,7 +347,12 @@ internal sealed partial class CharacterServicesComposition
         var esi = Eve.Market.EsiIndustrySystems.ForSeed(industryIndexHttp, Env("EVE_INDUSTRY_INDEX_SEED", "auto"));
         industryCostIndexCache = new Eve.Market.IndustryCostIndexCache(
             new Eve.Market.IndustryCostIndexStore(source, marketSchema), esi, () => now(),
-            message => Console.Error.WriteLine("eve-host: " + message));
+            message => Console.Error.WriteLine("eve-host: " + message),
+            () =>
+            {
+                foreach (var session in characterSessions.All())
+                    session.SendNotification("OnSystemActivityUpdated", "clientID");
+            });
         return new StoredIndustryCostIndexes(industryCostIndexCache, ConfiguredIndustryCostIndex);
     }
 
@@ -461,7 +458,7 @@ internal sealed partial class CharacterServicesComposition
     /// <summary>The activities as the client reads them, with the job time factor of manufacturing and of the science activities.</summary>
     static PyValue ActivitiesPayload(
         IEnumerable<int> activityIds, double manufacturingFactor, double researchFactor,
-        IReadOnlyList<Eve.Services.Core.IndustryBonus>? bonuses = null)
+        IReadOnlyList<Eve.Services.Core.IndustryBonus>? bonuses, PyList manufacturingCategories, PyList manufacturingGroups)
     {
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var activityId in activityIds)
@@ -484,8 +481,11 @@ internal sealed partial class CharacterServicesComposition
                 };
                 list.Add(BonusModifierPayload(bonus.Amount, bonus.CategoryId, bonus.GroupId, bonus.Source));
             }
+            var manufacturing = activityId == IndustryRules.Manufacturing;
             entries.Add(new(new PyInt(activityId), Py.Tuple(
-                new PyList(time), new PyList(material), new PyList(cost), new PyList([]), new PyList([]), new PyList([]))));
+                new PyList(time), new PyList(material), new PyList(cost),
+                manufacturing ? manufacturingCategories : new PyList([]),
+                manufacturing ? manufacturingGroups : new PyList([]), new PyList([]))));
         }
         return new PyDict(entries);
     }
@@ -559,10 +559,14 @@ internal sealed partial class CharacterServicesComposition
         long solarSystemId,
         IReadOnlyList<Eve.Services.Core.IndustryBonus>? bonuses,
         CancellationToken token,
-        IReadOnlyDictionary<int, IReadOnlyDictionary<long, decimal>>? costIndexes = null)
+        IReadOnlyDictionary<int, IReadOnlyDictionary<long, decimal>>? costIndexes = null,
+        IReadOnlyDictionary<int, decimal>? serviceTaxes = null)
     {
         var activitySet = activityIds.ToHashSet();
-        var payload = AssertActivitiesDict(ActivitiesPayload(activitySet, manufacturingFactor, researchFactor, bonuses));
+        var (categories, groups) = activitySet.Contains(IndustryRules.Manufacturing)
+            ? await ManufacturingTargetsAsync(serviceTaxes, bonuses ?? [], token)
+            : (new PyList([]), new PyList([]));
+        var payload = AssertActivitiesDict(ActivitiesPayload(activitySet, manufacturingFactor, researchFactor, bonuses, categories, groups));
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var (key, value) in payload.Entries)
         {
@@ -583,6 +587,42 @@ internal sealed partial class CharacterServicesComposition
             entries.Add(new(key, new PyTuple(columns)));
         }
         return new PyDict(entries);
+    }
+
+    private IReadOnlyDictionary<int, int[]>? manufacturingGroupsByCategory;
+
+    async ValueTask<(PyList Categories, PyList Groups)> ManufacturingTargetsAsync(
+        IReadOnlyDictionary<int, decimal>? serviceTaxes, IReadOnlyList<IndustryBonus> bonuses, CancellationToken token)
+    {
+        if (manufacturingGroupsByCategory is not { } groupsByCategory)
+        {
+            var blueprints = await sde.ReadAsync("blueprints", cancellationToken: token);
+            var products = blueprints.Where(row => row.Doc.TryGetProperty("activities", out var activities) &&
+                    activities.TryGetProperty("manufacturing", out var activity) && activity.TryGetProperty("products", out _))
+                .SelectMany(row => row.Doc.GetProperty("activities").GetProperty("manufacturing").GetProperty("products").EnumerateArray())
+                .Select(product => product.GetProperty("typeID").GetInt32()).Distinct().ToArray();
+            var typeGroups = await sde.ReadTypeGroupsAsync([], products, token);
+            var groupRows = await sde.ReadAsync("groups", typeGroups.Values.Distinct().Select(group => (long)group), token);
+            manufacturingGroupsByCategory = groupsByCategory =
+                groupRows.GroupBy(row => row.Doc.GetProperty("categoryID").GetInt32())
+                    .ToDictionary(category => category.Key, category => category.Select(row => checked((int)row.Key)).Order().ToArray());
+        }
+
+        var categories = new List<PyValue>();
+        var groups = new List<PyValue>();
+        var modifiedGroups = bonuses.Where(bonus => bonus.ActivityId == IndustryRules.Manufacturing && bonus.GroupId.HasValue)
+            .Select(bonus => bonus.GroupId.GetValueOrDefault()).ToHashSet();
+        foreach (var (category, candidates) in groupsByCategory.OrderBy(entry => entry.Key))
+        {
+            var supported = serviceTaxes is null ? candidates : candidates.Where(group =>
+                serviceTaxes.ContainsKey(PersistenceIndustryJobOperations.StructureServiceForActivity(IndustryRules.Manufacturing, group)))
+                .ToArray();
+            if (supported.Length == candidates.Length && !supported.Any(modifiedGroups.Contains))
+                categories.Add(new PyInt(category));
+            else
+                groups.AddRange(supported.Select(group => new PyInt(group)));
+        }
+        return (new PyList(categories), new PyList(groups));
     }
 
     static PyDict AssertActivitiesDict(PyValue value) =>
@@ -840,7 +880,7 @@ internal sealed partial class CharacterServicesComposition
                 facility.ResearchFactor,
                 facility.SolarSystemId,
                 facility.ModifierBonuses,
-                token);
+                token, serviceTaxes: facility.ServiceTaxRates);
         var serviceTaxes = structureDoc is null
             ? new Dictionary<int, decimal>()
             : facility.ServiceTaxRates ?? new Dictionary<int, decimal>();
@@ -959,14 +999,11 @@ internal sealed partial class CharacterServicesComposition
                 includeInventoryMapping);
         }
 
-        if (await structureDirectoryReadModel.GetStructureInfoAsync(facilityId, token) is not { PersistentlyDeployed: true })
-            return new PyList([]);
-        var rows = await ReadGameStoreTableAsync("structures", token);
-        if (rows[facilityId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject structure)
+        if (await ReadIndustryStructureAsync(facilityId, token) is not { } structure)
             return new PyList([]);
         var systemId = IndustryLong(structure["solarSystemID"]);
         var typeId = checked((int)IndustryLong(structure["typeID"]));
-        var resolved = await ResolveIndustryFacilityAsync(facilityId, 0, systemId, characterId, token);
+        var resolved = await ResolveIndustryStructureFacilityAsync(facilityId, systemId, characterId, structure, token);
         if (resolved is null)
             return new PyList([]);
         if (!corporate)
@@ -980,8 +1017,6 @@ internal sealed partial class CharacterServicesComposition
                 [root], [facilityId], ownerId, false, token, includeInventoryMapping);
             return new PyList([root, .. nested]);
         }
-        if (resolved.OwnerId != ownerId)
-            return new PyList([]);
         return await CorporationFacilityLocationsAsync(
             facilityId, ownerId, characterId, typeId, systemId, token, includeInventoryMapping);
     }
@@ -1131,37 +1166,30 @@ internal sealed partial class CharacterServicesComposition
 
     async ValueTask<PyValue?> FacilityManagerRpcAsync(ServiceCall call, CancellationToken token)
     {
-        async ValueTask<PyValue?> ReadFacilityAsync(
-            long facilityId,
-            Eve.Services.Core.PersistedStructureInfo? persistedStructure = null)
+        async ValueTask<PyValue?> ReadFacilityAsync(long facilityId)
         {
             if (facilityId <= 0) return null;
             var station = stations.Get(facilityId);
-            var systemId = station?.SolarSystemId ?? 0;
-            var typeId = station?.TypeId ?? 0;
-            JsonObject? structureDoc = null;
-            if (station is null && await deployedStore.GetAsync(facilityId, token) is { Kind: "starbase_module" } module)
+            var characterId = call.Session.CharacterId ?? 0;
+            if (station is not null)
             {
-                systemId = module.SolarSystemId;
-                typeId = checked((int)module.TypeId);
+                var operation = await NpcOperationAsync(station.OperationId);
+                var facility = await ResolveIndustryFacilityAsync(facilityId, 0, station.SolarSystemId, characterId, token);
+                return facility is null ? null : await IndustryFacilityPayloadAsync(
+                    facilityId, station.TypeId, facility, operation, null, token);
             }
-            else if (station is null)
+            if (await deployedStore.GetAsync(facilityId, token) is { Kind: "starbase_module" } module)
             {
-                var info = persistedStructure ?? await structureDirectoryReadModel.GetStructureInfoAsync(facilityId, token);
-                if (info is not { PersistentlyDeployed: true }) return null;
-                systemId = (int)FacilityNumber(FacilityField(info.Info, "solarSystemID"));
-                typeId = (int)FacilityNumber(FacilityField(info.Info, "typeID"));
-                var rows = await ReadGameStoreTableAsync("structures", token);
-                structureDoc = rows[facilityId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject;
+                var facility = await ResolveStarbaseAssemblyFacilityAsync(facilityId, module.SolarSystemId, characterId, token);
+                return facility is null ? null : await IndustryFacilityPayloadAsync(
+                    facilityId, checked((int)module.TypeId), facility, null, null, token);
             }
-            if (systemId <= 0 || typeId <= 0) return null;
-            var facility = await ResolveIndustryFacilityAsync(
-                facilityId, 0, systemId, call.Session.CharacterId ?? 0, token);
-            if (facility is null) return null;
-
-            var operation = station is null ? null : await NpcOperationAsync(station.OperationId);
-            return await IndustryFacilityPayloadAsync(
-                facilityId, typeId, facility, operation, structureDoc, token);
+            if (await ReadIndustryStructureAsync(facilityId, token) is not { } structureDoc)
+                return null;
+            var structureFacility = await ResolveIndustryStructureFacilityAsync(
+                facilityId, IndustryLong(structureDoc["solarSystemID"]), characterId, structureDoc, token, includeOffline: true);
+            return structureFacility is null ? null : await IndustryFacilityPayloadAsync(
+                facilityId, checked((int)IndustryLong(structureDoc["typeID"])), structureFacility, null, structureDoc, token);
         }
 
         if (call.Method == "GetFacilities")
@@ -1204,20 +1232,10 @@ internal sealed partial class CharacterServicesComposition
             return null;
 
         var requested = RequestedFacilityIds(call.Arg(0));
-        var structureInfos = await structureDirectoryReadModel.GetStructureInfosAsync(
-            requested.Where(id => stations.Get(id) is null).ToArray(), token);
         var facilities = new List<PyValue>();
         foreach (var facilityId in requested)
-        {
-            var station = stations.Get(facilityId);
-            var isStarbaseModule = station is null &&
-                await deployedStore.GetAsync(facilityId, token) is { Kind: "starbase_module" };
-            if (station is null && !isStarbaseModule && !structureInfos.TryGetValue(facilityId, out _))
-                continue;
-            structureInfos.TryGetValue(facilityId, out var persistedStructure);
-            if (await ReadFacilityAsync(facilityId, persistedStructure) is { } facility)
+            if (await ReadFacilityAsync(facilityId) is { } facility)
                 facilities.Add(facility);
-        }
         return new PyList(facilities);
     }
 
@@ -1297,7 +1315,8 @@ internal sealed partial class CharacterServicesComposition
             source, industrySchema, items, economyWallets, skills, sde, adjustedPrices, corporations,
             foundations.Events, stations, ResolveIndustryFacilityAsync, industryCostIndexes,
             async (characterId, token) => (await characters.GetAsync(characterId, token)) is { } character ? (long?)character.SolarSystemId : null,
-            industryReady, now, ResolveIndustryJobLocationsAsync, structureStore);
+            industryReady, now, ResolveIndustryJobLocationsAsync, structureStore,
+            clusterOptions.ExpertSystemsEnabled ? expertSystems : null, dogma);
         await industryJobOperations.RestoreStructureJobServicesAsync(CancellationToken.None);
         await industryReady.StartAsync();
 

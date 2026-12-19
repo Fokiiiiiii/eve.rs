@@ -256,4 +256,9 @@ public sealed class ExpertSystems(ExpertSystemCatalog catalog, PgExpertSystemSto
     /// <summary>The skill levels the character's installed expert systems grant now.</summary>
     public async Task<Dictionary<int, int>> GrantsAsync(long characterId, CancellationToken cancellationToken = default) =>
         ExpertSystemRules.GrantsOf(catalog, await store.ForCharacterAsync(characterId, cancellationToken), nowUnixMs());
+
+    public async Task<Dictionary<int, int>> GrantsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, CancellationToken cancellationToken = default) =>
+        ExpertSystemRules.GrantsOf(catalog,
+            await store.ForCharacterAsync(connection, transaction, characterId, cancellationToken), nowUnixMs());
 }

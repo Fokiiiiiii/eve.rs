@@ -140,7 +140,8 @@ public sealed class IndustryCostIndexStore(NpgsqlDataSource source, string schem
 /// The stored system cost indices, refreshed from ESI at most once a day. Reads return stored values while a stale
 /// refresh runs in the background; a missing index remains absent so the caller can apply its configured fallback.
 /// </summary>
-public sealed class IndustryCostIndexCache(IIndustryCostIndexStore store, EsiIndustrySystems? esi, Func<long> nowMs, Action<string>? log = null) : IAsyncDisposable
+public sealed class IndustryCostIndexCache(IIndustryCostIndexStore store, EsiIndustrySystems? esi, Func<long> nowMs,
+    Action<string>? log = null, Action? refreshed = null) : IAsyncDisposable
 {
     public static readonly TimeSpan DefaultMaxAge = TimeSpan.FromDays(1);
     public static readonly TimeSpan DefaultFailureRetryDelay = TimeSpan.FromMinutes(15);
@@ -221,6 +222,7 @@ public sealed class IndustryCostIndexCache(IIndustryCostIndexStore store, EsiInd
                 _fetchedAtKnown = true;
                 _lastRefreshFailureMs = null;
             }
+            refreshed?.Invoke();
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
         {

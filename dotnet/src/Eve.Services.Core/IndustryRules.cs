@@ -100,10 +100,18 @@ public static class IndustryRules
     /// Material quantity of one material row: base x modifiers x material runs, rounded to two decimals,
     /// rounded up, and never less than one per run (the client's Job._get_materials). Python 2 round() breaks ties away from zero.
     /// </summary>
-    public static long MaterialQuantity(long baseQuantity, double modifier, long materialRuns, long runs)
+    public static long MaterialQuantity(long baseQuantity, double modifier, long materialRuns, long runs,
+        IReadOnlyList<double>? facilityModifiers = null)
     {
-        var quantity = baseQuantity * modifier * materialRuns;
+        var quantity = baseQuantity * modifier;
+        foreach (var amount in facilityModifiers ?? [])
+            quantity *= amount;
+        quantity *= materialRuns;
         var rounded = Math.Round(quantity, 2, MidpointRounding.AwayFromZero);
+        var hundredths = quantity * 100;
+        // Scaling can land on a false midpoint even when the input is below it in Python.
+        if (hundredths % 1 == 0.5 && Math.FusedMultiplyAdd(quantity, 100, -hundredths) < 0)
+            rounded = Math.Floor(hundredths) / 100;
         return Math.Max((long)Math.Ceiling(rounded), runs);
     }
 
@@ -124,20 +132,24 @@ public static class IndustryRules
     public static long Round(double value) => (long)Math.Round(value, MidpointRounding.AwayFromZero);
 
     /// <summary>
-    /// Job cost parts (the client's Job cost properties). The cost part multiplies the unrounded job cost by the product of the
-    /// cost modifiers (system cost index, facility bonuses) and rounds once; the facility tax, SCC surcharge (halved for
+    /// Job cost parts (the client's Job cost properties). The cost part applies the ordered modifiers to the unrounded job cost
+    /// and rounds once; the facility tax, SCC surcharge (halved for
     /// research) and high-security industry tax are shares of the job cost rounded first (<c>base_cost</c>).
     /// </summary>
     public static InstallCostParts CostParts(
-        double jobCost, double costMultiplier, double facilityTax, bool highSecurity, int activityId, double sccModifier = 1.0,
-        bool alphaClone = false)
+        double jobCost, double costIndex, double facilityTax, bool highSecurity, int activityId, double sccModifier = 1.0,
+        bool alphaClone = false, IReadOnlyList<double>? modifiersBeforeIndex = null)
     {
         var sccRate = Math.Max(0, SccSurchargeRate * sccModifier);
         if (activityId is ResearchTime or ResearchMaterial)
             sccRate *= SccResearchDiscount;
         var baseCost = Round(jobCost);
+        var indexedCost = jobCost;
+        foreach (var modifier in modifiersBeforeIndex ?? [])
+            indexedCost *= modifier;
+        indexedCost *= Math.Max(0, costIndex);
         return new InstallCostParts(
-            Cost: Round(jobCost * Math.Max(0, costMultiplier) +
+            Cost: Round(indexedCost +
                 (alphaClone ? jobCost * (AlphaCloneIndustryCostMultiplier - 1.0) : 0.0)),
             Tax: Round(baseCost * Math.Max(0, facilityTax)),
             Scc: Round(baseCost * sccRate),
@@ -456,9 +468,12 @@ public static class IndustryBonuses
     /// where a bonus names one. Every bonus that applies multiplies, as the client's job modifiers do (no stacking penalty).
     /// </summary>
     public static double Multiplier(
+        IEnumerable<IndustryBonus> bonuses, IndustryBonusKind kind, int activityId, int? categoryId, int? groupId) =>
+        Amounts(bonuses, kind, activityId, categoryId, groupId).Aggregate(1d, (product, amount) => product * amount);
+
+    public static IEnumerable<double> Amounts(
         IEnumerable<IndustryBonus> bonuses, IndustryBonusKind kind, int activityId, int? categoryId, int? groupId)
     {
-        double product = 1;
         foreach (var bonus in bonuses)
         {
             if (bonus.Kind != kind || bonus.ActivityId != activityId)
@@ -467,9 +482,8 @@ public static class IndustryBonuses
                 continue;
             if (bonus.GroupId is { } group && group != groupId)
                 continue;
-            product *= bonus.Amount;
+            yield return bonus.Amount;
         }
-        return product;
     }
 
     /// <summary>The rigs of a facility and the activities each one changes, for the client's rigModifiers (sorted, unique).</summary>

@@ -21,6 +21,138 @@ public sealed class IndustryActivityPersistenceTests
     private const int ReactionProduct = 16672;
 
     [PgFact]
+    public async Task Manufacturing_uses_expert_system_time_and_extra_slots_until_expiry()
+    {
+        const int missileBlueprint = 811;
+        await using var rig = await IndustryRig.CreateAsync(expertSystems: true);
+        var owner = await rig.Owner();
+        await rig.Grant(owner, (3380, 1));
+        await rig.Give(owner, 34, 69 * 3);
+        await rig.Give(owner, 35, 43 * 3);
+        await rig.Give(owner, 36, 2 * 3);
+        var expiresAt = rig.Now + 60_000;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.ExpertStore.UpsertAsync(connection, transaction,
+                new Eve.Skills.ExpertSystemEntry(owner, 81121, rig.Now, expiresAt, null, "test", rig.Now));
+            await transaction.CommitAsync();
+        }
+
+        var first = await InstallAsync(252);
+        var second = await InstallAsync(252);
+        rig.Now = expiresAt;
+        var error = await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => InstallAsync(288));
+        Assert.Equal(IndustryJobValidationCode.SlotsFull, error.ValidationCode);
+
+        await rig.Cancel(owner, first);
+        await rig.Cancel(owner, second);
+        await InstallAsync(288);
+
+        async Task<long> InstallAsync(int seconds)
+        {
+            var blueprint = await rig.Give(owner, missileBlueprint, 1, blueprint: true);
+            var job = await rig.Install(owner, blueprint, IndustryRules.Manufacturing, blueprintType: missileBlueprint,
+                quote: new(null, 0, seconds, null));
+            Assert.Equal(seconds, (await rig.JobRow(job)).Seconds);
+            return job;
+        }
+    }
+
+    [PgFact]
+    public async Task Copying_uses_the_installed_implant_for_the_quote_and_deadline()
+    {
+        const int missileBlueprint = 811;
+        const int scienceImplant = 27184;
+        await using var rig = await IndustryRig.CreateAsync(loadDogma: true);
+        var owner = await rig.Owner();
+        await rig.Grant(owner, (3402, 5));
+        var blueprint = await rig.Give(owner, missileBlueprint, 1, blueprint: true);
+        await rig.Give(owner, scienceImplant, 1);
+        var withoutImplant = await InstallAsync(180);
+        await rig.Cancel(owner, withoutImplant);
+        await rig.CreateItem(new NewItem(scienceImplant, owner, owner, Eve.Ships.PilotAugmentations.ImplantFlag, Singleton: true));
+        await InstallAsync(171);
+
+        async Task<long> InstallAsync(int seconds)
+        {
+            var job = await rig.Install(owner, blueprint, IndustryRules.Copying, blueprintType: missileBlueprint,
+                quote: new(null, 0, seconds, null));
+            Assert.Equal(seconds, (await rig.JobRow(job)).Seconds);
+            Assert.Equal(rig.Now + seconds * 1000L,
+                (await rig.Scheduler.FindAsync(IndustryReadyJobs.ReadyKind, IndustryReadyJobs.KeyFor(job)))?.RunAtMs);
+            return job;
+        }
+    }
+
+    [PgFact]
+    public async Task Invention_counts_a_trained_zero_requirement_skill_in_the_saved_probability()
+    {
+        const int blueprint = 17651;
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var copy = await rig.Give(owner, blueprint, 1, blueprint: true, copy: true, runs: 2);
+        await rig.Give(owner, 20412, 2);
+        await rig.Give(owner, 20414, 2);
+        await rig.Grant(owner, (11441, 4), (11455, 4));
+        var untrained = await InstallAsync();
+        Assert.Equal(0.38, await rig.Probability(untrained), 9);
+        await rig.Cancel(owner, untrained);
+
+        await rig.Grant(owner, (23121, 4));
+        Assert.Equal(0.41, await rig.Probability(await InstallAsync()), 9);
+
+        Task<long> InstallAsync() => rig.Install(owner, copy, IndustryRules.Invention, blueprintType: blueprint,
+            copy: true, productTypeId: 41327);
+    }
+
+    [PgFact]
+    public async Task Science_time_rounds_after_applying_the_character_and_then_the_facility()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        rig.Structure = true;
+        var owner = await rig.Owner();
+        await rig.Grant(owner, (3402, 5), (3388, 5));
+        await CheckAsync(IndustryRules.Copying, 811, 0.85, 6502, licensedRuns: 50);
+
+        owner = await rig.Owner();
+        await rig.Grant(owner, (3403, 3), (3409, 3));
+        await CheckAsync(IndustryRules.ResearchMaterial, 688, 0.7, 3748);
+        await CheckAsync(IndustryRules.ResearchTime, 688, 0.7, 3748);
+
+        async Task CheckAsync(int activity, int blueprintType, double roleBonus, int expected, int licensedRuns = 1)
+        {
+            rig.Bonuses = [new IndustryBonus(IndustryBonusKind.Time, activity, roleBonus, IndustryBonuses.SourceHull)];
+            var blueprint = await rig.Give(owner, blueprintType, 1, blueprint: true);
+            var job = await rig.Install(owner, blueprint, activity, blueprintType: blueprintType, licensedRuns: licensedRuns,
+                quote: new(null, 0, expected, null));
+            Assert.Equal(expected, (await rig.JobRow(job)).Seconds);
+            await rig.Cancel(owner, job);
+        }
+    }
+
+    [PgFact]
+    public async Task Manufacturing_accepts_the_client_material_quote_at_the_rounding_boundary()
+    {
+        const int missileBlueprint = 805;
+        await using var rig = await IndustryRig.CreateAsync();
+        rig.Structure = true;
+        rig.Bonuses = [new IndustryBonus(IndustryBonusKind.Material, IndustryRules.Manufacturing, 0.99, IndustryBonuses.SourceHull)];
+        var owner = await rig.Owner();
+        await rig.Grant(owner, (3380, 1));
+        var blueprint = await rig.Give(owner, missileBlueprint, 1, blueprint: true, me: 5);
+        var materials = new Dictionary<int, long> { [34] = 8662, [35] = 3325, [39] = 19 };
+        foreach (var (type, quantity) in materials)
+            await rig.Give(owner, type, quantity);
+
+        await rig.Install(owner, blueprint, IndustryRules.Manufacturing, blueprintType: missileBlueprint,
+            runs: 5, quote: new(null, 0, 0, materials));
+
+        foreach (var type in materials.Keys)
+            Assert.Equal(0, await rig.Quantity(owner, type));
+    }
+
+    [PgFact]
     public async Task Installation_wallet_journal_uses_the_activity_reference_and_job_id()
     {
         await using var rig = await IndustryRig.CreateAsync();
@@ -113,7 +245,7 @@ public sealed class IndustryActivityPersistenceTests
         }
 
         var jobId = await rig.Install(owner, blueprint, activity, blueprintType: type, copy: invention,
-            productTypeId: invention ? InventionProduct : null, quote: new(0, 0, quotedSeconds, null));
+            productTypeId: invention ? InventionProduct : null, quote: new(null, 0, quotedSeconds, null));
 
         Assert.Equal(quotedSeconds, (await rig.JobRow(jobId)).Seconds);
         var ready = await rig.Scheduler.FindAsync(IndustryReadyJobs.ReadyKind, IndustryReadyJobs.KeyFor(jobId));
@@ -387,7 +519,7 @@ public sealed class IndustryActivityPersistenceTests
         await rig.Events.PumpAsync();
 
         var job = await rig.Install(owner, stack, IndustryRules.Invention, blueprintType: relic, runs: 2,
-            productTypeId: product, quote: new(0, 0, 3600 * 2, null));
+            productTypeId: product, quote: new(null, 0, 3600 * 2, null));
         await rig.Events.PumpAsync();
 
         var (reserved, _) = await rig.JobResult(job);

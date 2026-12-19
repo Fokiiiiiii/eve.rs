@@ -105,13 +105,16 @@ public sealed class IndustryCostIndexTests
         });
         using var http = Client(handler);
         var store = new MemoryStore();
+        Task<double?>? announcedIndex = null;
         await using var cache = new IndustryCostIndexCache(
-            store, new EsiIndustrySystems(http, EsiIndustrySystems.DefaultBase), () => 1_900_000_000_000L);
+            store, new EsiIndustrySystems(http, EsiIndustrySystems.DefaultBase), () => 1_900_000_000_000L,
+            refreshed: () => announcedIndex = store.ReadAsync(30000142, 1));
 
         using var request = new CancellationTokenSource();
         var answer = cache.GetAsync(30000142, 1, request.Token);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var answeredBeforeDownload = answer.IsCompleted;
+        Assert.Null(announcedIndex);
         request.Cancel();
         response.SetResult(Json(Systems));
         var storedAnswer = await answer;
@@ -120,6 +123,8 @@ public sealed class IndustryCostIndexTests
         Assert.True(answeredBeforeDownload, "A stale-index refresh must not hold the facility request open.");
         Assert.Null(storedAnswer);
         Assert.Equal(0.0321, await cache.GetAsync(30000142, 1));
+        Assert.NotNull(announcedIndex);
+        Assert.Equal(0.0321, await announcedIndex);
     }
 
     [Fact]

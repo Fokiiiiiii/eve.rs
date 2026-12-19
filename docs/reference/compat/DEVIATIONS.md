@@ -55,6 +55,10 @@ The client calls `ExecuteMemberChange()` after confirming a fleet boss change (`
 
 EveJS builds each `IndustryValidationError` entry as a `(KeyVal(value, name), args)` tuple (`server/src/services/industry/industryPayloads.js:69-90`). eve.rs sends the same tuple with an `industry.const.Error` member. The client deduplicates by `error.value` and compares the object itself with `industry.Error` members to choose a localized label (`industry/const.py:52-96`, `eve/client/script/ui/shared/industry/views/industryTooltips.py:135-139,413-416`, `eve/common/script/util/industryCommon.py:57-155`). The new Host wire test checks the encoded enum and arguments; the graphical tooltip has not been verified.
 
+### Zero-cost industry quotes
+
+The V24.02 client includes the displayed cost in `Job.dump()` (`industry/job.py:634`). EveJS skips the cost check when the submitted value is zero (`server/src/services/industry/industryRuntimeState.js:3612-3614`). eve.rs compares an explicit zero against the current cost so a system cost index refresh cannot add an unconfirmed charge. A changed quote uses the existing `MismatchCost` error. A successful refresh also sends `OnSystemActivityUpdated`, which clears the client's facilities and maximum-index caches (`eve/client/script/industry/facilitySvc.py:37-40,97-101`).
+
 ## Pirate stage thresholds (2026-11-28)
 
 The V24 client treats stage `>= len(thresholds) - 1` as fully corrupted or suppressed. The exact live threshold fractions are not established. Following EveJS's `insurgencyGatewayService.js`, eve.rs returns five equal fifths (1/5 through 5/5) for both threshold requests; this is an explicit approximation, not a verified live value. The graphical client has not been checked for this change.

@@ -24,6 +24,188 @@ public sealed class IndustryFacilityHostFlowTests
     private const int BlueprintTypeId = 681;
 
     [PgFact]
+    public async Task A_tenant_corporation_can_install_and_read_its_paused_job_at_a_foreign_structure()
+    {
+        await using var fixture = await CreateAsync();
+        var rig = fixture.Rig;
+        await rig.Scheduler.StopAsync();
+        await rig.Events.StopAsync();
+        const long foreignFacility = StructureId + 1;
+        const long landlord = CorporationId + 1;
+        const long profile = 7;
+        const long accessGroup = 77;
+        var structures = new Eve.Structures.StructureStore(rig.Source, rig.StructuresSchema);
+        var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
+        var offices = new Eve.Corporations.CorporationOfficeStore(rig.Source, rig.CorporationsSchema);
+        var characterId = fixture.CharacterId;
+        fixture.Session.Set("corprole", new PyLong(Eve.Corporations.CorporationRoles.Director));
+        var startedAt = rig.NowUnixMs;
+        await rig.FundAsync(CorporationId, 1_000_000m);
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await structures.CreateAsync(connection, transaction, new Eve.Structures.NewStructure(
+                foreignFacility, (int)StructureTypeId, (int)SolarSystemId, 0, 0, 0, 0, landlord, 0, "Test facility", "", ProfileId: profile)));
+            await structures.SetServiceAsync(connection, transaction, foreignFacility, FactoryServiceId,
+                Eve.Structures.ServiceState.Online, startedAt);
+            await using var gameStore = new Eve.GameStore.PersistenceStore(rig.Source, rig.GameStoreSchema);
+            await SeedAsync("structureProfiles", $"profilesByID{Eve.GameStore.GameStoreTables.RowKeySeparator}{profile}",
+                $$$"""{"profileID":{{{profile}}},"corporationID":{{{landlord}}},"settingsBySettingID":{"29":[{"groupID":{{{accessGroup}}},"value":0}]}}""");
+            await SeedAsync("accessGroups", accessGroup.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                $$"""{"members":[{"memberID":{{CorporationId}},"membershipType":0}]}""");
+            await using var update = new NpgsqlCommand(
+                $"UPDATE {rig.CorporationsSchema}.members SET roles = $2 WHERE character_id = $1", connection, transaction);
+            update.Parameters.AddWithValue(characterId);
+            update.Parameters.AddWithValue(Eve.Corporations.CorporationRoles.Director);
+            Assert.Equal(1, await update.ExecuteNonQueryAsync());
+            await transaction.CommitAsync();
+
+            async Task SeedAsync(string table, string key, string json)
+            {
+                await gameStore.ReadRowAsync(connection, transaction, table, key);
+                await using var insert = new NpgsqlCommand(
+                    $"INSERT INTO {rig.GameStoreSchema}.\"{table}\" (key,doc) VALUES ($1,$2::jsonb)", connection, transaction);
+                insert.Parameters.AddWithValue(key);
+                insert.Parameters.AddWithValue(json);
+                Assert.Equal(1, await insert.ExecuteNonQueryAsync());
+            }
+        }
+        Assert.Empty(Assert.IsType<PyList>(await CallAsync(fixture, "GetFacilityLocations",
+            new PyLong(foreignFacility), new PyLong(CorporationId))).Items);
+
+        long blueprint;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var folder = await inventory.CreateAsync(connection, transaction, new NewItem(
+                Eve.Corporations.CorporationOfficeStore.OfficeFolderTypeId, CorporationId, foreignFacility, ItemFlags.Hangar, Singleton: true));
+            var office = await offices.RentAsync(connection, transaction, CorporationId, folder,
+                new Eve.Corporations.CorporationOfficeStation(foreignFacility, (int)StructureTypeId, landlord, SolarSystemId, 0),
+                Eve.Corporations.CorporationOfficeStore.MinimumRentIsk, startedAt, creditorId: landlord);
+            blueprint = await inventory.CreateAsync(connection, transaction, new NewItem(
+                BlueprintTypeId, CorporationId, office.HangarLocationId, ItemFlags.CorpSAG1, Singleton: true));
+            await inventory.CreateAsync(connection, transaction,
+                new NewItem(38, CorporationId, office.HangarLocationId, ItemFlags.CorpSAG1, Quantity: 86));
+            await transaction.CommitAsync();
+        }
+
+        var locations = Assert.IsType<PyList>(await CallAsync(fixture, "GetFacilityLocations",
+            new PyLong(foreignFacility), new PyLong(CorporationId)));
+        var hangar = Assert.Single(locations.Items, location => Field(location, "flagID") == new PyInt(ItemFlags.CorpSAG1));
+        Assert.Equal(new PyLong(foreignFacility), Field(hangar, "itemID"));
+        Assert.Equal(PyBool.True, Field(hangar, "canTake"));
+        var response = await SendAsync(fixture, "industryManager", "InstallJob", [Py.KeyVal(
+            ("activityID", new PyInt(IndustryRules.Manufacturing)), ("blueprintID", new PyLong(blueprint)),
+            ("blueprintTypeID", new PyInt(BlueprintTypeId)), ("facilityID", new PyLong(foreignFacility)),
+            ("solarSystemID", new PyLong(SolarSystemId)), ("ownerID", new PyLong(CorporationId)),
+            ("runs", new PyInt(1)), ("inputLocation", hangar), ("outputLocation", hangar),
+            ("productTypeID", new PyInt(165)), ("account", Py.Tuple(new PyLong(CorporationId), new PyInt(1000))))]);
+        Assert.Equal(MachoMessage.CallRsp, MachoPacket.Decode(response)?.Type);
+        var job = Assert.IsType<PyInt>(ResponseValue(response)).Value;
+        var originalEnd = await ScalarLongAsync(rig.Source, $"SELECT end_date_filetime FROM {rig.IndustrySchema}.jobs WHERE job_id = {job}");
+        var ready = new IndustryReadyJobs(rig.Source, rig.IndustrySchema, rig.Events, rig.Scheduler, () => rig.NowUnixMs);
+        var pausedAt = rig.NowUnixMs + 10_000;
+        await SetServiceAsync(false, pausedAt);
+
+        await using var reconnected = await RebindAsync(fixture, fixture.Session.SessionId + 1);
+        var jobs = Assert.IsType<PyList>(await CallAsync(reconnected, "industryManager", "GetJobsByOwner",
+            new PyLong(CorporationId), PyBool.False));
+        Assert.Contains(jobs.Items, row => Field(row, "jobID") == new PyInt(job) && Field(row, "status") == new PyInt(2));
+        var offline = await CallAsync(reconnected, "GetFacility", new PyLong(foreignFacility));
+        Assert.Equal(PyBool.False, Field(offline, "online"));
+        Assert.Empty(Assert.IsType<PyDict>(Field(offline, "activities")).Entries);
+
+        await SetServiceAsync(true, pausedAt + 60_000);
+        Assert.Equal(PyBool.True, Field(await CallAsync(reconnected, "GetFacility", new PyLong(foreignFacility)), "online"));
+        Assert.Equal(originalEnd + 60_000L * 10_000,
+            await ScalarLongAsync(rig.Source, $"SELECT end_date_filetime FROM {rig.IndustrySchema}.jobs WHERE job_id = {job}"));
+
+        async Task SetServiceAsync(bool online, long changedAt)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await structures.SetServiceAsync(connection, transaction, foreignFacility, FactoryServiceId,
+                online ? Eve.Structures.ServiceState.Online : Eve.Structures.ServiceState.Offline, changedAt);
+            await ready.ChangeStructureServiceAsync(connection, transaction, foreignFacility, FactoryServiceId, online, changedAt, default);
+            await transaction.CommitAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Fresh_facility_reads_only_its_services_and_fitted_rigs_and_sends_manufacturing_targets()
+    {
+        await using var fixture = await CreateAsync();
+        var rig = fixture.Rig;
+        var structures = new Eve.Structures.StructureStore(rig.Source, rig.StructuresSchema);
+        var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
+        const int ammoRig = 37158;
+        long fitted;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            fitted = await inventory.CreateAsync(connection, transaction,
+                new NewItem(ammoRig, CorporationId, StructureId, IndustryBonuses.FirstRigSlotFlag, Singleton: true));
+            await inventory.CreateAsync(connection, transaction,
+                new NewItem(ammoRig, fixture.CharacterId, StructureId, ItemFlags.Hangar));
+            await transaction.CommitAsync();
+        }
+
+        var queries = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var request = new Activity("fresh industry facility").Start();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.TraceId == request.TraceId && activity.GetTagItem("db.query.text") is string sql)
+                    queries.Enqueue(sql);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var facility = await ReadAsync();
+        var manufacturing = ManufacturingRow(facility);
+        var materialModifiers = Assert.IsType<PyList>(manufacturing.Items[1]);
+        var ammoModifier = Assert.Single(materialModifiers.Items.OfType<PyTuple>(),
+            modifier => modifier.Items[1] == new PyInt(8) && modifier.Items[4] == new PyInt(IndustryBonuses.SourceRig));
+        Assert.Contains(new PyInt(8), Assert.IsType<PyList>(manufacturing.Items[3]).Items);
+        Assert.True(JsSemantics.ToNumber(ammoModifier.Items[0]) < 1);
+        Assert.DoesNotContain(new PyInt(485), Assert.IsType<PyList>(manufacturing.Items[4]).Items);
+        Assert.DoesNotContain(new PyInt(6), Assert.IsType<PyList>(manufacturing.Items[3]).Items);
+        Assert.Contains(Assert.IsType<PyDict>(Field(facility, "serviceAccess")).Entries,
+            entry => entry.Key == new PyInt(FactoryServiceId));
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await inventory.DeleteAsync(connection, transaction, fitted);
+            foreach (var service in new[] { Eve.Structures.StructureServiceIds.ManufacturingCapital,
+                Eve.Structures.StructureServiceIds.ManufacturingSupercapital })
+                await structures.SetServiceAsync(connection, transaction, StructureId, service, Eve.Structures.ServiceState.Online, rig.NowUnixMs);
+            await transaction.CommitAsync();
+        }
+        var updated = await ReadAsync();
+        Assert.Empty(Assert.IsType<PyDict>(Field(updated, "rigModifiers")).Entries);
+        Assert.Contains(new PyInt(6), Assert.IsType<PyList>(ManufacturingRow(updated).Items[3]).Items);
+        Assert.Equal(3, Assert.IsType<PyDict>(Field(updated, "serviceAccess")).Entries.Count);
+        var stations = await Eve.Universe.StationCatalog.LoadAsync(new SdeReader(rig.Source));
+        var npc = stations.All.First(station => stations.ServicesOf(station.Id).Contains(14));
+        var npcFacility = await CallAsync(fixture, "GetFacility", new PyLong(npc.Id));
+        Assert.True(JsSemantics.ToNumber(Field(npcFacility, "tax")) > 0);
+        Assert.NotEmpty(Assert.IsType<PyList>(ManufacturingRow(npcFacility).Items[3]).Items);
+        Assert.DoesNotContain(queries, sql => sql.Contains(".structures s ORDER BY s.structure_id", StringComparison.Ordinal));
+        Assert.Equal(2, queries.Count(sql => sql.Contains(".structure_services WHERE structure_id = ", StringComparison.Ordinal)));
+        Assert.Equal(2, queries.Count(sql => sql.Contains("AND flag BETWEEN", StringComparison.Ordinal)));
+
+        async Task<PyValue> ReadAsync() => await CallAsync(fixture, "GetFacility", new PyLong(StructureId));
+        static PyTuple ManufacturingRow(PyValue payload) => Assert.IsType<PyTuple>(Assert.Single(
+            Assert.IsType<PyDict>(Field(payload, "activities")).Entries,
+            entry => entry.Key == new PyInt(IndustryRules.Manufacturing)).Value);
+    }
+
+    [PgFact]
     public async Task Facility_cost_gauge_uses_the_maximum_saved_index_per_activity_across_systems()
     {
         await using var fixture = await CreateAsync();

@@ -92,6 +92,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     private readonly Func<long, CancellationToken, ValueTask<long?>> _installerSystem;
     private readonly IndustryReadyJobs _readyJobs;
     private readonly Eve.Structures.StructureStore? _structureStore;
+    private readonly ExpertSystems? _expertSystems;
+    private readonly DogmaStatic? _dogma;
     private Task<IReadOnlyDictionary<long, long[]>>? _jumpGraph;
 
     public PersistenceIndustryJobOperations(
@@ -111,7 +113,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         IndustryReadyJobs readyJobs,
         Func<long> nowUnixMs,
         Func<long, long, long, CancellationToken, ValueTask<IReadOnlyList<Eve.Services.Core.IndustryJobLocation>>>? resolveIndustryLocations = null,
-        Eve.Structures.StructureStore? structureStore = null)
+        Eve.Structures.StructureStore? structureStore = null,
+        ExpertSystems? expertSystems = null,
+        DogmaStatic? dogma = null)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z_][a-z0-9_]*$", System.Text.RegularExpressions.RegexOptions.CultureInvariant))
             throw new ArgumentException("Not a valid industry schema.", nameof(schema));
@@ -132,6 +136,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         _nowUnixMs = nowUnixMs ?? throw new ArgumentNullException(nameof(nowUnixMs));
         _resolveIndustryLocations = resolveIndustryLocations;
         _structureStore = structureStore;
+        _expertSystems = expertSystems;
+        _dogma = dogma;
     }
 
     private async Task<long> CreateOutputsAsync(
@@ -294,7 +300,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             .ToArray();
         var skills = ReadArray(activity, "skills")
             .Select(row => new SkillRequirement(Int(row, "typeID"), Int(row, "level")))
-            .Where(row => row.TypeId > 0 && row.Level > 0)
+            .Where(row => row.TypeId > 0 && row.Level >= 0)
             .ToArray();
         var time = checked((int)Math.Clamp(Long(activity, "time"), 1, int.MaxValue));
         var maxProductionLimit = Int(rows[0].Doc, "maxProductionLimit");
@@ -486,18 +492,17 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         Eve.Services.Core.IndustryJobInstallSubmission job,
         Eve.Inventory.Item blueprint,
         ActivityRecipe recipe,
-        double bonus)
+        IReadOnlyList<double> facilityModifiers)
     {
         var required = new SortedDictionary<int, long>();
-        // The facility's material bonus (rigs and role) multiplies the efficiency modifier of the job.
-        var modifier = (job.ActivityId == ManufacturingActivity
+        var modifier = job.ActivityId == ManufacturingActivity
             ? IR.MaterialEfficiencyModifier(blueprint.MaterialEfficiency)
-            : 1.0) * bonus;
+            : 1.0;
         // A copy's material runs are its runs times its licensed runs (the client's Copying.job_material_runs); the floor is the runs.
         var materialRuns = job.ActivityId == CopyingActivity ? (long)job.Runs * job.LicensedRuns : job.Runs;
         foreach (var material in recipe.Materials)
         {
-            var amount = IR.MaterialQuantity(material.Quantity, modifier, materialRuns, job.Runs);
+            var amount = IR.MaterialQuantity(material.Quantity, modifier, materialRuns, job.Runs, facilityModifiers);
             required[material.TypeId] = checked(required.GetValueOrDefault(material.TypeId) + amount);
         }
         if (job.OptionalTypeId is { } optionalTypeId)
@@ -508,64 +513,77 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     }
 
     private async Task<int> TimeInSecondsAsync(
-        Npgsql.NpgsqlConnection connection,
-        Npgsql.NpgsqlTransaction transaction,
         long characterId,
+        IReadOnlyDictionary<int, int> skillLevels,
         Eve.Services.Core.IndustryJobInstallSubmission job,
         ActivityRecipe recipe,
         IndustryFacility facility,
         Eve.Inventory.Item blueprint,
-        double timeBonus,
+        IEnumerable<double> facilityBonuses,
         CancellationToken cancellationToken)
     {
-        async Task<int> LevelOf(int skillTypeId) =>
-            await _skills.LevelAsync(connection, transaction, characterId, skillTypeId, cancellationToken);
-        var facilityFactor = IR.IsScience(job.ActivityId) ? facility.ResearchFactor : facility.TimeMultiplier;
-        var modifiers = new List<double> { facilityFactor, timeBonus };
+        var modifiers = new List<double>();
+        var characterMultiplier = 1d;
+        async Task ApplySkillAsync(int skillId, int attributeId)
+        {
+            var level = skillLevels.GetValueOrDefault(skillId);
+            if (level == 0)
+                return;
+            var perLevel = await ReadTypeAttributeAsync(skillId, attributeId, cancellationToken) ?? 0;
+            characterMultiplier = Operations.Apply(Operation.PostPercent, characterMultiplier, perLevel * level);
+        }
+
         double seconds;
+        int timeAttribute;
         switch (job.ActivityId)
         {
             case ManufacturingActivity:
                 seconds = recipe.TimeSeconds * job.Runs;
-                modifiers.Add(IR.TimeEfficiencyModifier(blueprint.TimeEfficiency));
-                // Each industry skill is its own PostPercent modifier of the time attribute, so the bonuses multiply (dogma stacking).
-                foreach (var (skillId, attributeId) in new[] { (IndustrySkillId, 440), (AdvancedIndustrySkillId, AdvancedIndustryTimeBonusAttribute) })
-                {
-                    var perLevel = await ReadTypeAttributeAsync(skillId, attributeId, cancellationToken) ?? 0;
-                    if (perLevel != 0)
-                        modifiers.Add(IR.SkillModifier(perLevel, await LevelOf(skillId)));
-                }
+                timeAttribute = 219;
+                await ApplySkillAsync(IndustrySkillId, 440);
+                await ApplySkillAsync(AdvancedIndustrySkillId, AdvancedIndustryTimeBonusAttribute);
                 foreach (var requirement in recipe.Skills)
                 {
                     var perLevel = await ReadTypeAttributeAsync(requirement.TypeId, 1982, cancellationToken) ?? 0;
                     if (perLevel != 0)
-                        modifiers.Add(IR.SkillModifier(perLevel, await LevelOf(requirement.TypeId)));
+                        modifiers.Add(IR.SkillModifier(perLevel, skillLevels.GetValueOrDefault(requirement.TypeId)));
                 }
                 break;
             case CopyingActivity:
                 seconds = recipe.TimeSeconds * job.LicensedRuns * job.Runs;
-                await AddSkillModifierAsync(modifiers, ScienceSkillId, 452, LevelOf, cancellationToken);
+                timeAttribute = 387;
+                await ApplySkillAsync(ScienceSkillId, 452);
                 break;
             case MaterialResearchActivity:
                 seconds = IR.ResearchJobSeconds(recipe.TimeSeconds, blueprint.MaterialEfficiency, job.Runs);
-                await AddSkillModifierAsync(modifiers, MetallurgySkillId, 468, LevelOf, cancellationToken);
+                timeAttribute = 398;
+                await ApplySkillAsync(MetallurgySkillId, 468);
                 break;
             case TimeResearchActivity:
                 seconds = IR.ResearchJobSeconds(
                     recipe.TimeSeconds, blueprint.TimeEfficiency / IR.StepTimeEfficiency, job.Runs);
-                await AddSkillModifierAsync(modifiers, ResearchSkillId, 453, LevelOf, cancellationToken);
+                timeAttribute = 385;
+                await ApplySkillAsync(ResearchSkillId, 453);
                 break;
             case ReactionActivity:
                 seconds = recipe.TimeSeconds * job.Runs;
-                await AddSkillModifierAsync(modifiers, ReactionsSkillId, 2660, LevelOf, cancellationToken);
+                timeAttribute = 2662;
+                await ApplySkillAsync(ReactionsSkillId, 2660);
                 break;
             default:
                 seconds = recipe.TimeSeconds * job.Runs;
+                timeAttribute = 1959;
                 break;
         }
-        // The Advanced Industry effects also apply this same source attribute to each science time multiplier.
         if (IR.IsScience(job.ActivityId))
-            await AddSkillModifierAsync(modifiers, AdvancedIndustrySkillId, AdvancedIndustryTimeBonusAttribute, LevelOf, cancellationToken);
+            await ApplySkillAsync(AdvancedIndustrySkillId, AdvancedIndustryTimeBonusAttribute);
+
+        // The client first reads one character Dogma value, then applies blueprint TE and the facility modifiers.
+        modifiers.Add(await ApplyIndustryImplantsAsync(characterId, timeAttribute, characterMultiplier, cancellationToken));
+        if (job.ActivityId == ManufacturingActivity)
+            modifiers.Add(IR.TimeEfficiencyModifier(blueprint.TimeEfficiency));
+        modifiers.Add(IR.IsScience(job.ActivityId) ? facility.ResearchFactor : facility.TimeMultiplier);
+        modifiers.AddRange(facilityBonuses);
         var duration = IR.DurationSeconds(seconds, modifiers);
         if (!double.IsFinite(duration) || duration < 1 || duration > int.MaxValue)
             throw new Eve.Services.Core.IndustryJobUserErrorException(
@@ -573,16 +591,29 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         return checked((int)duration);
     }
 
-    private async Task AddSkillModifierAsync(
-        List<double> modifiers,
-        int skillTypeId,
+    private async Task<double> ApplyIndustryImplantsAsync(
+        long characterId,
         int attributeId,
-        Func<int, Task<int>> levelOf,
+        double skillMultiplier,
         CancellationToken cancellationToken)
     {
-        var perLevel = await ReadTypeAttributeAsync(skillTypeId, attributeId, cancellationToken) ?? 0;
-        if (perLevel != 0)
-            modifiers.Add(IR.SkillModifier(perLevel, await levelOf(skillTypeId)));
+        if (_dogma is not { } dogma)
+            return skillMultiplier;
+        var implants = await _items.InContainerSlotsAsync(characterId, PilotAugmentations.ImplantFlag,
+            PilotAugmentations.ImplantFlag, cancellationToken);
+        if (implants.Count == 0)
+            return skillMultiplier;
+
+        await dogma.EnsureTypesAsync(implants.Select(item => item.TypeId), cancellationToken);
+        var world = new DogmaWorld(dogma, characterId);
+        world.Add(new DogmaItem(characterId, 0, characterId, characterId, ShipSnapshot.PilotFlag, ItemState.Online));
+        world.SetValue(characterId, attributeId, skillMultiplier);
+        foreach (var implant in implants)
+            if (implant.OwnerId == characterId &&
+                PilotAugmentations.ModelOf(dogma, implant, characterId,
+                    System.Collections.Frozen.FrozenDictionary<long, StoredSkillBooster>.Empty) is { } model)
+                world.Add(model);
+        return world.Get(characterId, attributeId);
     }
 
     private async Task<List<Eve.Services.Core.IndustryJobInventoryChange>> ConsumeMaterialsAsync(

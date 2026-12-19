@@ -231,9 +231,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             structureServiceId = serviceId;
         }
         var bonuses = facility.ModifierBonuses;
-        var materialBonus = IndustryBonuses.Multiplier(bonuses, IndustryBonusKind.Material, job.ActivityId, productCategory, productGroup);
-        var timeBonus = IndustryBonuses.Multiplier(bonuses, IndustryBonusKind.Time, job.ActivityId, productCategory, productGroup);
-        var costBonus = IndustryBonuses.Multiplier(bonuses, IndustryBonusKind.Cost, job.ActivityId, productCategory, productGroup);
+        var materialBonuses = IndustryBonuses.Amounts(bonuses, IndustryBonusKind.Material, job.ActivityId, productCategory, productGroup).ToArray();
+        var timeBonuses = IndustryBonuses.Amounts(bonuses, IndustryBonusKind.Time, job.ActivityId, productCategory, productGroup);
+        var costBonuses = IndustryBonuses.Amounts(bonuses, IndustryBonusKind.Cost, job.ActivityId, productCategory, productGroup);
 
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -263,7 +263,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             (job.BlueprintLocationId > 0 && blueprint.LocationId != job.BlueprintLocationId ||
              job.BlueprintLocationFlagId > 0 && blueprint.Flag != job.BlueprintLocationFlagId))
             throw new IndustryJobUserErrorException(Validation.InvalidBlueprintLocation, new PyInt(blueprint.LocationId));
-        if (relic ? blueprint.Singleton || blueprint.BlueprintCopy : !blueprint.Singleton)
+        if (relic ? blueprint.Singleton || blueprint.BlueprintCopy :
+            !blueprint.Singleton && (blueprint.BlueprintCopy || blueprint.Quantity <= 0))
             throw new IndustryJobUserErrorException(Validation.IncompatibleActivity);
         var corporate = blueprint.OwnerId != actor.CharacterId;
         job = job with
@@ -303,7 +304,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             if (job.Runs > left)
                 throw new IndustryJobUserErrorException(Validation.ResearchLimit, new PyInt(current / step), new PyInt(maximum / step));
         }
-        var requiredMaterials = RequiredMaterials(job, blueprint, recipe, materialBonus);
+        var requiredMaterials = RequiredMaterials(job, blueprint, recipe, materialBonuses);
         long[] inputInventoryLocationIds = [job.InputLocation.EffectiveInventoryLocationId];
         if (_resolveIndustryLocations is not null)
         {
@@ -368,35 +369,38 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             }
         }
 
-        var skillLevels = new Dictionary<int, int>();
+        var trained = await _skills.ForCharacterAsync(connection, transaction, actor.CharacterId, cancellationToken);
+        var effective = _expertSystems is { } expertSystems
+            ? ExpertSystemRules.Effective(trained,
+                await expertSystems.GrantsAsync(connection, transaction, actor.CharacterId, cancellationToken))
+            : trained;
+        var skillLevels = effective.ToDictionary(skill => skill.TypeId, skill => skill.Level);
         foreach (var requirement in recipe.Skills)
         {
-            var level = await _skills.LevelAsync(
-                connection, transaction, actor.CharacterId, requirement.TypeId, cancellationToken);
+            var level = skillLevels.GetValueOrDefault(requirement.TypeId);
             if (level < requirement.Level)
                 throw new IndustryJobUserErrorException(Validation.MissingSkill,
                     new PyInt(requirement.TypeId), new PyInt(requirement.Level), new PyInt(level));
-            skillLevels[requirement.TypeId] = level;
         }
         // The facility's jumps from the installer against the distance skill of the activity (the client's FACILITY_DISTANCE).
         var installerSystemId = await _installerSystem(actor.CharacterId, cancellationToken) ??
             throw new IndustryJobUserErrorException(Validation.FacilityDistance);
         var jumps = await JumpsAsync(installerSystemId, job.SolarSystemId, cancellationToken);
-        var distanceLevel = await _skills.LevelAsync(connection, transaction, actor.CharacterId, DistanceSkill(job.ActivityId), cancellationToken);
+        var distanceLevel = skillLevels.GetValueOrDefault(DistanceSkill(job.ActivityId));
         var maxDistance = IR.MaxDistanceJumps(distanceLevel);
         if (jumps is null || jumps > maxDistance)
             throw new IndustryJobUserErrorException(Validation.FacilityDistance,
                 jumps is { } distance ? new PyInt(distance) : PyNone.Instance, new PyInt(maxDistance));
-        await CheckSlotsAsync(connection, transaction, actor.CharacterId, job.ActivityId, cancellationToken);
+        await CheckSlotsAsync(connection, transaction, actor.CharacterId, job.ActivityId, skillLevels, cancellationToken);
 
         var duration = await TimeInSecondsAsync(
-            connection, transaction, actor.CharacterId, job, recipe, facility, blueprint, timeBonus, cancellationToken);
+            actor.CharacterId, skillLevels, job, recipe, facility, blueprint, timeBonuses, cancellationToken);
         var baseCost = await ReadBaseCostAsync(job, blueprint, products, recipe, cancellationToken);
         // The blueprint's own job cost multiplier (dogma 1954) applies to every activity (the client's BLUEPRINT_MODIFIERS).
         var blueprintCostMultiplier = await ReadTypeAttributeAsync(job.BlueprintTypeId, JobCostMultiplierAttribute, cancellationToken) ?? 1d;
         var parts = IR.CostParts(
-            baseCost, (double)costIndex * costBonus * blueprintCostMultiplier, (double)taxRate, safeSecurity, job.ActivityId,
-            alphaClone: job.IsAlphaClone);
+            baseCost, (double)costIndex, (double)taxRate, safeSecurity, job.ActivityId,
+            alphaClone: job.IsAlphaClone, modifiersBeforeIndex: [blueprintCostMultiplier, .. costBonuses]);
         job.Quote?.Validate(parts, duration, requiredMaterials);
         var cost = IR.Total(parts);
 
@@ -408,7 +412,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             var lowerSkills = await LowerInventionSkillsAsync(cancellationToken);
             probability = IR.InventionProbability(
                 recipe.Products.Select(product => product.Probability).ToArray(),
-                IR.InventionSkillBonus(recipe.Skills.Select(skill => (skillLevels[skill.TypeId], lowerSkills.Contains(skill.TypeId)))),
+                IR.InventionSkillBonus(recipe.Skills.Select(skill => (skillLevels.GetValueOrDefault(skill.TypeId), lowerSkills.Contains(skill.TypeId)))),
                 decryptor.ProbabilityMultiplier);
             invention = new JsonObject
             {
@@ -420,15 +424,25 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
 
         var inventoryChanges = await ConsumeMaterialsAsync(
             connection, transaction, job, blueprint.Id, requiredMaterials, inputInventoryLocationIds, cancellationToken);
-        if (relic && blueprint.Quantity > job.Runs)
+        var reservedQuantity = relic ? job.Runs : 1;
+        var assembleOriginal = !relic && !blueprint.Singleton;
+        var blueprintBefore = blueprint;
+        if ((relic || assembleOriginal) && blueprint.Quantity > reservedQuantity)
         {
-            var sourceBefore = blueprint;
-            blueprint = await _items.MoveStackAsync(connection, transaction, sourceBefore, job.Runs,
-                sourceBefore.OwnerId, sourceBefore.LocationId, sourceBefore.Flag, cancellationToken);
+            blueprint = await _items.MoveStackAsync(connection, transaction, blueprintBefore, reservedQuantity,
+                blueprintBefore.OwnerId, blueprintBefore.LocationId, blueprintBefore.Flag, cancellationToken);
             inventoryChanges.Add(InventoryChangeOf(
-                sourceBefore with { Quantity = sourceBefore.Quantity - job.Runs }, sourceBefore));
-            inventoryChanges.Add(InventoryChangeOf(blueprint, null));
+                blueprintBefore with { Quantity = blueprintBefore.Quantity - reservedQuantity }, blueprintBefore));
         }
+        if (assembleOriginal)
+        {
+            await _items.MakeSingletonAsync(connection, transaction, blueprint.Id, cancellationToken);
+            blueprint = blueprint with { Singleton = true };
+        }
+        if (blueprint.Id != blueprintBefore.Id)
+            inventoryChanges.Add(InventoryChangeOf(blueprint, null));
+        else if (assembleOriginal)
+            inventoryChanges.Add(InventoryChangeOf(blueprint, blueprintBefore));
         await _items.SetJobBlueprintLockedAsync(
             connection, transaction, job.OwnerId, blueprint.Id, blueprint.TypeId,
             blueprint.LocationId, blueprint.Flag, blueprint.BlueprintCopy, true, cancellationToken, relicStack: relic);
@@ -597,7 +611,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
     }
 
     /// <summary>The exact Upwell service that accepts a product/activity and supplies its profile tax setting.</summary>
-    private static int StructureServiceForActivity(int activityId, int? productGroup) => activityId switch
+    internal static int StructureServiceForActivity(int activityId, int? productGroup) => activityId switch
     {
         ManufacturingActivity when productGroup is 659 or 30 => Eve.Structures.StructureServiceIds.ManufacturingSupercapital,
         ManufacturingActivity when productGroup is 1538 or 547 or 485 or 883 or 4594 or 5120 => Eve.Structures.StructureServiceIds.ManufacturingCapital,
@@ -706,6 +720,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         Npgsql.NpgsqlTransaction transaction,
         long characterId,
         int activityId,
+        IReadOnlyDictionary<int, int> skillLevels,
         CancellationToken cancellationToken)
     {
         int[] activities;
@@ -713,20 +728,20 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         if (activityId == ManufacturingActivity)
         {
             activities = [ManufacturingActivity];
-            slots = 1 + await SlotBonusAsync(connection, transaction, characterId, MassProductionSkillId, 450, cancellationToken)
-                      + await SlotBonusAsync(connection, transaction, characterId, AdvancedMassProductionSkillId, 450, cancellationToken);
+            slots = 1 + await SlotBonusAsync(MassProductionSkillId, 450, skillLevels, cancellationToken)
+                      + await SlotBonusAsync(AdvancedMassProductionSkillId, 450, skillLevels, cancellationToken);
         }
         else if (activityId is TimeResearchActivity or MaterialResearchActivity or CopyingActivity or InventionActivity)
         {
             activities = [TimeResearchActivity, MaterialResearchActivity, CopyingActivity, InventionActivity];
-            slots = 1 + await SlotBonusAsync(connection, transaction, characterId, LaboratoryOperationSkillId, 471, cancellationToken)
-                      + await SlotBonusAsync(connection, transaction, characterId, AdvancedLaboratoryOperationSkillId, 471, cancellationToken);
+            slots = 1 + await SlotBonusAsync(LaboratoryOperationSkillId, 471, skillLevels, cancellationToken)
+                      + await SlotBonusAsync(AdvancedLaboratoryOperationSkillId, 471, skillLevels, cancellationToken);
         }
         else if (activityId == ReactionActivity)
         {
             activities = [ReactionActivity];
-            slots = 1 + await SlotBonusAsync(connection, transaction, characterId, MassReactionsSkillId, ReactionSlotsPerLevelAttribute, cancellationToken)
-                      + await SlotBonusAsync(connection, transaction, characterId, AdvancedMassReactionsSkillId, ReactionSlotsPerLevelAttribute, cancellationToken);
+            slots = 1 + await SlotBonusAsync(MassReactionsSkillId, ReactionSlotsPerLevelAttribute, skillLevels, cancellationToken)
+                      + await SlotBonusAsync(AdvancedMassReactionsSkillId, ReactionSlotsPerLevelAttribute, skillLevels, cancellationToken);
         }
         else
         {
@@ -755,15 +770,16 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
 
     /// <summary>The slot bonus of a skill: its SDE attribute per level times the character's level (0 when it has none).</summary>
     private async Task<long> SlotBonusAsync(
-        Npgsql.NpgsqlConnection connection,
-        Npgsql.NpgsqlTransaction transaction,
-        long characterId,
         int skillTypeId,
         int attributeId,
+        IReadOnlyDictionary<int, int> skillLevels,
         CancellationToken cancellationToken)
     {
+        var level = skillLevels.GetValueOrDefault(skillTypeId);
+        if (level == 0)
+            return 0;
         var perLevel = await ReadTypeAttributeAsync(skillTypeId, attributeId, cancellationToken) ?? 0;
-        return (long)perLevel * await _skills.LevelAsync(connection, transaction, characterId, skillTypeId, cancellationToken);
+        return (long)perLevel * level;
     }
 
     /// <summary>The skill set that gives the jump allowance of an activity (the client's DISTANCE_SKILL_FOR_ACTIVITY).</summary>

@@ -2838,6 +2838,40 @@ public class SpaceServiceTests
         Assert.Single(Events.Of(session), e => e.Name == "OnInvulnCancelled");
     }
 
+    [PgTheory]
+    [InlineData(Rig.Station, "WARP_DISTANCE_TOO_CLOSE", true, true)]
+    [InlineData(50016630L, "WARP_DISTANCE_TOO_CLOSE", true, true)]
+    [InlineData(Rig.Station, "WARP_DISTANCE_TOO_CLOSE", false, false)]
+    [InlineData(Rig.Station, "WARP_SCRAMBLED", true, false)]
+    public async Task Autopilot_approaches_only_when_the_planned_warp_is_too_short(
+        long destination, string warpRefusal, bool plannedWarpTooShort, bool expectApproach)
+    {
+        var (rig, _, session) = await DockedAsync();
+        await using var _ = rig;
+        await InSpaceAsync(rig, session);
+        var oid = await rig.BindBeyonceAsync(session);
+        var sessionId = (ulong)session.SessionId;
+        rig.Sim.WarpAnswer = new CommandReply(false, 0, warpRefusal);
+        if (plannedWarpTooShort)
+            rig.Sim.WarpTargetAnswer = new CommandReply(false, 0, "WARP_DISTANCE_TOO_CLOSE");
+        var before = rig.Sim.Heard.Count;
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.BeyonceCallAsync(session, "CmdWarpToStuffAutopilot", oid, new PyLong(destination)));
+
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        Assert.False(rig.Space.IsWarping(session));
+        var expected = new List<SimCommand> { new(sessionId, SimCommands.WarpTo, [destination, 10_000]) };
+        if (warpRefusal == "WARP_DISTANCE_TOO_CLOSE")
+            expected.Add(new(sessionId, SimCommands.ResolveWarpTarget, [destination, 10_000]));
+        if (expectApproach)
+        {
+            expected.Add(new(sessionId, SimCommands.SetSpeedFraction, [1]));
+            expected.Add(new(sessionId, SimCommands.FollowBall, [destination, 0]));
+        }
+        Assert.Equal(expected.Select(Describe), rig.Sim.Heard.Skip(before).OfType<SimCommand>().Select(Describe));
+    }
+
     [PgFact]
     public async Task A_warp_is_given_to_the_simulation_with_the_range_the_client_asked_for_and_ends_the_protection()
     {

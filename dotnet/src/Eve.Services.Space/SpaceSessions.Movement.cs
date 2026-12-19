@@ -98,6 +98,9 @@ public sealed partial class SpaceSessions
     public Task<PyValue> WarpAsync(ClientSession session, long targetId, double range, CancellationToken cancellationToken) =>
         WarpCommandAsync(session, SimCommands.WarpTo, [targetId, range], $"to {targetId}", cancellationToken);
 
+    internal Task<PyValue> AutopilotWarpAsync(ClientSession session, long targetId, CancellationToken cancellationToken) =>
+        WarpCommandAsync(session, SimCommands.WarpTo, [targetId, 10_000], $"to {targetId}", cancellationToken, targetId);
+
     public Task<PyValue> WarpToPointAsync(
         ClientSession session,
         double x,
@@ -245,7 +248,8 @@ public sealed partial class SpaceSessions
         byte command,
         double[] args,
         string destination,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? autopilotTargetId = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -269,6 +273,17 @@ public sealed partial class SpaceSessions
         try
         {
             reply = await _sim.CommandAsync((ulong)session.SessionId, command, args, cancellationToken);
+            if (!reply.Accepted && reply.Reason == "WARP_DISTANCE_TOO_CLOSE" && autopilotTargetId is { } targetId)
+            {
+                // A bubble can also shorten a legal warp. Check the unobstructed landing before issuing an approach.
+                var planned = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.ResolveWarpTarget, args, cancellationToken);
+                if (!planned.Accepted && planned.Reason == "WARP_DISTANCE_TOO_CLOSE")
+                {
+                    // Keep the warp refusal so the client's autopilot skips its warp announcement.
+                    await QueueCommandAsync(session, SimCommands.SetSpeedFraction, cancellationToken, 1);
+                    await QueueCommandAsync(session, SimCommands.FollowBall, cancellationToken, targetId, 0);
+                }
+            }
         }
         catch (SimUnavailableException error)
         {

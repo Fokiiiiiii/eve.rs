@@ -844,7 +844,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     private static MachoWrappedException WarpRefusal() =>
         MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You cannot warp there right now.")));
 
-    /// <summary>Autopilot uses the same warp command but arrives 10 km from its destination.</summary>
+    /// <summary>Autopilot requests a 10 km arrival and approaches if that warp is too short.</summary>
     [Method("CmdWarpToStuffAutopilot")]
     public async ValueTask<PyValue> CmdWarpToStuffAutopilot(ServiceCall call)
     {
@@ -853,7 +853,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             return None;
         }
         var target = Number(call.Arg(0)) ?? 0;
-        return await space.WarpAsync(call.Session, (long)target, 10_000, call.Cancellation);
+        return await space.AutopilotWarpAsync(call.Session, (long)target, call.Cancellation);
     }
 
     /// <summary>

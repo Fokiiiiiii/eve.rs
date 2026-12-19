@@ -184,6 +184,7 @@ internal sealed class FakeSim : ISimulation
 
     /// <summary>What a warp is answered with.</summary>
     public CommandReply WarpAnswer { get; set; } = new(true, 134351527136350000, null);
+    public CommandReply? WarpTargetAnswer { get; set; }
     public Action<ulong>? WarpAcceptedBeforeReply { get; set; }
 
     /// <summary>What a jump is answered with.</summary>
@@ -671,7 +672,7 @@ internal sealed class FakeSim : ISimulation
         }
         if (code == SimCommands.ResolveWarpTarget)
         {
-            return Task.FromResult(new CommandReply(true, 0, null) { Position = WarpDestinationAnswer });
+            return Task.FromResult(WarpTargetAnswer ?? new CommandReply(true, 0, null) { Position = WarpDestinationAnswer });
         }
         if (code == SimCommands.DropPoint)
         {

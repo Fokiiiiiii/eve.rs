@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using Npgsql;
@@ -91,6 +92,10 @@ public sealed class LpStoreOfferStore
     public async Task ReplaceAsync(long corporationId, IReadOnlyList<LpStoreOffer> offers, DateTimeOffset fetchedAt, CancellationToken cancellationToken = default)
     {
         if (corporationId <= 0) throw new ArgumentOutOfRangeException(nameof(corporationId), "the corporation id must be positive");
+        if (offers.Any(offer => offer.CorporationId != corporationId))
+            throw new ArgumentException("an offer belongs to another corporation", nameof(offers));
+        var requirements = offers.SelectMany(offer => offer.RequiredItems.Select(item => (offer.OfferId, Item: item))).ToArray();
+
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var clear = new NpgsqlCommand($"DELETE FROM {_schema}.lp_store_offers WHERE corporation_id = $1", connection, transaction)
@@ -100,32 +105,45 @@ public sealed class LpStoreOfferStore
         {
             await clear.ExecuteNonQueryAsync(cancellationToken);
         }
-        foreach (var offer in offers)
+        if (offers.Count > 0)
         {
-            if (offer.CorporationId != corporationId) throw new ArgumentException("an offer belongs to another corporation", nameof(offers));
-            await using (var insert = new NpgsqlCommand(
-                $"INSERT INTO {_schema}.lp_store_offers (corporation_id, offer_id, type_id, quantity, lp_cost, isk_cost, ak_cost) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                connection, transaction)
+            await using var insert = new NpgsqlCommand($"""
+                INSERT INTO {_schema}.lp_store_offers (corporation_id, offer_id, type_id, quantity, lp_cost, isk_cost, ak_cost)
+                SELECT $1, offer_id, type_id, quantity, lp_cost, isk_cost, ak_cost
+                FROM unnest($2::bigint[], $3::bigint[], $4::bigint[], $5::bigint[], $6::bigint[], $7::bigint[])
+                    AS incoming(offer_id, type_id, quantity, lp_cost, isk_cost, ak_cost)
+                """, connection, transaction)
             {
                 Parameters =
                 {
-                    new() { Value = corporationId }, new() { Value = offer.OfferId }, new() { Value = offer.TypeId },
-                    new() { Value = offer.Quantity }, new() { Value = offer.LpCost }, new() { Value = offer.IskCost }, new() { Value = offer.AkCost },
+                    new() { Value = corporationId },
+                    new() { Value = offers.Select(offer => offer.OfferId).ToArray() },
+                    new() { Value = offers.Select(offer => offer.TypeId).ToArray() },
+                    new() { Value = offers.Select(offer => offer.Quantity).ToArray() },
+                    new() { Value = offers.Select(offer => offer.LpCost).ToArray() },
+                    new() { Value = offers.Select(offer => offer.IskCost).ToArray() },
+                    new() { Value = offers.Select(offer => offer.AkCost).ToArray() },
                 },
-            })
+            };
+            await insert.ExecuteNonQueryAsync(cancellationToken);
+        }
+        if (requirements.Length > 0)
+        {
+            await using var insert = new NpgsqlCommand($"""
+                INSERT INTO {_schema}.lp_store_offer_requirements (corporation_id, offer_id, type_id, quantity)
+                SELECT $1, offer_id, type_id, quantity
+                FROM unnest($2::bigint[], $3::bigint[], $4::bigint[]) AS incoming(offer_id, type_id, quantity)
+                """, connection, transaction)
             {
-                await insert.ExecuteNonQueryAsync(cancellationToken);
-            }
-            foreach (var item in offer.RequiredItems)
-            {
-                await using var require = new NpgsqlCommand(
-                    $"INSERT INTO {_schema}.lp_store_offer_requirements (corporation_id, offer_id, type_id, quantity) VALUES ($1, $2, $3, $4)",
-                    connection, transaction)
+                Parameters =
                 {
-                    Parameters = { new() { Value = corporationId }, new() { Value = offer.OfferId }, new() { Value = item.TypeId }, new() { Value = item.Quantity } },
-                };
-                await require.ExecuteNonQueryAsync(cancellationToken);
-            }
+                    new() { Value = corporationId },
+                    new() { Value = requirements.Select(requirement => requirement.OfferId).ToArray() },
+                    new() { Value = requirements.Select(requirement => requirement.Item.TypeId).ToArray() },
+                    new() { Value = requirements.Select(requirement => requirement.Item.Quantity).ToArray() },
+                },
+            };
+            await insert.ExecuteNonQueryAsync(cancellationToken);
         }
         await using (var refresh = new NpgsqlCommand(
             $"""
@@ -198,10 +216,11 @@ public sealed class EsiLpStoreOffers(HttpClient http, Uri baseUri)
     }
 }
 
+public sealed class LpStoreCatalogUnavailableException() : Exception("The LP store catalog is temporarily unavailable.");
+
 /// <summary>
 /// The offers a corporation's store sells, from PostgreSQL, refreshed from ESI at most once a day by default. With no ESI client
-/// (the offline switch, EVE_LP_STORE_SEED=skip) it answers what is stored and never calls out. A failed fetch keeps what is stored: the
-/// window stays open and the next request tries again.
+/// (the offline switch, EVE_LP_STORE_SEED=skip) it answers what is stored and never calls out. A failed fetch keeps what is stored.
 /// </summary>
 public sealed class LpStoreOfferCache(LpStoreOfferStore store, EsiLpStoreOffers? esi, Func<DateTimeOffset> now, Action<string>? log = null)
 {
@@ -209,12 +228,16 @@ public sealed class LpStoreOfferCache(LpStoreOfferStore store, EsiLpStoreOffers?
 
     public TimeSpan MaxAge { get; init; } = DefaultMaxAge;
 
-    private readonly ConcurrentDictionary<long, Lazy<Task>> _refreshes = new();
+    private readonly ConcurrentDictionary<long, Lazy<Task<bool>>> _refreshes = new();
 
     public async Task<IReadOnlyList<LpStoreOffer>> GetAsync(long corporationId, CancellationToken cancellationToken = default)
     {
-        await EnsureFreshAsync(corporationId, cancellationToken);
-        return await store.ReadOffersAsync(corporationId, null, cancellationToken);
+        var available = await EnsureFreshAsync(corporationId, cancellationToken)
+            || await store.FetchedAtAsync(corporationId, cancellationToken) is not null;
+        var offers = await store.ReadOffersAsync(corporationId, null, cancellationToken);
+        if (!available && offers.Count == 0)
+            throw new LpStoreCatalogUnavailableException();
+        return offers;
     }
 
     public async Task<LpStoreOffer?> GetOfferAsync(long corporationId, long offerId, CancellationToken cancellationToken = default)
@@ -223,25 +246,28 @@ public sealed class LpStoreOfferCache(LpStoreOfferStore store, EsiLpStoreOffers?
         return (await store.ReadOffersAsync(corporationId, offerId, cancellationToken)).SingleOrDefault();
     }
 
-    private Task EnsureFreshAsync(long corporationId, CancellationToken cancellationToken)
+    private Task<bool> EnsureFreshAsync(long corporationId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (esi is null) return Task.CompletedTask;
+        if (esi is null) return Task.FromResult(true);
         // A disconnected buyer stops waiting without cancelling another buyer's refresh.
-        return _refreshes.GetOrAdd(corporationId, id => new Lazy<Task>(() => RefreshAsync(id))).Value.WaitAsync(cancellationToken);
+        return _refreshes.GetOrAdd(corporationId, id => new Lazy<Task<bool>>(() => RefreshAsync(id))).Value.WaitAsync(cancellationToken);
     }
 
-    private async Task RefreshAsync(long corporationId)
+    private async Task<bool> RefreshAsync(long corporationId)
     {
         try
         {
-            if (await store.FetchedAtAsync(corporationId, CancellationToken.None) is { } at && now() - at < MaxAge) return;
+            if (await store.FetchedAtAsync(corporationId, CancellationToken.None) is { } at && now() - at < MaxAge) return true;
             var fetched = await esi!.FetchAsync(corporationId);
             await store.ReplaceAsync(corporationId, fetched, now());
+            return true;
         }
         catch (Exception exception) when (exception is HttpRequestException or JsonException or FormatException or TaskCanceledException)
         {
             log?.Invoke($"lp store offers of corporation {corporationId} were not refreshed: {exception.Message}");
+            // A corporation without an ESI store may still be included in the client's list of stores.
+            return exception is HttpRequestException { StatusCode: HttpStatusCode.NotFound };
         }
         finally
         {

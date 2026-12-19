@@ -1,6 +1,7 @@
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Universe;
 
 namespace Eve.Services.Core.Tests;
 
@@ -68,6 +69,43 @@ public sealed class FactionActivityRpcServicesTests
             [new KeyValuePair<PyValue, PyValue>(new PyInt(1000283), new PyInt(60000001)), new KeyValuePair<PyValue, PyValue>(new PyInt(1000284), new PyInt(60000002))],
             stations.Entries);
         Assert.Equal(PyBool.True, await service.CallAsync(Call(service, "solarsystem_contains_rw_instances", session)));
+    }
+
+    [Fact]
+    public async Task Resource_wars_find_the_nearest_reachable_high_security_npc_station_for_each_issuer()
+    {
+        const int source = 30_000_001, near = 30_000_002, far = 30_000_003, low = 30_000_004,
+            second = 30_000_005, unreachable = 30_000_006, withoutStation = 30_000_007;
+        const int faction = 500_001, secondFaction = 500_003;
+        Station StationAt(long id, int system) => new(
+            id, 1, "", 1_000_001, "", null, "", 1, 0, system, "", 1, "", 1, "", 0, 0, 0);
+        var systems = new SolarSystemCatalog(
+        [
+            new(source, "", 1, 1, 0.5),
+            new(near, "", 1, 1, 0.45, faction),
+            new(far, "", 1, 1, 0.9, faction),
+            new(low, "", 1, 1, 0.44, faction),
+            new(second, "", 1, 1, 0.5, secondFaction),
+            new(unreachable, "", 1, 1, 0.5, secondFaction),
+            new(withoutStation, "", 1, 1, 0.5, secondFaction),
+        ]);
+        var stations = new StationCatalog(
+        [
+            StationAt(60_000_001, far), StationAt(60_000_002, low),
+            StationAt(60_000_003, near), StationAt(60_000_004, near),
+            StationAt(60_000_005, second), StationAt(60_000_006, unreachable),
+            StationAt(60_000_007, source),
+        ]);
+        var gates = new StargateGraph([(source, low), (low, near), (near, far), (source, second), (source, withoutStation)]);
+        var service = RWManagerService.WithStationCatalog(stations, systems, gates,
+            new Dictionary<int, long> { [faction] = 1_000_284, [secondFaction] = 1_000_283 });
+
+        var result = Assert.IsType<PyDict>(await service.CallAsync(Call(service, "get_closest_rw_stations", null, new PyInt(source))));
+        Assert.Equal(
+            [new KeyValuePair<PyValue, PyValue>(new PyInt(1_000_283), new PyInt(60_000_005)), new(new PyInt(1_000_284), new PyInt(60_000_003))],
+            result.Entries);
+        var fromIsolated = Assert.IsType<PyDict>(await service.CallAsync(Call(service, "get_closest_rw_stations", null, new PyInt(unreachable))));
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyInt(1_000_283), new PyInt(60_000_006)), Assert.Single(fromIsolated.Entries));
     }
 
     [Fact]

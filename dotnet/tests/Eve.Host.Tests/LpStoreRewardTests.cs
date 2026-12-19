@@ -17,6 +17,8 @@ public sealed partial class CharacterHostTests
         const long station = 60000001;
         var receipt = new LpStorePurchaseReceipt("purchase", 0, 0,
             [new LpStoreItemChange(123, 15916, 1, 9, buyer, station, ItemFlags.Hangar, 1, true,
+                0, 0, Created: true, Removed: false, BlueprintCopy: true),
+             new LpStoreItemChange(124, 15916, 1, 9, buyer, station, ItemFlags.Hangar, 1, true,
                 0, 0, Created: true, Removed: false, BlueprintCopy: true)], AkCost: 5);
         var service = new LpStoreMgrService(null!, null!, (_, _, _) => ValueTask.FromResult(false),
             (_, _, _) => ValueTask.FromResult(true), takePurchase: (_, _) => Task.FromResult(receipt));
@@ -25,11 +27,12 @@ public sealed partial class CharacterHostTests
         session.Set("stationid", new PyInt(station));
         Assert.Equal(PyBool.True, await CallAsync(service, "TakeOfferForCharacter", session, new PyInt(1), new PyInt(2)));
         var events = Notifications(sink);
-        Assert.Equal(["OnAnalysisKreditsChange", "OnItemChange"], events.Select(e => e.Name));
+        Assert.Equal(["OnAnalysisKreditsChange", "OnItemChange", "OnItemChange", "OnBlueprintsUpdated"], events.Select(e => e.Name));
         Assert.Empty(events[0].Args);
         var row = Assert.IsType<PyPackedRow>(events[1].Args[0]).Values;
         Assert.Equal(123L, Integer(row[0]));
         Assert.Equal(-2L, Integer(row[5]));
+        Assert.Equal(buyer, Integer(Assert.Single(events[^1].Args)));
     }
 
     [PgFact]
@@ -46,9 +49,10 @@ public sealed partial class CharacterHostTests
         var store = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("LPStoreMgr"));
         Assert.Equal(PyBool.True, await CallAsync(store, "TakeOfferForCharacter", session, new PyInt(issuer), new PyInt(offer.OfferId)));
 
-        var notification = Assert.Single(Notifications(sink));
-        Assert.Equal("OnItemChange", notification.Name);
-        var row = Assert.IsType<PyPackedRow>(notification.Args[0]).Values;
+        var notifications = Notifications(sink);
+        Assert.Equal(["OnItemChange", "OnBlueprintsUpdated"], notifications.Select(e => e.Name));
+        Assert.Equal(buyer, Integer(Assert.Single(notifications[1].Args)));
+        var row = Assert.IsType<PyPackedRow>(notifications[0].Args[0]).Values;
         Assert.Equal(new PyInt(-2), row[5]);
         var copy = Assert.Single(await new PgItemStore(rig.Source, rig.InventorySchema).InLocationAsync(rig.Station, buyer),
             item => item.TypeId == offer.TypeId);
@@ -58,6 +62,80 @@ public sealed partial class CharacterHostTests
         Assert.Equal(PyBool.False, Field(blueprint, "original"));
         Assert.Equal(new PyInt(5), Field(blueprint, "runs"));
         Assert.Equal(new PyInt(-2), Field(blueprint, "quantity"));
+    }
+
+    [PgFact]
+    public async Task Lp_store_refreshes_the_open_industry_monitor_after_consuming_a_material_stack()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var buyer = await rig.CreateCharacterAsync();
+        var issuer = await rig.FirstNpcCorporationIdAsync();
+        var offer = new LpStoreOffer(issuer, 1, 35, 1, 0, 0, 0, [new LpStoreRequirement(34, 5)]);
+        await new LpStoreOfferStore(rig.Source, rig.WalletSchema).ReplaceAsync(issuer, [offer], DateTimeOffset.UtcNow);
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        long blueprintId;
+        long materialId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            blueprintId = await items.CreateAsync(connection, transaction,
+                new NewItem(15916, buyer, rig.Station, ItemFlags.Hangar, Singleton: true, BlueprintCopy: true, BlueprintRuns: 5));
+            materialId = await items.CreateAsync(connection, transaction, new NewItem(34, buyer, rig.Station, ItemFlags.Hangar, 5));
+            await transaction.CommitAsync();
+        }
+
+        var sink = new RecordingPacketSink();
+        var session = new ClientSession(sink) { CharacterId = buyer };
+        session.Set("stationid", new PyInt(rig.Station));
+        var monitor = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("industryMonitor"));
+        var connected = Assert.IsType<PyTuple>(await CallAsync(monitor, "ConnectJob", session, Py.KeyVal(
+            ("blueprintID", new PyLong(blueprintId)), ("blueprintTypeID", new PyInt(15916)),
+            ("activityID", new PyInt(1)), ("facilityID", new PyInt(rig.Station)),
+            ("inputLocation", Py.KeyVal(("itemID", new PyInt(rig.Station)), ("ownerID", new PyInt(buyer)),
+                ("flagID", new PyInt(ItemFlags.Hangar)), ("canTake", PyBool.True))))));
+        Assert.Contains(Assert.IsType<PyDict>(connected.Items[1]).Entries,
+            entry => entry.Key == new PyInt(34) && entry.Value == new PyInt(5));
+
+        var store = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("LPStoreMgr"));
+        Assert.Equal(PyBool.True, await CallAsync(store, "TakeOfferForCharacter", session, new PyInt(issuer), new PyInt(offer.OfferId)));
+
+        Assert.Null(await items.GetAsync(materialId));
+        var events = Notifications(sink);
+        Assert.Equal(["OnItemChange", "OnItemChange", "OnIndustryMaterials"], events.Select(e => e.Name));
+        Assert.Equal(connected.Items[0], events[^1].Args[0]);
+        var materials = Assert.IsType<PyDict>(events[^1].Args[1]);
+        Assert.DoesNotContain(materials.Entries, entry => entry.Key == new PyInt(34));
+        Assert.Contains(materials.Entries, entry => entry.Key == new PyInt(35) && entry.Value == new PyInt(1));
+    }
+
+    [Fact]
+    public async Task Lp_store_publishes_material_availability_once_after_the_item_changes()
+    {
+        const long buyer = 101;
+        const long station = 60000001;
+        IReadOnlyDictionary<int, long> stock = new Dictionary<int, long> { [34] = 5 };
+        var monitor = new IndustryMonitorRpcService(availableMaterials: (_, _) => ValueTask.FromResult(stock));
+        var service = new LpStoreMgrService(null!, null!, (_, _, _) => ValueTask.FromResult(false),
+            (_, _, _) => ValueTask.FromResult(true), takePurchase: (_, _) =>
+            {
+                stock = new Dictionary<int, long> { [35] = 1 };
+                return Task.FromResult(new LpStorePurchaseReceipt("purchase", 0, 0,
+                    [new(123, 34, 1, 4, buyer, 6, ItemFlags.Hangar, 5, false, station, 5, Created: false, Removed: true),
+                     new(124, 35, 1, 4, buyer, station, ItemFlags.Hangar, 1, false, 0, 0, Created: true, Removed: false)]));
+            },
+            inventoryChanged: monitor.InventoryChangedAsync);
+        var sink = new RecordingPacketSink();
+        var session = new ClientSession(sink) { CharacterId = buyer };
+        session.Set("stationid", new PyInt(station));
+        var connected = Assert.IsType<PyTuple>(await CallAsync(monitor, "ConnectJob", session, PyNone.Instance));
+
+        Assert.Equal(PyBool.True, await CallAsync(service, "TakeOfferForCharacter", session, new PyInt(1), new PyInt(2)));
+
+        var events = Notifications(sink);
+        Assert.Equal(["OnItemChange", "OnItemChange", "OnIndustryMaterials"], events.Select(e => e.Name));
+        Assert.Equal(connected.Items[0], events[^1].Args[0]);
+        Assert.Equal(new KeyValuePair<PyValue, PyValue>(new PyInt(35), new PyInt(1)),
+            Assert.Single(Assert.IsType<PyDict>(events[^1].Args[1]).Entries));
     }
 
     [PgFact]

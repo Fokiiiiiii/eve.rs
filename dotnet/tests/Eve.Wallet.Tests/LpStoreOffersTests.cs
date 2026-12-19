@@ -31,11 +31,12 @@ public class LpStoreOffersTests
     private sealed class Handler(HttpStatusCode status, string body) : HttpMessageHandler
     {
         public List<Uri> Requests { get; } = [];
+        public HttpStatusCode Status { get; set; } = status;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Requests.Add(request.RequestUri!);
-            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
+            return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(body) });
         }
     }
 
@@ -88,6 +89,83 @@ public class LpStoreOffersTests
             Assert.Equal(Start.AddHours(2), read.FetchedAt);
             Assert.Equal([9L], (await store.ReadAsync(Corporation + 1)).Offers.Select(offer => offer.OfferId));
             Assert.Null((await store.ReadAsync(Corporation + 2)).FetchedAt);
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [LpStorePgFact]
+    public async Task An_empty_catalog_is_cacheable_only_after_a_successful_fetch()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        var schema = "lps_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await PgWalletStore.MigrateAsync(source, schema);
+            var store = new LpStoreOfferStore(source, schema);
+            var handler = new Handler(HttpStatusCode.ServiceUnavailable, "[]");
+            var now = Start;
+            var cache = new LpStoreOfferCache(store, Esi(handler), () => now);
+
+            await Assert.ThrowsAsync<LpStoreCatalogUnavailableException>(() => cache.GetAsync(Corporation));
+            Assert.Null((await store.ReadAsync(Corporation)).FetchedAt);
+            handler.Status = HttpStatusCode.OK;
+            Assert.Empty(await cache.GetAsync(Corporation));
+            Assert.Equal(Start, (await store.ReadAsync(Corporation)).FetchedAt);
+
+            now = Start.AddDays(1);
+            handler.Status = HttpStatusCode.ServiceUnavailable;
+            Assert.Empty(await cache.GetAsync(Corporation));
+            Assert.Equal(3, handler.Requests.Count);
+            Assert.Equal(Start, (await store.ReadAsync(Corporation)).FetchedAt);
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [LpStorePgFact]
+    public async Task Catalog_replacement_inserts_each_table_in_one_statement_and_rolls_back_on_a_bad_requirement()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        var schema = "lps_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await PgWalletStore.MigrateAsync(source, schema);
+            await using (var audit = source.CreateCommand($"""
+                CREATE TABLE {schema}.insert_audit (table_name text);
+                CREATE FUNCTION {schema}.count_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    INSERT INTO {schema}.insert_audit VALUES (TG_TABLE_NAME);
+                    RETURN NULL;
+                END;
+                $$;
+                CREATE TRIGGER count_offer_insert AFTER INSERT ON {schema}.lp_store_offers
+                    FOR EACH STATEMENT EXECUTE FUNCTION {schema}.count_insert();
+                CREATE TRIGGER count_requirement_insert AFTER INSERT ON {schema}.lp_store_offer_requirements
+                    FOR EACH STATEMENT EXECUTE FUNCTION {schema}.count_insert();
+                """))
+                await audit.ExecuteNonQueryAsync();
+
+            var store = new LpStoreOfferStore(source, schema);
+            await store.ReplaceAsync(Corporation,
+                [Offer(1, 100), Offer(2, 200) with { RequiredItems = [new(34, 2), new(35, 1)] }], Start);
+            await Assert.ThrowsAsync<PostgresException>(() => store.ReplaceAsync(Corporation,
+                [Offer(3, 300) with { RequiredItems = [new(34, 0)] }], Start.AddHours(1)));
+
+            var read = await store.ReadAsync(Corporation);
+            Assert.Equal(Start, read.FetchedAt);
+            Assert.Equal([1L, 2L], read.Offers.Select(offer => offer.OfferId));
+            Assert.Equal([new LpStoreRequirement(34, 2), new LpStoreRequirement(35, 1)], read.Offers[1].RequiredItems);
+            await using var count = source.CreateCommand($"SELECT count(*) FROM {schema}.insert_audit");
+            Assert.Equal(2L, Assert.IsType<long>(await count.ExecuteScalarAsync()));
         }
         finally
         {

@@ -1,6 +1,9 @@
+using System.Text.Json;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.FactionWarfare;
+using Eve.Sde;
+using Eve.Universe;
 
 namespace Eve.Services.Core;
 
@@ -11,6 +14,60 @@ public sealed record RwManagerRpcCallbacks(
 public sealed class RWManagerService(RwManagerRpcCallbacks? callbacks = null) : IService
 {
     private static readonly long[] ResourceWarCorporations = [1000283, 1000284, 1000285, 1000286];
+
+    public static async Task<RWManagerService> WithStationCatalogAsync(
+        StationCatalog stations, SolarSystemCatalog systems, StargateGraph gates, SdeReader sde)
+    {
+        var issuers = await sde.ReadAsync("npcCorporations", ResourceWarCorporations);
+        var issuerByFaction = issuers
+            .Where(row => row.Doc.TryGetProperty("factionID", out var faction)
+                && faction.ValueKind == JsonValueKind.Number && faction.TryGetInt32(out _))
+            .ToDictionary(row => row.Doc.GetProperty("factionID").GetInt32(), row => row.Key);
+        return WithStationCatalog(stations, systems, gates, issuerByFaction);
+    }
+
+    internal static RWManagerService WithStationCatalog(
+        StationCatalog stations, SolarSystemCatalog systems, StargateGraph gates, IReadOnlyDictionary<int, long> issuerByFaction)
+    {
+        // The NPC station catalog already excludes structures. The client uses the system's faction,
+        // not the station owner's faction, and accepts high security without a Resource Wars site.
+        var candidates = new List<(int System, long Issuer, long Station)>();
+        foreach (var group in stations.All.GroupBy(station => station.SolarSystemId))
+        {
+            if (systems.Get(group.Key) is { } system
+                && Security.IsHighSecOrHigher(Security.ClassFromLevel(system.Security))
+                && issuerByFaction.TryGetValue(system.FactionId, out var issuer))
+                candidates.Add((system.Id, issuer, group.Min(station => station.Id)));
+        }
+        var candidatesByIssuer = candidates.ToLookup(candidate => candidate.Issuer);
+
+        return new RWManagerService(new RwManagerRpcCallbacks(ReadClosestStationsAsync: (source, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            var closest = new Dictionary<long, long>();
+            if (source is <= 0 or > int.MaxValue || systems.Get((int)source) is null)
+                return ValueTask.FromResult<IReadOnlyDictionary<long, long>>(closest);
+
+            var distances = gates.JumpsFrom((int)source);
+            foreach (var issuer in candidatesByIssuer)
+            {
+                var bestDistance = int.MaxValue;
+                var bestStation = long.MaxValue;
+                foreach (var candidate in issuer)
+                {
+                    if (distances.TryGetValue(candidate.System, out var jumps)
+                        && (jumps < bestDistance || (jumps == bestDistance && candidate.Station < bestStation)))
+                    {
+                        bestDistance = jumps;
+                        bestStation = candidate.Station;
+                    }
+                }
+                if (bestDistance != int.MaxValue)
+                    closest.Add(issuer.Key, bestStation);
+            }
+            return ValueTask.FromResult<IReadOnlyDictionary<long, long>>(closest);
+        }));
+    }
 
     public string Name => "RWManager";
 

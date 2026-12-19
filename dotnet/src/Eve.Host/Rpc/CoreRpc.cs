@@ -117,7 +117,7 @@ internal sealed partial class CharacterServicesComposition
                 corporations.ActiveMemberCharacterIdsAsync(connection, transaction, corporationId, token));
     }
 
-    private IReadOnlyList<IService> CoreRpc() =>
+    private IReadOnlyList<IService> CoreRpc(RWManagerService resourceWars) =>
     [
             new CharUnboundMgrService(
                 accounts, characters, items, training, wallets, creation, catalog, online, characterEntryHooks, Random.Shared,
@@ -158,7 +158,7 @@ internal sealed partial class CharacterServicesComposition
                 async token => (await structureStore.SearchNamesAsync(token))
                     .Select(row => new LookupStructure(row.Id, row.TypeId, row.Name)).ToArray()),
             new Eve.Services.Core.SecurityMgrService(),
-            new Eve.Services.Core.RWManagerService(),
+            resourceWars,
             new Eve.Services.Core.FwCharacterEnlistmentMgrService(new Eve.Services.Core.FwCharacterEnlistmentRpcCallbacks(
                 ReadCharacterStateAsync: async (characterId, cancellationToken) =>
                 {

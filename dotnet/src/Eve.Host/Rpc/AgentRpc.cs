@@ -182,6 +182,19 @@ internal sealed partial class CharacterServicesComposition
     private static MachoWrappedException ShipcasterNetworkUnavailable() => MachoErrors.ThrowUserError(
         "CustomNotify", ("notify", new PyStr("Shipcaster network data is not available on this server.")));
 
+    private async ValueTask RefreshLpStoreIndustryMaterialsAsync(ClientSession session, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await industryMonitor.InventoryChangedAsync(session, cancellationToken);
+        }
+        catch (NpgsqlException exception)
+        {
+            // A failed monitor read must not turn a committed purchase into a failed RPC.
+            Console.Error.WriteLine($"eve-host: could not refresh industry materials after an LP store purchase: {exception.Message}");
+        }
+    }
+
     private IReadOnlyList<IService> AgentRpcServices() =>
     [
             agentMissionService,
@@ -206,7 +219,8 @@ internal sealed partial class CharacterServicesComposition
             new Eve.Services.Wallet.LpStoreMgrService(lpStoreCache, lpStorePurchases, IsCorporationDirectorAsync,
                 HasPochvenLpStoreStandingAsync,
                 hasLoyaltyStoreService: (characterId, structureId, token) => structureDirectoryReadModel.CharacterHasServiceAsync(
-                    characterId, structureId, Eve.Structures.StructureServiceIds.LoyaltyStore, token)),
+                    characterId, structureId, Eve.Structures.StructureServiceIds.LoyaltyStore, token),
+                inventoryChanged: RefreshLpStoreIndustryMaterialsAsync),
             allianceRegistry,
             publicQaSlashService = new SlashService(new ShipHealthCommands(ships, dogma, now, spaceSessions), spaceSessions is null ? null : new DeathTestCommands(spaceSessions, new ShipTypeNames(sde)), spaceSessions is null ? null : new SuicideCommands(spaceSessions), spaceSessions is null ? null : new NpcCommands(spaceSessions), new ItemCommands(new ItemTypeNames(sde), ships, dogma, now, spaceSessions, industryMonitor.InventoryChangedAsync), new SkillCommands(skillCatalog, characters, training, announcer, characterSessions.Of), new IskCommands(economyWallets, source, now, wallets, loyaltyPoints),
                 new LoyaltyCommands(loyaltyPoints, new HostStandingDirectory(dogma, corporations, agentMissionAgentById, characters), now),

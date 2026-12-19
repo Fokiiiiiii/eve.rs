@@ -45,10 +45,12 @@ internal sealed partial class CharacterServicesComposition
             .OfType<T>()
             .Single();
 
-    private Task CharacterServiceList()
+    private async Task CharacterServiceList()
     {
+        var resourceWars = await RWManagerService.WithStationCatalogAsync(
+            stations, solarSystems, stargateGraph ?? await StargateGraph.LoadAsync(sde), sde);
         services = [
-            .. CoreRpc(),
+            .. CoreRpc(resourceWars),
             .. CrimewatchRpc(),
             .. CharacterRpc(),
             .. StationRpc(),
@@ -113,6 +115,5 @@ internal sealed partial class CharacterServicesComposition
         services = [.. services, new ActivityMgrService(new CharacterSettingsActivityMgrStateStore(
             charMgrReadModel.ReadAsync,
             charMgrReadModel.UpdateAsync))];
-        return Task.CompletedTask;
     }
 }

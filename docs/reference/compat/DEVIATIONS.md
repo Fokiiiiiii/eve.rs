@@ -2432,6 +2432,8 @@ document, `esi.evetech.net/meta/openapi.json`). Client: eve-logic `eve/client/sc
 - **Daily cache with an offline switch.** An offer set is refreshed from ESI at most once a day (`LpStoreOfferCache`, one day).
   `EVE_LP_STORE_SEED=skip` answers what is stored and makes no call; the live run sets it (the same role as `EVE_MARKET_SEED=skip`);
   the host default is `auto`. A failed refresh keeps the stored offers and records a log line; the next request tries again.
+  Before any catalog has been stored, a temporary fetch failure returns a retryable user error so the client does not cache
+  an empty list as a successful response (`lpStoreSvc.py:96-100`).
   Tests: `LpStoreOffersTests` (fake HTTP handler; a fresh set makes no call, a stale set refreshes, a 500 keeps the stored set,
   `skip` calls nothing).
 - **No standing condition is shown (gap).** ESI does not return a standing requirement for an offer, so the offer row has no
@@ -2483,7 +2485,9 @@ payment), `eve/client/script/ui/station/loyaltyPointStore/lpStoreSvc.py:240-266`
 - **Notifications, after the commit only.** `OnLPChange` / `OnCorpLPChange` (LoyaltyPointAnnouncer), `OnAccountChange`
   (WalletAnnouncer), and `OnItemChange` to the buying session: a consumed stack shows its previous stack size (9) and, when
   it is gone, its previous location (3) with the location moved to junk (6), as the reference and `CrateService` send it; a
-  created item has no differences. Other sessions of the same character are not told (gap). Status: decided.
+  created item has no differences. A blueprint purchase sends one `OnBlueprintsUpdated` to the buyer after the item changes.
+  A purchase also refreshes the buyer's active industry materials monitor, which sends `OnIndustryMaterials` when availability
+  changes. Other sessions of the same character are not told (gap). Status: decided.
 - **Offer data cross-check against the calculator site (AG-3, 2026-10-11).** The owner named eve.starweb.cc/lpstore. Its page
   loads `https://eve.starweb.cc/api/lp/offer` (corporationId, scope = 0.05, days 7, tax, buy/sell prices; scope must be a number).
   Compared with ESI `/loyalty/stores/{corporation_id}/offers/` for the 179 corporations the site lists (both sources answered

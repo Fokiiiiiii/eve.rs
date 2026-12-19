@@ -12,7 +12,8 @@ public sealed class LpStoreMgrService(
     Func<long, long, CancellationToken, ValueTask<bool>> hasPochvenLpStoreStanding,
     Func<long, CancellationToken, Task<IReadOnlyList<LpStoreOffer>>>? readOffers = null,
     Func<LpStorePurchaseRequest, CancellationToken, Task<LpStorePurchaseReceipt>>? takePurchase = null,
-    Func<long, long, CancellationToken, ValueTask<bool>>? hasLoyaltyStoreService = null) : IService
+    Func<long, long, CancellationToken, ValueTask<bool>>? hasLoyaltyStoreService = null,
+    Func<ClientSession, CancellationToken, ValueTask>? inventoryChanged = null) : IService
 {
 
     private static readonly Dictionary<string, string> Messages = new()
@@ -57,10 +58,17 @@ public sealed class LpStoreMgrService(
         await RequirePochvenStationStandingAsync(call);
         var corporationId = Positive(call.Args.Count > 0 ? call.Args[0] : null);
         if (corporationId == 0) return new PyList([]);
-        var rows = readOffers is null
-            ? await offers.GetAsync(corporationId, call.Cancellation)
-            : await readOffers(corporationId, call.Cancellation);
-        return new PyList([.. rows.Select(Row)]);
+        try
+        {
+            var rows = readOffers is null
+                ? await offers.GetAsync(corporationId, call.Cancellation)
+                : await readOffers(corporationId, call.Cancellation);
+            return new PyList([.. rows.Select(Row)]);
+        }
+        catch (LpStoreCatalogUnavailableException unavailable)
+        {
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(unavailable.Message)));
+        }
     }
 
     private async ValueTask<PyValue> TakeForCharacterAsync(ServiceCall call)
@@ -109,10 +117,16 @@ public sealed class LpStoreMgrService(
         }
         if (receipt.AkCost > 0)
             call.Session.SendNotification("OnAnalysisKreditsChange", "charid");
+        var blueprintsChanged = false;
         foreach (var change in receipt.ItemChanges)
         {
             call.Session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(RowOf(change)), Differences(change), PyNone.Instance);
+            blueprintsChanged |= change.Created && change.BlueprintCopy;
         }
+        if (blueprintsChanged)
+            call.Session.SendNotification("OnBlueprintsUpdated", "charid", new PyInt(request.CharacterId));
+        if (receipt.ItemChanges.Count > 0 && inventoryChanged is not null)
+            await inventoryChanged(call.Session, call.Cancellation);
         return PyBool.True;
     }
 

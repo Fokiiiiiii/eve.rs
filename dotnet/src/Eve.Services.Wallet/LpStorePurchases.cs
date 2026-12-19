@@ -61,7 +61,6 @@ public sealed class LpStorePurchases
 
     private const string Reason = "LP store purchase";
     private const long JunkLocation = 6;
-    private const long MaximumCount = 1_000_000;
     private const long MaximumGeneratedItems = 256;
 
     private readonly NpgsqlDataSource _source;
@@ -106,7 +105,7 @@ public sealed class LpStorePurchases
     {
         if (request.CharacterId <= 0) throw Refused("INVALID_CHARACTER");
         if (request.StoreCorporationId <= 0 || request.LocationId <= 0) throw Refused("INVALID_STORE");
-        if (request.NumberOfOffers <= 0 || request.NumberOfOffers > MaximumCount) throw Refused("INVALID_QUANTITY");
+        if (request.NumberOfOffers <= 0) throw Refused("INVALID_QUANTITY");
 
         var offer = await _offers.GetOfferAsync(request.StoreCorporationId, request.OfferId, cancellationToken)
             ?? throw Refused("OFFER_NOT_FOUND");
@@ -135,6 +134,10 @@ public sealed class LpStorePurchases
         {
             throw Refused("INVALID_QUANTITY");
         }
+
+        // InventoryWire stores a stack's quantity in a signed 32-bit column on the client.
+        var singleton = rewardType.CategoryId is 6 or 9;
+        if (!singleton && grantedQuantity > int.MaxValue) throw Refused("INVALID_QUANTITY");
 
         var payerCorporation = request.PayerCorporationId > 0;
         var holder = payerCorporation
@@ -226,7 +229,6 @@ public sealed class LpStorePurchases
             }
 
             // Blueprint offers quote runs per copy; ships quote units per offer.
-            var singleton = rewardType.CategoryId is 6 or 9;
             var itemCount = singleton ? grantedQuantity : 1;
             var stackQuantity = singleton ? 1 : grantedQuantity;
             if (itemCount > MaximumGeneratedItems) throw Refused("INVALID_QUANTITY");

@@ -26,6 +26,24 @@ public class LpStoreMgrServiceTests
     private static readonly ItemType RewardType = new(Reward, 1, 4);
     private static readonly ItemType RequiredType = new(Required, 2, 16);
 
+    [Fact]
+    public async Task The_listing_reports_temporary_unavailability_and_can_be_retried()
+    {
+        var attempts = 0;
+        var service = new LpStoreMgrService(null!, null!, (_, _, _) => ValueTask.FromResult(false),
+            (_, _, _) => ValueTask.FromResult(true), readOffers: ReadOffers);
+        Task<IReadOnlyList<LpStoreOffer>> ReadOffers(long _, CancellationToken cancellationToken) =>
+            ++attempts == 1
+                ? Task.FromException<IReadOnlyList<LpStoreOffer>>(new LpStoreCatalogUnavailableException())
+                : Task.FromResult<IReadOnlyList<LpStoreOffer>>([]);
+        var call = Call("GetAvailableOffersFromCorp", new ClientSession(new Sink()) { CharacterId = Character }, new PyInt(Corporation));
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(call)).Items);
+        Assert.Equal(2, attempts);
+    }
+
     [LpPgFact]
     public async Task The_offers_are_answered_as_the_reference_rows()
     {
@@ -71,6 +89,33 @@ public class LpStoreMgrServiceTests
         Assert.Equal((Station, ItemFlags.Hangar, 2L), (granted.LocationId, granted.Flag, granted.Quantity));
         Assert.Equal(2, sink.Packets.Count);
         Assert.Equal(1, await rig.PurchaseRows(Character));
+    }
+
+    [LpPgFact]
+    public async Task Stack_offers_support_more_than_a_million_purchases_within_the_inventory_quantity_range()
+    {
+        const int count = 1_000_001;
+        await using var rig = await Rig.CreateAsync();
+        await rig.SeedOffer(lpCost: 0, iskCost: 0, required: 1);
+        await rig.SeedItem(Character, Required, count);
+        var service = rig.Service((_, _, _) => ValueTask.FromResult(false));
+        var sink = new Sink();
+        var session = rig.Pilot(sink);
+
+        Assert.Equal(PyBool.True, await service.CallAsync(Call("TakeOfferForCharacter", session,
+            new PyInt(Corporation), new PyInt(Offer), new PyInt(count))));
+        Assert.Empty(await rig.ItemsAt(Character, Required));
+        Assert.Equal(count, Assert.Single(await rig.ItemsAt(Character, Reward)).Quantity);
+        Assert.Equal(2, sink.Packets.Count);
+
+        await rig.Store.ReplaceAsync(Corporation,
+            [new LpStoreOffer(Corporation, Offer, Reward, int.MaxValue, 0, 0, 0, [])], DateTimeOffset.UtcNow);
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call("TakeOfferForCharacter", session,
+            new PyInt(Corporation), new PyInt(Offer), new PyInt(2))).AsTask());
+        Assert.Equal("CustomNotify", refusal.Error.UserErrorMessage);
+        Assert.Equal(count, Assert.Single(await rig.ItemsAt(Character, Reward)).Quantity);
+        Assert.Equal(1, await rig.PurchaseRows(Character));
+        Assert.Equal(2, sink.Packets.Count);
     }
 
     [LpPgFact]

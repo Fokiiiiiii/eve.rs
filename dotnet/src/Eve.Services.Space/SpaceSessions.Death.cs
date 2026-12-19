@@ -526,6 +526,7 @@ public sealed partial class SpaceSessions
         var id = (ulong)pilot.Session.SessionId;
         if (!_dying.TryAdd(pilot.ShipId, 0))
             return;
+        var selfDestruct = _deaths.ContainsKey(pilot.ShipId);
         pilot.End();
         await EndActiveModuleCombatActivitiesAsync(pilot).ConfigureAwait(false);
         ShipDeath? death = null;
@@ -544,7 +545,7 @@ public sealed partial class SpaceSessions
                 && held.Ship.Id == pilot.ShipId
                 && held.Ship.TypeId == CharacterShips.CapsuleTypeId)
             {
-                done = await FinishPodDeathAsync(pilot, destroyed);
+                done = await FinishPodDeathAsync(pilot, destroyed, selfDestruct);
                 handedOver = done is not null;
                 return;
             }
@@ -562,7 +563,7 @@ public sealed partial class SpaceSessions
                       inTransaction: async (connection, transaction, lost, innerToken) =>
                       {
                           var loss = committedLoss = ShipLossOf(pilot.CharacterId, pilot.SolarSystemId,
-                              lost.Ship, lost.Changes, destroyed, _deaths.ContainsKey(pilot.ShipId));
+                               lost.Ship, lost.Changes, destroyed, selfDestruct);
                           if (lost.Wreck is { } leftWreck && destroyed.WreckKind is not null)
                               await KeepWreckInTransactionAsync(connection, transaction, leftWreck.Id, pilot.SolarSystemId, pilot.ShipId, destroyed,
                                   new SimCredit(lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0, lost.Character.FactionId ?? 0), innerToken);
@@ -579,7 +580,8 @@ public sealed partial class SpaceSessions
                                       lost.Character.FactionId ?? 0, lost.Ship.Id, lost.Ship.TypeId,
                                       pilot.SolarSystemId, _nowUnixMs(), killmailDamageTaken,
                                       destroyed.KillerShipId, killmailAttackers, lost.KillmailItems,
-                                      VictimWarFactionId: WarFactionOf(pilot.Session), BountySharers: bountySharers),
+                                      VictimWarFactionId: WarFactionOf(pilot.Session), BountySharers: bountySharers,
+                                      SelfDestructed: loss.Cause == ShipLossCause.SelfDestruct && destroyed.KillerShipId == 0),
                                   $"ship:{lost.Ship.Id}", innerToken);
                       }),
                 result => result is not null,
@@ -783,10 +785,11 @@ public sealed partial class SpaceSessions
     /// The capsule of a pilot was destroyed (the simulation has told the clients that watched it): the pilot wakes in the clone at its home station in a rookie
     /// ship, and its corpse is put in space where the capsule was. The death notices precede the session change into the station.
     /// </summary>
-    private async Task<SelfDestruct?> FinishPodDeathAsync(Pilot pilot, SimDestroyed destroyed)
+    private async Task<SelfDestruct?> FinishPodDeathAsync(Pilot pilot, SimDestroyed destroyed, bool selfDestruct)
     {
         var id = (ulong)pilot.Session.SessionId;
         var session = pilot.Session;
+        var selfDestructed = destroyed.KillerShipId == 0 && selfDestruct;
         var killmailAttackers = TakeKillmailAttackers(pilot.ShipId, destroyed.KillerShipId, out var damageTaken, out _);
         var bountySharers = await CaptureBountySharersAsync(destroyed.KillerShipId, killmailAttackers);
         if (await _ships.CharacterAsync(pilot.CharacterId) is not { } character
@@ -827,7 +830,7 @@ public sealed partial class SpaceSessions
                                 killmailAttackers,
                                 lost.Implants.Select(implant => new ShipDeathItem(
                                     implant.TypeId, PilotAugmentations.ImplantFlag, true, 0, 1, [])).ToArray(),
-                                BountySharers: bountySharers),
+                                BountySharers: bountySharers, SelfDestructed: selfDestructed),
                             $"ship:{lost.Capsule.Id}", innerToken);
                 }),
             result => result is not null,

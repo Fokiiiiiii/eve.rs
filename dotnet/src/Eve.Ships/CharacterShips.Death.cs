@@ -13,7 +13,7 @@ public sealed record DeathChange(Item Item, long PreviousLocationId, int Previou
 /// <summary>The inventory outcome of one item in a ship's kill report, with contained items in the original hierarchy.</summary>
 public sealed record ShipDeathItem(
     int TypeId, int Flag, bool Singleton, long QuantityDropped, long QuantityDestroyed,
-    IReadOnlyList<ShipDeathItem> Contents);
+    IReadOnlyList<ShipDeathItem> Contents, bool BlueprintCopy = false);
 
 /// <summary>What became of a ship that was destroyed: the capsule its pilot flies now, the wreck (if the ship left one) and where its contents went.</summary>
 /// <param name="Ship">The ship as it was, in space; it is gone.</param>
@@ -221,7 +221,7 @@ public sealed partial class CharacterShips
 
     private static ShipDeathItem ShipDeathItemOf(DeathItemOutcome item) => new(
         item.TypeId, item.Flag, item.Singleton, item.QuantityDropped, item.QuantityDestroyed,
-        item.Contents.Select(ShipDeathItemOf).ToArray());
+        item.Contents.Select(ShipDeathItemOf).ToArray(), item.BlueprintCopy);
 
     /// <summary>What is in a place and in what is in it, as the death rules look at it (the ids of the snapshot are those of the items).</summary>
     public async Task<AbandonedShipDeath?> DestroyAbandonedShipAsync(
@@ -326,7 +326,8 @@ public sealed partial class CharacterShips
             {
                 throw new InvalidOperationException("DEATH_OUTCOME_CONTAINMENT_INVALID");
             }
-            nodes.Add(new DeathNode(item.Id, item.TypeId, item.Flag, item.Singleton, Math.Max(1, item.Quantity), await TreeAsync(item.Id, snapshot, cancellationToken, depth + 1)));
+            nodes.Add(new DeathNode(item.Id, item.TypeId, item.Flag, item.Singleton, Math.Max(1, item.Quantity),
+                await TreeAsync(item.Id, snapshot, cancellationToken, depth + 1), item.BlueprintCopy));
         }
         return nodes;
     }

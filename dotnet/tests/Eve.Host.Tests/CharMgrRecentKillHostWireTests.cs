@@ -10,27 +10,8 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
-    public void Combat_log_cursor_selects_older_matching_kill_ids_without_repeating_the_boundary()
-    {
-        var table = System.Text.Json.Nodes.JsonNode.Parse("""
-            {"pending":{"23":{"victimCharacterID":4}},
-             "records":{"3000000001":{"victimCharacterID":4},"99":{"victimCharacterID":4},
-                        "98":{"victimCharacterID":5,"finalCharacterID":4},"333":{"victimCharacterID":5},
-                        "23":{"victimCharacterID":5,"finalCharacterID":4},
-                        "12":{"victimCharacterID":5,"finalCharacterID":4}}}
-            """)!.AsObject();
-        long[] Page(long before) => CharacterServicesComposition.RecentShipKillmailPage(table, 4, 2, before)
-            .Cast<PyPackedRow>().Select(row => (long)JsSemantics.NumberValue(row.Fields().Single(field => field.Key == "killID").Value)).ToArray();
-        Assert.Equal([3000000001L, 99L, 98L, 23L], Page(0));
-        Assert.Equal([23L, 12L], Page(98));
-        Assert.Equal([12L], Page(23));
-        Assert.Empty(Page(12));
-    }
-
-    [Fact]
     public void Character_killmail_rows_keep_client_column_types_and_nulls_after_marshal_round_trip()
     {
-        const long characterId = 900201;
         const long killTime = 133987654321000000;
         var table = System.Text.Json.Nodes.JsonNode.Parse("""
             {"records":{
@@ -49,7 +30,9 @@ public partial class HostServerTests
             }}
             """)!.AsObject();
 
-        var response = CharacterServicesComposition.RecentShipKillmailPage(table, characterId, 25, 0);
+        var response = CharacterServicesComposition.PackRecentShipKillmails(
+            table["records"]!.AsObject().Select(entry =>
+                (long.Parse(entry.Key, System.Globalization.CultureInfo.InvariantCulture), entry.Value!.AsObject())));
         var decoded = Assert.IsType<PyList>(MarshalCodec.DecodeExact(MarshalCodec.Encode(new PyList(response))));
         var rows = decoded.Items.Select(Assert.IsType<PyPackedRow>).ToArray();
         Assert.Equal(2, rows.Length);
@@ -87,23 +70,6 @@ public partial class HostServerTests
         Assert.Equal(new PyInt(900201), lossFields["victimCharacterID"]);
         Assert.Same(PyNone.Instance, lossFields["finalCharacterID"]);
         Assert.Same(PyNone.Instance, lossFields["killBlob"]);
-    }
-
-    [Fact]
-    public void Character_recent_kill_pages_exclude_npc_ship_victims()
-    {
-        const long characterId = 900201;
-        var table = System.Text.Json.Nodes.JsonNode.Parse("""
-            {"records":{
-              "123457":{"killID":123457,"victimCharacterID":null,"victimCorporationID":1000123,"finalCharacterID":900201},
-              "123456":{"killID":123456,"victimCharacterID":900202,"finalCharacterID":900201}
-            }}
-            """)!.AsObject();
-
-        var rows = CharacterServicesComposition.RecentShipKillmailPage(table, characterId, 25, 0);
-
-        var row = Assert.IsType<PyPackedRow>(Assert.Single(rows));
-        Assert.Equal(new PyInt(123456), row.Fields().Single(field => field.Key == "killID").Value);
     }
 
     [Fact]

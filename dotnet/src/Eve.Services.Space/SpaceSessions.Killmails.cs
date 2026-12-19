@@ -33,7 +33,7 @@ public sealed partial class SpaceSessions
         public long LastUpdatedMs { get; set; }
         public int SolarSystemId { get; set; }
         public double DamageTaken { get; set; }
-        public Dictionary<(long OwnerId, long SourceShipId, int WeaponTypeId), DamageContribution> Attackers { get; } = [];
+        public Dictionary<(long? CharacterId, long CorporationId, long SourceShipId, int WeaponTypeId), DamageContribution> Attackers { get; } = [];
     }
 
     private readonly ConcurrentDictionary<long, DamageLedger> _killmailDamage = new();
@@ -75,19 +75,33 @@ public sealed partial class SpaceSessions
         if (targetShipId <= 0 || !double.IsFinite(amount) || amount <= 0)
             return;
 
-        // A pilot receives damage messages for their own ship; an attacker receives
-        // the same message with attackType=me when the target is a tracked NPC.
-        var trackedNpcVictim = _npcShips.TryGetValue(targetShipId, out var trackedNpc);
-        var targetIsPlayerShip = _pilots.Values.Any(candidate => candidate.ShipId == targetShipId);
-        var nativeNpcVictim = attackType == "me" && sourceShipId == pilot.ShipId && !targetIsPlayerShip;
-        var npcVictim = trackedNpcVictim || nativeNpcVictim;
+        // The victim receives incoming damage; the shooter supplies the record when the victim is an NPC.
         var victimIsThisPilot = targetShipId == pilot.ShipId;
-        if (!victimIsThisPilot && !npcVictim)
+        var trackedNpcVictim = _npcShips.TryGetValue(targetShipId, out var trackedNpc);
+        if (!victimIsThisPilot && !trackedNpcVictim && attackType != "me")
             return;
 
         var sourcePilot = _pilots.Values.FirstOrDefault(candidate => candidate.ShipId == sourceShipId);
+        if (sourcePilot is null &&
+            StructureDamageDroneOwnerOf?.Invoke(sourceShipId) is { } drone &&
+            drone.SolarSystemId == pilot.SolarSystemId &&
+            _pilots.Values.FirstOrDefault(candidate => candidate.CharacterId == drone.CharacterId &&
+                candidate.SimulationScene == pilot.SimulationScene) is { } controller)
+        {
+            sourcePilot = controller;
+            sourceShipId = controller.ShipId;
+            weaponTypeId = drone.TypeId;
+        }
+
+        if (!victimIsThisPilot && !trackedNpcVictim &&
+            (sourceShipId != pilot.ShipId || _pilots.Values.Any(candidate => candidate.ShipId == targetShipId)))
+            return;
+
         var ownerId = OwnerId();
         var npc = _npcShips.TryGetValue(sourceShipId, out var npcShip) ? npcShip.Profile : null;
+        var registration = sourcePilot is null && npc is null &&
+            _simDamageableEntities.TryGetValue(sourceShipId, out var registered) &&
+            registered.SolarSystemId == pilot.SolarSystemId ? registered : null;
         long? characterId = npc is null
             ? sourcePilot?.CharacterId
             : null;
@@ -99,13 +113,15 @@ public sealed partial class SpaceSessions
             ? npc.CorporationId
             : sourcePilot is not null
                 ? sourcePilot.Session.GetInt("corpid") ?? sourcePilot.Session.GetInt("corporationID") ?? 0
-                : ownerId > 0 ? ownerId : 0;
-        var allianceId = npc?.AllianceId ?? (sourcePilot?.Session.GetInt("allianceid") ?? sourcePilot?.Session.GetInt("allianceID") ?? 0);
+                : registration is { CorporationId: > 0 } ? registration.CorporationId
+                : registration is { OwnerId: > 0 } ? registration.OwnerId
+                : Math.Max(0, ownerId);
+        var allianceId = npc?.AllianceId ?? registration?.AllianceId ??
+            (sourcePilot?.Session.GetInt("allianceid") ?? sourcePilot?.Session.GetInt("allianceID") ?? 0);
         var factionId = npc?.FactionId ?? 0;
         long? warFactionId = sourcePilot is null ? null : WarFactionOf(sourcePilot.Session);
-        var shipTypeId = npc?.ShipTypeId ?? sourcePilot?.TypeId ?? 0;
+        var shipTypeId = npc?.ShipTypeId ?? sourcePilot?.TypeId ?? registration?.TypeId ?? 0;
         var securityStatus = npc?.SecurityStatus;
-        var ledgerOwnerId = corporationId > 0 ? corporationId : characterId ?? ownerId;
 
         var now = _nowUnixMs();
         var solarSystemId = trackedNpcVictim ? trackedNpc!.SolarSystemId : pilot.SolarSystemId;
@@ -124,9 +140,9 @@ public sealed partial class SpaceSessions
             ledger.LastUpdatedMs = now;
             ledger.SolarSystemId = solarSystemId;
             ledger.DamageTaken += amount;
-            if (ledgerOwnerId > 0 && sourceShipId > 0)
+            if ((characterId is > 0 || corporationId > 0) && sourceShipId > 0)
             {
-                var key = (ledgerOwnerId, sourceShipId, weaponTypeId);
+                var key = (characterId, characterId is > 0 ? 0 : corporationId, sourceShipId, weaponTypeId);
                 if (!ledger.Attackers.TryGetValue(key, out var attacker))
                 {
                     attacker = new DamageContribution(
@@ -158,7 +174,7 @@ public sealed partial class SpaceSessions
         return ReadBountySharersAsync is { } read ? await read(hunter, CancellationToken.None) : [hunter];
     }
 
-    private IReadOnlyList<ShipKillmailAttacker> TakeKillmailAttackers(
+    internal IReadOnlyList<ShipKillmailAttacker> TakeKillmailAttackers(
         long victimShipId, long killerShipId, out double damageTaken, out int solarSystemId)
     {
         damageTaken = 0;

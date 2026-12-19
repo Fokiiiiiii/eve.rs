@@ -183,7 +183,7 @@ public sealed partial class CharacterHostTests
             var record = Assert.IsType<JsonObject>((killmailState["records"] as JsonObject)?[killmailId.ToString()]);
             Assert.Equal(characterId, (long?)record["victimCharacterID"]);
             Assert.Equal(587, (int?)record["victimShipTypeID"]);
-            Assert.Equal(123.5, (double?)record["victimDamageTaken"]);
+            Assert.Equal(123, (int?)record["victimDamageTaken"]);
             var npcAttacker = Assert.Single(Assert.IsType<JsonArray>(record["attackers"]).OfType<JsonObject>());
             Assert.Null(npcAttacker["characterID"]);
             Assert.Equal(npcCorporationId, (long?)npcAttacker["corporationID"]);

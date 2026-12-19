@@ -69,7 +69,7 @@ internal sealed class PersistenceShipKillmailRecorder(
         var prices = await readBasePrices([.. basePriceTypeIds], cancellationToken);
         var killTime = Py.FileTimeFromUnixMs(occurred.OccurredAtMs);
 
-        JsonObject AttackerRecord(ShipKillmailAttacker attacker)
+        JsonObject AttackerRecord(ShipKillmailAttacker attacker, int damageDone)
         {
             attackerCharacters.TryGetValue(attacker.CharacterId ?? 0, out var character);
             return new JsonObject
@@ -80,15 +80,12 @@ internal sealed class PersistenceShipKillmailRecorder(
                 ["factionID"] = Positive(attacker.FactionId > 0 ? attacker.FactionId : character?.FactionId ?? 0),
                 ["shipTypeID"] = Positive(attacker.ShipTypeId),
                 ["weaponTypeID"] = Positive(attacker.WeaponTypeId),
-                ["damageDone"] = Math.Max(0, attacker.DamageDone),
+                ["damageDone"] = damageDone,
                 ["securityStatus"] = attacker.SecurityStatus is { } status ? JsonValue.Create(status) : null,
             };
         }
 
-        var finalInput = occurred.KillerShipId > 0
-            ? occurred.Attackers.Where(attacker => attacker.SourceShipId == occurred.KillerShipId)
-                .OrderByDescending(attacker => attacker.LastHitOrder).FirstOrDefault()
-            : null;
+        var (finalInput, otherAttackers) = SummarizeAttackers(occurred);
         var finalCharacter = finalInput?.CharacterId is { } finalCharacterId && finalCharacterId > 0
             ? attackerCharacters.GetValueOrDefault(finalCharacterId)
             : null;
@@ -118,11 +115,12 @@ internal sealed class PersistenceShipKillmailRecorder(
                 occurred.OccurredAtMs, cancellationToken)
             : null;
 
+        var damage = RoundDamage(occurred.DamageTaken, finalInput?.DamageDone ?? 0, otherAttackers);
         var attackRecords = new JsonArray();
-        foreach (var attacker in occurred.Attackers.Where(attacker =>
-                     finalInput is null || attacker.SourceShipId != finalInput.SourceShipId || attacker.WeaponTypeId != finalInput.WeaponTypeId))
+        for (var i = 0; i < otherAttackers.Count; i++)
         {
-            var record = AttackerRecord(attacker);
+            var attacker = otherAttackers[i];
+            var record = AttackerRecord(attacker, damage.Attackers[i]);
             if (record["securityStatus"] is null && attacker.CharacterId is { } characterId &&
                 attackerCharacters.ContainsKey(characterId))
                 record["securityStatus"] = await readSecurityStatus(characterId, cancellationToken);
@@ -136,7 +134,6 @@ internal sealed class PersistenceShipKillmailRecorder(
         var itemLost = ItemValue(occurred.Items, prices, destroyedOnly: false);
         var itemDestroyed = ItemValue(occurred.Items, prices, destroyedOnly: true);
         var shipPrice = prices.GetValueOrDefault(occurred.ShipTypeId);
-        var finalDamage = finalInput?.DamageDone ?? 0;
         var recordObject = new JsonObject
         {
             ["killID"] = killId,
@@ -150,7 +147,7 @@ internal sealed class PersistenceShipKillmailRecorder(
             ["victimAllianceID"] = Positive(occurred.AllianceId),
             ["victimFactionID"] = Positive(occurred.FactionId),
             ["victimShipTypeID"] = occurred.ShipTypeId,
-            ["victimDamageTaken"] = Math.Max(0, occurred.DamageTaken),
+            ["victimDamageTaken"] = damage.Total,
             ["finalCharacterID"] = Positive(finalCharacter?.Id ?? 0),
             ["finalCorporationID"] = Positive(finalCorp),
             ["finalAllianceID"] = Positive(finalAlliance),
@@ -158,7 +155,7 @@ internal sealed class PersistenceShipKillmailRecorder(
             ["finalShipTypeID"] = Positive(finalInput?.ShipTypeId ?? 0),
             ["finalWeaponTypeID"] = Positive(finalInput?.WeaponTypeId ?? 0),
             ["finalSecurityStatus"] = finalSecurityStatus,
-            ["finalDamageDone"] = Math.Max(0, finalDamage),
+            ["finalDamageDone"] = damage.Final,
             ["warID"] = null,
             ["iskLost"] = Math.Max(0, shipPrice + itemLost),
             ["iskDestroyed"] = Math.Max(0, shipPrice + itemDestroyed),
@@ -168,6 +165,8 @@ internal sealed class PersistenceShipKillmailRecorder(
             ["attackers"] = attackRecords,
             ["items"] = itemRecords,
         };
+        if (occurred.SelfDestructed)
+            recordObject["selfDestructed"] = true;
         recordObject["killBlob"] = BuildKillBlob(recordObject);
 
         var recordKey = RowCodec.Explode(Table, new JsonObject
@@ -227,6 +226,59 @@ internal sealed class PersistenceShipKillmailRecorder(
         }
     }
 
+    internal static (ShipKillmailAttacker? Final, IReadOnlyList<ShipKillmailAttacker> Others) SummarizeAttackers(
+        ShipKillmailEvent occurred)
+    {
+        var final = occurred.KillerShipId > 0
+            ? occurred.Attackers.Where(attacker => attacker.SourceShipId == occurred.KillerShipId)
+                .MaxBy(attacker => attacker.LastHitOrder)
+            : null;
+        if (final is null && occurred.SelfDestructed)
+        {
+            final = new ShipKillmailAttacker(null, occurred.CorporationId, occurred.AllianceId, occurred.FactionId,
+                occurred.ShipId, occurred.ShipTypeId, 0, 0, null, 0);
+        }
+
+        var others = new List<ShipKillmailAttacker>();
+        foreach (var group in occurred.Attackers.GroupBy(attacker => attacker.CharacterId))
+        {
+            if (group.Key is not > 0)
+            {
+                others.AddRange(group.Where(attacker => !ReferenceEquals(attacker, final)));
+                continue;
+            }
+
+            var total = group.Sum(attacker => attacker.DamageDone);
+            if (group.Key == final?.CharacterId)
+                final = final with { DamageDone = total };
+            else
+                others.Add(group.MaxBy(attacker => attacker.DamageDone)! with { DamageDone = total });
+        }
+        return (final, [.. others.OrderByDescending(attacker => attacker.DamageDone)]);
+    }
+
+    internal static (int Total, int Final, int[] Attackers) RoundDamage(
+        double total, double final, IReadOnlyList<ShipKillmailAttacker> attackers)
+    {
+        static double Bounded(double damage) => double.IsFinite(damage) ? Math.Clamp(damage, 0, int.MaxValue) : 0;
+
+        var values = new double[attackers.Count + 1];
+        values[0] = Bounded(final);
+        for (var i = 0; i < attackers.Count; i++)
+            values[i + 1] = Bounded(attackers[i].DamageDone);
+        var whole = Array.ConvertAll(values, value => (int)value);
+        var totalPoints = KillmailDamage.WirePoints(total);
+        // Leave untracked damage unattributed. Distribute only the whole points represented in the ledger.
+        var pointsToDistribute = Math.Min(totalPoints, (long)values.Sum()) - whole.Sum(value => (long)value);
+        if (pointsToDistribute > 0)
+        {
+            foreach (var index in Enumerable.Range(0, values.Length)
+                .OrderByDescending(index => values[index] - whole[index]).Take((int)pointsToDistribute))
+                whole[index]++;
+        }
+        return (totalPoints, whole[0], whole[1..]);
+    }
+
     private static void AddItemTypes(IEnumerable<ShipDeathItem> items, ISet<long> typeIds)
     {
         foreach (var item in items)
@@ -247,7 +299,7 @@ internal sealed class PersistenceShipKillmailRecorder(
         }
     }
 
-    private static JsonObject ItemRecord(ShipDeathItem item)
+    internal static JsonObject ItemRecord(ShipDeathItem item)
     {
         var contents = new JsonArray();
         foreach (var child in item.Contents)
@@ -256,7 +308,7 @@ internal sealed class PersistenceShipKillmailRecorder(
         {
             ["typeID"] = item.TypeId,
             ["flag"] = item.Flag,
-            ["singleton"] = item.Singleton ? 1 : 0,
+            ["singleton"] = item.BlueprintCopy ? 2 : item.Singleton ? 1 : 0,
             ["qtyDropped"] = item.QuantityDropped,
             ["qtyDestroyed"] = item.QuantityDestroyed,
             ["contents"] = contents,
@@ -268,7 +320,7 @@ internal sealed class PersistenceShipKillmailRecorder(
             (destroyedOnly ? item.QuantityDestroyed : item.QuantityDropped + item.QuantityDestroyed) +
             ItemValue(item.Contents, prices, destroyedOnly));
 
-    private static string BuildKillBlob(JsonObject record)
+    internal static string BuildKillBlob(JsonObject record)
     {
         var attackers = record["attackers"] as JsonArray ?? [];
         var items = record["items"] as JsonArray ?? [];
@@ -288,23 +340,50 @@ internal sealed class PersistenceShipKillmailRecorder(
         }
         xml.Append("</attackers><items>");
         foreach (var item in items.OfType<JsonObject>())
-            AppendItemXml(xml, item, 0);
+            AppendContainerXml(xml, item);
         return xml.Append("</items>").ToString();
     }
 
-    private static void AppendItemXml(StringBuilder xml, JsonObject item, int depth)
+    private static void AppendContainerXml(StringBuilder xml, JsonObject item)
+    {
+        var dropped = Number(item["qtyDropped"]) > 0;
+        List<JsonObject>? displaced = null;
+        StartItemXml(xml, item, item["qtyDropped"], item["qtyDestroyed"]);
+        if (item["contents"] is JsonArray children)
+        {
+            foreach (var child in children.OfType<JsonObject>())
+            {
+                var matching = child[dropped ? "qtyDropped" : "qtyDestroyed"];
+                if (Number(matching) > 0)
+                {
+                    StartItemXml(xml, child, dropped ? matching : null, dropped ? null : matching);
+                    xml.Append("</i>");
+                }
+                if (Number(child[dropped ? "qtyDestroyed" : "qtyDropped"]) > 0)
+                    (displaced ??= []).Add(child);
+            }
+        }
+        xml.Append("</i>");
+
+        // CombatLog_CopyText files a child under its parent's disposition. Emit the other portion at the top level.
+        if (displaced is null)
+            return;
+        foreach (var child in displaced)
+        {
+            StartItemXml(xml, child, dropped ? null : child["qtyDropped"], dropped ? child["qtyDestroyed"] : null);
+            xml.Append("</i>");
+        }
+    }
+
+    private static void StartItemXml(StringBuilder xml, JsonObject item, JsonNode? dropped, JsonNode? destroyed)
     {
         xml.Append("<i");
         XmlAttribute(xml, "t", item["typeID"]);
         XmlAttribute(xml, "f", item["flag"]);
         XmlAttribute(xml, "s", item["singleton"]);
-        XmlAttribute(xml, "d", item["qtyDropped"]);
-        XmlAttribute(xml, "x", item["qtyDestroyed"]);
+        XmlAttribute(xml, "d", dropped);
+        XmlAttribute(xml, "x", destroyed);
         xml.Append('>');
-        if (depth == 0 && item["contents"] is JsonArray children)
-            foreach (var child in children.OfType<JsonObject>())
-                AppendItemXml(xml, child, depth + 1);
-        xml.Append("</i>");
     }
 
     private static void XmlAttribute(StringBuilder xml, string name, JsonNode? value)

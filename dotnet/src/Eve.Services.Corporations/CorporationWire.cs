@@ -151,8 +151,8 @@ public static PyValue MemberTrackingCRowset(IEnumerable<PyValue[]> rows) =>
           Positive("victimAllianceID"),Positive("victimFactionID"),Positive("victimShipTypeID"),Positive("finalCharacterID"),
           Positive("finalCorporationID"),Positive("finalAllianceID"),Positive("finalFactionID"),Positive("finalShipTypeID"),
           Positive("finalWeaponTypeID"),new PyWString(KillmailText(Value("killBlob"))),new PyLong(KillmailFiletime(Value("killTime"))),
-          new PyInt(Math.Max(0,Number("victimDamageTaken"))),Py.Number(KillmailReal(Value("finalSecurityStatus"))),
-          new PyInt(Math.Max(0,Number("finalDamageDone"))),Positive("moonID"),Positive("warID"),
+          new PyInt(KillmailDamage.WirePoints(KillmailReal(Value("victimDamageTaken")))),Py.Number(KillmailReal(Value("finalSecurityStatus"))),
+          new PyInt(KillmailDamage.WirePoints(KillmailReal(Value("finalDamageDone")))),Positive("moonID"),Positive("warID"),
           Money("iskLost"),Money("bountyClaimed"),Integer("loyaltyPoints"),Money("iskDestroyed"),Positive("killRightSupplied")
       ]);
   }

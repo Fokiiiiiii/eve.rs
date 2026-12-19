@@ -179,13 +179,9 @@ internal sealed partial class CharacterServicesComposition
             : null;
     }
 
-    async ValueTask<JsonObject?> ReadKillmailAsync(long killId, CancellationToken cancellationToken)
-    {
-        var state = await ReadGameStoreTableAsync("killmails", cancellationToken);
-        var key = killId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var record = (state["records"] as JsonObject)?[key] as JsonObject;
-        return record?.DeepClone() as JsonObject;
-    }
+    async ValueTask<JsonObject?> ReadKillmailAsync(long killId, CancellationToken cancellationToken) =>
+        await mailStore.ReadGroupEntityAsync("killmails", "records",
+            killId.ToString(System.Globalization.CultureInfo.InvariantCulture), cancellationToken);
 
     private async Task AgentMissions()
     {

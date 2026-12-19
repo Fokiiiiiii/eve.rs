@@ -56,22 +56,6 @@ internal sealed partial class CharacterServicesComposition
     static PyValue CharMgrJsonToPy(JsonNode? node) =>
         Py.JsonNodeToPyValue(node, JsonIntegerWireType.Compact);
 
-    static IEnumerable<(string Key, JsonObject Row)> CharMgrRows(JsonNode? source)
-    {
-        if (source is JsonObject byKey)
-        {
-            foreach (var (key, value) in byKey)
-                if (value is JsonObject row)
-                    yield return (key, row);
-        }
-        else if (source is JsonArray rows)
-        {
-            for (var index = 0; index < rows.Count; index++)
-                if (rows[index] is JsonObject row)
-                    yield return (index.ToString(System.Globalization.CultureInfo.InvariantCulture), row);
-        }
-    }
-
     static long CharMgrKillmailTime(JsonObject row)
     {
         var value = row["killmailTime"]?.ToString();
@@ -89,48 +73,16 @@ internal sealed partial class CharacterServicesComposition
     {
         if (characterId <= 0 || num <= 0 || beforeKillId < 0)
             return [];
-        var table = await ReadGameStoreTableAsync("killmails", cancellationToken);
-        return RecentShipKillmailPage(table, characterId, num, beforeKillId);
+        var page = await mailStore.ReadKillmailHistoryAsync(
+            KillmailHistory.Character, characterId, Math.Min(num, 1000), beforeKillId, cancellationToken);
+        return PackRecentShipKillmails(page);
     }
 
-    internal static IReadOnlyList<PyValue> RecentShipKillmailPage(JsonObject table, long characterId, int num, long beforeKillId)
+    internal static IReadOnlyList<PyValue> PackRecentShipKillmails(IEnumerable<(long Id, JsonObject Record)> records)
     {
-        var records = new Dictionary<long, JsonObject>();
-        void Add(JsonNode? source)
-        {
-            foreach (var (key, row) in CharMgrRows(source))
-            {
-                var killmailId = CharMgrJsonLong(row["killID"] ?? row["killmailID"]);
-                if (killmailId <= 0)
-                    killmailId = CharMgrJsonLong(JsonValue.Create(key));
-                var victim = CharMgrJsonLong(row["victimCharacterID"]);
-                var finalCharacter = CharMgrJsonLong(row["finalCharacterID"]);
-                var isLoss = victim == characterId;
-                // Character combat logs include capsuleer kills, not NPC or structure victims.
-                var isKill = victim > 0 && finalCharacter == characterId;
-                if (killmailId <= 0 || beforeKillId > 0 && killmailId >= beforeKillId || !isLoss && !isKill)
-                    continue;
-                records[killmailId] = row;
-            }
-        }
-        Add(table["pending"]);
-        Add(table["records"]);
-        // Both tabs call this RPC and limit their pages after filtering by victim or final blow.
-        var limit = Math.Min(num, 1000);
-        var kills = 0;
-        var losses = 0;
         var page = new List<JsonObject>();
-        foreach (var (id, record) in records.OrderByDescending(entry => entry.Key))
+        foreach (var (id, record) in records)
         {
-            if (kills >= limit && losses >= limit)
-                break;
-            var isKill = CharMgrJsonLong(record["victimCharacterID"]) > 0 &&
-                CharMgrJsonLong(record["finalCharacterID"]) == characterId;
-            var isLoss = CharMgrJsonLong(record["victimCharacterID"]) == characterId;
-            if (!(isKill && kills < limit) && !(isLoss && losses < limit))
-                continue;
-            if (isKill) kills++;
-            if (isLoss) losses++;
             var row = record;
             if (row["killID"] is null)
             {
@@ -142,74 +94,23 @@ internal sealed partial class CharacterServicesComposition
         return PersistenceCharMgrReadModel.PackKillmailRows(page, CharMgrJsonToPy);
     }
 
-      async ValueTask<IReadOnlyList<PyValue>> ReadRecentCorporationKillmailPageAsync(
-          long corporationId,bool losses,int limit,long? startKillId,CancellationToken cancellationToken)
-      {
-          if (corporationId <= 0)
-              return [];
-          var table = await ReadGameStoreTableAsync("killmails",cancellationToken);
-          var records = new Dictionary<long,JsonObject>();
-          void Add(JsonNode? source)
-          {
-              foreach (var (key,row) in CharMgrRows(source))
-              {
-                  var killmailId = CharMgrJsonLong(row["killID"]);
-                  if (killmailId <= 0)
-                      killmailId = CharMgrJsonLong(row["killmailID"]);
-                  if (killmailId <= 0)
-                      killmailId = CharMgrJsonLong(JsonValue.Create(key));
-                  if (killmailId <= 0 || startKillId is > 0 && killmailId >= startKillId.Value)
-                      continue;
-
-                  var victimCharacter = CharMgrJsonLong(row["victimCharacterID"]);
-                  var victimCorporation = CharMgrJsonLong(row["victimCorporationID"]);
-                  var belongs = losses
-                      ? victimCorporation == corporationId
-                      : (victimCharacter > 0 || victimCorporation >= 2_000_000) &&
-                        (CharMgrJsonLong(row["finalCorporationID"]) == corporationId ||
-                         row["attackers"] is JsonArray attackers && attackers
-                             .OfType<JsonObject>()
-                             .Any(attacker => CharMgrJsonLong(attacker["corporationID"]) == corporationId));
-                  if (!belongs)
-                      continue;
-
-                  var copy = (JsonObject)row.DeepClone();
-                  copy["killID"] ??= JsonValue.Create(killmailId);
-                  if (copy["killTime"] is null)
-                  {
-                      var unixMs = CharMgrKillmailTime(copy);
-                      if (unixMs > 0)
-                          copy["killTime"] = JsonValue.Create(DateTimeOffset.FromUnixTimeMilliseconds(unixMs).ToFileTime());
-                  }
-                  records[killmailId] = copy;
-              }
-          }
-          Add(table["pending"]);
-          Add(table["records"]);
-          var ordered = records
-              .OrderByDescending(entry => CorporationKillmailTime(entry.Value))
-              .ThenByDescending(entry => entry.Key);
-          var page = (limit > 0 ? ordered.Take(limit) : ordered).Select(entry => entry.Value).ToArray();
-          return page.Select(row => CharMgrJsonToPy(row)).ToArray();
-      }
-
-      static long CorporationKillmailTime(JsonObject row)
-      {
-          var value = row["killmailTime"]?.ToString();
-          if (long.TryParse(value,System.Globalization.NumberStyles.Integer,
-                  System.Globalization.CultureInfo.InvariantCulture,out var unixMs))
-              return unixMs;
-          value = row["killTime"]?.ToString();
-          if (long.TryParse(value,System.Globalization.NumberStyles.Integer,
-                  System.Globalization.CultureInfo.InvariantCulture,out var filetime))
-              return filetime > 100_000_000_000_000L
-                  ? (filetime-116_444_736_000_000_000L)/10_000
-                  : filetime;
-          return DateTimeOffset.TryParse(value,System.Globalization.CultureInfo.InvariantCulture,
-              System.Globalization.DateTimeStyles.AssumeUniversal,out var timestamp)
-              ? timestamp.ToUnixTimeMilliseconds()
-              : 0;
-      }
+    async ValueTask<IReadOnlyList<PyValue>> ReadRecentCorporationKillmailPageAsync(
+        long corporationId, bool losses, int limit, long? startKillId, CancellationToken cancellationToken)
+    {
+        if (corporationId <= 0)
+            return [];
+        var page = await mailStore.ReadKillmailHistoryAsync(
+            losses ? KillmailHistory.CorporationLosses : KillmailHistory.CorporationKills,
+            corporationId, limit, startKillId ?? 0, cancellationToken);
+        return page.Select(entry =>
+        {
+            var (id, row) = entry;
+            row["killID"] ??= JsonValue.Create(id);
+            if (row["killTime"] is null && CharMgrKillmailTime(row) is > 0 and var unixMs)
+                row["killTime"] = JsonValue.Create(DateTimeOffset.FromUnixTimeMilliseconds(unixMs).ToFileTime());
+            return CharMgrJsonToPy(row);
+        }).ToArray();
+    }
 
       async ValueTask<long> ReadCharacterAllyBaseCostAsync(long characterId,CancellationToken cancellationToken)
       {

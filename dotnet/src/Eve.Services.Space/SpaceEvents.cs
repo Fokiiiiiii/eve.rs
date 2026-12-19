@@ -60,7 +60,8 @@ public sealed record ShipKillmailEvent(
     IReadOnlyList<Eve.Ships.ShipDeathItem> Items,
     decimal? BountyClaimed = null,
     long? VictimWarFactionId = null,
-    IReadOnlyList<long>? BountySharers = null)
+    IReadOnlyList<long>? BountySharers = null,
+    bool SelfDestructed = false)
 {
     public const string Topic = "ship.killmail.created";
 }

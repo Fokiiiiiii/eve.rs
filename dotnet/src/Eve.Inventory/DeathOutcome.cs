@@ -5,7 +5,8 @@ using System.Text;
 namespace Eve.Inventory;
 
 /// <summary>An item in what a destroyed place held, with what it holds in turn.</summary>
-public sealed record DeathNode(long ItemId, int TypeId, int Flag, bool Singleton, long Quantity, IReadOnlyList<DeathNode> Children);
+public sealed record DeathNode(long ItemId, int TypeId, int Flag, bool Singleton, long Quantity,
+    IReadOnlyList<DeathNode> Children, bool BlueprintCopy = false);
 
 /// <summary>What is done with an item of a destroyed place: moved to the wreck (a stack: this many of it), or gone.</summary>
 public abstract record DeathAction(long ItemId);
@@ -17,7 +18,7 @@ public sealed record DeathDestroy(long ItemId) : DeathAction(ItemId);
 /// <summary>One resolved inventory item, including its pre-death contents.</summary>
 public sealed record DeathItemOutcome(
     int TypeId, int Flag, bool Singleton, long QuantityDropped, long QuantityDestroyed,
-    IReadOnlyList<DeathItemOutcome> Contents);
+    IReadOnlyList<DeathItemOutcome> Contents, bool BlueprintCopy = false);
 
 /// <summary>The custody actions and the reportable item outcomes from one deterministic ship death.</summary>
 public sealed record DeathResolution(IReadOnlyList<DeathAction> Actions, IReadOnlyList<DeathItemOutcome> Items);
@@ -173,7 +174,8 @@ public static class DeathOutcome
             node.Singleton,
             node.Dropped,
             node.Destroyed,
-            node.Children.Select(Report).ToArray());
+            node.Children.Select(Report).ToArray(),
+            node.Node.BlueprintCopy);
 
         return new DeathResolution(actions, resolved.Select(Report).ToArray());
     }

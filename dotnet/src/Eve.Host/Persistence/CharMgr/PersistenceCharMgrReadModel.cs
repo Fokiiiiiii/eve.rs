@@ -74,6 +74,10 @@ public sealed class PersistenceCharMgrReadModel(
             {
                 if (!row.TryGetPropertyValue(name, out var value))
                     return PyNone.Instance;
+                if (name is "victimDamageTaken" or "finalDamageDone" && value is not null &&
+                    double.TryParse(value.ToString(), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out var damage))
+                    return new PyInt(KillmailDamage.WirePoints(damage));
                 var converted = toPy(value);
                 return name == "killBlob" && converted is PyStr text
                     ? new PyWString(text.Value)

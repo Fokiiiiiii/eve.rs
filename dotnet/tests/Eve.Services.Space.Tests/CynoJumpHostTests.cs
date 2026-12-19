@@ -861,7 +861,8 @@ public class CynoJumpHostTests
         var (lateSession, lateCharacter, _, _) = await JumperAsync(rig, fuel: 0, account: 2, name: "Fleetmate", sessionId: 2);
         await JoinFleetAsync(rig, fleet, character.CharacterId, lateCharacter.CharacterId);
         var drive = Drive(rig);
-        var service = new FleetObjectService(rig.FleetStore, () => rig.Now)
+        var service = new FleetObjectService(rig.FleetStore, () => rig.Now,
+            memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([0, 0, 0]))
         {
             ReplayTravelStateAsync = async (recipient, state, token) =>
             {

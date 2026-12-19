@@ -4293,7 +4293,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         await rig.AddStructureAsync(structure, Eve.Structures.StructureServiceIds.Medical);
         clones = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
         Assert.Empty(Assert.IsType<PyList>(await BoundAsync(clones, session, "ValidateInstallJumpClone")).Items);
-        await BoundAsync(clones, session, "GetPriceForClone");
+        Assert.Equal(new PyReal(900_000), await BoundAsync(clones, session, "GetPriceForClone"));
         Assert.IsType<PyNone>(await CallAsync(clones, "InstallCloneInStructure", session));
         Assert.Equal(new[] { structure }, Rows(await BoundAsync(clones, session, "GetStationCloneState")).Select(row => ((PyLong)row.Items[1]).Value).ToArray());
         Assert.Equal(100000m, await BalanceAsync(rig, character));
@@ -4598,7 +4598,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         public long NowUnixMs => _clock?.Read() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         public void AdvanceTo(long unixMs) => (_clock ?? throw new InvalidOperationException("This rig uses the system clock.")).Set(unixMs);
 
-        /// <summary>A structure of the rig's corporation, with the given services online (the clone bay reads them).</summary>
+        /// <summary>An anchored structure of the rig's corporation with the given services online.</summary>
         public async Task AddStructureAsync(long structureId, params int[] onlineServices)
         {
             await _shutdown();
@@ -4608,8 +4608,17 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
                 var structures = new Eve.Structures.StructureStore(Source, StructuresSchema);
                 Assert.True(await structures.CreateAsync(connection, transaction, new Eve.Structures.NewStructure(structureId, 35832, 30000142, 0, 0, 0, 0,
                     CorporationId, 0, "Clone bay", "")));
+                var record = (await structures.GetAsync(connection, transaction, structureId, forUpdate: true))!;
+                var now = NowUnixMs;
+                await structures.SaveAsync(connection, transaction, record.Snapshot with
+                {
+                    State = Eve.Structures.StructureState.ShieldVulnerable,
+                    StateStartedMs = now,
+                    CoreInstalled = true,
+                    Upkeep = onlineServices.Length > 0 ? Eve.Structures.UpkeepState.FullPower : Eve.Structures.UpkeepState.LowPower,
+                });
                 foreach (var service in onlineServices)
-                    await structures.SetServiceAsync(connection, transaction, structureId, service, Eve.Structures.ServiceState.Online, 1_000);
+                    await structures.SetServiceAsync(connection, transaction, structureId, service, Eve.Structures.ServiceState.Online, now);
                 await transaction.CommitAsync();
             }
 
@@ -4634,6 +4643,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
                         ["ownerCorpID"] = CorporationId,
                         ["allianceID"] = 0,
                         ["profileID"] = 0,
+                        ["state"] = Eve.Structures.StructureState.ShieldVulnerable,
                         ["serviceStates"] = serviceStates,
                     }).Success);
                 await cache.FlushTableAsync("structures");

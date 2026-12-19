@@ -80,6 +80,23 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
         foreach (var (name, value) in _saved) Environment.SetEnvironmentVariable(name, value);
     }
 
+    [Fact]
+    public void Packed_item_change_preserves_corporation_office_and_item_ids()
+    {
+        const long itemId = 1_000_000_000_001, corporationId = 98_000_000, officeId = 1;
+        var capture = new Capture();
+        var session = new ClientSession(capture);
+        var row = InventoryWire.PackedRow(new ItemRow(
+            itemId, Tritanium, corporationId, officeId, ItemFlags.CorpSAG1, 50, 18, 4));
+
+        session.SendNotification("OnItemChange", "clientID", row, new PyDict([]), PyNone.Instance);
+
+        var decoded = Assert.IsType<PyPackedRow>(NotificationArguments(Assert.Single(capture.Packets)).Items[0]);
+        Assert.Equal(new PyInt(itemId), decoded.Values[0]);
+        Assert.Equal(new PyInt(corporationId), decoded.Values[2]);
+        Assert.Equal(new PyInt(officeId), decoded.Values[3]);
+    }
+
     [PgFact]
     public async Task Reprocess_uses_the_registered_host_service_and_keeps_the_settlement_after_restart()
     {
@@ -165,6 +182,7 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
                 new NewCorporation("Reprocessing Office Test", "ROT", "", "", 0.05m), $"reprocess-office:{founder}");
             var application = await corporations.ApplyAsync(member, corporation.Id, "");
             await corporations.RespondAsync(founder, application, 6, "", "");
+            await corporations.RespondAsync(member, application, 2, "", "");
 
             var offices = new CorporationOfficeStore(source, Schema("EVE_CORPORATIONS_SCHEMA"));
             var office = await offices.WriteAsync((connection, transaction) => offices.RentAsync(
@@ -209,7 +227,7 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
                 .Where(row => row.Values[2] == InventoryWire.Id(corporation.Id) && row.Values[4] == new PyInt(115))
                 .ToArray();
             Assert.NotEmpty(officeRows);
-            Assert.All(officeRows, row => Assert.Equal(new PyLong(office.OfficeId), row.Values[3]));
+            Assert.All(officeRows, row => Assert.Equal(new PyInt(office.OfficeId), row.Values[3]));
             var corporationYields = await items.InLocationAsync(office.HangarLocationId, corporation.Id, default);
             Assert.Contains(corporationYields, item => item.TypeId == Tritanium && item.Flag == 115);
 
@@ -280,14 +298,21 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             foreach (var sink in new[] { capture, observerCapture })
             {
                 var change = Assert.Single(sink.Packets.Where(packet => IsNamedNotification(packet, "OnItemChange")).Select(NotificationArguments),
-                    args => Assert.IsType<PyPackedRow>(args.Items[0]).Values[0] == new PyLong(sharedStack));
+                    args => Assert.IsType<PyPackedRow>(args.Items[0]).Values[0] == new PyInt(sharedStack));
                 var row = Assert.IsType<PyPackedRow>(change.Items[0]);
-                Assert.Equal(new PyLong(office.OfficeId), row.Values[3]);
+                Assert.Equal(new PyInt(office.OfficeId), row.Values[3]);
                 Assert.Equal(50d, Number(row.Values[5]));
                 Assert.Contains(Assert.IsType<PyDict>(change.Items[1]).Entries, entry => entry.Key == new PyInt(9) && Number(entry.Value) == 150);
             }
             Assert.Single(observerCapture.Packets, packet => IsNamedNotification(packet, "OnItemChange"));
 
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var revoke = new NpgsqlCommand(
+                $"UPDATE {Schema("EVE_CORPORATIONS_SCHEMA")}.members SET roles_hq=0 WHERE character_id=$1", connection))
+            {
+                revoke.Parameters.AddWithValue(member);
+                Assert.Equal(1, await revoke.ExecuteNonQueryAsync());
+            }
             var yieldsBeforeDeniedCall = (await items.InLocationAsync(office.HangarLocationId, corporation.Id, default)).Count;
             await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(PlantCall(Session(member), "Reprocess",
                 new PyList([new PyLong(memberInput)]), new PyLong(StationId), new PyLong(corporation.Id),

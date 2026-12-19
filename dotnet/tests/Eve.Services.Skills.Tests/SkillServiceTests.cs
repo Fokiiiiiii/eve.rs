@@ -2016,7 +2016,7 @@ public class SkillHandlerTests
     }
 
     [PgFact]
-    public async Task Free_points_preserve_running_skill_and_remove_completed_paused_queue_entries()
+    public async Task Queue_free_points_complete_the_head_and_preserve_the_running_or_paused_state()
     {
         foreach (var running in new[] { false, true })
         {
@@ -2033,22 +2033,23 @@ public class SkillHandlerTests
                 Kwargs = new PyDict([new(new PyStr("activate"), PyValue.Of(running))])
             });
             Notes.Of(sink);
-            await Rig.CallAsync(rig.Handler, session, "ApplyFreeSkillPointsToQueue");
-            var notes = Notes.Of(sink);
-            Assert.Equal(["OnServerSkillsChanged", "OnNewSkillQueueSaved", "OnFreeSkillPointsChanged"], notes.Select(n => n.Name));
-            var changes = Assert.IsType<PyDict>(notes[0].Args[0]);
-            Assert.Equal(running ? new long[] { 3315 } : [3301, 3315], changes.Entries.Select(e => Notes.Number(e.Key)));
-            var view = await rig.Training.ViewAsync(character, session.UserId!.Value);
-            Assert.Equal(running, view.State.Running);
-            Assert.Single(view.Queue);
-            Assert.Equal(running ? 3301 : 3315, view.Queue[0].TypeId);
             if (running)
             {
                 await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(
                     () => Rig.CallAsync(rig.Handler, session, "ApplyFreeSkillPoints", new PyInt(3301), new PyInt(1)));
                 Assert.Empty(Notes.Of(sink));
-                Assert.Equal(250, (await rig.Store.ForCharacterAsync(character)).Single(s => s.TypeId == 3301).SkillPoints);
             }
+
+            Assert.Equal(new PyInt(0), await Rig.CallAsync(rig.Handler, session, "ApplyFreeSkillPointsToQueue"));
+            var notes = Notes.Of(sink);
+            Assert.Equal(["OnServerSkillsChanged", "OnNewSkillQueueSaved", "OnFreeSkillPointsChanged"], notes.Select(n => n.Name));
+            var changes = Assert.IsType<PyDict>(notes[0].Args[0]);
+            Assert.Equal([3301L, 3315], changes.Entries.Select(e => Notes.Number(e.Key)));
+            var view = await rig.Training.ViewAsync(character, session.UserId!.Value);
+            Assert.Equal(running, view.State.Running);
+            Assert.Equal(new QueueEntry(3315, 1), Assert.Single(view.State.Entries));
+            Assert.Equal(running ? Py.FileTimeFromUnixMs(rig.Now) : (long?)null, view.State.ActiveStart);
+            Assert.Equal([new(3301, 2, 1_415), new(3315, 0, 835)], await rig.Store.ForCharacterAsync(character));
         }
     }
 

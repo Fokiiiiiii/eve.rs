@@ -31,7 +31,7 @@ public static class ReprocessingRules
 
         public double ExpectedValue(double price) => MeanQuantity * price;
 
-        public long Yield(long portions, double efficiency, Random random)
+        public long Yield(long portions, decimal efficiency, Random random)
         {
             long quantity = 0;
             for (long i = 0; i < portions; i++)
@@ -44,7 +44,7 @@ public static class ReprocessingRules
     public sealed record Recoverable(int TypeId, long Client, long Unrecoverable, double IskCost);
 
     /// <summary>The quote of one stack: the part that is processed, the leftovers, the efficiency and the recoverables.</summary>
-    public sealed record Quote(long ItemId, int TypeId, long QuantityToProcess, long LeftOvers, long Portions, double Efficiency,
+    public sealed record Quote(long ItemId, int TypeId, long QuantityToProcess, long LeftOvers, long Portions, decimal Efficiency,
         IReadOnlyList<Recoverable> Recoverables, double TotalIskCost)
     {
         public RangedMaterial? RangedOutput { get; init; }
@@ -61,10 +61,10 @@ public static class ReprocessingRules
     }
 
     /// <summary>A skill's yield multiplier: its level times its percentage per level, on 100.</summary>
-    public static double SkillMultiplier(int level, double percentagePerLevel) => 1 + level * percentagePerLevel / 100.0;
+    public static decimal SkillMultiplier(int level, double percentagePerLevel) => 1m + level * (decimal)percentagePerLevel / 100m;
 
     /// <summary>The efficiency a stack is processed at: the station's, times the character's skills, never above 1.</summary>
-    public static double Efficiency(double stationEfficiency, double characterMultiplier) => Math.Clamp(stationEfficiency * characterMultiplier, 0, 1);
+    public static decimal Efficiency(decimal stationEfficiency, decimal characterMultiplier) => Math.Clamp(stationEfficiency * characterMultiplier, 0m, 1m);
 
     /// <summary>The largest quantity a client can hold in one stack (EVE.js <c>CLIENT_INVENTORY_STACK_LIMIT</c>, 2^31 - 1).</summary>
     public const long ClientInventoryStackLimit = 2147483647;
@@ -115,8 +115,7 @@ public static class ReprocessingRules
             parts.Count > 0 ? parts[0].Efficiency : 0, yields, Round2(parts.Sum(p => p.TotalIskCost)));
     }
 
-    /// <summary>Rounds down to whole units after removing the binary noise of a chain of multiplications (the reference does the same).</summary>
-    public static long FloorUnits(double value) => (long)Math.Floor(value + 1e-9);
+    private static long FloorUnits(decimal value) => (long)decimal.Floor(value);
 
     public static double Round2(double value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
 
@@ -124,7 +123,7 @@ public static class ReprocessingRules
     /// The quote of a stack: whole portions are processed, the rest is left over; each material yields its quantity times the portions at the
     /// efficiency, rounded down; the station's tax is charged on what is yielded, at the material's adjusted price.
     /// </summary>
-    public static Quote Build(long itemId, int typeId, long stackQuantity, int portionSize, double efficiency, double taxRate,
+    public static Quote Build(long itemId, int typeId, long stackQuantity, int portionSize, decimal efficiency, double taxRate,
         IReadOnlyList<Material> materials, IReadOnlyDictionary<int, double> prices, RangedMaterial? rangedOutput = null)
     {
         var portion = Math.Max(1, portionSize);
@@ -137,7 +136,7 @@ public static class ReprocessingRules
         {
             var expectedValue = rangedOutput.ExpectedValue(prices.GetValueOrDefault(rangedOutput.TypeId));
             return new Quote(itemId, typeId, toProcess, leftOvers, portions, efficiency, [],
-                Round2(portions * expectedValue * taxRate * efficiency)) { RangedOutput = rangedOutput };
+                Round2(portions * expectedValue * taxRate * (double)efficiency)) { RangedOutput = rangedOutput };
         }
         if (portions > 0)
         {

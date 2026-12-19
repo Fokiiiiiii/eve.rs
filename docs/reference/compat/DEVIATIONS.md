@@ -6130,6 +6130,14 @@ Corporation registry batch RPCs `ExecuteActions`, `GetMembersByIds`, `GetMemberI
 
 The client groups items by source location in `eve/client/script/ui/reprocessing/ui/itemReprocessor.py:18-46`, calls `Reprocess` once per group at lines 69-70, and extends each two-element RPC result into one flat list. `reprocessing/ui/controller.py:78-81` then unpacks exactly two values. Therefore a single-group reply is compatible, but zero groups issue no RPC and two or more groups flatten into four or more values; a server-only reply change cannot repair those two cases. EveJS 261028.1 likewise returns one `[processed IDs, output-by-type]` pair for a positive `fromLocationID` (`src/server/src/services/station/reprocessingService.js:673-764`).
 
+Eve.rs keeps the quantity and fee from the latest quote on the bound plant. The client reuses the moniker
+(`eve/client/script/ui/services/reprocessingsvc.py:64-73`), and its execution call carries item IDs and destination fields
+(`reprocessing/ui/itemReprocessor.py:70-71`). EveJS plans from the live input (`src/server/src/services/reprocessing/reprocessingRuntime.js:747-757`).
+Eve.rs caps consumption at the quoted quantity and asks for a fresh quote if the current fee is higher.
+For same-location ship output, it applies the hold rules from `eve/common/script/util/inventoryFlagsCommon.py:69-81` to the
+space remaining after consumption. Yield factors are multiplied in decimal before flooring at the point specified by
+`reprocessing/util.py:69-73`, which preserves exact whole-unit boundaries.
+
 
 `corpRecProxy` recruitment list/search methods now refuse collections above 5,000 rows with `CORPORATION_RECRUITMENT_AD_LIMIT_EXCEEDED` instead of materializing and returning an unbounded result. The query reads at most one row beyond the supported result ceiling and never returns a partial successful list. `Corporation_recruitment_ad_enumeration_refuses_more_than_5000_rows` covers the store and search RPC.
 

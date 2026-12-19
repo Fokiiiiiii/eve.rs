@@ -47,7 +47,7 @@ internal sealed partial class CharacterServicesComposition
             },
             new Eve.Services.Market.MarketProxyService(market, marketTrading, marketTopology, characters, corporations, economyWallets,
                 marketCatalog, now, marketExpiry, items, itemTypes, characterSessions,
-                marketInventoryBroker.NotifyExternalMarketInventoryChangesAsync),
+                marketInventoryBroker.NotifyCorporationHangarObserversAsync),
     ];
 
     private ValueTask<int?> ReadContactCostAsync(long characterId, CancellationToken cancellationToken)

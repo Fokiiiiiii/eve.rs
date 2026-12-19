@@ -532,26 +532,61 @@ public sealed partial class CharacterShips
         var contents = (await items.InContainerAsync(snapshot.Ship.Id, cancellationToken))
             .Where(i => i.Flag == flag)
             .ToArray();
+        return await RefuseWhatDoesNotFitTogetherAsync(snapshot.Ship.TypeId, snapshot.World.Get(snapshot.Ship.Id, attribute), contents, batch, flag, cancellationToken);
+    }
+
+    private async Task<ShipRefused?> RefuseWhatDoesNotFitTogetherAsync(int shipTypeId, double capacity, IReadOnlyList<Item> contents,
+        IReadOnlyList<Item> batch, int flag, CancellationToken cancellationToken)
+    {
         if (flag == FrigateEscapeBayFlag)
         {
-            var capacity = snapshot.World.Get(snapshot.Ship.Id, attribute);
             var used = contents.Sum(item => Math.Max(1, item.Quantity));
             var requiredShips = batch.Sum(item => Math.Max(1, item.Quantity));
             var room = new Room(capacity, used);
             if (requiredShips <= room.Free)
                 return null;
-            return new ShipRefused(ShipRefusal.NotEnoughCargoSpace, ModuleTypeId: batch[0].TypeId, ShipTypeId: snapshot.Ship.TypeId,
+            return new ShipRefused(ShipRefusal.NotEnoughCargoSpace, ModuleTypeId: batch[0].TypeId, ShipTypeId: shipTypeId,
                 Available: Math.Max(0, room.Free), Volume: requiredShips);
         }
         var required = batch.Sum(item => statics.Type(item.TypeId) is { } type
             ? ItemVolumes.Of(item, type.GroupId, ItemVolumeOf(type), type.PackagedVolume)
             : 0);
-        var roomByVolume = new Room(snapshot.World.Get(snapshot.Ship.Id, attribute), await VolumeOfAsync(contents, cancellationToken));
+        var roomByVolume = new Room(capacity, await VolumeOfAsync(contents, cancellationToken));
         if (required <= 0 || required <= roomByVolume.Free + RoomTolerance)
         {
             return null;
         }
-        return new ShipRefused(ShipRefusal.NotEnoughCargoSpace, ModuleTypeId: batch[0].TypeId, ShipTypeId: snapshot.Ship.TypeId, Available: Math.Round(roomByVolume.Free, 6), Volume: Math.Round(required, 6));
+        return new ShipRefused(ShipRefusal.NotEnoughCargoSpace, ModuleTypeId: batch[0].TypeId, ShipTypeId: shipTypeId, Available: Math.Round(roomByVolume.Free, 6), Volume: Math.Round(required, 6));
+    }
+
+    /// <summary>Checks generated stacks against the ship hold after any removals in the caller's inventory transaction.</summary>
+    public async Task<ShipRefused?> CheckReprocessingOutputAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Item place, int flag, IReadOnlyDictionary<int, long> outputs, CancellationToken cancellationToken)
+    {
+        if (outputs.Count == 0) return null;
+        await statics.EnsureTypesAsync([place.TypeId], cancellationToken);
+        if (statics.Type(place.TypeId) is not { CategoryId: 6 } shipType)
+            return null;
+
+        await statics.EnsureTypesAsync(outputs.Keys, cancellationToken);
+        var batch = new List<Item>(outputs.Count);
+        foreach (var (typeId, quantity) in outputs)
+        {
+            if (!CanAddToShipHold(flag, statics.Type(typeId), singleton: false, quantity))
+                return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: typeId, ShipTypeId: place.TypeId);
+            batch.Add(new Item(0, typeId, place.OwnerId, place.Id, flag, quantity, false, null));
+        }
+        if (CapacityAttributeOf(flag) is not { } attribute)
+            return null;
+
+        var capacity = shipType.Attributes.GetValueOrDefault(attribute, 0);
+        if ((await characters.GetAsync(place.OwnerId, cancellationToken))?.ShipId == place.Id
+            && await LoadAsync(place.OwnerId, cancellationToken) is { } snapshot && snapshot.Ship.Id == place.Id)
+            capacity = snapshot.World.Get(place.Id, attribute);
+
+        var contents = (await items.InContainerAsync(connection, transaction, place.Id, cancellationToken))
+            .Where(item => item.Flag == flag).ToArray();
+        return await RefuseWhatDoesNotFitTogetherAsync(place.TypeId, capacity, contents, batch, flag, cancellationToken);
     }
 
     /// <summary>A container takes what its capacity allows: what does not fit is refused as the reference does for a container (<c>NoSpaceForThat</c>, with the type and the room).</summary>

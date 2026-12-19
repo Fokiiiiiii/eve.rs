@@ -111,6 +111,9 @@ public sealed partial class CharacterShips(
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public static Task LockInventoryAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken) =>
+        LockAsync(connection, transaction, characterId, cancellationToken);
+
     /// <summary>A refusal about a skill names the skill, so its type is made known to the static data.</summary>
     private async Task NameTheSkillAsync(FitFailure failure, CancellationToken cancellationToken)
     {

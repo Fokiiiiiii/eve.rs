@@ -616,6 +616,78 @@ public sealed class ReprocessingServiceTests
     }
 
     [ReprocessingPgFact]
+    public async Task Reprocess_uses_the_quoted_quantity_when_stacks_grow_and_uses_the_available_quantity_when_they_shrink()
+    {
+        await using var rig = await ReprocessingRig.CreateAsync();
+        await rig.OpenWalletAsync(Character, 1_000_000);
+        const long station = ReprocessingRig.Station;
+        var growing = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 100);
+        var shrinking = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 300);
+        var belowPortion = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 99);
+        var selection = Ids1(growing, shrinking, belowPortion);
+        IService service = rig.Service();
+        var session = Session(Character, station);
+        var bound = Assert.IsType<PyTuple>(await service.CallAsync(new ServiceCall
+        {
+            Method = "MachoBindObject",
+            Args = [new PyLong(station), Py.Tuple(new PyStr("GetQuotes"), Py.Tuple(selection, new PyInt(0)), PyNone.Instance)],
+            Session = session,
+        }));
+        var bind = Assert.IsType<PySubStream>(Assert.IsType<PySubStruct>(bound.Items[0]).Value);
+        var oid = Assert.IsType<PyStr>(Assert.IsType<PyTuple>(bind.Decoded).Items[0]).Value;
+        Assert.Equal(2, Assert.IsType<PyDict>(Assert.IsType<PyList>(bound.Items[1]).Items[2]).Entries.Count);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.SetQuantityAsync(connection, transaction, growing, 1_000);
+            await rig.Items.SetQuantityAsync(connection, transaction, shrinking, 150);
+            await rig.Items.SetQuantityAsync(connection, transaction, belowPortion, 300);
+            await transaction.CommitAsync();
+        }
+
+        var call = new ServiceCall
+        {
+            Method = "Reprocess", BoundObjectId = oid, Session = session,
+            Args = [selection, new PyLong(station), new PyLong(Character), new PyLong(station), new PyInt(ItemFlags.Hangar)],
+        };
+        var answer = Assert.IsType<PyList>(await service.CallAsync(call));
+        Assert.Equal(new PyValue[] { new PyLong(growing), new PyLong(shrinking) }, Assert.IsType<PyList>(answer.Items[0]).Items);
+        Assert.Equal(900, (await rig.Items.GetAsync(growing))!.Quantity);
+        Assert.Equal(50, (await rig.Items.GetAsync(shrinking))!.Quantity);
+        Assert.Equal(300, (await rig.Items.GetAsync(belowPortion))!.Quantity);
+        Assert.Equal(414, await rig.TritaniumAsync(Character, station, ItemFlags.Hangar));
+
+        var retry = Assert.IsType<PyList>(await service.CallAsync(call));
+        Assert.Empty(Assert.IsType<PyList>(retry.Items[0]).Items);
+        Assert.Equal(414, await rig.TritaniumAsync(Character, station, ItemFlags.Hangar));
+        Assert.Equal(1, await rig.JournalCountAsync(ReprocessingService.ReprocessingTaxRefType, Character));
+    }
+
+    [ReprocessingPgFact]
+    public async Task Ordinary_reprocessing_leaves_compressed_gas_untouched_in_a_mixed_selection()
+    {
+        await using var rig = await ReprocessingRig.CreateAsync();
+        await rig.OpenWalletAsync(Character, 1_000_000);
+        const long station = ReprocessingRig.Station;
+        const int compressedGas = 62377;
+        const int rawGas = 28694;
+        rig.Data.ExtraType = new(compressedGas, 1, 0, [new(rawGas, 1)]);
+        var gas = await rig.CreateAsync(Character, station, ItemFlags.Hangar, compressedGas, 100);
+        var ore = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 100);
+        var session = Session(Character, station);
+        var service = rig.Service();
+        var selection = Ids1(gas, ore);
+
+        var preview = Assert.IsType<PyList>(await CallPlant(service, session, station, "GetQuotes", selection, new PyInt(0)));
+        Assert.Equal(ore, FieldLong(Assert.Single(Assert.IsType<PyDict>(preview.Items[2]).Entries).Value, "itemID"));
+        var result = Assert.IsType<PyList>(await CallPlant(service, session, station, "Reprocess", selection,
+            new PyLong(station), new PyLong(Character), new PyLong(station), new PyInt(ItemFlags.Hangar)));
+        Assert.Equal(new PyLong(ore), Assert.Single(Assert.IsType<PyList>(result.Items[0]).Items));
+        Assert.Equal(100, (await rig.Items.GetAsync(gas))!.Quantity);
+        Assert.DoesNotContain(await rig.Items.InLocationAsync(station, Character), item => item.TypeId == rawGas);
+    }
+
+    [ReprocessingPgFact]
     public async Task A_stack_too_large_for_the_client_is_split_into_chunks_and_all_of_it_is_reprocessed()
     {
         await using var rig = await ReprocessingRig.CreateAsync();

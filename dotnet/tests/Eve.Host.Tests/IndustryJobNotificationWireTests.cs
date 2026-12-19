@@ -76,7 +76,7 @@ public sealed class IndustryJobNotificationWireTests
     [Fact]
     public async Task Corporation_delivery_only_announces_output_to_a_member_who_can_view_the_destination()
     {
-        const long corporation = 5001, facility = 60_000_001, destination = 70_000_001;
+        const long corporation = 5001, facility = 60_000_001, office = 70_000_001, backingLocation = 80_000_001;
         var sessions = new CharacterSessions();
         var allowed = Session(1002, corporation, 0);
         var denied = Session(1003, corporation, 1024);
@@ -88,12 +88,14 @@ public sealed class IndustryJobNotificationWireTests
 
         await IndustryJobClientNotifications.SendOutputsAsync(sessions,
             new IndustryJobChangedEvent(1, corporation, 2, 1003, 101, 1, "delivery", [3], facility),
-            [new ItemRow(3, 34, corporation, destination, 116, 100, 18, 4)],
+            [new ItemRow(3, 34, corporation, backingLocation, 116, 100, 18, 4)],
             (_, _, character, _) => ValueTask.FromResult<IReadOnlyList<IndustryJobLocation>>(
-                [new IndustryJobLocation(facility, 116, destination, corporation, CanView: character == 1002)]),
+                [new IndustryJobLocation(office, 116, backingLocation, corporation, CanView: character == 1002)]),
             default);
 
         Assert.Equal("OnItemsChanged", MachoPacket.Decode(Assert.Single(allowed.Capture.Packets))?.Dest.BroadcastId);
+        var outputRows = Assert.IsType<PyList>(NotificationArgs(allowed.Capture.Packets[0]).Items[0]);
+        AssertPackedRow(new ItemRow(3, 34, corporation, office, 116, 100, 18, 4), Assert.Single(outputRows.Items));
         Assert.Empty(denied.Capture.Packets);
     }
 

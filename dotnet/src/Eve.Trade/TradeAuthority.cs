@@ -455,11 +455,21 @@ public sealed class TradeAuthority
         if (view.InitiatorIsk > 0) transfers.Add((view.InitiatorId, view.TargetId, view.InitiatorIsk));
         if (view.TargetIsk > 0) transfers.Add((view.TargetId, view.InitiatorId, view.TargetIsk));
         var balances = new Dictionary<long, decimal>(transfers.Count == 0 ? 0 : 2);
-        var index = 0;
-        foreach (var (from, to, amount) in transfers)
+        if (view.InitiatorIsk > 0 && view.TargetIsk > 0)
         {
-            (balances[from], balances[to]) = await _wallets.TransferAsync(connection, transaction, from, to, amount, PlayerTradingRefType,
-                $"Trade with {to}", now, $"trade:{tradeId}:isk:{index++}", cancellationToken, receiverReason: $"Trade with {from}");
+            (balances[view.InitiatorId], balances[view.TargetId]) = await _wallets.TransferOpposingAsync(
+                connection, transaction, view.InitiatorId, view.TargetId, view.InitiatorIsk, view.TargetIsk,
+                PlayerTradingRefType, $"Trade with {view.TargetId}", $"Trade with {view.InitiatorId}", now,
+                $"trade:{tradeId}:isk:0", $"trade:{tradeId}:isk:1", cancellationToken);
+        }
+        else
+        {
+            var index = 0;
+            foreach (var (from, to, amount) in transfers)
+            {
+                (balances[from], balances[to]) = await _wallets.TransferAsync(connection, transaction, from, to, amount, PlayerTradingRefType,
+                    $"Trade with {to}", now, $"trade:{tradeId}:isk:{index++}", cancellationToken, receiverReason: $"Trade with {from}");
+            }
         }
 
         await using (var close = new NpgsqlCommand(

@@ -344,8 +344,11 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         var makerRemaining = held.ToDictionary(o => o.Row.Id,o => o.Row.VolumeRemaining);
         var makerEscrow = held.ToDictionary(o => o.Row.Id,o => o.Escrow);
         var changedMakerIds = new HashSet<long>();
-        var upper = checked(request.Price*request.Quantity);
-        var brokerFee = duration>0 ? (decimal)MarketRules.BrokerFee(context,null,(double)upper).Amount : 0m;
+        var filledByPlan = plans.Sum(plan => plan.Quantity);
+        var remaining = request.Quantity - filledByPlan;
+        var openOrderValue = duration > 0 && remaining > 0 ? checked(request.Price * remaining) : 0m;
+        var brokerFee = openOrderValue > 0 ? (decimal)MarketRules.BrokerFee(context, null, (double)openOrderValue).Amount : 0m;
+        var sccSurcharge = openOrderValue > 0 ? (decimal)MarketRules.SccSurcharge(context, null, (double)openOrderValue).Amount : 0m;
         var accounts = plans.Where(p => !p.Order.IsNpc).Select(p => byId[p.Order.Id].Wallet).Append(account);
         if (brokerFee>0 && station.BrokerFeeRecipient is { } recipient)
         {
@@ -371,7 +374,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         }
         if (request.Buying)
         {
-            var required = upper + brokerFee + (duration>0 ? (decimal)MarketRules.SccSurcharge(context,null,(double)upper).Amount : 0);
+            var required = checked(request.Price * request.Quantity) + brokerFee + sccSurcharge;
             if (locked[account]<required) throw new InsufficientFundsException(account.OwnerId);
         }
         var delivered = new List<long>();
@@ -457,13 +460,11 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             filled += plan.Quantity; grossTotal += plan.GrossAmount; index++;
         }
         long? opened = null;
-        var remaining = request.Quantity-filled;
         if (duration>0 && remaining>0)
         {
-            var value = checked(request.Price*remaining);
-            var remainingBrokerFee = (decimal)MarketRules.BrokerFee(context, null, (double)value).Amount;
-            await SettleBrokerFee(c,tx,account,remainingBrokerFee,station,"Market broker fee",time,$"market:{Schema}:{operationKey}:broker",token);
-            await Adjust(c,tx,account,-(decimal)MarketRules.SccSurcharge(context,null,(double)value).Amount,station.OwnerId,149,"Market provider tax",time,
+            var value = openOrderValue;
+            await SettleBrokerFee(c,tx,account,brokerFee,station,"Market broker fee",time,$"market:{Schema}:{operationKey}:broker",token);
+            await Adjust(c,tx,account,-sccSurcharge,station.OwnerId,149,"Market provider tax",time,
                 $"market:{Schema}:{operationKey}:scc",station.Id,token);
             if (request.Buying) await Adjust(c,tx,account,-value,station.OwnerId,42,"Market buy escrow",time,$"market:{Schema}:{operationKey}:escrow",station.Id,token);
             await using (var insert = Command(c,tx,$"""

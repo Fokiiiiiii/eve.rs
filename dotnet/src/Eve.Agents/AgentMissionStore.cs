@@ -178,6 +178,32 @@ public sealed class AgentMissionStore
         return await reader.ReadAsync(cancellationToken) ? ReadRecord(reader) : null;
     }
 
+    public async Task<IReadOnlyList<AgentMissionRecord>> ReadManyAsync(
+        IReadOnlyCollection<(long CharacterId, long AgentId)> characterAgentPairs, CancellationToken cancellationToken = default)
+    {
+        var pairs = characterAgentPairs.Where(pair => pair.CharacterId > 0 && pair.AgentId > 0).Distinct().ToArray();
+        if (pairs.Length == 0) return [];
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand($"""
+            SELECT {Columns} FROM {_schema}.missions
+            WHERE (character_id, agent_id) IN (
+                SELECT character_id, agent_id FROM unnest($1::bigint[], $2::bigint[]) AS requested(character_id, agent_id))
+            ORDER BY character_id, agent_id
+            """, connection)
+        {
+            Parameters =
+            {
+                new() { Value = pairs.Select(pair => pair.CharacterId).ToArray() },
+                new() { Value = pairs.Select(pair => pair.AgentId).ToArray() },
+            },
+        };
+        var rows = new List<AgentMissionRecord>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            rows.Add(ReadRecord(reader));
+        return rows;
+    }
+
     public async Task ChooseSuccessorAsync(AgentMissionRecord record, long successor, CancellationToken token)
     {
         await using var connection = await _source.OpenConnectionAsync(token);

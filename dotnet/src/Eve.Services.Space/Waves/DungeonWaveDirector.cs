@@ -72,11 +72,9 @@ public sealed class DungeonWaveDirector
     public const string AbandonReason = "the pilot left the system";
     public const string MissionEndedReason = "the mission of the dungeon is over";
 
-    /// <summary>
-    /// Whether the mission a pilot-owned dungeon was started for (owner and mission key) still needs it. The sweep ends the dungeon of a mission that does not. Null: no
-    /// mission is checked.
-    /// </summary>
-    public Func<long, string, CancellationToken, Task<bool>>? MissionStillNeeds { get; set; }
+    /// <summary>Mission dungeon keys that remain accepted, read in one batch for each sweep.</summary>
+    public Func<IReadOnlyList<(long Owner, string MissionKey)>, CancellationToken,
+        Task<IReadOnlySet<(long Owner, string MissionKey)>>>? MissionKeysStillNeeded { get; set; }
 
     /// <summary>How long a dungeon lasts when it is not finished (its content expires then, and its NPCs are taken out by the sweep).</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
@@ -497,12 +495,22 @@ public sealed class DungeonWaveDirector
     private async Task SweepAsync(JobContext context, CancellationToken cancellationToken)
     {
         var abandoned = new List<long>();
-        foreach (ContentInstance instance in await _content.ActiveByKindAsync(Kind, cancellationToken))
+        var active = await _content.ActiveByKindAsync(Kind, cancellationToken);
+        var missionKeys = new List<(long Owner, string MissionKey)>();
+        foreach (var instance in active)
+        {
+            if (instance.Owner != NoPilotOwner && instance.Data<DungeonInstanceData>() is { MissionKey: { } missionKey })
+                missionKeys.Add((instance.Owner, missionKey));
+        }
+        var stillNeeded = MissionKeysStillNeeded is { } readMissionKeys
+            ? await readMissionKeys(missionKeys.Distinct().ToArray(), cancellationToken)
+            : null;
+        foreach (ContentInstance instance in active)
         {
             if (instance.Owner == NoPilotOwner || instance.Data<DungeonInstanceData>() is not { } data) continue;
             // A mission that was quit, expired, failed or turned in no longer needs its pocket: it must not keep its NPCs in space or hold the unique key
             // that a later acceptance of the same dungeon starts under.
-            if (data.MissionKey is { } missionKey && MissionStillNeeds is { } stillNeeds && !await stillNeeds(instance.Owner, missionKey, cancellationToken))
+            if (data.MissionKey is { } missionKey && stillNeeded is not null && !stillNeeded.Contains((instance.Owner, missionKey)))
             {
                 if (await _content.AbandonAsync(context.Connection, context.Transaction, instance.Id, MissionEndedReason, cancellationToken))
                 {

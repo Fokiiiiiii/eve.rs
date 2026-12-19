@@ -98,6 +98,72 @@ public sealed partial class WalletTransactions
         return (fromBalance, toBalance);
     }
 
+    /// <summary>Settle two opposing transfers against the final balances while journaling each offered amount.</summary>
+    public async Task<(decimal FirstBalance, decimal SecondBalance)> TransferOpposingAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long first, long second,
+        decimal firstAmount, decimal secondAmount, int refTypeId, string firstReason, string secondReason,
+        long timeMs, string firstOperationKey, string secondOperationKey, CancellationToken cancellationToken = default)
+    {
+        if (firstAmount <= 0 || decimal.Round(firstAmount, 2) != firstAmount)
+            throw new ArgumentOutOfRangeException(nameof(firstAmount), "opposing ISK amounts must be positive whole cents");
+        if (secondAmount <= 0 || decimal.Round(secondAmount, 2) != secondAmount)
+            throw new ArgumentOutOfRangeException(nameof(secondAmount), "opposing ISK amounts must be positive whole cents");
+        if (first == second) throw new ArgumentException("opposing transfers need two different wallets", nameof(second));
+        ArgumentException.ThrowIfNullOrWhiteSpace(firstOperationKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(secondOperationKey);
+        ArgumentNullException.ThrowIfNull(firstReason);
+        ArgumentNullException.ThrowIfNull(secondReason);
+        if (firstOperationKey == secondOperationKey)
+            throw new ArgumentException("opposing transfers need different operation keys", nameof(secondOperationKey));
+
+        var balances = new Dictionary<long, decimal>(2);
+        await using (var command = new NpgsqlCommand(
+            $"SELECT owner_id, isk FROM {_schema}.balances WHERE owner_id = ANY($1) AND account_key = 1000 ORDER BY owner_id FOR UPDATE", connection, transaction))
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = new[] { first, second } });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                balances[reader.GetInt64(0)] = reader.GetDecimal(1);
+        }
+        foreach (var owner in new[] { first, second })
+        {
+            if (!balances.ContainsKey(owner)) throw new WalletNotFoundException(owner);
+        }
+
+        var firstDebit = await FindAsync(connection, transaction, first, firstOperationKey, cancellationToken);
+        var firstCredit = await FindAsync(connection, transaction, second, firstOperationKey, cancellationToken);
+        var secondDebit = await FindAsync(connection, transaction, second, secondOperationKey, cancellationToken);
+        var secondCredit = await FindAsync(connection, transaction, first, secondOperationKey, cancellationToken);
+        if (firstDebit is not null || firstCredit is not null || secondDebit is not null || secondCredit is not null)
+        {
+            static bool Matches(JournalEntry? entry, long counterparty, decimal amount, int refType, string reason) =>
+                entry is not null && entry.CounterpartyId == counterparty && entry.Amount == amount &&
+                entry.RefTypeId == refType && entry.Reason == reason;
+            if (!Matches(firstDebit, second, -firstAmount, refTypeId, firstReason) ||
+                !Matches(firstCredit, first, firstAmount, refTypeId, secondReason) ||
+                !Matches(secondDebit, first, -secondAmount, refTypeId, secondReason) ||
+                !Matches(secondCredit, second, secondAmount, refTypeId, firstReason))
+                throw new WalletOperationConflictException(firstOperationKey);
+            return (balances[first], balances[second]);
+        }
+
+        if (balances[first] < firstAmount) throw new InsufficientFundsException(first, balances[first]);
+        if (balances[second] < secondAmount) throw new InsufficientFundsException(second, balances[second]);
+        var firstFinal = balances[first] - firstAmount + secondAmount;
+        var secondFinal = balances[second] - secondAmount + firstAmount;
+        if (firstFinal > WalletLimits.MaximumIsk || secondFinal > WalletLimits.MaximumIsk) throw new MoneyLimitException();
+
+        await ApplyAsync(connection, transaction, first, second, -firstAmount, refTypeId, firstReason, timeMs,
+            firstOperationKey, cancellationToken);
+        await ApplyAsync(connection, transaction, second, first, -secondAmount, refTypeId, secondReason, timeMs,
+            secondOperationKey, cancellationToken);
+        var secondBalance = await ApplyAsync(connection, transaction, second, first, firstAmount, refTypeId, secondReason, timeMs,
+            firstOperationKey, cancellationToken);
+        var firstBalance = await ApplyAsync(connection, transaction, first, second, secondAmount, refTypeId, firstReason, timeMs,
+            secondOperationKey, cancellationToken);
+        return (firstBalance, secondBalance);
+    }
+
     /// <summary>Commit an account-to-account transfer and return its journal receipt.</summary>
     public async Task<WalletSettlement> TransferAndCommitAsync(
         WalletAccount from, WalletAccount to, decimal amount, int refTypeId, string reason,

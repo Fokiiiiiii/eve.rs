@@ -267,6 +267,43 @@ public sealed class TradeAuthorityTests
     }
 
     [PgFact]
+    public async Task Equal_isk_offers_complete_when_the_final_balances_are_at_the_wallet_cap()
+    {
+        const decimal amount = 100m;
+        await using var rig = await RigWithTwoPilotsAsync(
+            aliceIsk: WalletLimits.MaximumIsk - amount, bobIsk: WalletLimits.MaximumIsk);
+        var view = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+        var item = await rig.CreateItemAsync(Alice, TradeRig.Station, TradeRig.Hangar);
+        await rig.Trades.StageAsync(view.TradeId, Alice, item, 0);
+        await rig.Trades.SetMoneyAsync(view.TradeId, Alice, amount);
+        await rig.Trades.SetMoneyAsync(view.TradeId, Bob, amount);
+        var items = (await rig.Trades.ViewAsync(view.TradeId))!.Items.Select(staged => staged.Id).ToHashSet();
+        var manifest = new[] { amount, amount };
+
+        await rig.Trades.OfferAsync(view.TradeId, Alice, manifest, items);
+        var result = await rig.Trades.OfferAsync(view.TradeId, Bob, manifest, items);
+
+        Assert.Equal(TradeOfferOutcome.Completed, result.Outcome);
+        Assert.Equal(WalletLimits.MaximumIsk - amount, await rig.IskAsync(Alice));
+        Assert.Equal(WalletLimits.MaximumIsk, await rig.IskAsync(Bob));
+        Assert.Equal((Bob, TradeRig.Station, TradeRig.Hangar),
+            ((await rig.Items.GetAsync(item))!.OwnerId, (await rig.Items.GetAsync(item))!.LocationId, (await rig.Items.GetAsync(item))!.Flag));
+
+        var initiatorOffer = $"trade:{view.TradeId}:isk:0";
+        var targetOffer = $"trade:{view.TradeId}:isk:1";
+        var aliceEntries = await rig.Transactions.JournalAsync(Alice);
+        var bobEntries = await rig.Transactions.JournalAsync(Bob);
+        Assert.Equal(-amount, Assert.Single(aliceEntries, entry => entry.OperationKey == initiatorOffer).Amount);
+        Assert.Equal(amount, Assert.Single(bobEntries, entry => entry.OperationKey == initiatorOffer).Amount);
+        Assert.Equal(-amount, Assert.Single(bobEntries, entry => entry.OperationKey == targetOffer).Amount);
+        Assert.Equal(amount, Assert.Single(aliceEntries, entry => entry.OperationKey == targetOffer).Amount);
+        Assert.Equal($"Trade with {Bob}", Assert.Single(aliceEntries, entry => entry.OperationKey == initiatorOffer).Reason);
+        Assert.Equal($"Trade with {Alice}", Assert.Single(bobEntries, entry => entry.OperationKey == initiatorOffer).Reason);
+        Assert.Equal($"Trade with {Alice}", Assert.Single(bobEntries, entry => entry.OperationKey == targetOffer).Reason);
+        Assert.Equal($"Trade with {Bob}", Assert.Single(aliceEntries, entry => entry.OperationKey == targetOffer).Reason);
+    }
+
+    [PgFact]
     public async Task Recovery_after_a_restart_ends_open_trades_and_returns_their_items()
     {
         await using var rig = await RigWithTwoPilotsAsync();

@@ -61,6 +61,32 @@ public class AgentMissionStoreTests
     }
 
     [PgFact]
+    public async Task Read_many_returns_only_the_requested_character_agent_missions()
+    {
+        await using var rig = await Rig.Create();
+        var otherCharacter = Character + 1;
+        var otherAgent = Agent + 1;
+        var unrelatedCharacter = Character + 2;
+        var unrelatedAgent = Agent + 2;
+        await rig.Store.OfferAsync(Character, Agent, Courier, Rig.Start, "offer:batch-1");
+        await rig.Store.AcceptAsync(Character, Agent, Rig.Start, "accept:batch-1");
+        await rig.Store.OfferAsync(otherCharacter, otherAgent, Courier with { MissionId = 5002 }, Rig.Start, "offer:batch-2");
+        await rig.Store.AcceptAsync(otherCharacter, otherAgent, Rig.Start, "accept:batch-2");
+        await rig.Store.QuitAsync(otherCharacter, otherAgent, Rig.Start + Hour, "quit:batch-2");
+        await rig.Store.OfferAsync(unrelatedCharacter, unrelatedAgent, Courier with { MissionId = 5003 }, Rig.Start, "offer:unrelated");
+        await rig.Store.AcceptAsync(unrelatedCharacter, unrelatedAgent, Rig.Start, "accept:unrelated");
+
+        var records = await rig.Store.ReadManyAsync(
+            [(Character, Agent), (Character, Agent), (otherCharacter, otherAgent), (Character + 3, Agent + 3)]);
+
+        Assert.Equal(new[]
+        {
+            (Character, Agent, AgentMissionState.Accepted),
+            (otherCharacter, otherAgent, AgentMissionState.Quit),
+        }, records.Select(record => (record.CharacterId, record.AgentId, record.State)));
+    }
+
+    [PgFact]
     public async Task The_completed_missions_of_a_character_come_from_the_journal_with_their_time()
     {
         await using var rig = await Rig.Create();

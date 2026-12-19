@@ -34,6 +34,25 @@ public class TradingTests
     }
 
     [PgFact]
+    public async Task Timed_buy_order_accepts_exact_balance_for_full_partial_and_unfilled_quantity()
+    {
+        await using var r = await TradeRig.Create();
+        var location = MarketLocation.From(r.Station);
+        foreach (var (available, expectedFee) in new[] { (100, 0m), (40, 900m), (0, 1_500m) })
+        {
+            var buyer = await r.Actor(50_000m + expectedFee);
+            if (available > 0)
+                await r.Book.SeedNpcAsync([new($"exact-ask:{available}", 34, false, 500, available, -1, location, r.Now)]);
+
+            var receipt = await r.Trading.PlaceAsync(r.Buy(buyer, 500, 100, 1), $"exact-buy:{available}");
+
+            Assert.Equal(available, receipt.FilledQuantity);
+            Assert.Equal(available == 100, receipt.OrderId is null);
+            Assert.Equal(0m, (await r.WalletStore.GetAsync(buyer))!.Isk);
+        }
+    }
+
+    [PgFact]
     public async Task A_fully_matched_buy_order_at_five_isk_does_not_pay_a_broker_fee()
     {
         await using var r = await TradeRig.Create();

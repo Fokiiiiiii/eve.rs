@@ -219,11 +219,32 @@ public sealed class MissionDungeonRuntime(
     /// </summary>
     public async Task<bool> MissionStillNeedsDungeonAsync(long owner, string missionKey, CancellationToken cancellationToken = default)
     {
-        var parts = missionKey.Split(':');
-        if (parts.Length != 3 || !long.TryParse(parts[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var agentId))
-            return true;
-        var record = await store.ReadAsync(owner, agentId, cancellationToken);
-        return record is { State: AgentMissionState.Accepted } && record.MissionKey == missionKey;
+        var needed = await MissionKeysStillNeededAsync([(owner, missionKey)], cancellationToken);
+        return needed.Contains((owner, missionKey));
+    }
+
+    public async Task<IReadOnlySet<(long Owner, string MissionKey)>> MissionKeysStillNeededAsync(
+        IReadOnlyList<(long Owner, string MissionKey)> missionKeys, CancellationToken cancellationToken = default)
+    {
+        var requests = new List<(long Owner, string MissionKey, long? AgentId)>(missionKeys.Count);
+        var pairs = new HashSet<(long CharacterId, long AgentId)>();
+        foreach (var (owner, missionKey) in missionKeys)
+        {
+            var parts = missionKey.Split(':');
+            long? agentId = parts.Length == 3 && long.TryParse(parts[1], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var parsedAgentId) ? parsedAgentId : null;
+            requests.Add((owner, missionKey, agentId));
+            if (owner > 0 && agentId is > 0) pairs.Add((owner, agentId.Value));
+        }
+
+        var records = await store.ReadManyAsync(pairs, cancellationToken);
+        var byAgent = records.ToDictionary(record => (record.CharacterId, record.AgentId));
+        return requests.Where(request => request.AgentId is null ||
+                request.Owner > 0 && request.AgentId is > 0 &&
+                byAgent.TryGetValue((request.Owner, request.AgentId.Value), out var record) &&
+                record.State == AgentMissionState.Accepted && record.MissionKey == request.MissionKey)
+            .Select(request => (request.Owner, request.MissionKey))
+            .ToHashSet();
     }
 
     public async Task OnAcceptedAsync(long owner, long agentId, CancellationToken cancellationToken = default)

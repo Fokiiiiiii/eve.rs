@@ -65,9 +65,14 @@ internal static class IndustryJobClientNotifications
             if (characterSessions.Of(characterId) != member || member.DockedLocationId != facilityId ||
                 member.GetInt("corpid") != change.OwnerId)
                 continue;
-            SendOutputRows(member, rows.Where(row => locations.Any(location => location.CanView &&
-                location.OwnerId == row.OwnerId && location.EffectiveInventoryLocationId == row.LocationId &&
-                location.EffectiveInventoryFlagId == row.Flag)));
+            var visibleRows = new List<ItemRow>();
+            foreach (var row in rows)
+            {
+                var location = locations.FirstOrDefault(location => location.CanView && location.OwnerId == row.OwnerId &&
+                    location.EffectiveInventoryLocationId == row.LocationId && location.EffectiveInventoryFlagId == row.Flag);
+                if (location is not null) visibleRows.Add(row with { LocationId = location.LocationId });
+            }
+            SendOutputRows(member, visibleRows);
         }
     }
 

@@ -630,7 +630,7 @@ internal sealed partial class CharacterServicesComposition
             }, systemId => solarSystems.Get(systemId) is { } system ? (decimal)system.Security : null,
             negotiationLevelOf: NegotiationLevelAsync);
         var runtime = missionDungeons;
-        dungeonWavesDirector.MissionStillNeeds = runtime.MissionStillNeedsDungeonAsync;
+        dungeonWavesDirector.MissionKeysStillNeeded = runtime.MissionKeysStillNeededAsync;
         await agentMissionStore.ReplayLegacyCargoGrantsAsync(runtime.OnAcceptedAsync);
         if (spaceSessions is not null) spaceSessions.PilotDocked = (characterId, stationId, token) => runtime.OnDockedAsync(characterId, stationId, token);
         foundations.Scheduler.Register(MissionDungeonSweepJob, (context, token) => runtime.SweepAsync(token));

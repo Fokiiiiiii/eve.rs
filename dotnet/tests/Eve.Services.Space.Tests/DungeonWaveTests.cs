@@ -281,7 +281,8 @@ public sealed class DungeonWaveTests
     {
         await using var rig = await WaveRig.CreateAsync();
         var needed = true;
-        rig.Director.MissionStillNeeds = (_, key, _) => Task.FromResult(needed || key != "9101:77:1");
+        rig.Director.MissionKeysStillNeeded = (keys, _) => Task.FromResult<IReadOnlySet<(long Owner, string MissionKey)>>(
+            keys.Where(key => needed || key.MissionKey != "9101:77:1").ToHashSet());
         var first = await rig.Director.StartAsync(Pilot, SystemId, Origin, 2173, missionKey: "9101:77:1");
         Assert.True(first.Started, first.Refusal);
         await rig.RunDueAndDeliverAsync();

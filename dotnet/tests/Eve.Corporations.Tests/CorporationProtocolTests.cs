@@ -742,7 +742,8 @@ public class CorporationProtocolTests
         CorporationNotificationAdapter.CorporationChanged(sessions, call, corp, "stationID", new PyInt(1), new PyInt(2));
         CorporationNotificationAdapter.TitleChanged(sessions, call, corp, null, new CorporationTitle(4, "Director", new RoleMasks()));
         CorporationNotificationAdapter.RecruitmentAdChanged(sessions, call);
-        CorporationNotificationAdapter.WarChanged(sessions, call, corp, alliance, Py.KeyVal(("warID", new PyInt(5))));
+        CorporationNotificationAdapter.WarChanged(sessions, call, corp, alliance,
+            Py.KeyVal(("warID", new PyInt(5)), ("billID", new PyInt(6))));
         CorporationNotificationAdapter.AllianceApplicationChanged(sessions, call, alliance, corp, null,
             new AllianceApplication(6, alliance, corp, "", 1, 1, 1, false, null), [character]);
         session.RunAfterResponse();
@@ -752,8 +753,12 @@ public class CorporationProtocolTests
         Assert.Collection(Args("OnTitleChanged"), id => Assert.Equal(new PyInt(corp), id), title => Assert.Equal(new PyInt(4), title),
             change => Assert.IsType<PyDict>(change));
         Assert.Empty(Args("OnCorporationRecruitmentAdChanged"));
-        Assert.Collection(Args("OnWarChanged"), war => Assert.IsType<PyObject>(war),
-            owners => Assert.Equal(new PyValue[] { new PyInt(corp), new PyInt(alliance) }, Assert.IsType<PyList>(owners).Items),
+        Assert.Collection(Args("OnWarChanged"), war =>
+            {
+                var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(war).Args);
+                Assert.Equal(new PyInt(6), fields.Entries.Single(entry => Eve.Macho.JsSemantics.StringValue(entry.Key) == "billID").Value);
+            },
+            owners => Assert.Equal(new PyValue[] { new PyInt(corp), new PyInt(alliance) }, Assert.IsType<PyList>(PyValue.PythonSetItems(owners)).Items),
             change => Assert.IsType<PyDict>(change));
         Assert.Collection(Args("OnAllianceApplicationChanged"), id => Assert.Equal(new PyInt(alliance), id),
             applicant => Assert.Equal(new PyInt(corp), applicant), change => Assert.IsType<PyDict>(change));

@@ -411,7 +411,6 @@ internal sealed partial class CharacterServicesComposition
             JumpCloneSpace: jumpCloneSpace);
 
         stationGuestLedger = new Eve.Services.Station.StationGuestLedger();
-        characterEntryHooks = new List<ICharacterEntryHook>();
         if (spaceSessions is not null)
             characterEntryHooks.Add(spaceSessions);
         mapTelemetry = new MapTelemetry(mailCache, now, message => Console.Error.WriteLine($"eve-host: {message}"));

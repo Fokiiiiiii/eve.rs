@@ -16,6 +16,13 @@ public sealed class IndustryFacilityManagerTests
     }
 
     [Fact]
+    public void Facility_lookup_reads_each_requested_id_once_in_first_seen_order()
+    {
+        var ids = new PyList([new PyLong(42), new PyInt(7), new PyInt(42), new PyLong(7)]);
+        Assert.Equal([42L, 7L], CharacterServicesComposition.RequestedFacilityIds(ids));
+    }
+
+    [Fact]
     public void Max_activity_modifiers_include_each_client_activity_with_its_cost_index()
     {
         var indexes = new Dictionary<int, decimal>

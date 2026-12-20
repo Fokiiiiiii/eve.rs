@@ -321,6 +321,6 @@ internal sealed partial class CharacterServicesComposition
     private SlashService? publicQaSlashService;
     private GameRpcCallbacks gameRpcCallbacks = default!;
     private StationGuestLedger stationGuestLedger = default!;
-    private List<ICharacterEntryHook> characterEntryHooks = default!;
+    private readonly List<ICharacterEntryHook> characterEntryHooks = [];
     private IReadOnlyList<IService> services = default!;
 }

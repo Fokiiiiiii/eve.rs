@@ -171,7 +171,7 @@ public sealed class SpaceStructuresTests
         Assert.Equal(StructureState.ArmorReinforce, told.Status.State);
     }
 
-    /// A large structure in low power: its shield's depletion makes its armor vulnerable (no reinforcement), and its armor's makes its hull vulnerable.
+    /// A large structure in low power: its shield's depletion makes its armor vulnerable (no reinforcement), and its armor's starts hull reinforcement.
     private sealed class LargeLowPowerRules : IStructureRulesSource
     {
         public StructureRules RulesOf(int typeId, int solarSystemId) =>
@@ -199,11 +199,11 @@ public sealed class SpaceStructuresTests
         rig.Sim.Deliver(new SimStructureDamaged(StructureId, Depleted: 2, OverThreshold: true));
         for (var attempt = 0; attempt < 200; attempt++)
         {
-            if ((await store.GetAsync(StructureId))!.Snapshot.State == StructureState.HullVulnerable)
+            if ((await store.GetAsync(StructureId))!.Snapshot.State == StructureState.HullReinforce)
                 break;
             await Task.Delay(25);
         }
 
-        Assert.Equal(StructureState.HullVulnerable, (await store.GetAsync(StructureId))!.Snapshot.State);
+        Assert.Equal(StructureState.HullReinforce, (await store.GetAsync(StructureId))!.Snapshot.State);
     }
 }

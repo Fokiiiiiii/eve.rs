@@ -144,10 +144,11 @@ public sealed class FwDatabaseTests
     }
 
     [PgFact]
-    public async Task Join_refusals_follow_the_occupier_standing_and_enlistment_rules()
+    public async Task Join_refusals_follow_the_warfare_faction_standing_and_enlistment_rules()
     {
         await using var rig = await FwRig.CreateAsync();
-        Assert.Equal(EnlistOutcome.NotAnOccupier, await rig.Service.JoinAsync(FwStore.CorporationKind, Corporation, FwFactions.GuristasPirates, 5, rig.Now));
+        Assert.Equal(EnlistOutcome.NotAnOccupier, await rig.Service.JoinAsync(FwStore.CorporationKind, Corporation, 0, 5, rig.Now));
+        Assert.Equal(EnlistOutcome.Accepted, await rig.Service.JoinAsync(FwStore.CorporationKind, Corporation + 1, FwFactions.GuristasPirates, 5, rig.Now));
         Assert.Equal(EnlistOutcome.BelowStanding, await rig.Service.JoinAsync(FwStore.CorporationKind, Corporation, Amarr, -0.5, rig.Now));
         Assert.Equal(EnlistOutcome.Accepted, await rig.Service.JoinAsync(FwStore.CorporationKind, Corporation, Amarr, 0, rig.Now));
         Assert.Equal(EnlistOutcome.Accepted, await rig.Service.JoinAsync(FwStore.CorporationKind, Alliance, Amarr, 0, rig.Now));

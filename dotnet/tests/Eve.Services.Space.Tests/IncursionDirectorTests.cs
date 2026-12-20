@@ -667,7 +667,8 @@ public sealed class IncursionDirectorTests
             await using var command = connection.CreateCommand();
             command.CommandText = $"SELECT end_reason FROM \"{_schemas[4]}\".incursions WHERE id = $1";
             command.Parameters.AddWithValue(incursionId);
-            return (string?)await command.ExecuteScalarAsync();
+            var result = await command.ExecuteScalarAsync();
+            return result is DBNull ? null : Assert.IsType<string>(result);
         }
 
         /// <summary>The loyalty points the live incursions still owe (the director's pending value; it stays zero until the payout has a source).</summary>

@@ -2261,11 +2261,11 @@ public class AllianceTests
             var renewal = sink.Packets.Where(packet => NotificationName(packet) == "OnWarChanged")
                 .Select(NotificationArgs).Single(args =>
                 args.Items[0] is Eve.Marshal.PyObject { Args: Eve.Marshal.PyDict fields } &&
-                fields.Entries.Any(entry => entry.Key == new Eve.Marshal.PyStr("billID") &&
+                fields.Entries.Any(entry => Eve.Macho.JsSemantics.StringValue(entry.Key) == "billID" &&
                     entry.Value == new Eve.Marshal.PyInt(renewedBill.BillId)));
             var renewedFields = Assert.IsType<Eve.Marshal.PyDict>(Assert.IsType<Eve.Marshal.PyObject>(renewal.Items[0]).Args);
             var renewedAllies = Assert.IsType<Eve.Marshal.PyDict>(renewedFields.Entries.Single(
-                entry => entry.Key == new Eve.Marshal.PyStr("allies")).Value);
+                entry => Eve.Macho.JsSemantics.StringValue(entry.Key) == "allies").Value);
             Assert.Contains(renewedAllies.Entries, entry => entry.Key == new Eve.Marshal.PyInt(allyOwner));
             var renewedWar = (await relations.GetAsync("war", alliance.Id, targetCorp.Id))!;
             Assert.Equal(renewedBill.BillId,

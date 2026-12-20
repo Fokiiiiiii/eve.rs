@@ -173,7 +173,7 @@ public class MarketRpcTests
         await using (var c = await r.Source.OpenConnectionAsync())
         await using (var tx = await c.BeginTransactionAsync())
         {
-            await r.Skills.GrantAsync(c, tx, actor, [new Eve.Skills.CharacterSkill(16598, 1, 0)]);
+            await r.Skills.GrantAsync(c, tx, actor, [new Eve.Skills.CharacterSkill(16594, 1, 0)]);
             await tx.CommitAsync();
         }
 

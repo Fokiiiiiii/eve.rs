@@ -373,7 +373,7 @@ public class ProtocolTests
             var type200=AskLine(dict,200);
             Assert.Equal(4,type200.Items.Count);
             Assert.Equal(9m,Decimal(type200.Items[0]));
-            Assert.Equal(9m,Decimal(type200.Items[1]));
+            Assert.Equal(4m,Decimal(type200.Items[1]));
             Assert.Equal(200,IntegerValue(type200.Items[2]));
             Assert.Equal(r.Station.Id,LongValue(type200.Items[3]));
         }
@@ -385,9 +385,9 @@ public class ProtocolTests
         Assert.Equal(r.Station.Id,LongValue(Field(region100,"stationID")));
         var region200=Fields(ByType(region,200));
         Assert.Equal(9m,Decimal(Field(region200,"price")));
-        Assert.Equal(15m,Decimal(Field(region200,"volRemaining")));
+        Assert.Equal(6m,Decimal(Field(region200,"volRemaining")));
         Assert.Equal(200,IntegerValue(Field(region200,"typeID")));
-        Assert.Equal(remoteStation.Id,LongValue(Field(region200,"stationID"))); // the only ask at the best price (9) is the remote one
+        Assert.Equal(remoteStation.Id,LongValue(Field(region200,"stationID"))); // the earlier order wins the price tie
         var region300=Fields(ByType(region,300));
         Assert.Equal(5m,Decimal(Field(region300,"price")));
         Assert.Equal(7m,Decimal(Field(region300,"volRemaining")));

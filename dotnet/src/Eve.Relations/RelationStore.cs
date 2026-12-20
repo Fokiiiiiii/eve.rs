@@ -434,7 +434,7 @@ public sealed class RelationStore
         List(Q($"SELECT {Columns} FROM {{schema}}.relations WHERE kind = 'war' " +
             "AND COALESCE(NULLIF(attrs->>'warHQID', '0'), attrs->>'warHQ') = ANY($1) ORDER BY id"),
             connection, transaction, cancellationToken,
-            structureIds.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+            (object)structureIds.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray());
 
     public Task<IReadOnlyList<Relation>> ToAnyAsync(
         string kind, long[] objects, NpgsqlConnection connection, NpgsqlTransaction transaction,

@@ -22,7 +22,7 @@ public partial class HostServerTests
             CanActAsCorporationDirectorAsync: (_, _, _) => ValueTask.FromResult(false),
             CanActAsAllianceExecutorDirectorAsync: (_, _, _) => ValueTask.FromResult(false));
         // These facWarMgr calls refuse before touching FwStore or return its reference None response.
-        var facWar = new FacWarMgrService(null!, callbacks);
+        var facWar = new FacWarMgrService(new FwService(null!, null!, null!), callbacks);
 
         StartComposed(registry =>
         {

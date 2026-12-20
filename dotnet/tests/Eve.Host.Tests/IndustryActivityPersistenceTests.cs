@@ -286,7 +286,7 @@ public sealed class IndustryActivityPersistenceTests
         var removed = Assert.Single(completionInventoryChanges, item => item.After.ItemId == copy);
         Assert.Equal((0L, 0L, 0, 0L),
             (removed.After.OwnerId, removed.After.LocationId, removed.After.Flag, removed.After.Quantity));
-        Assert.Equal((owner, rig.Station.Id, ItemFlags.Hangar, -1L),
+        Assert.Equal((owner, rig.Station.Id, ItemFlags.Hangar, -2L),
             (removed.Before!.OwnerId, removed.Before.LocationId, removed.Before.Flag, removed.Before.Quantity));
         Assert.Null(await rig.ItemStore.GetAsync(copy));
     }

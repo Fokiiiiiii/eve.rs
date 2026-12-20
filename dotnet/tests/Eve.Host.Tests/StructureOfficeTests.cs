@@ -365,7 +365,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
                 }));
             }
             var itemRow = Assert.IsType<PyPackedRow>(Assert.Single((await ListOffice(session)).Items));
-            Assert.Equal(InventoryWire.Id(shared), itemRow.Values[0]);
+            Assert.Equal(new PyLong(shared), itemRow.Values[0]);
             Assert.Empty((await ListOffice(PilotAtStructure(denied, Outsider))).Items);
 
             var config = host.Registry.Lookup("config")!;

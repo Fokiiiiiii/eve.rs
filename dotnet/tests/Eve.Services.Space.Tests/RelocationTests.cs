@@ -220,7 +220,7 @@ public class RelocationTests
         await rig.Space.UndockAsync(session, null, CancellationToken.None);
         var origin = rig.Space.SolarSystemOf(session)!.Value;
         var target = Elsewhere(rig, origin);
-        var docked = await rig.SessionAsync(await rig.NewCharacterAsync());
+        var docked = await rig.SessionAsync(await rig.NewCharacterAsync(nameof(RelocationTests)));
         Assert.Null(await rig.Space.RelocateAsync(docked, target.Id, [1_000d, 2_000d, 3_000d], null, CancellationToken.None));
 
         var enters = rig.Sim.Heard.OfType<SimEnter>().ToArray();

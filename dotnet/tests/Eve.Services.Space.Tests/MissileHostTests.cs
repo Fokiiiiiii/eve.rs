@@ -140,7 +140,7 @@ public class MissileHostTests
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             computer = await rig.Items.CreateAsync(connection, transaction,
-                new NewItem(guidanceComputer, character.CharacterId, character.ShipId, ItemFlags.MedSlot0, 1, true));
+                new NewItem(guidanceComputer, character.CharacterId, character.ShipId, ItemFlags.MedSlot0 + 1, 1, true));
             await rig.Modules.SetAsync(connection, transaction, computer, ItemState.Online);
             script = await rig.Items.CreateAsync(connection, transaction,
                 new NewItem(rangeScript, character.CharacterId, character.ShipId, ItemFlags.Cargo, 1, false));
@@ -160,6 +160,8 @@ public class MissileHostTests
             Py.Tuple(new PyStr("LoadAmmo"), Py.Tuple(InventoryWire.Id(character.ShipId), new PyList([InventoryWire.Id(computer)]),
                 new PyList([InventoryWire.Id(script)]), InventoryWire.Id(character.ShipId)), PyNone.Instance)));
         Assert.IsType<PyNone>(reply.Items[1]);
+        var loaded = (await rig.Ships.LoadAsync(character.CharacterId))!;
+        Assert.Equal(script, loaded.ChargeOf(loaded.Fitted.Single(module => module.Id == computer))?.Id);
         var scripted = Assert.Single(rig.Sim.Updates, update => update.ModuleId == computer);
         Assert.True(SpeedOf(scripted.Changes) > SpeedOf(effect.OnChanges));
         Events.Of(session);

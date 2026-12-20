@@ -2701,8 +2701,8 @@ public class SpaceServiceTests
             [0.0, Math.Round(world.Get(gun, 118) * multiplier, 6), Math.Round(world.Get(gun, 117) * multiplier, 6), 0.0],
             turret.RawDamage);
         Assert.True(turret.RawDamage[1] > 0 && turret.RawDamage[2] > 0);
-        // the client is told the cost, the cycle and the range as it starts and as it stops
-        var told = new[] { (gun, 6, package.CapacitorNeed), (gun, 51, Math.Round(package.DurationMs, 3)), (gun, 54, turret.OptimalRange) };
+        // the client is told the cost, cycle, range and damage multiplier as it starts and stops
+        var told = new[] { (gun, 6, package.CapacitorNeed), (gun, 51, Math.Round(package.DurationMs, 3)), (gun, 54, turret.OptimalRange), (gun, 64, multiplier) };
         Assert.Equal(told, package.OnChanges.Select(c => (c.ItemId, c.AttributeId, c.Value)));
         Assert.Equal(told, package.OffChanges.Select(c => (c.ItemId, c.AttributeId, c.Value)));
         Assert.Null(package.On);
@@ -5679,6 +5679,7 @@ public class SpaceServiceTests
             Assert.Equal(nextWing, memberSession.GetInt("wingid"));
             Assert.Equal(nextSquad, memberSession.GetInt("squadid"));
 
+            await fleet.MarkDisconnectedAsync(memberSession, memberId, CancellationToken.None);
             memberSession.Set("fleetid", PyNone.Instance);
             memberSession.Set("fleetrole", PyNone.Instance);
             memberSession.Set("wingid", PyNone.Instance);
@@ -6222,7 +6223,7 @@ public class SpaceServiceTests
                 ("public_disallowedEntities", new PyList([new PyLong(980000124)])),
                 ("membergroups_minStanding", new PyReal(1.25)),
                 ("membergroups_minSecurity", new PyReal(0.1)),
-                ("membergroups_allowedEntities", new PyList([new PyLong(980000125)])),
+                ("membergroups_allowedEntities", new PyList([new PyLong(leaderAllianceId)])),
                 ("membergroups_disallowedEntities", new PyList([new PyLong(980000126)])),
                 ("joinNeedsApproval", PyBool.True),
                 ("hideInfo", PyBool.False),
@@ -6256,7 +6257,7 @@ public class SpaceServiceTests
             Assert.Equal(Eve.Services.InventoryWire.Set([new PyLong(980000124)]), Field(added, "public_disallowedEntities"));
             Assert.Equal(new PyReal(1.25), Field(added, "membergroups_minStanding"));
             Assert.Equal(new PyReal(0.1), Field(added, "membergroups_minSecurity"));
-            Assert.Equal(Eve.Services.InventoryWire.Set([new PyLong(980000125)]), Field(added, "membergroups_allowedEntities"));
+            Assert.Equal(Eve.Services.InventoryWire.Set([new PyLong(leaderAllianceId)]), Field(added, "membergroups_allowedEntities"));
             Assert.Equal(Eve.Services.InventoryWire.Set([new PyLong(980000126)]), Field(added, "membergroups_disallowedEntities"));
             Assert.Equal(PyBool.True, Field(added, "joinNeedsApproval"));
             Assert.Equal(PyBool.False, Field(added, "hideInfo"));
@@ -6281,6 +6282,10 @@ public class SpaceServiceTests
             });
             Assert.Equal(added, advert);
 
+            memberSession.Set("allianceid", new PyLong(leaderAllianceId));
+            memberSession.Set("securityStatus", new PyReal(0));
+            Assert.Empty(Assert.IsType<PyDict>(await Call("GetAvailableFleetAds", memberSession)).Entries);
+            memberSession.Set("securityStatus", new PyReal(0.1));
             var available = Assert.IsType<PyDict>(await Call("GetAvailableFleetAds", memberSession));
             var advertised = Assert.Single(available.Entries);
             Assert.Equal(new PyLong(fleetId), advertised.Key);
@@ -6314,7 +6319,7 @@ public class SpaceServiceTests
             Assert.Equal(new PyInt(2), Field(infoUpdate, "numMembers"));
             Assert.Equal(Eve.Services.InventoryWire.Set([new PyLong(leaderCorporationId + 1)]), Field(infoUpdate, "public_allowedEntities"));
             Assert.Equal(Eve.Services.InventoryWire.Set([new PyLong(980000124), new PyLong(980000127)]), Field(infoUpdate, "public_disallowedEntities"));
-            Assert.Equal(Eve.Services.InventoryWire.Set([new PyLong(980000125), new PyLong(980000128)]), Field(infoUpdate, "membergroups_allowedEntities"));
+            Assert.Equal(Eve.Services.InventoryWire.Set([new PyLong(980000128), new PyLong(leaderAllianceId)]), Field(infoUpdate, "membergroups_allowedEntities"));
             Assert.Equal(Eve.Services.InventoryWire.Set([]), Field(infoUpdate, "membergroups_disallowedEntities"));
 
             var allowedUpdate = await Call("UpdateAdvertAllowedEntities", leaderSession, Py.KeyVal([

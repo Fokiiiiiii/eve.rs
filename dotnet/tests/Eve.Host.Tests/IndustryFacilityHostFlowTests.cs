@@ -195,7 +195,7 @@ public sealed class IndustryFacilityHostFlowTests
         var npcFacility = await CallAsync(fixture, "GetFacility", new PyLong(npc.Id));
         Assert.True(JsSemantics.ToNumber(Field(npcFacility, "tax")) > 0);
         Assert.NotEmpty(Assert.IsType<PyList>(ManufacturingRow(npcFacility).Items[3]).Items);
-        Assert.DoesNotContain(queries, sql => sql.Contains(".structures s ORDER BY s.structure_id", StringComparison.Ordinal));
+        Assert.DoesNotContain(queries, IsStructureScan);
         Assert.Equal(2, queries.Count(sql => sql.Contains(".structure_services WHERE structure_id = ", StringComparison.Ordinal)));
         Assert.Equal(2, queries.Count(sql => sql.Contains("AND flag BETWEEN", StringComparison.Ordinal)));
 
@@ -249,7 +249,7 @@ public sealed class IndustryFacilityHostFlowTests
             ActivityStopped = activity =>
             {
                 if (activity.TraceId == request.TraceId && activity.GetTagItem("db.query.text") is string sql &&
-                    sql.Contains(".structures s ORDER BY s.structure_id", StringComparison.Ordinal))
+                    IsStructureScan(sql))
                     Interlocked.Increment(ref structureScans);
             },
         };
@@ -595,7 +595,6 @@ public sealed class IndustryFacilityHostFlowTests
             ("characterID", new PyLong(fixture.CharacterId)),
             ("corporationID", new PyLong(CorporationId)),
             ("runs", new PyInt(1)),
-            ("cost", new PyReal(0)),
             ("tax", new PyReal(0)),
             ("time", new PyReal(0)),
             ("materials", new PyDict([
@@ -892,7 +891,6 @@ public sealed class IndustryFacilityHostFlowTests
             ("characterID", new PyLong(characterId)),
             ("corporationID", new PyLong(CorporationId)),
             ("runs", new PyInt(1)),
-            ("cost", new PyReal(0)),
             ("tax", new PyReal(0)),
             ("time", new PyReal(0)),
             ("materials", new PyDict([])),
@@ -1096,7 +1094,6 @@ public sealed class IndustryFacilityHostFlowTests
         ("characterID", new PyLong(setup.CharacterId)),
         ("corporationID", new PyLong(CorporationId)),
         ("runs", new PyInt(1)),
-        ("cost", new PyReal(0)),
         ("tax", new PyReal(0)),
         ("time", new PyReal(0)),
         ("materials", new PyDict([
@@ -1279,7 +1276,6 @@ public sealed class IndustryFacilityHostFlowTests
             ("characterID", new PyLong(characterId)),
             ("corporationID", new PyLong(CorporationId)),
             ("runs", new PyInt(1)),
-            ("cost", new PyReal(0)),
             ("tax", new PyReal(0)),
             ("time", new PyReal(0)),
             ("materials", new PyDict([new(new PyInt(38), new PyInt(86))])),
@@ -1387,7 +1383,6 @@ public sealed class IndustryFacilityHostFlowTests
             ("corporationID", new PyLong(CorporationId)),
             ("account", Py.Tuple(new PyLong(fixture.CharacterId), new PyInt(1000))),
             ("runs", new PyInt(1)),
-            ("cost", new PyReal(0)),
             ("tax", new PyReal(0)),
             ("time", new PyReal(0)),
             ("materials", new PyDict([new(new PyInt(38), new PyInt(86))])),
@@ -1464,7 +1459,6 @@ public sealed class IndustryFacilityHostFlowTests
             ("characterID", new PyLong(fixture.CharacterId)),
             ("corporationID", new PyLong(CorporationId)),
             ("runs", new PyInt(1)),
-            ("cost", new PyReal(0)),
             ("tax", new PyReal(0)),
             ("time", new PyReal(0)),
             ("materials", new PyDict([new(new PyInt(38), new PyInt(86))])),
@@ -1575,7 +1569,6 @@ public sealed class IndustryFacilityHostFlowTests
             ("characterID", new PyLong(fixture.CharacterId)),
             ("corporationID", new PyLong(CorporationId)),
             ("runs", new PyInt(1)),
-            ("cost", new PyReal(0)),
             ("tax", new PyReal(0)),
             ("time", new PyReal(0)),
             ("materials", new PyDict([new(new PyInt(38), new PyInt(86))])),
@@ -1695,7 +1688,6 @@ public sealed class IndustryFacilityHostFlowTests
             ("characterID", new PyLong(characterId)),
             ("corporationID", new PyLong(CorporationId)),
             ("runs", new PyInt(1)),
-            ("cost", new PyReal(0)),
             ("tax", new PyReal(0)),
             ("time", new PyReal(0)),
             ("materials", new PyDict([new(new PyInt(38), new PyInt(86))])),
@@ -1803,6 +1795,11 @@ public sealed class IndustryFacilityHostFlowTests
         Assert.Equal(InventoryWire.Id(locationId), Field(blueprint, "locationID"));
         Assert.Equal(InventoryWire.Id(facilityId), Field(blueprint, "facilityID"));
     }
+
+    private static bool IsStructureScan(string sql) =>
+        sql.Contains(".structures s", StringComparison.Ordinal) &&
+        sql.Contains("ORDER BY s.structure_id", StringComparison.Ordinal) &&
+        !sql.Contains("WHERE s.", StringComparison.Ordinal);
 
     private static Task<PyValue> CallAsync(Fixture fixture, string method, params PyValue[] args) =>
         CallAsync(fixture, "facilityManager", method, args);

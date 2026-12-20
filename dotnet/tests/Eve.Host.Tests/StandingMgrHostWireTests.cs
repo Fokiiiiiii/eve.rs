@@ -146,7 +146,7 @@ public partial class HostServerTests
         var line = Assert.IsType<PyList>(Assert.Single(Assert.IsType<PyList>(WireField(corporation, "lines")).Items));
         Assert.Equal([new PyInt(500001), new PyReal(1.5)], line.Items);
         Assert.Equal("standing.corporation", reads.LastQuery);
-        Assert.Equal(corporationId, Assert.IsType<long>(Assert.Single(reads.LastArgs!)));
+        Assert.Equal(new object?[] { corporationId, 0L }, reads.LastArgs);
 
         var aliasRows = Assert.IsType<PyObject>(await HostRpcAsync(
             front, open, 2, "standing2", "GetCorpStandings"));

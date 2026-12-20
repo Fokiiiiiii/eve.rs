@@ -495,7 +495,7 @@ public class ScanProbeHostTests
     private static (IReadOnlyList<PyValue> Results, IReadOnlyList<string> Absent) ResultsTold(IReadOnlyList<Events.Event> events)
     {
         var stop = Assert.Single(events, e => e.Name == "OnSystemScanStopped");
-        return (Items(stop.Args[1]), Items(stop.Args[2]).Select(id => Assert.IsType<PyStr>(id).Value).ToArray());
+        return (Items(stop.Args[1]), Items(stop.Args[2]).Select(id => System.Text.Encoding.UTF8.GetString(Assert.IsType<PyBytes>(id).Value.Span)).ToArray());
     }
 
     /// <summary>A ship the scene reports to a probe scan: the Probe frigate (type 586) at the position given, not cloaked.</summary>

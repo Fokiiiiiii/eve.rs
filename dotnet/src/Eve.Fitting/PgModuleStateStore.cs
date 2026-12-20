@@ -101,9 +101,9 @@ public sealed class PgModuleStateStore
         }
         await using (var insert = new NpgsqlCommand($"INSERT INTO {_schema}.weapon_bank (ship_id, master_module_id, slave_module_id) VALUES ($1, $2, $3)", connection, transaction))
         {
-            var ship = insert.Parameters.Add("$1", NpgsqlTypes.NpgsqlDbType.Bigint);
-            var master = insert.Parameters.Add("$2", NpgsqlTypes.NpgsqlDbType.Bigint);
-            var slave = insert.Parameters.Add("$3", NpgsqlTypes.NpgsqlDbType.Bigint);
+            var ship = insert.Parameters.Add(string.Empty, NpgsqlTypes.NpgsqlDbType.Bigint);
+            var master = insert.Parameters.Add(string.Empty, NpgsqlTypes.NpgsqlDbType.Bigint);
+            var slave = insert.Parameters.Add(string.Empty, NpgsqlTypes.NpgsqlDbType.Bigint);
             ship.Value = shipId;
             foreach (var pair in next.OrderBy(pair => pair.Key))
             {

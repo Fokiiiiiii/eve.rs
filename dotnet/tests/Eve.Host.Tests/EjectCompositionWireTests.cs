@@ -63,6 +63,7 @@ public sealed class EjectCompositionWireTests
         SetUninitialized(host, "sovereigntyReadModel");
         SetUninitialized(host, "stationGuestLedger");
         SetUninitialized(host, "foundations");
+        SetUninitialized(host, "clusterOptions");
         Assert.Null(typeof(CharacterServicesComposition).GetField("spaceContainers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(host));
 
         var stationRpc = typeof(CharacterServicesComposition).GetMethod("StationRpc", BindingFlags.Instance | BindingFlags.NonPublic)!;

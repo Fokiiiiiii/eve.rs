@@ -38,7 +38,12 @@ public partial class HostServerTests
         public void SetPosition(long itemId, int systemId, double radius, params double[] position) =>
             _positions[itemId] = (systemId, position, radius);
 
-        public void Deliver(SimMessage message) => _received?.Invoke(message);
+        public void Deliver(SimMessage message)
+        {
+            if (message is SimJumped jumped)
+                _structureJumpAccepted.Remove(jumped.SessionId);
+            _received?.Invoke(message);
+        }
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {

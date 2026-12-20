@@ -360,7 +360,7 @@ public sealed class TetherPolicyTests
     [InlineData("drive")]
     [InlineData("bridge")]
     [InlineData("conduit")]
-    public async Task Cyno_delay_starts_after_protection_ends_and_an_early_command_updates_its_persisted_deadline(string how)
+    public async Task Cyno_arrival_without_gate_cloak_starts_the_delay_immediately_and_stop_does_not_extend_it(string how)
     {
         var (rig, character, session) = await EnterAsync();
         rig.Space.Transitions.EndSessionChange((ulong)session.SessionId);
@@ -380,14 +380,15 @@ public sealed class TetherPolicyTests
         rig.Sim.Say(new SimJumped((ulong)session.SessionId, origin, 0, destination, 0));
         await rig.Space.QuiesceAsync();
         await rig.Space.RefreshTetherPolicyAsync(session);
-        Assert.Equal(90_000UL, LastPolicy(rig, session).BlockedForMs);
-        Assert.Equal(rig.Now + 90_000, persisted);
+        var deadline = rig.Now + 30_000;
+        Assert.Equal(30_000UL, LastPolicy(rig, session).BlockedForMs);
+        Assert.Equal(deadline, persisted);
 
         rig.Now += 5_000;
         rig.Sim.Say(new SimAccepted((ulong)session.SessionId, SimCommands.Stop, 0));
         await rig.Space.QuiesceAsync();
         await rig.Space.RefreshTetherPolicyAsync(session);
-        Assert.Equal(rig.Now + 30_000, persisted);
-        Assert.Equal(30_000UL, LastPolicy(rig, session).BlockedForMs);
+        Assert.Equal(deadline, persisted);
+        Assert.Equal(25_000UL, LastPolicy(rig, session).BlockedForMs);
     }
 }

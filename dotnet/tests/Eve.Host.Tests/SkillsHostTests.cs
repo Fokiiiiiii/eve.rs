@@ -120,8 +120,8 @@ public sealed class SkillsHostTests
     }
 
     [Theory]
-    [InlineData(4, 1)]
-    [InlineData(5, 2)]
+    [InlineData(6, 1)]
+    [InlineData(7, 2)]
     public async Task Combining_small_skill_injectors_leaves_the_remainder_and_creates_one_large_injector(long inputQuantity, long expectedRemainder)
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
@@ -151,8 +151,8 @@ public sealed class SkillsHostTests
     }
 
     [Theory]
-    [InlineData(2, 2, 6, 3)]
-    [InlineData(2, 1, 3, 9)]
+    [InlineData(2, 2, 10, 3)]
+    [InlineData(2, 1, 5, 9)]
     public async Task Splitting_skill_injectors_sends_the_consumed_and_created_item_changes_to_the_client(
         long inputQuantity, long splitQuantity, long expectedOutputQuantity, int expectedSourceDifference)
     {
@@ -227,14 +227,14 @@ public sealed class SkillsHostTests
         var largeType = dogma.Type(largeTypeId)!;
         var items = new PgItemStore(rig.Source, rig.InventorySchema);
         var smallStackId = await CreateItemAsync(rig, new NewItem(
-            smallTypeId, characterId, rig.Station, ItemFlags.Hangar, 4, Singleton: false));
+            smallTypeId, characterId, rig.Station, ItemFlags.Hangar, 6, Singleton: false));
         var sink = new RecordingPacketSink();
         var session = new ClientSession { CharacterId = characterId, Sink = sink };
         session.Set("stationid", new PyLong(rig.Station));
         var skillHandler = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("skillHandler"));
 
         Assert.IsType<PyNone>(await BoundAsync(skillHandler, session, "CombineSkillInjector",
-            new PyLong(smallStackId), new PyInt(3)));
+            new PyLong(smallStackId), new PyInt(5)));
 
         Assert.Equal(1, (await items.GetAsync(smallStackId))!.Quantity);
         var produced = Assert.Single(await items.InLocationAsync(rig.Station, characterId), item => item.TypeId == largeTypeId);
@@ -246,7 +246,7 @@ public sealed class SkillsHostTests
         Assert.Equal(smallStackId, ItemId(sourceRow.Values[0]));
         Assert.Equal(1, Number(sourceRow.Values[5]));
         Assert.Equal(new PyInt(9), Assert.Single(Assert.IsType<PyDict>(notifications[0].Args[1]).Entries).Key);
-        Assert.Equal(new PyInt(4), Assert.Single(Assert.IsType<PyDict>(notifications[0].Args[1]).Entries).Value);
+        Assert.Equal(new PyInt(6), Assert.Single(Assert.IsType<PyDict>(notifications[0].Args[1]).Entries).Value);
         var outputRow = Assert.IsType<PyPackedRow>(notifications[1].Args[0]);
         Assert.Equal(produced.Id, ItemId(outputRow.Values[0]));
         Assert.Equal(largeTypeId, Number(outputRow.Values[1]));
@@ -267,7 +267,7 @@ public sealed class SkillsHostTests
         var largeTypeId = catalog.ItemTypeId("Large Skill Injector")!.Value;
         var items = new PgItemStore(rig.Source, rig.InventorySchema);
         var smallStackId = await CreateItemAsync(rig, new NewItem(
-            smallTypeId, characterId, rig.Station, ItemFlags.Hangar, 4, Singleton: false));
+            smallTypeId, characterId, rig.Station, ItemFlags.Hangar, 6, Singleton: false));
         var sink = new RecordingPacketSink();
         var session = new ClientSession { CharacterId = characterId, Sink = sink };
         session.Set("stationid", new PyLong(rig.Station));
@@ -278,7 +278,7 @@ public sealed class SkillsHostTests
             try
             {
                 Assert.IsType<PyNone>(await BoundAsync(skillHandler, session, "CombineSkillInjector",
-                    new PyLong(smallStackId), new PyLong(4)));
+                    new PyLong(smallStackId), new PyLong(6)));
                 return true;
             }
             catch (MachoWrappedException)
@@ -293,7 +293,7 @@ public sealed class SkillsHostTests
         Assert.Equal(1, (await items.GetAsync(smallStackId))!.Quantity);
         Assert.Single(await items.InLocationAsync(rig.Station, characterId), item => item.TypeId == largeTypeId && item.Quantity == 1);
         await Assert.ThrowsAsync<MachoWrappedException>(() => BoundAsync(skillHandler, session, "CombineSkillInjector",
-            new PyLong(smallStackId), new PyLong(4)));
+            new PyLong(smallStackId), new PyLong(6)));
         Assert.Equal(["OnItemChange", "OnItemChange"], Notifications(sink).Select(notification => notification.Name));
 
         await rig.RestartAsync();

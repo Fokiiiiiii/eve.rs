@@ -1247,7 +1247,7 @@ internal sealed partial class CharacterServicesComposition
             PyTuple tuple => tuple.Items,
             _ => PyValue.PythonSetItems(value)?.Items ?? [],
         };
-        return ids.Select(FacilityNumber).Where(id => id > 0).ToArray();
+        return ids.Select(FacilityNumber).Where(id => id > 0).Distinct().ToArray();
     }
 
     async ValueTask<IReadOnlyList<Eve.Services.Core.IndustryJobLocation>> ResolveIndustryJobLocationsAsync(

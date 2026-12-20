@@ -333,9 +333,9 @@ public class MembershipTests
                 new Eve.Marshal.PyInt(ctvGive),new Eve.Marshal.PyInt(ctpgCash),new Eve.Marshal.PyInt(1000)
             ])
         ]));
-        var mixed = await Assert.ThrowsAsync<Eve.Corporations.CorporationError>(
+        await Assert.ThrowsAsync<Eve.Wallet.InsufficientFundsException>(
             () => service.ExecuteActions(mixedCall).AsTask());
-        Assert.Equal("CORPORATION_ACCESS_DENIED",mixed.Code);
+        Assert.Equal(before, (await rig.Store.MemberAsync(member))!);
 
         var holdingsBeforeShareGive = await rig.Store.ShareholdersAsync(corp.Id);
         var sharesCall = Call(new Eve.Marshal.PyList([new Eve.Marshal.PyInt(member)]),new Eve.Marshal.PyList([

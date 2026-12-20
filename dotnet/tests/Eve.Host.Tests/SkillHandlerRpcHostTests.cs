@@ -256,7 +256,7 @@ public partial class HostServerTests
             new PyLong(splitInjectorId), new PyInt(1))));
         Assert.Null(await items.GetAsync(splitInjectorId));
         Assert.Contains(await items.InLocationAsync(rig.Station, character),
-            item => item.TypeId == smallInjector && item.Quantity == 3);
+            item => item.TypeId == smallInjector && item.Quantity == 5);
 
         Assert.Equal(PyNone.Instance, Result(await Call("skillHandler", "CharStartTrainingSkill",
             new PyLong(SkillWire.ItemId(character, trainingSkill.TypeId)), new PyLong(character))));

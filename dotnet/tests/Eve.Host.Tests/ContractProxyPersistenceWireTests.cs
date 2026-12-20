@@ -415,7 +415,7 @@ public partial class HostServerTests
             }
             var writer = new PersistenceContractWriteModel(source, itemStore, wallets, () => nowMs,
                 contractsSchema, expiryJobs, events);
-            StartContractHost(writer);
+            StartContractHost(writer, contractSkillLevel: (_, typeId, _) => ValueTask.FromResult(typeId == 25235 ? 1 : 0));
             var front = await Handshaken(await ConnectAsync());
             var open = Open();
             await front.SendAsync(open);

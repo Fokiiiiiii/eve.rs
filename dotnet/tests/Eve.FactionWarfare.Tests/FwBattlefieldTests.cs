@@ -161,8 +161,10 @@ public sealed class FwBattlefieldTickerTests
         await TickAsync(rig, sites, rewards);
         var battlefield = Assert.Single(await OpenAsync(rig));
         sites.ActiveSystem = battlefield.SolarSystemId;
+        sites.Pilots = [new FwComplexPilot(4001, Amarr)];
         await TickAsync(rig, sites, rewards);
         battlefield = (await OpenAsync(rig)).Single(row => row.BattlefieldId == battlefield.BattlefieldId);
+        Assert.True(battlefield.InstanceId > 0);
         await rig.Service.AddVictoryPointsAsync(battlefield.SolarSystemId, FwRules.VulnerabilityPoints, rig.Now);
         Assert.Equal(CaptureOutcome.Captured, await rig.Service.CaptureAsync(battlefield.SolarSystemId, rig.Now));
 

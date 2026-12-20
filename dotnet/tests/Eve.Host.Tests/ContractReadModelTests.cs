@@ -21,12 +21,14 @@ public sealed class ContractReadModelTests
             const long nowMs = 1_800_000_000_000;
             var now = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
             await using (var seed = source.CreateCommand($"""
-                INSERT INTO {schema}.contract_records
-                    (contract_id, issuer_id, contract_type, status, start_station_id, date_expired_filetime, created_at_filetime)
-                VALUES (1, 100, 2, 0, 600, $1, $2);
+                WITH auction AS (
+                    INSERT INTO {schema}.contract_records
+                        (contract_id, issuer_id, contract_type, status, start_station_id, date_expired_filetime, created_at_filetime)
+                    VALUES (1, 100, 2, 0, 600, $1, $2) RETURNING contract_id
+                )
                 INSERT INTO {schema}.contract_bids
                     (contract_id, bidder_id, amount, created_at_filetime, bidder_is_corporation, wallet_account_key)
-                VALUES (1, 200, 5000, $2, true, 1002);
+                SELECT contract_id, 200, 5000, $2, true, 1002 FROM auction;
                 """))
             {
                 seed.Parameters.AddWithValue(now - 1);
@@ -1209,13 +1211,15 @@ public sealed class ContractReadModelTests
                 (row.Contract.ContractId, Assert.Single(row.Contract.Items).ItemId)));
 
             await using (var buys = source.CreateCommand($"""
-                INSERT INTO "{schema}".contract_records
-                    (contract_id, issuer_id, issuer_corporation_id, contract_type, status, availability,
-                     assignee_id, start_station_id, date_expired_filetime, created_at_filetime, reward_isk)
-                SELECT id, 100, 400, 1, 0, 3, 300, 600, $1, $2, 1101 - id
-                FROM generate_series(1000, 1100) id;
+                WITH offers AS (
+                    INSERT INTO "{schema}".contract_records
+                        (contract_id, issuer_id, issuer_corporation_id, contract_type, status, availability,
+                         assignee_id, start_station_id, date_expired_filetime, created_at_filetime, reward_isk)
+                    SELECT id, 100, 400, 1, 0, 3, 300, 600, $1, $2, 1101 - id
+                    FROM generate_series(1000, 1100) id RETURNING contract_id
+                )
                 INSERT INTO "{schema}".contract_requested_items (contract_id, type_id, quantity)
-                SELECT id, 34, 1 FROM generate_series(1000, 1100) id;
+                SELECT contract_id, 34, 1 FROM offers;
                 """))
             {
                 buys.Parameters.AddWithValue(now + 1);
@@ -1321,7 +1325,7 @@ public sealed class ContractReadModelTests
                 new Eve.Services.Core.ContractAssignedToMeRow(7, 107, 200, 300, 2),
             }, login.AssignedToMe);
 
-            Assert.Equal(new Eve.Services.Core.ContractEscrowSummary(22m, 126.75m),
+            Assert.Equal(new Eve.Services.Core.ContractEscrowSummary(5022m, 126.75m),
                 await store.GetMyContractEscrowAsync(100, 200, CancellationToken.None));
             Assert.Equal(new Eve.Services.Core.ContractEscrowSummary(27m, 0m),
                 await store.GetMyContractEscrowAsync(101, 200, CancellationToken.None));

@@ -960,7 +960,9 @@ public sealed partial class PersistenceContractWriteModel(
                 previousWalletKey = reader.GetInt32(3); previousForCorporation = reader.GetBoolean(4);
             }
         }
-        if (previousBidId > 0 && previousBidderId == bidderId && previousAmount == amount)
+        var sameBidder = previousBidId > 0 && previousBidderId == bidderId && previousForCorporation == bidForCorporation;
+        var sameWallet = sameBidder && (!bidForCorporation || previousWalletKey == bidderWalletKey);
+        if (sameWallet && previousAmount == amount)
             return await CommitBidReplayAsync(transaction, cancellationToken);
         var increment = Math.Max(decimal.Truncate(startingPrice * 0.1m), 1000m);
         var nextBid = previousAmount + increment;
@@ -972,19 +974,22 @@ public sealed partial class PersistenceContractWriteModel(
         var issuerOwner = isCorporationIssued ? issuerCorporationId : issuerId;
         var bidderWallet = new WalletAccount(bidderId, bidForCorporation ? bidderWalletKey : 1000);
         var settlements = new List<WalletSettlement>();
-        if (previousBidId > 0 && previousBidderId != bidderId)
+        if (previousBidId > 0 && !sameWallet)
         {
-            var previousWalletOwner = previousBidderId;
             settlements.Add(await wallets.AdjustAsync(connection, transaction,
-                new WalletAccount(previousWalletOwner, previousForCorporation ? previousWalletKey : 1000), previousAmount,
+                new WalletAccount(previousBidderId, previousForCorporation ? previousWalletKey : 1000), previousAmount,
                 bidderId, ContractAuctionBidRefundRef, "Contract auction bid refunded", nowMs,
                 $"contract:{contractId}:bid:{previousBidId}:refund", $"contract:{contractId}", cancellationToken,
                 referenceId: contractId));
+        }
+        if (previousBidId > 0)
+        {
             await using var refund = new NpgsqlCommand($"UPDATE {_schema}.contract_bids SET is_refunded = true WHERE bid_id = $1", connection, transaction);
             refund.Parameters.AddWithValue(previousBidId);
             await refund.ExecuteNonQueryAsync(cancellationToken);
         }
-        settlements.Add(await DebitSettlementAsync(connection, transaction, bidderWallet, amount, issuerOwner,
+        var debit = sameWallet ? amount - previousAmount : amount;
+        settlements.Add(await DebitSettlementAsync(connection, transaction, bidderWallet, debit, issuerOwner,
             bidForCorporation ? ContractAuctionBidCorporationRef : ContractAuctionBidRef,
             "Contract auction bid escrowed", nowMs,
             $"contract:{contractId}:bid:{Guid.NewGuid():N}", $"contract:{contractId}", cancellationToken, referenceId: contractId));
@@ -1030,7 +1035,7 @@ public sealed partial class PersistenceContractWriteModel(
             if (expiryJobs is not null)
                 await expiryJobs.ScheduleAsync(connection, transaction, contractId, auctionDeadline, cancellationToken);
         }
-        if (previousBidId > 0)
+        if (previousBidId > 0 && !sameBidder)
             await PublishNotificationAsync(connection, transaction, previousForCorporation ? 0 : previousBidderId,
                 previousForCorporation ? previousBidderId : 0, 0, "OnContractOutbid", contractId, cancellationToken);
         if (isBuyout)

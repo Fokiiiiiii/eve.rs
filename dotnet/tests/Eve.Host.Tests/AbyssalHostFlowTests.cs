@@ -1113,6 +1113,10 @@ public sealed partial class AbyssalHostFlowTests
         });
         Assert.NotNull(await containers.MoveAsync(session, single, wreck.Id, ally.CreatorShipId, null, CancellationToken.None));
         Assert.True(await containers.MoveAllAsync(session, [batch], wreck.Id, ally.CreatorShipId, CancellationToken.None));
+        var empty = (await rig.Items.InContainerAsync(wreck.Id)).Count == 0;
+        Assert.Collection(rig.Simulator.WreckChanges,
+            first => Assert.Equal((wreck.Id, false), first),
+            last => Assert.Equal((wreck.Id, empty), last));
         foreach (var id in new[] { single, batch })
         {
             var moved = (await rig.Items.GetAsync(id))!;
@@ -1621,6 +1625,7 @@ public sealed partial class AbyssalHostFlowTests
         public TaskCompletionSource? AllowSceneEnsure { get; set; }
         private static async Task<string?> AwaitSceneEnsureAsync(Task task) { await task; return null; }
         public List<SimPlaceWreck> Wrecks { get; } = [];
+        public List<(long WreckId, bool Empty)> WreckChanges { get; } = [];
         public List<SimEnsureAbyssalRewardCache> Caches { get; } = [];
         public List<SimEnsureAbyssalEnvironmentObject> EnvironmentObjects { get; } = [];
         public List<SimSpawn> Spawns { get; } = [];
@@ -1744,6 +1749,11 @@ public sealed partial class AbyssalHostFlowTests
             {
                 EnvironmentObjects.Add((SimEnsureAbyssalEnvironmentObject)args![0]!);
                 return Task.FromResult<string?>(null);
+            }
+            if (method.Name == nameof(ISimulation.ChangeWreckAsync) && args is [_, long wreckId, bool empty, ..])
+            {
+                WreckChanges.Add((wreckId, empty));
+                return Task.FromResult(new CommandReply(true, 0, null));
             }
             if (method.Name == "EnsureAbyssalLootContainerAsync")
             {

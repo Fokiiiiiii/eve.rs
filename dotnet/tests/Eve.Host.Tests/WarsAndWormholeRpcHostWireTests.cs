@@ -101,7 +101,8 @@ public partial class HostServerTests
         var history = Assert.IsType<PyObjectEx>(UnwrapWarCache(await Call(10, "GetWarsByOwnerID", new PyInt(1001))));
         var finished = Assert.IsType<PyPackedRow>(Assert.Single(history.List));
         Assert.Equal(war.Id, ReadWarNumber(finished.Values[0]));
-        Assert.IsType<PyLong>(finished.Values[4]);
+        Assert.Equal(Py.FileTimeFromUnixMs(1_700_000_000_000L),
+            System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(Assert.IsType<PyBigUnsigned>(finished.Values[4]).Bytes));
     }
 
     [Fact]

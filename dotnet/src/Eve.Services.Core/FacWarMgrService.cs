@@ -351,11 +351,13 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
         Func<int, long, long, CancellationToken, Task<EnlistOutcome>> change, long now)
     {
         var requestedFaction = Id(call, 0);
+        // Both routes require a director of the current corporation, including an alliance executor.
+        if (corporationId > 0)
+            await RequireCorporationDirectorAsync(call, corporationId);
         if (corporationId > 0 && requestedFaction > 0 &&
             await factionWarfare.StatusAsync((int)CorporationKind, corporationId, now, call.Cancellation)
                 is { } corporation && corporation.Status == expectedStatus && corporation.FactionId == requestedFaction)
         {
-            await RequireCorporationDirectorAsync(call, corporationId);
             return await FinishEnlistmentChangeAsync(call, CorporationKind, corporationId,
                 await change((int)CorporationKind, corporationId, now, call.Cancellation));
         }

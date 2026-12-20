@@ -160,6 +160,10 @@ public sealed partial class HostServerTests
             Assert.Same(PyBool.True, await CallAsync(previousBidderFront, previousBidderOpen, 10, "PlaceBid",
                 new PyInt(created.ContractId), new PyInt(11000), PyBool.False));
             Assert.Equal(new[] { ("OnContractCreated", "100") }, await ReadNotificationsAsync());
+            Assert.Equal(11000m, (await readModel.GetMyContractEscrowAsync(previousBidderId, 0, default)).IskEscrow);
+            var bidEntries = (await wallets.JournalForAccountAsync(previousBidderId, 1000))
+                .Where(entry => entry.ReferenceId == created.ContractId).OrderBy(entry => entry.Amount);
+            Assert.Equal(new[] { (63, -10000m), (63, -1000m) }, bidEntries.Select(entry => (entry.RefTypeId, entry.Amount)));
             await using (var lowerBalance = source.CreateCommand($"""
                 UPDATE {walletSchema}.balances SET isk = 1000 WHERE owner_id = {winnerId} AND account_key = 1000
                 """))

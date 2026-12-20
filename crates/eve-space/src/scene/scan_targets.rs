@@ -20,13 +20,9 @@ impl Scene {
         let Some(own) = self.pilots.get(&session).map(|pilot| pilot.ship.spec.ship_id) else {
             return vec![Out::Refused { session, command, reason: "NO_SHIP_IN_SPACE" }];
         };
-        let sessions: Vec<SessionId> = self.pilots.keys().copied().collect();
-        for other in sessions {
-            self.settle_pilot(other, now);
-        }
         let mut targets = Vec::new();
         for pilot in self.pilots.values() {
-            if pilot.ship.spec.ship_id == own || !matches!(pilot.cloak, CloakState::Uncloaked) {
+            if pilot.ship.spec.ship_id == own || !matches!(pilot.effective_cloak(), CloakState::Uncloaked) {
                 continue;
             }
             let kind = match pilot.ship.npc.as_ref().and_then(|npc| npc.drone.as_ref()).map(|link| link.kind)
@@ -61,6 +57,12 @@ impl Scene {
                 });
             }
         }
+        targets.extend(self.abyssal_traces.values().map(|trace| ScanTarget {
+            id: trace.item_id,
+            kind: KIND_DEPLOYABLE,
+            type_id: trace.type_id,
+            position: trace.position,
+        }));
         targets.sort_by_key(|target| target.id);
         vec![Out::ScanTargets { session, command, targets }]
     }
@@ -103,6 +105,44 @@ mod tests {
                 _ => None,
             })
             .expect("a scan target answer")
+    }
+
+    #[test]
+    fn a_public_trace_can_be_scanned_and_followed_until_removed() {
+        let (mut scene, _, _) = two_ships();
+        let now = NOON + 40 * SECOND;
+        let p = scene.pilots[&A].ship.position;
+        let trace = crate::link::AbyssalTrace {
+            solar_system_id: scene.solar_system_id(),
+            item_id: 98901,
+            type_id: 48964,
+            group_id: 1991,
+            category_id: 2,
+            owner_id: spec().owner_id,
+            radius: 50.0,
+            position: [p.x + 2000.0, p.y, p.z],
+            velocity: [0.0; 3],
+            direction: [1.0, 0.0, 0.0],
+            target_point: None,
+            speed_fraction: 0.0,
+            game_mode_id: 2,
+            filament_type_id: 47761,
+            difficulty_tier: 1,
+            expires_at_ms: i64::MAX,
+        };
+        let (_, out) = scene.ensure_abyssal_trace(trace.clone(), now).unwrap();
+        let slim = format!("{out:?}");
+        assert!(slim.contains("abyssFilamentTypeID") && slim.contains("gameModeID"));
+        assert!(
+            targets_for(&mut scene, A, now)
+                .iter()
+                .any(|t| t.id == trace.item_id && t.position == trace.position)
+        );
+        let follow = Command::FollowBall { target_id: trace.item_id, range: 0.0 };
+        assert!(matches!(scene.command(A, follow, now).last(), Some(Out::Accepted { .. })));
+        scene.remove_abyssal_trace(trace.item_id, now);
+        assert_eq!(scene.pilots[&A].ship.course, crate::ship::Course::Stop);
+        assert!(!targets_for(&mut scene, A, now).iter().any(|t| t.id == trace.item_id));
     }
 
     #[test]

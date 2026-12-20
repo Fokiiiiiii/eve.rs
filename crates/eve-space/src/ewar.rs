@@ -149,6 +149,7 @@ impl Base {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Incoming {
     records: Vec<Record>,
+    reported_weapons: Option<((f64, f64, f64), crate::missiles::Guidance)>,
     /// The ship's numbers without what lands on it, kept while something does.
     pub(crate) base: Option<Base>,
 }
@@ -617,12 +618,72 @@ impl Scene {
         };
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
         // a ship in warp keeps the numbers it has until it is out (what it was given is worked in then)
-        let in_warp = pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode());
+        let in_warp = pilot.flight.as_ref().is_some_and(crate::flight::Flight::is_warping);
         let spec = &mut pilot.ship.spec;
         let changes = worked.apply_to(spec, in_warp);
         let velocity = spec.max_velocity;
-        if pilot.incoming.is_empty() {
+        if pilot.incoming.is_empty() && !in_warp {
             pilot.incoming.base = None;
+        }
+        let factors = (pilot.incoming.weapon_factors(), pilot.incoming.missile_factors());
+        let previous = pilot
+            .incoming
+            .reported_weapons
+            .replace(factors)
+            .unwrap_or(((1.0, 1.0, 1.0), crate::missiles::Guidance::NONE));
+        let mut weapons = Vec::new();
+        if previous != factors {
+            for (effect, _) in pilot.modules.running_effects() {
+                let Some(turret) = &effect.turret else { continue };
+                if let (Some(missile), Some(charge)) = (&turret.missile, turret.charge) {
+                    if previous.1 == factors.1 {
+                        continue;
+                    }
+                    let key = crate::wire::tuple([
+                        id(ship_id),
+                        crate::wire::int(i64::from(charge.flag)),
+                        crate::wire::int(i64::from(charge.type_id)),
+                    ]);
+                    let old = missile.guided(previous.1);
+                    let new = missile.guided(factors.1);
+                    for (attribute, value, before) in [
+                        (37, new.max_velocity, old.max_velocity),
+                        (281, new.flight_time_ms, old.flight_time_ms),
+                        (653, new.explosion_velocity, old.explosion_velocity),
+                        (654, new.explosion_radius, old.explosion_radius),
+                    ] {
+                        if value != before {
+                            weapons.push(crate::modules::attribute_change_of(
+                                owner,
+                                key.clone(),
+                                attribute,
+                                at,
+                                real(value),
+                                real(before),
+                            ));
+                        }
+                    }
+                } else if turret.requires_gunnery && previous.0 != factors.0 {
+                    let (range, falloff, tracking) = factors.0;
+                    let (old_range, old_falloff, old_tracking) = previous.0;
+                    for (attribute, base, factor, old) in [
+                        (54, turret.optimal_range, range, old_range),
+                        (158, turret.falloff, falloff, old_falloff),
+                        (160, turret.tracking_speed, tracking, old_tracking),
+                    ] {
+                        if factor != old {
+                            weapons.push(crate::modules::attribute_change(
+                                owner,
+                                effect.module_id,
+                                attribute,
+                                at,
+                                real(base * factor),
+                                real(base * old),
+                            ));
+                        }
+                    }
+                }
+            }
         }
         let scan_resolution_changed = changes.iter().any(|(attribute, ..)| *attribute == SCAN_RESOLUTION);
         let signature_radius_changed = changes.iter().any(|(attribute, ..)| *attribute == SIGNATURE_RADIUS);
@@ -631,6 +692,13 @@ impl Scene {
         });
         let mut out: Vec<Out> =
             Self::health_told(session, owner, ship_id, at, &changes).into_iter().collect();
+        if !weapons.is_empty() {
+            out.push(Self::dogma_notify(
+                session,
+                "OnModuleAttributeChanges",
+                vec![eve_marshal::Value::List(weapons)],
+            ));
+        }
         if scan_resolution_changed || signature_radius_changed {
             self.rebase_pending_target_locks(session, scan_resolution_changed, signature_radius_changed, at);
         }

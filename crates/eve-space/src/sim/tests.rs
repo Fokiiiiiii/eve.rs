@@ -1517,6 +1517,52 @@ fn undocked() -> Sim {
 }
 
 #[test]
+fn fighter_session_routes_ability_commands_without_becoming_a_player() {
+    let mut sim = undocked();
+    let mut ship = spec();
+    ship.ship_id += 123;
+    let replies = sim
+        .handle(
+            Message::LaunchFighter {
+                request_id: 1,
+                session_id: SESSION,
+                ship: Box::new(ship),
+                graphic_id: 1,
+                cruise_fraction: 1.0,
+                squadron_size: 3,
+            },
+            NOON,
+        )
+        .unwrap();
+    let Some(Message::SpawnReply { outcome: Ok(fighter), .. }) = replies.last() else {
+        panic!("{replies:?}")
+    };
+    assert_eq!(sim.ships(), 1);
+    let reply =
+        sim.handle(Message::Command { session_id: *fighter, command: 16, args: vec![123.0] }, NOON).unwrap();
+    assert!(
+        matches!(reply.last(), Some(Message::Refused { session_id, reason, .. }) if session_id == fighter && reason == "NOT_ACTIVE"),
+        "{reply:?}"
+    );
+    let started = sim
+        .handle(Message::Activate { session_id: *fighter, effect: Box::new(afterburner(123)) }, NOON + SECOND)
+        .unwrap();
+    assert!(
+        started
+            .iter()
+            .any(|m| matches!(m, Message::Accepted { session_id, command: 17, .. } if session_id == fighter))
+    );
+    let stopped = sim
+        .handle(Message::Command { session_id: *fighter, command: 16, args: vec![123.0] }, NOON + 2 * SECOND)
+        .unwrap();
+    assert!(
+        stopped
+            .iter()
+            .any(|m| matches!(m, Message::Accepted { session_id, command: 16, .. } if session_id == fighter))
+    );
+}
+
+#[test]
 fn tournament_beacon_placement_is_idempotent_rejects_conflicts_and_removes_only_its_own_body() {
     let mut sim = sim();
     let scene = SceneKey::solar_system(SYSTEM);
@@ -3502,6 +3548,26 @@ fn a_can_is_put_ahead_of_the_pilot_changed_when_something_is_in_it_measured_and_
         sim.handle(Message::RemoveWreck { wreck_id: can, effect: 3 }, NOON + 4 * SECOND).unwrap().is_empty(),
         "nothing is told twice"
     );
+}
+
+#[test]
+fn maintenance_distance_measures_own_and_unpiloted_hulls() {
+    let mut sim = undocked();
+    let scene = sim.scenes.get_mut(&SceneKey::solar_system(SYSTEM)).unwrap();
+    let own = scene.pilots[&SESSION].ship.spec.ship_id;
+    let mut other = spec();
+    other.ship_id += 10;
+    let target = other.ship_id;
+    scene.undock(SESSION + 1, other, STATION, NOON).unwrap();
+    let here = eve_destiny::Vec3::new(100_000.0, 100_000.0, 100_000.0);
+    scene.pilots.get_mut(&SESSION).unwrap().ship.position = here;
+    scene.pilots.get_mut(&(SESSION + 1)).unwrap().ship.position =
+        eve_destiny::Vec3::new(here.x + 1000.0, here.y, here.z);
+    assert_eq!(scene.measure_ship(SESSION, own, NOON), Some(0.0));
+    let gap = 1000.0 - 2.0 * spec().radius;
+    assert_eq!(scene.measure_ship(SESSION, target, NOON), Some(gap));
+    scene.leave(SESSION + 1, crate::scene::Departure::Ejected, NOON).unwrap();
+    assert_eq!(scene.measure_ship(SESSION, target, NOON), Some(gap));
 }
 
 #[test]

@@ -63,6 +63,8 @@ fn the_ball_of_a_missile_is_the_one_the_reference_launched() {
     let launch = Vec3::new(311_989_845_645.967_2, -13_069_149_078.332_436, 156_646_302_401.887_54);
     let target = Vec3::new(311_989_849_498.786_5, -13_069_146_731.286_682, 156_646_302_657.608_52);
     let missile = MissileEntity {
+        bank: 0,
+        credit: Default::default(),
         id: MISSILE_ID_BASE,
         shooter: shooter(),
         target: 980_050_000_111,

@@ -92,16 +92,8 @@ impl Scene {
             work: DroneWorkProfile::default(),
             effect: None,
         };
-        let (session, launched) =
-            self.launch_companion(CompanionKind::Fighter, controller, spec, flight, now)?;
-        if let Some(link) = self
-            .pilots
-            .get_mut(&session)
-            .and_then(|pilot| pilot.ship.npc.as_mut())
-            .and_then(|npc| npc.drone.as_mut())
-        {
-            link.squadron = Some(Squadron { members_max: squadron_size, told_size: squadron_size });
-        }
+        let squadron = Squadron { members_max: squadron_size, told_size: squadron_size };
+        let (session, launched) = self.launch_companion(Some(squadron), controller, spec, flight, now)?;
         let mut out = self.break_tether(controller, now);
         out.extend(launched);
         Ok((session, out))
@@ -130,7 +122,11 @@ impl Scene {
             return Vec::new();
         }
         squadron.told_size = size;
-        vec![Out::FighterSize { session: controller, fighter_id, size }]
+        let stamp = self.next_stamp(now);
+        let change = crate::payload::ship_slim_item_change(stamp, &self.pilots[&session].ship);
+        let mut out = self.tell_all(session, vec![change]);
+        out.push(Out::FighterSize { session: controller, fighter_id, size });
+        out
     }
 
     /// The pilot who receives electronic warfare notices for this squadron.

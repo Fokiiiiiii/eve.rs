@@ -69,6 +69,23 @@ pub struct Turret {
     pub requires_gunnery: bool,
 }
 
+#[derive(Debug)]
+pub(crate) struct Volley {
+    pub(crate) bank: i64,
+    pub(crate) launched: i64,
+    pub(crate) source: i64,
+    pub(crate) owner: i64,
+    pub(crate) character: Option<i64>,
+    pub(crate) weapon: i32,
+    pub(crate) target: i64,
+    pub(crate) reporter: Option<SessionId>,
+    pub(crate) victim: Option<SessionId>,
+    pub(crate) applied: f64,
+    pub(crate) damage: Damage,
+    pub(crate) quality: f64,
+    pub(crate) count: u32,
+}
+
 /// The explosion of a shot that does not roll to hit (a vorton projector): the cloud's radius and velocity, and the damage reduction factor and its
 /// sensitivity, as a missile's explosion has them (`missiles::application_factor_of`).
 #[derive(Debug, Clone, Copy, PartialEq)]

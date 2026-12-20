@@ -204,7 +204,7 @@ impl Scene {
                         .modules
                         .iter()
                         .filter(|module| module.bank_master_id == master)
-                        .map(|module| module.item_id)
+                        .map(|module| (module.item_id, module.flag))
                         .collect::<Vec<_>>()
                 })
             })
@@ -213,11 +213,15 @@ impl Scene {
             return self.activate_one(session, effect, now);
         }
         let mut out = Vec::new();
-        for module_id in module_ids {
+        for (module_id, flag) in module_ids {
             let mut member = effect.clone();
             member.module_id = module_id;
+            if let Some(charge) = member.turret.as_mut().and_then(|turret| turret.charge.as_mut()) {
+                charge.flag = flag;
+            }
             out.extend(self.activate_one(session, member, now));
         }
+        self.flush_volleys(&mut out);
         out
     }
 
@@ -738,7 +742,9 @@ impl Scene {
         }
         out.extend(self.act(session, &effect, Applies::CycleStart, now));
         out.extend(self.jam_told(session, &effect, now, Jam::Start));
-        out.extend(self.fire_turret(session, &effect, now));
+        if !self.fire_cycle_weapon(session, &effect, now, &mut out) {
+            return out;
+        }
         if self.pilots.get(&session).is_some_and(|pilot| {
             pilot
                 .modules
@@ -895,12 +901,31 @@ impl Scene {
                 scene.update_effect(session, module_id, update, off)
             });
         }
-        if let Some(run) = self.running_mut(session, module_id) {
-            // A refit can change what the ship returns to even when this cycle is the last.
-            if off.is_some() {
-                run.effect.off = off;
+        let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        let modules = &pilot.ship.spec.modules;
+        let bank = modules.iter().any(|m| m.item_id == module_id && m.bank_master_id == module_id);
+        for run in &mut pilot.modules.running {
+            let member = run.effect.module_id;
+            if member != module_id
+                && (!bank || !modules.iter().any(|m| m.item_id == member && m.bank_master_id == module_id))
+            {
+                continue;
             }
-            run.pending_update = Some(update);
+            let mut numbers = update.clone();
+            for change in &mut numbers.changes {
+                if change.item_id == module_id {
+                    change.item_id = member;
+                }
+            }
+            if member != module_id
+                && let Some(turret) = &mut numbers.turret
+            {
+                turret.charge = run.effect.turret.as_ref().and_then(|current| current.charge);
+            }
+            if off.is_some() {
+                run.effect.off = off.clone();
+            }
+            run.pending_update = Some(numbers);
         }
         Vec::new()
     }
@@ -960,10 +985,38 @@ impl Scene {
     }
 
     /// A cycle has been shot: the ramp of the running effect grows by a cycle's worth.
-    pub(crate) fn spool_advance(&mut self, session: SessionId, module_id: i64, spool: Spool) {
-        if let Some(run) = self.running_mut(session, module_id) {
-            spool.advance(&mut run.spool);
+    pub(crate) fn spool_advance(
+        &mut self,
+        session: SessionId,
+        module_id: i64,
+        spool: Spool,
+        at: i64,
+    ) -> Option<Out> {
+        let owner = self.pilots.get(&session)?.ship.spec.character_id;
+        let run = self.running_mut(session, module_id)?;
+        let before = run.spool.bonus;
+        spool.advance(&mut run.spool);
+        let current = run.spool.bonus;
+        if current == before || spool.per_cycle <= 0.0 {
+            return None;
         }
+        let cycles = ((spool.max - current) / spool.per_cycle).ceil().max(0.0);
+        let remaining = (cycles * run.effect.duration_ms * (TICKS_PER_SECOND / 1000) as f64).round() as i64;
+        Some(Self::dogma_notify(
+            session,
+            "OnModuleAttributeChanges",
+            vec![Value::List(vec![
+                attribute_change(owner, module_id, 5804, at, real(current), real(before)),
+                attribute_change(
+                    owner,
+                    module_id,
+                    5818,
+                    at,
+                    filetime(at.saturating_add(remaining)),
+                    Value::None,
+                ),
+            ])],
+        ))
     }
 
     #[cfg(test)]
@@ -1326,6 +1379,7 @@ impl Scene {
                 out.extend(self.module_moment(session, at, kind));
             }
         }
+        self.flush_volleys(&mut out);
         out
     }
 

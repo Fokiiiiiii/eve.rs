@@ -86,6 +86,8 @@ pub enum Interceptor {
 pub struct MissileEntity {
     pub id: i64,
     pub shooter: Shooter,
+    bank: i64,
+    credit: crate::death::Credit,
     /// The ship it flies at.
     pub target: i64,
     /// What the missile is and does (the numbers of its charge).
@@ -241,6 +243,8 @@ impl MissileEntity {
         Self {
             id,
             shooter,
+            bank: 0,
+            credit: Default::default(),
             target: target_id,
             spec,
             raw_damage,
@@ -401,8 +405,19 @@ impl Scene {
         let (own_ship, owner) = (shooter.spec.ship_id, self.combat_owner(session));
         let (origin, radius) = (shooter.position, shooter.spec.radius);
         let mut best: Option<(f64, i64)> = None;
-        for fired_on_me in self.aggressions.iter().filter(|a| a.target_ship == own_ship) {
-            let Some(attacker) = self.session_of(fired_on_me.attacker_ship) else { continue };
+        let recent = self
+            .aggressions
+            .iter()
+            .filter(|a| a.target_ship == own_ship)
+            .filter_map(|a| self.session_of(a.attacker_ship));
+        let active = self.pilots.iter().filter_map(|(&other, pilot)| {
+            pilot
+                .modules
+                .running_effects()
+                .any(|(effect, _)| effect.target_id == own_ship && effect.offensive())
+                .then_some(other)
+        });
+        for attacker in recent.chain(active) {
             let Some(pilot) = self.pilots.get(&attacker) else { continue };
             let target = &pilot.ship.spec;
             if attacker == session
@@ -432,28 +447,47 @@ impl Scene {
 
     /// A launcher fires: the missile is made, put in the scene and shown to those who can see it (`AddBalls2` and `LaunchMissile` in one update). The target is aggressed by the
     /// launch. A target the missile cannot get to before its time is up is still shot at (the pilot sees the missile stall and fall away).
+    pub(crate) fn fire_cycle_weapon(
+        &mut self,
+        session: SessionId,
+        effect: &Effect,
+        at: i64,
+        out: &mut Vec<Out>,
+    ) -> bool {
+        if effect.turret.as_ref().is_some_and(|t| t.missile.is_some()) {
+            let Some(launch) = self.try_launch_missile(session, effect, at) else { return false };
+            out.extend(launch);
+        } else {
+            out.extend(self.fire_turret(session, effect, at));
+        }
+        true
+    }
+
     pub(crate) fn launch_missile(&mut self, session: SessionId, effect: &Effect, at: i64) -> Vec<Out> {
-        let Some(turret) = effect.turret.as_ref() else { return Vec::new() };
-        // a launcher that a guidance disruptor holds fires missiles that are slower, shorter-lived and wider-burst
-        let Some(spec) =
-            turret.missile.as_ref().map(|spec| spec.guided(self.pilots[&session].incoming.missile_factors()))
-        else {
-            return Vec::new();
-        };
+        self.try_launch_missile(session, effect, at).unwrap_or_default()
+    }
+
+    fn try_launch_missile(&mut self, session: SessionId, effect: &Effect, at: i64) -> Option<Vec<Out>> {
+        let turret = effect.turret.as_ref()?;
+        let spec = turret.missile.as_ref()?.guided(self.pilots.get(&session)?.incoming.missile_factors());
 
         let target_id = if effect.target_id == AUTO_TARGET_ID {
             let flight_range = spec.max_velocity * spec.flight_time_ms / 1000.0;
-            let Some(hostile) = self.nearest_hostile(session, flight_range, at) else { return Vec::new() };
-            hostile
+            let range = self
+                .profiles
+                .fof_ranges
+                .get(&spec.charge_type_id)
+                .map_or(flight_range, |limit| flight_range.min(*limit));
+            self.nearest_hostile(session, range, at)?
         } else {
             effect.target_id
         };
         if !self.target_in_scene(target_id) {
-            return Vec::new();
+            return None;
         }
         let (Some(attacker), Some(target)) = (self.kinematics_of(session), self.target_kinematics(target_id))
         else {
-            return Vec::new();
+            return None;
         };
         let owner = self.combat_owner(session);
         let (ship_id, corporation_id, alliance_id) = {
@@ -498,6 +532,8 @@ impl Scene {
             &target,
             at,
         );
+        missile.bank = self.weapon_bank(session, effect.module_id);
+        missile.credit = self.credit_of(Some(session));
         let watchers = self.missile_audience(missile.launch_position);
         missile.watchers = watchers.iter().copied().collect();
         let stamp = self.next_stamp(at);
@@ -516,7 +552,7 @@ impl Scene {
         );
         self.missiles.insert(missile_id, missile);
         out.push(registration);
-        out
+        Some(out)
     }
 
     /// Move missiles in launch order. A hit deals damage; an expired missile or one that lost its target is removed.
@@ -533,6 +569,7 @@ impl Scene {
                 self.missiles.insert(missile_id, missile);
             }
         }
+        self.flush_volleys(&mut out);
         out
     }
 
@@ -592,6 +629,24 @@ impl Scene {
                 .is_some_and(|pilot| pilot.ship.spec.ship_id == shooter.ship_id)
                 || self.controlled_structure_id(shooter.session) == Some(shooter.ship_id);
             if let Some(taken) = taken.filter(|_| player && same_ship) {
+                if missile.bank > 0 {
+                    self.record_volley(crate::weapons::Volley {
+                        bank: missile.bank,
+                        launched: missile.launched_at,
+                        source: shooter.ship_id,
+                        owner: shooter.owner_id,
+                        character: Some(missile.credit.character_id),
+                        weapon: shooter.weapon_type_id,
+                        target: missile.target,
+                        reporter: Some(shooter.session),
+                        victim: None,
+                        applied: taken,
+                        damage: applied,
+                        quality: if applied.iter().sum::<f64>() > 0.0 { 0.75 } else { 0.0 },
+                        count: 1,
+                    });
+                    return out;
+                }
                 out.push(Out::Notify {
                     session: shooter.session,
                     name: "OnDamageMessage",
@@ -605,6 +660,8 @@ impl Scene {
                         applied,
                         if applied.iter().sum::<f64>() > 0.0 { 3 } else { 0 },
                         shooter.owner_id,
+                        false,
+                        Some(missile.credit.character_id),
                     )]
                     .into(),
                 });
@@ -621,6 +678,9 @@ impl Scene {
         // a breacher pod's hit starts its damage over time on the ship it reached (`dot_weapons`)
         if let Some(dot) = missile.spec.dot {
             out.extend(self.apply_dot(missile.target, dot, missile.shooter.clone(), at));
+            if applied.iter().all(|amount| *amount == 0.0) {
+                return out;
+            }
         }
         let taken = hit.map_or(0.0, |hit| hit.taken.shield + hit.taken.armor + hit.taken.structure);
         let destroyed = hit.is_some_and(|hit| hit.destroyed);
@@ -630,29 +690,59 @@ impl Scene {
             .pilots
             .get(&missile.shooter.session)
             .is_some_and(|pilot| pilot.ship.spec.ship_id == missile.shooter.ship_id)
-            .then_some(missile.shooter.session);
-        for (who, mine) in [(attacker, true), (Some(target_session), false)] {
-            if let Some(who) = who.filter(|who| !is_npc_session(*who)) {
-                out.push(Out::Notify {
-                    session: who,
-                    name: "OnDamageMessage",
-                    id_type: "clientID",
-                    args: vec![crate::weapons::quality_message(
-                        mine,
-                        missile.shooter.ship_id,
-                        missile.target,
-                        missile.shooter.weapon_type_id,
-                        taken,
-                        applied,
-                        tier,
-                        missile.shooter.owner_id,
-                    )]
-                    .into(),
-                });
+            .then_some(missile.shooter.session)
+            .or_else(|| {
+                self.controller_of_structure(missile.shooter.ship_id)
+                    .filter(|controller| *controller == missile.shooter.session)
+            });
+        let character = (!is_npc_session(missile.shooter.session)).then_some(missile.credit.character_id);
+        if missile.bank > 0 {
+            self.record_volley(crate::weapons::Volley {
+                bank: missile.bank,
+                launched: missile.launched_at,
+                source: missile.shooter.ship_id,
+                owner: missile.shooter.owner_id,
+                character,
+                weapon: missile.shooter.weapon_type_id,
+                target: missile.target,
+                reporter: attacker,
+                victim: Some(target_session),
+                applied: taken,
+                damage: applied,
+                quality: if tier == 0 { 0.0 } else { 0.75 },
+                count: 1,
+            });
+        } else {
+            for (who, mine) in [(attacker, true), (Some(target_session), false)] {
+                if let Some(who) = who.filter(|who| !is_npc_session(*who)) {
+                    out.push(Out::Notify {
+                        session: who,
+                        name: "OnDamageMessage",
+                        id_type: "clientID",
+                        args: vec![crate::weapons::quality_message(
+                            mine,
+                            missile.shooter.ship_id,
+                            missile.target,
+                            missile.shooter.weapon_type_id,
+                            taken,
+                            applied,
+                            tier,
+                            missile.shooter.owner_id,
+                            false,
+                            character,
+                        )]
+                        .into(),
+                    });
+                }
             }
         }
         if destroyed {
-            out.extend(self.destroy(target_session, attacker, at));
+            out.extend(self.destroy_credited(
+                target_session,
+                missile.credit.clone(),
+                Some(missile.shooter.ship_id),
+                at,
+            ));
         }
         out
     }

@@ -1471,6 +1471,15 @@ fn a_visible_asteroid_is_a_warp_target_at_the_entity_stop_distance() {
         );
     }
 
+    for command in
+        [Command::FollowBall { target_id: 42, range: 0.0 }, Command::Orbit { target_id: 42, distance: 100.0 }]
+    {
+        assert!(matches!(scene.command(SESSION, command, NOON).last(), Some(Out::Accepted { .. })));
+    }
+    assert!(matches!(scene.command(SESSION, Command::PositionOf { target_id: 42 }, NOON).last(),
+        Some(Out::Position { radius: Some(r), .. }) if *r == radius));
+    scene.remove_asteroid(42, true, NOON);
+    assert_eq!(scene.pilots[&SESSION].ship.course, Course::Stop);
     let warp = scene.command(SESSION, Command::WarpTo { target_id: 41, range: 0.0 }, NOON);
     assert!(matches!(warp.last(), Some(Out::Accepted { command: 8, .. })), "{warp:?}");
     assert!(matches!(
@@ -2131,6 +2140,15 @@ fn a_dock_request_from_out_of_range_is_accepted_on_arrival_without_a_second_comm
     let started = scene.command(SESSION, Command::Dock { station_id: STATION }, NOON);
     assert_eq!(started.last(), Some(&Out::Approaching { session: SESSION, command: 4, distance: 50_000.0 }));
 
+    for command in [
+        Command::DirectionalScan,
+        Command::ScanTargets,
+        Command::PositionOf { target_id: STATION },
+        Command::Orbit { target_id: -1, distance: 100.0 },
+    ] {
+        scene.command(SESSION, command, NOON + seconds(1));
+        assert!(scene.pilots[&SESSION].docking_approach.is_some(), "{command:?}");
+    }
     let arrived_at = NOON + seconds(400);
     let arrived = scene.poll(arrived_at);
     let ship = scene.ship(SESSION, arrived_at).unwrap();
@@ -2165,6 +2183,18 @@ fn a_dock_request_from_out_of_range_is_accepted_on_arrival_without_a_second_comm
         completed.iter().any(|out| matches!(out, Out::Docked { session: SESSION, station_id: STATION, .. }))
     );
     assert!(scene.ship(SESSION, arrived_at + seconds(4)).is_none());
+}
+
+#[test]
+fn a_ship_stops_when_its_orbit_target_cloaks() {
+    let mut scene = scene();
+    let other = add_other_ship(&mut scene);
+    let command = Command::Orbit { target_id: spec().ship_id + 1, distance: 500.0 };
+    assert!(matches!(scene.command(SESSION, command, NOON).last(), Some(Out::Accepted { .. })));
+    scene.pilots.get_mut(&other).unwrap().cloak = crate::visibility::CloakState::Cloaked;
+    scene.poll(NOON + seconds(1));
+    assert_eq!(scene.pilots[&SESSION].ship.course, Course::Stop);
+    assert!(matches!(scene.command(SESSION, command, NOON + seconds(1)).last(), Some(Out::Refused { .. })));
 }
 
 #[test]
@@ -2311,6 +2341,17 @@ fn a_switched_stance_is_shown_in_the_slim_item_with_the_stance_the_ship_moved_fr
     assert_eq!((stance.old_stance, stance.stance), (1, 3));
     let same = scene.ship(SESSION, NOON).unwrap().spec.clone();
     assert!(scene.respec(SESSION, same, NOON).is_empty(), "nothing changed");
+}
+
+#[test]
+fn faction_refresh_updates_the_slim_only_on_change() {
+    let mut scene = scene();
+    let mut changed = spec();
+    changed.war_faction_id = 500001;
+    let out = scene.respec(SESSION, changed.clone(), NOON);
+    assert_eq!(action_names(&out[0]), ["OnSlimItemChange"]);
+    assert!(format!("{out:?}").contains("500001"));
+    assert!(scene.respec(SESSION, changed, NOON).is_empty());
 }
 
 #[test]
@@ -2500,6 +2541,39 @@ fn arrivals_of_a_warp(scene: &mut Scene, target: i64, from: i64) -> (Vec<Out>, i
         }
     }
     (arrived, t)
+}
+
+#[test]
+fn resync_preserves_the_bookmark_and_the_announced_warp_through_drop() {
+    let mut scene = scene_with_belts();
+    let point = Vec3::new(123.0, 456.0, 789.0);
+    scene.command(SESSION, Command::ApproachBookmark { target_id: None, point: Some(point) }, NOON);
+    assert_eq!(scene.pilots[&SESSION].ship.ball().target_point, Some(point));
+    scene.command(SESSION, Command::WarpTo { target_id: BELT_B, range: 0.0 }, NOON);
+    let factor = scene.pilots[&SESSION].ship.ball().warp_state.unwrap().warp_speed;
+    let mut changed = spec();
+    changed.warp_speed_au *= 2.0;
+    scene.respec(SESSION, changed, NOON);
+    let mut active = false;
+    for i in 1..600 {
+        let now = NOON + seconds(i);
+        let out = scene.poll(now);
+        if out.iter().any(|o| matches!(o, Out::WarpExited { .. })) {
+            assert!(active);
+            assert!(out.iter().any(|o| matches!(o, Out::Arrived { belt_id: BELT_B, .. })));
+            scene.command(SESSION, Command::Stop, now);
+            assert!(!scene.poll(now + seconds(60)).iter().any(|o| matches!(o, Out::Arrived { .. })));
+            return;
+        }
+        let ship = &scene.pilots[&SESSION].ship;
+        if matches!(ship.course, Course::Warp { active: true, .. }) {
+            let warp = ship.ball().warp_state.unwrap();
+            assert_eq!(warp.warp_speed, factor);
+            assert!((stamp_at(NOON) as f64..=stamp_at(now) as f64).contains(&warp.effect_stamp));
+            active = true;
+        }
+    }
+    panic!("warp never exited");
 }
 
 #[test]
@@ -3442,6 +3516,7 @@ fn a_cyno_jump_leaves_when_its_spool_is_over_and_appears_within_the_field_spawn_
     assert!(scene.due_jumps(NOON + seconds(299)).0.is_empty(), "the drive is still spooling");
     let (travellers, _) = scene.due_jumps(NOON + seconds(301));
     let traveller = travellers.into_iter().next().expect("the ship leaves when the spool is over");
+    assert_eq!(traveller.command, 26);
     assert_eq!(
         (traveller.to_system, traveller.to_field, traveller.to_gate),
         (destination, Some(CYNO_FIELD), 0)
@@ -3793,13 +3868,13 @@ fn a_bridge_takes_only_the_ships_within_the_range_it_was_opened_with() {
     let mut scene = scene_by_a_gate();
     let passenger = add_other_ship(&mut scene);
     let destination = other_scene().solar_system_id();
-    let bridger_at = scene.pilots[&SESSION].ship.position;
+    let bridger_at = Vec3::new(50_000.0, 50_000.0, 50_000.0);
     scene.command(SESSION, open_bridge(CYNO_FIELD, destination, 60_000.0, 0.0), NOON);
-    // a bridge of 2 500 metres: a passenger 500 metres away passes
+    // Move the bridge after opening. Only the gap between the current hulls is in range.
+    scene.pilots.get_mut(&SESSION).unwrap().ship.position = bridger_at;
     scene.pilots.get_mut(&passenger).unwrap().ship.position =
-        Vec3::new(bridger_at.x + 500.0, bridger_at.y, bridger_at.z);
-    let told =
-        scene.command(passenger, bridge_jump(spec().ship_id, CYNO_FIELD, destination), NOON + seconds(1));
+        Vec3::new(bridger_at.x + 2_501.0, bridger_at.y, bridger_at.z);
+    let told = scene.command(passenger, bridge_jump(spec().ship_id, CYNO_FIELD, destination), NOON);
     assert!(told.iter().any(|o| matches!(o, Out::Jumping { .. })), "{told:?}");
 }
 
@@ -4014,6 +4089,28 @@ fn ansiblex_slim_identifies_the_next_system_on_placement_and_refresh() {
         crate::slim::body_entries(&scene.system, &scene.system.bodies[index])
             .contains(&("targetSolarsystemID", eve_marshal::Value::None))
     );
+}
+
+#[test]
+fn structure_repair_restores_disabled_layers_only_on_completion() {
+    let mut scene = scene();
+    let mut placement = structure_placement(&scene, NOON);
+    placement.status.state = 102;
+    let mut status = placement.status.clone();
+    scene.place_structure(placement, NOON);
+    let initial = scene.structure_health[&STRUCTURE].state_at(NOON);
+    assert_eq!((initial.shield, initial.armor, initial.structure), (0.0, 0.0, 1.0));
+    status.state = 110;
+    scene.set_structure_state(STRUCTURE, status.clone(), NOON);
+    assert_eq!(scene.structure_health[&STRUCTURE].state_at(NOON).shield, 1.0);
+    scene.damage_structure(STRUCTURE, [150.0, 0.0, 0.0, 0.0], NOON);
+    status.repairing = Some(true);
+    scene.set_structure_state(STRUCTURE, status.clone(), NOON);
+    assert!(scene.structure_health[&STRUCTURE].state_at(NOON).shield < 1.0);
+    status.timer = None;
+    status.repairing = None;
+    scene.set_structure_state(STRUCTURE, status, NOON);
+    assert_eq!(scene.structure_health[&STRUCTURE].state_at(NOON).shield, 1.0);
 }
 
 #[test]

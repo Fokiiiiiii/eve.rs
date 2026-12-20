@@ -219,7 +219,9 @@ impl Scene {
             return out;
         }
         // a turret shoots, spends its round and then is told to have begun another cycle (the recording of the reference's gun); one that is out of rounds stops
-        out.extend(self.fire_turret(session, &next.effect, at));
+        if !self.fire_cycle_weapon(session, &next.effect, at, &mut out) {
+            return out;
+        }
         if self.pilots.get(&session).is_some_and(|pilot| {
             pilot.modules.running.iter().any(|run| {
                 run.effect.module_id == next.effect.module_id && run.pending_structure_damage.is_some()
@@ -620,6 +622,9 @@ impl Scene {
         };
         run.pending_work = Some(pending);
         let target_id = run.effect.target_id;
+        if matches!(work, Action::Mining { .. }) {
+            pilot.modules.pending_mining.insert((module_id, target_id, pending.cycle_id));
+        }
         self.work_cycle_out(session, module_id, target_id, work, pending).into_iter().collect()
     }
 
@@ -1224,6 +1229,7 @@ impl Scene {
     ) -> Vec<Out> {
         let ModuleWorkAnswer { target_id, cycle_id, accepted, reason, depleted } = answer;
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        pilot.modules.pending_mining.remove(&(module_id, target_id, cycle_id));
         // a start parked for its fuel: accepted, it starts; refused, it is refused with the host's reason
         if let Some(position) = pilot.modules.pending_starts.iter().position(|start| {
             start.effect.module_id == module_id
@@ -1288,15 +1294,8 @@ impl Scene {
         stock: (i64, i64),
         now: i64,
     ) -> Vec<Out> {
-        let parked = self.pilots.get(&session).is_some_and(|pilot| {
-            pilot.modules.running.iter().any(|run| {
-                run.effect.module_id == module_id
-                    && run.effect.target_id == target_id
-                    && matches!(run.effect.action, Some(Action::Mining { .. }))
-                    && run.pending_work.is_some_and(|pending| pending.cycle_id == cycle_id && !pending.fuel)
-            })
-        });
-        if !parked {
+        let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        if !pilot.modules.pending_mining.remove(&(module_id, target_id, cycle_id)) {
             return Vec::new();
         }
         self.apply_mining_stock(target_id, stock.0, stock.1, Some(session), now)

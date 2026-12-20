@@ -44,7 +44,7 @@ pub enum Milestone {
     /// The ship is about to drop out (two seconds before it does): the client is told the ball is massless again.
     Dropout { at: i64 },
     /// The ship has left warp; it is coasting, and the client can issue a new movement order.
-    Dropped { at: i64 },
+    Dropped { at: i64, position: Vec3 },
     /// Alignment was cancelled before the ship could enter warp.
     Disrupted { at: i64, position: Vec3, velocity: Vec3 },
     /// The ship has slowed to a stop.
@@ -111,7 +111,11 @@ impl Flight {
             self.raw_destination.z - toward.z * self.stop_distance,
         );
         let total = length(sub(target_point, ship.position));
-        let profile = Profile::new(total, ship.spec.warp_speed_au, ship.spec.max_velocity);
+        let speed = match ship.course {
+            Course::Warp { factor, active: false, .. } => factor as f64 / 1000.0,
+            _ => ship.spec.warp_speed_au,
+        };
+        let profile = Profile::new(total, speed, ship.spec.max_velocity);
         let direction = motion::unit(sub(target_point, ship.position)).unwrap_or(toward);
         ship.course = Course::Warp {
             raw_destination: self.raw_destination,
@@ -120,6 +124,7 @@ impl Flight {
             total_distance: total,
             factor: profile.factor,
             active: true,
+            started_at: now,
         };
         self.phase = Phase::Warping {
             started_at: now,
@@ -251,7 +256,7 @@ impl Flight {
                         ship.position = self.raw_destination;
                         ship.velocity = Vec3::ZERO;
                         ship.direction = *direction;
-                        milestones.push(Milestone::Dropped { at: at_dropout });
+                        milestones.push(Milestone::Dropped { at: at_dropout, position: ship.position });
                         milestones.push(Milestone::Rest {
                             at: at_dropout,
                             position: ship.position,
@@ -271,7 +276,7 @@ impl Flight {
                         direction.z * there.speed,
                     );
                     ship.direction = *direction;
-                    milestones.push(Milestone::Dropped { at: at_dropout });
+                    milestones.push(Milestone::Dropped { at: at_dropout, position });
                     self.phase = Phase::Coasting { since: at_dropout, position, velocity };
                     at = at_dropout;
                 }

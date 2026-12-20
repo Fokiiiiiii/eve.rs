@@ -109,6 +109,7 @@ impl Scene {
         if self.asteroids.remove(&asteroid_id).is_none() {
             return Vec::new();
         }
+        let mut out = self.stop_tracking_item(asteroid_id, now);
         if depleted {
             self.depleted_asteroids.insert(asteroid_id);
         }
@@ -122,7 +123,7 @@ impl Scene {
             self.set_sees_asteroid(viewer, asteroid_id, false);
         }
         if watchers.is_empty() {
-            return Vec::new();
+            return out;
         }
         let stamp = self.next_stamp(now);
         let actions = if depleted {
@@ -130,7 +131,8 @@ impl Scene {
         } else {
             vec![payload::remove_ships(stamp, [asteroid_id])]
         };
-        watchers.into_iter().map(|watcher| Self::update(watcher, actions.clone())).collect()
+        out.extend(watchers.into_iter().map(|watcher| Self::update(watcher, actions.clone())));
+        out
     }
 
     pub fn has_asteroid(&self, asteroid_id: i64) -> bool {

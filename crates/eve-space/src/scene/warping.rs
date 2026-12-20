@@ -171,6 +171,7 @@ impl Scene {
             total_distance: total,
             factor: profile.factor,
             active: false,
+            started_at: 0,
         };
         pilot.ship.speed_fraction = 1.0;
         pilot.ship.direction = toward;

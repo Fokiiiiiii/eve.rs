@@ -877,6 +877,7 @@ impl Pilot {
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingJump {
+    command: u8,
     gate_id: i64,
     destination_system: i32,
     destination_gate: i64,
@@ -890,6 +891,7 @@ pub(crate) struct PendingJump {
 /// A ship whose jump is due: it has left the scene it was in and is to appear at the gate it leads to.
 #[derive(Debug, Clone)]
 pub struct Traveller {
+    pub(crate) command: u8,
     pub session: SessionId,
     pub from_system: i32,
     pub from_gate: i64,
@@ -980,6 +982,7 @@ pub struct Scene {
     pub(crate) pending_criminal_flag_activations: Vec<(i64, i64)>,
     /// The missiles that are on their way to a ship, by id: entities of their own, apart from the ships (`crate::missile_entity`).
     pub(crate) missiles: BTreeMap<i64, crate::missile_entity::MissileEntity>,
+    pub(crate) volleys: Vec<crate::weapons::Volley>,
     /// How many missiles have been fired in this scene (their ids are numbered from it).
     pub(crate) missile_sequence: u64,
     /// The damage-over-time applications (breacher pods) on each ship, by ship id (`dot_weapons`).
@@ -989,7 +992,6 @@ pub struct Scene {
     pub(crate) deployables: BTreeMap<i64, crate::deployable::Deployable>,
     /// The structures' bombs and the authorization each blast waits on (keyed by the bomb's deployable id).
     pub(crate) bomb_impacts: BTreeMap<i64, crate::deployable::BombImpact>,
-    pub(crate) deployable_sequence: u64,
     /// The drones of the scene, by the session each is known by (they are NPC-session pilots tied to the ship that controls them, `crate::drones`).
     pub(crate) drones: BTreeMap<SessionId, crate::drones::DroneAi>,
     /// Who attacked each controller lately (ship id and when), for the idle drones that take up a fight by themselves (`crate::drones`).
@@ -1015,6 +1017,7 @@ pub struct Scene {
     pub(crate) wreck_catalog: Option<Arc<crate::wreck_types::WreckCatalog>>,
     /// SDE capital-size by type ID for live transport-field participants.
     pub(crate) field_capital_size_by_type: Option<Arc<HashMap<i32, bool>>>,
+    pub(crate) profiles: Arc<crate::world::SimulationProfiles>,
     /// The sessions whose ship was destroyed and have no other yet (the host gives them a capsule with `respawn`): what they had bound and seen.
     pub(crate) widowed: BTreeMap<SessionId, Widow>,
     /// Unpiloted ships stay in the scene under synthetic sessions until someone boards or destroys them.
@@ -1103,12 +1106,12 @@ impl Scene {
             pending_empire_sentry_offenses: Vec::new(),
             pending_criminal_flag_activations: Vec::new(),
             missiles: BTreeMap::new(),
+            volleys: Vec::new(),
             missile_sequence: 0,
             dots: BTreeMap::new(),
             dot_sequence: 0,
             deployables: BTreeMap::new(),
             bomb_impacts: BTreeMap::new(),
-            deployable_sequence: 0,
             drones: BTreeMap::new(),
             drone_threats: BTreeMap::new(),
             empire_sentries_populated: false,
@@ -1146,6 +1149,7 @@ impl Scene {
             pochven: Default::default(),
             wreck_catalog: None,
             field_capital_size_by_type: None,
+            profiles: Default::default(),
         }
     }
 
@@ -1319,7 +1323,7 @@ impl Scene {
             && self.structure_modules.is_empty()
             && self.control_lease_generations.is_empty()
             && !self.deployables.values().any(|deployable| {
-                matches!(deployable.role, crate::deployable::Role::ForceField { .. } | crate::deployable::Role::ControlTower { .. })
+                matches!(deployable.role, crate::deployable::Role::CynoBeacon { .. } | crate::deployable::Role::CynoField | crate::deployable::Role::ForceField { .. } | crate::deployable::Role::ControlTower { .. })
             })
     }
 
@@ -1393,7 +1397,16 @@ impl Scene {
                 out.extend(self.tell_all(session, massless(stamp + 2)));
                 out
             }
-            Milestone::Dropped { .. } => vec![Out::WarpExited { session }],
+            Milestone::Dropped { at, position } => {
+                let mut out = vec![Out::WarpExited { session }];
+                if !crate::npc::is_npc_session(session)
+                    && let Some((belt_id, position)) = self.belt_arrived_at(session, position)
+                {
+                    out.push(Out::Arrived { session, belt_id, position });
+                }
+                out.extend(self.retune(session, at));
+                out
+            }
             Milestone::Disrupted { at, position, velocity } | Milestone::Rest { at, position, velocity } => {
                 let stamp = self.next_stamp(at);
                 let actions = vec![
@@ -1413,10 +1426,6 @@ impl Scene {
                 let mut out = self.tell_all(session, actions);
                 if matches!(milestone, Milestone::Disrupted { .. }) {
                     out.push(Out::WarpExited { session });
-                } else if !crate::npc::is_npc_session(session)
-                    && let Some((belt_id, position)) = self.belt_arrived_at(session, position)
-                {
-                    out.push(Out::Arrived { session, belt_id, position });
                 }
                 out
             }

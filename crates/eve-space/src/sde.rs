@@ -104,6 +104,15 @@ impl Sde {
         &self,
         table: &str,
         needle: Option<&str>,
+        f: impl FnMut(i64, &Value),
+    ) -> Result<(), SdeError> {
+        self.scan_matching(table, |line| needle.is_none_or(|n| line.contains(n)), f)
+    }
+
+    pub(crate) fn scan_matching(
+        &self,
+        table: &str,
+        matches: impl Fn(&str) -> bool,
         mut f: impl FnMut(i64, &Value),
     ) -> Result<(), SdeError> {
         let path = self.table_path(table);
@@ -112,7 +121,7 @@ impl Sde {
         for (index, line) in BufReader::new(file).lines().enumerate() {
             let line_number = index as u64 + 1;
             let line = line.map_err(|e| SdeError::Read(JsonlError::Io(e)))?;
-            if line.trim().is_empty() || needle.is_some_and(|n| !line.contains(n)) {
+            if line.trim().is_empty() || !matches(&line) {
                 continue;
             }
             let record: Value = serde_json::from_str(&line)

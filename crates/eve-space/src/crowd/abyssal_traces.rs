@@ -97,11 +97,12 @@ impl Scene {
         for viewer in viewers {
             self.set_sees_abyssal_trace(viewer, item_id, false);
         }
-        if watchers.is_empty() {
-            return (false, Vec::new());
+        let mut out = self.stop_tracking_item(item_id, now);
+        if !watchers.is_empty() {
+            let removal = payload::remove_ships(self.next_stamp(now), [item_id]);
+            out.extend(watchers.into_iter().map(|watcher| Self::update(watcher, vec![removal.clone()])));
         }
-        let removal = payload::remove_ships(self.next_stamp(now), [item_id]);
-        (false, watchers.into_iter().map(|watcher| Self::update(watcher, vec![removal.clone()])).collect())
+        (false, out)
     }
 
     /// Reconciles traces with each bound ballpark as ships move into or out of their visible grid.

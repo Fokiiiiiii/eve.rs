@@ -6,8 +6,7 @@
 //! * a skirmish every [`SKIRMISH_INTERVAL_SECONDS`]: two groups of two hulls, of two of the four factions, 40 km apart, which attack each other;
 //! * caps: at most [`MAX_POCHVEN_NPCS`] Pochven NPCs in a scene; a skirmish waits until it fits.
 //!
-//! The shot of a turret is the SDE's damage times the hull's damage multiplier, once every [`SHOT_CYCLE_MS`]: the SDE gives no cycle for these types, so the
-//! cycle is the rule of this module.
+//! Turret cycle and signature resolution come from typeDogma when the world is loaded.
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -711,7 +710,9 @@ impl Scene {
         let at = at.into();
         let ship_id = 980_100_000_000 + self.npc_sequence as i64;
         let place = NpcPlace::at_rest(Vec3::new(at.0, at.1, at.2));
-        let mut identity = npc_identity(ship_id, npc_type, aggression, SHOT_CYCLE_MS, 40.0);
+        let (cycle, resolution) =
+            self.profiles.turrets.get(&npc_type.type_id).copied().unwrap_or((SHOT_CYCLE_MS, 40.0));
+        let mut identity = npc_identity(ship_id, npc_type, aggression, cycle, resolution);
         if matches!(behavior, SENTRY_TRIGLAVIAN | CAMP) {
             // A neutral pilot has 0.00 standing to the Triglavians and is hostile at that inclusive boundary.
             // The shared behavior task uses a strict comparison, so move its integer threshold just above zero.

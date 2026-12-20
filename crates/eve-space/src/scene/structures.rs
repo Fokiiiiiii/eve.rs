@@ -202,6 +202,11 @@ impl Scene {
                 .map(|session| Self::update(session, vec![change.clone()]))
                 .collect();
         }
+        let mut health =
+            StructureHealth::new(placement.vitals, placement.shield_recharge_ms, placement.limits, now);
+        if placement.planet_id == 0 && placement.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID {
+            health.set_layer(placement.status.state, now);
+        }
         let [x, y, z] = placement.position;
         let body = Body {
             id: placement.structure_id,
@@ -228,15 +233,14 @@ impl Scene {
         let system = Arc::make_mut(&mut self.system);
         system.bodies.push(body);
         let index = system.bodies.len() - 1;
-        let added = match payload::add_structure(stamp, system, index, now) {
+        let added = match payload::add_structure_with_health(stamp, system, index, now, health.state_at(now))
+        {
             Ok(added) => added,
             Err(_) => {
                 system.bodies.pop();
                 return Vec::new();
             }
         };
-        let health =
-            StructureHealth::new(placement.vitals, placement.shield_recharge_ms, placement.limits, now);
         self.structure_health.insert(placement.structure_id, health);
         self.structure_audience()
             .into_iter()
@@ -276,16 +280,34 @@ impl Scene {
         {
             return Vec::new();
         }
+        let body = &self.system.bodies[index];
+        let mut restored = false;
+        if let Detail::Structure { status: previous, .. } = &body.detail
+            && body.category_id == STRUCTURE_CATEGORY
+            && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
+            && (previous.state != status.state
+                || (status.state == 110 && previous.timer.is_some() && status.timer.is_none()))
+            && let Some(health) = self.structure_health.get_mut(&structure_id)
+        {
+            let before = health.state_at(at);
+            health.set_layer(status.state, at);
+            restored = before != health.state_at(at);
+        }
         let stamp = self.next_stamp(at);
         let system = Arc::make_mut(&mut self.system);
         if let Detail::Structure { status: current, .. } = &mut system.bodies[index].detail {
             *current = status;
         }
         let change = payload::structure_slim_change(stamp, system, index);
-        self.structure_audience()
+        let mut out: Vec<_> = self
+            .structure_audience()
             .into_iter()
             .map(|session| Self::update(session, vec![change.clone()]))
-            .collect()
+            .collect();
+        if restored && let Some(subject) = self.subject(structure_id, at) {
+            out.extend(self.announce_damage_state(&subject, at));
+        }
+        out
     }
 
     /// The host refreshes the fitted module tuples and refinery target moon on the slim item.

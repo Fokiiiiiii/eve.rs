@@ -58,6 +58,23 @@ impl StructureHealth {
         }
     }
 
+    pub(crate) fn set_layer(&mut self, state: i32, now: i64) {
+        let mut condition = Condition::FULL;
+        match state {
+            2 | 101 | 102 | 113..=116 => {
+                condition.shield_charge = 0.0;
+                condition.armor_damage = 1.0;
+            }
+            111 | 112 => condition.shield_charge = 0.0,
+            110 => {}
+            _ => return,
+        }
+        self.health.condition = condition;
+        self.health.at = now;
+        self.health.recharge_s =
+            if condition.shield_charge == 0.0 { 0.0 } else { self.health.tau_ms * 0.005 };
+    }
+
     /// What the client is told of the structure's health (as for a ship).
     pub fn state_at(&self, now: i64) -> DamageState {
         self.health.state_at(now)

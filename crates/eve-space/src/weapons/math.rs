@@ -159,7 +159,12 @@ pub fn hit_quality_tier(shot: &Shot) -> u8 {
     if !shot.hit {
         return 0;
     }
-    match shot.quality {
+    quality_tier(shot.quality)
+}
+
+pub(super) fn quality_tier(quality: f64) -> u8 {
+    match quality {
+        q if q <= 0.0 => 0,
         q if q >= 3.0 => 6,
         q if q >= 1.25 => 5,
         q if q >= 1.0 => 4,
@@ -189,6 +194,8 @@ pub fn damage_message(
         shot.damage,
         hit_quality_tier(shot),
         owner_id,
+        false,
+        None,
     )
 }
 
@@ -203,6 +210,8 @@ pub(crate) fn quality_message(
     damage: Damage,
     tier: u8,
     owner_id: i64,
+    banked: bool,
+    source_character: Option<i64>,
 ) -> Value {
     let attributes = Value::Dict(
         DAMAGE_ATTRIBUTES
@@ -220,8 +229,11 @@ pub(crate) fn quality_message(
         ("damageAttributes", attributes),
         ("splash", text("")),
         ("hitQuality", int(i64::from(tier))),
-        ("isBanked", Value::Bool(false)),
+        ("isBanked", Value::Bool(banked)),
     ];
+    if let Some(character) = source_character.filter(|id| *id > 0) {
+        entries.push(("sourceCharID", id(character)));
+    }
     if owner_id > 0 {
         entries.push(("owner", tuple([int(2), id(owner_id)])));
     }

@@ -1,6 +1,21 @@
 use super::*;
 
 impl Scene {
+    fn stop_tracking(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        let pilot = self.pilots.get_mut(&session).expect("tracking ship");
+        stop(&mut pilot.ship);
+        let ship_id = id(pilot.ship.spec.ship_id);
+        let stamp = self.next_stamp(now);
+        self.tell_all(session, vec![payload::action(stamp, "Stop", [ship_id])])
+    }
+
+    pub(crate) fn stop_tracking_item(&mut self, item: i64, now: i64) -> Vec<Out> {
+        let followers: Vec<_> = self.pilots.iter().filter_map(|(&session, p)| {
+            matches!(p.ship.course, Course::Follow { target, .. } | Course::Orbit { target, .. } if target == item).then_some(session)
+        }).collect();
+        followers.into_iter().flat_map(|session| self.stop_tracking(session, now)).collect()
+    }
+
     pub(crate) fn settle_pilot(&mut self, session: SessionId, now: i64) {
         if !self.pilots.contains_key(&session) {
             return;
@@ -28,7 +43,15 @@ impl Scene {
             if depth < MAX_FOLLOW_CHAIN {
                 self.settle_pilot_after(other, now, depth + 1);
             }
-            ship_target = self.target_of_ship(other);
+            if self.can_track_ship(session, other) {
+                ship_target = self.target_of_ship(other);
+            } else {
+                let told = self.stop_tracking(session, now);
+                self.backlog.extend(told);
+            }
+        } else if let Some(trace) = course_target.and_then(|target| self.abyssal_traces.get(&target)) {
+            let [x, y, z] = trace.position;
+            ship_target = Some(Target::at_rest(Vec3::new(x, y, z), trace.radius));
         } else if let Some(wreck) = course_target.and_then(|target| self.wrecks.get(&target)) {
             // a wreck or a can does not move
             ship_target = Some(Target::at_rest(wreck.position, wreck.radius));
@@ -151,22 +174,30 @@ impl Scene {
     pub(super) fn position_of(&self, session: SessionId, target_id: i64) -> Vec<Out> {
         let command = Command::PositionOf { target_id }.code();
         let refused = |reason| vec![Out::Refused { session, command, reason }];
-        let target =
-            self.system
-                .body(target_id)
-                .map(|body| (body.position, None, Some(body.radius)))
-                .or_else(|| {
-                    self.pilots.values().find(|pilot| pilot.ship.spec.ship_id == target_id).map(|pilot| {
-                        (pilot.ship.position, Some(pilot.ship.direction), Some(pilot.ship.spec.radius))
-                    })
+        let target = self
+            .system
+            .body(target_id)
+            .map(|body| (body.position, None, Some(body.radius)))
+            .or_else(|| self.wrecks.get(&target_id).map(|w| (w.position, Some(w.direction), Some(w.radius))))
+            .or_else(|| {
+                self.asteroids
+                    .get(&target_id)
+                    .filter(|rock| self.asteroid_visible_to(session, rock))
+                    .map(|rock| (rock.position, Some(rock.direction), Some(rock.radius)))
+            })
+            .or_else(|| {
+                self.pilots.values().find(|pilot| pilot.ship.spec.ship_id == target_id).map(|pilot| {
+                    (pilot.ship.position, Some(pilot.ship.direction), Some(pilot.ship.spec.radius))
                 })
-                .or_else(|| {
-                    self.deployables.get(&target_id).and_then(|deployable| match &deployable.role {
-                        crate::deployable::Role::DeadspacePocket
-                        | crate::deployable::Role::JumpBridge { .. } => None,
-                        _ => Some((deployable.position, None, Some(deployable.spec.radius))),
-                    })
-                });
+            })
+            .or_else(|| {
+                self.deployables.get(&target_id).and_then(|deployable| match &deployable.role {
+                    crate::deployable::Role::DeadspacePocket | crate::deployable::Role::JumpBridge { .. } => {
+                        None
+                    }
+                    _ => Some((deployable.position, None, Some(deployable.spec.radius))),
+                })
+            });
         let Some((position, direction, radius)) = target else {
             return refused("TARGET_NOT_FOUND");
         };

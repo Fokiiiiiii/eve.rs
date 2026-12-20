@@ -58,6 +58,7 @@ impl Universe {
         if let Some(world) = &self.world {
             scene.set_wreck_catalog(world.wreck_catalog());
             scene.set_field_capital_size_by_type(world.field_capital_size_by_type());
+            scene.profiles = Arc::clone(&world.profiles);
         }
         scene
     }
@@ -153,7 +154,17 @@ impl Sim {
     /// host made the NPC (it knows what it was worth) and pays the bounty to whoever dealt the last of its hull.
     pub(crate) fn messages(outs: impl IntoIterator<Item = Out>) -> Vec<Message> {
         outs.into_iter()
-            .filter(|out| !is_npc_session(out.session()) || matches!(out, Out::Destroyed { .. }))
+            .filter(|out| {
+                !is_npc_session(out.session())
+                    || matches!(out, Out::Destroyed { .. })
+                    || (out.session() >= crate::npc::FIGHTER_SESSION_BASE
+                        && matches!(
+                            out,
+                            Out::Accepted { command: 16 | 17, .. }
+                                | Out::Refused { command: 16 | 17, .. }
+                                | Out::ModuleEnded { .. }
+                        ))
+            })
             .map(Self::out_message)
             .collect()
     }
@@ -172,6 +183,13 @@ impl Sim {
         } else {
             now
         }
+    }
+
+    fn ability_scene(&mut self, session: SessionId) -> Option<&mut Scene> {
+        if session >= crate::npc::FIGHTER_SESSION_BASE {
+            return self.scenes.values_mut().find(|scene| scene.fighter_ewar_controller(session).is_some());
+        }
+        self.scene_of(session)
     }
 
     fn scene_of(&mut self, session: SessionId) -> Option<&mut Scene> {

@@ -10,13 +10,13 @@ impl Scene {
         flight: DroneFlight,
         now: i64,
     ) -> Result<(SessionId, Vec<Out>), &'static str> {
-        self.launch_companion(CompanionKind::Drone, controller, spec, flight, now)
+        self.launch_companion(None, controller, spec, flight, now)
     }
 
     /// A fighter squadron comes into space beside the ship of `controller` (see `fighters.rs`): the same companion as a drone, without its drone notices.
-    pub fn launch_companion(
+    pub(crate) fn launch_companion(
         &mut self,
-        kind: CompanionKind,
+        squadron: Option<crate::ship::Squadron>,
         controller: SessionId,
         spec: ShipSpec,
         flight: DroneFlight,
@@ -30,7 +30,8 @@ impl Scene {
         {
             return Err("CLOAKED");
         }
-        let fighter = kind == CompanionKind::Fighter;
+        let fighter = squadron.is_some();
+        let kind = if fighter { CompanionKind::Fighter } else { CompanionKind::Drone };
         // a ship in warp launches no drone (the client's ShipInWarp); one still lining up for a warp does, as in the reference
         if !fighter
             && self
@@ -93,7 +94,7 @@ impl Scene {
                 cruise_fraction,
                 activity: IDLE,
                 kind,
-                squadron: None,
+                squadron,
             }),
             ..NpcIdentity::default()
         };
@@ -550,6 +551,13 @@ impl Scene {
                         results.push((drone_id, Some("NO_TARGET")));
                         continue;
                     }
+                    let rock = &self.asteroids[&target];
+                    if let Some(&ice) = self.profiles.ice_drone.get(&self.pilots[&session].ship.spec.type_id)
+                        && (ice != (rock.group_id == 465) || rock.group_id == 711)
+                    {
+                        results.push((drone_id, Some("INVALID_TARGET")));
+                        continue;
+                    }
                     if self
                         .distance_to_asteroid(controller, target, now)
                         .is_none_or(|apart| apart > control_range)
@@ -605,33 +613,8 @@ impl Scene {
                             id
                         }
                         None => {
-                            let Some(pilot) = self.pilots.get(&controller) else {
-                                results.push((drone_id, Some("NO_WRECK")));
-                                continue;
-                            };
-                            let character_id = pilot.ship.spec.character_id;
-                            let corporation_id = i64::from(pilot.ship.spec.corporation_id);
-                            let candidates: Vec<i64> = self
-                                .wrecks
-                                .values()
-                                .filter(|wreck| {
-                                    wreck.group_id == crate::wreck::WRECK_GROUP
-                                        && (wreck.rights.character_id == character_id
-                                            || (corporation_id > 0
-                                                && wreck.rights.corporation_id == corporation_id))
-                                })
-                                .map(|wreck| wreck.id)
-                                .collect();
-                            let mut reachable: Vec<(f64, i64)> = candidates
-                                .into_iter()
-                                .filter_map(|id| {
-                                    self.distance_to_wreck(controller, id, now)
-                                        .filter(|apart| *apart <= control_range)
-                                        .map(|apart| (apart, id))
-                                })
-                                .collect();
-                            reachable.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-                            let Some((_, id)) = reachable.first().copied() else {
+                            let Some(id) = self.next_salvage_target(controller, session, control_range)
+                            else {
                                 results.push((drone_id, Some("NO_WRECK")));
                                 continue;
                             };

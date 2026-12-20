@@ -26,6 +26,10 @@ pub(crate) const CRAB_LINK_RESISTANCE_BONUS: f64 = 0.10;
 /// The id of the first deployable a scene makes (its own range, apart from the missiles and the wrecks).
 pub const DEPLOYABLE_ID_BASE: i64 = 4_250_000_000_000_000;
 
+// Share the high-water mark across systems. Wall time separates restarts, and
+// replaying a persisted field advances the mark even after a clock rollback.
+static NEXT_DEPLOYABLE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(DEPLOYABLE_ID_BASE);
+
 /// The charge a deployable is: its type, its group, what the client calls it and the radius of its ball.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spec {
@@ -523,13 +527,21 @@ impl Scene {
         (deployable_id, self.insert_deployable(deployable, at))
     }
 
-    /// The next deployable id, numbered from `DEPLOYABLE_ID_BASE`; `None` when it would overflow, and the sequence is then left as it is.
     fn next_deployable_id(&mut self) -> Option<i64> {
-        let id = i64::try_from(self.deployable_sequence)
-            .ok()
-            .and_then(|sequence| DEPLOYABLE_ID_BASE.checked_add(sequence))?;
-        self.deployable_sequence += 1;
-        Some(id)
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.deployables.contains_key(&i64::MAX) {
+            return None;
+        }
+        let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let floor = DEPLOYABLE_ID_BASE.checked_add(i64::try_from(elapsed.as_micros() / 100).ok()?)?;
+        let mut previous = NEXT_DEPLOYABLE.load(Relaxed);
+        loop {
+            let id = previous.max(floor);
+            match NEXT_DEPLOYABLE.compare_exchange_weak(previous, id.checked_add(1)?, Relaxed, Relaxed) {
+                Ok(_) => return Some(id),
+                Err(current) => previous = current,
+            }
+        }
     }
 
     fn sees_deployable(&self, observer: SessionId, presence: Presence, deployable: &Deployable) -> bool {
@@ -1045,9 +1057,8 @@ impl Scene {
         {
             return Vec::new();
         }
-        if placement.deployable_id >= DEPLOYABLE_ID_BASE {
-            let past = u64::try_from(placement.deployable_id - DEPLOYABLE_ID_BASE).unwrap_or(u64::MAX);
-            self.deployable_sequence = self.deployable_sequence.max(past.saturating_add(1));
+        if (DEPLOYABLE_ID_BASE..crate::death::TRANSIENT_ID_BASE).contains(&placement.deployable_id) {
+            NEXT_DEPLOYABLE.fetch_max(placement.deployable_id + 1, std::sync::atomic::Ordering::Relaxed);
         }
         let [x, y, z] = placement.position;
         let deployable = Deployable {
@@ -1078,7 +1089,28 @@ impl Scene {
         self.insert_deployable(deployable, now)
     }
 
-    /// Cargo interaction with a site container uses its deployed ball, not a wreck.
+    /// Surface distance to a local piloted or unpiloted hull, including the launching ship.
+    pub(crate) fn measure_ship(&mut self, session: SessionId, ship_id: i64, now: i64) -> Option<f64> {
+        let other = self.session_of(ship_id)?;
+        self.settle_pilot(session, now);
+        let pilot = self.pilots.get(&session)?;
+        if session == other {
+            return Some(0.0);
+        }
+        let target = self.pilots.get(&other)?;
+        if !self.visible_to(session, other)
+            || self.presence(other)?.warping
+            || self.presence(session)?.warping
+        {
+            return None;
+        }
+        let gap = distance(pilot.ship.position, target.ship.position)
+            - pilot.ship.spec.radius
+            - target.ship.spec.radius;
+        gap.is_finite().then_some(gap.max(0.0))
+    }
+
+    /// Site containers and maintenance arrays use their deployed balls for interaction.
     pub(crate) fn distance_to_site_container(
         &mut self,
         session: SessionId,
@@ -1086,7 +1118,9 @@ impl Scene {
         now: i64,
     ) -> Option<f64> {
         let container = self.deployables.get(&container_id)?;
-        if container.role != Role::SiteContainer || container.ends_at <= now {
+        let maintenance_array =
+            matches!(container.role, Role::ControlTower { .. }) && container.spec.group_id == 363;
+        if (container.role != Role::SiteContainer && !maintenance_array) || container.ends_at <= now {
             return None;
         }
         let (position, radius) = (container.position, container.spec.radius);

@@ -698,6 +698,62 @@ fn damage_told(shot: &Shot) -> Value {
 }
 
 #[test]
+fn running_weapons_receive_disruption_and_spool_attributes() {
+    let (mut scene, npc, now) = duel();
+    let mut weapon = laser();
+    weapon.spool = Some(Spool { per_cycle: 0.07, max: 0.2 });
+    let out = scene.activate(npc, laser_effect(spec().ship_id, weapon), now);
+    let attrs = format!("{:?}", messages(&out, npc, "OnModuleAttributeChanges"));
+    assert!(attrs.contains("5804") && attrs.contains("5818"), "{attrs}");
+    let applied = scene.hold_for(
+        PLAYER,
+        npc,
+        42,
+        crate::ewar::Lasting::Disrupt {
+            range_percent: -20.0,
+            falloff_percent: -15.0,
+            tracking_percent: -10.0,
+        },
+        1000.0,
+        now,
+    );
+    let restored = scene.release(spec().ship_id, 42, NPC_SHIP, now + SECOND);
+    for out in [applied, restored] {
+        let attrs = format!("{:?}", messages(&out, npc, "OnModuleAttributeChanges"));
+        assert!(attrs.contains("54") && attrs.contains("158") && attrs.contains("160"), "{attrs}");
+    }
+}
+
+#[test]
+fn guidance_disruption_notifies_the_loaded_charge_on_apply_and_expiry() {
+    let (mut scene, npc, now) = duel();
+    let mut turret = launcher(2250.0, 2000.0, 56.0);
+    turret.charge =
+        Some(Charge { type_id: 266, flag: 28, rounds: 4, per_cycle: 1, reloads: false, crystal_wear: None });
+    scene.activate(npc, missile_effect(spec().ship_id, turret), now);
+    let applied = scene.hold_for(
+        PLAYER,
+        npc,
+        42,
+        crate::ewar::Lasting::GuidanceDisrupt {
+            velocity_percent: -10.0,
+            delay_percent: -10.0,
+            aoe_velocity_percent: -20.0,
+            aoe_cloud_percent: 20.0,
+        },
+        1000.0,
+        now,
+    );
+    let restored = scene.expire_incoming(npc, now + 2 * SECOND);
+    for out in [applied, restored] {
+        let attrs = format!("{:?}", messages(&out, npc, "OnModuleAttributeChanges"));
+        for field in ["266", "28", "37", "281", "653", "654"] {
+            assert!(attrs.contains(field), "{attrs}");
+        }
+    }
+}
+
+#[test]
 fn a_precursor_shot_takes_the_bonus_built_before_it_and_the_ramp_grows_after_each_shot() {
     let (mut scene, npc, now) = duel();
     let cycle = 2_500 * SECOND / 1_000;
@@ -1599,6 +1655,103 @@ fn action_names(out: &[Out], session: SessionId) -> Vec<String> {
                 .collect()
         })
         .collect()
+}
+
+#[test]
+fn a_missile_keeps_launch_credit_without_notifying_a_replacement_ship() {
+    let (mut scene, npc, now) = duel();
+    let mut shooter = spec();
+    shooter.ship_id += 7;
+    shooter.character_id += 7;
+    shooter.owner_id += 7;
+    let source = shooter.ship_id;
+    let character = shooter.character_id;
+    let session = PLAYER + 1;
+    scene.undock(session, shooter, STATION, now).unwrap();
+    let position = scene.pilots[&npc].ship.position;
+    scene.pilots.get_mut(&session).unwrap().ship.position = position;
+    let mut turret = launcher(2250.0, 2000.0, 56.0);
+    turret.raw_damage[2] = 1.0e9;
+    scene.launch_missile(session, &missile_effect(spec().ship_id, turret), now);
+    scene.pilots.get_mut(&session).unwrap().ship.spec.ship_id += 1;
+    let out = scene.advance_missiles(now + SECOND);
+    assert!(messages(&out, session, "OnDamageMessage").is_empty());
+    let hit = messages(&out, PLAYER, "OnDamageMessage");
+    assert_eq!(entry(&hit[0], "sourceCharID"), id(character));
+    assert!(out.iter().any(|o| matches!(o, Out::Destroyed { killer_ship: Some(id), .. } if *id == source)));
+}
+
+#[test]
+fn an_idle_auto_launcher_consumes_no_rounds_until_there_is_a_hostile() {
+    let (mut scene, npc, now) = duel();
+    let mut turret = launcher(2250.0, 2000.0, 56.0);
+    turret.charge =
+        Some(Charge { type_id: 266, flag: 28, rounds: 4, per_cycle: 1, reloads: false, crystal_wear: None });
+    let mut effect = missile_effect(crate::missile_entity::AUTO_TARGET_ID, turret);
+    effect.repeat = 4;
+    let started = scene.activate(npc, effect, now);
+    assert!(started.iter().any(|o| matches!(o, Out::Accepted { command: 17, .. })), "{started:?}");
+    assert!(rounds_left(&started).is_empty());
+    assert!(rounds_left(&scene.poll(now + 3 * SECOND)).is_empty());
+    assert_eq!(scene.pilots[&npc].modules.running[0].telemetry_rounds(), Some(4));
+}
+
+#[test]
+fn banked_launchers_apply_one_refresh_and_report_one_combined_impact() {
+    let (mut scene, npc, now) = duel();
+    scene.pilots.get_mut(&npc).unwrap().ship.spec.modules = (0..2)
+        .map(|i| crate::ship::ModuleSpec {
+            item_id: NPC_SHIP + i,
+            type_id: 1,
+            flag: 27 + i as i32,
+            bank_master_id: NPC_SHIP,
+        })
+        .collect();
+    let mut effect = missile_effect(spec().ship_id, launcher(2250.0, 2000.0, 56.0));
+    effect.repeat = 3;
+    scene.activate(npc, effect.clone(), now);
+    assert_eq!(scene.missiles.len(), 2);
+    let mut turret = effect.turret.take().unwrap();
+    turret.raw_damage[2] = 11.0;
+    scene.update_effect(
+        npc,
+        NPC_SHIP,
+        crate::modules::PendingUpdate {
+            duration_ms: 4000.0,
+            capacitor_need: 0.0,
+            fallback_capacitor_need: 0.0,
+            turret: Some(turret),
+            action: None,
+            changes: Vec::new(),
+        },
+        None,
+    );
+    let hits = messages(&scene.poll(now + SECOND), PLAYER, "OnDamageMessage");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(entry(&hits[0], "isBanked"), Value::Bool(true));
+    scene.poll(now + 5 * SECOND / 2);
+    assert_eq!(scene.missiles.len(), 2);
+    assert!(scene.missiles().all(|m| m.raw_damage[2] == 11.0));
+}
+
+#[test]
+fn banked_turrets_roll_separately_and_report_one_volley_each_cycle() {
+    let (mut scene, npc, now) = duel();
+    scene.pilots.get_mut(&npc).unwrap().ship.spec.modules = (0..2)
+        .map(|i| crate::ship::ModuleSpec {
+            item_id: NPC_SHIP + i,
+            type_id: 1,
+            flag: 27 + i as i32,
+            bank_master_id: NPC_SHIP,
+        })
+        .collect();
+    let first = scene.activate(npc, laser_effect(spec().ship_id, laser()), now);
+    assert_eq!(scene.aggressions.len(), 2);
+    for cycle in [first, scene.poll(now + 5 * SECOND / 2)] {
+        let hits = messages(&cycle, PLAYER, "OnDamageMessage");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(entry(&hits[0], "isBanked"), Value::Bool(true));
+    }
 }
 
 #[test]

@@ -509,10 +509,11 @@ impl Scene {
         if self.link_holds(session, &command, now) {
             return vec![Out::Refused { session, command: code, reason: "LINK_HOLD" }];
         }
-        if !matches!(command, Command::Dock { .. }) {
-            self.pilots.get_mut(&session).expect("the caller checked").docking_approach = None;
+        if matches!(command, Command::DirectionalScan | Command::ScanTargets) {
+            self.settle_all(now);
+        } else {
+            self.settle_pilot(session, now);
         }
-        self.settle_pilot(session, now);
         let told = match command {
             Command::Dock { station_id } => self.dock(session, station_id, now),
             Command::DockingDecision { station_id, allowed } => {
@@ -572,6 +573,12 @@ impl Scene {
             && let Some(pilot) = self.pilots.get_mut(&session)
         {
             pilot.protected_until = 0;
+        }
+        if !matches!(command, Command::Dock { .. } | Command::DockingDecision { .. } | Command::OpenBridge { .. })
+            && told.iter().any(|out| matches!(out, Out::Accepted { session: who, command, .. } | Out::Jumping { session: who, command, .. } if *who == session && *command == code))
+            && let Some(pilot) = self.pilots.get_mut(&session)
+        {
+            pilot.docking_approach = None;
         }
         self.with_backlog(told)
     }
@@ -644,7 +651,7 @@ impl Scene {
                 spec.sensor_strength = current.sensor_strength;
             } else {
                 pilot.incoming.base = Some(base);
-                let in_warp = pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode());
+                let in_warp = pilot.flight.as_ref().is_some_and(Flight::is_warping);
                 if in_warp {
                     spec.max_velocity = pilot.ship.spec.max_velocity;
                 }
@@ -689,6 +696,7 @@ impl Scene {
             ));
         }
         let security_changed = new.security_status != old.security_status;
+        let faction_changed = new.war_faction_id != old.war_faction_id;
         let security_status_loss = (new.character_id > 0 && new.security_status < old.security_status)
             .then_some((new.character_id, new.ship_id));
         // a stance that changed is in the slim item too (`shipStance`, the reference's slim update after a switch)
@@ -734,7 +742,7 @@ impl Scene {
             told.extend(self.tell_all(session, actions));
         }
         // a security status that changed is in the slim item: the pilot and whoever sees the ship are shown it again (the reference does, when a crime costs a pilot some)
-        if security_changed || stance_changed || name_changed || compression_changed {
+        if security_changed || stance_changed || name_changed || compression_changed || faction_changed {
             let ship = &self.pilots[&session].ship;
             let change = payload::ship_slim_item_change(stamp, ship);
             told.extend(self.tell_all(session, vec![change]));

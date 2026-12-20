@@ -1668,7 +1668,7 @@ impl Sim {
         let failed = |sim: &mut Self, traveller: Traveller| {
             let mut messages = vec![Message::Refused {
                 session_id: session,
-                command: 9,
+                command: traveller.command,
                 reason: "DESTINATION_UNAVAILABLE".to_string(),
             }];
             if let Some(scene) = sim.scenes.get_mut(&SceneKey::solar_system(traveller.from_system)) {

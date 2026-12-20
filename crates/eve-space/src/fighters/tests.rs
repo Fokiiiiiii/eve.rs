@@ -77,6 +77,7 @@ fn a_squadron_launched_is_a_fighter_of_the_pilot_that_circles_its_ship_and_is_no
     // the pilot hears of its squadron as it does of a ship that came into space, and it is circling its ship
     assert!(notified(&told, "OnDroneStateChange").is_empty());
     assert!(!actions_named(&told, "Orbit").is_empty());
+    assert!(format!("{told:?}").contains("fighter.squadronSize"));
     let buffer = add_balls_buffer(&told, SQUADRON_SHIP);
     assert_eq!(buffer[0], 1, "AddBalls2 buffer kind");
     assert_eq!(buffer[42] & 0x08, 0, "fighter ball must not carry IS_INTERACTIVE");
@@ -251,6 +252,9 @@ fn a_squadron_is_told_its_size_as_its_members_are_lost_and_is_destroyed_with_the
     for step in 1..=400 {
         let now = LATER + step * SECOND;
         let (told, hit) = scene.damage(SQUADRON_SHIP, [member * 0.5, 0.0, 0.0, 0.0], now);
+        if told.iter().any(|out| matches!(out, Out::FighterSize { .. })) {
+            assert!(!actions_named(&told, "OnSlimItemChange").is_empty());
+        }
         sizes.extend(told.iter().filter_map(|out| match out {
             Out::FighterSize { fighter_id, size, .. } if *fighter_id == SQUADRON_SHIP => Some(*size),
             _ => None,
@@ -583,7 +587,8 @@ fn a_missile_within_reach_hits_its_target_scaled_by_the_application_factor() {
         reduction_sensitivity: 5.5,
     };
     scene.activate(squadron, missiles(RAT_SHIP, 5_000.0, full, 500.0), LATER + SECOND);
-    poll_all(&mut scene, LATER + SECOND, 8);
+    let out = poll_all(&mut scene, LATER + SECOND, 8);
+    assert!(out.iter().any(|o| matches!(o, Out::Notify { session: PLAYER, name: "OnDamageMessage", .. })));
     let full_loss = before - points_of(&scene, RAT_SHIP, LATER + 9 * SECOND);
     assert!(full_loss > 0.0, "the missile hits a target in reach");
 

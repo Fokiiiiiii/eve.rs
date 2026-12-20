@@ -154,7 +154,9 @@ fn a_pod_that_lands_ticks_once_a_second_for_its_duration_and_then_ends() {
     assert_eq!(scene.aggressions.len(), 1, "a launch whose effect is offensive aggresses its target");
     // the pod flies about a kilometre at 2 km a second: it lands within a second, and the first tick is a second after that
     while remaining_of_b(&scene).is_empty() {
-        t = poll_for(&mut scene, t, 0.25);
+        t += SECOND / 4;
+        let out = scene.poll(t);
+        assert!(!out.iter().any(|o| matches!(o, Out::Notify { name: "OnDamageMessage", .. })));
         assert!(
             t < NOON + 200 * SECOND,
             "the pod lands: missiles {:?} dots {:?}",

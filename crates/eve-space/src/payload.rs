@@ -104,6 +104,8 @@ pub fn add_abyssal_trace(stamp: u32, trace: &crate::link::AbyssalTrace) -> Resul
             (word("groupID"), int(i64::from(trace.group_id))),
             (word("categoryID"), int(i64::from(trace.category_id))),
             (word("activationState"), int(0)),
+            (word("abyssFilamentTypeID"), int(i64::from(trace.filament_type_id))),
+            (word("gameModeID"), int(i64::from(trace.game_mode_id))),
         ]
         .into(),
     );
@@ -112,11 +114,21 @@ pub fn add_abyssal_trace(stamp: u32, trace: &crate::link::AbyssalTrace) -> Resul
 
 /// `AddBalls2` for a structure body of the system (the body at `index`): its ball, and its slim item with the damage state.
 pub fn add_structure(stamp: u32, system: &SolarSystem, index: usize, now: i64) -> Result<Value, BallError> {
+    add_structure_with_health(stamp, system, index, now, DamageState::whole(STATION_SHIELD_TAU_MS))
+}
+
+pub(crate) fn add_structure_with_health(
+    stamp: u32,
+    system: &SolarSystem,
+    index: usize,
+    now: i64,
+    state: DamageState,
+) -> Result<Value, BallError> {
     let buffer = state_buffer(ADD_BALLS, stamp, &[rigid_ball(system, index)])?;
     let slim = Value::Dict(
         slim::body_entries(system, &system.bodies[index]).into_iter().map(|(k, v)| (word(k), v)).collect(),
     );
-    let damage = damage_state(&DamageState::whole(STATION_SHIELD_TAU_MS), now);
+    let damage = damage_state(&state, now);
     Ok(action(stamp, "AddBalls2", [tuple([buffer, list([tuple([slim, damage])])])]))
 }
 

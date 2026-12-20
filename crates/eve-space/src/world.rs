@@ -178,7 +178,15 @@ struct SystemInfo {
 pub struct World {
     systems: HashMap<i64, Arc<SolarSystem>>,
     field_capital_size_by_type: Arc<HashMap<i32, bool>>,
+    pub(crate) profiles: Arc<SimulationProfiles>,
     wrecks: Arc<crate::wreck_types::WreckCatalog>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SimulationProfiles {
+    pub(crate) ice_drone: HashMap<i32, bool>,
+    pub(crate) turrets: HashMap<i32, (f64, f64)>,
+    pub(crate) fof_ranges: HashMap<i32, f64>,
 }
 
 struct WorldIndex {
@@ -223,22 +231,62 @@ impl World {
             .filter_map(|type_id| i32::try_from(*type_id).ok().map(|type_id| (type_id, false)))
             .collect();
         // Filter on the integer token's digits only; the JSON check below verifies the field and value.
+        let mut profiles = SimulationProfiles::default();
         let capital_attribute_needle = ATTRIBUTE_IS_CAPITAL_SIZE.to_string();
-        sde.scan("typeDogma", Some(&capital_attribute_needle), |key, record| {
-            let is_capital_size =
-                record.get("dogmaAttributes").and_then(Value::as_array).is_some_and(|attributes| {
-                    attributes.iter().any(|attribute| {
-                        i(attribute, "attributeID") == Some(ATTRIBUTE_IS_CAPITAL_SIZE)
-                            && f(attribute, "value").is_some_and(|value| value > 0.0)
-                    })
-                });
-            if is_capital_size
-                && let Ok(type_id) = i32::try_from(key)
-                && let Some(is_capital_size) = field_capital_size_by_type.get_mut(&type_id)
-            {
-                *is_capital_size = true;
-            }
-        })?;
+        sde.scan_matching(
+            "typeDogma",
+            |line| {
+                line.contains(&capital_attribute_needle)
+                    || line.contains("620")
+                    || line.contains("2700")
+                    || line.contains("43702")
+                    || line.contains("3438")
+            },
+            |key, record| {
+                if let Some(attributes) = record["dogmaAttributes"].as_array() {
+                    let attribute = |id| {
+                        attributes
+                            .iter()
+                            .find(|a| i(a, "attributeID") == Some(id))
+                            .and_then(|a| f(a, "value"))
+                    };
+                    if let Some(range) = attribute(2700).filter(|range| *range > 0.0) {
+                        profiles.fof_ranges.insert(key as i32, range);
+                    }
+                    if types.get(&key).is_some_and(|t| t.group_id == 101) {
+                        // Required skill 1 distinguishes ice harvesting drones from ore miners.
+                        match attribute(182) {
+                            Some(43702.0) => {
+                                profiles.ice_drone.insert(key as i32, true);
+                            }
+                            Some(3438.0) => {
+                                profiles.ice_drone.insert(key as i32, false);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let (Some(cycle), Some(resolution)) = (attribute(51), attribute(620))
+                        && cycle > 0.0
+                        && resolution > 0.0
+                    {
+                        profiles.turrets.insert(key as i32, (cycle, resolution));
+                    }
+                }
+                let is_capital_size =
+                    record.get("dogmaAttributes").and_then(Value::as_array).is_some_and(|attributes| {
+                        attributes.iter().any(|attribute| {
+                            i(attribute, "attributeID") == Some(ATTRIBUTE_IS_CAPITAL_SIZE)
+                                && f(attribute, "value").is_some_and(|value| value > 0.0)
+                        })
+                    });
+                if is_capital_size
+                    && let Ok(type_id) = i32::try_from(key)
+                    && let Some(is_capital_size) = field_capital_size_by_type.get_mut(&type_id)
+                {
+                    *is_capital_size = true;
+                }
+            },
+        )?;
         // Report type and dogma read errors before group errors, as before.
         groups?;
         // a system without a faction of its own belongs to its constellation's, and that to its region's
@@ -286,6 +334,7 @@ impl World {
             WorldIndex { types, category_of_group, systems, corporations, operations }.load_systems(&sde)?;
         Ok(Self {
             systems,
+            profiles: Arc::new(profiles),
             field_capital_size_by_type: Arc::new(field_capital_size_by_type),
             wrecks: Arc::new(wreck_types.into_catalog()),
         })
@@ -542,6 +591,24 @@ mod tests {
     }
 
     #[test]
+    fn simulation_profiles_read_drone_skills_and_turret_attributes() {
+        let (world, _) = load_fixture(
+            "simulation_profiles",
+            r#"{"_key":10,"groupID":101}
+{"_key":11,"groupID":101}
+{"_key":12,"groupID":1}"#,
+            r#"{"_key":101,"categoryID":18}"#,
+            r#"{"_key":10,"dogmaAttributes":[{"attributeID":182,"value":43702}]}
+{"_key":11,"dogmaAttributes":[{"attributeID":182,"value":3438}]}
+{"_key":12,"dogmaAttributes":[{"attributeID":2700,"value":110000},{"attributeID":620,"value":123},{"attributeID":51,"value":4321}]}"#,
+        );
+        assert_eq!(world.profiles.ice_drone.get(&10), Some(&true));
+        assert_eq!(world.profiles.ice_drone.get(&11), Some(&false));
+        assert_eq!(world.profiles.turrets.get(&12), Some(&(4321.0, 123.0)));
+        assert_eq!(world.profiles.fof_ranges.get(&12), Some(&110000.0));
+    }
+
+    #[test]
     fn field_capital_size_is_independent_of_json_spacing() {
         let (world, _) = load_fixture(
             "capital",
@@ -560,6 +627,7 @@ mod tests {
     fn world_with(systems: &[(i64, &str)]) -> World {
         World {
             field_capital_size_by_type: Arc::new(HashMap::new()),
+            profiles: Default::default(),
             systems: systems
                 .iter()
                 .map(|(id, name)| {

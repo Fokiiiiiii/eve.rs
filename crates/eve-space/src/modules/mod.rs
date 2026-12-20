@@ -1011,6 +1011,7 @@ pub(crate) struct Modules {
     next_remote_repair_cycle_id: u64,
     /// Fuel-burning effects that wait for the host to take the fuel of their first cycle.
     pending_starts: Vec<PendingStart>,
+    pending_mining: std::collections::BTreeSet<(i64, i64, u64)>,
 }
 
 impl Modules {
@@ -1021,7 +1022,8 @@ impl Modules {
 
     /// Work whose ordered completion is not yet supported by the production fence.
     pub(crate) fn tournament_has_unsupported_host_work(&self) -> bool {
-        !self.pending_starts.is_empty()
+        !self.pending_mining.is_empty()
+            || !self.pending_starts.is_empty()
             || self.running.iter().any(|run| {
                 run.pending_work.is_some() || run.pending_structure_damage.is_some() || run.pending_reload
             })
@@ -1029,7 +1031,8 @@ impl Modules {
 
     /// Conservative cutoff fence: unresolved work can still affect the scene.
     pub(crate) fn tournament_has_pending_host_work(&self, cutoff: i64) -> bool {
-        !self.pending_starts.is_empty()
+        !self.pending_mining.is_empty()
+            || !self.pending_starts.is_empty()
             || self.running.iter().any(|run| {
                 run.pending_remote_repair.is_some_and(|work| work.at <= cutoff)
                     || run.pending_work.is_some()
@@ -1054,6 +1057,7 @@ impl Modules {
             burnt_out: Vec::new(),
             next_remote_repair_cycle_id: 0,
             pending_starts: Vec::new(),
+            pending_mining: Default::default(),
         }
     }
 

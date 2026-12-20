@@ -112,6 +112,7 @@ pub enum Course {
         total_distance: f64,
         factor: i64,
         active: bool,
+        started_at: i64,
     },
 }
 
@@ -295,6 +296,10 @@ impl Ship {
                 Course::Orbit { .. } => LegacyMode::Orbit,
                 Course::Warp { .. } => LegacyMode::Warp,
             },
+            target_point: match self.course {
+                Course::GotoPoint { point } => Some(point),
+                _ => None,
+            },
             follow_target: match self.course {
                 Course::Follow { target, .. } | Course::Orbit { target, .. } => IdRef::Valid(target),
                 _ => IdRef::Absent,
@@ -312,8 +317,9 @@ impl Ship {
                     total_distance,
                     factor,
                     active,
+                    started_at,
                 } => Some(WarpState {
-                    effect_stamp: if active { f64::NAN } else { -1.0 },
+                    effect_stamp: if active { f64::from(crate::scene::stamp_at(started_at)) } else { -1.0 },
                     total_distance,
                     stop_distance,
                     warp_speed: Some(factor as f64),

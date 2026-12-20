@@ -220,7 +220,7 @@ pub fn ship_entries(ship: &Ship) -> Entries {
 
 /// The entries of the slim item of a drone, in the order the reference gives them (`oracle/fixtures/scenarios/drone_flight.json`): its type's name, the graphic and what it is doing.
 fn drone_entries(spec: &ShipSpec, link: &DroneLink) -> Entries {
-    vec![
+    let mut entries = vec![
         ("itemID", id(spec.ship_id)),
         ("typeID", int(i64::from(spec.type_id))),
         ("ownerID", int(spec.owner_id)),
@@ -232,7 +232,11 @@ fn drone_entries(spec: &ShipSpec, link: &DroneLink) -> Entries {
         ("allianceID", int(i64::from(spec.alliance_id))),
         ("warFactionID", int(i64::from(spec.war_faction_id))),
         ("activityState", int(i64::from(link.activity))),
-    ]
+    ];
+    if let Some(squadron) = &link.squadron {
+        entries.push(("fighter.squadronSize", int(i64::from(squadron.told_size))));
+    }
+    entries
 }
 
 /// The entries of the slim item of an NPC's ship, in the order the reference gives them (`oracle/fixtures/scenarios/jump.json`).

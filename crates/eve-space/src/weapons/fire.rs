@@ -2,6 +2,67 @@ use super::*;
 use crate::missile_entity::AUTO_TARGET_ID;
 
 impl Scene {
+    pub(crate) fn weapon_bank(&self, session: SessionId, module_id: i64) -> i64 {
+        let Some(pilot) = self.pilots.get(&session) else { return 0 };
+        let modules = &pilot.ship.spec.modules;
+        modules
+            .iter()
+            .find(|m| m.item_id == module_id && m.bank_master_id > 0)
+            .filter(|m| {
+                modules
+                    .iter()
+                    .any(|other| other.item_id != module_id && other.bank_master_id == m.bank_master_id)
+            })
+            .map_or(0, |m| m.bank_master_id)
+    }
+
+    pub(crate) fn record_volley(&mut self, hit: Volley) {
+        if let Some(volley) = self.volleys.iter_mut().find(|v| {
+            v.source == hit.source
+                && v.target == hit.target
+                && v.bank == hit.bank
+                && v.launched == hit.launched
+        }) {
+            volley.count += 1;
+            volley.quality += hit.quality;
+            volley.applied += hit.applied;
+            for (total, amount) in volley.damage.iter_mut().zip(hit.damage) {
+                *total += amount;
+            }
+        } else {
+            self.volleys.push(hit);
+        }
+    }
+
+    pub(crate) fn flush_volleys(&mut self, out: &mut Vec<Out>) {
+        for volley in self.volleys.drain(..) {
+            let tier = quality_tier(volley.quality / f64::from(volley.count));
+            for (who, mine) in [(volley.reporter, true), (volley.victim, false)] {
+                if let Some(session) = who.filter(|s| !is_npc_session(*s)) {
+                    let message = quality_message(
+                        mine,
+                        volley.source,
+                        volley.target,
+                        volley.weapon,
+                        volley.applied,
+                        volley.damage,
+                        tier,
+                        volley.owner,
+                        true,
+                        volley.character,
+                    );
+                    let index = out
+                        .iter()
+                        .position(
+                            |o| matches!(o, Out::Destroyed { ship_id, .. } if *ship_id == volley.target),
+                        )
+                        .unwrap_or(out.len());
+                    out.insert(index, Self::notify(session, "OnDamageMessage", vec![message]));
+                }
+            }
+        }
+    }
+
     /// Whether the weapon of a running effect still has what it shoots at: the target is in the scene and the ship has it locked.
     pub(crate) fn turret_target_ok(&self, session: SessionId, effect: &Effect) -> bool {
         // an F.O.F. missile locks nothing: its launcher picks the target when it fires (`missile_entity::AUTO_TARGET_ID`)
@@ -225,7 +286,7 @@ impl Scene {
         };
         let shot = Shot { hit: true, wrecking: false, quality: 1.0, chance_to_hit: 1.0, roll: 0.0, damage };
         for structure in self.structures_in_range(session, range) {
-            out.extend(self.damage_structure_for_shot(shooter, structure, &shot, at));
+            out.extend(self.damage_structure_for_shot(shooter, structure, &shot, at, 0));
         }
         out
     }
@@ -326,7 +387,8 @@ impl Scene {
         let message = |for_the_attacker| {
             damage_message(for_the_attacker, attacker_id, target_id, module_type, applied, &shot, owner)
         };
-        for (who, mine) in [(session, true), (target_session, false)] {
+        let reporter = self.fighter_ewar_controller(session).unwrap_or(session);
+        for (who, mine) in [(reporter, true), (target_session, false)] {
             if !is_npc_session(who) {
                 out.push(Out::Notify {
                     session: who,
@@ -391,9 +453,7 @@ impl Scene {
                 resolve_shot(turret, &attacker, &target, roll)
             }
         };
-        if let Some(spool) = spool {
-            self.spool_advance(session, effect.module_id, spool);
-        }
+        let spool_update = spool.and_then(|spool| self.spool_advance(session, effect.module_id, spool, at));
         let structure_arc = self.controlled_structure_id(session).is_some()
             && self
                 .controlled_structure_id(session)
@@ -415,7 +475,9 @@ impl Scene {
             owner: self.combat_owner(session),
             weapon: turret.weapon_type_id,
         };
-        let (mut out, destroyed) = self.land_shot(shooter, target_session, &shot, at);
+        let bank = self.weapon_bank(session, effect.module_id);
+        let (mut out, destroyed) = self.land_weapon_shot(shooter, target_session, &shot, at, bank);
+        out.extend(spool_update);
         if destroyed {
             out.extend(self.destroy(target_session, Some(reporter), at));
         }
@@ -487,7 +549,8 @@ impl Scene {
             owner: self.combat_owner(session),
             weapon: turret.weapon_type_id,
         };
-        self.damage_structure_for_shot(shooter, effect.target_id, &shot, at)
+        let bank = self.weapon_bank(session, effect.module_id);
+        self.damage_structure_for_shot(shooter, effect.target_id, &shot, at, bank)
     }
 
     fn damage_structure_for_shot(
@@ -496,6 +559,7 @@ impl Scene {
         target_id: i64,
         shot: &Shot,
         at: i64,
+        bank: i64,
     ) -> Vec<Out> {
         let npc = shooter.reporter == 0 || is_npc_session(shooter.reporter);
         let (mut out, applied) = if shot.hit {
@@ -505,6 +569,24 @@ impl Scene {
             (Vec::new(), self.struck_structure(target_id).then_some(0.0))
         };
         if let Some(amount) = applied.filter(|_| !npc) {
+            if bank > 0 {
+                self.record_volley(Volley {
+                    bank,
+                    launched: at,
+                    source: shooter.attacker_ship,
+                    owner: shooter.owner,
+                    character: None,
+                    weapon: shooter.weapon,
+                    target: target_id,
+                    reporter: Some(shooter.reporter),
+                    victim: None,
+                    applied: amount,
+                    damage: shot.damage,
+                    quality: shot.quality,
+                    count: 1,
+                });
+                return out;
+            }
             out.push(Out::Notify {
                 session: shooter.reporter,
                 name: "OnDamageMessage",
@@ -534,6 +616,17 @@ impl Scene {
         shot: &Shot,
         at: i64,
     ) -> (Vec<Out>, bool) {
+        self.land_weapon_shot(shooter, target, shot, at, 0)
+    }
+
+    fn land_weapon_shot(
+        &mut self,
+        shooter: Shooter,
+        target: SessionId,
+        shot: &Shot,
+        at: i64,
+        bank: i64,
+    ) -> (Vec<Out>, bool) {
         let mut out = Vec::new();
         let target_id = self.pilots.get(&target).map_or(0, |pilot| pilot.ship.spec.ship_id);
         let mut applied = 0.0;
@@ -558,6 +651,24 @@ impl Scene {
             source_owner_id: shooter.owner,
             target_type_id,
         });
+        if bank > 0 {
+            self.record_volley(Volley {
+                bank,
+                launched: at,
+                source: shooter.attacker_ship,
+                owner: shooter.owner,
+                character: None,
+                weapon: shooter.weapon,
+                target: target_id,
+                reporter: Some(shooter.reporter),
+                victim: Some(target),
+                applied,
+                damage: shot.damage,
+                quality: shot.quality,
+                count: 1,
+            });
+            return (out, destroyed);
+        }
         let message = |for_the_attacker| {
             damage_message(
                 for_the_attacker,
@@ -724,7 +835,7 @@ impl Scene {
                 signature_radius: body.radius,
             };
             let struck = explosion(&aoe, raw_damage, &target);
-            return self.damage_structure_for_shot(shooter, target_id, &struck, now);
+            return self.damage_structure_for_shot(shooter, target_id, &struck, now, 0);
         }
         Vec::new()
     }

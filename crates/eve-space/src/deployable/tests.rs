@@ -386,10 +386,10 @@ fn a_field_the_host_puts_back_after_a_restart_lives_what_was_left_and_is_removed
         scene.restore_field(placement.clone(), t).is_empty(),
         "a field already in space is not put in twice"
     );
-    assert!(
-        scene.deployable_sequence > 900,
-        "a field made after the restore takes a new id, not the restored one"
-    );
+    let fresh = scene.next_deployable_id().unwrap();
+    let (mut other, _) = crowd();
+    assert!(fresh > placement.deployable_id);
+    assert!(other.next_deployable_id().unwrap() > fresh, "ids are shared across systems");
     // the restored field lives what was left of its life from the restore, not the time the record was made
     let (ended, _) = poll_for(&mut scene, t, 121.0);
     assert!(scene.deployables.is_empty(), "gone when what was left of its life is up");
@@ -487,6 +487,16 @@ fn a_control_tower_is_in_space_unanchored_until_the_host_anchors_it_and_stops_no
     let (a, system) = (scene.pilots[&A].ship.position, scene.solar_system_id());
     scene.place_control_tower(tower(system, a, false), t);
     let tower_id = 990_000_000_300;
+    let mut array = tower(system, a, true);
+    array.group_id = 363;
+    array.deployable_id += 1;
+    array.position[0] = a.x + 5_000.0;
+    scene.place_control_tower(array.clone(), t);
+    assert_eq!(
+        scene.distance_to_site_container(A, array.deployable_id, t),
+        Some(5_000.0 - array.radius - scene.pilots[&A].ship.spec.radius)
+    );
+    assert_eq!(scene.distance_to_site_container(A, tower_id, t), None);
     let tower_position = eve_destiny::Vec3::new(a.x + 50_000.0, a.y, a.z);
     assert!(matches!(
         scene.command(A, Command::PositionOf { target_id: tower_id }, t).last(),
@@ -834,6 +844,13 @@ fn an_fof_launch_goes_for_the_nearest_enemy_that_fired_on_the_shooter_and_locks_
     // a ship of A's own corporation is nearer, and fired on A too: it is not an enemy
     let mate = third_ship(&mut scene, a_corp, 3_000.0, t);
     fired_on(&mut scene, mate, a_ship);
+    std::sync::Arc::get_mut(&mut scene.profiles)
+        .unwrap()
+        .fof_ranges
+        .insert(fof_missile().charge_type_id, 1.0);
+    let refused = launch_from_a(&mut scene, crate::missile_entity::AUTO_TARGET_ID, 100.0, fof_missile(), t);
+    assert!(refused.is_empty());
+    std::sync::Arc::get_mut(&mut scene.profiles).unwrap().fof_ranges.clear();
     let out = launch_from_a(&mut scene, crate::missile_entity::AUTO_TARGET_ID, 100.0, fof_missile(), t);
     let _ = out;
     let missile = scene.missiles.values().next().expect("a missile was fired");
@@ -1092,6 +1109,12 @@ fn a_mobile_cynosural_beacon_is_a_field_only_once_anchored_and_is_taken_out_on_r
     // the host anchors it when its activation time is over: it is a field from then on
     scene.set_disruptor_active(beacon.deployable_id, true);
     assert_eq!(scene.deployables[&beacon.deployable_id].role, Role::CynoBeacon { active: true });
+    let mut empty = Scene::new(std::sync::Arc::new(scene.system().clone()));
+    empty.place_cyno_beacon(beacon.clone(), t);
+    empty.set_disruptor_active(beacon.deployable_id, true);
+    assert!(!empty.is_empty());
+    empty.remove_field(beacon.deployable_id, t);
+    assert!(empty.is_empty());
 
     // its end is the host's: the host takes it out, and it leaves the pilots' space
     let removed = scene.remove_field(beacon.deployable_id, t + SECOND);

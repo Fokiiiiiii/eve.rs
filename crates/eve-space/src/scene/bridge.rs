@@ -116,7 +116,7 @@ impl Scene {
         else {
             return refused("BRIDGE_NOT_FOUND");
         };
-        if range_between(pilot.ship.position, bridge_at) > range {
+        if range_between(pilot.ship.position, bridge_at) > range + pilot.ship.spec.radius {
             return refused("OUT_OF_BRIDGE_RANGE");
         }
         let stamp = self.next_stamp(now);
@@ -203,7 +203,8 @@ impl Scene {
                     && f == field_id
                     && s == destination_system =>
             {
-                Some((d.position, range_meters))
+                let ship = &self.pilots.get(&self.session_of(bridge_ship_id)?)?.ship;
+                Some((ship.position, range_meters + ship.spec.radius))
             }
             _ => None,
         })
@@ -231,6 +232,7 @@ impl Scene {
             ship.velocity = Vec3::ZERO;
         }
         pilot.jump = Some(PendingJump {
+            command: code,
             gate_id: 0,
             destination_system,
             destination_gate: 0,

@@ -22,10 +22,6 @@ impl Scene {
         let Some(own) = self.pilots.get(&session).map(|pilot| pilot.ship.spec.ship_id) else {
             return vec![Out::Refused { session, command, reason: "NO_SHIP_IN_SPACE" }];
         };
-        let sessions: Vec<SessionId> = self.pilots.keys().copied().collect();
-        for other in sessions {
-            self.settle_pilot(other, now);
-        }
         let mut targets = Vec::new();
         for pilot in self.pilots.values() {
             if pilot.ship.spec.ship_id == own {
@@ -47,7 +43,7 @@ impl Scene {
                 type_id: pilot.ship.spec.type_id,
                 position: [p.x, p.y, p.z],
                 radius: pilot.ship.spec.radius,
-                cloaked: !matches!(pilot.cloak, CloakState::Uncloaked),
+                cloaked: !matches!(pilot.effective_cloak(), CloakState::Uncloaked),
                 warping: pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode()),
             });
         }

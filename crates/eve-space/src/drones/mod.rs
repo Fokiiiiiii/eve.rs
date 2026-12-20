@@ -52,6 +52,9 @@ pub const IDLE: i32 = 0;
 
 pub const COMBAT: i32 = 1;
 
+pub const MINING: i32 = 2;
+pub const SALVAGING: i32 = 18;
+
 pub const APPROACHING: i32 = 3;
 
 pub const DEPARTING: i32 = 4;

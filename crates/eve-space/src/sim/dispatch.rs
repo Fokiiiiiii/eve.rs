@@ -1405,7 +1405,7 @@ impl Sim {
                     .map_err(|error| ProtocolError(format!("rack overheat request failed: {error:?}")))?;
                 return Ok(Vec::new());
             }
-            Message::Activate { session_id, effect } => match self.scene_of(session_id) {
+            Message::Activate { session_id, effect } => match self.ability_scene(session_id) {
                 Some(scene) => scene.activate(session_id, *effect, now),
                 None => vec![Out::Refused { session: session_id, command: 17, reason: "NO_SHIP_IN_SPACE" }],
             },
@@ -1628,7 +1628,7 @@ impl Sim {
         };
         let mut outs = match message {
             Message::Command { session_id, command: 16, args } => {
-                match (self.scene_of(session_id), args.as_slice()) {
+                match (self.ability_scene(session_id), args.as_slice()) {
                     (Some(scene), [module]) if is_id(*module) => {
                         scene.deactivate(session_id, *module as i64, now)
                     }
@@ -1656,7 +1656,8 @@ impl Sim {
                         distance: scene
                             .distance_to_wreck(session_id, *target as i64, now)
                             .or_else(|| scene.distance_to_asteroid(session_id, *target as i64, now))
-                            .or_else(|| scene.distance_to_site_container(session_id, *target as i64, now)),
+                            .or_else(|| scene.distance_to_site_container(session_id, *target as i64, now))
+                            .or_else(|| scene.measure_ship(session_id, *target as i64, now)),
                     }],
                     (Some(scene), [structure, ship])
                         if is_id(*structure) && *structure > 0.0 && is_id(*ship) && *ship > 0.0 =>

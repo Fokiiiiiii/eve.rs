@@ -12,6 +12,9 @@ use crate::ship::{Course, NpcIdentity, Ship, ShipSpec};
 
 /// The session number the first NPC of a scene is known by.
 pub const NPC_SESSION_BASE: SessionId = 1 << 62;
+pub(crate) const FIGHTER_SESSION_BASE: SessionId = 1 << 63;
+static NEXT_FIGHTER_SESSION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(FIGHTER_SESSION_BASE);
 
 /// The id the first entity group of a scene has.
 pub const NPC_GROUP_BASE: i64 = 9_000_000_000;
@@ -191,7 +194,13 @@ impl Scene {
         now: i64,
     ) -> SessionId {
         self.npc_sequence += 1;
-        let session = NPC_SESSION_BASE + self.npc_sequence;
+        // Fighter sessions are returned to the host and must be unique across all scenes.
+        let session =
+            if identity.drone.as_ref().is_some_and(|link| link.kind == crate::ship::CompanionKind::Fighter) {
+                NEXT_FIGHTER_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            } else {
+                NPC_SESSION_BASE + self.npc_sequence
+            };
         let modules = Modules::with_charge(
             spec.capacitor_capacity,
             spec.capacitor_recharge_s,
@@ -232,6 +241,20 @@ impl Scene {
         if let Some(wreck) = self.wrecks.get(&target_id) {
             return Some(Target::at_rest(wreck.position, wreck.radius));
         }
+        if let Some(rock) = self.asteroids.get(&target_id) {
+            return self
+                .asteroid_visible_to(session, rock)
+                .then(|| Target::at_rest(rock.position, rock.radius));
+        }
+        if let Some(trace) = self.abyssal_traces.get(&target_id) {
+            let [x, y, z] = trace.position;
+            return self
+                .pilots
+                .get(&session)?
+                .sees_abyssal_traces
+                .contains(&target_id)
+                .then(|| Target::at_rest(Vec3::new(x, y, z), trace.radius));
+        }
         if let Some(deployable) = self.deployables.get(&target_id).filter(|deployable| {
             !matches!(
                 &deployable.role,
@@ -241,7 +264,17 @@ impl Scene {
             return Some(Target::at_rest(deployable.position, deployable.spec.radius));
         }
         let other = self.session_of(target_id).filter(|other| *other != session)?;
-        self.target_of_ship(other)
+        self.can_track_ship(session, other).then(|| self.target_of_ship(other))?
+    }
+
+    pub(crate) fn can_track_ship(&self, session: SessionId, other: SessionId) -> bool {
+        if is_npc_session(session) {
+            return self
+                .pilots
+                .get(&other)
+                .is_some_and(|pilot| pilot.effective_cloak() != crate::visibility::CloakState::Cloaked);
+        }
+        self.visible_to(session, other)
     }
 
     /// The item ids of the ships, in the order they came into the scene.

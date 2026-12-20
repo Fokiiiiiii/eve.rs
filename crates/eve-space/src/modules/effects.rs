@@ -476,6 +476,12 @@ impl Scene {
 
     /// A kamikaze's or a missile's cycle starts: the hit is due again, and the squadron closes in on its target when it is beyond reach.
     fn reach_cycle_start(&mut self, session: SessionId, effect: &Effect, range: f64, at: i64) -> Vec<Out> {
+        let range = if matches!(effect.action, Some(Action::Missile { .. })) {
+            let factors = self.pilots[&session].incoming.missile_factors();
+            range * factors.velocity * factors.flight_time
+        } else {
+            range
+        };
         if let Some(run) = self.pilots.get_mut(&session).and_then(|pilot| {
             pilot.modules.running.iter_mut().find(|run| run.effect.module_id == effect.module_id)
         }) {
@@ -493,7 +499,7 @@ impl Scene {
             return Vec::new();
         }
         let following = self.pilots.get(&session).is_some_and(
-            |pilot| matches!(pilot.ship.course, Course::Follow { target, .. } if target == target_id),
+            |pilot| matches!(pilot.ship.course, Course::Follow { target, range: current } if target == target_id && current == range),
         );
         if following {
             return Vec::new();
@@ -515,7 +521,10 @@ impl Scene {
         };
         let (reach, kamikaze) = match action.as_ref() {
             Some(Action::Kamikaze { range, .. }) => (*range, true),
-            Some(Action::Missile { reach, .. }) => (*reach, false),
+            Some(Action::Missile { reach, .. }) => {
+                let factors = self.pilots[&session].incoming.missile_factors();
+                (*reach * factors.velocity * factors.flight_time, false)
+            }
             _ => return Vec::new(),
         };
         self.set_reach_poll(session, index, poll + REACH_POLL_TICKS);
@@ -537,6 +546,10 @@ impl Scene {
                     let v = target.ship.velocity;
                     (target.ship.spec.signature_radius, (v.x * v.x + v.y * v.y + v.z * v.z).sqrt())
                 });
+                let factors = self.pilots[&session].incoming.missile_factors();
+                let mut blast = blast;
+                blast.explosion_radius *= factors.explosion_radius;
+                blast.explosion_velocity *= factors.explosion_velocity;
                 blast.applied(damage, signature, speed)
             }
             _ => return Vec::new(),
@@ -989,6 +1002,16 @@ impl Scene {
             }
         }
         let mut out = Vec::new();
+        if run.spool.bonus > 0.0 {
+            out.push(Self::dogma_notify(
+                session,
+                "OnModuleAttributeChanges",
+                vec![Value::List(vec![
+                    attribute_change(owner, run.effect.module_id, 5804, at, real(0.0), real(run.spool.bonus)),
+                    attribute_change(owner, run.effect.module_id, 5818, at, filetime(0), Value::None),
+                ])],
+            ));
+        }
         let error = out_of_rounds.then(|| no_charges(run.effect.module_type));
         let off = Self::effect_told(session, owner, ship_id, &run, at, false, run.cycle_start, error);
         let stamp = self.next_stamp(at);

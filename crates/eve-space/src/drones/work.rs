@@ -11,6 +11,75 @@ pub struct DroneWorkAnswer {
 }
 
 impl Scene {
+    pub(super) fn next_salvage_target(
+        &self,
+        controller: SessionId,
+        session: SessionId,
+        range: f64,
+    ) -> Option<i64> {
+        let ship = &self.pilots.get(&controller)?.ship;
+        let corporation = i64::from(ship.spec.corporation_id);
+        let assigned: std::collections::BTreeSet<_> = self
+            .drones
+            .iter()
+            .filter_map(|(&other, ai)| {
+                if let Task::Salvage { target } = ai.task
+                    && other != session
+                    && self.controller_of_drone(other) == Some(controller)
+                {
+                    return target;
+                }
+                None
+            })
+            .collect();
+        self.wrecks
+            .values()
+            .filter(|wreck| {
+                wreck.group_id == crate::wreck::WRECK_GROUP
+                    && (wreck.rights.character_id == ship.spec.character_id
+                        || (corporation > 0 && wreck.rights.corporation_id == corporation))
+            })
+            .filter_map(|wreck| {
+                let distance = (crate::deployable::distance(ship.position, wreck.position)
+                    - ship.spec.radius
+                    - wreck.radius)
+                    .max(0.0);
+                (distance <= range).then_some((assigned.contains(&wreck.id), distance, wreck.id))
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
+            .map(|(_, _, id)| id)
+    }
+
+    fn salvage_next_or_return(&mut self, session: SessionId, controller: SessionId, now: i64) -> Vec<Out> {
+        let ai = &self.drones[&session];
+        let next = ai
+            .auto_salvage
+            .then(|| self.next_salvage_target(controller, session, ai.work_control_range))
+            .flatten();
+        let ai = self.drones.get_mut(&session).expect("working drone");
+        ai.follow = None;
+        ai.work_ready_at = 0;
+        ai.work_phase = DroneWorkPhase::ToTarget;
+        if let Some(id) = next {
+            ai.task = Task::Salvage { target: Some(id) };
+            let range = ai.movement_range;
+            let mut out = self.circle(session, id, range, 1.0, now);
+            self.set_activity(session, APPROACHING);
+            out.extend(self.told_state(session));
+            out
+        } else {
+            ai.task = Task::Idle;
+            self.go_home(session, IDLE, now)
+        }
+    }
+
+    fn start_work_timer(&mut self, session: SessionId, now: i64) {
+        let ai = self.drones.get_mut(&session).expect("working drone");
+        let duration = (ai.work.cycle_ms * (crate::scene::TICKS_PER_SECOND / 1000) as f64).ceil() as i64;
+        ai.work_phase = DroneWorkPhase::Cycling;
+        ai.work_ready_at = now.saturating_add(duration.max(1));
+    }
+
     pub(crate) fn advance_drones(&mut self, now: i64) -> Vec<Out> {
         if self.drones.is_empty() {
             return Vec::new();
@@ -90,15 +159,10 @@ impl Scene {
             return Vec::new();
         };
         let (controller, orbit_distance) = (link.controller, link.orbit_distance);
-        let (phase, range, cycle_ms, control_range) = {
-            let ai = &self.drones[&session];
-            (
-                ai.work_phase,
-                orbit_distance.max(0.0),
-                ai.work.cycle_ms.ceil().max(1.0).min(i64::MAX as f64) as i64,
-                ai.work_control_range,
-            )
-        };
+        let (phase, range, control_range) = (ai.work_phase, orbit_distance.max(0.0), ai.work_control_range);
+        if command == 8 && !self.wrecks.contains_key(&target) {
+            return self.salvage_next_or_return(session, controller, now);
+        }
         match phase {
             DroneWorkPhase::ToTarget => {
                 let distance = if command == 7 {
@@ -118,12 +182,9 @@ impl Scene {
                     out.extend(self.told_state(session));
                     return out;
                 }
-                if let Some(ai) = self.drones.get_mut(&session) {
-                    ai.work_phase = DroneWorkPhase::Cycling;
-                    ai.work_ready_at = now.saturating_add(cycle_ms);
-                }
-                self.set_activity(session, COMBAT);
-                self.told_state(session)
+                self.start_work_timer(session, now);
+                self.set_activity(session, if command == 7 { MINING } else { SALVAGING });
+                return self.told_state(session);
             }
             DroneWorkPhase::Cycling => {
                 if now < self.drones[&session].work_ready_at {
@@ -150,43 +211,44 @@ impl Scene {
                     out.extend(self.go_home(session, IDLE, now));
                     return out;
                 }
-                if let Some(ai) = self.drones.get_mut(&session) {
-                    ai.work_phase = DroneWorkPhase::Returning;
+                if command == 7 {
+                    self.drones.get_mut(&session).expect("working drone").work_phase =
+                        DroneWorkPhase::Returning;
+                    return self.go_home(session, DEPARTING, now);
                 }
-                self.go_home(session, DEPARTING, now)
             }
             DroneWorkPhase::Returning => {
                 if self.apart(session, controller).is_none_or(|distance| distance > SCOOP_DISTANCE) {
                     return Vec::new();
                 }
-                let Some(pilot) = self.pilots.get(&controller) else { return Vec::new() };
-                let (character_id, ship_id, solar_system_id) =
-                    (pilot.ship.spec.character_id, pilot.ship.spec.ship_id, self.solar_system_id());
-                let drone_id = self.ship_id_of(session);
-                let (profile, cycle_id) = {
-                    let ai = self.drones.get_mut(&session).expect("drone was found");
-                    ai.awaiting_work = true;
-                    // a process-wide id: the host records the last cycle it settled per drone, so an id must never come back (modules.rs)
-                    ai.work_cycle_id = crate::modules::next_work_cycle_id();
-                    (ai.work, ai.work_cycle_id)
-                };
-                vec![Out::DroneWorkCycle {
-                    session: controller,
-                    character_id,
-                    ship_id,
-                    solar_system_id,
-                    drone_id,
-                    target_id: target,
-                    cycle_id,
-                    command,
-                    mining_amount_m3: profile.mining_amount_m3,
-                    waste_multiplier: profile.waste_multiplier,
-                    waste_probability: profile.waste_probability,
-                    access_difficulty_bonus: profile.salvage_access_bonus,
-                    roll: self.rng.random(),
-                }]
             }
         }
+        let Some(pilot) = self.pilots.get(&controller) else { return Vec::new() };
+        let (character_id, ship_id, solar_system_id) =
+            (pilot.ship.spec.character_id, pilot.ship.spec.ship_id, self.solar_system_id());
+        let drone_id = self.ship_id_of(session);
+        let (profile, cycle_id) = {
+            let ai = self.drones.get_mut(&session).expect("drone was found");
+            ai.awaiting_work = true;
+            // a process-wide id: the host records the last cycle it settled per drone, so an id must never come back (modules.rs)
+            ai.work_cycle_id = crate::modules::next_work_cycle_id();
+            (ai.work, ai.work_cycle_id)
+        };
+        vec![Out::DroneWorkCycle {
+            session: controller,
+            character_id,
+            ship_id,
+            solar_system_id,
+            drone_id,
+            target_id: target,
+            cycle_id,
+            command,
+            mining_amount_m3: profile.mining_amount_m3,
+            waste_multiplier: profile.waste_multiplier,
+            waste_probability: profile.waste_probability,
+            access_difficulty_bonus: profile.salvage_access_bonus,
+            roll: self.rng.random(),
+        }]
     }
 
     pub fn drone_work_result(
@@ -204,7 +266,7 @@ impl Scene {
         else {
             return Vec::new();
         };
-        let (operation, auto_salvage, control_range, movement_range) = {
+        let (operation, movement_range) = {
             let Some(ai) = self.drones.get(&session) else { return Vec::new() };
             let operation = match ai.task {
                 Task::MineRepeatedly { target } if target == target_id => 7,
@@ -214,7 +276,7 @@ impl Scene {
             if !ai.awaiting_work || ai.work_cycle_id != cycle_id {
                 return Vec::new();
             }
-            (operation, ai.auto_salvage, ai.work_control_range, ai.movement_range)
+            (operation, ai.movement_range)
         };
         if accepted && units_remaining < 0 {
             if let Some(ai) = self.drones.get_mut(&session) {
@@ -226,6 +288,9 @@ impl Scene {
         }
         if let Some(ai) = self.drones.get_mut(&session) {
             ai.awaiting_work = false;
+        }
+        if !accepted && operation == 8 && !self.wrecks.contains_key(&target_id) {
+            return self.salvage_next_or_return(session, controller, now);
         }
         if !accepted {
             if let Some(ai) = self.drones.get_mut(&session) {
@@ -262,72 +327,13 @@ impl Scene {
             out.extend(self.told_state(session));
             return out;
         }
-        if operation == 8 && complete {
-            let mut out = self.remove_wreck(target_id, 0, now);
-            let next = if auto_salvage {
-                let Some(pilot) = self.pilots.get(&controller) else {
-                    return out;
-                };
-                let character_id = pilot.ship.spec.character_id;
-                let corporation_id = i64::from(pilot.ship.spec.corporation_id);
-                let candidates: Vec<i64> = self
-                    .wrecks
-                    .values()
-                    .filter(|wreck| {
-                        wreck.group_id == crate::wreck::WRECK_GROUP
-                            && (wreck.rights.character_id == character_id
-                                || (corporation_id > 0 && wreck.rights.corporation_id == corporation_id))
-                    })
-                    .map(|wreck| wreck.id)
-                    .collect();
-                let mut reachable: Vec<(f64, i64)> = candidates
-                    .into_iter()
-                    .filter_map(|id| {
-                        self.distance_to_wreck(controller, id, now)
-                            .filter(|distance| *distance <= control_range)
-                            .map(|distance| (distance, id))
-                    })
-                    .collect();
-                reachable.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-                reachable.first().map(|(_, id)| *id)
-            } else {
-                None
-            };
-            if let Some(next) = next {
-                if let Some(ai) = self.drones.get_mut(&session) {
-                    ai.task = Task::Salvage { target: Some(next) };
-                    ai.work_phase = DroneWorkPhase::ToTarget;
-                    ai.work_ready_at = 0;
-                }
-                out.extend(self.circle(session, next, movement_range, 1.0, now));
-                self.set_activity(session, APPROACHING);
-                out.extend(self.told_state(session));
-            } else {
-                if let Some(ai) = self.drones.get_mut(&session) {
-                    ai.task = Task::Idle;
-                    ai.follow = None;
-                }
-                out.extend(self.go_home(session, IDLE, now));
-            }
+        if complete || self.wreck(target_id).is_none_or(|wreck| wreck.group_id != crate::wreck::WRECK_GROUP) {
+            let mut out = if complete { self.remove_wreck(target_id, 0, now) } else { Vec::new() };
+            out.extend(self.salvage_next_or_return(session, controller, now));
             return out;
         }
-        if operation == 8
-            && self.wreck(target_id).is_none_or(|wreck| wreck.group_id != crate::wreck::WRECK_GROUP)
-        {
-            if let Some(ai) = self.drones.get_mut(&session) {
-                ai.task = Task::Idle;
-                ai.follow = None;
-            }
-            return self.go_home(session, IDLE, now);
-        }
-        if let Some(ai) = self.drones.get_mut(&session) {
-            ai.work_phase = DroneWorkPhase::ToTarget;
-            ai.work_ready_at = 0;
-        }
-        let mut out = self.circle(session, target_id, movement_range, 1.0, now);
-        self.set_activity(session, APPROACHING);
-        out.extend(self.told_state(session));
-        out
+        self.start_work_timer(session, now);
+        Vec::new()
     }
 
     /// A drone that is coming back to the bay is taken in once it is within reach of its controller.

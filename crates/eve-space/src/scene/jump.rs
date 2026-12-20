@@ -116,6 +116,7 @@ impl Scene {
             ship.velocity = Vec3::ZERO;
         }
         pilot.jump = Some(PendingJump {
+            command: code,
             gate_id,
             destination_system,
             destination_gate: leads_to,
@@ -225,6 +226,7 @@ impl Scene {
             ship.velocity = Vec3::ZERO;
         }
         pilot.jump = Some(PendingJump {
+            command: code,
             gate_id: structure_id,
             destination_system,
             destination_gate: destination_structure_id,
@@ -328,6 +330,7 @@ impl Scene {
         }
         let leaves_at = now + (spool_ms * TICKS_PER_SECOND as f64 / 1000.0).round() as i64;
         pilot.jump = Some(PendingJump {
+            command: code,
             gate_id: 0,
             destination_system,
             destination_gate: 0,
@@ -390,6 +393,7 @@ impl Scene {
             told.extend(self.announce_departure(session, pilot.ship.spec.ship_id, now));
             travellers.push(Traveller {
                 session,
+                command: jump.command,
                 from_system: self.system.id,
                 from_gate: jump.gate_id,
                 to_system: jump.destination_system,

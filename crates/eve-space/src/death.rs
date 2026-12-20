@@ -273,7 +273,7 @@ impl Scene {
     }
 
     /// Who a wreck made by `killer`'s ship is credited to: the killer's pilot and corporation (nobody when nobody did it).
-    fn credit_of(&self, killer: Option<SessionId>) -> Credit {
+    pub(crate) fn credit_of(&self, killer: Option<SessionId>) -> Credit {
         let Some(pilot) = killer.and_then(|session| self.pilots.get(&session)) else {
             return Credit::default();
         };

@@ -1494,6 +1494,26 @@ fn mining_and_salvage_orders_are_visible_on_the_drone_state() {
 }
 
 #[test]
+fn ice_drone_orders_follow_the_sde_skill_requirement() {
+    let (mut scene, drone, _) = work_drone();
+    let drone_type = scene.pilots[&drone].ship.spec.type_id;
+    std::sync::Arc::get_mut(&mut scene.profiles).unwrap().ice_drone.insert(drone_type, true);
+    let mut ore = ore_asteroid(90_002, scene.pilots[&drone].ship.position, 100);
+    ore.group_id = 450;
+    scene.place_asteroid(ore.clone(), LATER);
+    let order = DroneCommand::MineRepeatedly { target: ore.id };
+    let rejected = scene.drone_command(PLAYER, &[DRONE_SHIP], order, LATER);
+    assert!(
+        rejected.iter().any(
+            |o| matches!(o, Out::DroneResults { results, .. } if results[0].1 == Some("INVALID_TARGET"))
+        )
+    );
+    scene.asteroids.get_mut(&ore.id).unwrap().group_id = 465;
+    scene.drone_command(PLAYER, &[DRONE_SHIP], order, LATER);
+    assert_eq!(scene.drones[&drone].task, Task::MineRepeatedly { target: ore.id });
+}
+
+#[test]
 fn a_mining_drone_emits_one_host_cycle_after_its_timed_pass_and_return() {
     let (mut scene, drone, _) = work_drone();
     scene.drones.get_mut(&drone).expect("launched drone").work.cycle_ms = 1.0;
@@ -1505,7 +1525,7 @@ fn a_mining_drone_emits_one_host_cycle_after_its_timed_pass_and_return() {
         |out| matches!(out, Out::DroneResults { command: 7, results, .. } if results == &[(DRONE_SHIP, None)])
     ));
 
-    let _ = scene.advance_drones(LATER);
+    assert!(states(&scene.advance_drones(LATER)).contains(&2));
     assert_eq!(scene.drones[&drone].work_phase, DroneWorkPhase::Cycling);
     let ready_at = scene.drones[&drone].work_ready_at;
     let _ = scene.advance_drones(ready_at);
@@ -1733,7 +1753,7 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
             rights_known: true,
             pull: None,
             velocity: eve_destiny::Vec3::ZERO,
-            expires_at: LATER + 60 * SECOND,
+            expires_at: LATER + 180 * SECOND,
         },
         LATER,
     );
@@ -1741,6 +1761,20 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
     let automatic = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Salvage { target: None }, LATER);
     assert!(automatic.iter().any(|out| matches!(out, Out::DroneResults { command: 8, results, .. } if results == &[(DRONE_SHIP, Some("NO_WRECK"))])));
     assert_eq!(scene.drones[&drone].task, Task::Idle);
+    let mut owned = scene.wreck(target).unwrap().clone();
+    owned.rights.character_id = character_id;
+    owned.id += 1;
+    scene.place_wreck(owned.clone(), LATER);
+    owned.id += 1;
+    scene.place_wreck(owned.clone(), LATER);
+    scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Salvage { target: None }, LATER);
+    assert_eq!(scene.drones[&drone].task, Task::Salvage { target: Some(target + 1) });
+    assert_eq!(scene.next_salvage_target(PLAYER, drone + 1, CONTROL_RANGE), Some(target + 2));
+    scene.remove_wreck(target + 1, 0, LATER);
+    scene.advance_drones(LATER);
+    assert_eq!(scene.drones[&drone].task, Task::Salvage { target: Some(target + 2) });
+    let position = scene.command(PLAYER, crate::scene::Command::PositionOf { target_id: owned.id }, LATER);
+    assert!(position.iter().any(|out| matches!(out, Out::Position { position, direction: Some(direction), .. } if *position == owned.position && *direction == owned.direction)));
 
     let manual = scene.drone_command(
         PLAYER,
@@ -1752,25 +1786,35 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
         |out| matches!(out, Out::DroneResults { command: 8, results, .. } if results == &[(DRONE_SHIP, None)])
     ));
     assert_eq!(scene.drones[&drone].task, Task::Salvage { target: Some(target) });
-    {
-        let ai = scene.drones.get_mut(&drone).expect("launched drone");
-        ai.awaiting_work = true;
-        ai.work_cycle_id = 1;
-    }
+    let at = LATER + SECOND;
+    let position = scene.wreck(target).unwrap().position;
+    scene.pilots.get_mut(&drone).unwrap().ship.position = position;
+    let pilot = scene.pilots.get_mut(&PLAYER).unwrap();
+    pilot.ship.velocity = Vec3::ZERO;
+    pilot.ship.course = Course::Stop;
+    let began = scene.advance_drones(at);
+    assert!(states(&began).contains(&18));
+    let ready = scene.drones[&drone].work_ready_at;
+    assert_eq!(ready, at + 60 * SECOND);
+    let result = scene.advance_drones(ready);
+    assert!(result.iter().any(|out| matches!(out, Out::DroneWorkCycle { command: 8, .. })));
+    let cycle = scene.drones[&drone].work_cycle_id;
 
     let _ = scene.drone_work_result(
         PLAYER,
         DRONE_SHIP,
         DroneWorkAnswer {
             target_id: target,
-            cycle_id: 1,
+            cycle_id: cycle,
             accepted: true,
             units_remaining: 1,
             depleted_units: 0,
             complete: false,
         },
-        LATER + 2 * SECOND,
+        ready,
     );
+    assert_eq!(scene.drones[&drone].work_phase, DroneWorkPhase::Cycling);
+    assert_eq!(scene.drones[&drone].work_ready_at, ready + 60 * SECOND);
     assert!(scene.wreck(target).is_some_and(|wreck| wreck.is_empty));
     assert_eq!(scene.drones[&drone].task, Task::Salvage { target: Some(target) });
 
@@ -1790,7 +1834,7 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
             depleted_units: 0,
             complete: true,
         },
-        LATER + 3 * SECOND,
+        ready + 60 * SECOND,
     );
     assert!(scene.wreck(target).is_none());
     assert_eq!(scene.drones[&drone].task, Task::Idle);

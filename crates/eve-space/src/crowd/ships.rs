@@ -46,7 +46,7 @@ impl Scene {
         Some(Presence { position: body.position, warping: false })
     }
 
-    pub(super) fn visible_to(&self, observer: SessionId, subject: SessionId) -> bool {
+    pub(crate) fn visible_to(&self, observer: SessionId, subject: SessionId) -> bool {
         match (self.presence(observer), self.presence(subject)) {
             (Some(observer), Some(subject_presence)) => {
                 let cloak =

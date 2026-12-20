@@ -1840,6 +1840,22 @@ fn speed_of(scene: &Scene, who: SessionId) -> f64 {
 }
 
 #[test]
+fn an_active_web_remains_a_threat_and_expiring_it_while_aligning_restores_speed() {
+    let (mut scene, t) = reaching(5000.0);
+    scene.pilots.get_mut(&B).unwrap().ship.spec.corporation_id = 0;
+    scene.pilots.get_mut(&B).unwrap().ship.spec.alliance_id = 0;
+    let speed = speed_of(&scene, B);
+    assert!(accepted(&scene.activate(A, web(MODULE, -60.0), t)));
+    scene.aggressions.clear();
+    let attacker = scene.pilots[&A].ship.spec.ship_id;
+    assert_eq!(scene.nearest_hostile(B, 10000.0, t), Some(attacker));
+    scene.pilots.get_mut(&B).unwrap().flight =
+        Some(crate::flight::Flight::begin(t, eve_destiny::Vec3::new(1.0e9, 0.0, 0.0), 0.0));
+    scene.release(attacker, MODULE, partner(), t);
+    assert_eq!(speed_of(&scene, B), speed);
+}
+
+#[test]
 fn a_web_slows_the_ship_it_holds_for_as_long_as_it_runs_and_the_ship_and_those_who_look_on_are_told() {
     let (mut scene, t) = reaching(5_000.0);
     let base = speed_of(&scene, B);
@@ -2955,6 +2971,21 @@ fn a_granted_mining_cycle_tells_the_other_pilot_what_came_off_the_rock_and_not_t
         at,
     );
     assert!(scene.module_mined(A, MODULE, rock, cycle, (90, 10), at).is_empty(), "a replay tells nobody");
+}
+
+#[test]
+fn a_stopped_miner_applies_its_last_committed_stock_once() {
+    let rock = 99_200_003;
+    let (mut scene, t) = mining_rock(rock);
+    scene.activate(A, mining_on(rock, 3), t);
+    let (first, at) = poll_until(&mut scene, t, 2.5);
+    let (cycle, ..) = work_cycles(&first)[0];
+    scene.deactivate(A, MODULE, at);
+    assert!(scene.module_mined(A, MODULE, rock, cycle + 1, (0, 100), at).is_empty());
+    assert!(scene.has_asteroid(rock));
+    assert!(!scene.module_mined(A, MODULE, rock, cycle, (0, 100), at).is_empty());
+    assert!(!scene.has_asteroid(rock));
+    assert!(scene.module_mined(A, MODULE, rock, cycle, (0, 100), at).is_empty());
 }
 
 #[test]

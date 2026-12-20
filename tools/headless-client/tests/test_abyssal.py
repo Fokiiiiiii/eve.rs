@@ -677,7 +677,7 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
     shot_events = []
     arming_events = []
     pending_activation = set()
-    pending_webs = list(web_ids or ())
+    pending_webs = set(web_ids or ())
     for gun in modules["guns"]:
         client.call_bound(dogma, "Activate", gun, "targetAttack", target, 1000)
         armed = timed_events(client, 0.5)
@@ -767,10 +767,18 @@ def _shoot_entity(client, ballpark, dogma, modules, target, expiry_time, follow_
         if pending_webs:
             # SDE339 type17559 optimal range (attribute 54); falloff is zero (attribute 2044).
             if ball_separation(events, modules["ship"], target)["surface_m"] <= 14_000:
-                for web in pending_webs:
-                    activation = client.call_bound(dogma, "Activate", web, "remoteWebifierFalloff", target, 1000)
+                # a fast rat (the missile boat circles at about 3.5 km/s) can be out of reach again by the time the order lands: the web waits
+                # for the next pass instead of failing the run
+                for web in sorted(pending_webs):
+                    try:
+                        activation = client.call_bound(dogma, "Activate", web, "remoteWebifierFalloff", target, 1000)
+                    except packet.MachoError as error:
+                        if "TargetNotWithinRange" not in str(error):
+                            raise
+                        print(f"ABYSSAL_WEB_OUT_OF_RANGE {target}", flush=True)
+                        continue
                     assert activation == 1, f"web activation for NPC {target} returned {activation!r}"
-                pending_webs.clear()
+                    pending_webs.discard(web)
         loaded_guns = set()
         while events_to_check:
             batch, events_to_check = events_to_check, []

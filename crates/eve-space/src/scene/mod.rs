@@ -951,6 +951,10 @@ pub struct Scene {
     /// no ship can have come into view or left it, and the look is skipped.
     pub(crate) boxes: HashMap<(i64, i64, i64), Vec<SessionId>>,
     pub(crate) warped_last: bool,
+    /// The destiny stamp of the last look that took out ships gone beyond the warp envelope: the reference samples that once a second.
+    pub(crate) warp_view_sampled: u32,
+    /// Whether a ship beyond the warp envelope is still in someone's view, waiting for that sample.
+    pub(crate) warp_view_deferred: bool,
     pub(crate) ship_points: HashMap<SessionId, crate::crowd::view_changes::ViewPoint>,
     pub(crate) wreck_views: crate::crowd::view_changes::ObjectViews,
     /// The stamp each wreck or can was last told at, and whether that was the can being jettisoned (nothing put in it yet).
@@ -1083,6 +1087,8 @@ impl Scene {
             entries: 0,
             boxes: HashMap::new(),
             warped_last: false,
+            warp_view_sampled: 0,
+            warp_view_deferred: false,
             ship_points: Default::default(),
             wreck_views: Default::default(),
             wreck_stamps: HashMap::new(),

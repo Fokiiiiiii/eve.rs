@@ -538,6 +538,77 @@ fn a_ship_that_warps_to_a_place_in_another_box_within_the_envelope_is_taken_from
 }
 
 #[test]
+fn a_ship_that_warps_beyond_the_envelope_is_taken_from_view_at_the_first_poll_of_a_new_second() {
+    const BELT: i64 = 40_000_010;
+    let mut world = (*system()).clone();
+    world.bodies.push(Body {
+        id: BELT,
+        type_id: 15,
+        group_id: 9,
+        category_id: 2,
+        owner_id: 0,
+        name: "Far Belt".to_string(),
+        kind: BodyKind::Belt,
+        position: Vec3::new(3_000_000_000.0, 0.0, 0.0), // 3 000 000 km: well past the 50 000 km of the warp envelope
+        radius: 1_000.0,
+        graphic_id: None,
+        detail: Detail::None,
+    });
+    let world = Arc::new(world);
+    // the warp starts at a different part of a second each time, so the envelope is passed at every poll of a second in turn
+    for sixteenth in 0..16 {
+        let mut scene = Scene::new(world.clone());
+        scene.undock(A, spec(), STATION, NOON).unwrap();
+        scene.bind(A, NOON);
+        scene.undock(B, other_spec(), STATION, NOON + SECOND).unwrap();
+        scene.bind(B, NOON + SECOND);
+        let at = NOON + 2 * SECOND + sixteenth * SECOND / 16;
+        scene.command(B, Command::WarpTo { target_id: BELT, range: 0.0 }, at);
+
+        let station = scene.system().bodies[0].position;
+        let mut beyond = None;
+        let mut removed = None;
+        let mut t = at;
+        while t < at + 120 * SECOND && removed.is_none() {
+            t += SECOND / 4;
+            let out = scene.poll(t);
+            if out.iter().any(|o| {
+                matches!(o, Out::Notify { session: A, .. })
+                    && names(o).first().map(String::as_str) == Some("PackagedAction")
+            }) {
+                removed = Some(t);
+            }
+            let place = scene.presence(B).expect("B is in space").position;
+            let off = ((place.x - station.x).powi(2)
+                + (place.y - station.y).powi(2)
+                + (place.z - station.z).powi(2))
+            .sqrt();
+            if off > crate::visibility::WARP_ENVELOPE && beyond.is_none() {
+                beyond = Some(t);
+            }
+        }
+        let (beyond, removed) =
+            (beyond.expect("B passes the envelope"), removed.expect("A is told B is gone"));
+        eprintln!(
+            "DBG offset {sixteenth} beyond {} removed {} at {}",
+            beyond - at,
+            removed - at,
+            at % SECOND
+        );
+        let stamp = crate::scene::stamp_at;
+        assert_ne!(
+            stamp(removed),
+            stamp(removed - SECOND / 4),
+            "taken out at the first poll of a second: {removed}"
+        );
+        assert!(
+            removed >= beyond && removed < beyond + SECOND,
+            "taken out within a second of passing the envelope: {removed}, beyond at {beyond}"
+        );
+    }
+}
+
+#[test]
 fn a_ship_that_docks_is_shown_to_stop_and_then_taken_from_view_when_it_has_docked() {
     // a station so big that a ship that has just come out of it is within docking range
     let mut world = (*system()).clone();

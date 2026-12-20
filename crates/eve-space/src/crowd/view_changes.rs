@@ -66,6 +66,15 @@ impl ViewPoint {
         self.presence.zip(subject.presence).is_some_and(|(o, s)| can_see_subject(o, s, subject.cloak))
     }
 
+    /// Whether the subject drops out of view only because it is beyond the warp envelope: they are in different boxes, one of them warps, and
+    /// neither has left space nor is the subject cloaked.
+    pub(super) fn loses_by_warp_envelope(self, subject: Self) -> bool {
+        self.presence
+            .zip(subject.presence)
+            .is_some_and(|(o, s)| (o.warping || s.warping) && grid_of(o.position) != grid_of(s.position))
+            && !matches!(subject.cloak, CloakState::Cloaked)
+    }
+
     fn same_grid(self, other: Self) -> bool {
         self.holder == other.holder && self.grid() == other.grid()
     }

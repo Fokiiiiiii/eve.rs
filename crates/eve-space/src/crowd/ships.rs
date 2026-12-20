@@ -431,12 +431,22 @@ impl Scene {
         }
         self.boxes = boxes;
         self.warped_last = warping;
+        // the reference takes a ship beyond the warp envelope out at the first one-second sample, so ships that pass the envelope within the same
+        // second go in one RemoveBalls rather than one for each poll
+        let warp_sample = crate::scene::stamp_at(now) != self.warp_view_sampled;
+        // a ship that went past the envelope since the last sample may be too far off to fall in any grid's changes, so the sample looks at all
+        let look_at_all = warp_sample && self.warp_view_deferred;
+        if warp_sample {
+            self.warp_view_sampled = crate::scene::stamp_at(now);
+            self.warp_view_deferred = false;
+        }
         let mut out = Vec::new();
         let mut entering: Vec<(SessionId, SessionId)> = Vec::new();
         let mut leaving: Vec<(SessionId, Vec<SessionId>)> = Vec::new();
         for observer in viewers {
             let mut gone = Vec::new();
-            let moved = previous.get(&observer).is_none_or(|old| points[&observer].changed_for_ships(*old));
+            let moved = look_at_all
+                || previous.get(&observer).is_none_or(|old| points[&observer].changed_for_ships(*old));
             for subject in if moved { &order } else { &changes[&points[&observer].grid()] } {
                 if *subject == observer {
                     continue;
@@ -446,7 +456,11 @@ impl Scene {
                 if should && !sees {
                     entering.push((observer, *subject));
                 } else if !should && sees {
-                    gone.push(*subject);
+                    if warp_sample || !points[&observer].loses_by_warp_envelope(points[subject]) {
+                        gone.push(*subject);
+                    } else {
+                        self.warp_view_deferred = true;
+                    }
                 }
             }
             if !gone.is_empty() {

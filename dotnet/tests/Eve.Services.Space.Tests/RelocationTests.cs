@@ -220,11 +220,11 @@ public class RelocationTests
         await rig.Space.UndockAsync(session, null, CancellationToken.None);
         var origin = rig.Space.SolarSystemOf(session)!.Value;
         var target = Elsewhere(rig, origin);
-        var docked = await rig.SessionAsync(await rig.NewCharacterAsync(nameof(RelocationTests)));
-        Assert.Null(await rig.Space.RelocateAsync(docked, target.Id, [1_000d, 2_000d, 3_000d], null, CancellationToken.None));
+        var docked = await rig.SessionAsync(await rig.NewCharacterAsync(nameof(RelocationTests)), id: 2);
+        Assert.Null(await rig.Space.RelocateAsync(docked, target.Id, [1_000d, 2_000d, 3_000d], [1d, 0d, 0d], CancellationToken.None));
 
         var enters = rig.Sim.Heard.OfType<SimEnter>().ToArray();
-        Assert.Equal(2, enters.Length);
+        Assert.Equal([(ulong)session.SessionId, (ulong)docked.SessionId], enters.Select(enter => enter.SessionId));
         Assert.All(enters, enter => Assert.Equal(faction, enter.Ship.WarFactionId));
     }
 

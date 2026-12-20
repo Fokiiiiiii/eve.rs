@@ -10,13 +10,15 @@ namespace Eve.Services.Dogma.Tests;
 
 public class DogmaWireTests
 {
-    [Fact]
-    public void Character_attribute_updates_include_the_current_clone_jump_cooldown()
+    [Theory]
+    [InlineData(24)]
+    [InlineData(23)]
+    public void Character_info_includes_the_clone_jump_cooldown_and_only_changes_are_notified(double cooldown)
     {
         const long characterId = 101, shipId = 102;
         const int characterType = 1373, cooldownAttribute = 1921;
         var statics = new DogmaStatic([], [],
-            [new TypeDef(characterType, 1, 1, new Dictionary<int, double> { [cooldownAttribute] = 23 }, [])]);
+            [new TypeDef(characterType, 1, 1, new Dictionary<int, double> { [cooldownAttribute] = cooldown }, [])]);
         var character = new Character(characterId, 1, "", 0, 1, 1, 1, 1, characterType, 1, null, null,
             600_001, 600_001, 30_000_001, 20_000_001, 10_000_001, shipId, DateTimeOffset.UnixEpoch, null, null);
         var ship = new Item(shipId, 601, characterId, 600_001, ItemFlags.Hangar, 1, true, null);
@@ -24,10 +26,19 @@ public class DogmaWireTests
         world.Add(new DogmaItem(characterId, characterType, characterId, 600_001, 0, ItemState.Online));
         var snapshot = new ShipSnapshot { Character = character, Ship = ship, Fitted = [], Skills = [], World = world };
 
-        var update = Assert.Single(new DogmaInfo(statics).CharacterAttributeEvents(snapshot, 0)
+        var info = new DogmaInfo(statics);
+        Assert.Equal(cooldown, info.CharacterAttributes(snapshot)[cooldownAttribute]);
+        Assert.Equal(cooldown, info.ShipModifiedCharacterAttributes(snapshot)[cooldownAttribute]);
+        var batches = info.CharacterAttributeEvents(snapshot, 0).Cast<PyList>().ToArray();
+        Assert.Equal(2, batches.Length);
+        Assert.Equal([196, 219, 385, 387, 398, 467, 1959, 2662, 2664],
+            batches[0].Items.Cast<PyTuple>().Select(change => Assert.IsType<PyInt>(change.Items[3]).Value));
+        Assert.DoesNotContain(batches[1].Items.Cast<PyTuple>(), change => change.Items[3] == new PyInt(cooldownAttribute));
+
+        var update = Assert.Single(info.CharacterAttributeEvents(snapshot, 0, cloneJumpCooldownChanged: true)
             .Cast<PyList>().SelectMany(batch => batch.Items).Cast<PyTuple>(),
             change => change.Items[3] == new PyInt(cooldownAttribute));
-        Assert.Equal(new PyReal(23), update.Items[5]);
+        Assert.Equal(new PyReal(cooldown), update.Items[5]);
     }
 
     [Fact]

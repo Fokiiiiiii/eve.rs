@@ -27,9 +27,10 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
     public int NextBrainVersion(long characterId) => _brainVersions.AddOrUpdate(characterId, 1, (_, version) => version + 1);
 
     /// <summary>The character's attributes as two batches of changes, then the brain: what the client is sent after it asks for the character.</summary>
-    public void SendCharacter(ClientSession session, ShipSnapshot snapshot, long fileTime, int version, Brain? brain = null)
+    public void SendCharacter(ClientSession session, ShipSnapshot snapshot, long fileTime, int version, Brain? brain = null,
+        bool cloneJumpCooldownChanged = false)
     {
-        foreach (var events in Info.CharacterAttributeEvents(snapshot, fileTime))
+        foreach (var events in Info.CharacterAttributeEvents(snapshot, fileTime, cloneJumpCooldownChanged))
         {
             session.SendNotification("OnModuleAttributeChanges", "clientID", events);
         }
@@ -167,7 +168,7 @@ public sealed class CharacterDogmaSync(DogmaStatic statics, CharacterShips ships
                 "OnModuleAttributeChanges", "clientID",
                 new PyList([.. changes.Select(c => ShipNotifications.AttributeChange(characterId, c.ItemId, c.AttributeId, fileTime, c.Old, c.New))]));
         }
-        SendCharacter(session, snapshot, fileTime, NextBrainVersion(characterId));
+        SendCharacter(session, snapshot, fileTime, NextBrainVersion(characterId), cloneJumpCooldownChanged: cloneJumpCooldownChanged);
         if (cloneJumpCooldownChanged)
             session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
     }

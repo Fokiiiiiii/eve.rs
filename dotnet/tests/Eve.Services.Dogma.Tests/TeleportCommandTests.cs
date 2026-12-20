@@ -273,6 +273,7 @@ public sealed class TeleportCommandTests
         Assert.Equal(5, session);
         Assert.Equal(30000142, destination.SolarSystemId);
         Assert.Equal(new double[] { 1000, 2000.5, -3000 }, destination.Position!.ToArray());
+        Assert.Equal(new double[] { 1, 0, 0 }, destination.Direction);
     }
 
     [Fact]

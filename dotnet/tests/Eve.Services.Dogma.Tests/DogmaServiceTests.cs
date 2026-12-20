@@ -417,7 +417,7 @@ public class ShipEventTests
         Assert.Equal(["OnModuleAttributeChanges", "OnModuleAttributeChanges", "OnServerBrainUpdated"], events.Select(e => e.Name));
         Assert.Equal(["clientID", "clientID", "charid"], events.Select(e => e.IdType));
         var industry = ((PyList)events[0].Args[0]).Items.Cast<PyTuple>().ToArray();
-        Assert.Equal([196L, 219, 385, 387, 398, 467, 1921, 1959, 2662, 2664], industry.Select(t => Events.Number(t.Items[3])));
+        Assert.Equal([196L, 219, 385, 387, 398, 467, 1959, 2662, 2664], industry.Select(t => Events.Number(t.Items[3])));
         Assert.All(industry, t => Assert.Equal((new PyStr("OnModuleAttributeChange"), (PyValue)PyNone.Instance), (t.Items[0], t.Items[6])));
         Assert.IsType<PyReal>(industry[0].Items[5]);
         Assert.Equal(new PyReal(0.96), industry[1].Items[5]);
@@ -586,6 +586,8 @@ public class ShipEventTests
         var events = Events.Of(session);
         Assert.Equal(["OnModuleAttributeChanges", "OnModuleAttributeChanges", "OnServerBrainUpdated"], events.Select(e => e.Name));
         Assert.Equal(["clientID", "clientID", "charid"], events.Select(e => e.IdType));
+        var industry = Assert.IsType<PyList>(Assert.Single(events[0].Args)).Items.Cast<PyTuple>();
+        Assert.Equal([196L, 219, 385, 387, 398, 467, 1959, 2662, 2664], industry.Select(t => Events.Number(t.Items[3])));
     }
 
     [PgFact]

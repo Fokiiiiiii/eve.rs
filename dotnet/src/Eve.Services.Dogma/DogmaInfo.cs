@@ -31,6 +31,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
     private const int ArmorHitPoints = 265;
     private const int CapacitorCapacity = 482;
     public const int Quantity = 805;
+    private const int CloneJumpCooldown = 1921;
     private const int PilotSecurityStatus = 2610;
 
     /// <summary>Every item is told about these, with these values when its type has none of its own.</summary>
@@ -41,10 +42,10 @@ public sealed class DogmaInfo(DogmaStatic statics)
 
     /// <summary>What the character is always told about itself: how it learns, its limits, what it can build, its clones and its standing.</summary>
     public static readonly int[] CharacterInfoAttributes =
-        [164, 165, 166, 167, 168, 192, 196, 219, 385, 387, 398, 467, 979, 1174, 1267, 1277, 1921, 1959, 2610, 2662, 2664];
+        [164, 165, 166, 167, 168, 192, 196, 219, 385, 387, 398, 467, 979, 1174, 1267, 1277, CloneJumpCooldown, 1959, 2610, 2662, 2664];
 
     /// <summary>What the character's attributes as the ship changes them always include, whatever the type says.</summary>
-    private static readonly int[] CharacterAlways = [979, 1921, 2610, 2662];
+    private static readonly int[] CharacterAlways = [979, CloneJumpCooldown, 2610, 2662];
 
     /// <summary>The character's security status: 0 until standings come with the module that keeps them.</summary>
     public const double SecurityStatus = 0;
@@ -121,18 +122,20 @@ public sealed class DogmaInfo(DogmaStatic statics)
         CharacterInfoAttributes.ToDictionary(a => a, a => s.World.Get(s.Character.Id, a));
 
     /// <summary>The character's attributes that make up the first change events: what it can build, then how it learns.</summary>
-    private static readonly int[][] CharacterEventGroups = [[196, 219, 385, 387, 398, 467, 1921, 1959, 2662, 2664], [164, 165, 166, 167, 168]];
+    private static readonly int[][] CharacterEventGroups = [[196, 219, 385, 387, 398, 467, CloneJumpCooldown, 1959, 2662, 2664], [164, 165, 166, 167, 168]];
 
     /// <summary>
-    /// What the client is told about the character's attributes after <c>GetAllInfo</c>: two batches of changes from nothing to the value now
-    /// (the client's own copy of the character starts from these).
+    /// The two batches sent after <c>GetAllInfo</c> and on skill updates. The reply already primes the clone jump
+    /// cooldown, so only a change to its effective value needs a notification.
     /// </summary>
-    public IEnumerable<PyValue> CharacterAttributeEvents(ShipSnapshot s, long fileTime)
+    public IEnumerable<PyValue> CharacterAttributeEvents(ShipSnapshot s, long fileTime, bool cloneJumpCooldownChanged = false)
     {
-        var attributes = CharacterAttributes(s);
+        var characterId = s.Character.Id;
         foreach (var group in CharacterEventGroups)
         {
-            yield return new PyList([.. group.Select(a => ShipNotifications.AttributeChange(s.Character.Id, s.Character.Id, a, fileTime, null, attributes[a]))]);
+            yield return new PyList([.. group
+                .Where(a => a != CloneJumpCooldown || cloneJumpCooldownChanged)
+                .Select(a => ShipNotifications.AttributeChange(characterId, characterId, a, fileTime, null, s.World.Get(characterId, a)))]);
         }
     }
 

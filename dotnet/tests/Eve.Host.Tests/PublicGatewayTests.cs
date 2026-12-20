@@ -218,19 +218,25 @@ public sealed class PublicGatewayTests
     }
 
     [Fact]
-    public async Task Faction_activity_uses_the_requested_system_and_neutral_scores_for_its_occupation_pair()
+    public async Task Faction_activity_uses_the_requested_system_and_encodes_the_terrain_floor()
     {
         const long warzoneSystem = 30_000_142;
         const long otherSystem = 30_000_143;
-        var handler = FactionActivityGateway.ReadScores((id, _) => Task.FromResult<FwSystem?>(id == warzoneSystem
-            ? new FwSystem(id, FwWarzones.CaldariGallente, FwFactions.GallenteFederation, 123, 456, 0)
-            : null));
+        var handler = FactionActivityGateway.ReadScores((id, _) =>
+            Task.FromResult<(FwSystem?, IReadOnlyDictionary<long, int>?)>(id == warzoneSystem
+                ? (new FwSystem(id, FwWarzones.CaldariGallente, FwFactions.GallenteFederation, 123, 456, 0),
+                    new Dictionary<long, int> { [FwFactions.CaldariState] = 10_000 })
+                : (null, null)));
         const string requestType = "eve_public.faction.activity.GetSolarSystemScoresRequest";
         var request = new GatewayRequest([], requestType, Message(1, Varint(1, warzoneSystem)), 90000001);
         var answer = await handler(request, CancellationToken.None);
         Assert.Equal(200u, answer.StatusCode);
         Assert.Equal("eve_public.faction.activity.GetSolarSystemScoresResponse", answer.ResponseTypeName);
-        AssertActivityScores(answer.Payload, warzoneSystem, FwFactions.GallenteFederation, FwFactions.CaldariState);
+        var scores = ProtoReader.Fields(answer.Payload).Where(field => field.Number == 2).ToArray();
+        Assert.Equal(2, scores.Length);
+        Assert.Equal(FwFactions.GallenteFederation, SkillPlanWire.VarintOf(SkillPlanWire.Message(scores[0].Bytes, 1)!.Value, 1));
+        Assert.Equal(FwFactions.CaldariState, SkillPlanWire.VarintOf(SkillPlanWire.Message(scores[1].Bytes, 1)!.Value, 1));
+        Assert.Equal(10_000, SkillPlanWire.VarintOf(scores[1].Bytes, 3));
 
         var other = await handler(request with { Payload = Message(1, Varint(1, otherSystem)) }, CancellationToken.None);
         Assert.Equal(200u, other.StatusCode);
@@ -251,7 +257,6 @@ public sealed class PublicGatewayTests
             var score = scores[index].Bytes;
             Assert.Equal(factions[index], SkillPlanWire.VarintOf(SkillPlanWire.Message(score, 1)!.Value, 1));
             Assert.Equal(0L, SkillPlanWire.VarintOf(score, 2));
-            Assert.Equal(0L, SkillPlanWire.VarintOf(score, 3));
         }
     }
 

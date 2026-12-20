@@ -120,7 +120,7 @@ public sealed partial class SpaceSessions
                 return false;
 
             await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken).ConfigureAwait(false);
-            var ship = SimShips.Of(snapshot, _statics, await SecurityStatusAsync(persisted.CharacterId, cancellationToken));
+            var ship = await PilotShipSpecAsync(snapshot, cancellationToken);
             string? refusal;
             try
             {

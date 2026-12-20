@@ -101,7 +101,7 @@ internal static class SimShips
     }
 
     public static SimShip Of(ShipSnapshot snapshot, DogmaStatic statics, double securityStatus = 0,
-        IReadOnlyDictionary<int, int>? compressionFacilities = null)
+        IReadOnlyDictionary<int, int>? compressionFacilities = null, int warFactionId = 0)
     {
         var ship = snapshot.Ship;
         var type = statics.Type(ship.TypeId);
@@ -118,7 +118,7 @@ internal static class SimShips
         double Attribute(int id) => snapshot.World.Get(ship.Id, id);
         return new SimShip(
             ship.Id, character.Id, ship.TypeId, type?.GroupId ?? 0, type?.CategoryId ?? 0, ship.CustomName ?? type?.Name ?? "", ownerId,
-            corporationId, isStructure ? 0 : (int)(character.AllianceId ?? 0), 0, isStructure ? 0 : securityStatus,
+            corporationId, isStructure ? 0 : (int)(character.AllianceId ?? 0), isStructure ? 0 : warFactionId, isStructure ? 0 : securityStatus,
             Attribute(Radius), propulsion?.Mass ?? Attribute(Mass), propulsion?.MaxVelocity ?? Attribute(MaxVelocity), Attribute(Agility), WarpSpeedAu(Attribute(BaseWarpSpeed), Attribute(WarpSpeedMultiplier)), Attribute(ShieldRechargeRate),
             range, resolution, propulsion?.SignatureRadius ?? Attribute(SignatureRadius), LockLimit(Attribute(MaxLockedTargets), snapshot.World.Get(character.Id, MaxLockedTargets)),
             Attribute(CapacitorCapacity), Attribute(RechargeRate) / 1000.0,

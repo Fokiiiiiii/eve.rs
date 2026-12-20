@@ -135,7 +135,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     private ItemRow RowOf(Item item)
     {
         var type = _statics.Type(item.TypeId);
-        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+        var quantity = item.Singleton && !item.BlueprintCopy ? -1 : item.QuantityForClient();
+        return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
     }
 
     private bool IsCan(Item container) => container.TypeId == CharacterShips.CargoContainerTypeId;
@@ -243,6 +244,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     public async Task<bool> MayTakeFromAsync(ClientSession session, Item container, CancellationToken cancellationToken)
     {
         if (session.CharacterId is not { } characterId) return false;
+        if (container.RunSpaceProvenance is { Role: RunSpaceItemRole.RewardWreck, Scope: var scope })
+            return IsInRewardWreckRoom(session, scope);
         if (IsPosProductionInventory(container))
             return await ValidatePosProductionInventoryAsync(session, container, "viewputtake", cancellationToken);
         if (_statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
@@ -252,6 +255,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     public async Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken)
     {
+        if (container.RunSpaceProvenance is { Role: RunSpaceItemRole.RewardWreck, Scope: var scope })
+            return IsInRewardWreckRoom(session, scope);
         if (IsPosShipMaintenanceArray(container))
             return await CheckPosShipMaintenanceInventoryAsync(session, container, cancellationToken);
         if (IsPosProductionInventory(container))
@@ -277,6 +282,12 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     private async Task<Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>?> WreckTheftAsync(
         ClientSession session, long characterId, Item container, CancellationToken cancellationToken)
     {
+        if (container.RunSpaceProvenance is { Role: RunSpaceItemRole.RewardWreck, Scope: var scope })
+        {
+            if (IsInRewardWreckRoom(session, scope))
+                return null;
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+        }
         if (IsFreeWreckLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken))
             return null;
         if (WreckTheftSystem(session, container) is not { } system || CrimewatchStore is not { } crimewatch
@@ -285,6 +296,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         return (connection, transaction, token) =>
             crimewatch.FlagAsSuspectAsync(connection, transaction, characterId, system, _nowUnixMs(), token);
     }
+
+    private bool IsInRewardWreckRoom(ClientSession session, RunSpaceItemScope scope) =>
+        _space.RunSpaceScopeOf(session) is { } current &&
+        current.ContentId == scope.ContentId && current.InstanceId == scope.InstanceId &&
+        current.RoomOrdinal == scope.RoomOrdinal && current.SpaceLocationId == scope.SpaceLocationId;
 
     public async Task<bool> MayDepositIntoAsync(ClientSession session, Item container, Item item, CancellationToken cancellationToken) =>
         !IsPosProductionInventory(container)

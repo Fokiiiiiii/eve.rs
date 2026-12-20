@@ -41,7 +41,8 @@ public sealed class AbyssalDeathSettlementProcessor(
     public async Task<AbyssalDeathSettlementOutcome> SettleAsync(
     AbyssalParticipantDeathSettlementRequestedEvent request,
     int? wreckTypeId,
-    CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<NpgsqlConnection, NpgsqlTransaction, ShipDeath, CancellationToken, Task>? recordCombatLoss = null)
 {
     ArgumentNullException.ThrowIfNull(request);
     if (request.InstanceId <= 0 || !Guid.TryParse(request.ContentId, out _) ||
@@ -94,7 +95,7 @@ public sealed class AbyssalDeathSettlementProcessor(
             wreckTypeId,
             request.SettlementKey,
             cancellationToken, runSpaceScope: wreckTypeId is null ? null : scope,
-            inTransaction: (connection, transaction, lost, token) => InsuranceSettlementJob.ScheduleAsync(
+            inTransaction: recordCombatLoss ?? ((connection, transaction, lost, token) => InsuranceSettlementJob.ScheduleAsync(
                 scheduler, connection, transaction,
                 new ShipLoss(request.RecipientCharacterId, lost.Ship.Id, lost.Ship.TypeId,
                     ShipLossCause.Unknown, request.SpaceLocationId, 0)
@@ -102,7 +103,7 @@ public sealed class AbyssalDeathSettlementProcessor(
                     OccurredAtFiletime = request.LossFiletime is > 0 ? request.LossFiletime.Value
                         : Py.FileTimeFromUnixMs(request.RequestedAtMs),
                 },
-                scheduler.Now, token)).ConfigureAwait(false);
+                scheduler.Now, token))).ConfigureAwait(false);
         if (shipDeath is not null)
         {
             scheduler.Wake();

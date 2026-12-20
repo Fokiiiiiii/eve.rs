@@ -110,7 +110,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
 
         if (type == "unavailable")
         {
-            hub.LeaveRoom(link, room);
+            hub.LeaveRequestedRoom(link, room);
             return;
         }
 

@@ -56,6 +56,7 @@ public partial class HostServerTests
                 await store.AddPilotDailyAsync(connection, transaction, characterId, today - 10, 7, 70);
                 await store.AddCorporationDailyAsync(connection, transaction, corporationId, today - 1, 5, 50);
                 await store.AddCorporationDailyAsync(connection, transaction, corporationId, today - 4, 4, 40);
+                await store.AddFactionDailyAsync(connection, transaction, factionId, today - 1, 9, 90);
                 await transaction.CommitAsync();
             }
 
@@ -171,6 +172,8 @@ public partial class HostServerTests
             var militiaData = Assert.IsType<PyDict>(militia.Entries.Single(entry => T(entry.Key) == "data").Value);
             var militiaTotal = Assert.IsType<PyDict>(militiaData.Entries.Single(entry => T(entry.Key) == "killsTotal").Value);
             Assert.Equal(new PyInt(9), militiaTotal.Entries.Single(entry => entry.Key.Equals(new PyInt((int)factionId))).Value);
+            var militiaVictoryPoints = Assert.IsType<PyDict>(militiaData.Entries.Single(entry => T(entry.Key) == "vpTotal").Value);
+            Assert.Equal(new PyInt(2_050), militiaVictoryPoints.Entries.Single(entry => entry.Key.Equals(new PyInt(attackerFactionId))).Value);
 
             var factionInfo = Assert.IsType<PyDict>(await Call(11, "GetStats_FactionInfo"));
             var factionSummary = Assert.IsType<PyObject>(
@@ -232,6 +235,10 @@ public partial class HostServerTests
 
     private sealed class FactionWarfareTickerSites(long systemId, long characterId, long factionId, long corporationId) : IFwComplexSites
     {
+        public Task<IReadOnlySet<long>> EndedSitesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+            IReadOnlyList<long> instanceIds, long nowMs, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlySet<long>>(new HashSet<long>());
+
         public const long ComplexInstanceId = 5_100_001;
 
         public Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, ComplexSize size, long complexId,

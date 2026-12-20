@@ -5,6 +5,7 @@ namespace Eve.Corporations;
 /// <summary>PostgreSQL persistence for pending and completed war offers.</summary>
 public sealed class WarNegotiationStore
 {
+    private const long OfferLifetime = TimeSpan.TicksPerDay;
     private const string Columns = "war_negotiation_id,war_id,war_negotiation_type_id,owner_id1,owner_id2,declared_by_id,against_id,isk_value,owner_id1_account_key,description,negotiation_state,created_by_character_id,created_date_time,time_accepted,time_declined,time_retracted";
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -17,20 +18,25 @@ public sealed class WarNegotiationStore
         _schema = schema;
     }
 
-    public async Task<IReadOnlyList<WarNegotiation>> PendingForOwnerAsync(long ownerId, CancellationToken token = default)
+    public async Task<IReadOnlyList<WarNegotiation>> PendingForOwnerAsync(long ownerId, long nowFiletime,
+        CancellationToken token = default)
     {
         if (ownerId <= 0) return [];
         await using var command = _source.CreateCommand($"""
             SELECT {Columns} FROM {_schema}.war_negotiations
-            WHERE negotiation_state=0 AND (owner_id1=$1 OR owner_id2=$1 OR declared_by_id=$1 OR against_id=$1)
+            WHERE negotiation_state=0 AND (owner_id1=$1 OR owner_id2=$1) AND created_date_time>$2
             ORDER BY war_negotiation_id DESC
             """);
         command.Parameters.Add(new NpgsqlParameter { Value = ownerId });
+        command.Parameters.Add(new NpgsqlParameter { Value = nowFiletime - OfferLifetime });
         await using var reader = await command.ExecuteReaderAsync(token);
         var rows = new List<WarNegotiation>();
         while (await reader.ReadAsync(token)) rows.Add(Read(reader));
         return rows;
     }
+
+    public static bool IsPending(WarNegotiation offer, long nowFiletime) =>
+        offer.State == 0 && offer.CreatedDateTime > nowFiletime - OfferLifetime;
 
     public async Task<WarNegotiation?> GetAsync(long id, CancellationToken token = default)
     {
@@ -141,6 +147,35 @@ public sealed class WarNegotiationStore
         while (await reader.ReadAsync(token))
             rows.Add(new(reader.GetInt64(0),reader.GetInt64(1),reader.GetInt64(2),reader.GetInt64(3),reader.GetInt32(4),reader.GetInt64(5),reader.GetInt64(6)));
         return rows;
+    }
+
+    public async Task<bool> HasPeaceTreatyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long ownerId, long otherOwnerId, long nowFiletime, CancellationToken token)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT EXISTS(SELECT 1 FROM {_schema}.peace_treaties
+                WHERE owner_id=$1 AND other_owner_id=$2 AND expiry_date_time>$3)
+            """, connection, transaction);
+        command.Parameters.AddWithValue(ownerId);
+        command.Parameters.AddWithValue(otherOwnerId);
+        command.Parameters.AddWithValue(nowFiletime);
+        return (bool)(await command.ExecuteScalarAsync(token))!;
+    }
+
+    public async Task InvalidateUnpaidWarBillAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long billId, long warId, CancellationToken token)
+    {
+        await using var command = new NpgsqlCommand($"""
+            WITH corporation_bill AS (
+                UPDATE {_schema}.corporation_bills SET processing_status='inactive', war_id=NULL
+                WHERE bill_id=$1 AND war_id=$2 AND bill_type_id=4 AND NOT paid AND processing_status IS NULL
+            )
+            UPDATE {_schema}.alliance_bills SET processing_status='inactive', war_id=NULL
+            WHERE bill_id=$1 AND war_id=$2 AND bill_type_id=4 AND NOT paid AND processing_status IS NULL
+            """, connection, transaction);
+        command.Parameters.AddWithValue(billId);
+        command.Parameters.AddWithValue(warId);
+        await command.ExecuteNonQueryAsync(token);
     }
 
     private static WarNegotiation Read(NpgsqlDataReader reader) => new(

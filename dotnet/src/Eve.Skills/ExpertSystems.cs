@@ -261,4 +261,17 @@ public sealed class ExpertSystems(ExpertSystemCatalog catalog, PgExpertSystemSto
         long characterId, CancellationToken cancellationToken = default) =>
         ExpertSystemRules.GrantsOf(catalog,
             await store.ForCharacterAsync(connection, transaction, characterId, cancellationToken), nowUnixMs());
+
+    public static async ValueTask<IReadOnlyDictionary<int, int>> EffectiveLevelsAsync(PgSkillStore skills, ExpertSystems? expertSystems,
+        long characterId, int[] typeIds, CancellationToken cancellationToken)
+    {
+        var trained = await skills.LevelsAsync(characterId, typeIds, cancellationToken);
+        if (expertSystems is null || typeIds.Length == 0) return trained;
+
+        var grants = await expertSystems.GrantsAsync(characterId, cancellationToken);
+        if (grants.Count == 0) return trained;
+
+        return typeIds.ToDictionary(typeId => typeId,
+            typeId => Math.Max(trained.GetValueOrDefault(typeId), grants.GetValueOrDefault(typeId)));
+    }
 }

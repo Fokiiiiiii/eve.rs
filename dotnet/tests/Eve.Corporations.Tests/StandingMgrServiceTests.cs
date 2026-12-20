@@ -62,6 +62,29 @@ public sealed class StandingMgrServiceTests
             var otherCorporationView = UnwrapCached(await ((IService)service).CallAsync(
                 Call("GetStandingCompositions", otherSession, npcStandingOwner, corporation.Id)));
             Assert.Empty(CompositionRowset(otherCorporationView).List);
+
+            var corpSink = new StandingPackets();
+            var foreignSink = new StandingPackets();
+            ownerSession.Set("corpid", new PyLong(corporation.Id));
+            otherSession.Set("corpid", new PyLong(otherCorporation.Id));
+            ownerSession.Sink = corpSink;
+            otherSession.Sink = foreignSink;
+            var sessions = new CharacterSessions();
+            sessions.Enter(owner, ownerSession);
+            sessions.Enter(otherOwner, otherSession);
+            service.RegisterCorporationStandingNotifications(eventBus, relations, sessions);
+            await eventBus.PumpAsync();
+
+            await relations.SetAsync("standing", npcStandingOwner, owner, 4.25, "member standing changed");
+            await eventBus.PumpAsync();
+            AssertCorporationStandingNotice(corpSink, npcStandingOwner, corporation.Id, 4.25);
+            Assert.Empty(foreignSink.Sent);
+
+            await relations.SetAsync("standing", npcStandingOwner, corporation.Id, 6, "direct standing");
+            await relations.SetAsync("standing", npcStandingOwner, owner, 5, "member standing changed again");
+            await eventBus.PumpAsync();
+            AssertCorporationStandingNotice(corpSink, npcStandingOwner, corporation.Id, 6);
+            Assert.Empty(foreignSink.Sent);
         }
         finally
         {
@@ -90,6 +113,25 @@ public sealed class StandingMgrServiceTests
     };
 
     private static ClientSession Session(long characterId) => new() { CharacterId = characterId };
+
+    private sealed class StandingPackets : IPacketSink
+    {
+        public List<PyValue> Sent { get; } = [];
+        public void Send(PyValue packet) => Sent.Add(packet);
+    }
+
+    private static void AssertCorporationStandingNotice(StandingPackets sink, long ownerId, long corporationId, double standing)
+    {
+        var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(Assert.Single(sink.Sent)));
+        Assert.Equal("OnStandingSet", packet.Dest.BroadcastId);
+        var outer = Assert.IsType<PyTuple>(packet.Payload);
+        var notice = Assert.IsType<PyTuple>(Assert.Single(outer.Items));
+        var body = Assert.IsType<PyTuple>(MarshalCodec.Decode(Assert.IsType<PyBuffer>(notice.Items[1]).Value));
+        var payload = Assert.IsType<PyTuple>(body.Items[1]);
+        var args = Assert.IsType<PyTuple>(payload.Items[1]);
+        Assert.Equal([new PyInt(ownerId), new PyLong(corporationId), new PyReal(standing)], args.Items);
+        sink.Sent.Clear();
+    }
 
     private static PyObjectEx CompositionRowset(PyValue result)
     {

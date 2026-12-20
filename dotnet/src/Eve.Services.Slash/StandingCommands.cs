@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Eve.Relations;
 
@@ -76,8 +77,14 @@ public sealed class StandingCommands(IStandingDirectory directory, RelationStore
         var kind = RelationKinds.Standing.Name;
         var current = await relations.ValueAsync(kind, owner.Id, character, 0, cancellationToken: cancellationToken);
         if (Math.Abs(current - standing) < 0.005) return;
-        await relations.SetAsync(kind, owner.Id, character, standing, $"{Reason} {standing.ToString("F2", CultureInfo.InvariantCulture)}", cancellationToken);
-        notify?.Invoke(character, owner.Id, standing);
+        var reason = JsonSerializer.Serialize(new
+        {
+            eventTypeID = standing == 0 ? 25 : 84,
+            msg = Reason,
+            int_1 = owner.Id,
+        });
+        if (await relations.SetAsync(kind, owner.Id, character, standing, reason, cancellationToken) is not null)
+            notify?.Invoke(character, owner.Id, standing);
     }
 
     /// <summary>The pilot a token names: <c>me</c> is the session's character, anything else is the directory's (an ID or an exact name).</summary>

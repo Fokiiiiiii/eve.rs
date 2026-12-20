@@ -216,6 +216,10 @@ public sealed class DogmaWorld
         return value;
     }
 
+    /// <summary>Evaluate an attribute with only the selected incoming sources. The sources' own attributes still use the full world.</summary>
+    public double GetWithModifiersFrom(long itemId, int attributeId, Predicate<DogmaItem> include) =>
+        _items.TryGetValue(itemId, out var item) ? Compute(item, attributeId, include: include) : Get(itemId, attributeId);
+
     /// <summary>
     /// Every attribute the item has, each with its value now: its type's, its own, and the ones a modifier reaches (a skill's bonus to
     /// an attribute the type never had gives the item that attribute).
@@ -498,7 +502,7 @@ public sealed class DogmaWorld
             def.MaxAttributeId > 0 ? Get(itemId, def.MaxAttributeId) : null, row.Percents);
     }
 
-    private double Compute(DogmaItem item, int attributeId, SplitRow? splitRow = null)
+    private double Compute(DogmaItem item, int attributeId, SplitRow? splitRow = null, Predicate<DogmaItem>? include = null)
     {
         var baseValue = BaseValue(item, attributeId);
         if (attributeId == SkillLevel)
@@ -526,7 +530,7 @@ public sealed class DogmaWorld
                 baseValue = Math.Max(baseValue, floor.Value);
             }
 
-            var value = ApplyModifiers(item, attributeId, baseValue, def is null or { Stackable: true }, splitRow);
+            var value = ApplyModifiers(item, attributeId, baseValue, def is null or { Stackable: true }, splitRow, include);
             if (splitRow is not null) return value;
             if (cap is not null)
             {
@@ -555,7 +559,7 @@ public sealed class DogmaWorld
     private bool PenalisedSource(Source source) =>
         source.Buff || !UnpenalisedCategories.Contains(_static.Type(source.Item.TypeId)?.CategoryId ?? 0);
 
-    private double ApplyModifiers(DogmaItem item, int attributeId, double value, bool stackable, SplitRow? splitRow)
+    private double ApplyModifiers(DogmaItem item, int attributeId, double value, bool stackable, SplitRow? splitRow, Predicate<DogmaItem>? include)
     {
         if (!Sources().TryGetValue(attributeId, out var candidates))
         {
@@ -565,7 +569,7 @@ public sealed class DogmaWorld
         HashSet<(Operation Op, long Item, int Attribute, int? Beacon)>? seen = candidates.Count > 1 ? [] : null;
         foreach (var source in candidates)
         {
-            if (!Reaches(source, item))
+            if (!Reaches(source, item) || (include is not null && !include(source.Item)))
             {
                 continue;
             }

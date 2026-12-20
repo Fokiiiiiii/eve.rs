@@ -18,12 +18,13 @@ public sealed partial class CharacterShips
     /// reference leaves them out, and logs why). Answers what changed of each ship that was assembled, in the order asked.
     /// </summary>
     public async Task<IReadOnlyList<ShipChanged>> AssembleAsync(
-        long characterId, long locationId, IReadOnlyList<long> shipIds, IReadOnlyList<long> subsystemIds, string? name, CancellationToken cancellationToken = default, bool inShipCargo = false)
+        long characterId, long locationId, IReadOnlyList<long> shipIds, IReadOnlyList<long> subsystemIds, string? name,
+        CancellationToken cancellationToken = default, bool inShipCargo = false, long? subsystemContainerId = null)
     {
         var changes = new List<ShipChanged>();
         foreach (var shipId in shipIds.Distinct())
         {
-            if (await AssembleOneAsync(characterId, locationId, shipId, subsystemIds, name, inShipCargo, cancellationToken) is { } changed)
+            if (await AssembleOneAsync(characterId, locationId, shipId, subsystemIds, name, inShipCargo, subsystemContainerId, cancellationToken) is { } changed)
             {
                 changes.Add(changed);
             }
@@ -32,7 +33,8 @@ public sealed partial class CharacterShips
     }
 
     private async Task<ShipChanged?> AssembleOneAsync(
-        long characterId, long locationId, long shipId, IReadOnlyList<long> subsystemIds, string? name, bool inShipCargo, CancellationToken cancellationToken)
+        long characterId, long locationId, long shipId, IReadOnlyList<long> subsystemIds, string? name, bool inShipCargo,
+        long? subsystemContainerId, CancellationToken cancellationToken)
     {
         var before = await LoadShipAsync(characterId, shipId, cancellationToken);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -72,17 +74,44 @@ public sealed partial class CharacterShips
         var plan = new List<(Item Subsystem, int Flag)>();
         if (shipType.GroupId == StrategicCruisers.GroupId)
         {
-            if (await PlanSubsystemsAsync(connection, transaction, characterId, locationId, assemblyShip, subsystemIds, cancellationToken) is not { } chosen)
+            if (subsystemContainerId is { } containerId)
+            {
+                if (await items.LockAndGetAsync(connection, transaction, containerId, cancellationToken) is not
+                    { Singleton: true, Flag: ItemFlags.Hangar } container || container.OwnerId != characterId || container.LocationId != locationId)
+                    return null;
+                await statics.EnsureTypesAsync([container.TypeId], cancellationToken);
+                if (statics.Type(container.TypeId) is not { } containerType || !IsCargoContainerType(containerType))
+                    return null;
+            }
+            if (await PlanSubsystemsAsync(connection, transaction, characterId, subsystemContainerId ?? locationId,
+                    subsystemContainerId is null, assemblyShip, subsystemIds, cancellationToken) is not { } chosen)
             {
                 return null;
             }
             plan.AddRange(chosen);
         }
 
+        var moved = new List<ItemMoved>();
+        var stacks = new List<ItemChanged>();
         foreach (var (subsystem, flag) in plan)
         {
-            await items.MoveAsync(connection, transaction, subsystem.Id, assemblyShip.Id, flag, cancellationToken);
-            await modules.SetAsync(connection, transaction, subsystem.Id, ItemState.Offline, cancellationToken);
+            Item fitted;
+            if (subsystem.Singleton)
+            {
+                await items.MoveAsync(connection, transaction, subsystem.Id, assemblyShip.Id, flag, cancellationToken);
+                fitted = subsystem with { LocationId = assemblyShip.Id, Flag = flag };
+            }
+            else
+            {
+                fitted = await items.MoveStackAsync(connection, transaction, subsystem, 1, characterId, assemblyShip.Id, flag, cancellationToken);
+                await items.MakeSingletonAsync(connection, transaction, fitted.Id, cancellationToken);
+                fitted = fitted with { Singleton = true };
+                if (fitted.Id != subsystem.Id)
+                    stacks.Add(new ItemChanged(subsystem with { Quantity = subsystem.Quantity - 1 },
+                        subsystem.LocationId, subsystem.Flag, subsystem.Quantity));
+            }
+            await modules.SetAsync(connection, transaction, fitted.Id, ItemState.Offline, cancellationToken);
+            moved.Add(new ItemMoved(fitted, subsystem.LocationId, subsystem.Flag));
         }
         await items.MakeSingletonAsync(connection, transaction, assemblyShip.Id, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -97,8 +126,6 @@ public sealed partial class CharacterShips
         var events = before is null || after is null
             ? []
             : ShipChanges(assemblyShip.Id, before.World.Attributes(ship.Id), after.World.Attributes(assemblyShip.Id)).Cast<DogmaEvent>().ToList();
-        var moved = plan.Select(p => new ItemMoved(p.Subsystem with { LocationId = assemblyShip.Id, Flag = p.Flag }, p.Subsystem.LocationId, p.Subsystem.Flag)).ToList();
-        var stacks = new List<ItemChanged>();
         if (assemblyShip.Id != ship.Id)
             stacks.Add(new ItemChanged(ship with { Quantity = ship.Quantity - 1 }, ship.LocationId, ship.Flag, ship.Quantity));
         stacks.Add(new ItemChanged(assembled, ship.LocationId, ship.Flag, assemblyShip.Id == ship.Id ? ship.Quantity : 0));
@@ -106,11 +133,11 @@ public sealed partial class CharacterShips
     }
 
     /// <summary>
-    /// The subsystems a Strategic Cruiser takes to be complete: one chosen subsystem for each class the hull lacks, each in the station's hangar, for this hull, and
+    /// The subsystems a Strategic Cruiser takes to be complete: one chosen subsystem for each class the hull lacks, from the selected supply inventory, for this hull, and
     /// no class chosen twice. Null when the hull already has duplicate subsystems or the choice does not complete it.
     /// </summary>
     private async Task<List<(Item Subsystem, int Flag)>?> PlanSubsystemsAsync(
-        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, long characterId, long stationId, Item ship,
+        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, long characterId, long sourceId, bool fromHangar, Item ship,
         IReadOnlyList<long> subsystemIds, CancellationToken cancellationToken)
     {
         var contents = await items.InLocationAsync(ship.Id, characterId, cancellationToken);
@@ -126,7 +153,8 @@ public sealed partial class CharacterShips
         foreach (var id in subsystemIds.Distinct())
         {
             if (await items.LockAndGetAsync(connection, transaction, id, cancellationToken) is not { } subsystem
-                || subsystem.OwnerId != characterId || subsystem.LocationId != stationId || subsystem.Flag != ItemFlags.Hangar)
+                || subsystem.OwnerId != characterId || subsystem.LocationId != sourceId || fromHangar && subsystem.Flag != ItemFlags.Hangar
+                || subsystem.Quantity <= 0)
             {
                 return null;
             }

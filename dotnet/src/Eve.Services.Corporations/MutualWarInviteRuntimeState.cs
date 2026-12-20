@@ -19,7 +19,7 @@ public sealed class MutualWarInviteRuntimeState(
 {
     private static readonly string InviteKind = RelationKinds.MutualWarInvite.Name;
     private static readonly string BlockKind = RelationKinds.MutualWarInviteBlocked.Name;
-    private const long InviteLifetimeMs = 30L * 24 * 60 * 60 * 1000;
+    private const long InviteLifetimeMs = 7L * 24 * 60 * 60 * 1000;
     private const long WarStartupMs = 24L * 60 * 60 * 1000;
 
     public async ValueTask<IReadOnlyList<MutualWarInvite>> ReadPendingInvitesAsync(
@@ -29,14 +29,11 @@ public sealed class MutualWarInviteRuntimeState(
         var from = await relations.FromAsync(InviteKind, ownerId, cancellationToken: cancellationToken);
         var to = await relations.ToAsync(InviteKind, ownerId, cancellationToken: cancellationToken);
         var invites = new Dictionary<(long From, long To), MutualWarInvite>();
+        var now = nowMs();
         foreach (var invite in from.Concat(to))
         {
-            if (invite.UntilMs is { } expiry && expiry <= nowMs()) continue;
-            using var attrs = JsonDocument.Parse(string.IsNullOrWhiteSpace(invite.AttrsJson) ? "{}" : invite.AttrsJson);
-            if (!attrs.RootElement.TryGetProperty("sentDate", out var sentDate) ||
-                !long.TryParse(sentDate.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var sentFiletime))
-                continue;
-            invites[(invite.Subject, invite.Object)] = new(invite.Subject, invite.Object, sentFiletime);
+            if (PendingSentDate(invite, now) is { } sentDate)
+                invites[(invite.Subject, invite.Object)] = new(invite.Subject, invite.Object, sentDate);
         }
         return [.. invites.Values];
     }
@@ -84,29 +81,36 @@ public sealed class MutualWarInviteRuntimeState(
         ServiceCall call, long fromOwnerId, long toOwnerId, bool accepts, CancellationToken cancellationToken)
     {
         await RequireWarDirectorAsync(call, toOwnerId, cancellationToken);
-        long? changedWarId = null;
+        (long WarId, long[] PreviousAllies)? changed = null;
         await using (var connection = await source.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
         {
             await LockPairAsync(connection, transaction, fromOwnerId, toOwnerId, cancellationToken);
             var invite = await relations.GetAsync(InviteKind, fromOwnerId, toOwnerId,
                 connection, transaction, cancellationToken, forUpdate: true);
-            if (invite is null) return;
+            if (invite is null || PendingSentDate(invite, nowMs()) is null) return;
             if (accepts)
-                changedWarId = await AcceptMutualWarAsync(call, connection, transaction,
+                changed = await AcceptMutualWarAsync(call, connection, transaction,
                     fromOwnerId, toOwnerId, cancellationToken);
             await relations.EndAsync(connection, transaction, InviteKind, fromOwnerId, toOwnerId,
                 accepts ? "accepted" : "declined", cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
-        if (changedWarId is { } warId)
+        if (changed is { } change)
         {
-            var wars = await WarsInfoMgrService.ReadWarsAsync(relations, cancellationToken);
-            if (wars.FirstOrDefault(war => war.WarId == warId) is { } war)
+            if (await WarsInfoMgrService.ReadWarAsync(relations, change.WarId, cancellationToken) is { } war)
                 CorporationNotificationAdapter.WarChanged(sessions, call, war.DeclaredById, war.AgainstId,
-                    WarRegistryService.Payload(war));
+                    WarRegistryService.Payload(war), change.PreviousAllies);
         }
         CorporationNotificationAdapter.MutualWarsUpdated(sessions, call, fromOwnerId, toOwnerId);
+    }
+
+    private static long? PendingSentDate(Relation invite, long now)
+    {
+        var sent = WarRelationTimes.ReadUnixMs(invite.Attrs<JsonElement>(), "sentDate");
+        if (sent is null || invite.UntilMs <= now || sent <= now - InviteLifetimeMs)
+            return null;
+        return Py.FileTimeFromUnixMs(sent.Value);
     }
 
     public async ValueTask SetInvitesBlockedByPlayerAsync(
@@ -125,7 +129,7 @@ public sealed class MutualWarInviteRuntimeState(
             CorporationNotificationAdapter.MutualWarsUpdated(sessions, call, ownerId);
     }
 
-    private async Task<long?> AcceptMutualWarAsync(
+    private async Task<(long WarId, long[] PreviousAllies)?> AcceptMutualWarAsync(
         ServiceCall call, NpgsqlConnection connection, NpgsqlTransaction transaction,
         long fromOwnerId, long toOwnerId, CancellationToken cancellationToken)
     {
@@ -143,10 +147,11 @@ public sealed class MutualWarInviteRuntimeState(
             var change = await relations.SetAsync(connection, transaction, RelationKinds.War.Name, existing.Subject, existing.Object,
                 existing.Value, "mutual", attrs, null, cancellationToken);
             if (change is null) return null;
-            foreach (var ally in await relations.ToAsync(RelationKinds.WarAlly.Name, existing.Id, connection, transaction, cancellationToken))
+            var allies = await relations.ToAsync(RelationKinds.WarAlly.Name, existing.Id, connection, transaction, cancellationToken);
+            foreach (var ally in allies)
                 await relations.EndAsync(connection, transaction, RelationKinds.WarAlly.Name, ally.Subject, ally.Object,
                     "mutual war", cancellationToken);
-            return existing.Id;
+            return (existing.Id, [.. allies.Select(ally => ally.Subject)]);
         }
 
         var now = nowMs();
@@ -173,7 +178,7 @@ public sealed class MutualWarInviteRuntimeState(
         };
         var created = await relations.SetAsync(connection, transaction, RelationKinds.War.Name, fromOwnerId, toOwnerId,
             1, "mutual invitation accepted", attrsForNewWar, null, cancellationToken);
-        return created?.RelationId;
+        return created is null ? null : (created.RelationId, []);
     }
 
     private async Task RequireWarDirectorAsync(ServiceCall call, long ownerId, CancellationToken cancellationToken)

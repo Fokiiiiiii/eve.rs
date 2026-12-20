@@ -131,6 +131,9 @@ public sealed record StructureServiceModuleFuelCycle(
     long NextFuelCycleMs,
     double FuelRemainder);
 
+internal sealed record StructureFuelScheduleEntry(
+    long StructureId, bool IsModule, int TypeOrServiceId, long OnlineSinceMs, long NextCycleMs, double Remainder);
+
 /// <summary>
 /// The durable job <c>structure.fuel_hour</c> pays module and legacy service cycles in the caller's transaction. If the bay cannot pay a due cycle, every service goes
 /// offline and the structure enters Low Power.
@@ -167,6 +170,84 @@ public sealed class StructureFuel
 
     /// <summary>Service ids provided by the SDE type of a fitted module.</summary>
     public IReadOnlyList<int> ServicesOfModule(int moduleTypeId) => _rules.ServicesOfModule(moduleTypeId);
+
+    /// <summary>Predicts the first cycle each structure's current stock cannot pay, using the same charges as the burner.</summary>
+    public async Task<IReadOnlyDictionary<long, long>> EstimateExpiriesAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, IReadOnlyDictionary<long, int> structures,
+        IReadOnlyDictionary<long, long> fuelBlocks, CancellationToken cancellationToken)
+    {
+        var expiries = new Dictionary<long, long>();
+        var schedule = await _store.ReadFuelScheduleAsync(connection, transaction, structures.Keys.ToArray(), cancellationToken);
+        var now = _scheduler.Now;
+        var moduleRates = new Dictionary<(int ModuleTypeId, int StructureTypeId), double>();
+        foreach (var entries in schedule.GroupBy(entry => entry.StructureId))
+        {
+            var structureTypeId = structures[entries.Key];
+            var cycles = new List<(long Next, double Rate, double Remainder)>();
+            foreach (var entry in entries)
+            {
+                var key = (entry.TypeOrServiceId, structureTypeId);
+                double rate;
+                if (!entry.IsModule)
+                    rate = _rules.RuleOf(entry.TypeOrServiceId)?.FuelPerHour ?? 0;
+                else if (!moduleRates.TryGetValue(key, out rate))
+                    moduleRates[key] = rate = _rules.RuleOfModule(entry.TypeOrServiceId, structureTypeId)?.FuelPerHour ?? 0;
+                if (rate <= 0)
+                    continue;
+                var first = entry.NextCycleMs > 0 ? entry.NextCycleMs
+                    : (entry.OnlineSinceMs > 0 ? entry.OnlineSinceMs : now) + HourMs;
+                cycles.Add((first, rate, entry.Remainder));
+            }
+            if (EstimateExpiry(cycles, fuelBlocks.GetValueOrDefault(entries.Key)) is { } expiry)
+                expiries.Add(entries.Key, expiry);
+        }
+        return expiries;
+    }
+
+    internal static long? EstimateExpiry(IReadOnlyList<(long Next, double Rate, double Remainder)> cycles, long available)
+    {
+        if (cycles.Count == 0)
+            return null;
+
+        bool CanPayThrough(long through)
+        {
+            var remaining = available;
+            foreach (var (first, rate, remainder) in cycles)
+            {
+                var count = CyclesThrough(first, through);
+                if (count == 0)
+                    continue;
+                var needed = Math.Floor(rate * count + remainder + 1e-9);
+                if (needed >= long.MaxValue || needed > remaining)
+                    return false;
+                remaining -= (long)needed;
+            }
+            return true;
+        }
+
+        var max = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
+        var firstCycle = cycles.Min(cycle => cycle.Next);
+        var upper = Math.Min(firstCycle, max);
+        var lower = upper - 1;
+        for (var step = HourMs; CanPayThrough(upper); step *= 2)
+        {
+            if (upper == max)
+                return null;
+            lower = upper;
+            upper = Math.Min(max, upper + step);
+        }
+        while (upper - lower > 1)
+        {
+            var middle = lower + (upper - lower) / 2;
+            if (CanPayThrough(middle))
+                lower = middle;
+            else
+                upper = middle;
+        }
+        return upper;
+    }
+
+    private static long CyclesThrough(long first, long through) => through >= first ? 1 + (through - first) / HourMs : 0;
 
     /// <summary>Registers the hourly job's handler. Call it once, before the foundations start.</summary>
     public void Register() => _scheduler.Register(JobKind, (job, token) => HandleAsync(job, token));
@@ -286,7 +367,6 @@ public sealed class StructureFuel
             await ScheduleNextHourAsync(connection, transaction, structureId, cancellationToken);
             return;
         }
-        static long CyclesThrough(long first, long through) => through >= first ? 1 + (through - first) / HourMs : 0;
         static long WholeFuel(double exact) => checked((long)Math.Floor(exact + 1e-9));
         long FuelThrough(long through)
         {

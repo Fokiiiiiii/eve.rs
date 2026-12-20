@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json;
 using Eve.Content;
 using Eve.Marshal;
@@ -7,6 +8,51 @@ namespace Eve.Host.Tests;
 
 public sealed class AbyssalDungeonProjectionTests
 {
+    [Fact]
+    public void Every_normal_filament_can_project_all_three_rooms_from_the_embedded_catalog()
+    {
+        var assembly = typeof(AbyssalStaticCatalog).Assembly;
+        var name = assembly.GetManifestResourceNames().Single(
+            value => value.EndsWith("AbyssalCatalogDataV1.json.gz.b64", StringComparison.Ordinal));
+        using var reader = new StreamReader(assembly.GetManifestResourceStream(name)!);
+        using var compressed = new MemoryStream(Convert.FromBase64String(reader.ReadToEnd()));
+        using var json = new GZipStream(compressed, CompressionMode.Decompress);
+        using var catalog = JsonDocument.Parse(json);
+        var profiles = catalog.RootElement.GetProperty("profiles");
+        var omitted = 0;
+        Assert.Equal(35, profiles.GetArrayLength());
+        foreach (var profile in profiles.EnumerateArray())
+        {
+            var rooms = profile.GetProperty("environment").GetProperty("rooms");
+            Assert.Equal(3, rooms.GetArrayLength());
+            foreach (var roomData in rooms.EnumerateArray())
+            {
+                var ordinal = roomData.GetProperty("roomIndex").GetInt32();
+                var environment = Environment(roomData, ordinal);
+                var info = AbyssalDungeonProjection.CurrentInfo(1, Room(ordinal, environment.EnvironmentProfileId), environment);
+                if (roomData.TryGetProperty("volumetricCloudDungeonID", out _))
+                    Assert.IsType<PyList>(info);
+                else
+                {
+                    Assert.Same(PyNone.Instance, info);
+                    omitted++;
+                }
+            }
+        }
+        Assert.Equal(81, omitted);
+    }
+
+    [Fact]
+    public void Current_info_is_none_for_a_room_without_optional_cloud_metadata()
+    {
+        using var document = JsonDocument.Parse("{}");
+        var environment = Environment(document.RootElement, roomIndex: 2);
+        var room = Room(locationId: 2, environment.EnvironmentProfileId);
+
+        Assert.Null(AbyssalDungeonProjection.RoomIds(2, environment));
+        Assert.Same(PyNone.Instance, AbyssalDungeonProjection.CurrentInfo(9876, room, environment));
+    }
+
     [Fact]
     public void Current_info_uses_profile_dungeon_ids_and_the_domain_instance_id()
     {

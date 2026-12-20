@@ -22,7 +22,7 @@ public delegate ValueTask<bool?> SkillBoosterActivationHandler(
     long? shipId,
     CancellationToken cancellationToken);
 
-public sealed record StructureServiceModuleToggleResult(string? Error, IReadOnlyList<DogmaEvent> Events);
+public sealed record StructureServiceModuleToggleResult(string? Error, IReadOnlyList<DogmaEvent> Events, bool RefreshFitting = false);
 
 public delegate ValueTask<StructureServiceModuleToggleResult?> StructureServiceModuleToggleHandler(
     ClientSession session,
@@ -302,6 +302,8 @@ public sealed partial class DogmaIMService(
                 throw MachoErrors.ThrowUserError(error);
             }
             ShipNotifications.SendEvents(call.Session, character, shipId, structure.Events, Py.FileTimeFromUnixMs(nowUnixMs()));
+            if (structure.RefreshFitting && modules is not null)
+                await modules.RefreshShipAsync(call.Session, call.Cancellation);
             return None;
         }
         // Refuse before changing the durable ship state so the simulation and the client cannot diverge.

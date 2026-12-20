@@ -24,6 +24,7 @@ public sealed class FwComplexDirector
     private readonly IFwComplexSites _sites;
     private readonly IFwRewards _rewards;
     private readonly LoyaltyPointStore _loyalty;
+    public Func<CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyCollection<long>>>>? ReadWarzoneNeighborsAsync { get; init; }
 
     public FwComplexDirector(FwStore store, DurableScheduler scheduler, EventBus bus, IFwComplexSites sites, IFwRewards rewards, LoyaltyPointStore loyalty)
     {
@@ -41,7 +42,7 @@ public sealed class FwComplexDirector
     {
         var resolved = await FwComplexTicker.TickAsync(_store, _sites, context.Connection, context.Transaction, context.NowMs, cancellationToken,
             (state, token) => _bus.PublishInTransactionAsync(context.Connection, context.Transaction, CaptureStateTopic, state,
-                $"{state.ComplexId}:{context.NowMs}", token));
+                $"{state.ComplexId}:{context.NowMs}", token), ReadWarzoneNeighborsAsync);
         foreach (var resolution in resolved)
             await _bus.PublishInTransactionAsync(context.Connection, context.Transaction, ResolvedTopic, resolution, resolution.ComplexId.ToString(), cancellationToken);
         var (states, wins, loyaltyChanges) = await FwBattlefieldTicker.TickAsync(

@@ -37,8 +37,20 @@ public sealed partial class SpaceContainers
         if (await PosMaintenanceArrayErrorAsync(session, module, tower, null, null, token) is { } error)
             throw MaintenanceBayRefuse(error);
 
-        var distance = await MeasureContainerAsync(session, [item.Id], token);
         var range = PosMaintenanceArrayRange(_statics.Type(item.TypeId)!);
+        double distance;
+        try
+        {
+            distance = await MeasureContainerAsync(session, [item.Id], token);
+        }
+        catch (MachoWrappedException missing) when (missing.Error.UserErrorMessage == "FakeItemNotFound")
+        {
+            if (await _space.PositionOfAsync(session, item.Id, token) is { SolarSystemId: var system }
+                && system == module.SolarSystemId
+                && await IsWithinMaintenanceTowerShieldAsync(session, shipId, tower, module.SolarSystemId, token))
+                return true;
+            throw;
+        }
         if (distance > range && !await IsWithinMaintenanceTowerShieldAsync(session, shipId, tower, module.SolarSystemId, token))
             throw MaintenanceBayRefuse(PosMaintenanceArrayTooFar);
         return true;
@@ -163,12 +175,12 @@ public sealed partial class SpaceContainers
             {
                 throw Unavailable();
             }
-            if (!measure.Accepted || measure.Distance is not { } distance)
+            if (!insideControlTowerShield && (!measure.Accepted || measure.Distance is not { } distance || !double.IsFinite(distance)))
                 throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
             var maximumDistance = isPosMaintenanceArray
                 ? PosMaintenanceArrayRange(sourceType)
                 : MaintenanceBayUseRange;
-            if (!insideControlTowerShield && distance > maximumDistance)
+            if (!insideControlTowerShield && measure.Distance > maximumDistance)
                 throw MaintenanceBayRefuse(isPosMaintenanceArray ? PosMaintenanceArrayTooFar : "You are too far away from the ship maintenance bay.");
 
             if (await _items.GetAsync(itemId, cancellationToken) is not { } before || before.LocationId != sourceId)
@@ -192,11 +204,11 @@ public sealed partial class SpaceContainers
             {
                 throw Unavailable();
             }
-            if (!pose.Accepted || pose.Position.Count < 3 || pose.Direction.Count < 3 ||
+            if (!pose.Accepted || pose.Position.Count < 3 || !isPosMaintenanceArray && pose.Direction.Count < 3 ||
                 pose.Position.Take(3).Any(value => !double.IsFinite(value)))
                 throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
 
-            var direction = pose.Direction.Take(3).ToArray();
+            var direction = pose.Direction.Count < 3 ? [1d, 0, 0] : pose.Direction.Take(3).ToArray();
             var directionLength = Math.Sqrt(direction.Sum(value => value * value));
             if (!double.IsFinite(directionLength) || directionLength <= 0)
                 direction = [1, 0, 0];
@@ -326,7 +338,8 @@ public sealed partial class SpaceContainers
         {
             throw Unavailable();
         }
-        if (!measure.Accepted || measure.Distance is not { } distance || !pose.Accepted || pose.Position.Count < 3 || pose.Direction.Count < 3)
+        if (!pose.Accepted || pose.Position.Count < 3 || !isPosArray && pose.Direction.Count < 3 ||
+            pose.Position.Take(3).Any(value => !double.IsFinite(value)))
             throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
 
         var withinTowerShield = false;
@@ -346,10 +359,12 @@ public sealed partial class SpaceContainers
         var maximumDistance = isPosArray
             ? PosMaintenanceArrayRange(sourceType)
             : MaintenanceBayUseRange;
-        if (!withinTowerShield && distance > maximumDistance)
+        if (!withinTowerShield && (!measure.Accepted || measure.Distance is not { } distance || !double.IsFinite(distance)))
+            throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
+        if (!withinTowerShield && measure.Distance > maximumDistance)
             throw MaintenanceBayRefuse(isPosArray ? PosMaintenanceArrayTooFar : "You are too far away from the ship maintenance bay.");
 
-        var direction = pose.Direction.Take(3).ToArray();
+        var direction = pose.Direction.Count < 3 ? [1d, 0, 0] : pose.Direction.Take(3).ToArray();
         var length = Math.Sqrt(direction.Sum(value => value * value));
         if (!double.IsFinite(length) || length <= 0)
             direction = [1, 0, 0];

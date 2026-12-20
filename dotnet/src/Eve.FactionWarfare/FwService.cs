@@ -54,6 +54,8 @@ public sealed class FwService
     private readonly FwStore _store;
     private readonly LoyaltyPointStore _loyalty;
     private readonly RelationStore _relations;
+    private readonly object _terrainGate = new();
+    private Task<IReadOnlyDictionary<long, (FwSystem System, IReadOnlyDictionary<long, int> Floors)>>? _terrainScores;
 
     public FwService(FwStore store, LoyaltyPointStore loyalty, RelationStore relations)
     {
@@ -113,11 +115,12 @@ public sealed class FwService
             return new DonateResult(DonateOutcome.TaxChanged, system.LpPool, (long)Math.Round(taxRate * 100, MidpointRounding.AwayFromZero));
         if (system.LpPool + hubLp > FwRules.MaxLpPool)
             return new DonateResult(DonateOutcome.PoolOverloaded, system.LpPool, FwRules.MaxLpPool - system.LpPool);
+        LoyaltyPointChange balanceChange;
         try
         {
-            if (await _loyalty.ApplyAsync(connection, transaction, new LoyaltyHolder(LoyaltyHolderKind.Character, characterId), militiaCorporationId, -donatedLp,
-                "fw.donation", $"fw-donation:{operationId}", cancellationToken) is null)
-                throw new InvalidOperationException("a factional warfare donation wallet reference has no matching receipt");
+            balanceChange = await _loyalty.ApplyAsync(connection, transaction, new LoyaltyHolder(LoyaltyHolderKind.Character, characterId),
+                militiaCorporationId, -donatedLp, "fw.donation", $"fw-donation:{operationId}", cancellationToken)
+                ?? throw new InvalidOperationException("a factional warfare donation wallet reference has no matching receipt");
         }
         catch (InsufficientLoyaltyPointsException)
         {
@@ -126,6 +129,7 @@ public sealed class FwService
         var pool = await _store.AddLpAsync(connection, transaction, solarSystemId, characterId, corporationId, donorFactionId, hubLp, donatedLp, operationId, nowMs,
             cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        _loyalty.AnnounceCommitted(balanceChange);
         SolarSystemLpPoolChanged?.Invoke(solarSystemId, characterId, system.LpPool, pool);
         return new DonateResult(DonateOutcome.Accepted, pool, 0);
     }
@@ -137,6 +141,37 @@ public sealed class FwService
         return await _store.SystemsAsync(connection, null, cancellationToken);
     }
 
+    public Func<CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyCollection<long>>>>? ReadWarzoneNeighborsAsync { get; set; }
+
+    public async Task<(FwSystem? System, IReadOnlyDictionary<long, int>? Floors)> ReadTerrainScoresAsync(long systemId, CancellationToken cancellationToken)
+    {
+        Task<IReadOnlyDictionary<long, (FwSystem System, IReadOnlyDictionary<long, int> Floors)>> terrain;
+        lock (_terrainGate)
+        {
+            if (_terrainScores is null || _terrainScores.IsFaulted || _terrainScores.IsCanceled)
+                _terrainScores = LoadTerrainScoresAsync();
+            terrain = _terrainScores;
+        }
+        var systems = await terrain.WaitAsync(cancellationToken);
+        return systems.TryGetValue(systemId, out var result) ? result : (null, null);
+    }
+
+    public void InvalidateTerrainScores()
+    {
+        lock (_terrainGate)
+            _terrainScores = null;
+    }
+
+    private async Task<IReadOnlyDictionary<long, (FwSystem System, IReadOnlyDictionary<long, int> Floors)>> LoadTerrainScoresAsync()
+    {
+        var systems = await OccupiedSystemsAsync();
+        var neighbors = ReadWarzoneNeighborsAsync is { } readNeighbors
+            ? await readNeighbors(CancellationToken.None)
+            : new Dictionary<long, IReadOnlyCollection<long>>();
+        var scores = FwWarzones.TerrainScores(systems, neighbors);
+        return systems.ToDictionary(system => system.SolarSystemId, system => (system, scores[system.SolarSystemId]));
+    }
+
     /// <summary>
     /// Records a pilot's kill of an NPC of <paramref name="npcFactionId"/> in a warzone system, when that faction fights the pilot's war faction
     /// </summary>
@@ -145,7 +180,7 @@ public sealed class FwService
     {
         if (FwWarzones.WarzoneOf(solarSystemId) == 0 || !FwFactions.IsCombatEnemy(warFactionId, npcFactionId))
             return false;
-        await RecordActivityAsync(characterId, corporationId, 1, 0, nowMs, cancellationToken);
+        await RecordActivityAsync(characterId, corporationId, 1, 0, nowMs, cancellationToken, warFactionId);
         return true;
     }
 
@@ -153,7 +188,8 @@ public sealed class FwService
     /// Records a pilot's kills and victory points for today, and the same on its corporation's row (a corporation of 0 is not recorded). The
     /// kill producer calls this; until one is connected to the simulation, the rows stay empty.
     /// </summary>
-    public async Task RecordActivityAsync(long characterId, long corporationId, int kills, long victoryPoints, long nowMs, CancellationToken cancellationToken = default)
+    public async Task RecordActivityAsync(long characterId, long corporationId, int kills, long victoryPoints, long nowMs,
+        CancellationToken cancellationToken = default, long warFactionId = 0)
     {
         if (characterId <= 0 || kills < 0 || victoryPoints < 0)
             throw new ArgumentOutOfRangeException(nameof(characterId), "a pilot and non-negative counts are required");
@@ -163,7 +199,18 @@ public sealed class FwService
         await _store.AddPilotDailyAsync(connection, transaction, characterId, day, kills, victoryPoints, cancellationToken);
         if (corporationId > 0)
             await _store.AddCorporationDailyAsync(connection, transaction, corporationId, day, kills, victoryPoints, cancellationToken);
+        if (FwFactions.IsWarfareFaction(warFactionId))
+            await _store.AddFactionDailyAsync(connection, transaction, warFactionId, day, kills, victoryPoints, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyDictionary<long, FwStatsWindow>> MilitiaStatsAsync(long nowMs, CancellationToken cancellationToken)
+    {
+        await using var connection = await _store.Source.OpenConnectionAsync(cancellationToken);
+        var stats = new Dictionary<long, FwStatsWindow>();
+        foreach (var faction in FwFactions.Occupiers)
+            stats.Add(faction, await _store.FactionStatsAsync(connection, faction, FwRules.DayOf(nowMs), cancellationToken));
+        return stats;
     }
 
     /// <summary>The window of every pilot (or corporation) with rows, at <paramref name="nowMs"/> (the statistics' top and all values, and the sums by faction and alliance).</summary>
@@ -195,6 +242,7 @@ public sealed class FwService
     {
         await using var connection = await _store.Source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await _store.LockOccupationSitesAsync(connection, transaction, cancellationToken);
         var system = await _store.SystemAsync(connection, transaction, solarSystemId, true, cancellationToken);
         if (system is null)
             return CaptureOutcome.NotOccupied;
@@ -205,6 +253,7 @@ public sealed class FwService
             return CaptureOutcome.NotOccupied;
         await _store.SetOccupierAsync(connection, transaction, solarSystemId, newOccupier, nowMs, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        InvalidateTerrainScores();
         return CaptureOutcome.Captured;
     }
 
@@ -220,8 +269,12 @@ public sealed class FwService
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var total = await _store.AddAttackerPointsAsync(connection, transaction, solarSystemId, points, nowMs, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        if (total is not null)
+            VictoryPointsChanged?.Invoke();
         return total;
     }
+
+    public event Action? VictoryPointsChanged;
 
     /// <summary>The donation tax of an occupier now: the client's formula on the faction's systems of its warzone, out of the warzone's systems.</summary>
     public async Task<double> DonationTaxAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long factionId, CancellationToken cancellationToken = default)
@@ -283,11 +336,11 @@ public sealed class FwService
     }
 
     /// <summary>
-    /// Requests that a corporation or an alliance join an occupier faction at <paramref name="standing"/>. The join takes effect at the next downtime.
+    /// Requests that a corporation or an alliance join a warfare faction at <paramref name="standing"/>. The join takes effect at the next downtime.
     /// </summary>
     public async Task<EnlistOutcome> JoinAsync(int ownerKind, long ownerId, long factionId, double standing, long nowMs, CancellationToken cancellationToken = default)
     {
-        if (!FwFactions.IsOccupier(factionId))
+        if (!FwFactions.IsWarfareFaction(factionId))
             return EnlistOutcome.NotAnOccupier;
         if (!FwRules.MeetsEnlistmentStanding(standing))
             return EnlistOutcome.BelowStanding;

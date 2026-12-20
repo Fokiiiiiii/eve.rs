@@ -23,8 +23,9 @@ public partial class HostServerTests
         const long secondMasterId = 9988400002222;
         const long secondSlaveId = 9988400002223;
         const long freeModuleId = 9988400002224;
-        const long stationId = 600;
+        const int systemId = 30000142;
         var store = new RecordingWeaponBankStore();
+        var publishedBanks = new List<IReadOnlyDictionary<long, IReadOnlyList<long>>>();
         const int weaponTypeId = 900001;
         const int shipTypeId = 900002;
         var statics = new DogmaStatic([], [],
@@ -33,17 +34,17 @@ public partial class HostServerTests
             new TypeDef(shipTypeId, 25, 6, new Dictionary<int, double>(), [], "Fixture ship"),
         ]);
         var character = new Character(characterId, 1, "Pilot", 0, 1, 1, 1, 1, 1373, 1, null, null,
-            stationId, stationId, 30000142, 20000002, 10000002, shipId, DateTimeOffset.UnixEpoch, null, null);
+            0, 600, systemId, 20000002, 10000002, shipId, DateTimeOffset.UnixEpoch, null, null);
         ShipSnapshot Snapshot()
         {
-            var ship = new Item(shipId, shipTypeId, characterId, stationId, ItemFlags.Hangar, 1, true, null);
+            var ship = new Item(shipId, shipTypeId, characterId, systemId, CharacterShips.InSpaceFlag, 1, true, null);
             var master = new Item(masterId, weaponTypeId, characterId, shipId, 27, 1, true, null);
             var slave = new Item(slaveId, weaponTypeId, characterId, shipId, 28, 1, true, null);
             var secondMaster = new Item(secondMasterId, weaponTypeId, characterId, shipId, 29, 1, true, null);
             var secondSlave = new Item(secondSlaveId, weaponTypeId, characterId, shipId, 30, 1, true, null);
             var freeModule = new Item(freeModuleId, weaponTypeId, characterId, shipId, 31, 1, true, null);
             var world = new DogmaWorld(statics, characterId, shipId);
-            world.Add(new DogmaItem(shipId, shipTypeId, characterId, stationId));
+            world.Add(new DogmaItem(shipId, shipTypeId, characterId, systemId));
             world.Add(new DogmaItem(masterId, weaponTypeId, characterId, shipId, 27, ItemState.Online));
             world.Add(new DogmaItem(slaveId, weaponTypeId, characterId, shipId, 28, ItemState.Online));
             world.Add(new DogmaItem(secondMasterId, weaponTypeId, characterId, shipId, 29, ItemState.Online));
@@ -57,8 +58,15 @@ public partial class HostServerTests
         }
 
         var sentShips = new List<Eve.Space.SimShip>();
-        var modules = new RecordingModules { OnRefresh = _ => sentShips.Add(SimShips.Of(Snapshot(), statics)) };
-        var service = new DogmaIMService(statics, null!, () => FixedNowMs, null!, modules: modules,
+        var modules = new RecordingModules
+        {
+            OnRefresh = _ =>
+            {
+                publishedBanks.Add(store.Banks);
+                sentShips.Add(SimShips.Of(Snapshot(), statics));
+            },
+        };
+        var service = new DogmaIMService(statics, null!, () => FixedNowMs, null!, space: modules, modules: modules,
             snapshotProvider: (_, _) => ValueTask.FromResult<ShipSnapshot?>(Snapshot()), weaponBankStore: store);
         var registry = new ServiceRegistry();
         registry.Register(service);
@@ -67,7 +75,7 @@ public partial class HostServerTests
         var sink = new WeaponBankPacketSink();
         var session = new ClientSession(sink) { SessionId = (long)open.SessionId, ClientId = (long)open.ClientId, UserId = open.UserId };
         session.Set("charid", new PyInt(characterId));
-        session.Set("stationid", new PyInt(stationId));
+        session.Set("solarsystemid", new PyInt(systemId));
         session.Set("shipid", new PyLong(shipId));
 
         async Task<PyValue> Dispatch(PyValue request)
@@ -81,7 +89,7 @@ public partial class HostServerTests
         var bind = await Dispatch(Packets.CallWithKwargs(
             open, 1, "dogmaIM", "MachoBindObject",
             new PyTuple([
-                new PyTuple([new PyLong(stationId), new PyInt(15)]),
+                new PyTuple([new PyInt(systemId), new PyInt(5)]),
                 new PyTuple([new PyStr("GetRequiredSkillLevels"), new PyTuple([new PyInt(weaponTypeId)]), PyNone.Instance]),
             ]),
             MachoVersion()));
@@ -97,12 +105,14 @@ public partial class HostServerTests
         Assert.Equal(new PyLong(masterId), bank.Key);
         Assert.Equal(new PyList([new PyLong(slaveId)]), bank.Value);
         Assert.Equal([masterId, slaveId], Assert.Single(sentShips).Modules.Where(module => module.BankMasterId == masterId).Select(module => module.ItemId));
+        Assert.Equal([slaveId], Assert.Single(publishedBanks)[masterId]);
         var allInfo = Assert.IsType<PyObject>(new DogmaInfo(statics).GetAllInfo(Snapshot(), false, true, false, FixedNowMs, docked: false));
         var info = Assert.IsType<PyDict>(allInfo.Args);
         var shipState = Assert.IsType<PyTuple>(info.Entries.Single(entry => entry.Key == new PyStr("shipState")).Value);
         var stateBanks = Assert.IsType<PyDict>(shipState.Items[2]);
         Assert.Equal(linked, stateBanks);
         Assert.Equal(new PyLong(slaveId), await Call(3, "UnlinkModule", new PyLong(shipId), new PyLong(masterId)));
+        Assert.Empty(publishedBanks[^1]);
         Assert.Empty(store.Banks);
         Assert.All(sentShips.Last().Modules, module => Assert.Equal(0L, module.BankMasterId));
 
@@ -120,8 +130,10 @@ public partial class HostServerTests
         var allLinked = Assert.IsType<PyDict>(await Call(9, "LinkAllWeapons", new PyLong(shipId)));
         Assert.Equal([masterId], allLinked.Entries.Select(entry => ((PyLong)entry.Key).Value));
         Assert.Equal(4, Assert.IsType<PyList>(Assert.Single(allLinked.Entries).Value).Items.Count);
+        Assert.Equal([slaveId, secondMasterId, secondSlaveId, freeModuleId], publishedBanks[^1][masterId]);
         Assert.All(sentShips.Last().Modules, module => Assert.Equal(masterId, module.BankMasterId));
         Assert.Empty(Assert.IsType<PyDict>(await Call(10, "UnlinkAllModules", new PyLong(shipId))).Entries);
+        Assert.Empty(publishedBanks[^1]);
         Assert.Empty(store.Banks);
         Assert.All(sentShips.Last().Modules, module => Assert.Equal(0L, module.BankMasterId));
 
@@ -129,6 +141,8 @@ public partial class HostServerTests
         Assert.Equal(PyNone.Instance, await Call(12, "DestroyWeaponBank", new PyLong(shipId), new PyLong(masterId)));
         Assert.Empty(store.Banks);
         Assert.Equal(11, sentShips.Count);
+        Assert.Equal(11, publishedBanks.Count);
+        Assert.Empty(publishedBanks[^1]);
         Assert.All(sentShips.Last().Modules, module => Assert.Equal(0L, module.BankMasterId));
     }
 

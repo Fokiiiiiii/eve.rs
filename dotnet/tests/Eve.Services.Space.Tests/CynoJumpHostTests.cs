@@ -764,7 +764,6 @@ public class CynoJumpHostTests
         await LightAsync(rig, Field, character.CharacterId, ship, IndustrialField);
         var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(character.CharacterId))!.Value;
         var (passengerSession, passengerCharacter, _, passengerOid) = await JumperAsync(rig, fuel: 0, hull: Porpoise, account: 2, name: "Fleetmate", sessionId: 2);
-        await JoinFleetAsync(rig, fleet, character.CharacterId, passengerCharacter.CharacterId);
         var bridges = Bridges(rig);
         rig.Sim.Heard.Clear();
 
@@ -773,6 +772,13 @@ public class CynoJumpHostTests
         var opened = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.OpenBridge);
         Assert.Equal(new double[] { Field, Destination, 20_000, 0, 2_500, 100 }, opened.Args.ToArray());
         Assert.Single(bridges.Open);
+        await JoinFleetAsync(rig, fleet, character.CharacterId, passengerCharacter.CharacterId);
+        passengerSession.Set("fleetid", new PyLong(fleet));
+        var roster = (await rig.FleetStore.SnapshotAsync(fleet))!.Members;
+        bridges.ReplayFleetBridges(passengerSession, fleet, roster);
+        var bridge = Assert.Single(Events.Of(passengerSession), item => item.Name == "OnBridgeModeChange");
+        Assert.Equal(new long[] { ship, Destination, Field }, bridge.Args.Take(3).Select(Events.Number));
+        Assert.Equal(PyBool.True, bridge.Args[3]);
 
         // the Porpoise passes: the isotopes are the mass times 1e-9 (SDE 1001) times the Rorqual's 4 000 (SDE 868) for one light year; its fatigue at 0.1 (SDE 1971)
         await rig.Statics.EnsureTypesAsync([Porpoise], CancellationToken.None);
@@ -817,6 +823,25 @@ public class CynoJumpHostTests
             lit.Args.Take(4).Select(Events.Number).ToArray());
         Assert.True(lit.Args[4] is PyBool { Value: true }, "lit");
 
+        var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(character.CharacterId))!.Value;
+        var joining = await rig.NewCharacterAsync("Late fleet member", 2);
+        var joiningSession = await rig.SessionAsync(joining, 2);
+        await JoinFleetAsync(rig, fleet, character.CharacterId, joining.CharacterId);
+        joiningSession.Set("fleetid", new PyLong(fleet));
+        var roster = (await rig.FleetStore.SnapshotAsync(fleet))!.Members;
+        var fieldRecord = (await rig.Deployed.GetAsync(Field))!;
+        await rig.Deployed.SaveAsync(fieldRecord with { DeployableId = Field + 1, ExpiresAtMs = rig.Now - 1 });
+        await rig.Deployed.SaveAsync(fieldRecord with
+        {
+            DeployableId = Field + 2,
+            Kind = SpaceContainers.BeaconKind,
+            ActivateAtMs = rig.Now - 1,
+        });
+        await drive.ReplayFleetFieldsAsync(joiningSession, fleet, roster, CancellationToken.None);
+        var replayed = Events.Of(joiningSession);
+        Assert.Equal(Field, Events.Number(Assert.Single(replayed, e => e.Name == "OnFleetJumpBeaconModuleChange").Args[2]));
+        Assert.Equal(Field + 2, Events.Number(Assert.Single(replayed, e => e.Name == "OnFleetJumpBeaconDeployableChange").Args[0]));
+
         rig.Now += 600_001;
         await rig.Containers.SweepAsync();
         var gone = Events.Of(session).Last(e => e.Name == "OnFleetJumpBeaconModuleChange");
@@ -860,14 +885,15 @@ public class CynoJumpHostTests
         await bridge.OpenAsync(session, Field, Destination, CancellationToken.None);
         var (lateSession, lateCharacter, _, _) = await JumperAsync(rig, fuel: 0, account: 2, name: "Fleetmate", sessionId: 2);
         await JoinFleetAsync(rig, fleet, character.CharacterId, lateCharacter.CharacterId);
+        lateSession.Set("fleetid", new PyLong(fleet));
         var drive = Drive(rig);
         var service = new FleetObjectService(rig.FleetStore, () => rig.Now,
             memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([0, 0, 0]))
         {
-            ReplayTravelStateAsync = async (recipient, state, token) =>
+            ReplayTravelStateAsync = async (recipient, fleetId, members, token) =>
             {
-                await drive.ReplayFleetFieldsAsync(recipient, state, token);
-                bridge.ReplayFleetBridges(recipient, state.FleetId);
+                await drive.ReplayFleetFieldsAsync(recipient, fleetId, members, token);
+                bridge.ReplayFleetBridges(recipient, fleetId, members);
             },
         };
         var binding = Assert.IsType<PyTuple>(await service.MachoBindObject(new ServiceCall

@@ -64,6 +64,25 @@ internal sealed partial class CharacterServicesComposition
         WithStructureConnectionAsync((connection, transaction) =>
             structureStore.SetDescriptionAsync(connection, transaction, structureId, description, token), token);
 
+    private async Task<IReadOnlyDictionary<long, PersistenceStructureDirectoryReadModel.StructureFuelStatus>> ReadStructureFuelStatusAsync(
+        IReadOnlyDictionary<long, int> structures, CancellationToken token)
+    {
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
+        var stock = await items.QuantitiesInHoldsAsync(connection, transaction, structures.Keys.ToArray(), ItemFlags.StructureFuel, token);
+        await dogma.EnsureTypesAsync(stock.Select(entry => entry.TypeId).Distinct(), token);
+        var blocks = stock.Where(entry => dogma.Type(entry.TypeId)?.GroupId == InventoryStructureFuelBay.FuelBlockGroup)
+            .GroupBy(entry => entry.LocationId).ToDictionary(group => group.Key, group => group.Sum(entry => entry.Quantity));
+        var ozone = stock.Where(entry => entry.TypeId == StructureJumpBridgeTravel.LiquidOzoneTypeId)
+            .ToDictionary(entry => entry.LocationId, entry => entry.Quantity);
+        var expiries = await structureFuel.EstimateExpiriesAsync(connection, transaction, structures, blocks, token);
+        await transaction.CommitAsync(token);
+
+        return structures.ToDictionary(pair => pair.Key, pair => new PersistenceStructureDirectoryReadModel.StructureFuelStatus(
+            expiries.TryGetValue(pair.Key, out var expires) ? expires : null,
+            pair.Value == Eve.Structures.StructureStore.AnsiblexJumpBridgeTypeId ? ozone.GetValueOrDefault(pair.Key) : null));
+    }
+
     private Task SetStructureProfileAsync(IReadOnlyCollection<long> structureIds, long profileId, CancellationToken token) =>
         WithStructureConnectionAsync((connection, transaction) =>
             structureStore.SetProfileAsync(connection, transaction, structureIds, profileId, token), token);
@@ -131,7 +150,7 @@ internal sealed partial class CharacterServicesComposition
                     || record.Snapshot.DestroyedMs > 0 || record.Snapshot.UnanchorEndsMs > 0)
                     return false;
                 await dogma.EnsureTypesAsync([record.TypeId], token);
-                if (StructureCoreInventoryAuthority.RequiredCoreType(dogma.Type(record.TypeId)) is null)
+                if (!structureDirectoryReadModel.HasBuiltInDocking(record.TypeId, record.Snapshot.UnanchorEndsMs))
                     return false;
             }
         }
@@ -329,7 +348,7 @@ internal sealed partial class CharacterServicesComposition
             structureModuleStates);
         structureFuel.Register();
         structureServiceModuleAuthority = new StructureServiceModuleAuthority(
-            source, structureStore, structurePilots, structureControlReadModel, items, modules, dogma, structureFuel);
+            source, structureStore, structurePilots, structureControlReadModel, items, modules, dogma, structureFuel, ships);
         SetupStructureCynoBeaconRuntime();
 
         new Eve.Host.Persistence.Structures.StructureCynoJammerNotifications(JammerStateAsync, characterSessions).Subscribe(foundations.Events);
@@ -364,7 +383,31 @@ internal sealed partial class CharacterServicesComposition
                 return (roles.CorpRole & (Eve.Corporations.CorporationRoles.StationManager |
                     Eve.Corporations.CorporationRoles.BrandManager)) != 0;
             },
-            stationCatalog: stations, dockingAccessGroups: accessGroups, readStructureMap: structureStore.ReadMapInSystemAsync);
+            stationCatalog: stations, dockingAccessGroups: accessGroups, readStructureMap: structureStore.ReadMapInSystemAsync,
+            readActiveStructures: structureStore.ReadActiveLegacyTableAsync,
+            hasStandardHullServices: typeId => StructureCoreInventoryAuthority.RequiredCoreType(dogma.Type(typeId)) is not null,
+            readFuelStatus: ReadStructureFuelStatusAsync,
+            readWarHeadquarters: async (ownerId, isAlliance, structureId, token) =>
+            {
+                long[] ownerCorporations = isAlliance
+                    ? [.. (await corporations.AllianceMembersAsync(ownerId, token)).Select(member => member.CorporationId)]
+                    : [ownerId];
+                return await structureStore.ReadWarHeadquartersCandidatesAsync(ownerCorporations, structureId, token);
+            },
+            readHeadquartersWars: async (structures, token) =>
+            {
+                var wars = await foundations.Relations.WarsForHeadquartersAsync(structures, cancellationToken: token);
+                var currentTime = now();
+                return wars.Select(war =>
+                {
+                    var attrs = war.Attrs<System.Text.Json.JsonElement>();
+                    var headquarters = Eve.Relations.WarRelationTimes.ReadLong(attrs, "warHQID") ??
+                        Eve.Relations.WarRelationTimes.ReadLong(attrs, "warHQ");
+                    var finish = Eve.Relations.WarRelationTimes.ReadUnixMs(attrs, "timeFinished");
+                    return (headquarters, finish, war);
+                }).Where(entry => entry.headquarters.HasValue && !(entry.finish <= currentTime || entry.war.UntilMs <= currentTime))
+                    .ToLookup(entry => entry.headquarters!.Value, entry => entry.war.Id);
+            });
         marketTrading.StructureDirectory = new PersistenceMarketStructureDirectory(
             structureStore,structureDirectoryReadModel,marketTopology,rules,refineryTypeIds);
         if (spaceSessions is not null)

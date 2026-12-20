@@ -7,17 +7,19 @@ namespace Eve.Host;
 
 [Service("fwWarzoneSolarsystem")]
 public sealed partial class FwWarzoneSolarsystemHostService(
-    Func<ServiceCall, ValueTask<SovFwReadSnapshot>> readSnapshot,
+    Func<CancellationToken, ValueTask<SovFwReadSnapshot>> readSnapshot,
     Func<CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyCollection<long>>>> readNeighbors,
-    Func<CancellationToken, ValueTask<IReadOnlyDictionary<long, long>>> readHeadquarters)
+    Func<CancellationToken, ValueTask<IReadOnlyDictionary<long, long>>> readHeadquarters,
+    FwRpcResultCache? listCache = null)
 {
     [Method("GetAllWarzonesOccupationStates")]
     public async ValueTask<PyValue> GetAllWarzonesOccupationStates(ServiceCall call) =>
-        await OccupationStatesAsync(call);
+        listCache is null ? await OccupationStatesAsync(call.Cancellation)
+            : await listCache.ReadAsync(OccupationStatesAsync, call.Cancellation);
 
     [Method("GetAllWarzonesOccupationStatesUncached")]
     public async ValueTask<PyValue> GetAllWarzonesOccupationStatesUncached(ServiceCall call) =>
-        await OccupationStatesAsync(call);
+        await OccupationStatesAsync(call.Cancellation);
 
     [Method("GetAllWarzones")]
     public PyValue GetAllWarzones(ServiceCall call) => NumericDict(
@@ -36,7 +38,7 @@ public sealed partial class FwWarzoneSolarsystemHostService(
         if (systemId == 0)
             systemId = call.Session.GetInt("solarsystemid2") ?? call.Session.GetInt("solarsystemid") ?? 0;
 
-        var states = await OccupationStatesAsync(call);
+        var states = await OccupationStatesAsync(call.Cancellation);
         foreach (var warzone in AssertDict(states).Entries)
         {
             if (AssertDict(warzone.Value).Entries.FirstOrDefault(entry => PositiveInteger(entry.Key) == systemId) is { Value: { } payload })
@@ -45,10 +47,10 @@ public sealed partial class FwWarzoneSolarsystemHostService(
         return Py.Tuple(new PyInt(systemId), PyNone.Instance);
     }
 
-    private async ValueTask<PyValue> OccupationStatesAsync(ServiceCall call)
+    private async ValueTask<PyValue> OccupationStatesAsync(CancellationToken cancellationToken)
     {
-        var snapshot = await readSnapshot(call);
-        var neighbors = await readNeighbors(call.Cancellation);
+        var snapshot = await readSnapshot(cancellationToken);
+        var neighbors = await readNeighbors(cancellationToken);
         return NumericDict(FwWarzones.Ids.Select(warzoneId =>
         {
             var states = ValidStates(snapshot, warzoneId);

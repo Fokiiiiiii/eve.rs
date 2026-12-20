@@ -18,7 +18,13 @@ public sealed record AbyssalParticipantDisconnectedNotice(
     long InstanceId, string ContentId, long CharacterId, long ShipId, int LocationId, int RoomIndex);
 
 public sealed record AbyssalParticipantDestroyedNotice(
-    long InstanceId, string ContentId, long CharacterId, long ShipId, int LocationId, int RoomIndex, SimDestroyed Destroyed, ClientSession? Session);
+    long InstanceId, string ContentId, long CharacterId, long ShipId, int LocationId, int RoomIndex,
+    SimDestroyed Destroyed, ClientSession? Session, AbyssalCombatLoss CombatLoss);
+
+public sealed record AbyssalCombatLoss(
+    ShipLossCause Cause, long KillerShipId, long KillerCharacterId, long OccurredAtMs,
+    double DamageTaken, IReadOnlyList<ShipKillmailAttacker> Attackers, long? VictimWarFactionId,
+    IReadOnlyList<long> BountySharers);
 
 public sealed record AbyssalNpcDestroyedNotice(
     long InstanceId, string ContentId, int LocationId, int RoomIndex, long EntityId, int TypeId, long KillerShipId);
@@ -73,6 +79,8 @@ public sealed partial class SpaceSessions
     /// <summary>The Host loads an active participant's run in its own database transaction before space entry.</summary>
     public Func<ClientSession, long, long, CancellationToken, Task<AbyssalReconnectBinding?>>? FindAbyssalReconnectAsync { get; set; }
 
+    public Func<ClientSession, ShipSnapshot, AbyssalReconnectBinding, CancellationToken, Task>? ResumePendingAbyssalEntryAsync { get; set; }
+
     /// <summary>The Host persists participant disconnects using its caller-owned transaction.</summary>
     public Func<AbyssalParticipantDisconnectedNotice, CancellationToken, ValueTask>? AbyssalParticipantDisconnectedAsync { get; set; }
 
@@ -91,7 +99,6 @@ public sealed partial class SpaceSessions
     private async Task FinishAbyssalParticipantDeathAsync(Pilot? pilot, AbyssalOfflineResident? offline, SimDestroyed destroyed)
     {
         if (!_dying.TryAdd(destroyed.ShipId, 0)) return;
-        var sessionId = destroyed.SessionId;
         try
         {
             if (pilot is not null)
@@ -112,6 +119,19 @@ public sealed partial class SpaceSessions
             if (AbyssalParticipantDestroyedAsync is not { } destroyedHandler)
                 throw new InvalidOperationException("Abyssal participant death requires the Host domain callback.");
 
+            var attackers = TakeKillmailAttackers(destroyed.ShipId, destroyed.KillerShipId, out var damageTaken, out _);
+            if (_npcShips.TryGetValue(destroyed.KillerShipId, out var npc) && npc.Abyssal is not null)
+            {
+                attackers = attackers.Select(attacker => attacker.SourceShipId == destroyed.KillerShipId && attacker.ShipTypeId == 0
+                    ? attacker with { ShipTypeId = npc.TypeId } : attacker).ToArray();
+                if (!attackers.Any(attacker => attacker.SourceShipId == destroyed.KillerShipId))
+                    attackers = [.. attackers, new ShipKillmailAttacker(null, 0, 0, 0, destroyed.KillerShipId,
+                        npc.TypeId, 0, 0, null, long.MaxValue)];
+            }
+            var (cause, killer) = ClassifyShipLoss(destroyed.ShipId, destroyed.KillerShipId, _deaths.ContainsKey(destroyed.ShipId));
+            var loss = new AbyssalCombatLoss(cause, destroyed.KillerShipId, killer, _nowUnixMs(), damageTaken, attackers,
+                pilot is null ? null : WarFactionOf(pilot.Session),
+                await CaptureBountySharersAsync(destroyed.KillerShipId, attackers).ConfigureAwait(false));
             await destroyedHandler(new AbyssalParticipantDestroyedNotice(
                 scene.InstanceId,
                 contentId,
@@ -120,15 +140,10 @@ public sealed partial class SpaceSessions
                 scene.LocationId,
                 scene.RoomIndex,
                 destroyed,
-                pilot?.Session), CancellationToken.None).ConfigureAwait(false);
+                pilot?.Session,
+                loss), CancellationToken.None).ConfigureAwait(false);
 
-            if (pilot is not null)
-            {
-                _pilots.TryRemove(sessionId, out _);
-                await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None).ConfigureAwait(false);
-            }
-            _abyssalOfflineResidents.TryRemove(destroyed.ShipId, out _);
-            _sim.Leave(sessionId, LeaveWhy.LoggedOff);
+            // The durable settlement owns removal of the resident and the live session handoff.
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -699,9 +714,6 @@ public sealed partial class SpaceSessions
                 _log?.Invoke($"Abyssal participant {request.ShipId} local effects could not be fully closed: {error.Message}");
             }
 
-            _pilots.TryRemove((ulong)pilot.Session.SessionId, out _);
-            await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None).ConfigureAwait(false);
-            _abyssalOfflineResidents.TryRemove(request.ShipId, out _);
             var client = pilot.Session;
             await CompleteBoundObjectReleasesAsync(DetachBoundObjects(client), CancellationToken.None);
             if (shipDeath is not null) NotifyDeathClient(pilot, shipDeath);
@@ -720,6 +732,9 @@ public sealed partial class SpaceSessions
                     shipDeath.Changes, destroyed, _deaths.ContainsKey(pilot.ShipId)));
             NotifyAbyssalCapsuleDeath(client, capsuleDeath);
             await NotifyPodImplantLossAsync(client, capsuleDeath).ConfigureAwait(false);
+            _pilots.TryRemove(new KeyValuePair<ulong, Pilot>((ulong)client.SessionId, pilot));
+            await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None).ConfigureAwait(false);
+            _abyssalOfflineResidents.TryRemove(request.ShipId, out _);
             sessionUpdated = true;
         }
         else
@@ -1176,28 +1191,80 @@ public sealed partial class SpaceSessions
         if (!binding.Scene.IsValid || binding.Scene.InstanceId <= 0)
             throw new InvalidOperationException("The active Abyssal run returned an invalid scene key.");
 
-        var pilot = new Pilot(
-            session,
-            characterId,
-            snapshot.Ship.Id,
-            snapshot.Ship.TypeId,
-            binding.Scene.LocationId,
-            FileTimeNow(),
-            snapshot.Character.StationId);
-        var refusal = await RebindAbyssalParticipantAsync(pilot, binding.ContentId, binding.Scene, cancellationToken).ConfigureAwait(false);
-        if (refusal is not null)
-            throw Notify($"The existing Abyssal ship could not be rebound: {refusal}");
-
-        _pilots[sessionId] = pilot;
+        if (snapshot.Character.SolarSystemId != binding.Scene.LocationId &&
+            ResumePendingAbyssalEntryAsync is { } resume)
+        {
+            await resume(session, snapshot, binding, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var pilot = new Pilot(
+                session, characterId, snapshot.Ship.Id, snapshot.Ship.TypeId,
+                binding.Scene.LocationId, FileTimeNow(), snapshot.Character.StationId);
+            var refusal = await RebindAbyssalParticipantAsync(pilot, binding.ContentId, binding.Scene, cancellationToken).ConfigureAwait(false);
+            if (refusal is not null)
+                throw Notify($"The existing Abyssal ship could not be rebound: {refusal}");
+            _pilots[sessionId] = pilot;
+        }
         _abyssalOfflineResidents.TryRemove(snapshot.Ship.Id, out _);
         await RefreshEnvironmentAsync(session, characterId, snapshot.Ship.Id).ConfigureAwait(false);
         TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
         WatchPilotSession(session);
         if (_spaceItems is { } items) await items.RemoveAsync(snapshot.Ship.Id, cancellationToken).ConfigureAwait(false);
         await NotifyPilotEnteredAsync(session, characterId).ConfigureAwait(false);
-        if (pilot.SimulationScene.InstanceId == 0)
-            SystemEntered?.Invoke(binding.Scene.LocationId);
         return true;
+    }
+
+    public async Task RestorePendingAbyssalEntryAsync(
+        ClientSession session, ShipSnapshot snapshot, AbyssalReconnectBinding binding,
+        AbyssalParticipantOrigin origin, AbyssalPosition destination, CancellationToken cancellationToken)
+    {
+        var sessionId = (ulong)session.SessionId;
+        var characterId = snapshot.Character.Id;
+        var source = SimSceneKey.SolarSystem(checked((int)origin.SolarSystemId));
+        var pilot = new Pilot(
+            session,
+            characterId,
+            snapshot.Ship.Id,
+            snapshot.Ship.TypeId,
+            source.LocationId,
+            FileTimeNow(),
+            snapshot.Character.StationId);
+        var refusal = await RebindAbyssalParticipantAsync(pilot, binding.ContentId, binding.Scene, cancellationToken).ConfigureAwait(false);
+        if (refusal is null)
+        {
+            _pilots[sessionId] = pilot;
+            return;
+        }
+        if (refusal != "ABYSSAL_RESIDENT_SHIP_NOT_FOUND" || _abyssalOfflineResidents.ContainsKey(snapshot.Ship.Id))
+            throw Notify($"The existing Abyssal ship could not be rebound: {refusal}");
+
+        await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken).ConfigureAwait(false);
+        await PrepareSolarSystemAsync(source.LocationId, cancellationToken).ConfigureAwait(false);
+        var ship = SimShips.Of(snapshot, _statics, await SecurityStatusAsync(characterId, cancellationToken).ConfigureAwait(false));
+        double[] direction = [origin.ShipDirection.X, origin.ShipDirection.Y, origin.ShipDirection.Z];
+        var position = origin.ShipPosition;
+        refusal = await _sim.EnterAsync(new SimEnter(sessionId, source, EnterHow.InSpace, 0, ship,
+            [position.X, position.Y, position.Z], direction), cancellationToken).ConfigureAwait(false);
+        if (refusal is not null)
+            throw Notify($"The Abyssal participant's source ship could not be restored: {refusal}");
+
+        _pilots[sessionId] = pilot;
+        WatchPilotSession(session);
+        try
+        {
+            await _sim.SetHeatProfileAsync(sessionId, SimShips.HeatProfileOf(snapshot, _statics), cancellationToken).ConfigureAwait(false);
+            var error = await MoveAbyssalParticipantAsync(binding.ContentId, snapshot.Ship.Id, source, binding.Scene,
+                [destination.X, destination.Y, destination.Z], direction, cancellationToken).ConfigureAwait(false);
+            if (error is not null)
+                throw Notify($"The pending Abyssal entry could not be completed: {error}");
+        }
+        catch
+        {
+            if (pilot.SimulationScene == source && _pilots.TryRemove(new KeyValuePair<ulong, Pilot>(sessionId, pilot)))
+                _sim.Leave(sessionId, LeaveWhy.LoggedOff);
+            throw;
+        }
     }
 
     private async Task NotifyPilotEnteredAsync(ClientSession session, long characterId)

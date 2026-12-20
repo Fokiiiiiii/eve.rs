@@ -123,7 +123,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
     /// <summary>The schema of this rig's fleets (a second store on it reads what the rig's store wrote).</summary>
     public string FleetSchema => $"pl_{_suffix}";
 
-    private Rig(NpgsqlDataSource source, string suffix, DogmaStatic statics, CharacterCreation creation, CreationCatalog catalog, StationCatalog stations, SolarSystemCatalog systems, PgModuleStateStore modules, TimeSpan protection, TimeSpan jumpCloak, bool npcLoot, Eve.Npc.BeltRatConfig? beltRats, Eve.Scheduler.LocalTimers? localTimers, Eve.Npc.NpcAuthority? npcAuthority, int? maxFleetJoinRequests)
+    private Rig(NpgsqlDataSource source, string suffix, DogmaStatic statics, CharacterCreation creation, CreationCatalog catalog, StationCatalog stations, SolarSystemCatalog systems, PgModuleStateStore modules, TimeSpan protection, TimeSpan jumpCloak, bool npcLoot, Eve.Npc.BeltRatConfig? beltRats, Eve.Scheduler.LocalTimers? localTimers, Eve.Npc.NpcAuthority? npcAuthority, int? maxFleetJoinRequests, bool expertSystems)
     {
         Source = source;
         // the fleets have a schema of their own: the shared one kept the memberships of earlier tests
@@ -145,7 +145,8 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         Modules = modules;
         Stations = stations;
         Systems = systems;
-        Ships = new CharacterShips(source, statics, Characters, Items, Skills, modules, spaceSchema: _schemas[6]);
+        var expert = expertSystems ? new ExpertSystems(ExpertSystemCatalog.LoadEmbedded(), new PgExpertSystemStore(source, SkillsSchema), () => Now) : null;
+        Ships = new CharacterShips(source, statics, Characters, Items, Skills, modules, expertSystems: expert, spaceSchema: _schemas[6]);
         Wallets = new PgWalletStore(source, _schemas[3]);
         WalletTransactions = new WalletTransactions(source, _schemas[3]);
         Bounties = new Eve.Npc.PgBountyStore(source, WalletTransactions, _schemas[5], Log.Add);
@@ -196,7 +197,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         });
         Scheduler.Register(SpaceContainers.ControlTowerUnanchorJob, async (context, token) => await Containers.CompleteControlTowerUnanchorAsync(context.Payload<SpaceContainers.ControlTowerUnanchorDue>()!.DeployableId, token));
         Space.Probes = new Eve.Services.Space.SpaceProbes(Ships, statics, Probes, Space, Sim, () => Now);
-        ProbeScans = new Eve.Services.Space.SpaceProbeScans(Space, Sim, statics, Probes, Ships, Skills, Scheduler, Space.Probes, () => Now, sites: null, random: new Random(7));
+        ProbeScans = new Eve.Services.Space.SpaceProbeScans(Space, Sim, statics, Probes, Scheduler, Space.Probes, () => Now, sites: null, random: new Random(7));
         ProbeScans.Register();
         Space.ProbeScans = ProbeScans;
         Space.DirectionalScans = new Eve.Services.Space.Scanning.SpaceDirectionalScans(Space, Sim, statics);
@@ -206,8 +207,10 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         Ship = new ShipService(Space, () => ClockMs, Containers, Drones,
             fitShips: call => Inventory.FitShipsAsync(call, (session, locationId, _) =>
                 ValueTask.FromResult(session.GetInt("stationid") == locationId && Stations.ServicesOf(locationId).Contains(17))));
-        Beyonce = new BeyonceService(Space, () => ClockMs, FleetStore, characterId => _fleetSessions.GetValueOrDefault(characterId));
-        Beyonce.SkillLevelOfCharacter = (_, _, _) => Task.FromResult(5);
+        Beyonce = new BeyonceService(Space, () => ClockMs, FleetStore, characterId => _fleetSessions.GetValueOrDefault(characterId))
+        {
+            FormationSkillLevels = Skills.LevelsForCharactersAsync,
+        };
         Entity = new EntityService(Drones, () => ClockMs);
         Registry.Register(Ship);
         Registry.Register(Beyonce);
@@ -252,6 +255,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
     public PgItemStore Items { get; }
 
     public PgSkillStore Skills { get; }
+    public string SkillsSchema => _schemas[2];
 
     /// <summary>The probe scan of the probes in space (its jobs run when the test asks, with the scheduler).</summary>
     public Eve.Services.Space.SpaceProbeScans ProbeScans { get; }
@@ -318,7 +322,8 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
 
     public static async Task<Rig> CreateAsync(TimeSpan? protection = null, TimeSpan? jumpCloak = null, bool npcLoot = false, Eve.Npc.BeltRatConfig? beltRats = null, Eve.Scheduler.LocalTimers? localTimers = null, Eve.Npc.NpcAuthority? npcAuthority = null,
         IReadOnlyDictionary<int, Eve.Universe.ClientSystemFlags>? clientFlags = null,
-        Func<DogmaStatic, Task<DogmaStatic>>? staticsOverride = null, int? maxFleetJoinRequests = null, double? homeSystemSecurity = null)
+        Func<DogmaStatic, Task<DogmaStatic>>? staticsOverride = null, int? maxFleetJoinRequests = null,
+        double? homeSystemSecurity = null, bool expertSystems = false)
     {
         localTimers ??= CooldownElapsedTimers();
         CharacterNames.EnsureUnicodeSupport();
@@ -422,7 +427,8 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
                 """),
             Eve.Services.Space.FleetStore.FleetFinderAllowedEntitiesMigration,
             Eve.Services.Space.FleetStore.FleetFinderAdvertPayloadMigration,
-            Eve.Services.Space.FleetStore.FleetJoinRequestProfileMigration
+            Eve.Services.Space.FleetStore.FleetJoinRequestProfileMigration,
+            Eve.Services.Space.FleetStore.FleetReconnectMigration
         ], CancellationToken.None);
         var catalog = CockroachCatalog(await CreationCatalog.LoadAsync(sde, Station));
         var creation = new CharacterCreation(
@@ -440,7 +446,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
             systems = new SolarSystemCatalog(systems.Systems.Select(system =>
                 system.Id == homeSystem ? system with { Security = security } : system));
         }
-        return new Rig(source, suffix, statics, creation, catalog, stations, systems, modules, protection ?? Timeout.InfiniteTimeSpan, jumpCloak ?? Timeout.InfiniteTimeSpan, npcLoot, beltRats, localTimers, npcAuthority, maxFleetJoinRequests);
+        return new Rig(source, suffix, statics, creation, catalog, stations, systems, modules, protection ?? Timeout.InfiniteTimeSpan, jumpCloak ?? Timeout.InfiniteTimeSpan, npcLoot, beltRats, localTimers, npcAuthority, maxFleetJoinRequests, expertSystems);
     }
 
     public string InventorySchema => _schemas[1];

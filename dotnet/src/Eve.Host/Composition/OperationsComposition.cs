@@ -60,7 +60,8 @@ internal sealed partial class CharacterServicesComposition
             ReadGameStoreTableAsync,
             now,
             includeClientEditorData: true,
-            countSharedAnomalies: foundations.Content.CountSharedAnomaliesAsync);
+            countSharedAnomalies: foundations.Content.CountSharedAnomaliesAsync,
+            readFwSites: token => fwComplexAnomalies?.ReadAsync(0, token) ?? Task.FromResult<IReadOnlyList<JsonObject>>([]));
         keeperRpcCallbacks = new Eve.Services.Core.KeeperRpcCallbacks(
             ReadCurrentDungeonAsync: CurrentDungeonPayloadAsync,
             ReadEditorCatalogAsync: dungeonReadModel.ReadEditorCatalogAsync,

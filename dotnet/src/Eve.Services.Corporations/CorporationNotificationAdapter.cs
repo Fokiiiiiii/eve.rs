@@ -176,10 +176,11 @@ internal static class CorporationNotificationAdapter
             Send(session,"OnCorporationChanged","ownerid",payload);
     }
 
-      public static void WarChanged(CharacterSessions? sessions,ServiceCall call,long declaredById,long againstId,PyValue war)
+      public static void WarChanged(CharacterSessions? sessions,ServiceCall call,long declaredById,long againstId,PyValue war,
+          IEnumerable<long>? previousAllies = null)
       {
           if (sessions is null || war is not PyObject { Args: PyDict fields }) return;
-          var owners = new PyList([.. new[] { declaredById,againstId }.Distinct().Order().Select(id => (PyValue)new PyInt(id))]);
+          var owners = WarOwners(declaredById, againstId, fields, previousAllies);
           var changes = new PyDict(fields.Entries.Select(entry =>
               new KeyValuePair<PyValue,PyValue>(entry.Key,new PyList([PyNone.Instance,entry.Value]))).ToArray());
           PyValue[] payload = [war,owners,changes];
@@ -194,13 +195,21 @@ internal static class CorporationNotificationAdapter
         CharacterSessions? sessions, long declaredById, long againstId, PyValue war)
     {
         if (sessions is null || war is not PyObject { Args: PyDict fields }) return;
-        var owners = new PyList([.. new[] { declaredById, againstId }.Distinct().Order()
-            .Select(id => (PyValue)new PyInt(id))]);
+        var owners = WarOwners(declaredById, againstId, fields, null);
         var changes = new PyDict(fields.Entries.Select(entry =>
             new KeyValuePair<PyValue, PyValue>(entry.Key, new PyList([PyNone.Instance, entry.Value]))).ToArray());
         PyValue[] payload = [war, owners, changes];
         foreach (var session in sessions.All())
             Send(session, "OnWarChanged", "ownerid", payload);
+    }
+
+    private static PyValue WarOwners(long declaredById, long againstId, PyDict fields, IEnumerable<long>? previousAllies)
+    {
+        var allies = fields.Entries.FirstOrDefault(entry => entry.Key is PyStr { Value: "allies" }).Value as PyDict;
+        return PyValue.PythonSet(new PyValue[] { new PyInt(declaredById), new PyInt(againstId) }
+            .Concat(allies?.Entries.Select(entry => entry.Key) ?? [])
+            .Concat((previousAllies ?? []).Select(id => (PyValue)new PyInt(id)))
+            .Select(id => id is PyLong number ? new PyInt(number.Value) : id).Distinct());
     }
 
     public static void RecruitmentAdChanged(CharacterSessions? sessions,ServiceCall call)
@@ -516,6 +525,14 @@ internal static class CorporationNotificationAdapter
             var newValue = Value(after,field.Key);
             if (before is null || !oldValue.Equals(newValue))
                 changes.Add(new(new PyStr(field.Key),new PyList([oldValue,newValue])));
+        }
+        if (before is not null && after is not null && changes.Any(entry =>
+            entry.Key is PyStr { Value: "executorCorpID" } &&
+            entry.Value is PyList values && values.Items.Any(value => value is PyNone)))
+        {
+            // The client classifies a delta with only null old or new values as an insertion or removal.
+            var id = Value(after, "allianceID");
+            changes.Add(new(new PyStr("allianceID"), new PyList([id, id])));
         }
         return new PyDict(changes);
     }

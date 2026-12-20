@@ -28,6 +28,23 @@ public sealed partial class WarRegistryService(
 {
     private const string WarKind = "war";
 
+    public static async Task ValidateDeclarationAsync(RelationStore relations, WarNegotiationStore negotiations,
+        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, long ownerId, long otherOwnerId,
+        long declaredAt, CancellationToken token)
+    {
+        var existing = await relations.GetAsync(WarKind, ownerId, otherOwnerId, connection, transaction,
+            token, forUpdate: true);
+        if (await negotiations.HasPeaceTreatyAsync(connection, transaction, ownerId, otherOwnerId, declaredAt, token))
+            throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("A peace treaty is still in effect.")));
+
+        if (existing is null) return;
+        var now = UnixMsFromFileTime(declaredAt);
+        var attrs = existing.Attrs<System.Text.Json.JsonElement>();
+        if (!(existing.UntilMs <= now || WarRelationTimes.ReadUnixMs(attrs, "timeFinished") <= now))
+            throw new CorporationError("WAR_ALREADY_DECLARED");
+        await relations.EndAsync(connection, transaction, WarKind, ownerId, otherOwnerId, "finished", token);
+    }
+
     /// <summary><c>MachoBindObject((allianceOrCorpID, isMaster), (method, args, kwargs))</c>: binds, then makes the nested call.</summary>
     [Method("MachoResolveObject")]
     public PyValue MachoResolveObject(ServiceCall call) => new PyInt(MachoMessage.ProxyNodeId);
@@ -142,7 +159,7 @@ public sealed partial class WarRegistryService(
         ("declaredByID", InventoryWire.Id(war.DeclaredById)),
         ("againstID", InventoryWire.Id(war.AgainstId)),
         ("warHQID", OptionalId(war.WarHqId)),
-        ("warHQ", OptionalId(war.WarHqId)),
+        ("warHQ", OptionalId(war.WarHqId ?? war.WarHq)),
         ("timeDeclared", new PyLong(war.TimeDeclared)),
         ("timeStarted", new PyLong(war.TimeStarted)),
         ("timeFinished", OptionalTime(war.TimeFinished)),
@@ -150,8 +167,11 @@ public sealed partial class WarRegistryService(
         ("retractedBy", OptionalId(war.RetractedBy)),
         ("billID", OptionalId(war.BillId)),
         ("mutual", new PyInt(war.Mutual ? 1 : 0)),
+        ("fightingLegalNotified", new PyInt(war.FightingLegalNotified ? 1 : 0)),
         ("openForAllies", new PyInt(war.OpenForAllies ? 1 : 0)),
         ("createdFromWarID", OptionalId(war.CreatedFromWarId)),
+        ("reasonEnded", OptionalId(war.ReasonEnded)),
+        ("reasonStarted", OptionalId(war.ReasonStarted)),
         ("reward", Py.Number(war.Reward)),
         ("allies", new PyDict([.. war.Allies.Select(ally => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(ally.AllyId), Py.KeyVal(
             ("allyID", InventoryWire.Id(ally.AllyId)),

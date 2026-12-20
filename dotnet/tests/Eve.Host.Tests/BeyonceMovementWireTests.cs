@@ -8,6 +8,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Space;
+using Eve.Services.Space.Gates;
 using Eve.Space;
 using Eve.Universe;
 using System.Reflection;
@@ -17,6 +18,22 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [Fact]
+    public void A_vacated_complex_publishes_paused_progress_to_all_observers()
+    {
+        var simulation = DispatchProxy.Create<ISimulation, WarpCommandSimulation>();
+        var recorder = (WarpCommandSimulation)(object)simulation;
+        var state = new FwComplexCaptureState(1, 2, 3, ComplexSize.Scout, FwFactions.AmarrEmpire, FwFactions.MinmatarRepublic,
+            0, 60_000, 300, 1_700_000_000_000, [], false);
+        CharacterServicesComposition.PublishComplexCaptureProgress(simulation, 2, state);
+
+        var update = Assert.Single(recorder.SlimUpdates);
+        Assert.Equal((2L, "capturePoint"), (update.ItemId, update.Field));
+        var fields = Assert.IsType<SimSlimDict>(update.Value).Entries.ToDictionary(entry => entry.Key, entry => entry.Value);
+        Assert.Equal(new SimSlimText("contested"), fields["captureID"]);
+        Assert.Equal(new SimSlimReal(20), fields["points"]);
+    }
+
     [Fact]
     public async Task Complex_capture_samples_each_eligible_pilot_once_for_all_points()
     {
@@ -96,7 +113,11 @@ public partial class HostServerTests
     public Task A_listed_faction_warfare_complex_without_a_gate_warps_to_its_site() =>
         CheckFactionWarfareWarpAsync(ComplexSize.Large, gated: false);
 
-    private async Task CheckFactionWarfareWarpAsync(ComplexSize size, bool gated)
+    [PgFact]
+    public Task A_live_battlefield_is_listed_in_the_battlefield_rpc_and_keeps_its_gate_after_clearance() =>
+        CheckFactionWarfareWarpAsync(null, gated: true);
+
+    private async Task CheckFactionWarfareWarpAsync(ComplexSize? size, bool gated)
     {
         var simulation = DispatchProxy.Create<ISimulation, WarpCommandSimulation>();
         var recorder = (WarpCommandSimulation)(object)simulation;
@@ -106,7 +127,8 @@ public partial class HostServerTests
         var system = (int)FwWarzones.SystemsOf(FwWarzones.CaldariGallente)[0];
         var map = (await rig.Sde.ReadAsync("mapSolarSystems", [system])).Single().Doc;
         var catalog = DungeonCatalog.LoadEmbedded();
-        var templates = catalog.Dungeons.Where(dungeon => dungeon.ArchetypeID == FwComplexes.SpecOf(size).ArchetypeId).ToArray();
+        long archetype = size is { } complexSize ? FwComplexes.SpecOf(complexSize).ArchetypeId : FwBattlefields.SiteArchetypeId;
+        var templates = catalog.Dungeons.Where(dungeon => dungeon.ArchetypeID == archetype).ToArray();
         var radii = templates.SelectMany(dungeon => dungeon.Gates).Select(gate => gate.TypeID)
             .OfType<long>().Distinct().ToDictionary(typeId => typeId, _ => 10_000d);
         double[] origin = [0, 0, 1_000_000_000];
@@ -129,13 +151,22 @@ public partial class HostServerTests
             const string definition = "dungeon.fw-warp-test";
             content.Define(new ContentDefinition(DungeonWaveDirector.Kind, definition, []));
             long instance = 0;
+            long site = 0;
             await rig.Transaction(async (connection, transaction) =>
             {
                 await store.SeedSystemsAsync(connection, transaction, [new FwSystem(system, FwWarzones.CaldariGallente, FwFactions.CaldariState, 0, 0, rig.Now)]);
-                var complex = await store.InsertComplexAsync(connection, transaction, system, size, rig.Now);
                 instance = (await content.StartAsync(connection, transaction, definition, 0,
                     new DungeonInstanceData(candidate.Dungeon.DungeonID, system, origin, []))).Id;
-                await store.SetComplexInstanceAsync(connection, transaction, complex, instance);
+                if (size is { } selectedSize)
+                {
+                    site = await store.InsertComplexAsync(connection, transaction, system, selectedSize, rig.Now);
+                    await store.SetComplexInstanceAsync(connection, transaction, site, instance);
+                }
+                else
+                {
+                    site = await store.InsertBattlefieldAsync(connection, transaction, system, FwFactions.CaldariState, rig.Now);
+                    await store.SetBattlefieldInstanceAsync(connection, transaction, site, instance);
+                }
                 await rig.Characters.SetLocationAsync(connection, transaction, character.Id, system,
                     map.GetProperty("constellationID").GetInt32(), map.GetProperty("regionID").GetInt32());
                 await rig.Items.MoveAsync(connection, transaction, character.ShipId!.Value, system, Eve.Ships.CharacterShips.InSpaceFlag);
@@ -147,7 +178,8 @@ public partial class HostServerTests
                 Assert.Empty(recorder.Commands);
                 placed.Add((systemId, id, position));
                 return Task.CompletedTask;
-            });
+            }, () => rig.Now, _ => Task.FromResult<IReadOnlyDictionary<long, long>>(
+                new Dictionary<long, long> { [candidate.Dungeon.DungeonID] = 12345 }));
             var scanner = new IncursionAnomalyService("scanMgr",
                 _ => ValueTask.FromResult<IReadOnlyList<System.Text.Json.Nodes.JsonObject>>([]),
                 async (systemId, token) => await anomalies.ReadAsync(systemId, token));
@@ -156,7 +188,43 @@ public partial class HostServerTests
             var position = Assert.IsType<PyTuple>(row["position"]);
             Assert.Equal(expectedPosition, position.Items.Select(coordinate => Assert.IsType<PyReal>(coordinate).Value).ToArray());
             Assert.Equal(instance, WireInteger(row["siteID"]));
+            Assert.Equal(FwFactions.CaldariState, WireInteger(row["factionID"]));
+            Assert.Equal(12345, WireInteger(row["dungeonNameID"]));
+            Assert.Equal(instance, (await anomalies.ReadAsync(0, default)).Single()["instanceID"]!.GetValue<long>());
             Assert.Null(await anomalies.ResolveAsync(system + 1, instance, null, default));
+            var cache = new PersistenceDungeonReadModel((_, _) => Task.FromResult<IReadOnlyList<Eve.Sde.SdeRow>>([]),
+                content.ActiveByKindAsync, (_, _) => Task.FromResult(new System.Text.Json.Nodes.JsonObject()), () => rig.Now,
+                readFwSites: token => anomalies.ReadAsync(0, token));
+            var cacheService = new DungeonInstanceCacheMgrService(cache.ReadCacheSnapshotAsync);
+            var grouped = Assert.IsType<PyDict>(await cacheService.CallAsync(new ServiceCall
+            {
+                Method = size is null ? "GetFactionWarfareBattlefieldInstances" : "GetFactionWarfareInstances",
+                Session = new ClientSession(), Args = [],
+            }));
+            var shared = Fields(Assert.IsType<PyObject>(Assert.IsType<PyList>(Assert.Single(grouped.Entries).Value).Items.Single()));
+            Assert.Equal(instance, WireInteger(shared["instanceID"]));
+            Assert.Equal(12345, WireInteger(shared["dungeonNameID"]));
+            await rig.Transaction(async (connection, transaction) => Assert.True(await content.CompleteAsync(connection, transaction, instance)));
+            Assert.Equal(instance, (await anomalies.ClearedOpenSitesAsync(default)).Single().Id);
+            if (gate is not null)
+            {
+                var director = new DungeonWaveDirector(rig.Source, content, rig.Foundations.Scheduler, rig.Foundations.Events,
+                    catalog, WaveRules.LoadEmbedded(), new Eve.Npc.NpcSelector(Eve.Npc.NpcAuthority.Load()),
+                    new SpaceDungeonNpcs(rig.Space), schema)
+                {
+                    GateRadii = radii,
+                    ClearedSharedSitesAsync = anomalies.ClearedOpenSitesAsync,
+                };
+                var gates = new SpaceAccelerationGates(director.ActivePocketsAsync, _ => system, director.ClearedRoomKeysAsync,
+                    (_, _) => Task.FromResult<ShipClass?>(new(25, checked((int)gate.AllowedRaces.FirstOrDefault())) { BattlefieldAllowed = true }),
+                    (_, _, entry, _) =>
+                    {
+                        Assert.Equal(arrival, entry);
+                        return Task.FromResult(new CommandReply(true, 1, null));
+                    }, (_, _, _, _) => Task.CompletedTask);
+                var gateId = SpaceContainers.AccelerationGateDeployableId(instance, gate.GateIndex);
+                Assert.Same(PyNone.Instance, await gates.ActivateAsync(new ClientSession(), gateId, default));
+            }
 
             var service = new BeyonceService(rig.Space, () => rig.Now) { AnomalyEntranceForSystem = anomalies.ResolveAsync };
             Start(configure: registry => registry.Register(service), sessionOpened: session =>
@@ -197,6 +265,15 @@ public partial class HostServerTests
                 Assert.Empty(placed);
                 Assert.Equal(new[] { origin[0], origin[1], origin[2], 0d }, warp.Args);
             }
+            await rig.Transaction(async (connection, transaction) =>
+            {
+                if (size is not null)
+                    await store.CloseComplexAsync(connection, transaction, site, rig.Now);
+                else
+                    await store.CloseBattlefieldAsync(connection, transaction, site, 0, 0, rig.Now);
+            });
+            Assert.Empty(await anomalies.ClearedOpenSitesAsync(default));
+            Assert.Empty(await anomalies.ReadAsync(0, default));
         }
         finally
         {
@@ -302,10 +379,16 @@ public partial class HostServerTests
     private class WarpCommandSimulation : DispatchProxy
     {
         public List<(ulong SessionId, byte Command, double[] Args)> Commands { get; } = [];
+        public List<(long ItemId, string Field, SimSlimValue Value)> SlimUpdates { get; } = [];
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
             ArgumentNullException.ThrowIfNull(method);
+            if (method.Name == nameof(ISimulation.SetSlimField) && args is [long item, string field, SimSlimValue value])
+            {
+                SlimUpdates.Add((item, field, value));
+                return null;
+            }
             if (method.Name == "CommandAsync" && args is [ulong sessionId, byte command, double[] values, CancellationToken])
             {
                 Commands.Add((sessionId, command, values));

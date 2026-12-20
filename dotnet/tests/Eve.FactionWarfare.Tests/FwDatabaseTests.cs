@@ -270,6 +270,49 @@ public sealed class FwDatabaseTests
     }
 
     [PgFact]
+    public async Task Donation_announces_the_committed_personal_balance_before_the_pool_once()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, Amarr, pool: 383);
+        var issuer = FwFactions.MilitiaCorporationOf(Amarr);
+        var system = FwWarzones.SystemsOf(FwWarzones.AmarrMinmatar)[0];
+        await rig.CreditAsync(Character, issuer, 1000);
+        var notifications = new List<string>();
+        rig.Loyalty.BalanceCommitted += change =>
+        {
+            Assert.Equal(new LoyaltyPointChange(new LoyaltyHolder(LoyaltyHolderKind.Character, Character),
+                issuer, 1000, 900, "fw.donation"), change);
+            notifications.Add("balance");
+        };
+        rig.Service.SolarSystemLpPoolChanged += (_, _, _, _) => notifications.Add("pool");
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var result = await rig.Service.DonateAsync(system, Character, Corporation, Amarr, 100, 17, rig.Now,
+                operationId: "notice-retry");
+            Assert.Equal(new DonateResult(DonateOutcome.Accepted, 400, 0), result);
+        }
+        Assert.Equal(new[] { "balance", "pool" }, notifications);
+        Assert.Equal(900, await rig.BalanceAsync(Character, issuer));
+    }
+
+    [PgFact]
+    public async Task Battlefield_points_stop_at_the_buffer_before_defensive_points_are_deducted()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, Amarr);
+        var system = FwWarzones.SystemsOf(FwWarzones.AmarrMinmatar)[0];
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+
+        Assert.Equal(75_000, await rig.Store.AddAttackerPointsSignedAsync(connection, transaction, system, 75_000, rig.Now));
+        Assert.Equal(75_500, await rig.Store.AddAttackerPointsSignedAsync(connection, transaction, system, 2_000, rig.Now));
+        Assert.Equal(74_750, await rig.Store.AddAttackerPointsSignedAsync(connection, transaction, system, -750, rig.Now));
+        await transaction.CommitAsync();
+        Assert.Equal(74_750, (await rig.Service.OccupiedSystemsAsync()).Single(row => row.SolarSystemId == system).AttackerPoints);
+    }
+
+    [PgFact]
     public async Task Donation_quotes_the_tax_of_the_faction_share_of_its_warzone()
     {
         await using var rig = await FwRig.CreateAsync();
@@ -305,14 +348,14 @@ public sealed class FwDatabaseTests
     public async Task Donation_that_would_overfill_the_pool_is_refused_with_the_room_left()
     {
         await using var rig = await FwRig.CreateAsync();
-        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, Amarr, pool: 380);
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, Amarr, pool: 299_996);
         var system = FwWarzones.SystemsOf(FwWarzones.AmarrMinmatar)[0];
         await rig.CreditAsync(Character, FwFactions.MilitiaCorporationOf(Amarr), 100);
 
         var taxRate = await DonationTaxOf(rig);
         var hubLp = (long)(100 - 100 * taxRate);
         var result = await rig.Service.DonateAsync(system, Character, Corporation, Amarr, 100, hubLp, rig.Now);
-        Assert.Equal(new DonateResult(DonateOutcome.PoolOverloaded, 380, 4), result);
+        Assert.Equal(new DonateResult(DonateOutcome.PoolOverloaded, 299_996, 4), result);
         Assert.Equal(100, await rig.BalanceAsync(Character, FwFactions.MilitiaCorporationOf(Amarr)));
     }
 

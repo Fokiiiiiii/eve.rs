@@ -2081,6 +2081,7 @@ private static int MemberFieldInteger(PyValue value)
               ("warID",CorporationMaskValue(result.WarId)),("declaredByID",new PyInt(corporation.Id)),
               ("againstID",new PyInt(againstId.Value)),
               ("warHQID",warHqId is { } hq ? CorporationMaskValue(hq) : PyNone.Instance),
+              ("warHQ",warHqId is { } headquarters ? CorporationMaskValue(headquarters) : PyNone.Instance),
               ("timeDeclared",new PyLong(declaredAt)),("timeStarted",new PyLong(startedAt)),
               ("timeFinished",PyNone.Instance),("retracted",PyNone.Instance),("retractedBy",PyNone.Instance),
               ("billID",CorporationMaskValue(result.BillId)),("mutual",new PyInt(0)),

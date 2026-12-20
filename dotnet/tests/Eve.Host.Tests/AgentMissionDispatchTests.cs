@@ -29,6 +29,24 @@ public sealed class AgentMissionDispatchTests
         public void Send(PyValue packet) => Packets.Add(packet);
     }
 
+    [Fact]
+    public void A_committed_npc_kill_sends_one_relative_notification_for_the_saved_loss()
+    {
+        var sink = new Sink();
+        var session = new ClientSession(sink) { CharacterId = Pilot };
+        StandingSetNotification.SendModified(session, new Eve.Relations.RelationChange(1, "standing", Faction, Pilot, 0, -0.001, null, 0));
+
+        var packet = Assert.Single(sink.Packets);
+        Assert.Equal("OnStandingsModified", NotificationName(packet));
+        var modifications = Assert.IsType<PyList>(Assert.Single(NotificationArguments(packet).Items));
+        var row = Assert.IsType<PyList>(Assert.Single(modifications.Items));
+        Assert.Equal(new PyInt(Faction), row.Items[0]);
+        Assert.Equal(new PyInt(Pilot), row.Items[1]);
+        Assert.Equal(-0.0001, Assert.IsType<PyReal>(row.Items[2]).Value, 12);
+        Assert.Equal(new PyInt(-10), row.Items[3]);
+        Assert.Equal(new PyInt(10), row.Items[4]);
+    }
+
     private sealed class MethodGate(AgentMissionService inner) : IService, IBoundObjectReleaseHandler
     {
         public string? RejectedMethod { get; set; }

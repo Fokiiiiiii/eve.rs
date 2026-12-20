@@ -113,6 +113,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         /// <summary>The effects the pilot's modules run, as asked and as the simulation holds them (<see cref="RunningModule"/>): a refresh rebuilds them.</summary>
         public ConcurrentDictionary<long, RunningModule> RunningModules { get; } = new();
         public ConcurrentDictionary<(long ModuleId, int EffectId), ActiveModuleEffect> EffectCycles { get; } = new();
+        public volatile IReadOnlyDictionary<long, PyTuple>? GuidanceChargeKeys;
         public object ModuleLifecycleSync { get; } = new();
         public SemaphoreSlim DogmaRefresh { get; } = new(1, 1);
 
@@ -983,10 +984,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         {
             var systemId = state.SolarSystemId;
             await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
-            var ship = SimShips.Of(
-                snapshot,
-                _statics,
-                await SecurityStatusAsync(characterId, cancellationToken));
+            var ship = await PilotShipSpecAsync(snapshot, cancellationToken);
             string? refusal;
             try
             {
@@ -1644,6 +1642,12 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
         if (notify.Name == "OnGodmaShipEffect" && _pilots.TryGetValue(notify.SessionId, out var pilot))
             TrackModuleEffect(pilot, args);
+        if (notify.Name == "OnModuleAttributeChanges" && args is [PyList changes]
+            && _pilots.TryGetValue(notify.SessionId, out var chargePilot) && chargePilot.GuidanceChargeKeys is { } keys)
+        {
+            session.SendNotification(notify.Name, notify.IdType, AddressGuidanceChargeChanges(changes, keys));
+            return;
+        }
         if (notify.Name == "OnTarget" && tuple is { Items.Count: > 0 })
         {
             var action = JsSemantics.StringValue(args[0]);
@@ -1727,7 +1731,24 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         {
             return;
         }
-        _sim.ShipChanged((ulong)pilot.Session.SessionId, SimShips.Of(flown, _statics, await SecurityStatusAsync(characterId, cancellationToken)));
+        _sim.ShipChanged((ulong)pilot.Session.SessionId, await PilotShipSpecAsync(flown, cancellationToken));
+    }
+
+    public Func<long, CancellationToken, ValueTask<long?>>? ReadCorporationWarFactionAsync { get; set; }
+
+    private async ValueTask<SimShip> PilotShipSpecAsync(ShipSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        var security = await SecurityStatusAsync(snapshot.Character.Id, cancellationToken);
+        return SimShips.Of(snapshot, _statics, security, warFactionId: await ShipWarFactionAsync(snapshot, cancellationToken));
+    }
+
+    private async ValueTask<int> ShipWarFactionAsync(ShipSnapshot snapshot, CancellationToken cancellationToken)
+    {
+        if (snapshot.Character.DirectFactionId is > 0 and var direct)
+            return checked((int)direct);
+        return ReadCorporationWarFactionAsync is { } readFaction
+            ? checked((int)(await readFaction(snapshot.Character.CorporationId, cancellationToken) ?? 0))
+            : 0;
     }
 
     /// <summary>

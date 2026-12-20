@@ -60,7 +60,9 @@ internal sealed partial class CharacterServicesComposition
             characterSessions: characterSessions,
             structureCores: structureInventory,
             moveControlledFitting: (session, structureId, itemId, flag, token) =>
-                RequireStructureControl().MoveFittingAsync(session, structureId, itemId, flag, ships, structureControlReadModel, solarSystems, token)));
+                RequireStructureControl().MoveFittingAsync(session, structureId, itemId, flag, ships, structureControlReadModel, solarSystems, token, structureFuel),
+            destroyControlledRig: (session, structureId, itemId, token) =>
+                RequireStructureControl().DestroyRigAsync(session, structureId, itemId, ships, structureControlReadModel, token)));
         marketInventoryBroker.CanDockForContractsAsync = StructureDockingAllowedAsync;
         var inventoryBroker = new IndustryInventoryChangePublisher(marketInventoryBroker, industryMonitor);
         var characterEnergy = new Eve.Services.Space.Beacons.AnalysisBeaconStore(source, spaceSchema);

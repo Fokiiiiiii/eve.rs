@@ -83,6 +83,8 @@ public sealed class AbyssalContentRuntime
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (request.GameModeId == AbyssalGameMode.SoloCruiser)
+            request = request with { FleetId = null };
         await AcquireAdmissionLockAsync(connection, transaction, request.CreatorCharacterId, request.FleetId, cancellationToken);
 
         var uniqueKey = request.TraceItemId.ToString(CultureInfo.InvariantCulture);
@@ -237,7 +239,8 @@ public sealed class AbyssalContentRuntime
         }
 
         var matches = new List<AbyssalParticipantRunBinding>();
-        foreach (var instance in await _content.ActiveByKindReadOnlyAsync(connection, transaction, Kind, cancellationToken))
+        foreach (var instance in await _content.ActiveAbyssalForParticipantAsync(
+                     connection, transaction, characterId, shipId, forUpdate: false, cancellationToken))
         {
             var data = DataOf(instance);
             if (data.RunExpiresAtMs is { } deadline && deadline <= _scheduler.Now)
@@ -250,7 +253,8 @@ public sealed class AbyssalContentRuntime
                 item.Status is AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected);
             if (participant is not null)
             {
-                matches.Add(new AbyssalParticipantRunBinding(ToState(instance), participant));
+                matches.Add(new AbyssalParticipantRunBinding(
+                    new AbyssalRunState(instance.Id, instance.State, instance.ExpiresMs, data), participant));
             }
         }
 
@@ -381,28 +385,26 @@ public sealed class AbyssalContentRuntime
         long shipId,
         CancellationToken cancellationToken = default)
     {
-        var instances = await _content.ActiveByKindAsync(connection, transaction, Kind, cancellationToken);
-        var matches = instances
-            .Select(instance => (Instance: instance, Data: DataOf(instance)))
-            .Where(pair => pair.Data.Participants.Any(participant => participant.CharacterId == characterId))
-            .ToArray();
-        if (matches.Length == 0)
+        var matches = await _content.ActiveAbyssalForParticipantAsync(
+            connection, transaction, characterId, shipId, forUpdate: true, cancellationToken);
+        if (matches.Count == 0)
         {
+            var otherShips = await _content.ActiveAbyssalForParticipantAsync(
+                connection, transaction, characterId, shipId: null, forUpdate: false, cancellationToken);
+            if (otherShips.Count > 0)
+                throw Rule(AbyssalRuleCode.InvalidRequest, "the reconnecting character is not in the recorded run ship");
             throw Rule(AbyssalRuleCode.ParticipantNotFound, "the character has no active Abyssal run");
         }
-        if (matches.Length > 1)
+        if (matches.Count > 1)
         {
             throw new InvalidOperationException("a character is present in more than one active Abyssal run");
         }
 
-        var (instance, data) = matches[0];
+        var instance = matches[0];
+        var data = DataOf(instance);
         EnsureActive(instance, data);
         var participantIndex = IndexOfParticipant(data, characterId);
         var participant = data.Participants[participantIndex];
-        if (participant.ShipId != shipId)
-        {
-            throw Rule(AbyssalRuleCode.InvalidRequest, "the reconnecting character is not in the recorded run ship");
-        }
         if (participant.Status == AbyssalParticipantStatus.Active)
         {
             return Result(AbyssalOperationStatus.AlreadyApplied, instance);
@@ -821,6 +823,7 @@ public sealed class AbyssalContentRuntime
             DeathSettlementWreckTypeId = participant.DeathSettlementRequestedAtMs is null
                 ? request.WreckTypeId
                 : participant.DeathSettlementWreckTypeId,
+            DeathSettlementCombatLoss = participant.DeathSettlementCombatLoss ?? request.CombatLoss,
         };
         var updated = ReplaceParticipant(data, participantIndex, destroyed);
         if (instance.State == "active")
@@ -963,7 +966,16 @@ public sealed class AbyssalContentRuntime
         {
             var replayed = await ReplayPendingDeathSettlementRequestsAsync(
                 connection, transaction, instance.Id, data, data.Participants, cancellationToken);
-            return Result(replayed > 0 ? AbyssalOperationStatus.Applied : AbyssalOperationStatus.AlreadyApplied, instance);
+            var returning = data.Participants.Where(p => p.Status == AbyssalParticipantStatus.Returning).ToArray();
+            if (returning.Length == 0 || data.RecoveringFinalGateReturn)
+                return Result(replayed > 0 ? AbyssalOperationStatus.Applied : AbyssalOperationStatus.AlreadyApplied, instance);
+
+            instance = await SaveAsync(connection, transaction, instance.Id,
+                data with { RecoveringFinalGateReturn = true }, instance.ExpiresMs, cancellationToken);
+            foreach (var participant in returning)
+                await PublishReturnRequestedAsync(connection, transaction, instance.Id, data.ContentId, participant,
+                    "final-gate", administrative: true, rewardEligible: true, cancellationToken);
+            return Result(AbyssalOperationStatus.Applied, instance);
         }
 
         var pendingBeforeTransition = data.Participants.Where(IsDeathSettlementPending).ToArray();
@@ -1145,7 +1157,8 @@ public sealed class AbyssalContentRuntime
                 administrative,
                 rewardEligible,
                 false),
-            Prefix(instanceId) + "return:" + participant.CharacterId.ToString(CultureInfo.InvariantCulture),
+            Prefix(instanceId) + (administrative && rewardEligible ? "final-gate-recovery:" : "return:") +
+                participant.CharacterId.ToString(CultureInfo.InvariantCulture),
             cancellationToken);
 
 private async Task QueueTerminalDeathSettlementRequestsAsync(
@@ -1382,7 +1395,7 @@ private async Task QueueTerminalDeathSettlementRequestsAsync(
         if (data.TraceItemId != request.TraceItemId ||
             data.CreatorCharacterId != request.CreatorCharacterId ||
             data.CreatorShipId != request.CreatorShipId ||
-            data.FleetId != request.FleetId ||
+            (data.GameModeId != AbyssalGameMode.SoloCruiser && data.FleetId != request.FleetId) ||
             data.GameModeId != request.GameModeId ||
             data.FilamentTypeId != request.FilamentTypeId ||
             data.SourceSolarSystemId != request.SourceSolarSystemId ||
@@ -1407,7 +1420,8 @@ private async Task<AbyssalRunState?> FindAdmissionConflictUnderLockAsync(
         {
             var data = DataOf(instance);
             if (data.CreatorCharacterId == creatorCharacterId ||
-                fleetId is { } requestedFleet && data.FleetId == requestedFleet)
+                fleetId is { } requestedFleet && data.GameModeId != AbyssalGameMode.SoloCruiser &&
+                data.FleetId == requestedFleet)
             {
                 return ToState(instance);
             }

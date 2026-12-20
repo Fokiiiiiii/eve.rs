@@ -614,7 +614,7 @@ public sealed partial class SpaceSessions
                         : $"surviving ship {survivor.Id}";
                     pendingRespawn = new SimRespawn(
                         id,
-                        SimShips.Of(flown, _statics, await SecurityStatusAsync(pilot.CharacterId, token)),
+                        await PilotShipSpecAsync(flown, token),
                         destroyed.Position,
                         destroyed.Direction);
 
@@ -740,22 +740,28 @@ public sealed partial class SpaceSessions
     private ShipLoss ShipLossOf(long characterId, int solarSystemId, Item ship, IReadOnlyList<DeathChange> changes,
         SimDestroyed destroyed, bool selfDestruct)
     {
-        var killer = destroyed.KillerShipId == 0 ? null : _pilots.Values.FirstOrDefault(other => other.ShipId == destroyed.KillerShipId);
-        var concord = _concordDestroyed.ContainsKey(ship.Id)
-            || (destroyed.KillerShipId != 0
-                && _npcShips.TryGetValue(destroyed.KillerShipId, out var npc)
+        var (cause, killer) = ClassifyShipLoss(ship.Id, destroyed.KillerShipId, selfDestruct);
+        return new ShipLoss(characterId, ship.Id, ship.TypeId, cause, solarSystemId, killer,
+            [.. changes.Select(change => new ShipLossItem(change.Item.TypeId, change.Item.Quantity))])
+        {
+            OccurredAtFiletime = destroyed.OccurredAtFiletime,
+        };
+    }
+
+    private (ShipLossCause Cause, long KillerCharacterId) ClassifyShipLoss(long shipId, long killerShipId, bool selfDestruct)
+    {
+        var killer = killerShipId == 0 ? null : _pilots.Values.FirstOrDefault(other => other.ShipId == killerShipId);
+        var concord = _concordDestroyed.ContainsKey(shipId)
+            || (killerShipId != 0
+                && _npcShips.TryGetValue(killerShipId, out var npc)
                   && (npc.Profile?.EntityType.Equals("concord", StringComparison.OrdinalIgnoreCase) == true
                       || npc.Profile?.Id.Contains("concord_response", StringComparison.OrdinalIgnoreCase) == true));
         var cause = selfDestruct ? ShipLossCause.SelfDestruct
             : concord ? ShipLossCause.Concord
             : killer is not null ? ShipLossCause.Player
-            : destroyed.KillerShipId != 0 && _npcShips.ContainsKey(destroyed.KillerShipId) ? ShipLossCause.Npc
+            : killerShipId != 0 && _npcShips.ContainsKey(killerShipId) ? ShipLossCause.Npc
             : ShipLossCause.Unknown;
-        return new ShipLoss(characterId, ship.Id, ship.TypeId, cause, solarSystemId, cause == ShipLossCause.Player ? killer!.CharacterId : 0,
-            [.. changes.Select(change => new ShipLossItem(change.Item.TypeId, change.Item.Quantity))])
-        {
-            OccurredAtFiletime = destroyed.OccurredAtFiletime,
-        };
+        return (cause, cause == ShipLossCause.Player ? killer!.CharacterId : 0);
     }
 
     private void RaisePodLost(Pilot pilot, Item capsule, SimDestroyed destroyed, IReadOnlyList<Item> implants)

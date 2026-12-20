@@ -19,7 +19,7 @@ public sealed partial class XmppChatHub
     private long _occupancyVersion;
     private readonly Dictionary<long, DateTimeOffset> _lastRoomMessage = [];
     private readonly Dictionary<long, DateTimeOffset> _lastPrivateInvite = [];
-    private readonly HashSet<(string Room, long CharacterId)> _visibleLocalSpeakers = [];
+    private readonly RecentLocalSpeakers<(string Room, long CharacterId)> _visibleLocalSpeakers;
     private readonly Dictionary<string, string> _roomMotd = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _playerSubjectWrites = new(1, 1);
 
@@ -115,8 +115,7 @@ public sealed partial class XmppChatHub
         if (StaticAccessChannels(session).Contains(room, StringComparer.Ordinal)
             || IsPublicHelpChannel(room) || IsEnsuredResourceWarsRoom(room) || HasPrivateRoomAccess(session, room))
             return null;
-        if (room.StartsWith("local_", StringComparison.Ordinal)
-            || Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room))
+        if (LocalChatRooms.IsLocalRoom(room))
             return LocalRoomUnavailable;
         if (room.StartsWith("player_", StringComparison.Ordinal))
             return PlayerChannels is { } channels
@@ -138,9 +137,10 @@ public sealed partial class XmppChatHub
             && HasResourceWarsInstance(instanceId);
     }
 
-    internal bool TryJoinRoom(XmppLink link, string room, string nickname, string password, out IReadOnlyList<XmppOccupant> occupants)
+    internal bool TryJoinRoom(XmppLink link, string room, string nickname, string password,
+        out IReadOnlyList<XmppOccupant> occupants, bool clearMissingMotd = false)
     {
-        if (JoinRoomRefusal(link, room, nickname, password, out occupants) is not { } refusal)
+        if (JoinRoomRefusal(link, room, nickname, password, out occupants, clearMissingMotd: clearMissingMotd) is not { } refusal)
             return true;
         XmppXml.LogFailure("presence", room, refusal.Condition, $"room join: {refusal.Reason}");
         return false;
@@ -159,7 +159,7 @@ public sealed partial class XmppChatHub
 
     private RoomJoinFailure? JoinRoomRefusal(XmppLink link, string room, string nickname, string password,
         out IReadOnlyList<XmppOccupant> occupants, string? requestId = null, long historySeconds = 0,
-        IReadOnlyList<long>? blockedOwners = null)
+        IReadOnlyList<long>? blockedOwners = null, bool clearMissingMotd = false)
     {
         occupants = [];
         if (!ValidRoomName(room))
@@ -168,7 +168,7 @@ public sealed partial class XmppChatHub
             return new("not-allowed", "invalid occupant nickname");
         nickname = link.CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         PruneRoomMembers(room);
-        var delayed = Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room);
+        var delayed = LocalChatRooms.IsDelayedRoom(room);
         var hidden = (link.AccountRole & Eve.Services.GameMasterRoles.ChtInvisible) != 0;
         var alreadyJoined = false;
         var self = new XmppOccupant(link, nickname);
@@ -188,6 +188,8 @@ public sealed partial class XmppChatHub
             if (!isCorporationRoom && !_occupants.ContainsKey(key)
                 && _occupants.Keys.Count(item => item.CharacterId == link.CharacterId) >= MaxRoomJoinsPerConnection)
                 return new("resource-constraint", "room join limit reached for character");
+            if (LocalChatRooms.IsLocalRoom(room))
+                link.FollowsLocalRoom = true;
             if (_occupants.TryGetValue(key, out var current))
             {
                 if (!ReferenceEquals(current.Link, link))
@@ -226,24 +228,34 @@ public sealed partial class XmppChatHub
             link.Send(Presence(room, self, link.Jid, selfPresence: true, requestId: requestId));
             foreach (var occupant in occupants)
                 link.Send(Presence(room, occupant, link.Jid, selfPresence: false));
-            // A stored empty corporation subject clears the client's cached MOTD.
             var motd = playerChannel?.Subject ?? _roomMotd.GetValueOrDefault(room);
-            if (motd is not null && (motd.Length > 0 || isCorporationRoom))
-                link.Send(RoomSubject(room, "admin", link.Jid, motd));
+            if (playerChannel is not null || motd is { Length: > 0 }
+                || isCorporationRoom && (motd is not null || clearMissingMotd)
+                || room.StartsWith("alliance_", StringComparison.Ordinal))
+                link.Send(RoomSubject(room, "admin", link.Jid, motd ?? ""));
+            else if (room.StartsWith("fleet_", StringComparison.Ordinal) && FleetChatIsReady(session, room))
+                SendFleetSubject(room, link);
             ReplayRoomHistory(room, self, historySeconds, blockedOwners);
             return null;
         }
     }
 
+    internal void LeaveRequestedRoom(XmppLink link, string room)
+    {
+        lock (_gate)
+        {
+            if (LocalChatRooms.IsLocalRoom(room) && SessionOf(link.CharacterId) is { } session && room == LocalRoom(session))
+                link.FollowsLocalRoom = false;
+            LeaveRoom(link, room);
+        }
+    }
+
     internal void LeaveRoom(XmppLink link, string room, bool rememberHistory = true)
     {
-        XmppOccupant? leaving;
-        XmppOccupant[] remaining;
-        bool visible;
         lock (_gate)
         {
             var key = (room, link.CharacterId);
-            if (!_occupants.TryGetValue(key, out leaving) || !ReferenceEquals(leaving.Link, link))
+            if (!_occupants.TryGetValue(key, out var leaving) || !ReferenceEquals(leaving.Link, link))
                 return;
             _occupants.Remove(key);
             _occupancyVersion++;
@@ -251,20 +263,25 @@ public sealed partial class XmppChatHub
                 RememberHistoryPosition(room, leaving);
             else if (_roomHistory.TryGetValue(room, out var history))
                 history.Departures.Remove(link.CharacterId);
-            visible = (!Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room) || _visibleLocalSpeakers.Remove(key))
+            var visible = (!LocalChatRooms.IsDelayedRoom(room) || _visibleLocalSpeakers.Remove(key))
                 && (link.AccountRole & Eve.Services.GameMasterRoles.ChtInvisible) == 0;
-            remaining = _occupants.Where(pair => pair.Key.Room == room
+            var remaining = _occupants.Where(pair => pair.Key.Room == room
                 && (pair.Value.Link.AccountRole & Eve.Services.GameMasterRoles.ChtInvisible) == 0).Select(pair => pair.Value).ToArray();
             if (remaining.Length == 0 && !_occupants.Keys.Any(key => key.Room == room))
                 RetireEmptyResourceWarsChannel(room);
+            if (visible)
+            {
+                var normalLocal = room.StartsWith("local_", StringComparison.Ordinal);
+                foreach (var occupant in remaining)
+                {
+                    occupant.Link.Send(Presence(room, leaving, occupant.Link.Jid, selfPresence: false, available: false));
+                    if (normalLocal)
+                        occupant.Link.Send(RoomBody(XmppXml.Escape(RoomJid(room, "admin")), XmppXml.Escape(occupant.Link.Jid),
+                            $"{{\"cmd\":\"leave\",\"charid\":{Format(link.CharacterId)}}}", ""));
+                }
+            }
+            link.Send(Presence(room, leaving, link.Jid, selfPresence: true, available: false));
         }
-
-        if (visible)
-        {
-            foreach (var occupant in remaining)
-                occupant.Link.Send(Presence(room, leaving, occupant.Link.Jid, selfPresence: false, available: false));
-        }
-        link.Send(Presence(room, leaving, link.Jid, selfPresence: true, available: false));
     }
 
     internal void LeaveAllRooms(XmppLink link)
@@ -292,11 +309,10 @@ public sealed partial class XmppChatHub
         if (RoomAccessRefusal(session, link.CharacterId, room) is { } refusal)
             return (RoomMessageResult.Forbidden, refusal);
         var playerChannel = PlayerChannels?.Get(room);
-        if (playerChannel?.IsMuted(link.CharacterId) == true)
-            return (RoomMessageResult.Forbidden, "character is muted in the player room");
-        if (playerChannel is { MembersByDefault: false } && !playerChannel.Allows(link.CharacterId,
+        if (playerChannel is not null && !playerChannel.CanSpeak(link.CharacterId,
                 session?.GetInt("corpid") ?? 0, session?.GetInt("allianceid") ?? 0))
-            return (RoomMessageResult.Forbidden, "player room requires speaking membership");
+            return (RoomMessageResult.Forbidden, playerChannel.IsMuted(link.CharacterId)
+                ? "character is muted in the player room" : "player room requires speaking membership");
 
         // The window can send before the explicit join arrives or after the old stream is replaced.
         var isCorporationRoom = room == CorporationRoom(session);
@@ -362,12 +378,21 @@ public sealed partial class XmppChatHub
     private XmppOccupant[] RoomOccupants(string room) =>
         _occupants.Where(pair => pair.Key.Room == room).Select(pair => pair.Value).ToArray();
 
+    private void ExpireLocalSpeaker((string Room, long CharacterId) key)
+    {
+        if (!_occupants.TryGetValue(key, out var speaker))
+            return;
+        foreach (var observer in RoomOccupants(key.Room))
+            if (!ReferenceEquals(observer, speaker))
+                observer.Link.Send(Presence(key.Room, speaker, observer.Link.Jid, selfPresence: false, available: false));
+    }
+
     private void DeliverRoomMessage(string room, XmppOccupant sender, ChatSender senderIdentity,
         XmppOccupant[] recipients, IReadOnlyDictionary<long, IReadOnlyList<long>> blocks, bool visible,
         string from, string safeBody, string? requestId)
     {
-        var delayed = Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room);
-        var firstMessage = delayed && visible && _visibleLocalSpeakers.Add((room, senderIdentity.CharacterId));
+        var delayed = LocalChatRooms.IsDelayedRoom(room);
+        var firstMessage = delayed && visible && _visibleLocalSpeakers.MarkSpoken((room, senderIdentity.CharacterId));
         if (firstMessage)
         {
             foreach (var recipient in recipients)
@@ -432,7 +457,7 @@ public sealed partial class XmppChatHub
         }
         if (session is null || !CanSetOrganizationMotd(session, room))
             return "room subject requires chat management authority for the active organization";
-        if (!ValidMotd(room, motd))
+        if (!ValidMotd(motd))
             return "room subject exceeds the length limit or contains disallowed control characters";
         return await SetOrganizationMotdAsync(session, room, motd, cancellationToken).ConfigureAwait(false)
             ? null : "active session or authority changed while setting room subject";
@@ -442,7 +467,7 @@ public sealed partial class XmppChatHub
     {
         if (!TryNormalizeRoomAddress(address, out var room)
             || !CanSetOrganizationMotd(session, room)
-            || !ValidMotd(room, motd)
+            || !ValidMotd(motd)
             || session.CharacterId is not { } characterId
             || !ReferenceEquals(SessionOf(characterId), session))
             return false;
@@ -462,7 +487,7 @@ public sealed partial class XmppChatHub
     {
         if (!TryNormalizeRoomAddress(address, out var room)
             || !CanSetOrganizationMotd(session, room)
-            || !ValidMotd(room, motd)
+            || !ValidMotd(motd)
             || session.CharacterId is not { } characterId
             || !ReferenceEquals(SessionOf(characterId), session))
             return false;
@@ -472,12 +497,11 @@ public sealed partial class XmppChatHub
         return SetOrganizationMotd(session, room, motd);
     }
 
-    private static bool ValidMotd(string room, string motd)
+    private static bool ValidMotd(string motd)
     {
-        const int maxCorporationMotdCharacters = 4000;
-        return (room.StartsWith(CorporationRoomPrefix, StringComparison.Ordinal)
-            ? motd.Length <= maxCorporationMotdCharacters || motd.EnumerateRunes().Count() <= maxCorporationMotdCharacters
-            : Encoding.UTF8.GetByteCount(motd) <= 1024) && !HasDisallowedChatControls(motd);
+        const int maxOrganizationMotdCharacters = 4000;
+        return (motd.Length <= maxOrganizationMotdCharacters || motd.EnumerateRunes().Count() <= maxOrganizationMotdCharacters)
+            && !HasDisallowedChatControls(motd);
     }
 
     private static bool HasDisallowedChatControls(string text) =>
@@ -535,7 +559,7 @@ public sealed partial class XmppChatHub
         PruneRoomMembers(room);
         lock (_gate)
         {
-            var delayed = Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room);
+            var delayed = LocalChatRooms.IsDelayedRoom(room);
             var occupants = _occupants.Where(pair => canAccess && pair.Key.Room == room && IsDiscoverableOccupant(pair, delayed));
             if (info)
             {
@@ -588,21 +612,16 @@ public sealed partial class XmppChatHub
                     .Concat(playerChannel.AllowedCorporationIds).Concat(playerChannel.AllowedAllianceIds),
                 ("affiliation", "outcast") => playerChannel.DeniedCharacterIds
                     .Concat(playerChannel.DeniedCorporationIds).Concat(playerChannel.DeniedAllianceIds),
-                ("role", "visitor") => playerChannel.MutedCharacterIds.Concat(playerChannel.TemporaryMutedCharacterIds).Concat(playerChannel.MembersByDefault
-                    ? []
-                    : live.Where(occupant => !playerChannel.Allows(occupant.Link.CharacterId,
-                        SessionOf(occupant.Link.CharacterId)?.GetInt("corpid") ?? 0,
-                        SessionOf(occupant.Link.CharacterId)?.GetInt("allianceid") ?? 0)).Select(occupant => occupant.Link.CharacterId)),
+                ("role", "visitor") => playerChannel.MutedCharacterIds.Concat(playerChannel.TemporaryMutedCharacterIds)
+                    .Concat(live.Select(occupant => occupant.Link.CharacterId)
+                        .Where(id => RoleFor(playerChannel, id, SessionOf(id)) == "visitor")),
                 ("role", "moderator") => playerChannel.OwnerCharacterIds.Append(playerChannel.OwnerCharacterId)
                     .Concat(playerChannel.AdminCharacterIds).Concat(live
                         .Where(occupant => (occupant.Link.AccountRole & (Eve.Services.GameMasterRoles.ChatAdministrator | Eve.Services.GameMasterRoles.Gml)) != 0)
                         .Select(occupant => occupant.Link.CharacterId)),
-                ("role", "participant") => playerChannel.InvitedCharacterIds.Where(id => !playerChannel.IsBanned(id)).Concat(live
-                    .Where(occupant => !playerChannel.IsMuted(occupant.Link.CharacterId)
-                        && (playerChannel.MembersByDefault || playerChannel.Allows(occupant.Link.CharacterId,
-                            SessionOf(occupant.Link.CharacterId)?.GetInt("corpid") ?? 0,
-                            SessionOf(occupant.Link.CharacterId)?.GetInt("allianceid") ?? 0)))
-                    .Select(occupant => occupant.Link.CharacterId)),
+                ("role", "participant") => playerChannel.InvitedCharacterIds.Concat(playerChannel.VoicedCharacterIds)
+                    .Concat(live.Select(occupant => occupant.Link.CharacterId))
+                    .Where(id => RoleFor(playerChannel, id, SessionOf(id)) == "participant"),
                 _ => [],
             };
             xml = string.Concat(characterIds.Where(id => id > 0).Distinct().Order()
@@ -656,6 +675,10 @@ public sealed partial class XmppChatHub
             return "player room does not exist";
         if (PlayerRoomAdminRefusal(link, channel) is { } refusal)
             return refusal;
+
+        if (!channel.IsOwner(link.CharacterId)
+            && (link.AccountRole & (GameMasterRoles.ChatAdministrator | GameMasterRoles.Gml)) == 0)
+            return null;
 
         static string Field(string name, string value, bool boolean = false) =>
             $"<field var='{name}'{(boolean ? " type='boolean'" : " type='text-single'")}><value>{XmppXml.Escape(value)}</value></field>";
@@ -827,7 +850,7 @@ public sealed partial class XmppChatHub
         }
         if (await channels.SetRoleAsync(room, targetCharacterId, role,
                 reason: item.Child("reason")?.Text.Trim() ?? "", byCharacterId: link.CharacterId,
-                cancellationToken: cancellationToken).ConfigureAwait(false) is null)
+                cancellationToken: cancellationToken, grantSpeakingMembership: true).ConfigureAwait(false) is null)
             return "player room store refused the character role update";
         SchedulePlayerRestrictionExpiry();
         RefreshRoomPresence(room, channel, targetCharacterId);
@@ -1031,8 +1054,8 @@ public sealed partial class XmppChatHub
     private static string RoleFor(XmppPlayerChannel channel, long characterId, ClientSession? session = null) =>
         channel.IsBanned(characterId) ? "none"
         : channel.IsAdministrator(characterId) ? "moderator"
-        : channel.IsMuted(characterId) || !channel.MembersByDefault && !channel.Allows(characterId,
-            session?.GetInt("corpid") ?? 0, session?.GetInt("allianceid") ?? 0) ? "visitor" : "participant";
+        : channel.CanSpeak(characterId, session?.GetInt("corpid") ?? 0, session?.GetInt("allianceid") ?? 0)
+            ? "participant" : "visitor";
 
     private (string Affiliation, string Role) PresenceRole(XmppPlayerChannel? channel, XmppLink link)
     {
@@ -1040,14 +1063,7 @@ public sealed partial class XmppChatHub
         if (channel?.IsAdministrator(link.CharacterId) == true
             || (link.AccountRole & (GameMasterRoles.ChatAdministrator | GameMasterRoles.Gml)) != 0)
             return ("admin", "moderator");
-        if (channel?.IsMuted(link.CharacterId) == true) return ("member", "visitor");
-        if (channel is { MembersByDefault: false })
-        {
-            var session = SessionOf(link.CharacterId);
-            if (!channel.Allows(link.CharacterId, session?.GetInt("corpid") ?? 0, session?.GetInt("allianceid") ?? 0))
-                return ("member", "visitor");
-        }
-        return ("member", "participant");
+        return ("member", channel is null ? "participant" : RoleFor(channel, link.CharacterId, SessionOf(link.CharacterId)));
     }
 
     private void RefreshRoomPresence(string room, XmppPlayerChannel before, long? roleTarget = null)

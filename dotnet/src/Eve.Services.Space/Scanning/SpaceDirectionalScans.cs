@@ -77,9 +77,17 @@ public sealed class SpaceDirectionalScans
         var shipAttributes = _statics.Type(shipType)?.Attributes ?? new Dictionary<int, double>();
         var egoRadius = shipAttributes.GetValueOrDefault(AttrRadius);
         var shipRange = shipAttributes.TryGetValue(AttrMaxDirectionalScanRange, out var reach) && reach > 0 ? reach : FallbackMaxRangeMeters;
-        var rangeCap = Math.Max(MinRangeMeters, shipRange);
         var requestedRange = Number(range) ?? FallbackMaxRangeMeters;
-        var effectiveRange = Math.Clamp(double.IsFinite(requestedRange) ? requestedRange : FallbackMaxRangeMeters, MinRangeMeters, rangeCap);
+        requestedRange = double.IsFinite(requestedRange) ? requestedRange : FallbackMaxRangeMeters;
+        // The SDE modifiers to 5796 only extend range. Requests within the hull cap need no fitting read.
+        if (requestedRange > shipRange && await _space.ScanFittingAsync(session, shipId, cancellationToken) is { } fitting)
+        {
+            var effective = fitting.World.Get(shipId, AttrMaxDirectionalScanRange);
+            if (effective > 0 && double.IsFinite(effective))
+                shipRange = effective;
+        }
+        var rangeCap = Math.Max(MinRangeMeters, shipRange);
+        var effectiveRange = Math.Clamp(requestedRange, MinRangeMeters, rangeCap);
         var requestedAngle = Number(angle) ?? FullSweepRadians;
         var effectiveAngle = Math.Clamp(double.IsFinite(requestedAngle) ? requestedAngle : FullSweepRadians, 0, FullSweepRadians);
         var fullSweep = effectiveAngle >= FullSweepRadians - 0.0001;

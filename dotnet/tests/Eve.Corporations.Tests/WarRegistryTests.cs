@@ -37,6 +37,10 @@ public sealed class WarRegistryTests
             Method = "GetNegotiations", Args = [], Session = Session(Bystander),
         }));
         var offer = Assert.Single(listedByAlly.Items);
+        Assert.Empty(Assert.IsType<PyList>(await reopened.CallAsync(new ServiceCall
+        {
+            Method = "GetNegotiations", Args = [], Session = Session(Declarer),
+        })).Items);
         Assert.Equal(InventoryWire.Id(war), Field(offer, "warID"));
         Assert.Equal(new PyInt(0), Field(offer, "warNegotiationTypeID"));
         Assert.Equal(InventoryWire.Id(Bystander), Field(offer, "ownerID1"));
@@ -160,15 +164,24 @@ public sealed class WarRegistryTests
         }), "negotiationState"));
         Assert.Equal(1_750m, await rig.BalanceAsync(new WalletAccount(Declarer, 1002)));
         Assert.Equal(1_250m, await rig.BalanceAsync(new WalletAccount(Defender)));
+        Assert.Contains(await rig.JournalAsync(new WalletAccount(Declarer, 1002)),
+            entry => entry.Amount == -1_250m && entry.RefTypeId == 113);
+        Assert.Contains(await rig.JournalAsync(new WalletAccount(Defender)),
+            entry => entry.Amount == 1_250m && entry.RefTypeId == 113);
         var ended = await Payload(service, Declarer, war);
         Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(rig.NowMs)), Field(ended, "timeFinished"));
         var relation = await rig.WarRelationAsync(Declarer, Defender);
+        Assert.Equal(rig.NowMs, relation!.UntilMs);
         using var attrs = System.Text.Json.JsonDocument.Parse(relation!.AttrsJson);
         Assert.Equal(4, attrs.RootElement.GetProperty("reasonEnded").GetInt32());
         var treaties = await rig.PeaceTreatiesAsync(Declarer, Py.FileTimeFromUnixMs(rig.NowMs));
         Assert.Equal(2, treaties.Count);
         Assert.Contains(treaties, treaty => treaty.OwnerId == Declarer && treaty.OtherOwnerId == Defender && treaty.PeaceReason == 4);
         Assert.Contains(treaties, treaty => treaty.OwnerId == Defender && treaty.OtherOwnerId == Declarer && treaty.PeaceReason == 4);
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ValidateDeclarationAsync());
+        rig.NowMs += (long)TimeSpan.FromDays(14).TotalMilliseconds;
+        await rig.ValidateDeclarationAsync();
+        Assert.NotEqual(war, await rig.DeclareAsync(Declarer, Defender, mutual: false));
     }
 
     [PgFact]
@@ -220,10 +233,11 @@ public sealed class WarRegistryTests
             Method = "GetNegotiations", Args = [], Session = Session(Defender),
         })).Items);
 
-        await service.CallAsync(new ServiceCall
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(new ServiceCall
         {
             Method = "AcceptAllyNegotiation", Args = [Field(offer, "warNegotiationID")], Session = Session(Defender, 1001),
-        });
+        }));
+        Assert.Equal("CustomInfo", error.Error.UserErrorMessage);
 
         var unchanged = await service.CallAsync(new ServiceCall
         {
@@ -365,6 +379,69 @@ public sealed class WarRegistryTests
         Assert.Equal(new PyInt(0), Field(await Payload(service, Declarer, open), "openForAllies"));
     }
 
+    [PgFact]
+    public Task Expired_ally_offers_are_hidden_and_cannot_debit_the_defender() =>
+        AssertUnavailableAllyOfferAsync(expire: true);
+
+    [PgFact]
+    public Task Ended_wars_hide_pending_ally_offers_and_cannot_debit_the_defender() =>
+        AssertUnavailableAllyOfferAsync(expire: false);
+
+    [PgFact]
+    public async Task Finished_war_rejects_ally_settlement_before_the_relation_is_removed()
+    {
+        await using var rig = await WarRig.CreateAsync();
+        var war = await rig.DeclareAsync(Declarer, Defender, mutual: false);
+        await rig.SetBalanceAsync(new WalletAccount(Defender), 2_000m);
+        await rig.SetBalanceAsync(new WalletAccount(Bystander), 0m);
+        var service = rig.Service();
+        await service.CallAsync(new ServiceCall
+        {
+            Method = "CreateWarAllyOffer", Args = [new PyLong(war), new PyReal(500), new PyLong(Defender)],
+            Session = Session(Bystander),
+        });
+        var list = new ServiceCall { Method = "GetNegotiations", Args = [], Session = Session(Defender) };
+        var offer = Assert.Single(Assert.IsType<PyList>(await service.CallAsync(list)).Items);
+        await rig.SetLegacyWarFinishAsync();
+
+        await service.CallAsync(new ServiceCall
+        {
+            Method = "AcceptAllyNegotiation", Args = [Field(offer, "warNegotiationID")], Session = Session(Defender),
+        });
+        Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(list)).Items);
+        Assert.Equal(2_000m, await rig.BalanceAsync(new WalletAccount(Defender)));
+        Assert.Equal(0m, await rig.BalanceAsync(new WalletAccount(Bystander)));
+    }
+
+    private static async Task AssertUnavailableAllyOfferAsync(bool expire)
+    {
+        await using var rig = await WarRig.CreateAsync();
+        var war = await rig.DeclareAsync(Declarer, Defender, mutual: false);
+        await rig.SetBalanceAsync(new WalletAccount(Defender), 2_000m);
+        await rig.SetBalanceAsync(new WalletAccount(Bystander), 0m);
+        var service = rig.Service();
+        await service.CallAsync(new ServiceCall
+        {
+            Method = "CreateWarAllyOffer", Args = [new PyLong(war), new PyReal(500), new PyLong(Defender)],
+            Session = Session(Bystander),
+        });
+        var list = new ServiceCall { Method = "GetNegotiations", Args = [], Session = Session(Defender) };
+        var offer = Assert.Single(Assert.IsType<PyList>(await service.CallAsync(list)).Items);
+        var offerId = Field(offer, "warNegotiationID");
+        if (expire)
+            rig.NowMs += (long)TimeSpan.FromDays(1).TotalMilliseconds;
+        else
+            await rig.EndWarAsync();
+
+        Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(list)).Items);
+        await service.CallAsync(new ServiceCall
+        {
+            Method = "AcceptAllyNegotiation", Args = [offerId], Session = Session(Defender),
+        });
+        Assert.Equal(2_000m, await rig.BalanceAsync(new WalletAccount(Defender)));
+        Assert.Equal(0m, await rig.BalanceAsync(new WalletAccount(Bystander)));
+    }
+
     private static ClientSession Session(long corporationId, int accountKey = 1000)
     {
         var session = new ClientSession { CharacterId = corporationId + 1000 };
@@ -392,7 +469,7 @@ public sealed class WarRegistryTests
         private readonly NpgsqlDataSource _source;
         private readonly RelationStore _relations;
         private readonly WalletTransactions _wallets;
-        public long NowMs { get; } = 1_800_000_000_000;
+        public long NowMs { get; set; } = 1_800_000_000_000;
 
         private WarRig(NpgsqlDataSource source, string[] schemas, DurableScheduler scheduler, EventBus bus)
         {
@@ -437,6 +514,30 @@ public sealed class WarRegistryTests
         }
 
         public Task<decimal?> BalanceAsync(WalletAccount account) => _wallets.AccountBalanceAsync(account);
+
+        public Task<IReadOnlyList<JournalEntry>> JournalAsync(WalletAccount account) =>
+            _wallets.JournalForAccountAsync(account.OwnerId, account.AccountKey);
+
+        public async Task ValidateDeclarationAsync()
+        {
+            await using var connection = await _source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await WarRegistryService.ValidateDeclarationAsync(_relations, new WarNegotiationStore(_source, _schemas[3]),
+                connection, transaction, Declarer, Defender, Py.FileTimeFromUnixMs(NowMs), default);
+            await transaction.CommitAsync();
+        }
+
+        public async Task EndWarAsync()
+        {
+            await using var connection = await _source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await _relations.EndAsync(connection, transaction, "war", Declarer, Defender, "expired");
+            await transaction.CommitAsync();
+        }
+
+        public Task<RelationChange?> SetLegacyWarFinishAsync() =>
+            _relations.SetAsync("war", Declarer, Defender, 1, "finished",
+                new { timeFinished = Py.FileTimeFromUnixMs(NowMs) }, untilMs: null);
 
         public Task<Eve.Relations.Relation?> WarRelationAsync(long declaredById, long againstId) =>
             _relations.GetAsync("war", declaredById, againstId);

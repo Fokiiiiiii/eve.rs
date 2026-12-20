@@ -36,6 +36,7 @@ public sealed class XmppLink
     public string Resource { get; }
     public string Domain { get; }
     internal CharMgrChatUserData? ChatUserData { get; }
+    internal bool FollowsLocalRoom { get; set; }
 
     /// <summary>The full JID the client bound (<c>charid@domain/resource</c>).</summary>
     public string Jid => $"{CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture)}@{Domain}/{Resource}";
@@ -60,9 +61,12 @@ public sealed partial class XmppChatHub
     private readonly Func<long, CancellationToken, ValueTask<CharMgrChatUserData?>>? _readChatUserData;
     private readonly XmppMotdStore? _motdStore;
     private readonly Eve.Scheduler.LocalTimers? _localTimers;
+    private readonly LocalChatRooms _localChatRooms;
     private readonly object _gate = new();
     private readonly Dictionary<long, XmppLink> _linkByCharacter = [];
     private readonly HashSet<ClientSession> _trackedSessions = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ClientSession, (long CharacterId, long FleetId)> _initializedFleetBySession =
+        new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<long> _resourceWarsInstances = [];
 
     public XmppChatHub(
@@ -81,7 +85,9 @@ public sealed partial class XmppChatHub
         XmppPlayerChannelStore? playerChannelStore = null,
         Func<long, CancellationToken, ValueTask<CharMgrChatUserData?>>? readChatUserData = null,
         Func<IReadOnlyList<long>, CancellationToken, ValueTask<IReadOnlyDictionary<long, IReadOnlyList<long>>>>? readRoomBlocks = null,
-        Eve.Scheduler.LocalTimers? localTimers = null)
+        Eve.Scheduler.LocalTimers? localTimers = null,
+        LocalChatRooms? localChatRooms = null,
+        Func<long>? nowMs = null)
     {
         _sessions = sessions;
         Settings = settings;
@@ -90,6 +96,9 @@ public sealed partial class XmppChatHub
         _readChatUserData = readChatUserData;
         _motdStore = motdStore;
         _localTimers = localTimers;
+        _localChatRooms = localChatRooms ?? new LocalChatRooms();
+        _visibleLocalSpeakers = new(_gate, localTimers, nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
+            "xmpp.local", ExpireLocalSpeaker);
         PlayerChannels = playerChannelStore;
         _sessions.Added += TrackSession;
         _sessions.Removed += UntrackSession;
@@ -270,17 +279,26 @@ public sealed partial class XmppChatHub
     private void UntrackSession(ClientSession session)
     {
         lock (_gate)
+        {
+            _initializedFleetBySession.Remove(session);
             if (!_trackedSessions.Remove(session))
                 return;
+        }
         session.AttributesChanged -= OnSessionAttributesChanged;
     }
 
     private void OnSessionAttributesChanged(ClientSession session, IReadOnlyList<string> changed)
     {
+        if (changed.Any(name => name is "charid" or "fleetid"))
+            lock (_gate)
+                if (_initializedFleetBySession.TryGetValue(session, out var initialized)
+                    && (session.CharacterId != initialized.CharacterId || session.GetInt("fleetid") != initialized.FleetId))
+                    _initializedFleetBySession.Remove(session);
+
         if (session.CharacterId is not { } characterId || characterId <= 0 || !ReferenceEquals(SessionOf(characterId), session))
             return;
 
-        var scopeChanged = changed.Any(name => name is "corpid" or "allianceid" or "fleetid" or "warfactionid");
+        var scopeChanged = changed.Any(name => name is "corpid" or "allianceid" or "fleetid" or "warfactionid" or "solarsystemid2" or "solarsystemid");
         if (scopeChanged)
             SynchronizeScopedMembership(session, characterId, changed);
 
@@ -288,23 +306,52 @@ public sealed partial class XmppChatHub
             RefreshRoomPresence(characterId);
     }
 
+    internal void MarkFleetChatReady(ClientSession session, long fleetId)
+    {
+        lock (_gate)
+        {
+            if (session.CharacterId is not { } characterId || session.GetInt("fleetid") != fleetId
+                || !ReferenceEquals(SessionOf(characterId), session)
+                || _initializedFleetBySession.GetValueOrDefault(session) == (characterId, fleetId))
+                return;
+
+            _initializedFleetBySession[session] = (characterId, fleetId);
+            var room = $"fleet_{Format(fleetId)}";
+            if (_occupants.TryGetValue((room, characterId), out var occupant))
+                SendFleetSubject(room, occupant.Link);
+        }
+    }
+
+    private bool FleetChatIsReady(ClientSession? session, string room) =>
+        session is not null && _initializedFleetBySession.TryGetValue(session, out var initialized)
+        && session.CharacterId == initialized.CharacterId && room == $"fleet_{Format(initialized.FleetId)}";
+
+    // Fleet windows use the subject as a signal to read the authoritative MOTD from fleetSvc.
+    private void SendFleetSubject(string room, XmppLink link) => link.Send(RoomSubject(room, "admin", link.Jid, ""));
+
     private void SynchronizeScopedMembership(ClientSession session, long characterId, IReadOnlyList<string> changed)
     {
-        XmppLink? link;
+        var systemChanged = changed.Any(name => name is "solarsystemid2" or "solarsystemid");
+        var organizationChanged = changed.Any(name => name is "corpid" or "allianceid");
+        XmppLink link;
         lock (_gate)
-            _linkByCharacter.TryGetValue(characterId, out link);
-        if (link is null)
-            return;
-
-        string[] staleRooms;
-        lock (_gate)
-            staleRooms = _occupants.Keys.Where(key => key.CharacterId == characterId && IsSessionScopedRoom(key.Room)
+        {
+            if (!_linkByCharacter.TryGetValue(characterId, out link!))
+                return;
+            var staleRooms = _occupants.Keys.Where(key => key.CharacterId == characterId
+                && (IsSessionScopedRoom(key.Room)
+                    || systemChanged && LocalChatRooms.IsLocalRoom(key.Room)
+                    || organizationChanged && key.Room.StartsWith("player_", StringComparison.Ordinal))
                 && !CanAccessRoom(session, characterId, key.Room)).Select(key => key.Room).ToArray();
-        foreach (var room in staleRooms)
-            LeaveRoom(link, room, rememberHistory: false);
+            foreach (var room in staleRooms)
+                LeaveRoom(link, room, rememberHistory: false);
+
+            if (systemChanged && link.FollowsLocalRoom && LocalRoom(session) is { } local)
+                TryJoinRoom(link, local, Format(characterId), "", out _);
+        }
 
         if (changed.Contains("corpid", StringComparer.Ordinal))
-            JoinCurrentCorporationRoom(link);
+            JoinCurrentCorporationRoom(link, clearMissingMotd: true);
 
         foreach (var (sessionKey, prefix) in new[]
         {
@@ -321,10 +368,10 @@ public sealed partial class XmppChatHub
         }
     }
 
-    internal void JoinCurrentCorporationRoom(XmppLink link)
+    internal void JoinCurrentCorporationRoom(XmppLink link, bool clearMissingMotd = false)
     {
         if (CorporationRoom(SessionOf(link.CharacterId)) is { } room)
-            TryJoinRoom(link, room, Format(link.CharacterId), "", out _);
+            TryJoinRoom(link, room, Format(link.CharacterId), "", out _, clearMissingMotd);
     }
 
     private static bool IsSessionScopedRoom(string room) => room.StartsWith(CorporationRoomPrefix, StringComparison.Ordinal)
@@ -344,7 +391,7 @@ public sealed partial class XmppChatHub
 
         foreach (var (room, occupant, recipients) in targets)
         {
-            if (Eve.Host.PublicGateway.LocalChatGateway.IsDelayedLocalChannel(room))
+            if (LocalChatRooms.IsDelayedRoom(room))
             {
                 var key = (room, characterId);
                 lock (_gate)
@@ -425,9 +472,8 @@ public sealed partial class XmppChatHub
             return [];
 
         var channels = new List<string>(4);
-        var systemId = session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0;
-        if (systemId > 0)
-            channels.Add(Eve.Host.PublicGateway.LocalChatGateway.LocalChannelName(systemId));
+        if (LocalRoom(session) is { } localRoom)
+            channels.Add(localRoom);
 
         if (session.GetInt("allianceid") is { } allianceId && allianceId > 0)
             channels.Add($"alliance_{allianceId}");
@@ -439,4 +485,7 @@ public sealed partial class XmppChatHub
             channels.Add($"faction_{warFactionId}");
         return channels;
     }
+
+    private string? LocalRoom(ClientSession session) =>
+        LocalChatRooms.CurrentSystem(session) is > 0 and var systemId ? _localChatRooms.Name(systemId) : null;
 }

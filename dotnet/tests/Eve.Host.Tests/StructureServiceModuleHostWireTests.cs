@@ -102,7 +102,6 @@ public partial class HostServerTests
             fuel.Register();
             var control = new StructureControlReadModel(source, structures, pilots, items, modules, dogma,
                 (_, _, _, _) => ValueTask.FromResult(true));
-            var authority = new StructureServiceModuleAuthority(source, structures, pilots, control, items, modules, dogma, fuel);
             var profile = new JsonObject
             {
                 ["profilesByID"] = new JsonObject
@@ -132,6 +131,7 @@ public partial class HostServerTests
                 (_, _) => ValueTask.FromResult<PyValue?>(null));
             await events.PumpAsync();
             var ships = new CharacterShips(source, dogma, characters, items, skills, modules);
+            var authority = new StructureServiceModuleAuthority(source, structures, pilots, control, items, modules, dogma, fuel, ships);
             var sim = System.Reflection.DispatchProxy.Create<ISimulation, StructureControlBackendTests.ControlSim>();
             var systems = new SolarSystemCatalog([]);
             using var space = new SpaceSessions(sim, ships, dogma, new StationCatalog([]), systems, () => nowMs);
@@ -205,7 +205,9 @@ public partial class HostServerTests
                 {
                     StructureCores = structureInventory,
                     MoveControlledFittingAsync = (session, id, item, flag, token) =>
-                        controlBackend.MoveFittingAsync(session, id, item, flag, ships, control, systems, token),
+                        controlBackend.MoveFittingAsync(session, id, item, flag, ships, control, systems, token, fuel),
+                    DestroyControlledRigAsync = (session, id, item, token) =>
+                        controlBackend.DestroyRigAsync(session, id, item, ships, control, token),
                 });
             }, sessionOpened: session =>
             {
@@ -411,6 +413,40 @@ public partial class HostServerTests
             await space.SetStructureObserverAsync(client, ServiceToggleSystem, ServiceToggleStructure, characterId, true,
                 controlLeaseGeneration: lease.Value);
             var controlledOid = InventoryOid(await OpenInventory(ServiceToggleStructure));
+            long processor;
+            long rig;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                processor = await items.CreateAsync(connection, transaction,
+                    new NewItem(35_963, ServiceToggleCorporation, ServiceToggleStructure, Slots.LowFirst, 1, true));
+                rig = await items.CreateAsync(connection, transaction,
+                    new NewItem(37_146, ServiceToggleCorporation, ServiceToggleStructure, Slots.RigFirst, 1, true));
+                await transaction.CommitAsync();
+            }
+            var onlineProcessor = await ToggleAsync(++inventoryCallId, oid, targetModuleId: processor);
+            Assert.Equal(MachoMessage.CallRsp, Envelope(onlineProcessor.Response).Type);
+            Assert.Contains(onlineProcessor.Notices, packet => DecodeClientNotification(packet).Name == "OnMultiEvent");
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                Assert.Equal(ItemState.Online, await modules.StateAsync(connection, transaction, processor));
+                Assert.Null(await structures.ServiceModuleFuelCycleAsync(connection, null, ServiceToggleStructure, processor));
+            }
+            var offlineProcessor = await ToggleAsync(++inventoryCallId, oid, online: false, targetModuleId: processor);
+            Assert.Equal(MachoMessage.CallRsp, Envelope(offlineProcessor.Response).Type);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+                Assert.Equal(ItemState.Offline, await modules.StateAsync(connection, transaction, processor));
+
+            await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "DestroyFitting",
+                Py.Tuple(InventoryWire.Id(processor)), MachoVersion()));
+            Assert.NotNull(await items.GetAsync(processor));
+            var destroyedRig = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "DestroyFitting",
+                Py.Tuple(InventoryWire.Id(rig)), MachoVersion()));
+            Assert.Contains("OnItemsChanged", destroyedRig.Notices);
+            Assert.Null(await items.GetAsync(rig));
+
             var controlledWithdrawal = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId,
                 controlledOid, "Add", Py.Tuple(InventoryWire.Id(fuelToMove), InventoryWire.Id(ServiceToggleStructure)),
                 MoveKwargs(ItemFlags.Hangar, 1)));
@@ -710,6 +746,22 @@ public partial class HostServerTests
                 Assert.Equal(1L, await bay.QuantityAsync(connection, transaction, ServiceToggleStructure, default));
                 Assert.NotNull(await structures.ServiceModuleFuelCycleAsync(connection, transaction, ServiceToggleStructure, fitted.Id));
                 await transaction.CommitAsync();
+            }
+
+            client.Set("shipid", InventoryWire.Id(ServiceToggleStructure));
+            var removal = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "Add",
+                Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 1)));
+            Assert.Equal(InventoryWire.Id(fitted.Id), removal.Result);
+            Assert.Equal(["OnMultiEvent", "OnItemsChanged"], removal.Notices);
+            Assert.Equal(characterId, Assert.IsType<Item>(await items.GetAsync(fitted.Id)).OwnerId);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                Assert.Equal(ItemState.Offline, await modules.StateAsync(connection, transaction, fitted.Id));
+                Assert.Equal(ServiceState.Offline,
+                    (await structures.ServicesAsync(connection, transaction, ServiceToggleStructure))[StructureServiceIds.Reprocessing]);
+                Assert.Null(await structures.ServiceModuleFuelCycleAsync(connection, transaction, ServiceToggleStructure, fitted.Id));
+                Assert.Equal(1L, await bay.QuantityAsync(connection, transaction, ServiceToggleStructure, default));
             }
         }
         finally

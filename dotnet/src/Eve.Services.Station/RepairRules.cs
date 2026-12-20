@@ -51,6 +51,9 @@ public static class RepairRules
     /// </summary>
     public static Repaired Apply(Health health, double amount)
     {
+        if (amount >= health.Damage)
+            return new Repaired(0, 0, 1);
+
         var remaining = Math.Max(0, amount);
         var repairStructure = Math.Min(health.StructureDamageHp, remaining);
         remaining -= repairStructure;
@@ -61,6 +64,8 @@ public static class RepairRules
         var nextStructure = health.StructureDamageHp - repairStructure;
         var nextArmor = health.ArmorDamageHp - repairArmor;
         var nextShield = health.ShieldDamage - repairShield;
+        if (Round6(nextStructure + nextArmor + nextShield) == 0)
+            return new Repaired(0, 0, 1);
         return new Repaired(
             health.StructureHp > 0 ? Clamp01(nextStructure / health.StructureHp) : 0,
             health.ArmorHp > 0 ? Clamp01(nextArmor / health.ArmorHp) : 0,

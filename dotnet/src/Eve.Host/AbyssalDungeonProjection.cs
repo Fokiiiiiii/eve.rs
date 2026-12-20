@@ -16,23 +16,29 @@ public static class AbyssalDungeonProjection
         ArgumentNullException.ThrowIfNull(environment);
         if (instanceId <= 0)
             throw new ArgumentOutOfRangeException(nameof(instanceId));
-        var (dungeonId, roomId) = RoomIds(room.LocationId, environment);
+        if (RoomIds(room.LocationId, environment) is not { } ids)
+            return PyNone.Instance;
 
         return new PyList([
-            new PyInt(dungeonId),
-            new PyInt(roomId),
+            new PyInt(ids.DungeonId),
+            new PyInt(ids.RoomId),
             new PyLong(instanceId),
             new PyDict([]),
         ]);
     }
 
-    public static (int DungeonId, int RoomId) RoomIds(
+    public static (int DungeonId, int RoomId)? RoomIds(
         int locationId,
         AbyssalEnvironmentRoomDefinition environment)
     {
         ArgumentNullException.ThrowIfNull(environment);
         if (locationId is < 1 or > 3 || environment.RoomIndex != locationId)
             throw new InvalidDataException("Abyssal current-room ordinal does not match its environment profile.");
+
+        if (environment.Data.ValueKind == JsonValueKind.Object &&
+            !environment.Data.TryGetProperty("volumetricCloudDungeonID", out _) &&
+            !environment.Data.TryGetProperty("dungeonRoomID", out _))
+            return null;
 
         var dungeonId = RequiredInt(environment.Data, "volumetricCloudDungeonID", environment.EnvironmentProfileId);
         var roomId = RequiredInt(environment.Data, "dungeonRoomID", environment.EnvironmentProfileId);

@@ -82,6 +82,34 @@ public sealed class FwCharacterAffiliationWriterTests
     }
 
     [FwAffiliationPgFact]
+    public async Task Moving_out_of_an_npc_militia_clears_the_affiliation_and_starts_the_cooldown()
+    {
+        await using var rig = await FwAffiliationRig.CreateAsync();
+        var militia = FwFactions.MilitiaCorporationOf(Amarr);
+        var member = await rig.AddCharacterAsync("Militia member", militia);
+        var direct = await rig.AddCharacterAsync("Direct member", Corporation);
+        Assert.True(await rig.Writer.SaveAsync(member, Amarr, 0, CancellationToken.None));
+        Assert.True(await rig.Writer.SaveAsync(direct, Amarr, 0, CancellationToken.None));
+
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        foreach (var id in new[] { member, direct })
+        {
+            var before = (await rig.Characters.LockAndGetAsync(connection, transaction, id))!;
+            await rig.Characters.SetAffiliationAsync(connection, transaction, id, OtherCorporation, null, null);
+            await rig.Writer.UpdateMilitiaMembershipAsync(connection, transaction, before, OtherCorporation, rig.Now, CancellationToken.None);
+        }
+        await transaction.CommitAsync();
+
+        var retired = (await rig.Characters.GetAsync(member))!;
+        Assert.Equal(OtherCorporation, retired.CorporationId);
+        Assert.Null(retired.DirectFactionId);
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(rig.Now).AddDays(1).ToFileTime(), retired.DirectEnlistmentCooldownFileTime);
+        Assert.Empty(await rig.Relations.FromAsync(RelationKinds.FactionMember.Name, member));
+        Assert.Equal(Amarr, (await rig.Characters.GetAsync(direct))!.DirectFactionId);
+    }
+
+    [FwAffiliationPgFact]
     public async Task A_due_corporation_enlistment_is_projected_before_crimewatch_resolves_legality()
     {
         await using var rig = await FwAffiliationRig.CreateAsync();

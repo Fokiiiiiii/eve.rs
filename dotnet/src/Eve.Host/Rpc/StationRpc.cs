@@ -59,7 +59,8 @@ internal sealed partial class CharacterServicesComposition
                         PyInt integer => integer.Value,
                         PyLong integer => integer.Value,
                         _ => null,
-                    }, ships, (changes, actor) => marketInventoryBroker.NotifyCorporationHangarObserversAsync(changes, actor)),
+                    }, ships, (changes, actor) => marketInventoryBroker.NotifyCorporationHangarObserversAsync(changes, actor),
+                    expertSystems: clusterOptions.ExpertSystemsEnabled ? expertSystems : null),
             new Eve.Services.Station.RepairService(source, items, itemTypes, stations, dogma, modules, adjustedPrices, economyWallets, wallets, now, structureStore,
                 (characterId, structureId, token) => structureDirectoryReadModel.CharacterHasSettingAsync(characterId, structureId, 19, token),
                 async (characterId, shipId, token) =>

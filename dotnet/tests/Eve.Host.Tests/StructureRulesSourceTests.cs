@@ -24,6 +24,22 @@ public sealed class StructureRulesSourceTests
     }
 
     [PgFact]
+    public async Task Faction_fortizars_ignore_even_a_previously_persisted_abandonment_deadline()
+    {
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var rules = await StructureRulesSource.LoadAsync(new SdeReader(source));
+        var snapshot = new StructureSnapshot { Upkeep = UpkeepState.LowPower, AbandonAtMs = StructureTimes.Day };
+
+        for (var typeId = 47512; typeId <= 47516; typeId++)
+        {
+            var faction = rules.RulesOf(typeId, 30000012);
+            Assert.Equal(0, StructureStateMachine.NextDue(snapshot, faction));
+            Assert.False(StructureStateMachine.Apply(snapshot, faction, new TimerDue(), StructureTimes.Day).Changed);
+        }
+        Assert.Equal(StructureTimes.Day, StructureStateMachine.NextDue(snapshot, rules.RulesOf(35833, 30000012)));
+    }
+
+    [PgFact]
     public async Task A_type_or_a_system_without_static_data_is_an_error_and_not_a_guess()
     {
         await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));

@@ -1,10 +1,12 @@
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Eve.Inventory;
 using Eve.Marshal;
 using Eve.Ships;
 using Eve.Services.Ships;
 using Eve.Space;
+using Eve.Services.Space.Effects;
 
 namespace Eve.Services.Space;
 
@@ -137,6 +139,7 @@ public sealed partial class SpaceSessions
             if (!pilot.RunningModules.TryUpdate(moduleId, refreshed, running)) continue;
             try
             {
+                RememberGuidanceChargeKeys(pilot, snapshot, running.EffectName);
                 await _sim.UpdateEffectAsync(update, cancellationToken).ConfigureAwait(false);
             }
             catch
@@ -145,5 +148,32 @@ public sealed partial class SpaceSessions
                 throw;
             }
         }
+    }
+
+    private static void RememberGuidanceChargeKeys(Pilot pilot, ShipSnapshot snapshot, string effectName)
+    {
+        if (string.Equals(effectName, DogmaModifierEffect.MissileGuidance, StringComparison.OrdinalIgnoreCase))
+            pilot.GuidanceChargeKeys = snapshot.Charges.ToDictionary(charge => charge.Id,
+                charge => Py.Tuple(InventoryWire.Id(snapshot.Ship.Id), new PyInt(charge.Flag), new PyInt(charge.TypeId)));
+    }
+
+    // The simulation identifies dogma items by ID. Godma stores loaded charges as sublocations.
+    internal static PyList AddressGuidanceChargeChanges(PyList changes, IReadOnlyDictionary<long, PyTuple> keys)
+    {
+        PyValue[]? forwarded = null;
+        for (var i = 0; i < changes.Items.Count; i++)
+        {
+            if (changes.Items[i] is not PyTuple { Items.Count: 8 } line
+                || line.Items[3] is not PyInt { Value: ModuleAttributes.MaxVelocity or ModuleAttributes.ExplosionDelay
+                    or ModuleAttributes.AoeVelocity or ModuleAttributes.AoeCloudSize }
+                || !keys.TryGetValue(ReadEffectInteger(line.Items[2]), out var key))
+                continue;
+
+            forwarded ??= changes.Items.ToArray();
+            var fields = line.Items.ToArray();
+            fields[2] = key;
+            forwarded[i] = new PyTuple(fields);
+        }
+        return forwarded is null ? changes : new PyList(forwarded);
     }
 }

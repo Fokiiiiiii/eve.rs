@@ -57,13 +57,20 @@ public class SpaceContainerTests
         var types = await new Eve.Sde.SdeReader(rig.Source).ReadTypeSummariesAsync();
         var typeId = types.First(type => type.Name == "Amarr Frigate Wreck").TypeId;
         var made = await rig.Ships.LeaveWreckAsync(typeId, flying.Character.CharacterId, system,
-            [new WreckContent(Tritanium, 1, false)]);
+            [new WreckContent(Tritanium, 1, false), new WreckContent(Tritanium, 2, false)]);
         var wreckId = made.Wreck.Id;
         await rig.SpaceItems.SaveAsync(new SpaceItem(wreckId, system, [1000, 2000, 3000], [1, 0, 0], 14,
             186, flying.Character.ShipId, flying.Character.CharacterId, 0, 0, 0, long.MaxValue));
-        Assert.True(await rig.Containers.MoveAllAsync(flying.Session, [Assert.Single(made.Contents).Id],
+        rig.Containers.FleetMembersOfAsync = (characterId, _) =>
+            Task.FromResult<IReadOnlyList<long>>([characterId]);
+        Assert.True(await rig.Containers.MoveAllAsync(flying.Session, made.Contents.Select(item => item.Id).ToArray(),
             wreckId, flying.Character.ShipId, CancellationToken.None));
-        var closed = Assert.Single(Events.Of(flying.Session), e => e.Name == "OnWreckLootAll");
+        var events = Events.Of(flying.Session);
+        var closed = Assert.Single(events, e => e.Name == "OnWreckLootAll");
+        var loot = Assert.Single(Assert.IsType<PyDict>(
+            Assert.Single(Assert.Single(events, e => e.Name == "OnFleetLootEvent").Args)).Entries);
+        Assert.Equal(new long[] { flying.Character.CharacterId, Tritanium }, Events.Items(loot.Key).Select(Events.Number));
+        Assert.Equal(3, Events.Number(loot.Value));
         var window = Events.Items(closed.Args[0]);
         Assert.Equal(("ItemWreck", wreckId), (JsSemantics.StringValue(window[0]), Events.Number(window[1])));
     }
@@ -1160,10 +1167,11 @@ public class SpaceContainerTests
     }
 
     [PgTheory]
-    [InlineData(12_237)]
-    [InlineData(24_574)]
-    public async Task Ship_launch_from_POS_maintenance_array_checks_tower_permissions_and_persists_the_boardable_ship(
-        int maintenanceArrayTypeId)
+    [InlineData(12_237, false)]
+    [InlineData(24_574, false)]
+    [InlineData(12_237, true)]
+    public async Task POS_maintenance_array_checks_tower_permissions_and_releases_a_ship_without_a_scene_heading(
+        int maintenanceArrayTypeId, bool boardDirectly)
     {
         const int towerTypeId = 12_235;
         const int rifterTypeId = 587;
@@ -1224,6 +1232,7 @@ public class SpaceContainerTests
 
         rig.Sim.PositionAnswers[towerId] = towerPosition;
         rig.Sim.PositionAnswers[arrayId] = arrayPosition;
+        rig.Sim.PositionDirectionAnswers[arrayId] = [];
         rig.Sim.PositionAnswers[session.GetInt("shipid")!.Value] = towerPosition;
         rig.Sim.PlaceControlTower(new SimPlaceControlTower(towerId, systemId, "Test control tower", towerTypeId,
             towerType.GroupId, towerPosition, towerType.Attributes.GetValueOrDefault(162), true,
@@ -1269,7 +1278,20 @@ public class SpaceContainerTests
         await AssertPermissionDeniedAsync();
 
         await SetArrayPermissionsAsync(viewPutTake: 1, use: 1);
-        rig.Sim.MeasureAnswer = 5_000; // The ship is inside the live tower shield, so the POS range alternative permits this distance.
+        rig.Sim.MeasureAnswer = null; // The tower shield still permits access when the scene supplies no array distance.
+        if (arrayType.GroupId == Eve.Ships.CharacterShips.PosShipMaintenanceArrayGroup)
+            Assert.Equal(arrayId, (await rig.Containers.OpenAsync(session, arrayId, default))?.Id);
+        if (boardDirectly)
+        {
+            rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
+            Assert.IsType<PyTuple>(await rig.ShipCallAsync(session, "BoardStoredShip", bound, new PyLong(arrayId), new PyLong(ship.Id)));
+            Assert.Equal(ship.Id, session.GetInt("shipid"));
+            var board = Assert.Single(rig.Sim.Heard.OfType<SimRespawn>(), spawn => spawn.Ship.ShipId == ship.Id);
+            Assert.Equal(new double[] { 1, 0, 0 }, board.Direction.ToArray());
+            var boarded = (await rig.Items.GetAsync(ship.Id))!;
+            Assert.Equal(((long)systemId, Eve.Ships.CharacterShips.InSpaceFlag), (boarded.LocationId, boarded.Flag));
+            return;
+        }
         var spawnCountBeforeLaunch = rig.Sim.Heard.OfType<SimSpawn>().Count();
         var noticesBeforeLaunch = Events.Of(session).Count(notification => notification.Name == "OnItemChange");
         Assert.Same(PyNone.Instance, await rig.ShipCallAsync(session, "LaunchFromContainer", bound,
@@ -1280,6 +1302,7 @@ public class SpaceContainerTests
         var spaceItem = (await rig.SpaceItems.GetAsync(ship.Id))!;
         Assert.Equal(Eve.Ships.SpaceItemKind.MaintenanceBayLaunchedShip, spaceItem.Kind);
         Assert.Equal(arrayId, spaceItem.SourceContainerId);
+        Assert.Equal(new double[] { 1, 0, 0 }, spaceItem.Direction.ToArray());
         Assert.Equal(spawnCountBeforeLaunch + 1,
             rig.Sim.Heard.OfType<SimSpawn>().Count(spawn => spawn.Ship.ShipId == ship.Id));
         Assert.Equal(noticesBeforeLaunch + 1,
@@ -1296,6 +1319,7 @@ public class SpaceContainerTests
             rig.Sim.Heard.OfType<SimSpawn>().Count(spawn => spawn.Ship.ShipId == ship.Id));
         Assert.Equal(arrayId, (await rig.SpaceItems.GetAsync(ship.Id))!.SourceContainerId);
 
+        rig.Sim.MeasureAnswer = 100;
         rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
         var inSpaceBound = await rig.BindShipInSpaceAsync(session);
         Assert.IsType<PyTuple>(await rig.ShipCallAsync(session, "Board", inSpaceBound,

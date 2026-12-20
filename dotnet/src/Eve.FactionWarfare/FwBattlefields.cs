@@ -140,6 +140,7 @@ public static class FwBattlefieldTicker
     public static async Task<(IReadOnlyList<FwBattlefieldState> States, IReadOnlyList<FwBattlefieldWon> Wins, IReadOnlyList<LoyaltyPointChange> LoyaltyChanges)> TickAsync(FwStore store, IFwComplexSites sites,
         IFwRewards rewards, NpgsqlConnection connection, NpgsqlTransaction transaction, long nowMs, CancellationToken cancellationToken)
     {
+        await store.LockOccupationSitesAsync(connection, transaction, cancellationToken);
         var systems = await store.SystemsAsync(connection, transaction, cancellationToken);
         var open = (await store.OpenBattlefieldsAsync(connection, transaction, cancellationToken)).ToList();
         if (open.Count < FwBattlefields.MaxOpen && await SpawnAllowedAsync(store, connection, transaction, nowMs, cancellationToken)
@@ -167,6 +168,17 @@ public static class FwBattlefieldTicker
             long id = battlefield.BattlefieldId;
             long occupier = battlefield.OccupierId;
             long attacker = FwFactions.OccupationEnemyOf(occupier);
+            if (!systems.Any(system => system.SolarSystemId == battlefield.SolarSystemId && system.OccupierId == occupier))
+            {
+                await store.CloseBattlefieldAsync(connection, transaction, id, 0, battlefield.Score, nowMs, cancellationToken);
+                if (battlefield.InstanceId > 0)
+                    await sites.EndAsync(connection, transaction, battlefield.InstanceId, cancellationToken);
+                var removed = battlefield.Points.Select(point =>
+                    new FwBattlefieldPointState(FwBattlefields.PointId(id, point.Index), 0, "", [], 0)).ToArray();
+                states.Add(new FwBattlefieldState(id, battlefield.SolarSystemId, occupier, attacker,
+                    FwBattlefields.ScoreboardId(id), 0, "", battlefield.Score, removed, true));
+                continue;
+            }
             var origin = await sites.OriginAsync(connection, transaction, battlefield.SolarSystemId, cancellationToken);
             long step = Math.Clamp(nowMs - battlefield.UpdatedMs, 0, (long)FwComplexes.Tick.TotalMilliseconds);
             long score = battlefield.Score;
@@ -231,6 +243,7 @@ public static class FwBattlefieldTicker
             if (share > 0)
             {
                 int day = FwRules.DayOf(nowMs);
+                await store.AddFactionDailyAsync(connection, transaction, winner, day, 0, share * winners.Count, cancellationToken);
                 foreach (var pilot in winners)
                 {
                     await store.AddPilotDailyAsync(connection, transaction, pilot.CharacterId, day, 0, share, cancellationToken);

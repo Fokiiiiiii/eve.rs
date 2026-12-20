@@ -14,6 +14,19 @@ public sealed class AbyssalLootMaterializerTests
     private const int TetryonExoticPlasmaSBlueprint = 48097;
     private const int Tritanium = 34;
 
+    [Theory]
+    [InlineData(true, true, -2, -2)]
+    [InlineData(true, true, 1, -2)]
+    [InlineData(false, true, 1, -1)]
+    [InlineData(false, false, 3, 3)]
+    public void Client_quantity_distinguishes_blueprint_copies_from_originals_and_stacks(
+        bool copy, bool singleton, long quantity, long expected)
+    {
+        var item = new Item(1, TetryonExoticPlasmaSBlueprint, Owner, SourceLocation,
+            Flag: 0, quantity, singleton, CustomName: null, BlueprintCopy: copy);
+        Assert.Equal(expected, item.QuantityForClient());
+    }
+
     [PgFact]
     public async Task Blueprint_loot_creates_individual_copies_with_the_persisted_runs_and_zero_efficiencies()
     {

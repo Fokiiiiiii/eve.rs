@@ -2,6 +2,7 @@ using Eve.Characters;
 using Eve.Corporations;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Relations;
 
 namespace Eve.Services.Corporations;
 
@@ -41,8 +42,12 @@ public sealed partial class WarsInfoMgrService
     public async ValueTask<Eve.Marshal.PyValue> GetWarsByOwnerID(Eve.Services.ServiceCall call)
     {
         var ownerId = PositiveId(call.Arg(0)) ?? 0;
-        var wars = await WarsAsync(call.Cancellation);
-        WarRecord[] rows = ownerId == 0 ? [] : wars.Where(war => Owns(war, ownerId)).OrderBy(war => war.WarId).ToArray();
+        WarRecord[] rows = ownerId == 0 ? [] : await _relations.ReadSnapshotAsync(async (connection, transaction, token) =>
+        {
+            var ownerWars = await _relations.WarsForOwnerAsync(ownerId, connection, transaction, token);
+            var wars = await WithAlliesAsync(_relations, ownerWars, connection, transaction, token);
+            return wars.OrderBy(war => war.WarId).ToArray();
+        }, call.Cancellation);
         return Eve.Services.ObjectCaching.MethodResult(Rowset(rows), _nowUnixMs(), "15 minutes");
     }
 
@@ -103,8 +108,11 @@ public sealed partial class WarsInfoMgrService
         {
             maximum = MaxSafeInteger;
         }
-        var wars = await WarsAsync(call.Cancellation);
-        var rows = wars.Where(war => war.WarId < maximum).OrderByDescending(war => war.WarId).Take(50).ToArray();
+        var rows = await _relations.ReadSnapshotAsync(async (connection, transaction, token) =>
+        {
+            var page = await _relations.PageBeforeAsync(WarKind, maximum, 50, connection, transaction, token);
+            return await WithAlliesAsync(_relations, page, connection, transaction, token);
+        }, call.Cancellation);
         return Eve.Services.ObjectCaching.MethodResult(Rowset(rows), _nowUnixMs(), "15 minutes");
     }
 
@@ -170,7 +178,24 @@ public sealed partial class WarsInfoMgrService
         })];
     }
 
-    private static WarRecord Record(Eve.Relations.Relation relation, IReadOnlyList<Eve.Relations.Relation> allies)
+    private static async Task<IReadOnlyList<WarRecord>> WithAlliesAsync(RelationStore relations,
+        IReadOnlyList<Relation> wars, Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction,
+        CancellationToken token)
+    {
+        if (wars.Count == 0) return [];
+        var allies = (await relations.ToAnyAsync(WarAllyKind, wars.Select(war => war.Id).ToArray(),
+            connection, transaction, token)).ToLookup(ally => ally.Object);
+        return [.. wars.Select(war => Record(war, allies[war.Id].ToArray()))];
+    }
+
+    internal static async Task<WarRecord?> ReadWarAsync(RelationStore relations, long warId, CancellationToken token)
+    {
+        var relation = await relations.GetByIdAsync(warId, cancellationToken: token);
+        if (relation?.Kind != WarKind) return null;
+        return Record(relation, await relations.ToAsync(WarAllyKind, warId, cancellationToken: token));
+    }
+
+    internal static WarRecord Record(Eve.Relations.Relation relation, IReadOnlyList<Eve.Relations.Relation> allies)
     {
         using var document = System.Text.Json.JsonDocument.Parse(string.IsNullOrWhiteSpace(relation.AttrsJson) ? "{}" : relation.AttrsJson);
         var attrs = document.RootElement.Clone();
@@ -188,7 +213,8 @@ public sealed partial class WarsInfoMgrService
             OptionalLong(attrs, "warHQ"),
             Integer(attrs, "reasonEnded"), Integer(attrs, "reasonStarted"),
             Number(attrs, "reward"),
-            [.. allies.Select(ReadAlly)]);
+            [.. allies.Select(ReadAlly)],
+            Flag(attrs, "fightingLegalNotified"));
     }
 
     private static AllyInfo ReadAlly(Eve.Relations.Relation relation)
@@ -437,7 +463,7 @@ public sealed partial class WarsInfoMgrService
     internal sealed record WarRecord(long WarId, long DeclaredById, long AgainstId, long TimeDeclared,
         long TimeStarted, long? TimeFinished, long? Retracted, long? RetractedBy, long? BillId,
         bool Mutual, bool OpenForAllies, long? CreatedFromWarId, long? WarHqId, long? WarHq,
-        int ReasonEnded, int ReasonStarted, double Reward, IReadOnlyList<AllyInfo> Allies);
+        int ReasonEnded, int ReasonStarted, double Reward, IReadOnlyList<AllyInfo> Allies, bool FightingLegalNotified);
 
     internal sealed record AllyInfo(long AllyId, long TimeStarted, long? TimeFinished);
 }

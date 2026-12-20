@@ -343,6 +343,30 @@ public sealed class ContentRuntime
         return instances;
     }
 
+    internal async Task<IReadOnlyList<ContentInstance>> ActiveAbyssalForParticipantAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        long characterId,
+        long? shipId,
+        bool forUpdate,
+        CancellationToken cancellationToken)
+    {
+        var participant = shipId is { } id
+            ? JsonSerializer.Serialize(new[] { new { characterId, shipId = id } }, Json)
+            : JsonSerializer.Serialize(new[] { new { characterId } }, Json);
+        var rowLock = forUpdate ? " FOR UPDATE" : "";
+        await using var command = Sql.Command(connection, transaction, Q($$"""
+            SELECT {{InstanceColumns}} FROM {schema}.instances
+            WHERE kind = 'abyssal' AND state = 'active' AND (data->'participants') @> $1::text::jsonb
+            ORDER BY id{{rowLock}}
+            """), participant);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var instances = new List<ContentInstance>();
+        while (await reader.ReadAsync(cancellationToken))
+            instances.Add(ReadInstance(reader));
+        return instances;
+    }
+
     /// <summary>Loads and locks the active instances of a kind in the caller's transaction.</summary>
     public async Task<IReadOnlyList<ContentInstance>> ActiveByKindAsync(
         NpgsqlConnection connection,
@@ -773,6 +797,20 @@ public sealed class ContentRuntime
 
     public Task<IReadOnlyList<ContentInstance>> ActiveOfAsync(string kind, long owner, CancellationToken cancellationToken = default) =>
         ReadActiveAsync("kind = $1 AND owner = $2", cancellationToken, kind, owner);
+
+    public async Task<IReadOnlyList<ContentInstance>> ReadInstancesAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        IReadOnlyList<long> instanceIds, CancellationToken cancellationToken)
+    {
+        if (instanceIds.Count == 0)
+            return [];
+        await using var command = Sql.Command(connection, transaction,
+            Q($$"""SELECT {{InstanceColumns}} FROM {schema}.instances WHERE id = ANY($1)"""), instanceIds.ToArray());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var instances = new List<ContentInstance>(instanceIds.Count);
+        while (await reader.ReadAsync(cancellationToken))
+            instances.Add(ReadInstance(reader));
+        return instances;
+    }
 
     public Task<IReadOnlyList<ContentInstance>> ActiveByKindAsync(string kind, CancellationToken cancellationToken = default) =>
         ReadActiveAsync("kind = $1", cancellationToken, kind);

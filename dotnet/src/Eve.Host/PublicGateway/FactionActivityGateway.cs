@@ -7,7 +7,8 @@ internal static class FactionActivityGateway
     public const string RequestType = "eve_public.faction.activity.GetSolarSystemScoresRequest";
     private const string ResponseType = "eve_public.faction.activity.GetSolarSystemScoresResponse";
 
-    public static GatewayHandler ReadScores(Func<long, CancellationToken, Task<FwSystem?>> readSystem) => async (request, cancellationToken) =>
+    public static GatewayHandler ReadScores(
+        Func<long, CancellationToken, Task<(FwSystem? System, IReadOnlyDictionary<long, int>? Floors)>> readSystem) => async (request, cancellationToken) =>
     {
         if (request.CharacterId is null)
             return new GatewayAnswer(400, "no active character", ResponseType, []);
@@ -18,21 +19,21 @@ internal static class FactionActivityGateway
 
         var payload = new ProtoWriter();
         payload.Message(1, Identifier(systemId));
-        if (await readSystem(systemId, cancellationToken) is { } occupation
-            && FwFactions.OccupationEnemyOf(occupation.OccupierId) is > 0 and var enemy)
+        var (occupation, floors) = await readSystem(systemId, cancellationToken);
+        if (occupation is not null && FwFactions.OccupationEnemyOf(occupation.OccupierId) is > 0 and var enemy)
         {
-            // The occupation store has victory points and LP, but no advantage contribution or terrain floor.
-            // Both scores use their protobuf default of zero.
-            payload.Message(2, ZeroScore(occupation.OccupierId));
-            payload.Message(2, ZeroScore(enemy));
+            payload.Message(2, Score(occupation.OccupierId, floors));
+            payload.Message(2, Score(enemy, floors));
         }
         return new GatewayAnswer(200, "", ResponseType, payload.ToArray());
     };
 
-    private static byte[] ZeroScore(long factionId)
+    private static byte[] Score(long factionId, IReadOnlyDictionary<long, int>? floors)
     {
         var score = new ProtoWriter();
         score.Message(1, Identifier(factionId));
+        if (floors?.GetValueOrDefault(factionId) is > 0 and var floor)
+            score.Uint(3, (ulong)floor);
         return score.ToArray();
     }
 

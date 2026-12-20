@@ -75,6 +75,39 @@ public static class FwWarzones
                     : (neighborsBySystem.GetValueOrDefault(entry.Key) ?? Array.Empty<long>()).Any(frontlines.Contains) ? "SL" : "BL");
     }
 
+    public const int MaxAdvantagePoints = 100_000;
+    private const int TerrainPointsPerNeighbor = 10_000;
+
+    public static IReadOnlyDictionary<long, IReadOnlyDictionary<long, int>> TerrainScores(
+        IReadOnlyList<FwSystem> systems, IReadOnlyDictionary<long, IReadOnlyCollection<long>> neighbors)
+    {
+        var scores = new Dictionary<long, IReadOnlyDictionary<long, int>>();
+        foreach (var warzone in systems.GroupBy(system => system.WarzoneId))
+        {
+            var occupiers = warzone.ToDictionary(system => system.SolarSystemId, system => system.OccupierId);
+            var adjacency = AdjacencyStates(warzone.Key, occupiers, neighbors);
+            foreach (var (systemId, occupier) in occupiers)
+            {
+                var floors = new Dictionary<long, int>();
+                foreach (var neighbor in neighbors.GetValueOrDefault(systemId) ?? Array.Empty<long>())
+                {
+                    if (!occupiers.TryGetValue(neighbor, out var neighborOccupier)
+                        || adjacency.GetValueOrDefault(neighbor) != (neighborOccupier == occupier ? "SL" : "FL"))
+                        continue;
+                    floors[neighborOccupier] = Math.Min(MaxAdvantagePoints, floors.GetValueOrDefault(neighborOccupier) + TerrainPointsPerNeighbor);
+                }
+                scores[systemId] = floors;
+            }
+        }
+        return scores;
+    }
+
+    public static long ApplyTerrainAdvantage(long basePoints, int factionFloor, int opposingFloor)
+    {
+        int net = factionFloor - opposingFloor;
+        return net > 0 ? basePoints + Math.Max(1, basePoints * net / MaxAdvantagePoints) : basePoints;
+    }
+
     private static (IReadOnlyDictionary<long, long[]> Systems, IReadOnlyDictionary<long, long> WarzoneBySystem) Load()
     {
         using var stream = typeof(FwWarzones).Assembly.GetManifestResourceStream("fw-warzone-systems.json")

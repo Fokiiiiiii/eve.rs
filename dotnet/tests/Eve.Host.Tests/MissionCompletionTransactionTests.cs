@@ -95,19 +95,87 @@ public class MissionCompletionTransactionTests
     }
 
     [PgFact]
-    public async Task Level_one_standing_rewards_write_both_balances_and_the_agent_transaction()
+    public async Task Level_one_standing_rewards_commit_agent_corporation_and_derived_faction_history()
     {
         await using var fixture = await Fixture.CreateAsync();
         var mission = new MissionStatic(Kill.MissionId, "Delivery", true, null, null, null, null, null,
             new MissionStaticCourier(34, 1, false), null, null, 0, [], new Dictionary<string, string>(), 0);
+        const long faction = 500001;
         var agent = new AgentMissionAgentData(Agent, 2, 22, 1, null, Corporation, false, false, null, false,
-            "courier", "", null, null, null, null, null, null, null);
+            "courier", "", null, null, null, null, null, null, null, FactionId: faction);
         var gains = AgentMissionStandingRules.PreviewGainsFor(mission, agent, null, 1);
         Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
             fixture.Items, Pilot, Agent, Start.AddMinutes(1), "complete:level-one", gains, [], default));
         Assert.Equal(0.1, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Agent, Pilot, 0), 10);
         Assert.Equal(0.18, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Corporation, Pilot, 0), 10);
+        Assert.Equal(0.007, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, faction, Pilot, 0), 10);
+        var history = Assert.Single(await fixture.Relations.HistoryAsync(RelationKinds.Standing.Name, faction, Pilot));
+        using var reason = System.Text.Json.JsonDocument.Parse(history.Reason!);
+        Assert.Equal(82, reason.RootElement.GetProperty("eventTypeID").GetInt32());
+        Assert.Equal(Corporation, reason.RootElement.GetProperty("int_1").GetInt64());
         Assert.Equal(new PyReal(0.01), KeyValField(Assert.Single((await StandingTransactionsAsync(fixture)).Items), "modification"));
+    }
+
+    [Theory]
+    [InlineData(0.010, -0.001, 0)]
+    [InlineData(0.009, -0.001, -0.001)]
+    [InlineData(4, 0.0008, 4.005)]
+    public void Standing_notification_reconstructs_the_rounded_value(double previous, double amount, double expected)
+    {
+        var saved = new MissionStandingGain(Agent, amount, true).ResultingStanding(previous);
+        var raw = StandingSetNotification.RawChange(previous, saved);
+        var scaled = previous / 10d;
+        var clientValue = raw < 0
+            ? 10d * (scaled + (1d + scaled) * raw)
+            : 10d * (1d - (1d - scaled) * (1d - raw));
+
+        Assert.Equal(expected, saved);
+        Assert.Equal(saved, clientValue, 12);
+        Assert.Equal(Math.Sign(saved), Math.Sign(clientValue));
+    }
+
+    [PgFact]
+    public async Task An_active_expert_system_unlocks_level_two_agents_until_expiry()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var schema = "standing_skills_" + Guid.NewGuid().ToString("N")[..12];
+        await Eve.Skills.PgSkillStore.MigrateAsync(fixture.Source, schema);
+        try
+        {
+            const long faction = 500001;
+            const int expertType = 100001;
+            var clock = Start.ToUnixTimeMilliseconds();
+            var skillStore = new Eve.Skills.PgSkillStore(fixture.Source, schema);
+            var experts = new Eve.Skills.PgExpertSystemStore(fixture.Source, schema);
+            var catalog = new Eve.Skills.ExpertSystemCatalog(3, 30,
+                [new(expertType, "Standing skills", 1, false, false, [new(AgentAccessRule.ConnectionsSkill, 4)])]);
+            var expertSystems = new Eve.Skills.ExpertSystems(catalog, experts, () => clock);
+            var expires = clock + Eve.Skills.ExpertSystemRules.Day;
+            var standings = new AgentStandings(0, 0, 0);
+            async Task<bool> CanUse(Eve.Skills.ExpertSystems? active)
+            {
+                var levels = await Eve.Skills.ExpertSystems.EffectiveLevelsAsync(skillStore, active, Pilot,
+                    AgentAccessRule.BonusSkills(standings, faction), default);
+                return AgentAccessRule.CanUse(2, AgentMissionKindRules.TypeBasicAgent, standings, faction, levels.GetValueOrDefault);
+            }
+
+            await using (var connection = await fixture.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await skillStore.GrantAsync(connection, transaction, Pilot, [new(AgentAccessRule.ConnectionsSkill, 1, 250)]);
+                await experts.UpsertAsync(connection, transaction, new(Pilot, expertType, clock, expires, null, "test", clock));
+                await transaction.CommitAsync();
+            }
+            Assert.False(await CanUse(null));
+            Assert.True(await CanUse(expertSystems));
+            clock = expires;
+            Assert.False(await CanUse(expertSystems));
+        }
+        finally
+        {
+            await using var drop = fixture.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
     }
 
     [PgFact]
@@ -188,7 +256,7 @@ public class MissionCompletionTransactionTests
     }
 
     [PgFact]
-    public async Task Standing_cap_records_the_mission_transaction_and_zero_gain_writes_nothing()
+    public async Task Standing_at_the_cap_and_zero_rewards_write_no_history_or_notification()
     {
         await using var fixture = await Fixture.CreateAsync();
         const long otherAgent = 3008417;
@@ -204,11 +272,10 @@ public class MissionCompletionTransactionTests
             Pilot, otherAgent, Start + TimeSpan.FromHours(1), "complete:standing-zero", [new(Agent, 0, true)], [], CancellationToken.None,
             afterStandingCommit: _ => { notifications++; return Task.CompletedTask; }));
 
-        var transaction = Assert.Single((await StandingTransactionsAsync(fixture)).Items);
+        Assert.Empty((await StandingTransactionsAsync(fixture)).Items);
+        Assert.Single(await fixture.Relations.HistoryAsync(RelationKinds.Standing.Name, Agent, Pilot));
         Assert.Equal(10, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Agent, Pilot, 0), 10);
-        Assert.Equal(1, notifications);
-        Assert.Equal("Mission at the cap", Assert.IsType<PyWString>(KeyValField(transaction, "msg")).Value);
-        Assert.Equal(new PyInt(0), KeyValField(transaction, "modification"));
+        Assert.Equal(0, notifications);
     }
 
     [PgFact]
@@ -259,7 +326,7 @@ public class MissionCompletionTransactionTests
         Assert.Equal(5, row.Items.Count);
         Assert.Equal(new PyInt(Agent), row.Items[0]);
         Assert.Equal(new PyInt(Pilot), row.Items[1]);
-        Assert.Equal(new PyReal(0.028), row.Items[2]);
+        Assert.Equal(0.028, Assert.IsType<PyReal>(row.Items[2]).Value, 12);
         Assert.Equal(new PyInt(-10), row.Items[3]);
         Assert.Equal(new PyInt(10), row.Items[4]);
         Assert.Single((await StandingTransactionsAsync(fixture)).Items);
@@ -422,14 +489,43 @@ public class MissionCompletionTransactionTests
         Assert.Equal(0.0, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Agent, Pilot, 0), 10);
     }
 
-    private static async Task<PyList> StandingTransactionsAsync(Fixture fixture)
+    [PgFact]
+    public async Task History_decodes_legacy_slash_and_contraband_rows_and_omits_zero_changes()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const long faction = 500001;
+        const int system = 30000142;
+        var kind = RelationKinds.Standing.Name;
+        await fixture.Relations.SetAsync(kind, faction, Pilot, 2.5, "GM /setstanding 2.50");
+        await fixture.Relations.SetAsync(kind, faction, Pilot, 0.5,
+            $$"""{"eventTypeID":126,"int_1":{{system}},"int_2":null,"int_3":2}""");
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await fixture.Relations.SetAsync(connection, transaction, kind, faction, Pilot, 0.5,
+                """{"eventTypeID":73}""", recordHistoryWhenUnchanged: true);
+            await transaction.CommitAsync();
+        }
+
+        var rows = (await StandingTransactionsAsync(fixture, faction)).Items;
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new PyInt(126), KeyValField(rows[0], "eventTypeID"));
+        Assert.Equal(new PyInt(faction), KeyValField(rows[0], "int_1"));
+        Assert.Equal(new PyInt(system), KeyValField(rows[0], "int_2"));
+        Assert.Equal(new PyReal(-0.2), KeyValField(rows[0], "modification"));
+        Assert.Equal(new PyInt(84), KeyValField(rows[1], "eventTypeID"));
+        Assert.Equal(new PyInt(faction), KeyValField(rows[1], "int_1"));
+        Assert.Equal(new PyReal(0.25), KeyValField(rows[1], "modification"));
+    }
+
+    private static async Task<PyList> StandingTransactionsAsync(Fixture fixture, long from = Agent)
     {
         var readSide = new Eve.ReadSide.ReadSide(fixture.Source, new Dictionary<string, string> { ["relations"] = fixture.RelationSchema });
         var service = new StandingMgrService(readSide, null!, () => Start.ToUnixTimeMilliseconds());
         return Assert.IsType<PyList>(await ((IService)service).CallAsync(new ServiceCall
         {
             Method = "GetStandingTransactions",
-            Args = [new PyLong(Agent), new PyLong(Pilot)],
+            Args = [new PyLong(from), new PyLong(Pilot)],
             Session = new ClientSession { CharacterId = Pilot },
         }));
     }

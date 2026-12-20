@@ -11,7 +11,7 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
-    public async Task Fleet_disconnect_and_stale_login_remove_membership_and_allow_a_new_invitation()
+    public async Task Fleet_disconnect_allows_reconnect_until_the_membership_expires()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(
             Environment.GetEnvironmentVariable("EVE_PG_URL")!));
@@ -48,6 +48,32 @@ public partial class HostServerTests
             Assert.True(await store.InviteAsync(newFleet, leaderId, memberId,
                 FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
             Assert.NotNull(await store.JoinAsync(newFleet, memberId));
+            var now = FixedNowMs;
+            var lifecycle = new FleetObjectService(store, () => now);
+            var reconnectHook = new FleetLoginHook(lifecycle.RemoveDisconnectedMemberAsync,
+                lifecycle.ClearStaleFleetOnLoginAsync, lifecycle.MarkDisconnectedAsync);
+            leader.Set("fleetid", new PyLong(newFleet));
+            member.Set("fleetid", new PyLong(newFleet));
+            await reconnectHook.OnSessionDisconnectedAsync(leader, leaderId, CancellationToken.None);
+            await reconnectHook.OnSessionDisconnectedAsync(member, memberId, CancellationToken.None);
+
+            Start(strictRpc: true, configure: registry => registry.Register(lifecycle), sessionOpened: session =>
+            {
+                session.CharacterId = leaderId;
+                session.Set("charid", new PyLong(leaderId));
+            });
+            var fresh = new ClientSession { CharacterId = leaderId };
+            Assert.All(await reconnectHook.GetSessionAttributesAsync(fresh, leaderId, CancellationToken.None),
+                attribute => Assert.Equal(PyNone.Instance, attribute.Value));
+            now += 60_000;
+            var back = await OpenFleetFrontAsync(leaderId, 59);
+            var oid = await BindFleetAsync(back.Front, back.Open, newFleet, 1);
+            var reconnected = await BoundFleetCallAsync(back.Front, back.Open, oid, 2, "Reconnect");
+            Assert.Equal(PyBool.True, Result(MarshalCodec.Decode(reconnected.Payload)));
+            now += 60_000;
+            await lifecycle.SweepExpiredReconnectsAsync(CancellationToken.None);
+            Assert.Null(await store.MemberForCharacterAsync(memberId));
+            Assert.True(FleetStore.HasBossJob((await store.MemberForCharacterAsync(leaderId))!.Job));
         }
         finally
         {
@@ -118,6 +144,7 @@ public partial class HostServerTests
         var store = new FleetStore(source, schema);
         var leaderId = Random.Shared.NextInt64(8_000_000_000_000, 8_999_999_999_999);
         var targetId = leaderId + 1;
+        var applicantId = leaderId + 2;
         var fleetId = await store.CreateAsync(leaderId);
         var connected = new Dictionary<long, ClientSession>();
         var sessionsOpened = 0;
@@ -130,12 +157,18 @@ public partial class HostServerTests
             Assert.True(await store.InviteAsync(fleetId, leaderId, targetId,
                 FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
             Assert.NotNull(await store.JoinAsync(fleetId, targetId));
+            Assert.True(await store.RequestJoinAsync(fleetId, applicantId));
 
             Start(strictRpc: true,
                 configure: registry => registry.Register(service),
                 sessionOpened: session =>
                 {
-                    var characterId = Interlocked.Increment(ref sessionsOpened) == 1 ? leaderId : targetId;
+                    var characterId = Interlocked.Increment(ref sessionsOpened) switch
+                    {
+                        1 => leaderId,
+                        2 => targetId,
+                        _ => applicantId,
+                    };
                     session.CharacterId = characterId;
                     session.Set("charid", new PyLong(characterId));
                     connected[characterId] = session;
@@ -143,8 +176,11 @@ public partial class HostServerTests
 
             var leader = await OpenFleetFrontAsync(leaderId, 60);
             var target = await OpenFleetFrontAsync(targetId, 61);
+            var applicant = await OpenFleetFrontAsync(applicantId, 62);
             var leaderOid = await BindFleetAsync(leader.Front, leader.Open, fleetId, 1);
-            _ = await BindFleetAsync(target.Front, target.Open, fleetId, 1);
+            var targetOid = await BindFleetAsync(target.Front, target.Open, fleetId, 1);
+            var composition = await BoundFleetCallAsync(target.Front, target.Open, targetOid, 2, "GetFleetComposition");
+            Assert.Equal(2, Assert.IsType<PyList>(Result(MarshalCodec.Decode(composition.Payload))).Items.Count);
 
             var transfer = await BoundFleetCallAsync(leader.Front, leader.Open, leaderOid, 2,
                 "MakeLeader", new PyLong(targetId));
@@ -176,6 +212,23 @@ public partial class HostServerTests
             Assert.Equal(new PyInt(FleetStore.Member), targetChanges[1].Args[9]);
             Assert.Equal(new PyInt(0), targetChanges[1].Args[5]);
             Assert.Equal(new PyInt(FleetStore.CreatorJob), targetChanges[1].Args[10]);
+            var pending = ReadFleetNotification(Assert.IsType<Send>(await target.Front.ReceiveAsync()));
+            Assert.Equal("OnJoinRequestUpdate", pending.Name);
+            Assert.Equal(new PyLong(applicantId), Assert.Single(Assert.IsType<PyDict>(pending.Args[0]).Entries).Key);
+
+            var reject = await BoundFleetCallAsync(target.Front, target.Open, targetOid, 3,
+                "RejectJoinRequest", new PyLong(applicantId));
+            Assert.Equal(PyNone.Instance, Result(MarshalCodec.Decode(reject.Payload)));
+            var rejected = ReadFleetNotification(Assert.IsType<Send>(await applicant.Front.ReceiveAsync()));
+            Assert.Equal("OnFleetJoinRejected", rejected.Name);
+            Assert.Equal(new PyLong(targetId), Assert.Single(rejected.Args));
+
+            var resize = await BoundFleetCallAsync(target.Front, target.Open, targetOid, 4,
+                "SetFleetMaxSize", new PyInt(2));
+            Assert.Equal(PyNone.Instance, Result(MarshalCodec.Decode(resize.Payload)));
+            Assert.Equal(2, await store.MaxMemberCountAsync(fleetId));
+            Assert.False(await store.InviteAsync(fleetId, targetId, applicantId,
+                FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
         }
         finally
         {
@@ -316,6 +369,7 @@ public partial class HostServerTests
                     FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
                 Assert.NotNull(await store.JoinAsync(fleetId, characterId));
             }
+            Assert.True(await store.RequestJoinAsync(fleetId, fleetCommanderId + 1));
 
             await using (var connection = await source.OpenConnectionAsync())
             await using (var changeRoles = connection.CreateCommand())
@@ -378,6 +432,9 @@ public partial class HostServerTests
             Assert.Equal(["OnFleetLeave", "OnFleetMemberChanged"], successorNotifications.Select(item => item.Name));
             Assert.Equal(new PyLong(bossId), successorNotifications[0].Args[0]);
             Assert.Equal(new PyInt(FleetStore.CreatorJob), successorNotifications[1].Args[10]);
+            var pending = ReadFleetNotification(Assert.IsType<Send>(await lowest.Front.ReceiveAsync()));
+            Assert.Equal("OnJoinRequestUpdate", pending.Name);
+            Assert.Equal(new PyLong(fleetCommanderId + 1), Assert.Single(Assert.IsType<PyDict>(pending.Args[0]).Entries).Key);
         }
         finally
         {
@@ -406,10 +463,21 @@ public partial class HostServerTests
         var otherWingId = await store.CreateWingAsync(fleetId, leaderId);
         var otherSquadId = await store.CreateSquadAsync(fleetId, leaderId, otherWingId);
         var connected = new Dictionary<long, ClientSession>();
+        var replayed = new List<long>();
         var sessionsOpened = 0;
         var service = new FleetObjectService(store, () => FixedNowMs,
             sessionForCharacter: characterId => connected.GetValueOrDefault(characterId),
-            memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([0, 0, 0]));
+            memberSkillsForCharacter: (_, _) => Task.FromResult<IReadOnlyList<int>>([0, 0, 0]))
+        {
+            ReplayTravelStateAsync = (session, joinedFleet, roster, _) =>
+            {
+                Assert.Equal(fleetId, joinedFleet);
+                Assert.Equal(joinedFleet, session.GetInt("fleetid"));
+                Assert.Contains(roster, member => member.CharacterId == commanderId);
+                replayed.Add(session.CharacterId!.Value);
+                return Task.CompletedTask;
+            },
+        };
 
         try
         {
@@ -490,6 +558,7 @@ public partial class HostServerTests
             Assert.NotNull(defaultMember);
             Assert.Equal(wing.WingId, defaultMember!.WingId);
             Assert.Equal(squadId, defaultMember.SquadId);
+            Assert.Equal(new[] { inviteeId, secondInviteeId, thirdInviteeId }, replayed);
         }
         finally
         {
@@ -886,6 +955,10 @@ public partial class HostServerTests
             };
             Assert.Equal(["OnFleetMemberChanged", "OnFleetMove"], memberNotifications.Select(item => item.Name));
 
+            var unchanged = await BoundFleetCallAsync(commander.Front, commander.Open, commanderOid, 5,
+                "MoveMember", new PyLong(memberId), new PyLong(wingId), new PyLong(squadId), new PyInt(FleetStore.Member));
+            Assert.Equal(PyBool.False, Result(MarshalCodec.Decode(unchanged.Payload)));
+
             var deleteEmptySquad = await BoundFleetCallAsync(commander.Front, commander.Open, commanderOid, 3,
                 "DeleteSquad", new PyLong(emptySquadId));
             Assert.Equal(PyNone.Instance, Result(MarshalCodec.Decode(deleteEmptySquad.Payload)));
@@ -896,6 +969,103 @@ public partial class HostServerTests
         finally
         {
             if (fleetId > 0) await store.DisbandAsync(fleetId, leaderId);
+            await DropFleetSchemaAsync(source, schema);
+        }
+    }
+
+    [PgFact]
+    public async Task Fleet_members_dropped_on_a_wing_are_assigned_to_its_squad()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(
+            Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = await CreateFleetSchemaAsync(source);
+        var store = new FleetStore(source, schema);
+        const long bossId = 900001;
+        const long memberId = 900002;
+        const long wingCommanderId = 900003;
+        const long inviteeId = 900004;
+        try
+        {
+            var fleetId = await store.CreateAsync(bossId);
+            Assert.True(await store.InviteAsync(fleetId, bossId, memberId,
+                FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member, placementRequested: false));
+            Assert.NotNull(await store.JoinAsync(fleetId, memberId));
+            var wingId = await store.CreateWingAsync(fleetId, bossId);
+            var squadId = await store.CreateSquadAsync(fleetId, bossId, wingId);
+            Assert.True(await store.InviteAsync(fleetId, bossId, wingCommanderId, wingId,
+                FleetStore.NoUnit, FleetStore.WingCommander));
+            Assert.NotNull(await store.JoinAsync(fleetId, wingCommanderId));
+            Assert.True(await store.RenameWingAsync(fleetId, wingCommanderId, wingId, "Scout"));
+            var snapshot = await store.SnapshotAsync(fleetId);
+            Assert.NotNull(snapshot);
+            var otherWing = Assert.Single(snapshot.Wings, wing => wing.WingId != wingId);
+            Assert.False(await store.RenameWingAsync(fleetId, wingCommanderId, otherWing.WingId, "Scout"));
+            Assert.Equal("Scout", Assert.Single(snapshot.Wings, wing => wing.WingId == wingId).Name);
+
+            Assert.True(await store.MoveMemberAsync(fleetId, bossId, memberId, wingId, FleetStore.NoUnit, FleetStore.Member));
+            Assert.Equal(squadId, (await store.MemberForCharacterAsync(memberId))?.SquadId);
+            Assert.Empty(await store.MassMoveMembersAsync(fleetId, bossId, [memberId], wingId, squadId, FleetStore.Member));
+            Assert.True(await store.InviteAsync(fleetId, bossId, inviteeId, wingId, FleetStore.NoUnit, FleetStore.Member));
+            Assert.Equal(squadId, (await store.JoinAsync(fleetId, inviteeId))?.SquadId);
+        }
+        finally
+        {
+            await DropFleetSchemaAsync(source, schema);
+        }
+    }
+
+    [PgFact]
+    public async Task Fleet_advert_search_and_applications_use_standings_and_security_and_hide_details()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(
+            Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = await CreateFleetSchemaAsync(source);
+        var store = new FleetStore(source, schema);
+        var boss = new ClientSession { CharacterId = 900001 };
+        var applicant = new ClientSession { CharacterId = 900002 };
+        boss.Set("solarsystemid2", new PyInt(30000142));
+        boss.Set("corpid", new PyInt(98000001));
+        try
+        {
+            var fleetId = await store.CreateAsync(boss.CharacterId!.Value);
+            var advert = Py.Dict(
+                ("inviteScope", new PyInt(9)),
+                ("public_minStanding", new PyReal(5)),
+                ("public_minSecurity", new PyReal(2)),
+                ("public_allowedEntities", Eve.Services.InventoryWire.Set([new PyLong(applicant.CharacterId!.Value)])),
+                ("membergroups_minStanding", new PyReal(0)),
+                ("membergroups_disallowedEntities", Eve.Services.InventoryWire.Set([new PyLong(applicant.CharacterId.Value)])),
+                ("joinNeedsApproval", PyBool.True),
+                ("hideInfo", PyBool.True));
+            await store.FleetFinderAdvertOperationAsync("AddFleetFinderAdvert", boss.CharacterId.Value, [advert], boss);
+
+            Task<PyValue?> Search() => store.FleetFinderAdvertOperationAsync(
+                "GetAvailableFleetAds", applicant.CharacterId.Value, [], applicant);
+            Eve.Services.IService proxy = new FleetProxyService(store);
+            var apply = new ServiceCall
+            {
+                Method = "ApplyToJoinFleet", Session = applicant, CallId = new PyInt(1),
+                Args = [new PyLong(fleetId), PyBool.False],
+            };
+            applicant.Set("corpid", new PyInt(98000001));
+            applicant.Set("securityStatus", new PyReal(1));
+            Assert.Empty(Assert.IsType<PyDict>(await Search()).Entries);
+            var denied = await Assert.ThrowsAsync<MachoWrappedException>(async () => await proxy.CallAsync(apply));
+            Assert.Equal("FleetNotAllowed", denied.Error.UserErrorMessage);
+
+            applicant.Set("securityStatus", new PyReal(2));
+            Assert.Equal(PyBool.True, await proxy.CallAsync(apply));
+            var row = Assert.IsType<PyDict>(Assert.Single(Assert.IsType<PyDict>(await Search()).Entries).Value);
+            Assert.Contains(row.Entries, field => field.Key == new PyStr("solarSystemID") && field.Value == PyNone.Instance);
+            Assert.Contains(row.Entries, field => field.Key == new PyStr("numMembers") && field.Value == new PyInt(0));
+
+            var own = Assert.IsType<PyDict>(await store.FleetFinderAdvertOperationAsync(
+                "GetMyFleetFinderAdvert", boss.CharacterId.Value, [], boss));
+            Assert.Contains(own.Entries, field => field.Key == new PyStr("solarSystemID") && field.Value == new PyLong(30000142));
+            Assert.Contains(own.Entries, field => field.Key == new PyStr("numMembers") && field.Value == new PyInt(1));
+        }
+        finally
+        {
             await DropFleetSchemaAsync(source, schema);
         }
     }
@@ -1080,6 +1250,7 @@ public partial class HostServerTests
                     max_member_count smallint NOT NULL DEFAULT 256,
                     is_free_move boolean NOT NULL DEFAULT false,
                     advert_active boolean NOT NULL DEFAULT false,
+                    advert_payload jsonb,
                     advert_join_limit integer NOT NULL DEFAULT 256,
                     motd text NOT NULL DEFAULT '',
                     fleet_name text NOT NULL DEFAULT '',
@@ -1139,7 +1310,8 @@ public partial class HostServerTests
                     created_at timestamptz NOT NULL DEFAULT now(),
                     PRIMARY KEY (fleet_id, character_id)
                 );
-                """)
+                """),
+            FleetStore.FleetReconnectMigration
         ]);
         return schema;
     }

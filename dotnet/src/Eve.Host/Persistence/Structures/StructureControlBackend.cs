@@ -62,7 +62,8 @@ public sealed class StructureControlBackend
     public ValueTask BoardStructureAsync(ServiceCall call, long structureId) => ControlAsync(call, structureId, true);
 
     public async Task<ShipOutcome> MoveFittingAsync(ClientSession session, long structureId, long itemId, int? flag,
-        CharacterShips ships, StructureControlReadModel readModel, SolarSystemCatalog systems, CancellationToken token)
+        CharacterShips ships, StructureControlReadModel readModel, SolarSystemCatalog systems, CancellationToken token,
+        StructureFuel? fuel = null)
     {
         await _gate.WaitAsync(token);
         try
@@ -88,7 +89,43 @@ public sealed class StructureControlBackend
                     if (service)
                         await CheckServiceFittingAsync(session, snapshot, type!, flag, systems, cancellation);
                     return snapshot;
+                },
+                lockStructure: async (connection, transaction, cancellation) =>
+                    await _structures.GetAsync(connection, transaction, structureId, true, cancellation)
+                        is { Snapshot.DestroyedMs: 0 },
+                removeServiceFitting: fuel is null ? null : async (connection, transaction, item, cancellation) =>
+                {
+                    await fuel.OfflineModuleAsync(connection, transaction, structureId, item.Id, cancellation);
                 });
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<ShipOutcome> DestroyRigAsync(ClientSession session, long structureId, long rigId,
+        CharacterShips ships, StructureControlReadModel readModel, CancellationToken token)
+    {
+        await _gate.WaitAsync(token);
+        try
+        {
+            if (session.CharacterId is not { } character || session.GetInt("shipid") != structureId
+                || session.GetInt("structureid") != structureId || !_space.IsStructureObserver(session))
+                return new NothingHappened();
+
+            await using var connection = await _source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            if (await _structures.GetAsync(connection, transaction, structureId, true, token) is not { Snapshot.DestroyedMs: 0 }
+                || await ships.LoadAsync(character, token) is not { } personal
+                || await readModel.DogmaAsync(session, personal, token) is not { } snapshot
+                || await _items.LockAndGetAsync(connection, transaction, rigId, token) is not { } rig)
+                return new NothingHappened();
+
+            var outcome = await ships.DestroyFittedRigAsync(connection, transaction, snapshot, rig, token);
+            if (outcome is ShipChanged)
+            {
+                await transaction.CommitAsync(token);
+                await _space.RefreshShipAsync(session, token);
+            }
+            return outcome;
         }
         finally { _gate.Release(); }
     }

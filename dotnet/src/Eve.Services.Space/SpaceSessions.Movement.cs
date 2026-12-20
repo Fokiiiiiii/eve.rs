@@ -95,18 +95,34 @@ public sealed partial class SpaceSessions
     /// the client shows ("You cannot warp there right now."). A ship that is in warp already is told so and nothing else happens. The first movement
     /// the simulation accepts ends the undocking protection, and a warp is one.
     /// </summary>
-    public Task<PyValue> WarpAsync(ClientSession session, long targetId, double range, CancellationToken cancellationToken) =>
-        WarpCommandAsync(session, SimCommands.WarpTo, [targetId, range], $"to {targetId}", cancellationToken);
+    public async Task<PyValue> WarpAsync(ClientSession session, long targetId, double range, CancellationToken cancellationToken)
+    {
+        await TryWarpAsync(session, targetId, range, cancellationToken);
+        return None;
+    }
 
-    internal Task<PyValue> AutopilotWarpAsync(ClientSession session, long targetId, CancellationToken cancellationToken) =>
-        WarpCommandAsync(session, SimCommands.WarpTo, [targetId, 10_000], $"to {targetId}", cancellationToken, targetId);
+    internal async Task<PyValue> AutopilotWarpAsync(ClientSession session, long targetId, CancellationToken cancellationToken)
+    {
+        await WarpCommandAsync(session, SimCommands.WarpTo, [targetId, 10_000], $"to {targetId}", cancellationToken, targetId);
+        return None;
+    }
 
-    public Task<PyValue> WarpToPointAsync(
+    public async Task<PyValue> WarpToPointAsync(
         ClientSession session,
         double x,
         double y,
         double z,
         double range,
+        CancellationToken cancellationToken)
+    {
+        await TryWarpToPointAsync(session, x, y, z, range, cancellationToken);
+        return None;
+    }
+
+    internal Task<bool> TryWarpAsync(ClientSession session, long targetId, double range, CancellationToken cancellationToken) =>
+        WarpCommandAsync(session, SimCommands.WarpTo, [targetId, range], $"to {targetId}", cancellationToken);
+
+    internal Task<bool> TryWarpToPointAsync(ClientSession session, double x, double y, double z, double range,
         CancellationToken cancellationToken) =>
         WarpCommandAsync(session, SimCommands.WarpToPoint, [x, y, z, range], "to coordinates", cancellationToken);
 
@@ -243,7 +259,7 @@ public sealed partial class SpaceSessions
             : null;
     }
 
-    private async Task<PyValue> WarpCommandAsync(
+    private async Task<bool> WarpCommandAsync(
         ClientSession session,
         byte command,
         double[] args,
@@ -254,7 +270,7 @@ public sealed partial class SpaceSessions
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
         {
-            return None;
+            return false;
         }
         if (TournamentRestricted?.Invoke(pilot.CharacterId, TournamentRestriction.Warp) == true)
             throw Notify("Warping is restricted by the tournament referee.");
@@ -307,13 +323,13 @@ public sealed partial class SpaceSessions
                     _log?.Invoke($"accepted warp history for character {pilot.CharacterId} could not be saved: {error.Message}");
                 }
             }
-            return None;
+            return true;
         }
         _log?.Invoke($"warp of session {session.SessionId} {destination} refused: {reply.Reason}");
         if (reply.Reason == "IN_WARP")
         {
             TellShipInWarp(session);
-            return None;
+            return false;
         }
         if (reply.Reason == "WARP_SCRAMBLED")
         {

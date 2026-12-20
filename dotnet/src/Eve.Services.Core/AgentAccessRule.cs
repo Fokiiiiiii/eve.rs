@@ -34,22 +34,21 @@ public static class AgentAccessRule
         agentTypeId == AuraAgentType || (level == 1 && agentTypeId != ResearchAgentType);
 
     /// <summary>
-    /// The client's test, with <paramref name="trainedLevelOf"/> giving a skill's trained level (0 when untrained). The
-    /// client's effective level also counts implants, which eve.rs does not model yet; the bonus is 0.4 per level.
+    /// The client's test, with <paramref name="levelOf"/> giving a skill's effective level. The bonus is 0.4 per level.
     /// </summary>
     public static bool CanUse(
         long level,
         long agentTypeId,
         AgentStandings standings,
         long factionId,
-        Func<int, int> trainedLevelOf)
+        Func<int, int> levelOf)
     {
         if (AllowsWithoutStandings(level, agentTypeId)) return true;
 
         var m = (level - 1) * 2.0 - 1.0;
-        var faction = WithBonus(standings.Faction, factionId, trainedLevelOf);
-        var corporation = WithBonus(standings.Corporation, factionId, trainedLevelOf);
-        var character = WithBonus(standings.Character, factionId, trainedLevelOf);
+        var faction = WithBonus(standings.Faction, factionId, levelOf);
+        var corporation = WithBonus(standings.Corporation, factionId, levelOf);
+        var character = WithBonus(standings.Character, factionId, levelOf);
 
         if (Math.Max(Math.Max(faction, corporation), character) >= m &&
             Math.Min(Math.Min(faction, corporation), character) > -2.0)
@@ -68,19 +67,19 @@ public static class AgentAccessRule
     }
 
 
-    public static double EffectiveStanding(double standing, long factionId, Func<int, int> trainedLevelOf) =>
-        WithBonus(standing, factionId, trainedLevelOf);
+    public static double EffectiveStanding(double standing, long factionId, Func<int, int> levelOf) =>
+        WithBonus(standing, factionId, levelOf);
 
     public static int[] BonusSkills(AgentStandings standings, long factionId) =>
         new[] { BonusSkill(standings.Faction, factionId), BonusSkill(standings.Corporation, factionId),
             BonusSkill(standings.Character, factionId) }.OfType<int>().Distinct().ToArray();
 
     /// <summary>eveCfg.py:130-138: the standing raised by its bonus, as 10 * (1 - (1 - s/10)(1 - b/10)).</summary>
-    private static double WithBonus(double standing, long factionId, Func<int, int> trainedLevelOf)
+    private static double WithBonus(double standing, long factionId, Func<int, int> levelOf)
     {
         var skill = BonusSkill(standing, factionId);
         if (skill is not { } skillId) return standing;
-        var bonus = Math.Max(0, trainedLevelOf(skillId)) * 0.4;
+        var bonus = Math.Max(0, levelOf(skillId)) * 0.4;
         if (bonus <= 0.0) return standing;
         return (1.0 - (1.0 - standing / 10.0) * (1.0 - bonus / 10.0)) * 10.0;
     }

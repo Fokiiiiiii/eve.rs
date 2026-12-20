@@ -4,6 +4,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Ships;
+using Eve.Services.Space.Scanning;
 using Eve.Ships;
 using Eve.Space;
 
@@ -145,6 +146,8 @@ public sealed class SpaceProbes : ISpaceProbes
         {
             throw Notify("You do not have enough loaded scanner probes.");
         }
+        var profiles = await ReadScanProfilesAsync(session, shipId, [state.ProbeTypeId], cancellationToken);
+        var bonuses = profiles.GetValueOrDefault(state.ProbeTypeId)?.Bonuses;
         var committed = await _ships.LaunchProbesAndRecordAsync(character, shipId, system, state, count, MaxActiveProbes, _store,
             (active, ids) =>
             {
@@ -172,7 +175,7 @@ public sealed class SpaceProbes : ISpaceProbes
         {
             PlaceBall(record);
             if (IsCurrentPilot(session, character, shipId, system))
-                session.SendNotification("OnNewProbe", "clientID", ProbeKeyVal(record));
+                session.SendNotification("OnNewProbe", "clientID", ProbeKeyVal(record, bonuses));
         }
     }
 
@@ -280,12 +283,18 @@ public sealed class SpaceProbes : ISpaceProbes
             if (probes.Length == 0 || !IsCurrentPilot(session, character, shipId, system))
                 return;
 
+            var profiles = await ReadScanProfilesAsync(session, shipId, probes.Select(probe => probe.TypeId), cancellationToken);
+            if (!IsCurrentPilot(session, character, shipId, system))
+                return;
+            var rows = new List<PyValue>(probes.Length);
             foreach (var record in probes)
             {
                 PlaceBall(record);
-                session.SendNotification("OnNewProbe", "clientID", ProbeKeyVal(record));
+                var row = ProbeKeyVal(record, profiles.GetValueOrDefault(record.TypeId)?.Bonuses);
+                rows.Add(row);
+                session.SendNotification("OnNewProbe", "clientID", row);
             }
-            session.SendNotification("OnProbesIdle", "clientID", new PyList([.. probes.Select(ProbeKeyVal)]));
+            session.SendNotification("OnProbesIdle", "clientID", new PyList(rows));
         }
         finally
         {
@@ -335,8 +344,23 @@ public sealed class SpaceProbes : ISpaceProbes
         _ => Notify("That scanner probe does not fit in this probe launcher."),
     };
 
-    /// <summary>The probe as the client's <c>util.KeyVal</c> (EVE.js <c>buildProbeKeyVal</c>): its id, type, place, range, state and the scan bonuses (none yet).</summary>
-    internal static PyValue ProbeKeyVal(ScanProbeRecord probe) => Py.KeyVal(
+    internal async Task<Dictionary<int, ProbeScanProfile>> ReadScanProfilesAsync(ClientSession session, long shipId,
+        IEnumerable<int> types, CancellationToken cancellationToken)
+    {
+        var typeIds = types.Distinct().ToArray();
+        await _statics.EnsureTypesAsync(typeIds, cancellationToken);
+        var snapshot = await _space.ScanFittingAsync(session, shipId, cancellationToken);
+        var profiles = new Dictionary<int, ProbeScanProfile>(typeIds.Length);
+        foreach (var typeId in typeIds)
+        {
+            if (_statics.Type(typeId) is { } type)
+                profiles.Add(typeId, ProbeScanProfile.Read(_statics, type, snapshot));
+        }
+        return profiles;
+    }
+
+    /// <summary>The probe as the client's <c>util.KeyVal</c>: its id, type, place, range, state and scan bonuses.</summary>
+    internal static PyValue ProbeKeyVal(ScanProbeRecord probe, ProbeScanBonuses? bonuses) => Py.KeyVal(
         ("probeID", new PyLong(probe.ProbeId)),
         ("typeID", new PyInt(probe.TypeId)),
         ("pos", Reals(probe.Position)),
@@ -344,15 +368,8 @@ public sealed class SpaceProbes : ISpaceProbes
         ("scanRange", new PyReal(probe.ScanRange)),
         ("rangeStep", new PyInt(probe.RangeStep)),
         ("state", new PyInt(probe.State)),
-        ("scanBonuses", ZeroScanBonuses()),
+        ("scanBonuses", (bonuses ?? ProbeScanBonuses.Empty).ToWire()),
         ("expiry", new PyLong(Py.FileTimeFromUnixMs(probe.ExpiresAtMs))));
 
     private static PyValue Reals(IEnumerable<double> values) => new PyList([.. values.Select(v => (PyValue)new PyReal(v))]);
-
-    /// <summary>The probe's scan bonuses (EVE.js <c>buildScanBonusesDict</c>): strength, deviation and duration, each by modules, ship, skills, implants, boosters.</summary>
-    private static PyValue ZeroScanBonuses()
-    {
-        PyValue Origins() => new PyDict([.. new[] { "modules", "ship", "skills", "implants", "boosters" }.Select(o => new KeyValuePair<PyValue, PyValue>(new PyStr(o), new PyReal(0)))]);
-        return new PyDict([.. new[] { "strength", "deviation", "duration" }.Select(b => new KeyValuePair<PyValue, PyValue>(new PyStr(b), Origins()))]);
-    }
 }

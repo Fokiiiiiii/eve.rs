@@ -209,6 +209,54 @@ public sealed class FactionActivityRpcServicesTests
             await service.CallAsync(Call(service, "GetMyDirectEnlistmentCooldownTimestamp", session)));
     }
 
+    [Theory]
+    [InlineData(500010)]
+    [InlineData(500011)]
+    public async Task Pirate_direct_enlistment_honors_a_pending_corporation_application(long factionId)
+    {
+        long? pending = 500003;
+        var service = new FwCharacterEnlistmentMgrService(new(
+            ReadStandingAsync: (_, _, _) => ValueTask.FromResult(0d),
+            ReadPendingCorporationFactionIdAsync: (_, _) => ValueTask.FromResult(pending)));
+        var session = new ClientSession();
+        session.Set("charid", new PyInt(42));
+        session.Set("corpid", new PyInt(99));
+
+        Assert.Equal(new PyList([PyNone.Instance, PyNone.Instance, new PyInt(500003)]),
+            await service.CallAsync(Call(service, "GetMyEnlistment", session)));
+        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            service.CallAsync(Call(service, "CreateMyDirectEnlistment", session, new PyInt(factionId))).AsTask());
+        Assert.Null(session.GetInt("warfactionid"));
+
+        pending = null;
+        Assert.Same(PyNone.Instance,
+            await service.CallAsync(Call(service, "CreateMyDirectEnlistment", session, new PyInt(factionId))));
+        Assert.Equal(new PyList([new PyInt(factionId), new PyInt(factionId), PyNone.Instance]),
+            await service.CallAsync(Call(service, "GetMyEnlistment", session)));
+    }
+
+    [Fact]
+    public async Task The_victory_point_list_shares_a_cache_until_invalidation()
+    {
+        var cache = new FwRpcResultCache(() => 1_700_000_000_000);
+        var reads = 0;
+        var service = new FwVictoryPointMgrService(new(_ =>
+        {
+            reads++;
+            return ValueTask.FromResult<IReadOnlyDictionary<long, FwVictoryPointState>>(
+                new Dictionary<long, FwVictoryPointState> { [1] = new(reads) });
+        }), cache);
+        var session = new ClientSession();
+        var call = Call(service, "GetAllVictoryPointStates", session);
+        var first = Assert.IsType<PyObject>(await service.CallAsync(call));
+        Assert.Equal(new PyStr(ObjectCaching.ResultClass), first.Name);
+        Assert.Same(first, await service.CallAsync(Call(service, "GetAllVictoryPointStates", new ClientSession())));
+        Assert.Equal(1, reads);
+        cache.Invalidate();
+        Assert.NotEqual(first, await service.CallAsync(call));
+        Assert.Equal(2, reads);
+    }
+
     [Fact]
     public async Task Direct_enlistment_refuses_an_active_persisted_cooldown_and_allows_its_expiry()
     {
@@ -252,7 +300,7 @@ public sealed class FactionActivityRpcServicesTests
     }
 
     [Fact]
-    public async Task Direct_enlistment_requires_an_occupier_faction_and_zero_unmodified_standing()
+    public async Task Direct_enlistment_requires_a_warfare_faction_and_minimum_unmodified_standing()
     {
         var saves = 0;
         var service = new FwCharacterEnlistmentMgrService(new FwCharacterEnlistmentRpcCallbacks(

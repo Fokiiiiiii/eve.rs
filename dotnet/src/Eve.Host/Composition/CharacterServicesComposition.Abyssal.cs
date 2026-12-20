@@ -7,6 +7,7 @@ using Eve.Services;
 using Eve.Services.Space;
 using Eve.Ships;
 using Eve.Space;
+using Npgsql;
 
 namespace Eve.Host;
 
@@ -82,6 +83,7 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions);
         abyssalNotifications = new AbyssalNotificationAdapter(characterSessions);
         spaceSessions.FindAbyssalReconnectAsync = FindAbyssalReconnectAsync;
+        spaceSessions.ResumePendingAbyssalEntryAsync = ResumePendingAbyssalEntryAsync;
         spaceSessions.AbyssalParticipantDisconnectedAsync = PersistAbyssalDisconnectAsync;
         spaceSessions.AbyssalNpcDestroyedAsync = PersistAbyssalNpcDestructionAsync;
         spaceSessions.AbyssalParticipantDestroyedAsync = PersistAbyssalDeathRequestAsync;
@@ -389,13 +391,13 @@ internal sealed partial class CharacterServicesComposition
         throw new InvalidOperationException($"Abyssal location {notification.LocationId} for ship {shipId} is not materialized: {pose.Error}");
 
     var environment = abyssalCatalog.GetEnvironmentRoom(notification.EnvironmentProfileId);
-    var (dungeonId, roomId) = AbyssalDungeonProjection.RoomIds(notification.LocationId, environment);
-    if (!abyssalNotifications.SendEnteringDungeonRoom(
+    var dungeon = AbyssalDungeonProjection.RoomIds(notification.LocationId, environment);
+    if ((dungeon is { } ids && !abyssalNotifications.SendEnteringDungeonRoom(
             notification.RecipientCharacterId,
-            dungeonId,
-            roomId,
+            ids.DungeonId,
+            ids.RoomId,
             pose.Position,
-            notification.ContentId) ||
+            notification.ContentId)) ||
         !abyssalNotifications.SendLocationEntered(notification, notification.DifficultyTier))
     {
         throw new InvalidOperationException($"The Abyssal location notification could not be delivered to character {notification.RecipientCharacterId}.");
@@ -488,7 +490,7 @@ internal sealed partial class CharacterServicesComposition
             ?? throw new InvalidDataException(
                 $"Abyssal run {binding.Run.InstanceId} has no plan for room {binding.Participant.CurrentRoomIndex}.");
         var environment = abyssalCatalog.GetEnvironmentRoom(room.EnvironmentProfileId);
-        var (dungeonId, roomId) = AbyssalDungeonProjection.RoomIds(room.LocationId, environment);
+        var dungeon = AbyssalDungeonProjection.RoomIds(room.LocationId, environment);
         var position = await space.PositionOfAsync(session, shipId.Value, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Abyssal ship {shipId.Value} has no simulation position after ClientIsReady.");
 
@@ -517,9 +519,9 @@ internal sealed partial class CharacterServicesComposition
             string.Equals(previousDeadline.Value, readyDeadlineIdentity, StringComparison.Ordinal);
         var forceDeadlineResend = !participantWasDisconnected && !sameReadyDeadlineWasSent;
 
-        if (!abyssalNotifications.SendEnteringDungeonRoom(
-                characterId, dungeonId, roomId, [position.X, position.Y, position.Z],
-                data.ContentId, forceResend: true) ||
+        if ((dungeon is { } ids && !abyssalNotifications.SendEnteringDungeonRoom(
+                characterId, ids.DungeonId, ids.RoomId, [position.X, position.Y, position.Z],
+                data.ContentId, forceResend: true)) ||
             !abyssalNotifications.SendLocationEntered(
                 new AbyssalLocationEnteredEvent(
                     binding.Run.InstanceId,
@@ -579,8 +581,9 @@ internal sealed partial class CharacterServicesComposition
         if (characterId <= 0 || shipId is not > 0 || filamentItemId <= 0)
             throw AbyssalErrorAdapter.ClientError(7);
 
-        var fleetMember = await fleetStore.MemberForCharacterAsync(characterId, cancellationToken).ConfigureAwait(false);
-        if (await abyssalRunAdmission.FindCommittedAsync(characterId, filamentItemId, mode, fleetMember?.FleetId, cancellationToken)
+        var fleetId = mode == AbyssalGameMode.SoloCruiser ? null :
+            (await fleetStore.MemberForCharacterAsync(characterId, cancellationToken).ConfigureAwait(false))?.FleetId;
+        if (await abyssalRunAdmission.FindCommittedAsync(characterId, filamentItemId, mode, fleetId, cancellationToken)
             .ConfigureAwait(false) is { } committed)
         {
             if (committed.Run.Data.RunStartedAtMs is null)
@@ -629,7 +632,7 @@ internal sealed partial class CharacterServicesComposition
             shipId.Value,
             filamentItemId,
             mode,
-            fleetMember?.FleetId,
+            fleetId,
             character.SolarSystemId,
             new AbyssalPosition(pose.Position[0], pose.Position[1], pose.Position[2]),
             new AbyssalPosition(pose.Direction[0], pose.Direction[1], pose.Direction[2]));
@@ -810,30 +813,30 @@ internal sealed partial class CharacterServicesComposition
         var destination = new SimSceneKey(transition.SpaceLocationId, transition.InstanceId, transition.ToLocationId);
         var sourceRoom = abyssalCatalog.GetEnvironmentRoom(transition.FromEnvironmentProfileId);
         var destinationRoom = abyssalCatalog.GetEnvironmentRoom(transition.ToEnvironmentProfileId);
-        var (sourceDungeonId, _) = AbyssalDungeonProjection.RoomIds(transition.FromLocationId, sourceRoom);
-        var (destinationDungeonId, destinationRoomId) =
-            AbyssalDungeonProjection.RoomIds(transition.ToLocationId, destinationRoom);
+        var sourceDungeon = AbyssalDungeonProjection.RoomIds(transition.FromLocationId, sourceRoom);
+        var destinationDungeon = AbyssalDungeonProjection.RoomIds(transition.ToLocationId, destinationRoom);
+        var entryPosition = await abyssalRoomSpawnReservation.ResolvePrivateSceneOriginAsync(
+            runBinding.Run.Data, cancellationToken).ConfigureAwait(false);
+        double[] position = [entryPosition.X, entryPosition.Y, entryPosition.Z];
 
         foreach (var recipient in transition.Recipients)
         {
             if (recipient.Status is not (AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected))
                 continue;
-            if (characterSessions.Of(recipient.CharacterId) is not { } session)
+            if (characterSessions.Of(recipient.CharacterId) is null)
                 continue;
 
-            var position = await space.PositionOfAsync(session, recipient.ShipId, cancellationToken).ConfigureAwait(false)
-                ?? throw new InvalidOperationException($"Abyssal ship {recipient.ShipId} has no source pose before gate transfer.");
-            if (!abyssalNotifications.SendExitingDungeon(
+            if ((sourceDungeon is { } from && !abyssalNotifications.SendExitingDungeon(
                     recipient.CharacterId,
-                    sourceDungeonId,
+                    from.DungeonId,
                     transition.ContentId,
-                    transition.FromLocationId) ||
-                !abyssalNotifications.SendEnteringDungeonRoom(
+                    transition.FromLocationId)) ||
+                (destinationDungeon is { } to && !abyssalNotifications.SendEnteringDungeonRoom(
                     recipient.CharacterId,
-                    destinationDungeonId,
-                    destinationRoomId,
-                    [position.X, position.Y, position.Z],
-                    transition.ContentId))
+                    to.DungeonId,
+                    to.RoomId,
+                    position,
+                    transition.ContentId)))
             {
                 throw new InvalidOperationException($"Abyssal gate {transition.GateMarkerId} client handoff could not be sent to character {recipient.CharacterId}.");
             }
@@ -849,8 +852,10 @@ internal sealed partial class CharacterServicesComposition
             if (destinationPose.Found)
                 continue;
 
+            var direction = runBinding.Run.Data.Participants.Single(p => p.CharacterId == recipient.CharacterId).Origin.ShipDirection;
             var error = await space.MoveAbyssalParticipantAsync(
-                transition.ContentId, recipient.ShipId, source, destination, cancellationToken).ConfigureAwait(false);
+                transition.ContentId, recipient.ShipId, source, destination, position,
+                [direction.X, direction.Y, direction.Z], cancellationToken).ConfigureAwait(false);
             if (error is not null)
             {
                 destinationPose = await space.GetAbyssalParticipantPoseAsync(
@@ -888,6 +893,43 @@ internal sealed partial class CharacterServicesComposition
             binding.Run.InstanceId,
             binding.Participant.CurrentRoomIndex);
         return new AbyssalReconnectBinding(binding.Run.Data.ContentId, scene);
+    }
+
+    private async Task ResumePendingAbyssalEntryAsync(
+        ClientSession session, ShipSnapshot snapshot, AbyssalReconnectBinding reconnect, CancellationToken cancellationToken)
+    {
+        var characterId = snapshot.Character.Id;
+        await using var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var instance = await foundations.Content.GetForUpdateAsync(
+            connection, transaction, reconnect.Scene.InstanceId, cancellationToken).ConfigureAwait(false);
+        var data = instance?.Data<AbyssalRunData>();
+        var participant = data?.Participants.SingleOrDefault(p => p.CharacterId == characterId);
+        if (instance is not { State: "active", Kind: AbyssalContentRuntime.Kind } ||
+            data is null || data.ContentId != reconnect.ContentId || data.ExitMode != AbyssalExitMode.None ||
+            data.SpaceLocationId != reconnect.Scene.LocationId || data.CurrentRoomIndex != reconnect.Scene.RoomIndex ||
+            data.RunExpiresAtMs is not { } deadline || deadline <= foundations.Scheduler.Now ||
+            participant is null || participant.ShipId != snapshot.Ship.Id ||
+            participant.CurrentRoomIndex != reconnect.Scene.RoomIndex ||
+            participant.Status is not (AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected))
+            throw new InvalidOperationException("The pending Abyssal entry is no longer active.");
+
+        var character = await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken).ConfigureAwait(false);
+        var ship = await items.LockAndGetAsync(connection, transaction, participant.ShipId, cancellationToken).ConfigureAwait(false);
+        if (character?.ShipId != participant.ShipId || character.SolarSystemId != participant.Origin.SolarSystemId ||
+            ship is null || ship.OwnerId != characterId || ship.LocationId != participant.Origin.SolarSystemId ||
+            ship.Flag != CharacterShips.InSpaceFlag || !ship.Singleton || ship.Quantity != 1)
+            throw new InvalidOperationException("The pending Abyssal entry has no matching origin ship.");
+
+        var run = new AbyssalRunState(instance.Id, instance.State, instance.ExpiresMs, data);
+        await PrepareAndMaterializeAbyssalRoomAsync(
+            connection, transaction, run, reconnect.Scene.RoomIndex, cancellationToken).ConfigureAwait(false);
+        var position = await abyssalRoomSpawnReservation.ResolvePrivateSceneOriginAsync(data, cancellationToken).ConfigureAwait(false);
+        var space = spaceSessions ?? throw new InvalidOperationException("Abyssal entry requires SpaceSessions.");
+        await space.RestorePendingAbyssalEntryAsync(session, snapshot, reconnect, participant.Origin, position, cancellationToken).ConfigureAwait(false);
+        await PersistAbyssalCharacterLocationAsync(
+            connection, transaction, characterId, data.SpaceLocationId, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask PersistAbyssalDisconnectAsync(
@@ -940,9 +982,12 @@ internal sealed partial class CharacterServicesComposition
             notice.InstanceId,
             notice.CharacterId,
             notice.ShipId,
-             "ship-destroyed",
-             notice.Destroyed.WreckKind?.TypeId,
-             notice.Destroyed.OccurredAtFiletime),
+            "ship-destroyed",
+            notice.Destroyed.WreckKind?.TypeId,
+            notice.Destroyed.OccurredAtFiletime)
+        {
+            CombatLoss = JsonSerializer.SerializeToElement(notice.CombatLoss, TracePoseJson),
+        },
         cancellationToken).ConfigureAwait(false);
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     foundations.Events.Wake();
@@ -963,10 +1008,13 @@ internal sealed partial class CharacterServicesComposition
         participant.DeathSettlementKey != death.SettlementKey)
         throw new InvalidDataException("The death settlement does not match its persisted request.");
     if (participant.DeathSettlementReceiptAtMs is not null) return;
+    var combat = participant.DeathSettlementCombatLoss?.Deserialize<AbyssalCombatLoss>(TracePoseJson);
     var outcome = await abyssalDeathSettlement.SettleAsync(
         death,
         death.WreckTypeId,
-        cancellationToken).ConfigureAwait(false);
+        cancellationToken,
+        combat is null ? null : (connection, transaction, lost, token) =>
+            RecordAbyssalCombatLossAsync(connection, transaction, death, lost, combat, token)).ConfigureAwait(false);
     var space = spaceSessions
         ?? throw new InvalidOperationException("Abyssal death settlement requires initialized SpaceSessions.");
 
@@ -1036,6 +1084,26 @@ internal sealed partial class CharacterServicesComposition
             death.ShipId,
             death.SettlementKey),
         cancellationToken).ConfigureAwait(false);
+}
+
+private async Task RecordAbyssalCombatLossAsync(
+    NpgsqlConnection connection, NpgsqlTransaction transaction,
+    AbyssalParticipantDeathSettlementRequestedEvent death, ShipDeath lost, AbyssalCombatLoss combat, CancellationToken token)
+{
+    var loss = new ShipLoss(lost.Character.Id, lost.Ship.Id, lost.Ship.TypeId, combat.Cause,
+        death.SpaceLocationId, combat.KillerCharacterId,
+        lost.Changes.Select(change => new ShipLossItem(change.Item.TypeId, change.Item.Quantity)).ToArray())
+    {
+        OccurredAtFiletime = death.LossFiletime is > 0 ? death.LossFiletime.Value : Py.FileTimeFromUnixMs(combat.OccurredAtMs),
+    };
+    await InsuranceSettlementJob.ScheduleAsync(foundations.Scheduler, connection, transaction, loss, combat.OccurredAtMs, token)
+        .ConfigureAwait(false);
+    await foundations.Events.PublishOnceInTransactionAsync(connection, transaction, ShipKillmailEvent.Topic,
+        new ShipKillmailEvent(lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0,
+            lost.Character.FactionId ?? 0, lost.Ship.Id, lost.Ship.TypeId, death.SpaceLocationId, combat.OccurredAtMs,
+            combat.DamageTaken, combat.KillerShipId, combat.Attackers, lost.KillmailItems,
+            VictimWarFactionId: combat.VictimWarFactionId, BountySharers: combat.BountySharers),
+        $"ship:{lost.Ship.Id}", token).ConfigureAwait(false);
 }
 
 }

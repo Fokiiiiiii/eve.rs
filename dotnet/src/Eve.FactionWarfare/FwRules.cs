@@ -8,17 +8,14 @@ public enum ContestState
 }
 
 /// <summary>
-/// The formulas of factional warfare as the V24.01 client computes them (<c>facwarCommon.py</c>, <c>appConst.py</c> 1052-1059), with the
+/// Factional warfare rules shared by gameplay and client-facing projections.
 /// </summary>
 public static class FwRules
 {
-    /// <summary>The system LP pool at which each upgrade level is reached (<c>facwarSolarSystemUpgradeThresholds</c>).</summary>
-    public static IReadOnlyList<long> UpgradeThresholds { get; } = [4, 379, 380, 381, 382, 383, 384];
-
     public const int MaxUpgradeLevel = 5;
 
     /// <summary>The LP pool that caps the upgrade (<c>facwarSolarSystemMaxLPPool</c>).</summary>
-    public static long MaxLpPool => UpgradeThresholds[^1];
+    public const long MaxLpPool = 300_000;
 
     /// <summary>The minimum LP that can be donated to a system at once (<c>facwarMinLPDonation</c>).</summary>
     public const long MinLpDonation = 10;
@@ -27,26 +24,22 @@ public static class FwRules
     public const double MinStandingToEnlist = -0.0001;
 
     public const long VulnerabilityPoints = 75_000;
+    public const long MaxAttackerPoints = VulnerabilityPoints + 500;
 
     public static readonly TimeSpan EnlistmentCooldown = TimeSpan.FromDays(1);
 
     /// <summary>
-    /// The upgrade level of a system from its LP pool (the client's <c>GetLPUpgradeLevel</c>). A pool at or above the cap is level 5. The client
-    /// returns -1 for a pool of 1 to 3, which would raise broker fees; the project clamps it to 0 (DEVIATIONS "Factional warfare").
+    /// The upgrade level of a system from its LP pool (the V24.02 client's <c>GetLPUpgradeLevel</c>).
     /// </summary>
-    public static int UpgradeLevel(long lpPool)
+    public static int UpgradeLevel(long lpPool) => lpPool switch
     {
-        if (lpPool <= 0)
-            return 0;
-        if (lpPool >= MaxLpPool)
-            return MaxUpgradeLevel;
-        for (var i = 0; i < UpgradeThresholds.Count; i++)
-        {
-            if (lpPool < UpgradeThresholds[i])
-                return Math.Max(0, i - 1);
-        }
-        return MaxUpgradeLevel;
-    }
+        >= 200_000 => MaxUpgradeLevel,
+        >= 140_000 => 4,
+        >= 90_000 => 3,
+        >= 60_000 => 2,
+        >= 40_000 => 1,
+        _ => 0,
+    };
 
     /// <summary>
     /// The upgrade level a faction's pilot sees in a system (the client's <c>GetSolarSystemUpgradeLevel</c> with a faction): a system held by an

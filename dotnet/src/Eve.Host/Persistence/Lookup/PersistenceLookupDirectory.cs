@@ -57,7 +57,8 @@ public sealed class PersistenceLookupDirectory(
             factionId,
             corporation.IsNpc,
             AllowWar: JsonNullableTruthy(corporation.Settings, "allowWar"),
-            WarPermit: corporation.IsNpc ? 0 : null);
+            WarPermit: corporation.IsNpc ? 0 : null,
+            AllianceId: corporation.AllianceId);
 
     public async ValueTask<IReadOnlyList<Eve.Services.Core.LookupAlliance>> AlliancesAsync(CancellationToken cancellationToken)
     {

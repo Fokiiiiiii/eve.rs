@@ -115,12 +115,20 @@ public sealed class UndockContrabandTests
 
         // the standing toward the faction falls by the SDE standingLoss (0.02): 10 x -0.02 from a neutral standing
         Assert.Equal(-0.2, await rig.Relations.ValueAsync("standing", FactionA, CharacterId));
+        var notice = Assert.Single(rig.StandingNotices);
+        Assert.Equal(((long)FactionA, CharacterId, -0.2), (notice.Subject, notice.Object, notice.NewValue!.Value));
+        var history = Assert.Single(await rig.Relations.HistoryAsync("standing", FactionA, CharacterId));
+        using var reason = System.Text.Json.JsonDocument.Parse(history.Reason!);
+        Assert.Equal(126, reason.RootElement.GetProperty("eventTypeID").GetInt32());
+        Assert.Equal(FactionA, reason.RootElement.GetProperty("int_1").GetInt32());
+        Assert.Equal(SystemAHigh, reason.RootElement.GetProperty("int_2").GetInt32());
         // the fine is journaled with the client's ref type (contraband fine, 51) against the faction
         Assert.Equal((51, (long)FactionA, -20m), await rig.JournalFineAsync());
         Assert.Empty(await rig.Scheduler.ListAsync(UndockContraband.SettleJobKind));
 
         // the same contraband is not fined twice
         Assert.Null(await rig.Inspector.ApplyAsync(CharacterId, rig.ShipId, SystemAHigh));
+        Assert.Single(rig.StandingNotices);
         Assert.Equal(980m, await rig.Balance());
         Assert.Equal(-0.2, await rig.Relations.ValueAsync("standing", FactionA, CharacterId));
     }
@@ -136,6 +144,7 @@ public sealed class UndockContrabandTests
         Assert.NotNull(operation);
         Assert.Equal(1000m, await rig.Balance());
         Assert.Single(await rig.Scheduler.ListAsync(UndockContraband.SettleJobKind));
+        Assert.Empty(rig.StandingNotices);
 
         // a new process loads the same schemas: the runner finds the waiting job and settles it
         await using var restarted = await rig.Restart();
@@ -145,6 +154,7 @@ public sealed class UndockContrabandTests
         Assert.Equal(0, await restarted.Scheduler.RunDueAsync());
         Assert.Equal(990m, await restarted.Balance());
         Assert.Equal(-0.2, await restarted.Relations.ValueAsync("standing", FactionA, CharacterId));
+        Assert.Equal(-0.2, Assert.Single(restarted.StandingNotices).NewValue);
     }
 
     [PgFact]
@@ -214,6 +224,7 @@ public sealed class UndockContrabandTests
         public Eve.Wallet.WalletTransactions Wallets { get; private set; } = null!;
         public long Clock { get; set; } = Epoch;
         public long[] Cargo { get; private set; } = [];
+        public List<RelationChange> StandingNotices { get; } = [];
         private bool _owns = true;
 
         public static async Task<PenaltyRig> CreateAsync(PenaltyOptions options)
@@ -275,7 +286,7 @@ public sealed class UndockContrabandTests
             Relations = new RelationStore(Source, Scheduler, bus, _relationsSchema);
             var chance = _options.SmugglingChance;
             Inspector = await UndockContraband.LoadAsync(new SdeReader(Source, _sdeSchema), Items, systems, Source, Wallets, Scheduler, Relations,
-                (_, _) => Task.FromResult(chance), () => Clock, _contrabandSchema);
+                (_, _) => Task.FromResult(chance), () => Clock, _contrabandSchema, standingCommitted: StandingNotices.Add);
         }
 
         public async Task<long[]> CreateCargoAsync(params NewItem[] newItems)

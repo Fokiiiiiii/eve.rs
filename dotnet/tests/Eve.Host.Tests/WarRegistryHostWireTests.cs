@@ -123,6 +123,17 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
             host = await HostComposition.BuildAsync(Settings(), () => NowMs);
             Assert.NotNull(host.Registry.Lookup("warRegistry"));
             var warId = await SeedWarAsync(source, Schema("EVE_RELATIONS_SCHEMA"), Declarer, Defender);
+            await using (var bill = source.CreateCommand($"""
+                WITH invoice AS (
+                    INSERT INTO {Schema("EVE_CORPORATIONS_SCHEMA")}.corporation_bills
+                        (bill_type_id,amount_isk,debtor_id,creditor_id,due_filetime,war_id,operation_key,request_fingerprint)
+                    VALUES (4,100,{Declarer},1000125,{Py.FileTimeFromUnixMs(NowMs + 86_400_000)},{warId},'war-bill','test')
+                    RETURNING bill_id
+                )
+                UPDATE {Schema("EVE_RELATIONS_SCHEMA")}.relations SET attrs=attrs || jsonb_build_object('billID',invoice.bill_id)
+                FROM invoice WHERE id={warId}
+                """))
+                await bill.ExecuteNonQueryAsync();
 
             var declarerSink = new Sink();
             var defenderSink = new Sink();
@@ -158,6 +169,9 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
             var warChangedIndex = defenderSink.Sent.FindIndex(packet =>
                 MachoPacket.Decode(packet) is { Type: MachoMessage.Notification, Dest.BroadcastId: "OnWarChanged" });
             Assert.True(responseIndex >= 0 && warChangedIndex > responseIndex, "OnWarChanged must be sent after the RPC response");
+            var warChange = Assert.Single(Notices(allySink), notice => notice.Name == "OnWarChanged");
+            var changedOwners = Assert.IsType<PyList>(PyValue.PythonSetItems(warChange.Args.Items[1]));
+            Assert.Equal(new[] { Declarer, Defender, Ally }, changedOwners.Items.Select(Integer).Order());
             Assert.Contains(127, Notices(defenderSink).Where(notice => notice.Name == "OnNotificationReceived").Select(NotificationType));
             Assert.Contains(99, Notices(defenderSink).Where(notice => notice.Name == "OnNotificationReceived").Select(NotificationType));
 
@@ -169,10 +183,14 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
             var walletsAfter = new WalletTransactions(source, walletSchema);
             Assert.Equal(15_000m, await walletsAfter.AccountBalanceAsync(new WalletAccount(Defender, 1001)));
             Assert.Equal(5_000m, await walletsAfter.AccountBalanceAsync(new WalletAccount(Ally)));
-            await using var allyRelation = source.CreateCommand($"SELECT count(*) FROM {Schema("EVE_RELATIONS_SCHEMA")}.relations WHERE kind='war.ally' AND subject=$1 AND object=$2");
+            Assert.Contains(await walletsAfter.JournalForAccountAsync(Defender, 1001),
+                entry => entry.Amount == -5_000m && entry.RefTypeId == 114);
+            Assert.Contains(await walletsAfter.JournalAsync(Ally),
+                entry => entry.Amount == 5_000m && entry.RefTypeId == 114);
+            await using var allyRelation = source.CreateCommand($"SELECT attrs->>'side' FROM {Schema("EVE_RELATIONS_SCHEMA")}.relations WHERE kind='war.ally' AND subject=$1 AND object=$2");
             allyRelation.Parameters.Add(new NpgsqlParameter { Value = Ally });
             allyRelation.Parameters.Add(new NpgsqlParameter { Value = warId });
-            Assert.Equal(1L, (long)(await allyRelation.ExecuteScalarAsync())!);
+            Assert.Equal("defender", await allyRelation.ExecuteScalarAsync());
 
             Assert.True(await dispatcher.DispatchAsync(BoundCall(++callId, defenderCharacter, Defender,
                 "CreateSurrenderNegotiation", new PyLong(warId), new PyReal(0), new PyStr("Surrender terms")), defenderSession));
@@ -181,6 +199,11 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
             Assert.Equal(new PyInt(2), Field(surrender, "warNegotiationTypeID"));
             Assert.True(await dispatcher.DispatchAsync(BoundCall(++callId, declarerCharacter, Declarer,
                 "AcceptSurrender", Field(surrender, "warNegotiationID")), declarerSession));
+            await using (var bill = source.CreateCommand($"""
+                SELECT count(*) FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.corporation_bills
+                WHERE NOT paid AND processing_status='inactive'
+                """))
+                Assert.Equal(1L, (long)(await bill.ExecuteScalarAsync())!);
 
             Assert.True(await dispatcher.DispatchAsync(DirectCall(++callId, defenderCharacter,
                 "peaceTreatyMgr", "GetPeaceTreatiesForSession"), defenderSession));
@@ -192,7 +215,7 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
             Assert.Equal(Declarer, Integer(outgoingTreaty.Values[0]));
             Assert.Equal(new PyInt(4), outgoingTreaty.Values[2]);
             Assert.Equal(warId, Integer(outgoingTreaty.Values[3]));
-            Assert.Equal(Defender, Integer(incomingTreaty.Values[0]));
+            Assert.Equal(Declarer, Integer(incomingTreaty.Values[0]));
             Assert.Equal(new PyInt(4), incomingTreaty.Values[2]);
 
             await host.ShutdownAsync();

@@ -124,6 +124,7 @@ internal static class HostComposition
         WalletAnnouncer? raffleWalletAnnouncer = null;
         Eve.Host.Xmpp.XmppMotdStore? xmppMotdStore = null;
         Eve.Host.Xmpp.XmppPlayerChannelStore? xmppPlayerChannelStore = null;
+        var localChatRooms = new LocalChatRooms();
         Eve.Host.ProjectDiscovery.ScientificReplayComposition? scientificReplay = null;
         HttpClient? discoveryHttp = null;
         Eve.Market.IndustryCostIndexCache? industryCostIndexCache = null;
@@ -247,7 +248,7 @@ internal static class HostComposition
                 space.EmanationLockChanged += (character, gateLock, activated) =>
                     PublicGateway.StargateLockGateway.Publish(notices, character, gateLock, activated);
             var warfare = factionWarfare ?? throw new InvalidOperationException("The public gateway needs the faction warfare service.");
-            gateway[PublicGateway.FactionActivityGateway.RequestType] = PublicGateway.FactionActivityGateway.ReadScores(warfare.ReadSystemAsync);
+            gateway[PublicGateway.FactionActivityGateway.RequestType] = PublicGateway.FactionActivityGateway.ReadScores(warfare.ReadTerrainScoresAsync);
             foreach (var (name, handler) in (sovHubGateway ?? throw new InvalidOperationException("The public gateway needs the sovereignty hub service.")).Handlers())
                 gateway[name] = handler;
             await Eve.Host.Persistence.PersistenceTournamentStore.MigrateAsync(source);
@@ -381,7 +382,14 @@ internal static class HostComposition
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.TitleGateway.Handlers(titleStore, titles, notices))
                 gateway[name] = handler;
-            static string MutePath(string room, long id) => $"/channels/{room}/mutedCharacters/{id}";
+            static string MutePath(string room, long id)
+            {
+                // Keep existing moderation records when a system's chat room gains the Triglavian prefix.
+                if (room.StartsWith("triglavian_", StringComparison.Ordinal))
+                    room = "local_" + room["triglavian_".Length..];
+                return $"/channels/{room}/mutedCharacters/{id}";
+            }
+            localChatRooms = LocalChatRooms.FromSde(await sde.ReadAsync("mapSolarSystems"));
             var localChat = new PublicGateway.LocalChatGateway(connected, notices, clock,
                 (room, id) => chatState.Read("chatState", MutePath(room, id) + "/untilMs").Data?.GetValue<long>(),
                 async (room, id, actor, until, reason, token) =>
@@ -394,7 +402,7 @@ internal static class HostComposition
                     var write = chatState.Write("chatState", MutePath(room, id), row);
                     if (!write.Success) throw new InvalidOperationException(write.ErrorMsg);
                     await chatState.FlushTableAndWaitAsync("chatState", token);
-                });
+                }, localChatRooms, foundations.LocalTimers);
             foreach (var (name, handler) in localChat.Handlers())
                 gateway[name] = handler;
             gateway["eve_public.plex.vault.api.BalanceRequest"] = PublicGateway.ClientReadGateway.PlexBalance(async (account, token) =>
@@ -678,7 +686,9 @@ internal static class HostComposition
             readRoomBlocks: mailCache is { } chatCache
                 ? (ids, cancellationToken) => PersistenceCharMgrReadModel.ReadChatBlocksAsync(chatCache, ids, cancellationToken)
                 : null,
-            localTimers: foundations?.LocalTimers);
+            localTimers: foundations?.LocalTimers, localChatRooms: localChatRooms, nowMs: clock);
+        if (characterServices.OfType<Eve.Services.Space.FleetObjectService>().FirstOrDefault() is { } fleetObject)
+            fleetObject.FleetChatReady = xmppHub.MarkFleetChatReady;
         registry.Register(new Eve.Host.Xmpp.XmppChatMgrService(xmppHub));
         if (xmppSettings.Enabled)
         {
@@ -747,7 +757,7 @@ internal static class HostComposition
 
                     if (characterEntryHooks is not null)
                         foreach (var fleetHook in characterEntryHooks.OfType<FleetLoginHook>())
-                            await fleetHook.OnCharacterLeavingAsync(session, characterId, CancellationToken.None);
+                            await fleetHook.OnSessionDisconnectedAsync(session, characterId, CancellationToken.None);
                     await characters.SetLastLogoffAsync(characterId,
                         DateTimeOffset.FromUnixTimeMilliseconds(logoffNow()));
                 },

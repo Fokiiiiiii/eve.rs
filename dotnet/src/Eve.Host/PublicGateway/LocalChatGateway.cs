@@ -35,7 +35,6 @@ internal sealed class LocalChatGateway
     private const int MaxMessagesPerWindow = 3;
     private const int MaxMessagesPerChannelWindow = 30;
     private static readonly TimeSpan FloodWindow = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan IdleMemberRemovalTime = TimeSpan.FromSeconds(900);
 
     private readonly ConnectedSessions _sessions;
     private readonly NoticeHub _notices;
@@ -45,20 +44,23 @@ internal sealed class LocalChatGateway
     private readonly ConditionalWeakTable<ClientSession, Queue<DateTimeOffset>> _messageTimes = new();
     private readonly Dictionary<ChannelAddress, Queue<DateTimeOffset>> _channelMessageTimes = [];
     private readonly object _gate = new();
-    private readonly Dictionary<long, HashSet<long>> _speakersBySystem = [];
-    private readonly Dictionary<(long SystemId, long CharacterId), DateTimeOffset> _lastSpoke = [];
-    private readonly Dictionary<long, long> _systemByCharacter = [];
-    private readonly Dictionary<ClientSession, long> _characterBySession = new(ReferenceEqualityComparer.Instance);
+    private readonly LocalChatRooms _rooms;
+    private readonly RecentLocalSpeakers<(long SystemId, long CharacterId)> _speakers;
+    private readonly Dictionary<ClientSession, (long CharacterId, long SystemId)> _membershipBySession =
+        new(ReferenceEqualityComparer.Instance);
 
     public LocalChatGateway(ConnectedSessions sessions, NoticeHub notices, Func<long>? nowMs = null,
         Func<string, long, long?>? muteExpiry = null,
-        Func<string, long, long, long, string, CancellationToken, Task>? storeMute = null)
+        Func<string, long, long, long, string, CancellationToken, Task>? storeMute = null,
+        LocalChatRooms? rooms = null, Eve.Scheduler.LocalTimers? localTimers = null)
     {
         _sessions = sessions;
         _notices = notices;
         _nowMs = nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _muteExpiry = muteExpiry;
         _storeMute = storeMute;
+        _rooms = rooms ?? new LocalChatRooms();
+        _speakers = new(_gate, localTimers, _nowMs, "gateway.local", key => PublishLeave(key.SystemId, key.CharacterId));
         sessions.Added += Track;
         sessions.Removed += Untrack;
         foreach (var session in sessions.Snapshot()) Track(session);
@@ -89,7 +91,7 @@ internal sealed class LocalChatGateway
             || seconds > (ulong)((long.MaxValue - now) / 1000))
             return new(400, "invalid mute target or duration", MuteResponse, []);
         if (_storeMute is null) return new(503, "mute storage unavailable", MuteResponse, []);
-        await _storeMute(LocalChannelName(system), (long)target, actor,
+        await _storeMute(_rooms.Name(system), (long)target, actor,
             seconds == 0 ? 0 : now + (long)seconds * 1000, ReadString(request.Payload, 3), token);
         return new(200, "", MuteResponse, []);
     }
@@ -131,7 +133,7 @@ internal sealed class LocalChatGateway
             return Task.FromResult(new GatewayAnswer(400, "chat message is empty or too long", BroadcastResponse, []));
         var characterId = session.CharacterId!.Value;
         var now = _nowMs();
-        if (kind == ChannelKind.Local && _muteExpiry?.Invoke(LocalChannelName(channel.Value.Id), characterId)
+        if (kind == ChannelKind.Local && _muteExpiry?.Invoke(_rooms.Name(channel.Value.Id), characterId)
             is { } until && (until == 0 || until > now))
             return Task.FromResult(new GatewayAnswer(403, "character is muted in this local channel", BroadcastResponse, []));
         var sentAt = DateTimeOffset.FromUnixTimeMilliseconds(now);
@@ -139,26 +141,26 @@ internal sealed class LocalChatGateway
             return Task.FromResult(new GatewayAnswer(429, "chat message rate limit exceeded", BroadcastResponse, []));
 
         var safeMessage = WebUtility.HtmlEncode(message);
-        if (kind == ChannelKind.Local)
-        {
-            bool joined;
-            lock (_gate)
-            {
-                if (!_speakersBySystem.TryGetValue(channel.Value.Id, out var speakers))
-                    _speakersBySystem[channel.Value.Id] = speakers = [];
-                joined = speakers.Add(characterId);
-                _lastSpoke[(channel.Value.Id, characterId)] = DateTimeOffset.UtcNow;
-            }
-
-            if (joined && IsDelayed(channel.Value.Id))
-                PublishMembershipList(channel.Value.Id, characterId);
-        }
-
         var notice = new ProtoWriter();
         notice.Message(1, EncodeIdentifier(characterId));
         WriteChannel(notice, channel.Value, 4);
         notice.String(3, safeMessage);
-        PublishToChannel(channel.Value, MessageNotice, notice.ToArray());
+        if (kind == ChannelKind.Local && _rooms.IsDelayed(channel.Value.Id))
+        {
+            var systemId = channel.Value.Id;
+            lock (_gate)
+            {
+                if (!session.IsClosed && session.CharacterId == characterId && CurrentSystem(session) == systemId
+                    && Classification(session) != 1 && _speakers.MarkSpoken((systemId, characterId)))
+                {
+                    PublishJoin(session, characterId, systemId);
+                    PublishMembershipList(systemId, characterId);
+                }
+                PublishToSystem(systemId, MessageNotice, notice.ToArray());
+            }
+        }
+        else
+            PublishToChannel(channel.Value, MessageNotice, notice.ToArray());
         return Task.FromResult(new GatewayAnswer(200, "", BroadcastResponse, []));
     }
 
@@ -166,16 +168,16 @@ internal sealed class LocalChatGateway
     {
         session.AttributesChanged += OnAttributesChanged;
         session.Closed += () => Untrack(session);
-        var systemId = CurrentSystem(session);
-        if (session.CharacterId is { } characterId && systemId > 0)
-            EnterSystem(session, characterId, systemId);
+        lock (_gate)
+            if (!session.IsClosed && session.CharacterId is > 0 and var characterId && CurrentSystem(session) is > 0 and var systemId)
+                EnterSystem(session, characterId, systemId);
     }
 
     private void Untrack(ClientSession session)
     {
         session.AttributesChanged -= OnAttributesChanged;
-        if (session.CharacterId is { } characterId)
-            LeaveSystem(session, characterId);
+        lock (_gate)
+            LeaveSystem(session);
         _messageTimes.Remove(session);
     }
 
@@ -188,95 +190,78 @@ internal sealed class LocalChatGateway
         if (!characterChanged && !systemChanged && !affiliationChanged)
             return;
 
-        long? oldCharacter;
         lock (_gate)
-            oldCharacter = _characterBySession.GetValueOrDefault(session);
-        var newCharacter = session.CharacterId;
-        var nextSystem = CurrentSystem(session);
-        if (oldCharacter != newCharacter)
         {
-            if (oldCharacter is > 0) LeaveSystem(session, oldCharacter.Value);
-            if (newCharacter is > 0 && nextSystem > 0) EnterSystem(session, newCharacter.Value, nextSystem);
-            return;
-        }
-        if (newCharacter is not { } characterId) return;
+            if (session.IsClosed) return;
+            var characterId = session.CharacterId ?? 0;
+            var systemId = CurrentSystem(session);
+            var previous = _membershipBySession.GetValueOrDefault(session);
+            if (previous != (characterId, systemId))
+            {
+                LeaveSystem(session);
+                if (characterId > 0 && systemId > 0)
+                    EnterSystem(session, characterId, systemId);
+                return;
+            }
+            if (!affiliationChanged || systemId <= 0 || Classification(session) == 1
+                || _rooms.IsDelayed(systemId) && !_speakers.Contains((systemId, characterId)))
+                return;
 
-        long? previousSystem;
-        lock (_gate)
-            previousSystem = _systemByCharacter.GetValueOrDefault(characterId);
-        if (previousSystem != nextSystem)
-        {
-            if (previousSystem is > 0) LeaveSystem(session, characterId);
-            if (nextSystem > 0) EnterSystem(session, characterId, nextSystem);
-        }
-        else if (affiliationChanged && nextSystem > 0 && VisibleMembers(nextSystem).Any(member => member.CharacterId == characterId))
-        {
             var notice = new ProtoWriter();
             notice.Message(1, EncodeCharacter(session));
-            notice.Message(2, EncodeIdentifier(nextSystem));
-            PublishToSystem(nextSystem, MemberRefreshNotice, notice.ToArray());
+            notice.Message(2, EncodeIdentifier(systemId));
+            PublishToSystem(systemId, MemberRefreshNotice, notice.ToArray());
         }
     }
 
     private void EnterSystem(ClientSession session, long characterId, long systemId)
     {
-        lock (_gate)
+        _membershipBySession[session] = (characterId, systemId);
+        if (!_rooms.IsDelayed(systemId))
         {
-            _systemByCharacter[characterId] = systemId;
-            _characterBySession[session] = characterId;
-        }
-        if (!IsDelayed(systemId))
-        {
-            var notice = new ProtoWriter();
-            notice.Message(1, EncodeCharacter(session));
-            notice.Message(2, EncodeIdentifier(systemId));
-            PublishToSystem(systemId, JoinNotice, notice.ToArray(), characterId);
+            PublishJoin(session, characterId, systemId);
             PublishMembershipList(systemId, characterId);
         }
     }
 
-    private void LeaveSystem(ClientSession session, long characterId)
+    private void PublishJoin(ClientSession session, long characterId, long systemId)
     {
-        long systemId;
-        var notifyMembers = false;
-        lock (_gate)
-        {
-            if (!_systemByCharacter.Remove(characterId, out systemId)) return;
-            if (_characterBySession.TryGetValue(session, out var activeCharacter) && activeCharacter == characterId)
-                _characterBySession.Remove(session);
-            notifyMembers = !IsDelayed(systemId);
-            if (_speakersBySystem.TryGetValue(systemId, out var speakers))
-            {
-                notifyMembers |= speakers.Remove(characterId);
-                _lastSpoke.Remove((systemId, characterId));
-                if (speakers.Count == 0) _speakersBySystem.Remove(systemId);
-            }
-        }
-        if (!notifyMembers) return;
+        var notice = new ProtoWriter();
+        notice.Message(1, EncodeCharacter(session));
+        notice.Message(2, EncodeIdentifier(systemId));
+        PublishToSystem(systemId, JoinNotice, notice.ToArray(), characterId);
+    }
+
+    private void LeaveSystem(ClientSession session)
+    {
+        if (_membershipBySession.Remove(session, out var previous)
+            && (!_rooms.IsDelayed(previous.SystemId) || _speakers.Remove((previous.SystemId, previous.CharacterId))))
+            PublishLeave(previous.SystemId, previous.CharacterId);
+    }
+
+    private void PublishLeave(long systemId, long characterId)
+    {
         var notice = new ProtoWriter();
         notice.Message(1, EncodeIdentifier(characterId));
         notice.Message(2, EncodeIdentifier(systemId));
         PublishToSystem(systemId, LeaveNotice, notice.ToArray(), characterId);
-        PublishMembershipList(systemId);
     }
 
-    private void PublishMembershipList(long systemId, long? recipientCharacterId = null)
+    private void PublishMembershipList(long systemId, long recipientCharacterId)
     {
         var notice = new ProtoWriter();
         foreach (var member in VisibleMembers(systemId))
             notice.Message(1, EncodeCharacter(member));
         notice.Message(2, EncodeIdentifier(systemId));
-        if (recipientCharacterId is { } characterId)
-            _notices.Publish(MembershipNotice, notice.ToArray(), character: characterId);
-        else
-            PublishToSystem(systemId, MembershipNotice, notice.ToArray());
+        _notices.Publish(MembershipNotice, notice.ToArray(), character: recipientCharacterId);
     }
 
     private void PublishToSystem(long systemId, string type, byte[] payload, long? exceptCharacter = null)
     {
         foreach (var session in _sessions.Snapshot())
         {
-            if (session.CharacterId is not { } characterId || characterId == exceptCharacter || CurrentSystem(session) != systemId)
+            if (session.IsClosed || session.CharacterId is not { } characterId || characterId == exceptCharacter
+                || CurrentSystem(session) != systemId)
                 continue;
             _notices.Publish(type, payload, character: characterId);
         }
@@ -304,26 +289,14 @@ internal sealed class LocalChatGateway
     private IReadOnlyList<ClientSession> VisibleMembers(ChannelAddress channel)
     {
         var current = _sessions.Snapshot()
-            .Where(s => s.CharacterId is > 0 && ChannelForSession(s, channel.Kind) == channel && Classification(s) != 1)
-            .GroupBy(s => s.CharacterId!.Value)
-            .Select(g => g.First())
-            .ToDictionary(s => s.CharacterId!.Value);
-        if (channel.Kind != ChannelKind.Local || !IsDelayed(channel.Id))
-            return [.. current.Values];
+            .Select(session => (Session: session, CharacterId: session.CharacterId))
+            .Where(entry => !entry.Session.IsClosed && entry.CharacterId is > 0
+                && ChannelForSession(entry.Session, channel.Kind) == channel && Classification(entry.Session) != 1)
+            .DistinctBy(entry => entry.CharacterId);
+        if (channel.Kind != ChannelKind.Local || !_rooms.IsDelayed(channel.Id))
+            return [.. current.Select(entry => entry.Session)];
         lock (_gate)
-        {
-            if (!_speakersBySystem.TryGetValue(channel.Id, out var speakers)) return [];
-            var now = DateTimeOffset.UtcNow;
-            speakers.RemoveWhere(id =>
-            {
-                var stale = !_lastSpoke.TryGetValue((channel.Id, id), out var lastSpoke)
-                    || now - lastSpoke >= IdleMemberRemovalTime;
-                if (stale) _lastSpoke.Remove((channel.Id, id));
-                return stale || !current.ContainsKey(id);
-            });
-            if (speakers.Count == 0) _speakersBySystem.Remove(channel.Id);
-            return [.. speakers.Where(current.ContainsKey).Select(id => current[id])];
-        }
+            return [.. current.Where(entry => _speakers.Contains((channel.Id, entry.CharacterId!.Value))).Select(entry => entry.Session)];
     }
 
     internal bool PermitMessage(ClientSession session, DateTimeOffset now)
@@ -355,7 +328,7 @@ internal sealed class LocalChatGateway
     }
 
     private ClientSession? ActiveCharacter(long? characterId) => characterId is { } id
-        ? _sessions.Snapshot().FirstOrDefault(s => s.CharacterId == id)
+        ? _sessions.Snapshot().FirstOrDefault(s => !s.IsClosed && s.CharacterId == id)
         : null;
 
     private static ChannelAddress? ChannelForSession(ClientSession session, ChannelKind kind)
@@ -407,17 +380,7 @@ internal sealed class LocalChatGateway
         if (channel.RootId > 0) writer.Message(kindField + 2, EncodeIdentifier(channel.RootId));
     }
 
-    private static long CurrentSystem(ClientSession session) => session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0;
-    private const long ZarzakhSystemId = 30_100_000;
-    private static bool IsDelayed(long systemId) => systemId is ZarzakhSystemId or (>= 31_000_000 and <= 31_999_999);
-
-      internal static string LocalChannelName(long systemId) =>
-          $"{(IsDelayed(systemId) ? "wormhole" : "local")}_{systemId}";
-
-    internal static bool IsDelayedLocalChannel(string channelName) =>
-        channelName.StartsWith("wormhole_", StringComparison.Ordinal)
-        && long.TryParse(channelName["wormhole_".Length..], out var systemId)
-        && IsDelayed(systemId);
+    private static long CurrentSystem(ClientSession session) => LocalChatRooms.CurrentSystem(session);
 
     private static string ReadString(ReadOnlyMemory<byte> payload, int number)
     {

@@ -62,7 +62,7 @@ public sealed partial class InvBrokerService(
         /// <summary>A ship in the hangar, or the ship the character flies in space: its fitted modules and its cargo.</summary>
         Ship,
 
-        FleetHangar,
+        SharedShip,
 
         /// <summary>The solar system the character flies in: what the client binds first to reach the inventory of its ship or of a can beside it. It holds nothing itself.</summary>
         Space,
@@ -476,10 +476,15 @@ public sealed partial class InvBrokerService(
     /// <summary>What is in the bound inventory: the hangar's ships, a ship's fitted modules and cargo, or what a can or a wreck holds.</summary>
     private async Task<IReadOnlyList<ItemRow>> ContentsAsync(Context context, ClientSession session, CancellationToken cancellationToken)
     {
-        if (context.Kind == Kind.FleetHangar)
-            return space is not null && await space.OpenFleetHangarAsync(session, context.ItemId, cancellationToken) is not null
+        if (context.Kind == Kind.SharedShip)
+            return space is not null && await space.OpenSharedShipBaysAsync(session, context.ItemId, cancellationToken) is { } bays
                 ? await RowsAsync((await items.InContainerAsync(context.ItemId, cancellationToken))
-                    .Where(item => item.Flag == CharacterShips.FleetHangarFlag), cancellationToken)
+                    .Where(item => item.Flag switch
+                    {
+                        CharacterShips.FleetHangarFlag => bays.FleetHangar,
+                        CharacterShips.ShipMaintenanceBayFlag => bays.MaintenanceBay,
+                        _ => false,
+                    }), cancellationToken)
                 : [];
         if (context.Kind == Kind.CorporationOffice)
             return await OfficeContentsAsync(context, session, cancellationToken);
@@ -579,9 +584,9 @@ public sealed partial class InvBrokerService(
     /// <summary>The item the bound inventory is of: the station, the ship, or the can or wreck.</summary>
     private async Task<ItemRow?> SelfAsync(Context context, ClientSession session, CancellationToken cancellationToken)
     {
-        if (context.Kind == Kind.FleetHangar)
-            return space is not null && await space.OpenFleetHangarAsync(session, context.ItemId, cancellationToken) is { } shared
-                ? (await RowsAsync([shared], cancellationToken)).FirstOrDefault() : null;
+        if (context.Kind == Kind.SharedShip)
+            return space is not null && await space.OpenSharedShipBaysAsync(session, context.ItemId, cancellationToken) is { } shared
+                ? (await RowsAsync([shared.Ship], cancellationToken)).FirstOrDefault() : null;
         if (context.Kind == Kind.CorporationOffice)
             return await CurrentOfficeAsync(context, session, cancellationToken) is { } office
                 && await items.GetAsync(office.ItemId, cancellationToken) is { } folder
@@ -820,8 +825,8 @@ public sealed partial class InvBrokerService(
             {
                 SpaceContainerAtBind = container,
             }, call.Session)
-            : await space.OpenFleetHangarAsync(call.Session, id, call.Cancellation) is not null
-                ? Bind(new Context(Kind.FleetHangar, id, 0, CharacterShips.FleetHangarFlag), call.Session)
+            : await space.OpenSharedShipBaysAsync(call.Session, id, call.Cancellation) is not null
+                ? Bind(new Context(Kind.SharedShip, id, 0, CharacterShips.FleetHangarFlag), call.Session)
                 : None;
     }
 
@@ -1015,7 +1020,7 @@ public sealed partial class InvBrokerService(
     {
         if (space?.IsInSpace(call.Session) == true)
             return await space.OpenAsync(call.Session, itemId, call.Cancellation) is not null
-                || await space.OpenFleetHangarAsync(call.Session, itemId, call.Cancellation) is not null;
+                || await space.OpenSharedShipBaysAsync(call.Session, itemId, call.Cancellation) is not null;
         if (call.Session.CharacterId is not { } characterId
             || await items.GetAsync(itemId, call.Cancellation) is not { } item)
             return false;
@@ -1384,10 +1389,11 @@ public sealed partial class InvBrokerService(
         if (ContextOf(call) is not { } context || call.Session.CharacterId is not { } character)
             return None;
         var flag = FlagOf(call);
-        if (context.Kind == Kind.FleetHangar)
-            return flag is null or CharacterShips.FleetHangarFlag && space is not null
-                && await space.OpenFleetHangarAsync(call.Session, context.ItemId, call.Cancellation) is { } shared
-                && await ships.RoomAsync(shared.OwnerId, shared.Id, CharacterShips.FleetHangarFlag, call.Cancellation) is { } sharedRoom
+        if (context.Kind == Kind.SharedShip)
+            return space is not null
+                && await space.OpenSharedShipBaysAsync(call.Session, context.ItemId, call.Cancellation, flag) is { } shared
+                && await ships.RoomAsync(shared.Ship.OwnerId, shared.Ship.Id,
+                    flag ?? (shared.FleetHangar ? CharacterShips.FleetHangarFlag : CharacterShips.ShipMaintenanceBayFlag), call.Cancellation) is { } sharedRoom
                 ? KeyVal(sharedRoom.Capacity, sharedRoom.Used) : None;
         if (context.Kind == Kind.CorporationOffice)
             return await CurrentOfficeAsync(context, call.Session, call.Cancellation) is not null
@@ -1615,7 +1621,7 @@ public sealed partial class InvBrokerService(
     public async ValueTask<PyValue> StackAll(ServiceCall call)
     {
         RequireMutableInventory(call);
-        if (ContextOf(call) is not { } context || context.Kind is Kind.Structure or Kind.FleetHangar
+        if (ContextOf(call) is not { } context || context.Kind is Kind.Structure or Kind.SharedShip
             || call.Session.CharacterId is not { } character)
         {
             return None;
@@ -1715,7 +1721,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 : None;
         if (space is not null && space.IsInSpace(call.Session))
         {
-            if (context.Kind == Kind.FleetHangar)
+            if (context.Kind == Kind.SharedShip)
             {
                 if (source != call.Session.GetInt("shipid") || flag is not (null or CharacterShips.FleetHangarFlag))
                     return None;
@@ -1747,7 +1753,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 : None;
         }
 
-        if (context.Kind == Kind.FleetHangar || DockedLocationOf(call.Session) is not { } dockedLocation
+        if (context.Kind == Kind.SharedShip || DockedLocationOf(call.Session) is not { } dockedLocation
             || (context.Kind is Kind.Hangar or Kind.Structure && context.ItemId != dockedLocation)
             || await items.GetAsync(itemId, call.Cancellation) is not { } item)
             return None;
@@ -1891,7 +1897,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         var storageMove = explicitFlag is { } storage && CharacterShips.IsDockedStructureStorageFlag(storage);
         RequireMutableInventory(call, allowStructure: explicitFlag == ItemFlags.StructureDeed || storageMove || fitting || withdrawFromStructure);
         if (context is null
-            || context.Kind is not (Kind.Ship or Kind.Container or Kind.Hangar or Kind.Structure or Kind.CorporationOffice or Kind.FleetHangar)
+            || context.Kind is not (Kind.Ship or Kind.Container or Kind.Hangar or Kind.Structure or Kind.CorporationOffice or Kind.SharedShip)
             || sourceId is not { } source)
             return None;
         var requestedIds = call.Arg(0) switch
@@ -1952,7 +1958,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                         throw MachoErrors.ThrowUserError("FakeItemNotFound");
                 }
             }
-            if (context.Kind == Kind.FleetHangar)
+            if (context.Kind == Kind.SharedShip)
             {
                 if (source != call.Session.GetInt("shipid") || flag != CharacterShips.FleetHangarFlag) return None;
             }
@@ -1966,7 +1972,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 null => None,
             };
         }
-        if (context.Kind == Kind.FleetHangar || DockedLocationOf(call.Session) is not { } dockedLocation || call.Session.CharacterId is not { } character
+        if (context.Kind == Kind.SharedShip || DockedLocationOf(call.Session) is not { } dockedLocation || call.Session.CharacterId is not { } character
             || (context.Kind is Kind.Hangar or Kind.Structure && context.ItemId != dockedLocation)) return None;
 
         var fromOffice = false;

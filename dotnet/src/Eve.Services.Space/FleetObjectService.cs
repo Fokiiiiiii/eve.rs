@@ -16,15 +16,12 @@ internal static class FleetBroadcasts
     internal static bool ShouldReceive(FleetMemberSnapshot recipient, FleetMemberSnapshot sender, int scope)
     {
         if (scope == 3 || recipient.CharacterId == sender.CharacterId) return true;
-        if (scope == 2)
-            return sender.Role != FleetStore.Leader &&
-                   (recipient.Role == FleetStore.Leader ||
-                    sender.SquadId > 0 && recipient.Role != FleetStore.Member && recipient.WingId == sender.WingId);
-        if (scope == 1)
-            return sender.Role == FleetStore.Leader ||
-                   sender.SquadId > 0 && recipient.SquadId == sender.SquadId ||
-                   sender.Role == FleetStore.WingCommander && recipient.WingId == sender.WingId;
-        return false;
+        return scope switch
+        {
+            1 => FleetStore.IsInCommandChain(sender, recipient),
+            2 => FleetStore.IsInCommandChain(recipient, sender),
+            _ => false,
+        };
     }
 }
 
@@ -35,7 +32,9 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     private readonly FleetBroadcastRateLimiter _broadcastRateLimiter = broadcastRateLimiter ?? new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _fleetByOid = new(StringComparer.Ordinal);
     private static PyValue None => PyNone.Instance;
-    public Func<ClientSession, FleetSnapshot, CancellationToken, Task>? ReplayTravelStateAsync { get; init; }
+    private const long ReconnectWindowMs = 120_000;
+    public Func<ClientSession, long, IReadOnlyList<FleetMemberSnapshot>, CancellationToken, Task>? ReplayTravelStateAsync { get; init; }
+    public Action<ClientSession, long>? FleetChatReady { get; set; }
 
     public void OnBoundObjectReleased(string oid, ClientSession? session)
     {
@@ -135,7 +134,9 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         var wings = new PyDict(state.Wings.Select(wing =>
             new System.Collections.Generic.KeyValuePair<PyValue, PyValue>(new PyLong(wing.WingId), WingValue(wing))).ToArray());
         if (ReplayTravelStateAsync is { } replay)
-            await replay(call.Session, state, call.Cancellation);
+            await replay(call.Session, id, state.Members, call.Cancellation);
+        if (FleetChatReady is { } refreshChat)
+            call.Session.AfterResponse(() => refreshChat(call.Session, id));
         return Py.KeyVal([
             ("fleetID", new PyLong(state.FleetId)),
             ("members", members),
@@ -258,7 +259,23 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     }
 
     [Method("Reconnect")]
-    public ValueTask<PyValue> Reconnect(ServiceCall call) => RefreshMemberSessionAsync(call);
+    public async ValueTask<PyValue> Reconnect(ServiceCall call)
+    {
+        var characterId = CharacterId(call.Session);
+        if (FleetId(call) is not { } fleetId)
+            throw MachoErrors.ThrowUserError("FleetNotFound");
+        if (call.Session.GetInt("fleetid") == fleetId)
+            return await RefreshMemberSessionAsync(call);
+        if (await store.ClaimReconnectAsync(fleetId, characterId, nowUnixMs(), call.Cancellation) is not { } member)
+            throw MachoErrors.ThrowUserError("FleetNotFound");
+
+        SetSession(call.Session, fleetId, member);
+        store.PublishTargetTags(fleetId, tags => call.Session.SendNotification("OnFleetStateChange", "charid", tags));
+        if (ReplayTravelStateAsync is { } replay &&
+            await store.SnapshotAsync(fleetId, call.Cancellation) is { } snapshot)
+            await replay(call.Session, fleetId, snapshot.Members, call.Cancellation);
+        return PyBool.True;
+    }
 
     [Method("FinishMove")]
     public ValueTask<PyValue> FinishMove(ServiceCall call) => RefreshMemberSessionAsync(call);
@@ -266,6 +283,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     private async ValueTask<PyValue> RefreshMemberSessionAsync(ServiceCall call)
     {
         if (FleetId(call) is not { } fleetId ||
+            call.Session.GetInt("fleetid") != fleetId ||
             await store.SnapshotAsync(fleetId, call.Cancellation) is not { } snapshot ||
             snapshot.Members.FirstOrDefault(member => member.CharacterId == CharacterId(call.Session)) is not { } member)
             throw MachoErrors.ThrowUserError("FleetNotFound");
@@ -309,11 +327,12 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (before is not null) PublishJoinRequestChanges(before, after);
         call.Session.SendNotification("OnFleetRespawnPointsUpdate", "clientID", new PyList([]));
         SetSession(call.Session, fleetId, arrival.Member);
-        call.Session.SendNotification("OnFleetStateChange", "charid",
-            Py.KeyVal([("targetTags", new PyDict([]))]));
+        store.PublishTargetTags(fleetId, tags => call.Session.SendNotification("OnFleetStateChange", "charid", tags));
         await PublishMemberChangesAsync(call.Session, fleetId,
             arrival.Roster.Where(candidate => candidate.CharacterId != characterId).ToArray(),
             arrival.Roster, call.Cancellation);
+        if (ReplayTravelStateAsync is { } replay)
+            await replay(call.Session, fleetId, arrival.Roster, call.Cancellation);
         return PyBool.True;
     }
 
@@ -356,6 +375,28 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (await store.LeaveWithChangesAsync(member.FleetId, characterId, cancellationToken) is not { } departure) return;
         await PublishMemberChangesAsync(session, member.FleetId, departure.Before, departure.After, cancellationToken,
             excludedCharacterId: characterId);
+    }
+
+    public Task MarkDisconnectedAsync(ClientSession session, long characterId, CancellationToken cancellationToken) =>
+        session.GetInt("fleetid") is { } fleetId
+            ? store.MarkDisconnectedAsync(fleetId, characterId, nowUnixMs() + ReconnectWindowMs, cancellationToken)
+            : Task.CompletedTask;
+
+    public async Task ClearStaleFleetOnLoginAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
+    {
+        if (await store.FleetIdForCharacterAsync(characterId, cancellationToken) is { } fleetId &&
+            await store.LeaveWithChangesAsync(fleetId, characterId, cancellationToken, nowUnixMs()) is { } departure)
+            await PublishMemberChangesAsync(session, fleetId, departure.Before, departure.After, cancellationToken,
+                excludedCharacterId: characterId);
+    }
+
+    public async Task SweepExpiredReconnectsAsync(CancellationToken cancellationToken)
+    {
+        var now = nowUnixMs();
+        foreach (var (fleetId, characterId) in await store.ExpiredReconnectsAsync(now, cancellationToken))
+            if (await store.LeaveWithChangesAsync(fleetId, characterId, cancellationToken, now, requireDisconnected: true) is { } departure)
+                await PublishMemberChangesAsync(null, fleetId, departure.Before, departure.After, cancellationToken,
+                    excludedCharacterId: characterId);
     }
 
     [Method("DisbandFleet")]
@@ -480,9 +521,12 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (!FleetStore.CanPlaceInCommand(commander, target, before.IsFreeMove,
                 commanderId, characterId, wingId, squadId, role))
             throw MachoErrors.ThrowUserError("FleetNotCommanderOrBoss");
-        if (!await store.MoveMemberAsync(fleetId, CharacterId(call.Session), characterId, wingId, squadId, role, call.Cancellation))
+        var moved = await store.ChangeMemberPositionAsync(fleetId, commanderId, characterId, wingId, squadId,
+            role, call.Cancellation);
+        if (moved != true)
         {
-            call.Session.SendNotification("OnFleetMoveFailed", "fleetid", new PyLong(characterId), PyBool.False);
+            if (moved == false)
+                call.Session.SendNotification("OnFleetMoveFailed", "fleetid", new PyLong(characterId), PyBool.False);
             return MoveMemberResult(false);
         }
         var after = await store.SnapshotAsync(fleetId, call.Cancellation);
@@ -521,10 +565,9 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
                     commanderId, characterId, wingId, squadId, role))
                 throw MachoErrors.ThrowUserError("FleetNotCommanderOrBoss");
         }
-        var moved = await store.MassMoveMembersAsync(fleetId, CharacterId(call.Session), ids, wingId, squadId, role, call.Cancellation);
-        var movedIds = moved.ToHashSet();
-        foreach (var characterId in ids)
-            if (!movedIds.Contains(characterId) && before.Members.Any(member => member.CharacterId == characterId))
+        var (moved, failed) = await store.ChangeMemberPositionsAsync(fleetId, commanderId, ids, wingId, squadId, role, call.Cancellation);
+        foreach (var characterId in failed)
+            if (before.Members.Any(member => member.CharacterId == characterId))
                 call.Session.SendNotification("OnFleetMoveFailed", "fleetid", new PyLong(characterId), PyBool.False);
         if (moved.Count == 0) return MassMoveMembersResult(moved);
         var after = await store.SnapshotAsync(fleetId, call.Cancellation);
@@ -596,10 +639,12 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     {
         if (FleetId(call) is not { } fleetId) return None;
         var before = await store.SnapshotAsync(fleetId, call.Cancellation);
-        if (before is null ||
-            !await store.RejectJoinRequestAsync(fleetId, CharacterId(call.Session),
-                Number(call.Arg(0)) ?? 0, call.Cancellation))
+        var issuerId = CharacterId(call.Session);
+        var applicantId = Number(call.Arg(0)) ?? 0;
+        if (before is null || !await store.RejectJoinRequestAsync(fleetId, issuerId, applicantId, call.Cancellation))
             return None;
+        if (sessionForCharacter?.Invoke(applicantId) is { } applicant && CharacterId(applicant) == applicantId)
+            applicant.SendNotification("OnFleetJoinRejected", "clientID", new PyLong(issuerId));
         PublishJoinRequestChanges(before, await store.SnapshotAsync(fleetId, call.Cancellation));
         return None;
     }
@@ -828,17 +873,12 @@ public sealed partial class FleetObjectService
             await store.SnapshotAsync(fleetId, call.Cancellation) is not { } snapshot)
             return new PyList([]);
 
-        var viewer = snapshot.Members.FirstOrDefault(member => member.CharacterId == CharacterId(call.Session));
-        if (viewer is null) return new PyList([]);
-        var visible = snapshot.Members.Where(member =>
-            FleetStore.HasBossJob(viewer.Job) || viewer.Role == FleetStore.Leader ||
-            viewer.Role == FleetStore.WingCommander && member.WingId == viewer.WingId ||
-            viewer.Role == FleetStore.SquadCommander && member.SquadId == viewer.SquadId).ToArray();
-        var characterIds = visible.Select(member => member.CharacterId).ToArray();
+        if (!snapshot.Members.Any(member => member.CharacterId == CharacterId(call.Session)))
+            return new PyList([]);
         if (compositionForMembers is not null)
-            return await compositionForMembers(characterIds, call.Cancellation);
+            return await compositionForMembers(snapshot.Members.Select(member => member.CharacterId).ToArray(), call.Cancellation);
 
-        return new PyList(visible.Select(member =>
+        return new PyList(snapshot.Members.Select(member =>
         {
             var session = sessionForCharacter?.Invoke(member.CharacterId);
             var shipTypeId = session?.GetInt("shiptypeid") ?? member.ShipTypeId;
@@ -1068,7 +1108,7 @@ public sealed partial class FleetObjectService
             suppressLeaveNotificationForCharacterId);
 
     private async Task PublishMemberChangesAsync(
-        ClientSession issuer,
+        ClientSession? issuer,
         long fleetId,
         IReadOnlyList<FleetMemberSnapshot> before,
         IReadOnlyList<FleetMemberSnapshot> after,
@@ -1081,12 +1121,12 @@ public sealed partial class FleetObjectService
         ClientSession? LiveSession(long characterId)
         {
             if (characterId == excludedCharacterId) return null;
-            var session = characterId == CharacterId(issuer) ? issuer : sessionForCharacter?.Invoke(characterId);
+            var session = issuer is not null && characterId == CharacterId(issuer) ? issuer : sessionForCharacter?.Invoke(characterId);
             return session is not null && CharacterId(session) == characterId ? session : null;
         }
 
         var recipients = new System.Collections.Generic.HashSet<ClientSession>();
-        if (excludedCharacterId is null) recipients.Add(issuer);
+        if (excludedCharacterId is null && issuer is not null) recipients.Add(issuer);
         foreach (var member in before.Concat(after))
             if (LiveSession(member.CharacterId) is { } session)
                 recipients.Add(session);
@@ -1149,6 +1189,12 @@ public sealed partial class FleetObjectService
                 continue;
             LiveSession(change.CharacterId)?.SendNotification("OnFleetMove", "fleetid");
         }
+
+        if (changes.Any(change => change.New is { } member && FleetStore.HasBossJob(member.Job) &&
+                (change.Old is null || !FleetStore.HasBossJob(change.Old.Job))) &&
+            await store.SnapshotAsync(fleetId, cancellationToken) is { JoinRequests.Count: > 0 } current &&
+            BossCharacterId(current) is { } bossId)
+            LiveSession(bossId)?.SendNotification("OnJoinRequestUpdate", "fleetid", JoinRequestsValue(current.JoinRequests));
     }
 
     internal Task PublishVoluntaryLeaveChangesAsync(

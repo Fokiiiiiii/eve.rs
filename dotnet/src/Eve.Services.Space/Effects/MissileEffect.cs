@@ -76,7 +76,6 @@ internal sealed class MissileEffect : ShipEffect
     private const int StructureHitPoints = 9;
     private const int Agility = 70;
     private const int Radius = 162;
-    private const int ExplosionDelay = 281;
     private const int AoeVelocity = 653;
     private const int AoeCloudSize = 654;
     private const int AoeDamageReductionFactor = 1353;

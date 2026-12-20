@@ -7,7 +7,10 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceContainers
 {
-    public async Task<Item?> OpenFleetHangarAsync(ClientSession session, long shipId, CancellationToken token)
+    private async Task<Item?> OpenFleetHangarAsync(ClientSession session, long shipId, CancellationToken token) =>
+        (await OpenSharedShipBaysAsync(session, shipId, token, CharacterShips.FleetHangarFlag))?.Ship;
+
+    public async Task<SharedShipBays?> OpenSharedShipBaysAsync(ClientSession session, long shipId, CancellationToken token, int? flag = null)
     {
         if (_shipConfigurations is null || session.CharacterId is not { } character || !_space.IsInSpace(session)
             || _space.SolarSystemOf(session) is not { } system || session.GetInt("shipid") == shipId
@@ -15,14 +18,24 @@ public sealed partial class SpaceContainers
             || ship.LocationId != system)
             return null;
         await _statics.EnsureTypesAsync([ship.TypeId], token);
-        if (_statics.Type(ship.TypeId) is not { CategoryId: 6 } type
-            || _statics.AttributeId("fleetHangarCapacity") is not { } capacity
-            || type.Attributes.GetValueOrDefault(capacity) <= 0
-            || !await MayUseShipBayAsync(character, ship, token, fleetHangar: true))
+        if (_statics.Type(ship.TypeId) is not { CategoryId: 6 } type)
             return null;
-        if (await MeasureContainerAsync(session, [(double)shipId], token) > OpenRange)
+        var fleet = flag is null or CharacterShips.FleetHangarFlag
+            && _statics.AttributeId("fleetHangarCapacity") is { } fleetCapacity
+            && type.Attributes.GetValueOrDefault(fleetCapacity) > 0
+            && await MayUseShipBayAsync(character, ship, token, fleetHangar: true);
+        var maintenance = flag is null or CharacterShips.ShipMaintenanceBayFlag
+            && _statics.AttributeId("shipMaintenanceBayCapacity") is { } maintenanceCapacity
+            && type.Attributes.GetValueOrDefault(maintenanceCapacity) > 0
+            && await MayUseMaintenanceBayAsync(character, ship, token);
+        if (!fleet && !maintenance)
+            return null;
+        var distance = await MeasureContainerAsync(session, [(double)shipId], token);
+        fleet &= distance <= OpenRange;
+        maintenance &= distance <= MaintenanceBayUseRange;
+        if (!fleet && !maintenance)
             throw MachoErrors.ThrowUserError("TargetTooFar");
-        return ship;
+        return new SharedShipBays(ship, fleet, maintenance);
     }
 
     private async Task<long?> MoveSharedFleetHangarAsync(ClientSession session, long character, long activeShip,

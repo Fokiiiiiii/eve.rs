@@ -32,9 +32,9 @@ public partial class HostServerTests
 
         var factionWarfare = new FwService(store, new Eve.Wallet.LoyaltyPointStore(source, walletSchema), null!);
         var service = new FwWarzoneSolarsystemHostService(
-            async call =>
+            async cancellationToken =>
             {
-                var occupied = await factionWarfare.OccupiedSystemsAsync(call.Cancellation);
+                var occupied = await factionWarfare.OccupiedSystemsAsync(cancellationToken);
                 return SovFwReadSnapshot.Empty with
                 {
                     FwOccupationStates = occupied.Select(system =>

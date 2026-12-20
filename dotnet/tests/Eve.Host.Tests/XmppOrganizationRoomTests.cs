@@ -300,7 +300,7 @@ public sealed class XmppOrganizationRoomTests
         Assert.Contains(laterOutput, item => item.Contains("<subject>Alliance notice</subject>", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [PgFact]
     public async Task Player_room_owner_iq_configures_persists_and_destroys_with_member_presence()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
@@ -364,6 +364,13 @@ public sealed class XmppOrganizationRoomTests
             Assert.Contains(ownerOutput, item => item.Contains("role='visitor'", StringComparison.Ordinal));
             await guest.OnStanzaAsync(Parse($"<message type='groupchat' to='{channel.RoomName}@conference.chat.example'><body>visitor cannot speak</body></message>"), default);
             Assert.DoesNotContain(ownerOutput, item => item.Contains("visitor cannot speak", StringComparison.Ordinal));
+            await owner.OnStanzaAsync(Parse($"<iq type='set' id='voice' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='88@chat.example' role='participant'/></query></iq>"), default);
+            Assert.Contains(ownerOutput, item => item.Contains("type='result' id='voice'", StringComparison.Ordinal));
+            Assert.Contains(guestOutput, item => item.Contains("role='participant'", StringComparison.Ordinal));
+            await owner.OnStanzaAsync(Parse($"<iq type='get' id='visitors' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item role='visitor'/></query></iq>"), default);
+            Assert.DoesNotContain("jid='88@chat.example'", Assert.Single(ownerOutput, item => item.Contains("id='visitors'", StringComparison.Ordinal)));
+            await guest.OnStanzaAsync(Parse($"<message type='groupchat' to='{channel.RoomName}@conference.chat.example'><body>unmuted guest can speak</body></message>"), default);
+            Assert.Contains(ownerOutput, item => item.Contains("<body>unmuted guest can speak</body>", StringComparison.Ordinal));
             await member.OnStanzaAsync(Parse($"<message type='groupchat' to='{channel.RoomName}@conference.chat.example'><body>member can speak</body></message>"), default);
             Assert.Contains(ownerOutput, item => item.Contains("member can speak", StringComparison.Ordinal));
 
@@ -374,6 +381,13 @@ public sealed class XmppOrganizationRoomTests
             Assert.Equal("opensesame", persisted?.Password);
             Assert.False(persisted?.MembersOnly);
             Assert.False(persisted?.MembersByDefault);
+            Assert.Contains(88, persisted!.VoicedCharacterIds);
+
+            await owner.OnStanzaAsync(Parse($"<iq type='set' id='operator' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='77@chat.example' affiliation='admin'/></query></iq>"), default);
+            member.OnStanza(Parse($"<iq type='get' id='operator-config' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#owner'/></iq>"));
+            var operatorConfig = Parse(Assert.Single(memberOutput, item => item.Contains("id='operator-config'", StringComparison.Ordinal)));
+            Assert.Equal("result", operatorConfig.Attribute("type"));
+            Assert.Null(operatorConfig.Child("query")?.Child("x"));
 
             await owner.OnStanzaAsync(Parse($"<iq type='set' id='destroy' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#owner'><destroy/></query></iq>"), default);
             Assert.Contains(ownerOutput, item => item.Contains("type='result' id='destroy'", StringComparison.Ordinal));
@@ -388,7 +402,7 @@ public sealed class XmppOrganizationRoomTests
         }
     }
 
-    [Fact]
+    [PgFact]
     public async Task Corporation_motd_survives_store_reopen_and_is_sent_on_join()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
@@ -417,7 +431,7 @@ public sealed class XmppOrganizationRoomTests
             var allianceResult = await service.SetMotd(new ServiceCall
             {
                 Method = "SetMotd",
-                Args = [new PyStr("alliance_200@conference.chat.example"), new PyStr("Persisted alliance notice")],
+                Args = [new PyStr("alliance_200@conference.chat.example"), new PyStr(persistedMotd)],
                 Session = directorSession,
             });
             Assert.Same(PyBool.True, allianceResult);
@@ -428,7 +442,7 @@ public sealed class XmppOrganizationRoomTests
             firstClient.OnStanza(Parse("<presence to='alliance_200@conference.chat.example/Director'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
             await firstClient.OnStanzaAsync(Parse("<message to='corp_100@conference.chat.example/Director' type='groupchat'><subject>Subject notice</subject></message>"), default);
             Assert.Contains(firstOutput, item => item.Contains("<subject>Subject notice</subject>", StringComparison.Ordinal));
-            Assert.Contains(firstOutput, item => item.Contains("<subject>Persisted alliance notice</subject>", StringComparison.Ordinal));
+            Assert.Contains(firstOutput, item => item.Contains($"<subject>{persistedMotd}</subject>", StringComparison.Ordinal));
 
             var restartedStore = await XmppMotdStore.OpenAsync(source, schema);
             var restartedHub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"), motdStore: restartedStore);
@@ -438,7 +452,7 @@ public sealed class XmppOrganizationRoomTests
             client.OnStanza(Parse("<presence to='alliance_200@conference.chat.example/Director'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
 
             Assert.Contains(output, item => item.Contains("<subject>Subject notice</subject>", StringComparison.Ordinal));
-            Assert.Contains(output, item => item.Contains("<subject>Persisted alliance notice</subject>", StringComparison.Ordinal));
+            Assert.Contains(output, item => item.Contains($"<subject>{persistedMotd}</subject>", StringComparison.Ordinal));
         }
         finally
         {
@@ -574,6 +588,38 @@ public sealed class XmppOrganizationRoomTests
         {
             await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
             await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Multibyte_channel_names_can_be_created_renamed_and_discovered()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
+            ?? throw new InvalidOperationException("EVE_PG_URL is required for the channel name persistence regression");
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(url));
+        var schema = "xmpp_display_name_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            var store = await XmppPlayerChannelStore.OpenAsync(source, schema);
+            var channel = Assert.IsType<XmppPlayerChannel>(await store.CreateAsync(42, new string('\u6f22', 60)));
+            var name = new string('\u5b57', 50);
+            Assert.True(await store.ConfigureAsync(channel.RoomName, name, "", "", false, false, true));
+            var reopened = await XmppPlayerChannelStore.OpenAsync(source, schema);
+            var sessions = new ConnectedSessions();
+            sessions.Add(Character(42, "owner-token", 100, 0, 0));
+            var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"),
+                motdStore: null, playerChannelStore: reopened);
+            var output = new List<string>();
+            var owner = Connect(hub, 42, "owner-token", output);
+            owner.OnStanza(Parse($"<iq type='get' id='find-rename' to='conference.chat.example'><query xmlns='http://jabber.org/protocol/disco#items' node='byname/{name}'/></iq>"));
+            var result = Parse(Assert.Single(output, item => item.Contains("id='find-rename'", StringComparison.Ordinal)));
+            Assert.Equal(name, result.Child("query")?.Child("item")?.Attribute("name"));
+            Assert.Equal($"{channel.RoomName}@conference.chat.example", result.Child("query")?.Child("item")?.Attribute("jid"));
+        }
+        finally
+        {
+            await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await command.ExecuteNonQueryAsync();
         }
     }
 
@@ -730,7 +776,7 @@ public sealed class XmppOrganizationRoomTests
         }
     }
 
-    [Fact]
+    [PgFact]
     public async Task Player_room_owner_affiliation_adds_a_coowner_and_persists()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
@@ -777,6 +823,18 @@ public sealed class XmppOrganizationRoomTests
             Assert.Contains(77, reopened.Get(channel.RoomName)!.OwnerCharacterIds);
             Assert.True(reopened.CanJoin(channel.RoomName, 42));
             Assert.True(reopened.CanJoin(channel.RoomName, 77));
+
+            await owner.OnStanzaAsync(Parse($"<iq type='set' id='third-owner' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='88@chat.example' affiliation='owner'/></query></iq>"), default);
+            await owner.OnStanzaAsync(Parse($"<iq type='set' id='first-demotion' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='42@chat.example' affiliation='member'/></query></iq>"), default);
+            Assert.Equal(77, store.Get(channel.RoomName)?.OwnerCharacterId);
+            Assert.DoesNotContain(77, store.Get(channel.RoomName)!.OwnerCharacterIds);
+            await member.OnStanzaAsync(Parse($"<iq type='set' id='second-demotion' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='77@chat.example' affiliation='member'/></query></iq>"), default);
+
+            var afterDemotions = (await XmppPlayerChannelStore.OpenAsync(source, schema)).Get(channel.RoomName)!;
+            Assert.Equal(88, afterDemotions.OwnerCharacterId);
+            Assert.Empty(afterDemotions.OwnerCharacterIds);
+            Assert.False(afterDemotions.IsOwner(42));
+            Assert.False(afterDemotions.IsOwner(77));
         }
         finally
         {
@@ -915,7 +973,7 @@ public sealed class XmppOrganizationRoomTests
         }
     }
 
-    [Fact]
+    [PgFact]
     public async Task Player_room_corporation_affiliation_grants_and_revokes_current_and_reconnecting_members()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
@@ -950,6 +1008,19 @@ public sealed class XmppOrganizationRoomTests
             Assert.Contains(ownerOutput, item => item.Contains("id='corp-members'", StringComparison.Ordinal)
                 && item.Contains("jid='100@chat.example'", StringComparison.Ordinal)
                 && item.Contains("affiliation='member'", StringComparison.Ordinal));
+
+            Assert.True(await store.ConfigureAsync(channel.RoomName, channel.DisplayName, "", "", false, true, true));
+            memberOutput.Clear();
+            memberSession.Change(("corpid", new PyLong(102)));
+            Assert.Contains(memberOutput, item => item.Contains("type='unavailable'", StringComparison.Ordinal)
+                && item.Contains($"from='{channel.RoomName}@conference.chat.example/77'", StringComparison.Ordinal));
+            memberSession.Change(("corpid", new PyLong(100)));
+            member.OnStanza(Parse($"<presence to='{channel.RoomName}@conference.chat.example/CorpMember'/>"));
+            memberOutput.Clear();
+            memberSession.Change(("allianceid", new PyLong(203)));
+            Assert.DoesNotContain(memberOutput, item => item.Contains("type='unavailable'", StringComparison.Ordinal)
+                && item.Contains($"from='{channel.RoomName}@conference.chat.example/77'", StringComparison.Ordinal));
+            memberOutput.Clear();
 
             await owner.OnStanzaAsync(Parse($"<iq type='set' id='deny-corp' to='{channel.RoomName}@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item jid='100@chat.example' affiliation='outcast'><reason>corporation</reason></item></query></iq>"), default);
             Assert.Contains(ownerOutput, item => item.Contains("type='result' id='deny-corp'", StringComparison.Ordinal));
@@ -1212,6 +1283,72 @@ public sealed class XmppOrganizationRoomTests
         Assert.Equal("500", error?.Attribute("code"));
         Assert.NotNull(error?.Child("resource-constraint"));
         Assert.Equal("Rate limited", error?.Child("text")?.Text);
+    }
+
+    [Fact]
+    public void Fleet_subject_is_sent_when_both_chat_and_fleet_state_are_ready()
+    {
+        var sessions = new ConnectedSessions();
+        var pilot = Character(42, "fleet-token", 100, 200, 0);
+        sessions.Add(pilot);
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var output = new List<string>();
+        var connection = Connect(hub, 42, "fleet-token", output);
+        const string fleetSubject = "from='fleet_300@conference.chat.example/admin'";
+
+        pilot.Change(("fleetid", new PyLong(300)));
+        Assert.DoesNotContain(output, item => item.Contains(fleetSubject, StringComparison.Ordinal));
+        hub.MarkFleetChatReady(pilot, 300);
+        Assert.Single(output, item => item.Contains(fleetSubject, StringComparison.Ordinal)
+            && item.Contains("<subject></subject>", StringComparison.Ordinal));
+
+        connection.OnClosed();
+        output.Clear();
+        var reconnected = Connect(hub, 42, "fleet-token", output);
+        reconnected.OnStanza(Parse("<presence to='fleet_300@conference.chat.example/42'/>"));
+        Assert.Single(output, item => item.Contains(fleetSubject, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData('x')]
+    [InlineData('\u6f22')]
+    public async Task Alliance_motd_accepts_the_client_character_limit_and_sends_it_on_join(char letter)
+    {
+        var sessions = new ConnectedSessions();
+        var director = Character(42, "director-token", 100, 200, 0);
+        director.Set("corprole", new PyLong(Eve.Corporations.CorporationRoles.Director));
+        sessions.Add(director);
+        sessions.Add(Character(77, "member-token", 101, 200, 0));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        const string room = "alliance_200";
+        var motd = new string(letter, 4000);
+        Assert.True(await hub.SetOrganizationMotdAsync(director, room, motd, CancellationToken.None));
+        Assert.False(await hub.SetOrganizationMotdAsync(director, room, motd + letter, CancellationToken.None));
+        var output = new List<string>();
+        var member = Connect(hub, 77, "member-token", output);
+        member.OnStanza(Parse("<presence to='alliance_200@conference.chat.example/77'/>"));
+        Assert.Equal(motd, Parse(Assert.Single(output, item => item.Contains("<subject>", StringComparison.Ordinal))).Child("subject")?.Text);
+    }
+
+    [Fact]
+    public void Moving_to_a_corporation_without_a_motd_clears_the_subject()
+    {
+        var sessions = new ConnectedSessions();
+        var pilot = Character(42, "pilot-token", 100, 200, 0);
+        pilot.Set("corprole", new PyLong(Eve.Corporations.CorporationRoles.Director));
+        sessions.Add(pilot);
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        Assert.True(hub.SetOrganizationMotd(pilot, "corp_100", "Old notice"));
+        var output = new List<string>();
+        var connection = Connect(hub, 42, "pilot-token", output);
+        connection.OnStanza(Parse("<presence to='corp_100@conference.chat.example/42'/>"));
+        Assert.Contains(output, item => item.Contains("<subject>Old notice</subject>", StringComparison.Ordinal));
+        output.Clear();
+
+        pilot.Change(("corpid", new PyLong(101)));
+
+        Assert.Single(output, item => item.Contains("from='corp_101@conference.chat.example/admin'", StringComparison.Ordinal)
+            && item.Contains("<subject></subject>", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -200,13 +200,17 @@ public sealed partial class CharacterShips(
         CancellationToken cancellationToken = default, long? sourceOwnerId = null, long? destinationOwnerId = null,
         Item? structureHull = null, int? structureSourceFlag = null, (long StationId, int Flag)? officeSource = null,
         Func<ShipSnapshot, Item, CancellationToken, ValueTask<ShipSnapshot?>>? structureFitting = null,
-        int? replacementTypeId = null)
+        int? replacementTypeId = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? lockStructure = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
         if (structureHull is not null && destinationLocationId == structureHull.Id && flag == FighterBayFlag)
             await LockAsync(connection, transaction, structureHull.Id, cancellationToken);
+        if (lockStructure is not null && !await lockStructure(connection, transaction, cancellationToken))
+            return new NothingHappened();
 
         var activeSnapshot = await LoadAsync(characterId, cancellationToken);
         if (activeSnapshot is null
@@ -280,7 +284,7 @@ public sealed partial class CharacterShips(
         var outcome = await MoveWithSnapshotAsync(connection, transaction, snapshot, item, characterId,
             sourceLocationId, destinationLocationId, flag, quantity, station, dockedAt, cancellationToken,
             sourceOwnerId, destinationOwnerId, structureHull, officeSource, fittingStructure, unfittingStructure,
-            replacementTypeId: replacementTypeId);
+            replacementTypeId: replacementTypeId, removeServiceFitting: removeServiceFitting);
         if (outcome is ShipChanged)
             await transaction.CommitAsync(cancellationToken);
         return outcome;
@@ -292,7 +296,8 @@ public sealed partial class CharacterShips(
         CancellationToken cancellationToken, long? sourceOwnerId = null, long? destinationOwnerId = null,
         Item? structureHull = null, (long StationId, int Flag)? officeSource = null,
         bool fittingStructure = false, bool unfittingStructure = false, bool reuseSnapshot = false,
-        int? replacementTypeId = null)
+        int? replacementTypeId = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null)
     {
         var ship = snapshot.Ship;
         if (item.Id == ship.Id)
@@ -333,7 +338,8 @@ public sealed partial class CharacterShips(
         var state = wasInSlot ? world.Item(item.Id)?.State ?? ItemState.Offline : ItemState.Offline;
         if (fittingStructure && (type is not { Published: true } || type.CategoryId != statics.CategoryId("Structure Module")))
             return new ShipRefused(ShipRefusal.CannotFit, FitFailure.Of(FitError.TypeNotFittable), item.TypeId, ship.TypeId);
-        if (unfittingStructure && (state != ItemState.Offline || snapshot.Charges.Any(charge => charge.Flag == item.Flag)))
+        var removingService = unfittingStructure && Slots.FamilyOfFlag(item.Flag) == SlotFamily.Service && removeServiceFitting is not null;
+        if (unfittingStructure && (state != ItemState.Offline && !removingService || snapshot.Charges.Any(charge => charge.Flag == item.Flag)))
             return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
         var shipBefore = world.Attributes(ship.Id);
         var moduleBefore = wasInSlot ? world.Get(item.Id, IsOnline) : 0d;
@@ -346,7 +352,7 @@ public sealed partial class CharacterShips(
         {
             if (item.TypeId != expectedType || item.OwnerId != characterId || !toShip || dockedAt != station
                 || ship.Flag != ItemFlags.Hangar || flag is not { } replacementSlot
-                || Slots.FamilyOfFlag(replacementSlot) is not (SlotFamily.High or SlotFamily.Medium or SlotFamily.Low)
+                || !CanReplaceSavedFittingSlot(ship.TypeId, replacementSlot)
                 || snapshot.Fitted.Any(row => row.Flag == replacementSlot && row.TypeId == expectedType))
                 return new NothingHappened();
             replaced = snapshot.Fitted.Concat(snapshot.Charges).Where(row => row.Flag == replacementSlot).ToArray();
@@ -466,6 +472,19 @@ public sealed partial class CharacterShips(
         {
             world.Add(ItemDogma.Of(fittingCandidate, characterId, ship.Id, destinationFlag, newState, provenance));
         }
+        if (replaced.Length != 0 && Slots.FamilyOfFlag(destinationFlag) == SlotFamily.Subsystem)
+        {
+            if (FittingRules.CheckRetainedFitting(world, statics, ship.Id, item.Id, shipBefore) is { } failure)
+                return new ShipRefused(ShipRefusal.CannotFit, failure, item.TypeId, ship.TypeId);
+            if (CapacityAttributeOf(DroneBayFlag) is { } droneCapacity)
+            {
+                var capacity = world.Get(ship.Id, droneCapacity);
+                if (capacity < shipBefore.GetValueOrDefault(droneCapacity) - RoomTolerance
+                    && await VolumeOfAsync((await items.InContainerAsync(ship.Id, cancellationToken))
+                        .Where(row => row.Flag == DroneBayFlag), cancellationToken) > capacity + RoomTolerance)
+                    return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
+            }
+        }
         if ((wasInSlot || replaced.Length != 0) && cargoCapacityAttribute is { } cargoAttributeAfter)
         {
             var addedCargoVolume = landsInSlot && destinationFlag == CargoFlag
@@ -482,6 +501,9 @@ public sealed partial class CharacterShips(
             }
         }
         var shipAfter = world.Attributes(ship.Id);
+
+        if (removingService)
+            await removeServiceFitting!(connection, transaction, item, cancellationToken);
 
         if (unpack)
         {
@@ -570,6 +592,14 @@ public sealed partial class CharacterShips(
             events, stacksChanged.Count == 0 ? null : stacksChanged);
     }
 
+    private bool CanReplaceSavedFittingSlot(int shipTypeId, int flag) => Slots.FamilyOfFlag(flag) switch
+    {
+        SlotFamily.High or SlotFamily.Medium or SlotFamily.Low => true,
+        SlotFamily.Rig => statics.Type(shipTypeId) is { } hull && FittingRules.CanUnfitRigWithoutDestruction(hull),
+        SlotFamily.Subsystem => statics.Type(shipTypeId)?.GroupId == StrategicCruisers.GroupId,
+        _ => false,
+    };
+
     /// <summary>Destroys a fitted rig after the client confirms its permanent removal.</summary>
     public async Task<ShipOutcome> DestroyRigAsync(
         long characterId, long shipId, long rigId, long stationId, CancellationToken cancellationToken = default)
@@ -588,6 +618,23 @@ public sealed partial class CharacterShips(
             || rig.OwnerId != characterId || rig.LocationId != shipId || Slots.FamilyOfFlag(rig.Flag) != SlotFamily.Rig)
             return new NothingHappened();
 
+        var outcome = await DestroyFittedRigAsync(connection, transaction, snapshot, rig, cancellationToken);
+        if (outcome is ShipChanged)
+            await transaction.CommitAsync(cancellationToken);
+        return outcome;
+    }
+
+    /// <summary>Removes a rig from an authorized fitting within the caller's transaction.</summary>
+    public async Task<ShipOutcome> DestroyFittedRigAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, ShipSnapshot snapshot, Item rig, CancellationToken cancellationToken)
+    {
+        var shipId = snapshot.Ship.Id;
+        if (rig.LocationId != shipId || rig.OwnerId != snapshot.Ship.OwnerId
+            || Slots.FamilyOfFlag(rig.Flag) != SlotFamily.Rig || snapshot.Fitted.All(item => item.Id != rig.Id)
+            || statics.Type(snapshot.Ship.TypeId) is not { } hull || FittingRules.CanUnfitRigWithoutDestruction(hull))
+            return new NothingHappened();
+
+        var rigId = rig.Id;
         var world = snapshot.World;
         var before = world.Attributes(shipId);
         world.Remove(rigId);
@@ -598,7 +645,6 @@ public sealed partial class CharacterShips(
 
         await modules.SetAsync(connection, transaction, rigId, ItemState.Offline, cancellationToken);
         await items.DeleteAsync(connection, transaction, rigId, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
         return new ShipChanged(rigId, shipId,
             [new ItemMoved(rig with { LocationId = JunkLocation }, shipId, rig.Flag)],
             [.. ShipChanges(shipId, before, world.Attributes(shipId))]);
@@ -877,7 +923,8 @@ public sealed partial class CharacterShips(
         return outcome;
     }
 
-    private async Task<ShipOutcome> SetOnlineWithSnapshotAsync(
+    /// <summary>Applies a fitting toggle in the caller's transaction after it has authorized and locked the fitting location.</summary>
+    public async Task<ShipOutcome> SetOnlineWithSnapshotAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, ShipSnapshot snapshot, long moduleId,
         bool online, CancellationToken cancellationToken, ShipCondition? inSpaceCondition = null,
         long? inSpaceConditionRevision = null)

@@ -3,7 +3,9 @@ using Eve.Dogma;
 using Eve.Inventory;
 using Eve.Marshal;
 using Eve.Sde;
+using Eve.Services.Dogma;
 using Eve.Services.Space.Effects;
+using Eve.Services.Ships;
 using Eve.Space;
 using Npgsql;
 
@@ -19,6 +21,28 @@ public class MissileHostTests
     private const int RapidTorpedoLauncherI = 37288, ScourgeTorpedo = 267, Phoenix = 19726;
 
     private const int SmallBreacherLauncher = 85084, SmallBreacherPod = 85088, Tholos = 85087;
+
+    [Fact]
+    public void Guidance_changes_address_loaded_rounds_by_slot_and_leave_other_notifications_intact()
+    {
+        const long character = 42, ship = 1000, computer = 1001, firstCharge = 1002, secondCharge = 1003, time = 5000;
+        var firstKey = Py.Tuple(new PyLong(ship), new PyInt(Slot), new PyInt(ScourgeRocket));
+        var secondKey = Py.Tuple(new PyLong(ship), new PyInt(Slot + 1), new PyInt(ScourgeRocket));
+        var keys = new Dictionary<long, PyTuple> { [firstCharge] = firstKey, [secondCharge] = secondKey };
+        var attributes = new[] { 37, 281, 653, 654 };
+        foreach (var (old, current) in new[] { (100d, 110d), (110d, 100d), (110d, 120d) })
+        {
+            var roundChanges = keys.Keys.SelectMany(id => attributes.Select(attribute =>
+                ShipNotifications.AttributeChange(character, id, attribute, time, old, current))).ToArray();
+            var moduleChange = ShipNotifications.AttributeChange(character, computer, 51, time, null, 1000);
+            var quantityChange = ShipNotifications.AttributeChange(character, secondKey, 805, time, 3, 2);
+            var forwarded = SpaceSessions.AddressGuidanceChargeChanges(new PyList([.. roundChanges, moduleChange, quantityChange]), keys);
+
+            Assert.Equal(keys.Values.SelectMany(key => attributes.Select(attribute =>
+                ShipNotifications.AttributeChange(character, key, attribute, time, old, current)))
+                .Concat([moduleChange, quantityChange]), forwarded.Items);
+        }
+    }
 
     /// <summary>A pilot in space whose slot 28 holds a Rocket Launcher I (online), loaded with Scourge Rockets when <paramref name="loaded"/>.</summary>
     private static Task<(ClientSession Session, Eve.Characters.Created Character, long Launcher)> ArmedInSpaceAsync(Rig rig, bool loaded) =>
@@ -58,6 +82,99 @@ public class MissileHostTests
         await using var transaction = await connection.BeginTransactionAsync();
         await rig.Skills.GrantAsync(connection, transaction, character, skills.Select(s => new Eve.Skills.CharacterSkill(s.Skill, s.Level, 0)));
         await transaction.CommitAsync();
+    }
+
+    [PgFact]
+    public async Task Linking_and_unlinking_launchers_in_space_publishes_the_committed_bank_to_the_simulation()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await ArmedInSpaceAsync(rig, loaded: true);
+        var snapshot = (await rig.Ships.LoadAsync(character.CharacterId))!;
+        var rounds = Assert.Single(snapshot.Charges).Quantity;
+        long second;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            second = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(RocketLauncherI, character.CharacterId, character.ShipId, Slot + 1, 1, true));
+            await rig.Modules.SetAsync(connection, transaction, second, ItemState.Online);
+            await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(ScourgeRocket, character.CharacterId, character.ShipId, Slot + 1, rounds, false));
+            await transaction.CommitAsync();
+        }
+        await rig.Space.RefreshShipAsync(session, CancellationToken.None);
+        rig.Registry.Register(new DogmaIMService(rig.Statics, rig.Ships, () => rig.Now,
+            (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null), space: rig.Space, modules: rig.Space));
+        async Task<PyDict> ChangeBankAsync(string method)
+        {
+            var reply = Assert.IsType<PyTuple>(await rig.RegisteredCallAsync(session, "dogmaIM", "MachoBindObject",
+                Py.Tuple(new PyLong(session.GetInt("solarsystemid")!.Value), new PyInt(5)),
+                Py.Tuple(new PyStr(method), Py.Tuple(InventoryWire.Id(character.ShipId)), PyNone.Instance)));
+            return Assert.IsType<PyDict>(reply.Items[1]);
+        }
+
+        long[] PublishedMasters() => rig.Sim.Heard.OfType<SimShipChanged>().Last().Ship.Modules
+            .Where(module => module.ItemId == launcher || module.ItemId == second)
+            .Select(module => module.BankMasterId).ToArray();
+
+        Assert.Equal([0L, 0L], PublishedMasters());
+        var linked = Assert.Single((await ChangeBankAsync("LinkAllWeapons")).Entries);
+        var master = Events.Number(linked.Key);
+        Assert.Equal([master, master], PublishedMasters());
+        Assert.Single((await rig.Ships.WeaponBanksAsync(character.ShipId))[master]);
+
+        Assert.Empty((await ChangeBankAsync("UnlinkAllModules")).Entries);
+        Assert.Equal([0L, 0L], PublishedMasters());
+        Assert.Empty(await rig.Ships.WeaponBanksAsync(character.ShipId));
+        Assert.Equal(new[] { rounds, rounds }, (await rig.Ships.LoadAsync(character.CharacterId))!.Charges.Select(charge => charge.Quantity));
+    }
+
+    [PgFact]
+    public async Task Guidance_activation_script_changes_and_stop_notify_the_loaded_missiles_sublocation()
+    {
+        const int guidanceComputer = 35788, rangeScript = 35794;
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, _) = await ArmedInSpaceAsync(rig, loaded: true);
+        long computer, script;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            computer = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(guidanceComputer, character.CharacterId, character.ShipId, ItemFlags.MedSlot0, 1, true));
+            await rig.Modules.SetAsync(connection, transaction, computer, ItemState.Online);
+            script = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(rangeScript, character.CharacterId, character.ShipId, ItemFlags.Cargo, 1, false));
+            await transaction.CommitAsync();
+        }
+        rig.Registry.Register(new DogmaIMService(rig.Statics, rig.Ships, () => rig.Now,
+            (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null), space: rig.Space, modules: rig.Space, rounds: rig.Space));
+        var charge = Assert.Single((await rig.Ships.LoadAsync(character.CharacterId))!.Charges);
+        var key = Py.Tuple(InventoryWire.Id(character.ShipId), new PyInt(charge.Flag), new PyInt(charge.TypeId));
+        Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(session, computer, DogmaModifierEffect.MissileGuidance, 0, 10, CancellationToken.None));
+        var effect = Assert.Single(rig.Sim.Heard.OfType<SimActivate>()).Effect;
+        double SpeedOf(IReadOnlyList<SimChange> changes) => changes.Single(change => change.ItemId == charge.Id && change.AttributeId == 37).Value;
+        Assert.True(SpeedOf(effect.OnChanges) > SpeedOf(effect.OffChanges));
+
+        var reply = Assert.IsType<PyTuple>(await rig.RegisteredCallAsync(session, "dogmaIM", "MachoBindObject",
+            Py.Tuple(new PyLong(session.GetInt("solarsystemid")!.Value), new PyInt(5)),
+            Py.Tuple(new PyStr("LoadAmmo"), Py.Tuple(InventoryWire.Id(character.ShipId), new PyList([InventoryWire.Id(computer)]),
+                new PyList([InventoryWire.Id(script)]), InventoryWire.Id(character.ShipId)), PyNone.Instance)));
+        Assert.IsType<PyNone>(reply.Items[1]);
+        var scripted = Assert.Single(rig.Sim.Updates, update => update.ModuleId == computer);
+        Assert.True(SpeedOf(scripted.Changes) > SpeedOf(effect.OnChanges));
+        Events.Of(session);
+
+        foreach (var phase in new[] { effect.OnChanges, scripted.Changes, effect.OffChanges })
+        {
+            var rows = new PyList([.. phase.Select(change => ShipNotifications.AttributeChange(character.CharacterId,
+                change.ItemId, change.AttributeId, 5000, null, change.Value))]);
+            rig.Sim.Say(new SimNotify((ulong)session.SessionId, "OnModuleAttributeChanges", "clientID", MarshalCodec.Encode(Py.Tuple(rows))));
+            var notice = Assert.Single(Events.Of(session), e => e.Name == "OnModuleAttributeChanges");
+            var charges = Assert.IsType<PyList>(Assert.Single(notice.Args)).Items.Cast<PyTuple>()
+                .Where(row => row.Items[2] is PyTuple).ToArray();
+            Assert.Equal(new[] { 37L, 281L, 653L, 654L }, charges.Select(row => Events.Number(row.Items[3])).Order());
+            Assert.All(charges, row => Assert.Equal(key, row.Items[2]));
+        }
     }
 
     [PgFact]

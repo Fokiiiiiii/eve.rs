@@ -9,6 +9,50 @@ namespace Eve.Services.Space.Tests;
 public class FleetHangarInventoryTests
 {
     [PgFact]
+    public async Task The_shared_maintenance_bay_can_be_listed_without_fleet_hangar_access()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await PgShipConfigurationStore.MigrateAsync(rig.Source, rig.SpaceItems.Schema);
+        var settings = new PgShipConfigurationStore(rig.Source, rig.SpaceItems.Schema);
+        var owner = await rig.NewCharacterAsync(shipTypeId: 28_606);
+        var guest = await rig.NewCharacterAsync(name: nameof(FleetHangarInventoryTests)[..16], account: 2);
+        rig.Containers.FleetIdForCharacterAsync = (_, _) => Task.FromResult<long?>(1);
+        long storedShip;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            storedShip = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(603, owner.CharacterId, owner.ShipId, CharacterShips.ShipMaintenanceBayFlag, 1, Singleton: true));
+            await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(34, owner.CharacterId, owner.ShipId, CharacterShips.FleetHangarFlag, 1, Singleton: false));
+            await transaction.CommitAsync();
+        }
+        _ = await rig.GiveCargoAsync(owner.CharacterId, owner.ShipId);
+        var ownerSession = await rig.SessionAsync(owner, 1);
+        var guestSession = await rig.SessionAsync(guest, 2);
+        foreach (var (session, shipId) in new[] { (ownerSession, owner.ShipId), (guestSession, guest.ShipId) })
+        {
+            var ship = await rig.BindShipAsync(session);
+            await rig.ShipCallAsync(session, "Undock", ship, InventoryWire.Id(shipId), PyBool.False);
+            await rig.BindBeyonceAsync(session);
+        }
+        await settings.PatchAsync(owner.ShipId, true, false, false, false);
+
+        var shared = Rig.OidOf(await rig.InventoryCallAsync(guestSession, "GetInventoryFromId", null,
+            [InventoryWire.Id(owner.ShipId), new PyInt(0)]));
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyList>(
+            await rig.InventoryCallAsync(guestSession, "List", shared, [])).Items));
+        Assert.Equal(storedShip, Events.Number(row.Values[0]));
+        var maintenanceFlag = new PyInt(CharacterShips.ShipMaintenanceBayFlag);
+        Assert.IsType<PyObject>(await rig.InventoryCallAsync(guestSession, "GetCapacity", shared, [maintenanceFlag]));
+        Assert.Same(PyNone.Instance, await rig.InventoryCallAsync(guestSession, "GetCapacity", shared, [new PyInt(CharacterShips.FleetHangarFlag)]));
+
+        await settings.PatchAsync(owner.ShipId, false, null, null, null);
+        Assert.Empty(Assert.IsType<PyList>(await rig.InventoryCallAsync(guestSession, "List", shared, [])).Items);
+        Assert.Same(PyNone.Instance, await rig.InventoryCallAsync(guestSession, "GetCapacity", shared, [maintenanceFlag]));
+    }
+
+    [PgFact]
     public async Task A_fleet_member_can_use_only_the_shared_ship_hangar_until_access_is_revoked()
     {
         await using var rig = await Rig.CreateAsync();

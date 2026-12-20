@@ -14,7 +14,8 @@ public sealed class PersistenceDungeonReadModel(
     Func<string, CancellationToken, Task<JsonObject>> readGameStoreTable,
     Func<long> nowUnixMs,
     bool includeClientEditorData = false,
-    Func<long, long, CancellationToken, Task<IReadOnlyDictionary<long, int>?>>? countSharedAnomalies = null)
+    Func<long, long, CancellationToken, Task<IReadOnlyDictionary<long, int>?>>? countSharedAnomalies = null,
+    Func<CancellationToken, Task<IReadOnlyList<JsonObject>>>? readFwSites = null)
 {
     private readonly object _catalogLock = new();
     private readonly object _paletteLock = new();
@@ -103,13 +104,16 @@ public sealed class PersistenceDungeonReadModel(
         var catalogTask = ReadEditorCatalogAsync(cancellationToken);
         var anomaliesTask = activeByKind("anomaly", cancellationToken);
         var signaturesTask = activeByKind("signature", cancellationToken);
+        var fwSitesTask = readFwSites?.Invoke(cancellationToken) ?? Task.FromResult<IReadOnlyList<JsonObject>>([]);
         var dungeonStateTask = readGameStoreTable("dungeonRuntimeState", cancellationToken);
-        await Task.WhenAll(catalogTask.AsTask(), anomaliesTask, signaturesTask, dungeonStateTask).ConfigureAwait(false);
+        await Task.WhenAll(catalogTask.AsTask(), anomaliesTask, signaturesTask, dungeonStateTask, fwSitesTask).ConfigureAwait(false);
 
         var byId = new Dictionary<long, JsonObject>();
         var now = nowUnixMs();
         AddContentInstances(anomaliesTask.Result, "anomaly", now, byId);
         AddContentInstances(signaturesTask.Result, "signature", now, byId);
+        foreach (var site in fwSitesTask.Result)
+            byId[Positive(site["instanceID"])] = site;
 
         var instancesById = dungeonStateTask.Result["instancesByID"] as JsonObject;
         if (instancesById is not null)

@@ -48,6 +48,15 @@ public static class FwFactions
 
     public static bool IsWarfareFaction(long factionId) => IsOccupier(factionId) || IsPirate(factionId);
 
+    public static long FactionOfMilitiaCorporation(long corporationId)
+    {
+        if (corporationId > 0)
+            foreach (var faction in DirectEnlistment)
+                if (MilitiaCorporationOf(faction) == corporationId)
+                    return faction;
+        return 0;
+    }
+
     /// <summary>The faction that fights this occupier over its systems (Amarr and Minmatar, Caldari and Gallente), or 0.</summary>
     public static long OccupationEnemyOf(long factionId) => factionId switch
     {

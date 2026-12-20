@@ -266,6 +266,7 @@ internal sealed partial class CharacterServicesComposition
                         && await structureDirectoryReadModel.CharacterHasServiceAsync(characterId, locationId, Eve.Structures.StructureServiceIds.Fitting, token);
                 })), fleetMovement = new BeyonceService(spaceSessions, now, fleetStore, FleetSessionForCharacter)
                 {
+                    FormationSkillLevels = skills.LevelsForCharactersAsync,
                     CynoJammerOnlineSimTimeForSystem = CynoJammerOnlineSimTimeAsync,
                     InitiateBeaconLink = AnalysisBeaconLink,
                     LaunchTargetForCharacter = LaunchWarpTargetForCharacterAsync,

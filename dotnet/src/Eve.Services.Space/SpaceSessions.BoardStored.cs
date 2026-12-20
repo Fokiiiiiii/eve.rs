@@ -59,7 +59,7 @@ public sealed partial class SpaceSessions
                 activationState = new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(fitting, FileTimeNow());
                 var refusal = await _sim.RespawnAsync(new SimRespawn(
                     id,
-                    SimShips.Of(fitting, _statics, await SecurityStatusAsync(characterId, token)),
+                    await PilotShipSpecAsync(fitting, token),
                     position.Take(3).ToArray(),
                     direction.Take(3).ToArray()), token);
                 if (refusal is not null)

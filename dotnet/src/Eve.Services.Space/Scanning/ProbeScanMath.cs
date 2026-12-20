@@ -9,6 +9,25 @@ public static class ProbeScanMath
     /// <summary>One astronomical unit in metres (EVE.js <c>AU_METERS</c>; the client's <c>probescanning.const.AU</c>).</summary>
     public const double AuMeters = 149_597_870_700.0;
 
+    private const double MaxProbeDistance = 250 * AuMeters;
+
+    internal static double[] ClampDestination(double[] position)
+    {
+        var squared = position[0] * position[0] + position[1] * position[1] + position[2] * position[2];
+        if (squared <= MaxProbeDistance * MaxProbeDistance)
+            return position;
+
+        // Normalize before scaling so finite coordinates whose length overflows still have a valid direction.
+        var largest = Math.Max(Math.Abs(position[0]), Math.Max(Math.Abs(position[1]), Math.Abs(position[2])));
+        var x = position[0] / largest;
+        var y = position[1] / largest;
+        var z = position[2] / largest;
+        // A few ULPs inside the boundary keep the client's squared-length check from reprojecting it.
+        var margin = 4 * (MaxProbeDistance - Math.BitDecrement(MaxProbeDistance));
+        var scale = (MaxProbeDistance - margin) / Math.Sqrt(x * x + y * y + z * z);
+        return [x * scale, y * scale, z * scale];
+    }
+
     public const int RangeStepCount = 8;
 
     /// "the name is revealed at 75%", "warpable at 100%".</summary>

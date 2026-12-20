@@ -59,10 +59,8 @@ public sealed partial class DogmaIMService
         Func<IReadOnlyDictionary<long, IReadOnlyList<long>>, IReadOnlyDictionary<long, IReadOnlyList<long>>> update)
     {
         var banks = await (weaponBankStore ?? ships).UpdateWeaponBanksAsync(snapshot.Ship.Id, update, call.Cancellation);
-        if (modules is not null)
-        {
-            await modules.RefreshShipAsync(call.Session, call.Cancellation);
-        }
+        if (modules is not null && call.Session.DockedLocationId is null)
+            await modules.RefreshShipAsync(call.Session, CancellationToken.None);
         return banks;
     }
 

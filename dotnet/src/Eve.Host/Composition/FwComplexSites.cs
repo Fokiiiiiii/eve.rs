@@ -94,6 +94,14 @@ internal sealed class FwComplexSites(
     public async Task<bool> DefendersClearedAsync(long instanceId, CancellationToken cancellationToken) =>
         await content.GetAsync(instanceId, cancellationToken) is { State: "completed" };
 
+    public async Task<IReadOnlySet<long>> EndedSitesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IReadOnlyList<long> instanceIds, long nowMs, CancellationToken cancellationToken)
+    {
+        var instances = await content.ReadInstancesAsync(connection, transaction, instanceIds, cancellationToken);
+        var live = instances.Where(instance => instance.Kind == DungeonWaveDirector.Kind && instance.State is "active" or "completed"
+            && (instance.ExpiresMs is null || instance.ExpiresMs > nowMs)).Select(instance => instance.Id).ToHashSet();
+        return instanceIds.Where(id => !live.Contains(id)).ToHashSet();
+    }
 
     public const double CaptureRadiusMeters = 30_000;
 

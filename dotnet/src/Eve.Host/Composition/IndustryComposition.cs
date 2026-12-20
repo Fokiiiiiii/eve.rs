@@ -272,7 +272,7 @@ internal sealed partial class CharacterServicesComposition
                 !StructureIndustryTaxSettingIds.ContainsKey(serviceId))
                 continue;
 
-            var value = PersistenceStructureDirectoryReadModel.ServiceValue(context, serviceId);
+            var value = structureDirectoryReadModel.ReadServiceValue(context, serviceId);
             if (value is PyNone)
                 continue;
             var rate = value switch

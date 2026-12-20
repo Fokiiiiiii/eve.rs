@@ -52,6 +52,7 @@ public sealed class UndockContraband
     private readonly Func<long, CancellationToken, Task<double>>? _smugglingChance;
     private readonly Func<long> _nowMs;
     private readonly string _schema;
+    private readonly Action<RelationChange>? _standingCommitted;
     private readonly Dictionary<(int TypeId, int FactionId), ContrabandRule> _rules;
 
     private sealed record ContrabandRule(double ConfiscateMinSecurity, double FineByValue, double StandingLoss);
@@ -67,7 +68,8 @@ public sealed class UndockContraband
         Func<long, CancellationToken, Task<double>>? smugglingChance,
         Func<long> nowMs,
         string schema,
-        Dictionary<(int TypeId, int FactionId), ContrabandRule> rules)
+        Dictionary<(int TypeId, int FactionId), ContrabandRule> rules,
+        Action<RelationChange>? standingCommitted)
     {
         _items = items;
         _systems = systems;
@@ -80,6 +82,7 @@ public sealed class UndockContraband
         _nowMs = nowMs;
         _schema = schema;
         _rules = rules;
+        _standingCommitted = standingCommitted;
     }
 
     public static IReadOnlyList<Migration> MigrationSet() => Migrations.Embedded(typeof(UndockContraband).Assembly, "ContrabandMigrations");
@@ -102,7 +105,8 @@ public sealed class UndockContraband
         Func<long, CancellationToken, Task<double>>? smugglingChance = null,
         Func<long>? nowMs = null,
         string schema = DefaultSchema,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<RelationChange>? standingCommitted = null)
     {
         if (scheduler is not null && (source is null || wallets is null || relations is null))
         {
@@ -149,7 +153,7 @@ public sealed class UndockContraband
 
         var inspector = new UndockContraband(
             items, systems, sde, source, wallets, scheduler, relations, smugglingChance,
-            nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), Sql.CheckSchema(schema), rules);
+            nowMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), Sql.CheckSchema(schema), rules, standingCommitted);
         scheduler?.Register(SettleJobKind, (job, token) => inspector.SettleAsync(job, token));
         return inspector;
     }
@@ -345,12 +349,15 @@ public sealed class UndockContraband
         var loss = taken.Sum(line => line.StandingLoss);
         if (loss > 0)
         {
-            var standing = await _relations!.ValueAsync(Standing, settlement.FactionId, settlement.CharacterId, 0, connection, transaction, ct);
-            var next = StandingAfter(standing, -loss);
-            if (next != standing)
+            var change = await _relations!.TransformAsync(connection, transaction, Standing, settlement.FactionId, settlement.CharacterId,
+                standing => StandingAfter(standing, -loss), StandingReason(settlement, taken, -loss), cancellationToken: ct, skipUnchanged: true);
+            if (change is not null && _standingCommitted is { } announce)
             {
-                await _relations.SetAsync(connection, transaction, Standing, settlement.FactionId, settlement.CharacterId, next,
-                    StandingReason(settlement, taken, -loss), cancellationToken: ct);
+                job.AfterCommit(_ =>
+                {
+                    announce(change);
+                    return Task.CompletedTask;
+                });
             }
         }
 
@@ -413,8 +420,8 @@ public sealed class UndockContraband
             eventTypeID = ContrabandTraffickingEventTypeId,
             msg = "Contraband trafficking",
             modification,
-            int_1 = settlement.SolarSystemId,
-            int_2 = taken.Count == 1 ? (long?)taken[0].TypeId : null,
+            int_1 = settlement.FactionId,
+            int_2 = settlement.SolarSystemId,
             int_3 = taken.Sum(line => line.Quantity),
         });
 

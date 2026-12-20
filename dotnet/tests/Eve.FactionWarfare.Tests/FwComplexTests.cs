@@ -121,6 +121,41 @@ public sealed class FwComplexTickerTests
     }
 
     [PgFact]
+    public async Task A_terminal_site_releases_its_complex_size_for_respawn()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, FwFactions.AmarrEmpire);
+        var sites = new FakeSites([]);
+        await TickWithAsync(rig, sites, 1);
+        var opened = (await OpenSizeAsync(rig, SystemId, ComplexSize.Scout))!;
+        sites.EndedSites.Add(opened.InstanceId);
+
+        await TickWithAsync(rig, sites, 1);
+        Assert.Null(await OpenSizeAsync(rig, SystemId, ComplexSize.Scout));
+        rig.Now += (long)FwComplexes.Respawn.TotalMilliseconds;
+        await TickWithAsync(rig, sites, 1);
+        Assert.NotEqual(opened.InstanceId, (await OpenSizeAsync(rig, SystemId, ComplexSize.Scout))!.InstanceId);
+    }
+
+    [PgFact]
+    public async Task A_control_transfer_keeps_existing_complex_progress_with_the_same_faction()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, FwFactions.AmarrEmpire);
+        var sites = new FakeSites([FwFactions.MinmatarRepublic]);
+        await TickWithAsync(rig, sites, 30);
+        var before = (await OpenSizeAsync(rig, SystemId, ComplexSize.Scout))!;
+        Assert.Equal(290_000, before.ProgressMs);
+        await rig.Service.AddVictoryPointsAsync(SystemId, FwRules.VulnerabilityPoints, rig.Now);
+        Assert.Equal(CaptureOutcome.Captured, await rig.Service.CaptureAsync(SystemId, rig.Now));
+        sites.Factions = [FwFactions.AmarrEmpire];
+        await TickWithAsync(rig, sites, 1);
+        var after = (await OpenSizeAsync(rig, SystemId, ComplexSize.Scout))!;
+        Assert.Equal(before.InstanceId, after.InstanceId);
+        Assert.Equal(-280_000, after.ProgressMs);
+    }
+
+    [PgFact]
     public async Task An_open_complex_publishes_only_local_militia_and_closes_at_full_progress()
     {
         await using var rig = await FwRig.CreateAsync();
@@ -201,6 +236,12 @@ public sealed class FwComplexTickerTests
     /// <summary>The sites of the test: each complex's site is its complex id, the defenders are cleared, and the pilots are the given factions.</summary>
     private sealed class FakeSites(long[] factions) : IFwComplexSites
     {
+        public HashSet<long> EndedSites { get; } = [];
+
+        public Task<IReadOnlySet<long>> EndedSitesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+            IReadOnlyList<long> instanceIds, long nowMs, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlySet<long>>(EndedSites);
+
         public bool Pilots { get; set; } = true;
         public bool Cleared { get; set; } = true;
         public long FilteredPilotId { get; init; }

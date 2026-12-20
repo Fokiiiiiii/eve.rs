@@ -209,6 +209,26 @@ public class RelocationTests
     }
 
     [PgFact]
+    public async Task Undock_and_relocation_use_the_pilots_effective_war_faction()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        const int faction = 500001;
+        rig.Space.ReadCorporationWarFactionAsync = (_, _) => ValueTask.FromResult<long?>(faction);
+
+        await rig.Space.UndockAsync(session, null, CancellationToken.None);
+        var origin = rig.Space.SolarSystemOf(session)!.Value;
+        var target = Elsewhere(rig, origin);
+        var docked = await rig.SessionAsync(await rig.NewCharacterAsync());
+        Assert.Null(await rig.Space.RelocateAsync(docked, target.Id, [1_000d, 2_000d, 3_000d], null, CancellationToken.None));
+
+        var enters = rig.Sim.Heard.OfType<SimEnter>().ToArray();
+        Assert.Equal(2, enters.Length);
+        Assert.All(enters, enter => Assert.Equal(faction, enter.Ship.WarFactionId));
+    }
+
+    [PgFact]
     public async Task A_pilot_in_space_leaves_its_scene_and_enters_the_other_system_at_the_place_given()
     {
         await using var rig = await Rig.CreateAsync();

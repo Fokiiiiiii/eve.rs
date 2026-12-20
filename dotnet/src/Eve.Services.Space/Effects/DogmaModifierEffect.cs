@@ -6,6 +6,8 @@ namespace Eve.Services.Space.Effects;
 
 internal sealed class DogmaModifierEffect : ShipEffect
 {
+    internal const string MissileGuidance = "missileGuidanceComputerBonus4";
+
     public override IReadOnlyCollection<string> EffectNames { get; } =
     [
         "cloneJumpAccepting",
@@ -15,7 +17,7 @@ internal sealed class DogmaModifierEffect : ShipEffect
         "jumpPortalGeneration",
         "jumpPortalGenerationBO",
         "massEntanglerEffect5",
-        "missileGuidanceComputerBonus4",
+        MissileGuidance,
         "modifyActiveArmorResonancePostPercent",
         "modifyActiveShieldResonancePostPercent",
         "moduleBonusAssaultDamageControl",

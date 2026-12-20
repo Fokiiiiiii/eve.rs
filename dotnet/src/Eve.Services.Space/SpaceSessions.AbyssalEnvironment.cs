@@ -92,7 +92,8 @@ public sealed partial class SpaceSessions
                 await _ships.LoadAsync(offline.CharacterId, CancellationToken.None).ConfigureAwait(false) is { } snapshot)
             {
                 await SyncBuffsAsync(snapshot.World, membership.ShipId, CancellationToken.None).ConfigureAwait(false);
-                _sim.ShipChanged(offline.SessionId, SimShips.Of(snapshot, _statics));
+                _sim.ShipChanged(offline.SessionId, SimShips.Of(snapshot, _statics,
+                    warFactionId: await ShipWarFactionAsync(snapshot, CancellationToken.None)));
                 return;
             }
             if (_abyssalNpcBaselines.TryGetValue(membership.ShipId, out var baseline) && baseline.Scene == membership.Scene)

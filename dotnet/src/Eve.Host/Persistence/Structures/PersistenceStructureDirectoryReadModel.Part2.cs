@@ -17,6 +17,7 @@ using Eve.Sde;
 using Eve.Skills;
 using Eve.Universe;
 using Eve.Wallet;
+using Eve.Structures;
 using Npgsql;
 using Sentry;
 using Eve.Services;
@@ -29,7 +30,6 @@ using Eve.Services.Skills;
 using Eve.Services.Slash;
 using Eve.Services.Space;
 using Eve.Space;
-using Eve.Structures;
 using Eve.Services.Station;
 using Eve.Services.Wallet;
 using static Eve.Host.HostConfiguration;
@@ -91,11 +91,13 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             ("inSpace", Read("inSpace")));
     }
 
-    private static PyValue StructureInfoPayload(
+    private PyValue StructureInfoPayload(
         long structureId,
         JsonObject structure,
         Eve.Sde.SdeRow? typeRow,
-        PyDict? accessibleServices = null)
+        PyDict? accessibleServices = null,
+        StructureFuelStatus? fuel = null,
+        IEnumerable<long>? headquartersWars = null)
     {
         var ownerCorporationId = Positive(Integer(structure["ownerCorpID"] ?? structure["corporationID"]));
         var ownerId = Positive(Integer(structure["ownerID"], ownerCorporationId));
@@ -111,8 +113,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         if (itemName.Length == 0)
             itemName = $"Structure {structureId}";
 
-        var services = structure["services"] as JsonObject ??
-            structure["serviceStates"] as JsonObject ?? new JsonObject();
+        var services = EffectiveServiceStates(structure, typeRow, structure["services"] as JsonObject);
         var serviceEntries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var (key, value) in services)
         {
@@ -128,7 +129,8 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var position = structure["position"] as JsonObject;
         var stateEndsAt = Positive(Integer(structure["stateEndsAt"]));
         var nextReinforceApply = Positive(Integer(structure["nextReinforceApply"]));
-        var fuelExpiresAt = Positive(Integer(structure["fuelExpiresAt"]));
+        var fuelExpiresAt = fuel?.ExpiresAtMs ?? (fuel is null || !HasStandardHullServices(typeId)
+            ? Positive(Integer(structure["fuelExpiresAt"])) : 0);
         var unanchoring = Positive(Integer(structure["unanchoring"]));
         return Py.KeyVal(
             ("itemID", InventoryWire.Id(structureId)),
@@ -157,9 +159,9 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             ("next_reinforce_weekday", nextReinforceApply > 0 ? new PyInt((int)Integer(structure["nextReinforceWeekday"])) : PyNone.Instance),
             ("next_reinforce_hour", nextReinforceApply > 0 ? new PyInt((int)Integer(structure["nextReinforceHour"])) : PyNone.Instance),
             ("next_reinforce_apply", nextReinforceApply > 0 ? new PyLong(Py.FileTimeFromUnixMs(nextReinforceApply)) : PyNone.Instance),
-            ("unanchoring", unanchoring > 0 ? new PyLong(unanchoring) : PyNone.Instance),
-            ("liquidOzoneQty", new PyInt((int)Positive(Integer(structure["liquidOzoneQty"])))),
-            ("wars", StructureWars(structure["wars"])),
+            ("unanchoring", unanchoring > 0 ? new PyLong(Py.FileTimeFromUnixMs(unanchoring)) : PyNone.Instance),
+            ("liquidOzoneQty", new PyInt(fuel?.LiquidOzoneQuantity ?? Positive(Integer(structure["liquidOzoneQty"])))),
+            ("wars", StructureWars(structure["wars"], headquartersWars)),
             ("corporationID", InventoryWire.Id(ownerCorporationId)),
             ("ownerCorpID", InventoryWire.Id(ownerCorporationId)));
     }
@@ -170,63 +172,84 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             ? number
             : 0;
 
-    private static PyList StructureWars(JsonNode? value) =>
-        new(value is JsonArray wars
+    private static PyList StructureWars(JsonNode? value, IEnumerable<long>? headquartersWars) =>
+        new(headquartersWars is not null ? [.. headquartersWars.Select(id => (PyValue)InventoryWire.Id(id))]
+            : value is JsonArray wars
             ? wars.Select(war => Positive(Integer(war)))
                 .Where(warId => warId > 0)
                 .Select(warId => (PyValue)InventoryWire.Id(warId))
                 .ToArray()
             : []);
 
-    private static PyDict CharacterDirectoryServices(
+    private IEnumerable<KeyValuePair<string, JsonNode?>> EffectiveServiceStates(
+        JsonObject structure, Eve.Sde.SdeRow? typeRow, JsonObject? stored = null)
+    {
+        stored ??= structure["serviceStates"] as JsonObject;
+        if (stored is not null)
+            foreach (var service in stored)
+                yield return service;
+
+        var standardHull = HasStandardHullServices(Integer(structure["typeID"]));
+        foreach (var serviceId in BuiltInServiceIds)
+        {
+            var key = serviceId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (stored?.ContainsKey(key) != true && IsDefaultServiceOnline(structure, serviceId, typeRow, standardHull))
+                yield return new(key, JsonValue.Create(ServiceState.Online));
+        }
+    }
+
+    private static readonly int[] BuiltInServiceIds =
+        [StructureServiceIds.Docking, StructureServiceIds.Fitting, StructureServiceIds.Repair, StructureServiceIds.Insurance];
+
+    private PyDict CharacterDirectoryServices(
         JsonObject structure,
         long ownerCorporationId,
         (long CharacterId, Eve.Relations.Affiliation Affiliation) access,
         JsonObject profileState,
         JsonObject accessGroupState,
-        Eve.Sde.SdeRow? typeRow)
+        Eve.Sde.SdeRow? typeRow,
+        bool includeSettingValues = false)
     {
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
-        foreach (var (key, node) in ServiceStates(structure, typeRow))
+        foreach (var (key, node) in EffectiveServiceStates(structure, typeRow))
         {
             if (!long.TryParse(key, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var serviceId) ||
                 serviceId <= 0 || serviceId > 9_007_199_254_740_991L ||
-                Integer(node, long.MinValue) != 1 ||
+                Integer(node, long.MinValue) != ServiceState.Online ||
                 SettingIdForService(serviceId) is not { } settingId ||
-                !ProfileSettingAllows(
+                !TryResolveProfileSetting(
                     structure,
                     ownerCorporationId,
                     access,
                     profileState,
                     accessGroupState,
-                    settingId))
+                    settingId,
+                    out var value))
                 continue;
             entries.Add(new KeyValuePair<PyValue, PyValue>(
                 InventoryWire.Id(serviceId),
-                new PyInt(1)));
+                includeSettingValues && value is not null ? StructureSettingValue(value) : new PyInt(1)));
         }
         return new PyDict(entries);
     }
 
     private const string InsuranceServiceKey = "9";
 
-    private static JsonNode? DefaultInsuranceState(JsonObject structure, Eve.Sde.SdeRow? typeRow) =>
-        typeRow is not null && IsDockableUpwellGroup(SdeInteger(typeRow, "groupID")) &&
-        Integer(structure["state"]) != StructureState.Unanchored && !Truthy(structure["unanchoring"])
-            ? JsonValue.Create(ServiceState.Online)
-            : null;
-
-    private static IEnumerable<KeyValuePair<string, JsonNode?>> ServiceStates(
-        JsonObject structure, Eve.Sde.SdeRow? typeRow)
+    private static bool IsDefaultServiceOnline(JsonObject structure, long serviceId, Eve.Sde.SdeRow? typeRow, bool standardHull)
     {
-        var stored = structure["serviceStates"] as JsonObject;
-        if (stored is not null)
-            foreach (var service in stored)
-                yield return service;
-
-        if (stored?.ContainsKey(InsuranceServiceKey) != true && DefaultInsuranceState(structure, typeRow) is { } state)
-            yield return new(InsuranceServiceKey, state);
+        var state = Integer(structure["state"]);
+        var unanchoring = Truthy(structure["unanchoring"]);
+        if (standardHull)
+        {
+            if (serviceId == StructureServiceIds.Docking)
+                return !unanchoring;
+            return (serviceId is StructureServiceIds.Fitting or StructureServiceIds.Repair or StructureServiceIds.Insurance) &&
+                state is StructureState.OnlineDeprecated or StructureState.FittingInvulnerable
+                    or StructureState.ShieldVulnerable or StructureState.ArmorReinforce or StructureState.ArmorVulnerable;
+        }
+        return serviceId == StructureServiceIds.Insurance && typeRow is not null &&
+            IsDockableUpwellGroup(SdeInteger(typeRow, "groupID")) && state != StructureState.Unanchored && !unanchoring;
     }
 
     private static PyValue NpcStationDirectoryPayload(Eve.Universe.Station station, IReadOnlyList<int> stationServiceIds)
@@ -385,11 +408,15 @@ public sealed partial class PersistenceStructureDirectoryReadModel
 
         var typeRow = await InsuranceServiceTypeAsync(access.Structure, cancellationToken);
         var result = new List<KeyValuePair<PyValue, PyValue>>();
-        foreach (var (key, node) in ServiceStates(access.Structure, typeRow))
+        var hasFitting = HasBuiltInFitting(access);
+        if (hasFitting)
+            result.Add(new(new PyInt(StructureServiceIds.Fitting), new PyInt(ServiceState.Online)));
+        foreach (var (key, node) in EffectiveServiceStates(access.Structure, typeRow))
         {
             if (!long.TryParse(key, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var serviceId) ||
-                serviceId <= 0 || serviceId > 9_007_199_254_740_991L)
+                serviceId <= 0 || serviceId > 9_007_199_254_740_991L ||
+                (hasFitting && serviceId == StructureServiceIds.Fitting) || Integer(node) != ServiceState.Online)
                 continue;
             var settingId = SettingIdForService(serviceId);
             if (settingId is null ||
@@ -401,10 +428,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                     access.AccessGroupState,
                     settingId.Value))
                 continue;
-            var state = Integer(node, long.MinValue);
-            if (state == long.MinValue || serviceId == StructureServiceIds.Insurance && state != ServiceState.Online)
-                continue;
-            result.Add(new KeyValuePair<PyValue, PyValue>(new PyInt(serviceId), new PyInt(state)));
+            result.Add(new(new PyInt(serviceId), new PyInt(ServiceState.Online)));
         }
         return new PyDict(result);
     }
@@ -487,12 +511,17 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var typeRow = context is { } access && serviceId == StructureServiceIds.Insurance
             ? await InsuranceServiceTypeAsync(access.Structure, cancellationToken)
             : null;
-        return ServiceValue(context, serviceId, typeRow);
+        return ReadServiceValue(context, serviceId, typeRow);
     }
 
-    internal static PyValue ServiceValue(StructureSettingsContext? context, long serviceId, Eve.Sde.SdeRow? typeRow = null)
+    internal PyValue ReadServiceValue(StructureSettingsContext? context, long serviceId, Eve.Sde.SdeRow? typeRow = null) =>
+        ServiceValue(context, serviceId, typeRow,
+            context is { } current && HasStandardHullServices(Integer(current.Structure["typeID"])));
+
+    internal static PyValue ServiceValue(StructureSettingsContext? context, long serviceId, Eve.Sde.SdeRow? typeRow = null,
+        bool standardHull = false)
     {
-        if (context is not { } current || !HasService(current, serviceId, typeRow))
+        if (context is not { } current || !HasService(current, serviceId, typeRow, standardHull))
             return PyNone.Instance;
 
         var settingId = SettingIdForService(serviceId);
@@ -542,26 +571,30 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var typeRow = serviceId == StructureServiceIds.Insurance
             ? await InsuranceServiceTypeAsync(access.Structure, cancellationToken)
             : null;
-        return HasService(access, serviceId, typeRow);
+        return HasService(access, serviceId, typeRow, HasStandardHullServices(Integer(access.Structure["typeID"])));
     }
 
     private async ValueTask<Eve.Sde.SdeRow?> InsuranceServiceTypeAsync(JsonObject structure, CancellationToken token) =>
+        HasStandardHullServices(Integer(structure["typeID"])) ||
         (structure["serviceStates"] as JsonObject)?.ContainsKey(InsuranceServiceKey) == true
             ? null
             : (await ReadStructureTypeRowsAsync([structure], token)).GetValueOrDefault(Integer(structure["typeID"]));
 
-    private static bool HasService(StructureSettingsContext access, long serviceId, Eve.Sde.SdeRow? typeRow)
+    private static bool HasService(StructureSettingsContext access, long serviceId, Eve.Sde.SdeRow? typeRow, bool standardHull)
     {
+        if (serviceId == StructureServiceIds.Fitting && HasBuiltInFitting(access))
+            return true;
+
         var settingId = SettingIdForService(serviceId);
         if (settingId is null)
             return false;
 
         var key = serviceId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var stored = access.Structure["serviceStates"] as JsonObject;
-        var state = stored?.ContainsKey(key) == true || serviceId != StructureServiceIds.Insurance
-            ? stored?[key]
-            : DefaultInsuranceState(access.Structure, typeRow);
-        return Integer(state) == ServiceState.Online && ProfileSettingAllows(
+        var online = stored?.ContainsKey(key) == true
+            ? Integer(stored[key]) == ServiceState.Online
+            : IsDefaultServiceOnline(access.Structure, serviceId, typeRow, standardHull);
+        return online && ProfileSettingAllows(
                 access.Structure,
                 access.OwnerCorporationId,
                 (access.CharacterId, access.Affiliation),
@@ -569,6 +602,9 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                 access.AccessGroupState,
                 settingId.Value);
     }
+
+    private static bool HasBuiltInFitting(StructureSettingsContext access) =>
+        Truthy(access.Structure["hasQuantumCore"]);
 
     public async ValueTask<bool> CharacterHasSettingAsync(
         long characterId,
@@ -751,8 +787,19 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         (long CharacterId, Eve.Relations.Affiliation Affiliation) access,
         JsonObject profileState,
         JsonObject accessGroupState,
-        int settingId)
+        int settingId) =>
+        TryResolveProfileSetting(structure, ownerCorporationId, access, profileState, accessGroupState, settingId, out _);
+
+    private static bool TryResolveProfileSetting(
+        JsonObject structure,
+        long ownerCorporationId,
+        (long CharacterId, Eve.Relations.Affiliation Affiliation) access,
+        JsonObject profileState,
+        JsonObject accessGroupState,
+        int settingId,
+        out JsonNode? value)
     {
+        value = null;
         if (settingId == 0)
             return true;
 
@@ -786,7 +833,6 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                 (requestedProfileId <= 0 || Truthy(profile["isDefault"]));
         }
 
-        var hasDefaultGroup = false;
         var bestRank = 0;
         foreach (var node in settingGroups)
         {
@@ -795,16 +841,16 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             var groupId = Integer(row["groupID"], -1);
             if (groupId < 0)
                 return false;
-            if (groupId == 0)
+            var rank = groupId == 0
+                ? ownerCorporationId > 0 && access.Affiliation.Corporation == ownerCorporationId ? 1 : 0
+                : AccessGroupMatchRank(groupId, access, accessGroupState);
+            if (rank > bestRank)
             {
-                // The built-in default access list contains only the owning corporation.
-                hasDefaultGroup |= ownerCorporationId > 0 &&
-                    access.Affiliation.Corporation == ownerCorporationId;
-                continue;
+                bestRank = rank;
+                value = row["value"];
             }
-            bestRank = Math.Max(bestRank, AccessGroupMatchRank(groupId, access, accessGroupState));
         }
-        return bestRank > 0 || hasDefaultGroup;
+        return bestRank > 0;
     }
 
     internal static int AccessGroupMatchRank(

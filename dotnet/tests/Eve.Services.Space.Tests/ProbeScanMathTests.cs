@@ -1,4 +1,8 @@
+using Eve.Dogma;
+using Eve.Inventory;
 using Eve.Services.Space.Scanning;
+using Eve.Marshal;
+using Eve.Ships;
 using Xunit;
 
 namespace Eve.Services.Space.Tests;
@@ -90,6 +94,106 @@ public class ProbeScanMathTests
         Assert.Equal(0, ProbeScanMath.Coverage(1_500, 1_000, 0, 0), 9);
     }
 
+    [Theory]
+    [InlineData(1, typeof(ProbeSphere))]
+    [InlineData(2, typeof(ProbeCircle))]
+    [InlineData(3, typeof(ProbePoints))]
+    [InlineData(4, typeof(ProbePoint))]
+    public void The_result_geometry_depends_on_probes_that_reach_the_target(int count, Type shape)
+    {
+        double[][] positions = [[200, 0, 0], [0, 200, 0], [-200, 0, 0], [0, -200, 0]];
+        var probes = positions.Take(count).Select((position, index) =>
+            new ScanProbe(index + 1, position, 1_000, 5, 50, true)).ToList();
+        probes.Add(new ScanProbe(99, [2_000, 0, 0], 1_000, 5, 50, true));
+        var target = new ScanTargetSite(123, 1, 1, 4, [0, 0, 0], 10, false);
+
+        var result = Assert.Single(ProbeScanEngine.Compute(probes, [target], new Random(7)).Results);
+
+        Assert.False(result.Perfect);
+        Assert.IsType(shape, result.Geometry);
+        var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(Eve.Services.Space.SpaceProbeScans.ResultRow(result)).Args);
+        PyValue Field(string name) => fields.Entries.Single(entry => Assert.IsType<PyStr>(entry.Key).Value == name).Value;
+        Assert.Equal(new PyStr("123"), Field("id"));
+        Assert.Equal(new PyLong(123), Field("itemID"));
+        switch (result.Geometry)
+        {
+            case ProbeSphere sphere:
+                Assert.IsType<PyReal>(Field("data"));
+                Assert.Equal(positions[0], sphere.Center);
+                Assert.InRange(sphere.Radius, 150, 250);
+                break;
+            case ProbeCircle circle:
+                Assert.IsType<PyObject>(Field("data"));
+                Assert.InRange(circle.Radius, 100, 200);
+                Assert.Equal(1, ProbeScanMath.Distance(circle.Normal, [0, 0, 0]), 8);
+                break;
+            case ProbePoints points:
+                Assert.Equal(2, Assert.IsType<PyList>(Field("data")).Items.Count);
+                Assert.Equal(points.First[0], points.Second[0], 8);
+                Assert.Equal(points.First[1], points.Second[1], 8);
+                Assert.Equal(-points.First[2], points.Second[2], 8);
+                Assert.NotEqual(points.First[2], points.Second[2]);
+                break;
+            case ProbePoint point:
+                Assert.Equal(3, Assert.IsType<PyTuple>(Field("data")).Items.Count);
+                Assert.InRange(ProbeScanMath.Distance(point.Position, target.Position), 0.001, 50);
+                break;
+        }
+    }
+
+    [Fact]
+    public void Probe_destinations_outside_the_client_boundary_are_projected_onto_it()
+    {
+        double[] inside = [30 * Au, 40 * Au, 0];
+        Assert.Same(inside, ProbeScanMath.ClampDestination(inside));
+        var projected = ProbeScanMath.ClampDestination([156 * Au, 208 * Au, 0]);
+        Assert.Equal(150, projected[0] / Au, 8);
+        Assert.Equal(200, projected[1] / Au, 8);
+        Assert.Same(projected, ProbeScanMath.ClampDestination(projected));
+    }
+
+    [Fact]
+    public void Hull_skills_and_stacked_modules_can_resolve_a_level_five_signature()
+    {
+        const long pilot = 10, ship = 11;
+        const int strength = 1371, bonus = 846;
+        var modifyStrength = new Modifier(ModifierFunc.OwnerRequiredSkill, "charID", Operation.PostPercent,
+            strength, bonus, SkillTypeId: 3412);
+        TypeDef hull = new(1, 1, 6, new Dictionary<int, double> { [bonus] = 37.5 }, [1]);
+        TypeDef skill = new(2, 2, 16, new Dictionary<int, double> { [bonus] = 25 }, [1]);
+        TypeDef module = new(3, 3, 7, new Dictionary<int, double> { [bonus] = 10 }, [2]);
+        TypeDef probe = new(4, 479, 8, new Dictionary<int, double> { [strength] = 44, [182] = 3412 }, []);
+        var statics = new DogmaStatic([new(strength, "baseSensorStrength", 0, false, true, 0)],
+            [new(1, "passive", EffectDef.Passive, [modifyStrength]), new(2, "online", EffectDef.Online, [modifyStrength])],
+            [hull, skill, module, probe]);
+        var world = new DogmaWorld(statics, pilot, ship);
+        world.Add(new DogmaItem(pilot, 0, pilot, ship));
+        world.Add(new DogmaItem(ship, hull.TypeId, pilot, 0));
+        world.Add(new DogmaItem(12, skill.TypeId, pilot, pilot, ShipSnapshot.SkillFlag));
+        world.Add(new DogmaItem(13, skill.TypeId, pilot, pilot, ShipSnapshot.SkillFlag));
+        world.Add(new DogmaItem(14, module.TypeId, pilot, ship, 19, ItemState.Online));
+        world.Add(new DogmaItem(15, module.TypeId, pilot, ship, 20, ItemState.Online));
+        var snapshot = new ShipSnapshot
+        {
+            Character = null!,
+            Ship = new Item(ship, hull.TypeId, pilot, 0, 0, 1, true, null),
+            Fitted = [], Skills = [], World = world,
+        };
+        var target = new ScanTargetSite(100, 1, 1, 3, [0, 0, 0], ProbeScanMath.SignatureStrength(5), true);
+        double[][] positions = [[150, 150, 0], [-150, 150, 0], [-150, -150, 0], [150, -150, 0]];
+        ScanResultRow Scan(double signal) => Assert.Single(ProbeScanEngine.Compute(
+            positions.Select((position, i) => new ScanProbe(i, position, 1_000, signal, 50, false)).ToArray(), [target], new Random(7)).Results);
+
+        Assert.False(Scan(44 * 1.5).Perfect);
+        var profile = ProbeScanProfile.Read(statics, probe, snapshot);
+        var moduleFactor = 1.1 * (1 + 0.1 * Math.Exp(-Math.Pow(1 / 2.67, 2)));
+        Assert.Equal(44 * 1.375 * 1.25 * 1.25 * moduleFactor, profile.Strength, 8);
+        Assert.Equal((moduleFactor - 1) * 100, profile.Bonuses.Strength.Modules, 8);
+        var resolved = Scan(profile.Strength);
+        Assert.True(resolved.Perfect);
+        Assert.Equal(target.Position, resolved.Position);
+    }
+
     private sealed class FixedSites(params ScanTargetSite[] sites) : ICosmicSiteSource
     {
         public Task<IReadOnlyList<ScanTargetSite>> SitesInAsync(int solarSystemId, CancellationToken cancellationToken = default) =>
@@ -103,7 +207,7 @@ public class ProbeScanMathTests
     public async Task The_signal_tracker_tells_the_client_a_hint_inside_the_deviation_and_never_the_signatures_own_place()
     {
         double[] first = [1.5e11, -2.0e10, 3.5e11], second = [-4.0e11, 1.0e9, 7.0e10];
-        var scans = new Eve.Services.Space.SpaceProbeScans(null!, null!, null!, null!, null!, null!, null!, null!, () => 0,
+        var scans = new Eve.Services.Space.SpaceProbeScans(null!, null!, null!, null!, null!, null!, () => 0,
             new FixedSites(
                 new ScanTargetSite(7001, 19728, 502, 3, first, 0, true, Code: "ABC-123"),
                 new ScanTargetSite(7002, 19728, 502, 3, second, 0, true, Code: "XYZ-987")));

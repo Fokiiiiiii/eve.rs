@@ -165,10 +165,13 @@ internal sealed partial class CharacterServicesComposition
                     var character = await characters.GetAsync(characterId, cancellationToken);
                     return character is null
                         ? null
-                        : new Eve.Services.Core.FwCharacterWarfareState(character.DirectFactionId, character.DirectEnlistmentCooldownFileTime);
+                        : new Eve.Services.Core.FwCharacterWarfareState(
+                            Eve.FactionWarfare.FwFactions.FactionOfMilitiaCorporation(character.CorporationId) > 0 ? null : character.DirectFactionId,
+                            character.DirectEnlistmentCooldownFileTime);
                 },
                 ReadDirectEnlistmentDateAsync: fwCharacterAffiliations.ReadDirectEnlistmentDateAsync,
                 ReadCorporationFactionIdAsync: ReadCorporationWarFactionAsync,
+                ReadPendingCorporationFactionIdAsync: ReadPendingCorporationWarFactionAsync,
                 ReadAllowedFactionsAsync: async (corporationId, cancellationToken) =>
                     await corporations.GetAsync(corporationId, cancellationToken) is { } corporation
                         ? Eve.Services.Corporations.CorporationWire.AllowedEnlistmentFactions(corporation)
@@ -180,7 +183,7 @@ internal sealed partial class CharacterServicesComposition
                     await fwCharacterAffiliations.SaveAsync(characterId, factionId, cooldown, cancellationToken),
                 ReadStandingAsync: async (characterId, factionId, cancellationToken) =>
                     await foundations.Relations.ValueAsync("standing", factionId, characterId, 0, cancellationToken: cancellationToken))),
-            new Eve.Services.Core.FwVictoryPointMgrService(new Eve.Services.Core.FwVictoryPointRpcCallbacks(VictoryPointStatesAsync)),
+            new Eve.Services.Core.FwVictoryPointMgrService(new Eve.Services.Core.FwVictoryPointRpcCallbacks(VictoryPointStatesAsync), fwVictoryPointCache),
             new Eve.Services.Core.FacWarMgrService(factionWarfare, new Eve.Services.Core.FacWarMgrCallbacks(
                 FactionMembersAsync: FactionMembersAsync,
                 AffiliationsAsync: AffiliationsAsync,
@@ -201,7 +204,8 @@ internal sealed partial class CharacterServicesComposition
                     await corporations.CanActAsAllianceExecutorDirectorAsync(characterId, allianceId, cancellationToken),
                 ReadWarFactionAsync: WarFactionOfAsync,
                 ReadControlBunkerIdAsync: ReadControlBunkerIdAsync,
-                LeaveCorporationAsync: async (characterId, militiaCorporationId, cancellationToken) =>
+                PrepareEnlistmentNoticeAsync: PrepareOrganizationEnlistmentNoticeAsync,
+                JoinMilitiaCorporationAsync: async (characterId, militiaCorporationId, cancellationToken) =>
                 {
                     await corporations.LeaveAsync(characterId, militiaCorporationId, cancellationToken);
                     return true;

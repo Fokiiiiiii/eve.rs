@@ -99,7 +99,9 @@ public sealed class StructureTimers
             return null;
         }
         var rules = _rules.RulesOf(record.TypeId, record.SolarSystemId) with { AnchoringMs = record.Snapshot.AnchoringMs };
-        var transition = StructureStateMachine.Apply(record.Snapshot, rules, e, _scheduler.Now, _roll());
+        var now = _scheduler.Now;
+        var roll = _roll();
+        var transition = StructureStateMachine.Apply(record.Snapshot, rules, e, now, roll);
         StructureUnanchorDrop? unanchorDrop = null;
         if (transition.Changed && transition.Removal == StructureRemoval.Unanchored && _completeUnanchor is { } complete)
         {
@@ -114,10 +116,18 @@ public sealed class StructureTimers
         {
             unanchorDrop = await loot(connection, transaction, record, cancellationToken);
         }
-        var offlinedModuleIds = transition.Changed && record.Snapshot.State != StructureState.HullReinforce &&
-            transition.Next.State == StructureState.HullReinforce
-                ? await OfflineServiceModulesAsync(connection, transaction, structureId, cancellationToken)
-                : [];
+        long[] offlinedModuleIds = [];
+        int[] offlinedServiceIds = [];
+        if (transition.Changed && record.Snapshot.State != StructureState.HullReinforce &&
+            transition.Next.State == StructureState.HullReinforce)
+        {
+            (offlinedModuleIds, offlinedServiceIds) = await OfflineServiceModulesAsync(connection, transaction, structureId, cancellationToken);
+            if (offlinedServiceIds.Length > 0)
+            {
+                var after = transition.Next with { OnlineServices = Math.Max(0, transition.Next.OnlineServices - offlinedServiceIds.Length) };
+                transition = transition with { Next = StructureStateMachine.Apply(after, rules, new ServiceOffline(), now, roll).Next };
+            }
+        }
         if (transition.Changed)
         {
             if (transition.Removal is StructureRemoval.Unanchored or StructureRemoval.Destroyed && RemoveDependentsAsync is { } remove)
@@ -130,6 +140,8 @@ public sealed class StructureTimers
                     record.Snapshot.State, record.Snapshot.Upkeep, unanchorDrop),
                 $"structure:{structureId}", cancellationToken);
         }
+        foreach (var serviceId in offlinedServiceIds)
+            await PublishServiceAsync(connection, transaction, structureId, serviceId, ServiceState.Offline, now, cancellationToken);
         await PublishServiceModulesOfflinedAsync(connection, transaction, structureId, offlinedModuleIds, cancellationToken);
         if (e is Damaged { Depleted: false, Attack: { } hit } && transition.Refusal is null
             && hit.State == record.Snapshot.State && transition.Next.State == hit.State
@@ -243,20 +255,27 @@ public sealed class StructureTimers
             new StructureServiceModulesOfflined(structureId, record.SolarSystemId, ids, _scheduler.Now), $"structure:{structureId}", cancellationToken);
     }
 
-    private async Task<long[]> OfflineServiceModulesAsync(
+    private async Task<(long[] Modules, int[] Services)> OfflineServiceModulesAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         long structureId,
         CancellationToken cancellationToken)
     {
-        if (_moduleStates is null)
-            return [];
         var cycles = await _store.ServiceModuleFuelCyclesAsync(connection, transaction, structureId, cancellationToken);
-        foreach (var cycle in cycles)
-            await _moduleStates.SetAsync(connection, transaction, cycle.ModuleId, false, cancellationToken);
-        if (cycles.Count > 0)
-            await _store.DeleteAllServiceModuleFuelCyclesAsync(connection, transaction, structureId, cancellationToken);
-        return [.. cycles.Select(cycle => cycle.ModuleId)];
+        if (cycles.Count == 0)
+            return ([], []);
+
+        if (_moduleStates is not null)
+            foreach (var cycle in cycles)
+                await _moduleStates.SetAsync(connection, transaction, cycle.ModuleId, false, cancellationToken);
+
+        await _store.DeleteAllServiceModuleFuelCyclesAsync(connection, transaction, structureId, cancellationToken);
+        var current = await _store.ServicesAsync(connection, transaction, structureId, cancellationToken);
+        var services = cycles.SelectMany(cycle => cycle.ServiceIds).Distinct()
+            .Where(id => current.GetValueOrDefault(id) == ServiceState.Online).Order().ToArray();
+        foreach (var serviceId in services)
+            await _store.SetServiceAsync(connection, transaction, structureId, serviceId, ServiceState.Offline, 0, cancellationToken);
+        return (_moduleStates is null ? [] : [.. cycles.Select(cycle => cycle.ModuleId)], services);
     }
 
     /// <summary>Creates the structure and anchors it (the 15 minute anchoring vulnerability begins). Returns null when the id is taken.</summary>

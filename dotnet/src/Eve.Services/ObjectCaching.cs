@@ -14,7 +14,8 @@ public static class ObjectCaching
     /// <summary>
     /// <c>({versionCheck[, sessionInfo[, sessionInfoValue]]}, substream(result), [filetime, adler32(marshal(result))])</c>.
     /// </summary>
-    public static PyValue MethodResult(PyValue result, long nowUnixMs, string versionCheck = "run", string? sessionInfo = null, PyValue? sessionInfoValue = null)
+    public static PyValue MethodResult(PyValue result, long nowUnixMs, string versionCheck = "run", string? sessionInfo = null,
+        PyValue? sessionInfoValue = null, bool reuseEncodedPayload = false)
     {
         List<KeyValuePair<PyValue, PyValue>> details = [new(Raw("versionCheck"), Raw(versionCheck))];
         if (sessionInfo is not null)
@@ -23,8 +24,10 @@ public static class ObjectCaching
             if (sessionInfoValue is not null)
                 details.Add(new(Raw("sessionInfoValue"), sessionInfoValue));
         }
-        var version = new PyList([new PyLong(Py.FileTimeFromUnixMs(nowUnixMs)), new PyInt(Checksums.SignedAdler32(MarshalCodec.Encode(result)))]);
-        return new PyObject(new PyStr(ResultClass), Py.Tuple(new PyDict(details), new PySubStream(result), version));
+        var encoded = MarshalCodec.Encode(result);
+        var version = new PyList([new PyLong(Py.FileTimeFromUnixMs(nowUnixMs)), new PyInt(Checksums.SignedAdler32(encoded))]);
+        var payload = reuseEncodedPayload ? new PySubStream(encoded.AsMemory()) : new PySubStream(result);
+        return new PyObject(new PyStr(ResultClass), Py.Tuple(new PyDict(details), payload, version));
     }
 
     /// <summary>A text that is written as itself, not as a string-table entry.</summary>

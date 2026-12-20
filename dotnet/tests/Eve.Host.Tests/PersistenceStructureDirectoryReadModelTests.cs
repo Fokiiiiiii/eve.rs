@@ -57,4 +57,156 @@ public sealed class PersistenceStructureDirectoryReadModelTests
         Assert.True(structure.Value.PersistentlyDeployed);
         Assert.Equal("Stored Fortizar", structure.Value.ItemName);
     }
+
+    [Fact]
+    public async Task Corporation_structure_rows_return_the_unanchor_deadline_in_file_time()
+    {
+        const long structureId = 1_000_000_000_001;
+        const long unanchorEnds = 1_700_000_000_000;
+        const long corporation = 98000001;
+        var structures = new JsonObject
+        {
+            [structureId.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
+            {
+                ["structureID"] = structureId,
+                ["typeID"] = 35833,
+                ["solarSystemID"] = 30000142,
+                ["ownerCorpID"] = corporation,
+                ["unanchoring"] = unanchorEnds,
+            },
+        };
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (_, _) => Task.FromResult(structures),
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(corporation, null, null)),
+            null!, null, corporationStructureDirectoryAccessAsync: (_, _, _) => Task.FromResult(true));
+
+        var result = await directory.GetMyCorporationStructuresAsync(90000001, corporation, CancellationToken.None);
+
+        var record = Assert.Single(result.Entries).Value;
+        Assert.Equal(new PyLong(Eve.Services.Py.FileTimeFromUnixMs(unanchorEnds)), Field(record, "unanchoring"));
+    }
+
+    [Fact]
+    public async Task Corporation_directory_displays_the_live_fuel_deadline_and_ozone_count()
+    {
+        const long structureId = 1_000_000_000_001;
+        const long corporation = 98000001;
+        const long fuelExpires = 1_700_000_000_000;
+        var structures = new JsonObject
+        {
+            [$"{structureId}"] = new JsonObject
+            {
+                ["typeID"] = StructureStore.AnsiblexJumpBridgeTypeId,
+                ["solarSystemID"] = 30000142,
+                ["ownerCorpID"] = corporation,
+                ["liquidOzoneQty"] = 500,
+            },
+        };
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (_, _) => Task.FromResult(structures),
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(corporation, null, null)), null!, null,
+            corporationStructureDirectoryAccessAsync: (_, _, _) => Task.FromResult(true),
+            readFuelStatus: (requested, _) =>
+            {
+                Assert.Equal(StructureStore.AnsiblexJumpBridgeTypeId, Assert.Single(requested).Value);
+                return Task.FromResult<IReadOnlyDictionary<long, PersistenceStructureDirectoryReadModel.StructureFuelStatus>>(
+                    new Dictionary<long, PersistenceStructureDirectoryReadModel.StructureFuelStatus>
+                    {
+                        [structureId] = new(fuelExpires, 50),
+                    });
+            });
+
+        var result = await directory.GetMyCorporationStructuresAsync(90000001, corporation, CancellationToken.None);
+        var record = Assert.Single(result.Entries).Value;
+
+        Assert.Equal(new PyLong(Eve.Services.Py.FileTimeFromUnixMs(fuelExpires)), Field(record, "fuelExpires"));
+        Assert.Equal(new PyInt(50), Field(record, "liquidOzoneQty"));
+    }
+
+    [Fact]
+    public async Task Normal_upwell_hulls_supply_docking_and_standard_services_without_module_rows()
+    {
+        const long structureId = 1_000_000_000_001;
+        const long corporation = 98000001;
+        const int system = 30000142;
+        const int citadel = 35832;
+        var structure = new JsonObject
+        {
+            ["typeID"] = citadel,
+            ["solarSystemID"] = system,
+            ["ownerCorpID"] = corporation,
+            ["state"] = StructureState.ShieldVulnerable,
+            ["serviceStates"] = new JsonObject { ["3"] = ServiceState.Online },
+        };
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (table, _) => Task.FromResult(table == "structures" ? new JsonObject { [$"{structureId}"] = structure.DeepClone() } : new JsonObject()),
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(corporation, null, null)), null!, null,
+            hasStandardHullServices: typeId => typeId == citadel);
+
+        Assert.Equal(new[] { structureId }, await directory.GetStructureIdsInSolarSystemAsync(system, CancellationToken.None));
+        var services = await directory.CharacterGetServicesAsync(90000001, structureId, CancellationToken.None);
+        Assert.Contains(services.Entries, entry => entry.Key == new PyInt(StructureServiceIds.Repair));
+        Assert.True(await directory.CharacterHasServiceAsync(90000001, structureId, StructureServiceIds.Insurance, CancellationToken.None));
+
+        structure["state"] = StructureState.HullReinforce;
+        Assert.False(await directory.CharacterHasServiceAsync(90000001, structureId, StructureServiceIds.Repair, CancellationToken.None));
+        structure["serviceStates"]!["1"] = ServiceState.Offline;
+        Assert.Empty(await directory.GetStructureIdsInSolarSystemAsync(system, CancellationToken.None));
+        structure["typeID"] = 35841;
+        structure["state"] = StructureState.ShieldVulnerable;
+        Assert.False(await directory.CharacterHasServiceAsync(90000001, structureId, StructureServiceIds.Insurance, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Character_structure_rows_use_one_snapshot_and_return_the_applicable_tax()
+    {
+        const long structureId = 1_000_000_000_001;
+        const long corporation = 98000001;
+        var structures = new JsonObject
+        {
+            [$"{structureId}"] = new JsonObject
+            {
+                ["typeID"] = 35832,
+                ["solarSystemID"] = 30000142,
+                ["ownerCorpID"] = corporation,
+                ["profileID"] = 7,
+                ["serviceStates"] = new JsonObject { ["4"] = ServiceState.Online },
+            },
+        };
+        var profile = new JsonObject
+        {
+            ["7"] = new JsonObject
+            {
+                ["corporationID"] = corporation,
+                ["settingsBySettingID"] = new JsonObject
+                {
+                    ["19"] = new JsonArray(new JsonObject { ["groupID"] = 0, ["value"] = true }),
+                    ["3"] = new JsonArray(new JsonObject { ["groupID"] = 0, ["value"] = 7.5 }),
+                },
+            },
+        };
+        var calls = new List<string>();
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (table, _) =>
+            {
+                calls.Add(table);
+                return Task.FromResult(table == "structureProfiles" ? profile : new JsonObject());
+            },
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(corporation, null, null)), null!, null,
+            readActiveStructures: _ =>
+            {
+                calls.Add("activeStructures");
+                return Task.FromResult(structures);
+            });
+
+        var result = await directory.GetMyCharacterStructuresAsync(90000001, 10000002, CancellationToken.None);
+
+        Assert.Equal(new[] { "activeStructures", "structureProfiles", "accessGroups" }, calls);
+        var services = Assert.IsType<PyDict>(Field(Assert.Single(result.Entries).Value, "services"));
+        Assert.Equal(new PyReal(7.5), Assert.Single(services.Entries).Value);
+    }
+
+    private static PyValue Field(PyValue record, string name) =>
+        Assert.Single(Assert.IsType<PyDict>(Assert.IsType<PyObject>(record).Args).Entries,
+            entry => entry.Key == new PyStr(name)).Value;
 }

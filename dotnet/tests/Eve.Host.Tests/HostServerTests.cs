@@ -4242,7 +4242,7 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
                     ["ownerCorpID"] = ownerCorporationId,
                     ["allianceID"] = ownerAllianceId,
                     ["profileID"] = profileId,
-                    ["serviceStates"] = new System.Text.Json.Nodes.JsonObject { ["1"] = 1, ["6"] = 1, ["15"] = 1, ["999"] = 1 },
+                    ["serviceStates"] = new System.Text.Json.Nodes.JsonObject { ["1"] = 1, ["6"] = 1, ["8"] = 2, ["15"] = 1, ["999"] = 1 },
                 },
             },
             ["structureProfiles"] = new()
@@ -4311,6 +4311,7 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         Assert.Equal(new long[] { 1, 6 }, allowedServices.Entries.Select(entry => ((Eve.Marshal.PyInt)entry.Key).Value).Order().ToArray());
         Assert.True(await model.CharacterHasServiceAsync(allowedCharacterId, structureId, 1, CancellationToken.None));
         Assert.True(await model.CharacterHasServiceAsync(allowedCharacterId, structureId, Eve.Structures.StructureServiceIds.Medical, CancellationToken.None));
+        Assert.False(await model.CharacterHasServiceAsync(allowedCharacterId, structureId, Eve.Structures.StructureServiceIds.Repair, CancellationToken.None));
         Assert.False(await model.CharacterHasServiceAsync(allowedCharacterId, structureId, 15, CancellationToken.None));
         Assert.False(await model.CharacterHasServiceAsync(allowedCharacterId, structureId, 999, CancellationToken.None));
         Assert.True(await model.CharacterHasSettingAsync(allowedCharacterId, structureId, 19, CancellationToken.None));
@@ -4332,6 +4333,34 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         var missingProfile = new PersistenceStructureDirectoryReadModel(MissingProfileTable, Affiliation, null!, null!);
         Assert.False(await missingProfile.CharacterHasServiceAsync(
             allowedCharacterId, structureId, 1, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_cored_Upwell_structure_offers_fitting_without_a_service_module_or_profile_grant()
+    {
+        const long structureId = 88_000_002;
+        const long characterId = 90_000_001;
+        const int fitting = Eve.Structures.StructureServiceIds.Fitting;
+        var row = new System.Text.Json.Nodes.JsonObject
+        {
+            ["typeID"] = 35832,
+            ["solarSystemID"] = 30000142,
+            ["ownerCorpID"] = 98000001,
+            ["serviceStates"] = new System.Text.Json.Nodes.JsonObject { ["3"] = 1 },
+        };
+        var model = new PersistenceStructureDirectoryReadModel(
+            (table, _) => Task.FromResult(table == "structures"
+                ? new System.Text.Json.Nodes.JsonObject { [structureId.ToString()] = row.DeepClone() }
+                : new System.Text.Json.Nodes.JsonObject()),
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(98000002, null, null)), null!, null!);
+
+        Assert.False(await model.CharacterHasServiceAsync(characterId, structureId, fitting, CancellationToken.None));
+        row["hasQuantumCore"] = true;
+        Assert.True(await model.CharacterHasServiceAsync(characterId, structureId, fitting, CancellationToken.None));
+        var services = await model.CharacterGetServicesAsync(characterId, structureId, CancellationToken.None);
+        Assert.Contains(services.Entries, service => service.Key == new Eve.Marshal.PyInt(fitting) && service.Value == new Eve.Marshal.PyInt(1));
+        row["destroyedAt"] = 1;
+        Assert.False(await model.CharacterHasServiceAsync(characterId, structureId, fitting, CancellationToken.None));
     }
 
 [Fact]

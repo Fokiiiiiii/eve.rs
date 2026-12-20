@@ -124,6 +124,26 @@ public static class FittingRules
         return null;
     }
 
+    /// <summary>Checks the modules already on a hull after a subsystem changes its slot layout or resources.</summary>
+    public static FitFailure? CheckRetainedFitting(DogmaWorld world, DogmaStatic statics, long shipId, long replacementId,
+        IReadOnlyDictionary<int, double> before)
+    {
+        foreach (var module in Fitted(world, shipId))
+        {
+            if (module.Id != replacementId && Check(world, statics, shipId, module, module.FlagId) is { } failure)
+                return failure;
+        }
+        if (ResourceShortageWorsened(CpuOutput, BuiltInEffects.CpuLoad))
+            return FitFailure.Of(FitError.NotEnoughCpu);
+        if (ResourceShortageWorsened(PowerOutput, BuiltInEffects.PowerLoad))
+            return FitFailure.Of(FitError.NotEnoughPower);
+        return null;
+
+        bool ResourceShortageWorsened(int output, int load) =>
+            world.Get(shipId, load) - world.Get(shipId, output)
+                > Math.Max(0, before.GetValueOrDefault(load) - before.GetValueOrDefault(output)) + LoadSlack;
+    }
+
     /// <summary>Removes the pilot and skill sources, then keeps legal online modules while taking illegal ones offline.</summary>
     public static IReadOnlyList<(long ModuleId, ItemState Before, ItemState After)> RemovePilotModifiersAndRevalidate(
         DogmaWorld world, DogmaStatic statics, long characterId, long shipId,

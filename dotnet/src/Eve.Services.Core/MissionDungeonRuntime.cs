@@ -146,13 +146,14 @@ public sealed record MissionWalletReward(decimal Amount, long CounterpartyId, in
 
 
 public sealed record MissionAgentPlace(long SolarSystemId, long CorporationId, long? BaseStationId = null,
-    long? AgentLevel = null, long AgentTypeId = 0, string MissionKind = "");
+    long? AgentLevel = null, long AgentTypeId = 0, string MissionKind = "", long? FactionId = null);
 
 /// <summary>
 
 
 /// </summary>
-public sealed record MissionStandingGain(long EntityId, double Amount, bool Diminishing, string Message = "Agent mission standing")
+public sealed record MissionStandingGain(long EntityId, double Amount, bool Diminishing, string Message = "Agent mission standing",
+    long? DerivedFromCorporationId = null)
 {
     public double DeltaFrom(double current) => Diminishing
         ? (Amount < 0 ? 10 + current : 10 - current) * Amount
@@ -445,7 +446,8 @@ public sealed class MissionDungeonRuntime(
                 AgentMissionBonusRefType, $"Agent mission time bonus: {mission.NameEn}",
                 $"agent-mission:{owner}:{record.Content.MissionId}:{rewardKey}:bonus"));
 
-        var gains = AgentMissionStandingRules.CompletionGainsFor(mission, record.AgentId, place?.CorporationId, basic, level);
+        var gains = AgentMissionStandingRules.CompletionGainsFor(mission, record.AgentId, place?.CorporationId, basic,
+            level, AgentMissionStandingRules.OrdinaryFaction(place?.AgentTypeId ?? 0, record.Content.Important, place?.FactionId));
         var lp = 0L;
         var issuerCorporationId = place?.CorporationId ?? 0;
         if (place is not null && !record.Content.Important && issuerCorporationId > 0)

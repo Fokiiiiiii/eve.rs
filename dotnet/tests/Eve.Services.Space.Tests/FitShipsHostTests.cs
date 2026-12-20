@@ -112,4 +112,57 @@ public sealed class FitShipsHostTests
         Assert.Equal((Rig.Station, ItemFlags.Hangar, 1L, false),
             (unchanged.LocationId, unchanged.Flag, unchanged.Quantity, unchanged.Singleton));
     }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FitShips_assembles_each_strategic_cruiser_from_one_unit_per_subsystem_stack(bool useContainer)
+    {
+        const int hullType = 29_984;
+        const int containerType = 17_365;
+        int[] subsystemTypes = [45_625, 45_589, 45_601, 45_613];
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var bound = await rig.BindShipAsync(session);
+        var stacks = new List<long>();
+        long container = 0;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            if (useContainer)
+                container = await rig.Items.CreateAsync(connection, transaction,
+                    new NewItem(containerType, character.CharacterId, Rig.Station, ItemFlags.Hangar, 1, Singleton: true));
+            await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(hullType, character.CharacterId, Rig.Station, ItemFlags.Hangar, 2, Singleton: false));
+            foreach (var type in subsystemTypes)
+                stacks.Add(await rig.Items.CreateAsync(connection, transaction, new NewItem(type, character.CharacterId,
+                    useContainer ? container : Rig.Station, useContainer ? CharacterShips.ContainerFlag : ItemFlags.Hangar, 3, Singleton: false)));
+            await transaction.CommitAsync();
+        }
+        var fitInfo = Py.KeyVal(("modulesByFlag", new PyDict(subsystemTypes.Select((type, slot) =>
+            new KeyValuePair<PyValue, PyValue>(new PyInt(125 + slot), new PyInt(type))).ToList())));
+
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "FitShips",
+            new PyInt(hullType), fitInfo, new PyLong(Rig.Station), EmptyMap(), PyBool.True,
+            new PyStr("Fleet fitting"), new PyInt(2), new PyLong(container)));
+
+        var hangar = await rig.Items.InLocationAsync(Rig.Station, character.CharacterId);
+        var hulls = hangar.Where(item => item.TypeId == hullType).ToArray();
+        Assert.Equal(2, hulls.Length);
+        foreach (var hull in hulls)
+        {
+            Assert.True(hull.Singleton);
+            var fitted = await rig.Items.InLocationAsync(hull.Id, character.CharacterId);
+            Assert.Equal(subsystemTypes, fitted.OrderBy(item => item.Flag).Select(item => item.TypeId).ToArray());
+            Assert.All(fitted, item => Assert.True(item.Singleton && item.Quantity == 1));
+        }
+        foreach (var stack in stacks)
+        {
+            var remainder = (await rig.Items.GetAsync(stack))!;
+            Assert.False(remainder.Singleton);
+            Assert.Equal(1, remainder.Quantity);
+            Assert.Equal(useContainer ? container : Rig.Station, remainder.LocationId);
+        }
+    }
 }

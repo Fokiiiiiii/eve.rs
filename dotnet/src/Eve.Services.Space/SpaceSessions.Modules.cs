@@ -539,6 +539,7 @@ public sealed partial class SpaceSessions
             CommandReply reply;
             try
             {
+                RememberGuidanceChargeKeys(pilot, snapshot, effectName);
                 reply = await AskSimAsync(id, () => _sim.ActivateAsync(id, package, cancellationToken), session);
             }
             catch
@@ -1034,6 +1035,12 @@ public sealed partial class SpaceSessions
         return snapshot;
     }
 
+    internal Task<ShipSnapshot?> ScanFittingAsync(ClientSession session, long shipId, CancellationToken cancellationToken) =>
+        _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.ShipId == shipId &&
+            pilot.CharacterId == session.CharacterId && ReferenceEquals(pilot.Session, session)
+            ? FlownShipAsync(pilot, cancellationToken)
+            : Task.FromResult<ShipSnapshot?>(null);
+
     /// <summary>Applies the active fitting and buffs used by the simulation to a flown ship's snapshot.</summary>
     public async Task PrepareFlownShipDogmaAsync(ClientSession session, ShipSnapshot snapshot, CancellationToken cancellationToken)
     {
@@ -1096,8 +1103,10 @@ public sealed partial class SpaceSessions
                 if (before is null || !SameVitals(SimShips.VitalsOf(before), SimShips.VitalsOf(snapshot))
                     || !facilities.SequenceEqual(Effects.CompressionFacilities.Of(before, _statics)))
                 {
-                    var status = IsStructureObserver(pilot.Session) ? 0 : await SecurityStatusAsync(pilot.CharacterId, cancellationToken);
-                    var ship = SimShips.Of(snapshot, _statics, status, facilities);
+                    var structure = IsStructureObserver(pilot.Session);
+                    var status = structure ? 0 : await SecurityStatusAsync(pilot.CharacterId, cancellationToken);
+                    var faction = structure ? 0 : await ShipWarFactionAsync(snapshot, cancellationToken);
+                    var ship = SimShips.Of(snapshot, _statics, status, facilities, faction);
                     _sim.ShipChanged(sessionId, ship, chargeGJ, _drones?.WeaponsOf(sessionId, snapshot));
                     if (kind == RefreshKind.Buffs) TellBuffedDogmaAttributes(pilot.Session, snapshot, ship);
                 }

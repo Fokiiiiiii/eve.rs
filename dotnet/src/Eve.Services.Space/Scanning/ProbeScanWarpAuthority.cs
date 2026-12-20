@@ -61,7 +61,7 @@ public sealed class ProbeScanWarpAuthority
 
     /// <summary>The exact place of a target resolved in this system, or null when the pilot has no eligible result.</summary>
     public double[]? Resolve(ClientSession session, int solarSystemId, long targetId) =>
-        Resolve(session, solarSystemId, targetId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Resolve(session, solarSystemId, ScanResultRow.ItemKey(targetId));
 
     public double[]? Resolve(ClientSession session, int solarSystemId, string target) =>
         ResolveDestination(session, solarSystemId, target)?.Position;

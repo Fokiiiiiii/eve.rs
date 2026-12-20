@@ -138,6 +138,35 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task A_resting_buy_accepts_the_fee_quoted_from_negative_personal_standing()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        host = await HostComposition.BuildAsync(Settings());
+        var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
+        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All
+            .First(candidate => candidate.FactionId is > 0 && candidate.Security >= 0.8);
+        var trader = await CreateTraderAsync(source, station, Guid.NewGuid().ToString("N")[..12]);
+        var session = DockedSession(trader, 805, station, new Sink());
+        var relationSchema = Schema("EVE_RELATIONS_SCHEMA");
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var command = Sql.Command(connection, null, $$"""
+            INSERT INTO {{relationSchema}}.relations (kind, subject, object, value, attrs, since_ms, updated_ms)
+            VALUES ('standing', $1, $2, -2, '{}'::jsonb, 0, 0),
+                   ('standing', $1, 1000044, 4, '{}'::jsonb, 0, 0)
+            """, station.FactionId!.Value, trader))
+        {
+            await command.ExecuteNonQueryAsync();
+        }
+
+        Assert.IsType<PyNone>(await market.CallAsync(Call(session, "PlaceBuyOrder", 1,
+            new PyInt(station.Id), new PyInt(34), new PyReal(10), new PyInt(1), new PyInt(-1), new PyInt(1),
+            new PyInt(30), PyBool.False, new PyReal(0.0306))));
+        var orders = new MarketStore(source, Schema("EVE_MARKET_SCHEMA"));
+        Assert.Single(await orders.OwnOrdersAsync(trader, trader, false));
+    }
+
+    [PgFact]
     public async Task Registered_market_buys_notify_committed_items_for_immediate_and_corporation_fills()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;

@@ -75,6 +75,7 @@ public sealed class DungeonWaveDirector
     /// <summary>Mission dungeon keys that remain accepted, read in one batch for each sweep.</summary>
     public Func<IReadOnlyList<(long Owner, string MissionKey)>, CancellationToken,
         Task<IReadOnlySet<(long Owner, string MissionKey)>>>? MissionKeysStillNeeded { get; set; }
+    public Func<CancellationToken, Task<IReadOnlyList<ContentInstance>>>? ClearedSharedSitesAsync { get; set; }
 
     /// <summary>How long a dungeon lasts when it is not finished (its content expires then, and its NPCs are taken out by the sweep).</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
@@ -198,8 +199,9 @@ public sealed class DungeonWaveDirector
     /// </summary>
     public async Task<IReadOnlySet<string>> ClearedRoomKeysAsync(long instanceId, CancellationToken cancellationToken = default)
     {
-        var instance = (await _content.ActiveByKindAsync(Kind, cancellationToken)).FirstOrDefault(i => i.Id == instanceId);
-        if (instance?.Data<DungeonInstanceData>() is not { } data || _catalog.GetDungeon(data.DungeonID) is not DungeonFound found)
+        var instance = await _content.GetAsync(instanceId, cancellationToken);
+        if (instance is not { Kind: Kind, State: "active" or "completed" }
+            || instance.Data<DungeonInstanceData>() is not { } data || _catalog.GetDungeon(data.DungeonID) is not DungeonFound found)
         {
             return new HashSet<string>(StringComparer.Ordinal);
         }
@@ -229,7 +231,9 @@ public sealed class DungeonWaveDirector
     public async Task<IReadOnlyList<DungeonPocket>> ActivePocketsAsync(CancellationToken cancellationToken = default)
     {
         var pockets = new List<DungeonPocket>();
-        foreach (var instance in await _content.ActiveByKindAsync(Kind, cancellationToken))
+        var active = await _content.ActiveByKindAsync(Kind, cancellationToken);
+        var cleared = ClearedSharedSitesAsync is { } readCleared ? await readCleared(cancellationToken) : [];
+        foreach (var instance in active.Concat(cleared).DistinctBy(instance => instance.Id))
         {
             if (instance.Data<DungeonInstanceData>() is { } data)
             {

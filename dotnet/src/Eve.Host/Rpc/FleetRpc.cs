@@ -64,11 +64,19 @@ internal sealed partial class CharacterServicesComposition
                 memberSkillsForMembers: FleetCommandSkillLevelsForMembersAsync,
                 broadcastRateLimiter: broadcastRateLimiter)
             {
-                ReplayTravelStateAsync = async (session, fleet, cancellationToken) =>
+                ReplayTravelStateAsync = async (session, fleetId, members, token) =>
                 {
-                    if (spaceSessions?.JumpDrive is { } drive)
-                        await drive.ReplayFleetFieldsAsync(session, fleet, cancellationToken);
-                    spaceSessions?.Bridges?.ReplayFleetBridges(session, fleet.FleetId);
+                    try
+                    {
+                        if (spaceSessions?.JumpDrive is { } drive)
+                            await drive.ReplayFleetFieldsAsync(session, fleetId, members, token);
+                        if (session.GetInt("fleetid") == fleetId)
+                            spaceSessions?.Bridges?.ReplayFleetBridges(session, fleetId, members);
+                    }
+                    catch (Exception error)
+                    {
+                        System.Console.Error.WriteLine($"eve-host: fleet travel state for fleet {fleetId}: {error.Message}");
+                    }
                 },
             },
             new Eve.Services.Space.FleetManagerService(

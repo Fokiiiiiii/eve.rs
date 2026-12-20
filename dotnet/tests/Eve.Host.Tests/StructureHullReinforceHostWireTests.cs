@@ -88,6 +88,8 @@ public partial class HostServerTests
                     new NewItem(MarketHubModule, ReinforceCorporation, ReinforceStructure,
                         StructureServiceIds.ServiceSlotFirst, 1, true));
                 await modules.SetAsync(connection, transaction, moduleId, ItemState.Online);
+                await structures.SetServiceAsync(connection, transaction, ReinforceStructure,
+                    StructureServiceIds.Market, ServiceState.Online, nowMs, manageFuelCycle: false);
                 await structures.SetServiceModuleFuelCycleAsync(connection, transaction, ReinforceStructure, moduleId,
                         HullMarketHubModule, [StructureServiceIds.Market], nowMs, nowMs + StructureFuel.HourMs, 0);
                 await transaction.CommitAsync();
@@ -123,6 +125,12 @@ public partial class HostServerTests
                 var persistedStructure = Assert.IsType<StructureRecord>(
                     await new StructureStore(source, structureSchema).GetAsync(connection, transaction, ReinforceStructure, false));
                 Assert.Equal(StructureState.HullReinforce, persistedStructure.Snapshot.State);
+                Assert.Equal(UpkeepState.LowPower, persistedStructure.Snapshot.Upkeep);
+                Assert.Equal(ServiceState.Offline,
+                    (await structures.ServicesAsync(connection, transaction, ReinforceStructure))[StructureServiceIds.Market]);
+                await structures.InitializeFuelCyclesAsync(connection, transaction, ReinforceStructure, nowMs);
+                var fuelCycle = Assert.Single(await structures.ServiceFuelCyclesAsync(connection, transaction, ReinforceStructure));
+                Assert.Equal(0, fuelCycle.NextFuelCycleMs);
                 Assert.Equal(ItemState.Offline, await new PgModuleStateStore(source, fittingSchema).StateAsync(connection, transaction, moduleId));
                 Assert.Null(await new StructureStore(source, structureSchema)
                     .ServiceModuleFuelCycleAsync(connection, transaction, ReinforceStructure, moduleId));
@@ -130,19 +138,19 @@ public partial class HostServerTests
             }
 
             var notices = new List<(string Name, string IdType, PyTuple Args)>();
-            for (var i = 0; i < 4; i++)
+            for (var i = 0; i < 5; i++)
             {
                 var packet = Assert.IsType<Send>(await front.ReceiveAsync());
                 Assert.Equal(MachoMessage.Notification, Envelope(packet).Type);
                 notices.Add(DecodeClientNotification(packet));
             }
             Assert.Equal(
-                ["OnStructureStateChanged", "OnCurrentStructureStateChanged", "OnCorporationStructuresUpdated", "OnMultiEvent"],
+                ["OnStructureStateChanged", "OnCurrentStructureStateChanged", "OnCorporationStructuresUpdated", "OnStructureServiceChanged", "OnMultiEvent"],
                 notices.Select(notice => notice.Name));
             Assert.Equal("clientID", notices[0].IdType);
             Assert.Equal("shipid", notices[1].IdType);
-            Assert.Equal("clientID", notices[3].IdType);
-            var dogmaEvents = Assert.IsType<PyList>(notices[3].Args.Items[0]).Items;
+            Assert.Equal("clientID", notices[4].IdType);
+            var dogmaEvents = Assert.IsType<PyList>(notices[4].Args.Items[0]).Items;
             Assert.Equal(new[] { "OnModuleAttributeChange", "OnGodmaShipEffect" }, dogmaEvents.Select(value =>
             {
                 var eventAndTime = Assert.IsType<PyTuple>(value);

@@ -6,8 +6,8 @@ namespace Eve.Services.Space;
 
 internal static class FleetWarpFormation
 {
-internal const long FormationSkillTypeId = 57317;
-    internal const long FormationDistanceSkillTypeId = 57318;
+    internal const int FormationSkillTypeId = 57317;
+    internal const int FormationDistanceSkillTypeId = 57318;
 
     internal static FleetFormationSettings? Parse(PyValue? value)
     {
@@ -43,14 +43,14 @@ internal const long FormationSkillTypeId = 57317;
             return null;
         }
 
-        var rawSpacing = Field("formationSpacing");
-        var rawSize = Field("formationSize");
+        var spacing = Spacing(Field("formationSpacing"));
+        var size = Size(Field("formationSize"));
         return new FleetFormationSettings(
             (int)type,
-            Spacing(rawSpacing),
-            Size(rawSize),
-            SpacingSkillLevel(rawSpacing),
-            SizeSkillLevel(rawSize));
+            spacing,
+            size,
+            spacing == 10_000 ? 5 : (int)(spacing / 1_000) - 1,
+            size == 100_000 ? 5 : (int)(size / 10_000) - 1);
     }
 
     internal static WarpCoordinates? Destination(
@@ -113,7 +113,8 @@ internal const long FormationSkillTypeId = 57317;
         103 => 4_000,
         104 => 5_000,
         20 => 10_000,
-        { } metres when metres is 1 or 2 or 3 or 4 or 5 or 10 => metres * 1_000,
+        { } metres when metres == 10_000 || metres is >= 1_000 and <= 5_000 && metres % 1_000 == 0 => metres,
+        { } kilometres when kilometres is 1 or 2 or 3 or 4 or 5 or 10 => kilometres * 1_000,
         _ => 1_000,
     };
 
@@ -125,30 +126,9 @@ internal const long FormationSkillTypeId = 57317;
         105 => 40_000,
         106 => 50_000,
         107 => 100_000,
-        { } metres when metres is 10 or 20 or 30 or 40 or 50 or 100 => metres * 1_000,
+        { } metres when metres == 100_000 || metres is >= 10_000 and <= 50_000 && metres % 10_000 == 0 => metres,
+        { } kilometres when kilometres is 10 or 30 or 40 or 50 or 100 => kilometres * 1_000,
         _ => 10_000,
-    };
-
-    private static int SpacingSkillLevel(double? raw) => raw switch
-    {
-        100 or 1 => 0,
-        101 or 2 => 1,
-        102 or 3 => 2,
-        103 or 4 => 3,
-        104 or 5 => 4,
-        20 or 10 => 5,
-        _ => 0,
-    };
-
-    private static int SizeSkillLevel(double? raw) => raw switch
-    {
-        20 or 10 => 0,
-        21 => 1,
-        22 or 30 => 2,
-        105 or 40 => 3,
-        106 or 50 => 4,
-        107 or 100 => 5,
-        _ => 0,
     };
 
     internal static bool Available(

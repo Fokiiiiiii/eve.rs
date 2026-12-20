@@ -166,7 +166,8 @@ internal sealed partial class CharacterServicesComposition
             OfficeStore = corporationOfficeStore,
             FactionWarfareUpgradeLevel = FactionWarfareUpgradeLevelAsync,
             WarFactionId = async (characterId, cancellationToken) => await WarFactionOfAsync(characterId, cancellationToken),
-            StandingToward = (character, owner, token) => foundations.Relations.StandingTowardAsync(character, owner, token),
+            StandingToward = (character, owner, token) => foundations.Relations.ValueAsync(
+                Eve.Relations.RelationKinds.Standing.Name, owner, character, cancellationToken: token),
         };
         // M3: resting orders expire as durable jobs; the minute sweep and the restart reschedule are started with the market
         var marketNotifier = new Eve.Services.Market.MarketNotifier(economyWallets, characterSessions, items, itemTypes);
@@ -186,13 +187,24 @@ internal sealed partial class CharacterServicesComposition
             : spaceSessions.AffiliationChangedAsync;
         allianceDue = new Eve.Services.Corporations.AllianceApplicationDueWorker(
             corporations, characters, foundations.Scheduler, foundations.Relations, foundations.Events,
-            allianceAffiliationNotify, characterSessions);
+            allianceAffiliationNotify, characterSessions, ReadWarEligibilityAsync);
         await allianceDue.RegisterAsync();
         SubscribeWarEligibilityChanges(foundations.Events, structureStore, PrepareWarEligibilityNotificationAsync);
         var officeStore = new Eve.Corporations.CorporationOfficeStore(source, corporationSchema);
         var warInheritance = new Eve.Services.Corporations.AllianceWarInheritanceWorker(
             source, corporations, officeStore, foundations.Relations, foundations.Scheduler, now, characterSessions);
         await warInheritance.RegisterAsync();
+        warInheritance.SubscribeToHeadquartersLoss(foundations.Events, NotifyWarOwnersAsync);
+        foundations.Events.Subscribe("war.headquarters.structure-removal", [Eve.Structures.StructureTimers.StateChangedTopic],
+            async (context, token) =>
+            {
+                var change = context.Event.Payload<Eve.Structures.StructureStateChanged>();
+                if (change?.Removal is not ("destroyed" or "unanchored")) return;
+                var structure = await structureStore.GetAsync(context.Connection, context.Transaction,
+                    change.StructureId, false, token);
+                await warInheritance.HandleHeadquartersLossAsync(context, change.StructureId,
+                    structure?.Name ?? change.StructureId.ToString(System.Globalization.CultureInfo.InvariantCulture), token);
+            });
         allianceSovereigntyTransferWorker = new Eve.Services.Corporations.AllianceSovereigntyTransferWorker(
             corporations, foundations.Scheduler, now);
         await allianceSovereigntyTransferWorker.RegisterAsync();

@@ -2207,6 +2207,10 @@ public class AllianceTests
             var sourceBill = Assert.Single(await rig.Store.AllianceBillsAsync(alliance.Id),
                 bill => bill.BillId == sourceBillId);
             Assert.Equal(500_000_000m, sourceBill.AmountIsk);
+            const long allyOwner = 98_000_501;
+            await relations.SetAsync("war.ally", allyOwner, sourceWar.Id, 1, "accepted",
+                new { side = "defender", timeStarted = rig.Now, timeFinished = rig.Now + (long)TimeSpan.FromDays(14).TotalMilliseconds },
+                untilMs: null);
 
             var worker = new Eve.Services.Corporations.AllianceWarInheritanceWorker(
                 rig.Source, rig.Store, rig.OfficeStore, relations, scheduler, () => rig.Now, sessions);
@@ -2254,6 +2258,15 @@ public class AllianceTests
             Assert.NotEqual(sourceBill.BillId, renewedBill.BillId);
             Assert.Equal(sourceBill.AmountIsk, renewedBill.AmountIsk);
             Assert.Equal(sourceBill.DueFiletime + 6_048_000_000_000L, renewedBill.DueFiletime);
+            var renewal = sink.Packets.Where(packet => NotificationName(packet) == "OnWarChanged")
+                .Select(NotificationArgs).Single(args =>
+                args.Items[0] is Eve.Marshal.PyObject { Args: Eve.Marshal.PyDict fields } &&
+                fields.Entries.Any(entry => entry.Key == new Eve.Marshal.PyStr("billID") &&
+                    entry.Value == new Eve.Marshal.PyInt(renewedBill.BillId)));
+            var renewedFields = Assert.IsType<Eve.Marshal.PyDict>(Assert.IsType<Eve.Marshal.PyObject>(renewal.Items[0]).Args);
+            var renewedAllies = Assert.IsType<Eve.Marshal.PyDict>(renewedFields.Entries.Single(
+                entry => entry.Key == new Eve.Marshal.PyStr("allies")).Value);
+            Assert.Contains(renewedAllies.Entries, entry => entry.Key == new Eve.Marshal.PyInt(allyOwner));
             var renewedWar = (await relations.GetAsync("war", alliance.Id, targetCorp.Id))!;
             Assert.Equal(renewedBill.BillId,
                 renewedWar.Attrs<System.Text.Json.JsonElement>().GetProperty("billID").GetInt64());
@@ -2268,6 +2281,10 @@ public class AllianceTests
             Assert.Equal(finishAtMs, finishingWar.UntilMs);
             var finishingAttrs = finishingWar.Attrs<System.Text.Json.JsonElement>();
             Assert.Equal(10, finishingAttrs.GetProperty("reasonEnded").GetInt32());
+            var treaties = await rig.Store.WarNegotiations.PeaceTreatiesForOwnerAsync(leaverCorp.Id,
+                DateTimeOffset.FromUnixTimeMilliseconds(rig.Now).ToFileTime());
+            Assert.Contains(treaties, treaty => treaty.WarId == inherited.Id && treaty.PeaceReason == 5 &&
+                treaty.OwnerId == leaverCorp.Id && treaty.OtherOwnerId == targetCorp.Id);
             Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(finishAtMs).ToFileTime().ToString(
                 System.Globalization.CultureInfo.InvariantCulture),
                 finishingAttrs.GetProperty("timeFinished").GetString());

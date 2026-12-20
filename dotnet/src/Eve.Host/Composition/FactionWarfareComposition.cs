@@ -18,6 +18,8 @@ internal sealed partial class CharacterServicesComposition
     private FwService factionWarfare = default!;
     private FwCharacterAffiliationWriter fwCharacterAffiliations = default!;
     private FactionWarfareControlBunkers? fwControlBunkers;
+    private FwRpcResultCache fwVictoryPointCache = default!;
+    private FwRpcResultCache fwOccupationCache = default!;
 
     private async ValueTask<long?> ReadControlBunkerIdAsync(long solarSystemId, CancellationToken cancellationToken)
     {
@@ -45,6 +47,13 @@ internal sealed partial class CharacterServicesComposition
                 system.WarzoneId, system.SolarSystemId, system.OccupierId, system.OccupiedSinceMs)).ToArray(),
         };
     }
+
+    private async ValueTask<SovFwReadSnapshot> OccupationSnapshotAsync(CancellationToken cancellationToken) =>
+        SovFwReadSnapshot.Empty with
+        {
+            FwOccupationStates = (await factionWarfare.OccupiedSystemsAsync(cancellationToken))
+                .Select(system => new FwOccupationRecord(system.WarzoneId, system.SolarSystemId, system.OccupierId, system.OccupiedSinceMs)).ToArray(),
+        };
 
     /// <summary>
     /// map.GetFacWarZoneInfo: the points a faction holds in its warzone (the systems it occupies), the warzone's size (the points that make 100
@@ -110,9 +119,8 @@ internal sealed partial class CharacterServicesComposition
         var character = await characters.GetAsync(characterId, cancellationToken);
         if (character is null)
             return 0;
-        var directFactionId = character.DirectFactionId is > 0 ? character.DirectFactionId : null;
-        var corporationFactionId = await ReadCorporationWarFactionAsync(character.CorporationId, cancellationToken);
-        return directFactionId ?? corporationFactionId ?? 0;
+        return character.DirectFactionId is > 0 and var direct ? direct
+            : await ReadCorporationWarFactionAsync(character.CorporationId, cancellationToken) ?? 0;
     }
 
     private async ValueTask<long?> WarFactionSessionOfAsync(long characterId, CancellationToken cancellationToken)
@@ -121,7 +129,9 @@ internal sealed partial class CharacterServicesComposition
         if (character is null)
             return null;
         var directFactionId = character.DirectFactionId is > 0 ? character.DirectFactionId : null;
-        await fwCharacterAffiliations.ReconcileAsync(characterId, directFactionId, cancellationToken);
+        long militiaFaction = FwFactions.FactionOfMilitiaCorporation(character.CorporationId);
+        await fwCharacterAffiliations.ReconcileAsync(characterId,
+            militiaFaction > 0 ? militiaFaction : directFactionId, cancellationToken);
         if (directFactionId is > 0)
             return directFactionId;
         var corporationFactionId = await ReadCorporationWarFactionAsync(character.CorporationId, cancellationToken);
@@ -132,13 +142,56 @@ internal sealed partial class CharacterServicesComposition
     {
         if (corporationId <= 0)
             return null;
-        var corporation = await corporations.GetAsync(corporationId, cancellationToken);
+        if (FwFactions.FactionOfMilitiaCorporation(corporationId) is > 0 and var militiaFaction)
+            return militiaFaction;
         var nowMs = now();
         var corporationFactionId = await factionWarfare.FactionOfAsync(FwStore.CorporationKind, corporationId, nowMs, cancellationToken);
+        if (corporationFactionId > 0)
+            return corporationFactionId;
+        var corporation = await corporations.GetAsync(corporationId, cancellationToken);
         var allianceFactionId = corporation?.AllianceId is long allianceId && allianceId > 0
             ? await factionWarfare.FactionOfAsync(FwStore.AllianceKind, allianceId, nowMs, cancellationToken)
             : 0;
-        return corporationFactionId > 0 ? corporationFactionId : allianceFactionId > 0 ? allianceFactionId : null;
+        return allianceFactionId > 0 ? allianceFactionId : null;
+    }
+
+    private async ValueTask<long?> ReadPendingCorporationWarFactionAsync(long corporationId, CancellationToken cancellationToken)
+    {
+        if (corporationId <= 0)
+            return null;
+        var nowMs = now();
+        var status = await factionWarfare.StatusAsync(FwStore.CorporationKind, corporationId, nowMs, cancellationToken);
+        if (status is null && (await corporations.GetAsync(corporationId, cancellationToken))?.AllianceId is > 0 and var allianceId)
+            status = await factionWarfare.StatusAsync(FwStore.AllianceKind, allianceId, nowMs, cancellationToken);
+        return status is { Status: FwService.JoiningStatus } ? status.FactionId : null;
+    }
+
+    private async ValueTask<Action> PrepareOrganizationEnlistmentNoticeAsync(int ownerKind, long ownerId, CancellationToken cancellationToken)
+    {
+        var affected = ownerKind == FwStore.CorporationKind
+            ? characterSessions.OfCorporation(ownerId)
+            : characterSessions.All().Where(session => session.GetInt("allianceid") == ownerId).ToArray();
+        var notices = new List<(ClientSession Session, long CharacterId, long CorporationId, PyValue Effective, PyValue Direct, PyValue Organization)>();
+        foreach (var group in affected.GroupBy(session => session.GetInt("corpid") ?? 0))
+        {
+            var active = await ReadCorporationWarFactionAsync(group.Key, cancellationToken);
+            var organization = active ?? await ReadPendingCorporationWarFactionAsync(group.Key, cancellationToken);
+            foreach (var session in group)
+            {
+                if (session.CharacterId is not { } id || await characters.GetAsync(id, cancellationToken) is not { } character)
+                    continue;
+                var direct = character.DirectFactionId is > 0 ? character.DirectFactionId : null;
+                notices.Add((session, id, group.Key, FactionValue(direct ?? active), FactionValue(direct), FactionValue(organization)));
+            }
+        }
+        return () =>
+        {
+            foreach (var notice in notices)
+                if (notice.Session.CharacterId == notice.CharacterId && notice.Session.GetInt("corpid") == notice.CorporationId)
+                    notice.Session.SendNotification("OnEnlistmentStateUpdated", "charid", notice.Effective, notice.Direct, notice.Organization);
+        };
+
+        static PyValue FactionValue(long? id) => id is > 0 ? new PyInt(id.Value) : PyNone.Instance;
     }
 
     private async Task<FwComplexPilot> FwPilotOfCharacterAsync(long characterId, CancellationToken cancellationToken)
@@ -146,9 +199,9 @@ internal sealed partial class CharacterServicesComposition
         var character = await characters.GetAsync(characterId, cancellationToken);
         if (character is null)
             return new FwComplexPilot(characterId, 0);
-        long? directFaction = character.DirectFactionId is > 0 ? character.DirectFactionId : null;
-        long corporationFaction = await ReadCorporationWarFactionAsync(character.CorporationId, cancellationToken) ?? 0;
-        return new FwComplexPilot(characterId, directFaction ?? corporationFaction, character.CorporationId);
+        long faction = character.DirectFactionId is > 0 and var direct ? direct
+            : await ReadCorporationWarFactionAsync(character.CorporationId, cancellationToken) ?? 0;
+        return new FwComplexPilot(characterId, faction, character.CorporationId);
     }
 
     private async ValueTask<int> FactionWarfareUpgradeLevelAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long solarSystemId,
@@ -197,8 +250,15 @@ internal sealed partial class CharacterServicesComposition
         await FwStore.MigrateAsync(source, schema);
         factionWarfareStore = new FwStore(source, schema);
         fwCharacterAffiliations = new FwCharacterAffiliationWriter(source, characters, foundations.Relations);
+        corporations.CorporationMoveWriter = fwCharacterAffiliations.UpdateMilitiaMembershipAsync;
         factionWarfare = new FwService(factionWarfareStore, loyaltyPoints, foundations.Relations);
         new FactionWarfareKillProducer(factionWarfareStore, characters).Subscribe(foundations.Events);
+        factionWarfare.ReadWarzoneNeighborsAsync = ReadFwWarzoneNeighborsAsync;
+        fwVictoryPointCache = new FwRpcResultCache(now);
+        fwOccupationCache = new FwRpcResultCache(now);
+        factionWarfare.VictoryPointsChanged += () => InvalidateFactionWarfareList(fwVictoryPointCache, "fwVictoryPointMgr", "GetAllVictoryPointStates");
+        if (spaceSessions is { } shipSessions)
+            shipSessions.ReadCorporationWarFactionAsync = ReadCorporationWarFactionAsync;
         var lpPoolNotifications = new SolarSystemLpPoolNotifications(characterSessions);
         factionWarfare.SolarSystemLpPoolChanged += lpPoolNotifications.OnPoolChanged;
         var systems = new List<FwSystem>();
@@ -226,6 +286,9 @@ internal sealed partial class CharacterServicesComposition
                 var transition = context.Event.Payload<FwControlBunkerTransition>()!;
                 if (!transition.Captured)
                     return;
+                factionWarfare.InvalidateTerrainScores();
+                InvalidateFactionWarfareList(fwOccupationCache, "fwWarzoneSolarsystem", "GetAllWarzonesOccupationStates");
+                InvalidateFactionWarfareList(fwVictoryPointCache, "fwVictoryPointMgr", "GetAllVictoryPointStates");
                 var neighbors = await ReadFwWarzoneNeighborsAsync(cancellationToken);
                 var systems = await factionWarfareStore.SystemsAsync(context.Connection, context.Transaction, cancellationToken);
                 NotifyControlBunkerCapture(transition);
@@ -239,8 +302,14 @@ internal sealed partial class CharacterServicesComposition
         }
         var fwDungeons = DungeonCatalog.LoadEmbedded();
         if (spaceContainers is { } containers)
+        {
             fwComplexAnomalies = new(source, factionWarfareStore, foundations.Content, fwDungeons,
-                dungeonWavesDirector.GateRadii, containers.PlaceAccelerationGateAsync);
+                dungeonWavesDirector.GateRadii, containers.PlaceAccelerationGateAsync, now,
+                async token => (await dungeonReadModel.ReadEditorCatalogAsync(token)).Dungeons
+                    .Where(dungeon => dungeon.DungeonNameId is > 0)
+                    .ToDictionary(dungeon => dungeon.DungeonId, dungeon => dungeon.DungeonNameId!.Value));
+            dungeonWavesDirector.ClearedSharedSitesAsync = fwComplexAnomalies.ClearedOpenSitesAsync;
+        }
         var sites = new FwComplexSites(dungeonWavesDirector, fwDungeons, foundations.Content,
             system => spaceSessions?.SessionsInSystem(system) ?? [],
             (session, cancellationToken) => spaceSessions is { } space && space.ShipIdOf(session) is > 0 and var ship
@@ -254,7 +323,10 @@ internal sealed partial class CharacterServicesComposition
         foundations.Events.Subscribe("factionwarfare.complex-capture", [FwComplexDirector.CaptureStateTopic],
             (context, cancellation) => NotifyComplexCaptureAsync(sites, captureTypes, context.Event.Payload<FwComplexCaptureState>()!, cancellation));
         var complexes = new FwComplexDirector(factionWarfareStore, foundations.Scheduler, foundations.Events, sites,
-            new FwLoyaltyRewards(() => loyaltyPoints, MemberLpTermsAsync), loyaltyPoints);
+            new FwLoyaltyRewards(() => loyaltyPoints, MemberLpTermsAsync), loyaltyPoints)
+        {
+            ReadWarzoneNeighborsAsync = ReadFwWarzoneNeighborsAsync,
+        };
         await complexes.AttachAsync();
         foundations.Events.Subscribe("factionwarfare.complex-notices", [FwComplexDirector.ResolvedTopic],
             (context, cancellation) =>
@@ -304,9 +376,22 @@ internal sealed partial class CharacterServicesComposition
                 (int)type.Key, 922, position, type.Doc.GetProperty("radius").GetDouble(), (int)state.AttackerId, (int)state.OccupierId, 0));
         }
 
-        long signedProgress = state.Closed || state.ActiveFactionId == 0 ? Math.Abs(state.ProgressMs)
+        if (state.Closed)
+        {
+            simulation.RemoveDeployed(pointId);
+            return;
+        }
+        if (state.OccupationChanged)
+            simulation.SetSlimField(pointId, "component_fwCapturePoint_factionInfo",
+                new SimSlimTuple([new SimSlimInt(state.AttackerId), new SimSlimInt(state.OccupierId)]));
+        PublishComplexCaptureProgress(simulation, pointId, state);
+    }
+
+    internal static void PublishComplexCaptureProgress(ISimulation simulation, long pointId, FwComplexCaptureState state)
+    {
+        long signedProgress = state.ActiveFactionId == 0 ? Math.Abs(state.ProgressMs)
             : state.ActiveFactionId == state.AttackerId ? state.ProgressMs : -state.ProgressMs;
-        SimSlimValue captureId = state.Closed || state.ActiveFactionId == 0
+        SimSlimValue captureId = state.ActiveFactionId == 0
             ? new SimSlimText("contested") : new SimSlimInt(state.ActiveFactionId);
         var value = new SimSlimDict([
             ("captureID", captureId),
@@ -315,16 +400,7 @@ internal sealed partial class CharacterServicesComposition
             ("captureTime", new SimSlimReal(state.CaptureSeconds / 60d)),
             ("lastCapturing", new SimSlimInt(state.ProgressMs > 0 ? state.AttackerId : state.OccupierId)),
         ]);
-        if (spaceSessions is { } space && state.PilotIds.Count != 0)
-        {
-            foreach (var session in space.SessionsInSystem((int)state.SolarSystemId))
-            {
-                if (session.CharacterId is { } characterId && state.PilotIds.Contains(characterId))
-                    simulation.SetSlimFieldForSession(pointId, "capturePoint", value, (ulong)session.SessionId);
-            }
-        }
-        if (state.Closed)
-            simulation.RemoveDeployed(pointId);
+        simulation.SetSlimField(pointId, "capturePoint", value);
     }
 
     /// <summary>
@@ -356,6 +432,8 @@ internal sealed partial class CharacterServicesComposition
     /// <summary>A battlefield won: the pilots in its system get OnFwScoreboardWon (the client's hero notice: the winning faction), and the system's victory points.</summary>
     private async Task NotifyBattlefieldWonAsync(FwBattlefieldWon win, CancellationToken cancellationToken)
     {
+        if (win.PreviousAttackerPoints != win.AttackerPoints)
+            InvalidateFactionWarfareList(fwVictoryPointCache, "fwVictoryPointMgr", "GetAllVictoryPointStates");
         if (fwControlBunkers is { } bunkers)
             await bunkers.UpdateVulnerabilityAsync(win.SolarSystemId, win.AttackerPoints, cancellationToken);
         SendAtSystems([win.SolarSystemId], "OnFwScoreboardWon", new PyInt(win.SolarSystemId), new PyInt(win.ScoreboardId), new PyInt(win.WinnerId));
@@ -390,6 +468,8 @@ internal sealed partial class CharacterServicesComposition
     /// </summary>
     private async Task NotifyComplexResolvedAsync(FwComplexResolution resolution, CancellationToken cancellationToken)
     {
+        if (resolution.PreviousAttackerPoints != resolution.AttackerPoints)
+            InvalidateFactionWarfareList(fwVictoryPointCache, "fwVictoryPointMgr", "GetAllVictoryPointStates");
         if (fwControlBunkers is { } bunkers)
             await bunkers.UpdateVulnerabilityAsync(resolution.SolarSystemId, resolution.AttackerPoints, cancellationToken);
         long faction = resolution.AttackersWon ? resolution.AttackerId : resolution.OccupierId;
@@ -397,6 +477,15 @@ internal sealed partial class CharacterServicesComposition
         SendAtSystems([resolution.SolarSystemId], "OnVictoryPointStateUpdated", new PyInt(resolution.SolarSystemId),
             Eve.Services.Core.FwVictoryPointMgrService.StatePayload(new Eve.Services.Core.FwVictoryPointState(resolution.AttackerPoints)));
         NotifyBunkerVulnerabilityChange(resolution.SolarSystemId, resolution.AttackerId, resolution.PreviousAttackerPoints, resolution.AttackerPoints);
+    }
+
+    private void InvalidateFactionWarfareList(FwRpcResultCache cache, string service, string method)
+    {
+        cache.Invalidate();
+        foreach (var session in characterSessions.All())
+            if (!session.IsClosed && session.ClientId > 0)
+                session.Send(ClientCallRequest.Build(session.ClientId, session.UserId ?? 0,
+                    "objectCaching", "InvalidateCachedMethodCall", [new PyStr(service), new PyStr(method)], ClientCallRequest.NextCallId()));
     }
 
     private void NotifyBunkerVulnerabilityChange(long solarSystemId, long attackerId, long previousPoints, long nextPoints)

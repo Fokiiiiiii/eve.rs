@@ -13,16 +13,25 @@ namespace Eve.Host;
 internal sealed class FwComplexAnomalies(
     NpgsqlDataSource source, FwStore store, ContentRuntime content, DungeonCatalog catalog,
     IReadOnlyDictionary<long, double> gateRadii,
-    Func<int, long, long, double, double[], CancellationToken, Task> placeGate)
+    Func<int, long, long, double, double[], CancellationToken, Task> placeGate,
+    Func<long> now,
+    Func<CancellationToken, Task<IReadOnlyDictionary<long, long>>> dungeonNames)
 {
     public async Task<IReadOnlyList<JsonObject>> ReadAsync(long system, CancellationToken cancellationToken)
     {
         var entries = await EntrancesAsync(system, 0, cancellationToken);
+        if (entries.Count == 0)
+            return [];
+        var names = await dungeonNames(cancellationToken);
         return entries.Select(entry => new JsonObject
         {
             ["siteID"] = entry.InstanceId,
             ["instanceID"] = entry.InstanceId,
-            ["solarSystemID"] = system,
+            ["solarSystemID"] = entry.SystemId,
+            ["factionID"] = entry.FactionId,
+            ["dungeonNameID"] = names.TryGetValue(entry.Dungeon.DungeonID, out var name) ? JsonValue.Create(name) : null,
+            ["siteKind"] = "anomaly",
+            ["lifecycleState"] = "active",
             ["targetID"] = entry.TargetId.ToString(CultureInfo.InvariantCulture),
             ["difficulty"] = entry.Dungeon.Difficulty ?? 1,
             ["dungeonID"] = entry.Dungeon.DungeonID,
@@ -61,25 +70,40 @@ internal sealed class FwComplexAnomalies(
 
     private async Task<List<Entrance>> EntrancesAsync(long system, long siteId, CancellationToken cancellationToken)
     {
-        if (system <= 0)
-            return [];
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
         var entries = new List<Entrance>();
-        foreach (var complex in await store.OpenComplexesAsync(connection, null, cancellationToken, system, siteId))
+        foreach (var (instance, systemId, factionId) in await OpenInstancesAsync(system, siteId, cancellationToken))
         {
-            if (complex.InstanceId <= 0
-                || await content.GetAsync(complex.InstanceId, cancellationToken) is not { Kind: DungeonWaveDirector.Kind, State: "active" or "completed" } instance
-                || instance.Data<DungeonInstanceData>() is not { } data || data.SolarSystemId != system
+            if (instance.Data<DungeonInstanceData>() is not { } data || data.SolarSystemId != systemId
                 || catalog.GetDungeon(data.DungeonID) is not DungeonFound found)
                 continue;
             var layout = DungeonRoomLayout.Build(found.Dungeon, data.Origin, gateRadii);
             var gate = layout.Gates.FirstOrDefault(candidate => layout.Room(candidate.SourceRoomKey)?.Index == 0);
-            entries.Add(new Entrance(instance.Id, found.Dungeon, data.Origin, gate));
+            entries.Add(new Entrance(instance.Id, systemId, factionId, found.Dungeon, data.Origin, gate));
         }
         return entries;
     }
 
-    private sealed record Entrance(long InstanceId, Dungeon Dungeon, double[] Origin, GatePlacement? Gate)
+    public async Task<IReadOnlyList<ContentInstance>> ClearedOpenSitesAsync(CancellationToken cancellationToken) =>
+        (await OpenInstancesAsync(0, 0, cancellationToken)).Select(site => site.Instance)
+            .Where(instance => instance.State == "completed").ToArray();
+
+    private async Task<List<(ContentInstance Instance, long SystemId, long FactionId)>> OpenInstancesAsync(long system, long siteId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        var sites = await store.OpenSitesAsync(connection, system, siteId, cancellationToken);
+        var instances = await content.ReadInstancesAsync(connection, null, sites.Select(site => site.InstanceId).ToArray(), cancellationToken);
+        var byId = instances.ToDictionary(instance => instance.Id);
+        var time = now();
+        var open = new List<(ContentInstance, long, long)>();
+        foreach (var site in sites)
+            if (byId.GetValueOrDefault(site.InstanceId) is { Kind: DungeonWaveDirector.Kind, State: "active" or "completed" } instance
+                && (instance.ExpiresMs is null || instance.ExpiresMs > time))
+                open.Add((instance, site.SystemId, site.FactionId));
+        return open;
+    }
+
+    private sealed record Entrance(long InstanceId, long SystemId, long FactionId, Dungeon Dungeon, double[] Origin, GatePlacement? Gate)
     {
         public long TargetId => Gate is { } gate ? SpaceContainers.AccelerationGateDeployableId(InstanceId, gate.GateIndex) : InstanceId;
         public double[] Position => Gate?.Position ?? Origin;

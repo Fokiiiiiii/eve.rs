@@ -42,7 +42,7 @@ internal sealed class StructureJumpBridgeTravel(
     private const int AnsiblexTypeId = 35_841;
     private const int JumpBridgeServiceId = StructureServiceIds.JumpBridge;
     private const int JumpBridgeServiceSettingId = 34;
-    private const int LiquidOzoneTypeId = 16_273;
+    internal const int LiquidOzoneTypeId = 16_273;
     private const int StructureFuelBayFlag = 172;
     private const int JournalRefType = 140;
     private const double JumpRangeMeters = 2_500;

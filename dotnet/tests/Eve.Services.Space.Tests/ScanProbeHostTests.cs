@@ -239,7 +239,7 @@ public class ScanProbeHostTests
 
         var restarted = new Eve.Services.Space.SpaceProbes(rig.Ships, rig.Statics, rig.Probes, rig.Space, rig.Sim, () => rig.Now);
         var restartedScans = new Eve.Services.Space.SpaceProbeScans(
-            rig.Space, rig.Sim, rig.Statics, rig.Probes, rig.Ships, rig.Skills, rig.Scheduler, restarted, () => rig.Now);
+            rig.Space, rig.Sim, rig.Statics, rig.Probes, rig.Scheduler, restarted, () => rig.Now);
         Assert.Equal(probeIds.Select(id => (PyValue)new PyLong(id)), (await RecoverThroughScanMgrAsync(restartedScans, session, probeIds)).Items);
         Assert.Empty((await RecoverThroughScanMgrAsync(restartedScans, session, probeIds)).Items);
         Assert.Equal(6, await LoadedAsync(rig, character, launcher));
@@ -492,10 +492,10 @@ public class ScanProbeHostTests
     private static double[] Vector(PyValue value) => Items(value).Select(Real).ToArray();
 
     /// <summary>The stop of a scan: the results the pilot was told (each a client key-value) and the absent targets.</summary>
-    private static (IReadOnlyList<PyValue> Results, IReadOnlyList<long> Absent) ResultsTold(IReadOnlyList<Events.Event> events)
+    private static (IReadOnlyList<PyValue> Results, IReadOnlyList<string> Absent) ResultsTold(IReadOnlyList<Events.Event> events)
     {
         var stop = Assert.Single(events, e => e.Name == "OnSystemScanStopped");
-        return (Items(stop.Args[1]), Items(stop.Args[2]).Select(id => Events.Number(id)).ToArray());
+        return (Items(stop.Args[1]), Items(stop.Args[2]).Select(id => Assert.IsType<PyStr>(id).Value).ToArray());
     }
 
     /// <summary>A ship the scene reports to a probe scan: the Probe frigate (type 586) at the position given, not cloaked.</summary>
@@ -570,7 +570,7 @@ public class ScanProbeHostTests
         Assert.Equal(probes, Items(stopped.Args[0]).Select(Events.Number));
         var (results, absent) = ResultsTold(finished);
         Assert.Empty(absent);
-        var row = Assert.Single(results, r => Events.Number(Field(r, "id")) == ShipInSystem);
+        var row = Assert.Single(results, r => Events.Number(Field(r, "itemID")) == ShipInSystem);
         Assert.Equal(1.0, Real(Field(row, "certainty")), 6);
         Assert.Equal(586, Events.Number(Field(row, "typeID")));
         Assert.Equal(new double[] { 0, 0, 0 }, Vector(Field(row, "pos")));
@@ -640,11 +640,11 @@ public class ScanProbeHostTests
         await rig.Scheduler.RunDueAsync();
         var (results, absent) = ResultsTold(Events.Of(session));
         Assert.Empty(results);
-        Assert.Equal(new long[] { ShipInSystem, FarShip }, absent.OrderBy(id => id).ToArray());
+        Assert.Equal(new[] { ScanResultRow.ItemKey(ShipInSystem), ScanResultRow.ItemKey(FarShip) }, absent.OrderBy(id => id, StringComparer.Ordinal).ToArray());
     }
 
     [PgFact]
-    public async Task Combat_probes_give_a_group_result_placed_within_the_deviation_and_clear_the_ship_out_of_reach()
+    public async Task Two_combat_probes_give_a_circle_and_clear_the_ship_out_of_reach()
     {
         await using var rig = await Rig.CreateAsync();
         // the expanded launcher (18639) with combat probes (30028, SDE attribute 1413: probeCanScanShips)
@@ -659,20 +659,17 @@ public class ScanProbeHostTests
         rig.Now += 7_500;
         await rig.Scheduler.RunDueAsync();
         var (results, absent) = ResultsTold(Events.Of(session));
-        Assert.Equal(new long[] { FarShip }, absent);
-        var row = Assert.Single(results, r => Events.Number(Field(r, "id")) == ShipInSystem);
+        Assert.Equal(ScanResultRow.ItemKey(FarShip), Assert.Single(absent));
+        var row = Assert.Single(results, r => Events.Number(Field(r, "itemID")) == ShipInSystem);
         // two probes give a circle, below half: a result below the name's tier names only the group
         var certainty = Real(Field(row, "certainty"));
         Assert.InRange(certainty, 0.25, 0.4991);
         Assert.Equal(PyNone.Instance, Field(row, "typeID"));
         Assert.Equal(25, Events.Number(Field(row, "groupID")));
-        // the largest deviation: 0.25 AU at the combat probe's base range of 0.5 AU, times Astrometrics five's 0.75
-        var deviation = Real(Field(row, "data"));
-        Assert.True(Math.Abs(deviation - 0.25 * 0.75 * 149_597_870_700.0) < 1_000, $"the deviation is {deviation} m");
-        var position = Vector(Field(row, "pos"));
-        var offset = Math.Sqrt(Math.Pow(position[0] - near[0], 2) + Math.Pow(position[1] - near[1], 2) + Math.Pow(position[2] - near[2], 2));
-        Assert.True(offset <= deviation + 1e-3, $"the result is {offset} m off, the deviation is {deviation} m");
-        Assert.True(offset > 0);
+        var circle = Field(row, "data");
+        Assert.Equal(Vector(Field(circle, "point")), Vector(Field(row, "pos")));
+        Assert.True(Real(Field(circle, "radius")) > 0);
+        Assert.Equal(1, ProbeScanMath.Distance(Vector(Field(circle, "normal")), [0, 0, 0]), 8);
     }
 
     [PgFact]
@@ -744,6 +741,74 @@ public class ScanProbeHostTests
         Assert.Equal(before.Position, after.Position);
         Assert.All(after.Position, coordinate => Assert.True(double.IsFinite(coordinate)));
         Assert.Contains(Events.Of(session), notification => notification.Name == "OnSystemScanStopped");
+    }
+
+    [PgFact]
+    public async Task A_probe_outside_the_client_boundary_moves_and_scans_at_the_same_clamped_position()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, _, launcher) = await LauncherInSpaceAsync(rig, 1);
+        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
+        var probe = Assert.Single(Placed(rig));
+        Events.Of(session);
+        var au = ProbeScanMath.AuMeters;
+
+        await rig.ProbeScans.RequestScansAsync(session, ScanRequest((probe.ProbeId, [260 * au, 0, 0], 1)), CancellationToken.None);
+        session.RunAfterResponse();
+        var warp = Assert.Single(Events.Of(session), e => e.Name == "OnProbeWarpStart");
+        var position = Vector(warp.Args[2]);
+        Assert.Equal(250, position[0] / au, 8);
+        Assert.Equal(position, (await rig.Probes.GetAsync(probe.ProbeId))!.Position);
+        Assert.Equal(position, Placed(rig).Last().Position.ToArray());
+
+        rig.Now += Eve.Services.Space.SpaceProbeScans.MoveDurationMs;
+        await rig.Scheduler.RunDueAsync();
+        var started = Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+        Assert.Equal(position, Vector(Field(Assert.Single(Assert.IsType<PyDict>(started.Args[2]).Entries).Value, "pos")));
+    }
+
+    [PgFact]
+    public async Task Launched_probes_use_expert_skills_and_implant_deviation_after_the_launcher_is_empty()
+    {
+        const int expertType = 63826, implantType = 27190;
+        await using var rig = await Rig.CreateAsync(expertSystems: true);
+        var (session, character, launchers) = await LaunchersOfAsync(rig, 17938, CoreProbe, 1);
+        var experts = new Eve.Skills.PgExpertSystemStore(rig.Source, rig.SkillsSchema);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
+                [new(3412, 1, 0), new(25739, 4, 0), new(25810, 0, 0), new(25811, 0, 0)]);
+            await experts.UpsertAsync(connection, transaction,
+                new(character.CharacterId, expertType, rig.Now, rig.Now + Eve.Skills.ExpertSystemRules.Day, null, "item", rig.Now));
+            await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(implantType, character.CharacterId, character.CharacterId, PilotAugmentations.ImplantFlag, 1, true));
+            await transaction.CommitAsync();
+        }
+
+        await rig.Space.LaunchAsync(session, launchers[0], 1, CancellationToken.None);
+        var launched = Assert.Single(Events.Of(session), e => e.Name == "OnNewProbe");
+        var probe = Assert.Single(Placed(rig));
+        var profile = (await rig.Space.Probes!.ReadScanProfilesAsync(session, character.ShipId, [CoreProbe], CancellationToken.None))[CoreProbe];
+        Assert.Equal(40 * 1.2 * 1.2, profile.Strength, 8);
+        Assert.Equal(0.125 * 0.8 * 0.85 * 0.9, profile.DeviationAu, 8);
+        Assert.Equal(6800, profile.DurationMs);
+        Assert.Equal(-10, profile.Bonuses.Deviation.Implants, 8);
+        Assert.Equal(-32, profile.Bonuses.Deviation.Skills, 8);
+
+        await rig.Space.Probes!.ReconnectAsync(session, CancellationToken.None);
+        var replayed = Assert.Single(Events.Of(session), e => e.Name == "OnNewProbe");
+        Assert.Equal(MarshalCodec.Encode(Field(launched.Args[0], "scanBonuses")), MarshalCodec.Encode(Field(replayed.Args[0], "scanBonuses")));
+        await rig.ProbeScans.RequestScansAsync(session, ScanRequest((probe.ProbeId, probe.Position.ToArray(), 1)), CancellationToken.None);
+        session.RunAfterResponse();
+        var started = Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+        Assert.Equal(6800, Events.Number(started.Args[1]));
+
+        rig.Now += Eve.Skills.ExpertSystemRules.Day;
+        var expired = (await rig.Space.Probes!.ReadScanProfilesAsync(session, character.ShipId, [CoreProbe], CancellationToken.None))[CoreProbe];
+        Assert.Equal(40 * 1.05 * 1.2, expired.Strength, 8);
+        Assert.Equal(0.125 * 0.95 * 0.9, expired.DeviationAu, 8);
+        Assert.Equal(9500, expired.DurationMs);
     }
 
     [PgFact]
@@ -1015,7 +1080,7 @@ public class ScanProbeHostTests
         var oid = await rig.BindBeyonceAsync(session);
         var before = rig.Sim.Heard.Count;
 
-        var answer = await rig.BeyonceCallWithAsync(session, "CmdWarpToStuff", oid, [new PyStr("scan"), new PyLong(ShipInSystem)], ("minRange", new PyInt(5_000)));
+        var answer = await rig.BeyonceCallWithAsync(session, "CmdWarpToStuff", oid, [new PyStr("scan"), new PyStr(ScanResultRow.ItemKey(ShipInSystem))], ("minRange", new PyInt(5_000)));
         Assert.Equal(PyNone.Instance, answer);
 
         var warp = Assert.Single(rig.Sim.Heard.Skip(before).OfType<SimCommand>());
@@ -1227,7 +1292,7 @@ public class ScanProbeHostTests
         rig.Now += 7_500;
         await rig.Scheduler.RunDueAsync();
         var (results, absent) = ResultsTold(Events.Of(session));
-        Assert.Equal(new long[] { visibleShip }, results.Select(row => Events.Number(Field(row, "id"))).ToArray());
+        Assert.Equal(new long[] { visibleShip }, results.Select(row => Events.Number(Field(row, "itemID"))).ToArray());
         Assert.Empty(absent);
 
         rig.Now += 60_001;
@@ -1247,6 +1312,36 @@ public class ScanProbeHostTests
         Assert.Equal(new long[] { 1009, 1010 }, near.OrderBy(id => id).ToArray());
 
         Assert.Empty(await ConeAsync(rig, session, Math.PI * 2, 5e8, 0, 0, 0));
+    }
+
+    [PgFact]
+    public async Task Directional_scan_uses_the_boosters_live_range_until_it_expires()
+    {
+        const int boosterType = 98134;
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, _) = await LauncherInSpaceAsync(rig, 0);
+        rig.Sim.DirectionalAnswer = [Thing(ShipInSystem, 1, 586, 15 * ProbeScanMath.AuMeters, 0, 0)];
+        var requested = 15.5 * ProbeScanMath.AuMeters;
+        Assert.Empty(await ConeAsync(rig, session, Math.PI * 2, requested, 1, 0, 0));
+
+        long boosterId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            boosterId = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(boosterType, character.CharacterId, character.CharacterId, PilotAugmentations.BoosterFlag, 1, true));
+            Assert.True(await rig.Skills.TryPersistActiveBoosterAsync(connection, transaction, character.CharacterId, boosterId,
+                boosterType, DateTime.UtcNow.AddHours(1).ToFileTimeUtc(), []));
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(ShipInSystem, Assert.Single(await ConeAsync(rig, session, Math.PI * 2, requested, 1, 0, 0)));
+
+        await using (var command = rig.Source.CreateCommand($"UPDATE {rig.SkillsSchema}.active_skill_boosters SET expiry_filetime = 1 WHERE item_id = $1"))
+        {
+            command.Parameters.AddWithValue(boosterId);
+            await command.ExecuteNonQueryAsync();
+        }
+        Assert.Empty(await ConeAsync(rig, session, Math.PI * 2, requested, 1, 0, 0));
     }
 
     [PgFact]

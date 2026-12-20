@@ -28,6 +28,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
     private const int IskAccount = 1000;
     private const int CategoryShip = 6;
     private const int CategoryModule = 7;
+    private const int CategoryDrone = 18;
     private const int FlagHangar = ItemFlags.Hangar;
     private const int FlagDroneBay = 87;
 
@@ -93,22 +94,21 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
     {
         var facility = await BoundRepairFacilityAsync(call).ConfigureAwait(false);
         var character = CharacterOf(call.Session);
-        var entries = new List<KeyValuePair<PyValue, PyValue>>();
         await using var connection = await source.OpenConnectionAsync(call.Cancellation).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation).ConfigureAwait(false);
+        var groups = new List<(long Id, IReadOnlyList<Item> Items)>();
         foreach (var id in ItemIdsOf(call.Arg(0)))
         {
-            var rows = new List<PyValue>();
-            if (await items.LockAndGetAsync(connection, transaction, id, call.Cancellation).ConfigureAwait(false) is { } item
-                && await AccessibleAsync(connection, transaction, item, character, facility.Id, call.Cancellation).ConfigureAwait(false))
-            {
-                foreach (var quoted in await QuoteGroupAsync(connection, transaction, item, character, facility.IsStructure, call.Cancellation).ConfigureAwait(false))
-                    if (IsRepairableQuote(quoted, facility.IsStructure))
-                        rows.Add(QuoteValue(quoted));
-            }
-            entries.Add(new(InventoryWire.Id(id), new PyList(rows)));
+            var item = await items.LockAndGetAsync(connection, transaction, id, call.Cancellation).ConfigureAwait(false);
+            var group = item is not null && await AccessibleAsync(connection, transaction, item, character, facility.Id, call.Cancellation).ConfigureAwait(false)
+                ? await QuoteGroupItemsAsync(item, character, call.Cancellation).ConfigureAwait(false)
+                : [];
+            groups.Add((id, group));
         }
-        return new PyDict(entries);
+        var quotes = await QuoteItemsAsync(connection, transaction, groups.SelectMany(group => group.Items),
+            facility.IsStructure, call.Cancellation).ConfigureAwait(false);
+        return new PyDict(groups.Select(group => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(group.Id),
+            new PyList(group.Items.Where(item => quotes.ContainsKey(item.Id)).Select(item => QuoteValue(quotes[item.Id])).ToList()))).ToList());
     }
 
     /// <summary>
@@ -135,22 +135,22 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
 
         await using var connection = await source.OpenConnectionAsync(call.Cancellation).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation).ConfigureAwait(false);
-        var targets = new List<Damaged>();
+        var accessible = new List<Item>();
         foreach (var id in ItemIdsOf(call.Arg(0)))
         {
             if (await items.LockAndGetAsync(connection, transaction, id, call.Cancellation).ConfigureAwait(false) is not { } item
                 || !await AccessibleAsync(connection, transaction, item, character, facilityId, call.Cancellation).ConfigureAwait(false))
                 continue;
-            var quoted = await QuoteRowAsync(connection, transaction, item, call.Cancellation, isStructure).ConfigureAwait(false);
-            if (!IsRepairableQuote(quoted, isStructure)) continue;
-            targets.Add(new Damaged(quoted));
+            accessible.Add(item);
         }
+        var targetsById = await QuoteItemsAsync(connection, transaction, accessible, isStructure, call.Cancellation).ConfigureAwait(false);
+        var targets = accessible.Where(item => targetsById.ContainsKey(item.Id)).Select(item => targetsById[item.Id]).ToList();
         if (targets.Count == 0)
             return PyNone.Instance;
 
         var activeShipId = call.Session.GetInt("shipid");
         var activeAttributes = activeShipAttributes is not null && activeShipId is { } shipId
-            && targets.Any(target => target.Row.Item.Id == shipId && target.Row.ShipCondition is not null)
+            && targetsById.TryGetValue(shipId, out var active) && active.ShipCondition is not null
             ? await activeShipAttributes(character, shipId, call.Cancellation).ConfigureAwait(false)
             : null;
         double Capacity(long itemId, string name, double fallback) =>
@@ -158,7 +158,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
                 ? activeAttributes.GetValueOrDefault(attributeId, fallback)
                 : fallback;
 
-        var rules = targets.Select(t => new RepairRules.Target(t.Row.Item.Id, t.Row.CategoryId == CategoryModule, t.Row.Health.Damage, t.Row.UnitCost)).ToList();
+        var rules = targets.Select(t => new RepairRules.Target(t.Item.Id, t.CategoryId == CategoryModule, t.Health.Damage, t.UnitCost)).ToList();
         var full = RepairRules.Round2(rules.Sum(r => r.FullCost));
         IReadOnlyList<RepairRules.Step> steps;
         try
@@ -194,25 +194,24 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
                 attributeChanges.Add(ShipNotifications.AttributeChange(character, itemId, attributeId, fileTime, before, after));
         }
 
-        var targetsById = targets.ToDictionary(target => target.Row.Item.Id);
         foreach (var step in steps)
         {
             var target = targetsById[step.ItemId];
-            var itemId = target.Row.Item.Id;
-            var health = target.Row.Health;
+            var itemId = target.Item.Id;
+            var health = target.Health;
             var repaired = RepairRules.Apply(health, step.RepairAmount);
-            repairedItems.Add(target.Row.Item);
+            repairedItems.Add(target.Item);
             AddHealthChange(damageAttributeId, Capacity(itemId, "hp", health.StructureHp), health.StructureDamage, repaired.StructureDamage);
             AddHealthChange(armorDamageAttributeId, Capacity(itemId, "armorHP", health.ArmorHp), health.ArmorDamage, repaired.ArmorDamage);
             AddHealthChange(shieldChargeAttributeId, Capacity(itemId, "shieldCapacity", health.ShieldCapacity), health.ShieldCharge, repaired.ShieldCharge);
-            if (target.Row.ShipCondition is { } before)
+            if (target.ShipCondition is { } before)
             {
-                await conditions.SetShipConditionAsync(connection, transaction, target.Row.Item.Id,
+                await conditions.SetShipConditionAsync(connection, transaction, itemId,
                     new ShipCondition(repaired.StructureDamage, before.Charge, repaired.ShieldCharge, repaired.ArmorDamage, before.Incapacitated), call.Cancellation).ConfigureAwait(false);
             }
             else
             {
-                moduleChanges[target.Row.Item.Id] = new ModuleCondition(repaired.StructureDamage, repaired.ArmorDamage, repaired.ShieldCharge, false);
+                moduleChanges[itemId] = new ModuleCondition(repaired.StructureDamage, repaired.ArmorDamage, repaired.ShieldCharge, false);
             }
 
             void AddHealthChange(int attributeId, double capacity, double before, double after) =>
@@ -256,77 +255,65 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
     }
 
     /// <summary>What one item is quoted with: the item, its health, the cost of one unit of damage, and its condition as the store keeps it.</summary>
-    private sealed record Quoted(Item Item, int GroupId, int CategoryId, RepairRules.Health Health, double BaseUnitCost, double UnitCost, double StructureTaxRate, ShipCondition? ShipCondition)
+    private sealed record Quoted(Item Item, int GroupId, int CategoryId, RepairRules.Health Health, double BaseUnitCost, double UnitCost, ShipCondition? ShipCondition);
+
+    private async Task<Dictionary<long, Quoted>> QuoteItemsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IEnumerable<Item> selected, bool isStructure, CancellationToken cancellationToken)
     {
-        public double Damage => Health.Damage;
+        var requested = selected.DistinctBy(item => item.Id).ToArray();
+        if (requested.Length == 0)
+            return [];
+        var itemTypes = await types.GetAsync(requested.Select(item => item.TypeId), cancellationToken).ConfigureAwait(false);
+        var mutations = await items.Mutations.GetManyAsync(requested.Select(item => item.Id).ToArray(), cancellationToken).ConfigureAwait(false);
+        await statics.EnsureTypesAsync(requested.Select(item => item.TypeId)
+            .Concat(mutations.Values.Where(mutation => mutation.SourceTypeId > 0).Select(mutation => mutation.SourceTypeId)),
+            cancellationToken).ConfigureAwait(false);
+        var moduleConditions = await conditions.ModuleConditionsAsync(connection, transaction,
+            requested.Where(item => itemTypes[item.TypeId].CategoryId != CategoryShip).Select(item => item.Id),
+            cancellationToken).ConfigureAwait(false);
+        var damaged = new List<(Item Item, ItemType Type, RepairRules.Health Health, ShipCondition? Ship)>();
+        foreach (var item in requested)
+        {
+            var type = itemTypes[item.TypeId];
+            var mutation = mutations.GetValueOrDefault(item.Id);
+            var attributes = statics.Type(mutation?.SourceTypeId > 0 ? mutation.SourceTypeId : item.TypeId)?.Attributes;
+            double Attribute(string name) => statics.AttributeId(name) is not { } id ? 0
+                : mutation?.MutatedValues.GetValueOrDefault(id, attributes?.GetValueOrDefault(id) ?? 0)
+                    ?? attributes?.GetValueOrDefault(id) ?? 0;
+            var ship = type.CategoryId == CategoryShip
+                ? await conditions.ShipConditionAsync(connection, transaction, item.Id, cancellationToken).ConfigureAwait(false)
+                : null;
+            var module = moduleConditions.GetValueOrDefault(item.Id, type.CategoryId == CategoryDrone
+                ? ModuleCondition.Mended : ModuleCondition.Untouched);
+            var health = new RepairRules.Health(Attribute("shieldCapacity"), Attribute("armorHP"), Attribute("hp"),
+                ship?.ShieldCharge ?? module.ShieldCharge, ship?.ArmorDamage ?? module.ArmorDamage, ship?.Damage ?? module.Damage);
+            if (health.Damage > 0)
+                damaged.Add((item, type, health, ship));
+        }
+        var adjustedPrices = await prices.GetAsync(damaged.Select(row => row.Item.TypeId).Distinct().ToArray(), cancellationToken).ConfigureAwait(false);
+        var quotes = new Dictionary<long, Quoted>(damaged.Count);
+        foreach (var (item, type, health, ship) in damaged)
+        {
+            var price = adjustedPrices.GetValueOrDefault(item.TypeId);
+            if (!isStructure && (price <= 0 || !double.IsFinite(price)))
+                price = (double)type.BasePrice;
+            var baseUnitCost = RepairRules.UnitCost(price, health.MaxHealth);
+            if (isStructure || baseUnitCost > 0)
+                quotes.Add(item.Id, new Quoted(item, type.GroupId, type.CategoryId, health, baseUnitCost, isStructure ? 0 : baseUnitCost, ship));
+        }
+        return quotes;
     }
 
-    private sealed record Damaged(Quoted Row);
-
-    private async Task<Quoted> QuoteRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item item,
-        CancellationToken cancellationToken, bool isStructure, ModuleCondition? moduleCondition = null)
+    /// <summary>A requested item and, for a hangar ship, its eligible fitted and drone-bay items.</summary>
+    private async Task<IReadOnlyList<Item>> QuoteGroupItemsAsync(Item item, long character, CancellationToken cancellationToken)
     {
-        var type = await types.GetAsync(item.TypeId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"type {item.TypeId} is not in the static data");
-        var mutation = await items.Mutations.GetAsync(item.Id, cancellationToken).ConfigureAwait(false);
-        var sourceTypeId = mutation?.SourceTypeId > 0 ? mutation.SourceTypeId : item.TypeId;
-        await statics.EnsureTypesAsync([item.TypeId, sourceTypeId], cancellationToken).ConfigureAwait(false);
-        var attributes = statics.Type(sourceTypeId)?.Attributes.ToDictionary(pair => pair.Key, pair => pair.Value) ?? [];
-        if (mutation is not null)
-            foreach (var (attributeId, value) in mutation.MutatedValues)
-                attributes[attributeId] = value;
-        double Attribute(string name) => statics.AttributeId(name) is { } id && attributes is not null && attributes.TryGetValue(id, out var value) ? value : 0;
-        var shieldCapacity = Attribute("shieldCapacity");
-        var armorHp = Attribute("armorHP");
-        var structureHp = Attribute("hp");
-
-        ShipCondition? ship = null;
-        RepairRules.Health health;
-        if (type.CategoryId == CategoryShip)
-        {
-            ship = await conditions.ShipConditionAsync(connection, transaction, item.Id, cancellationToken).ConfigureAwait(false);
-            health = new RepairRules.Health(shieldCapacity, armorHp, structureHp, ship.ShieldCharge, ship.ArmorDamage, ship.Damage);
-        }
-        else
-        {
-            var module = moduleCondition ?? (await conditions.ModuleConditionsAsync(connection, transaction, [item.Id], cancellationToken).ConfigureAwait(false))
-                .GetValueOrDefault(item.Id, ModuleCondition.Untouched);
-            health = new RepairRules.Health(shieldCapacity, armorHp, structureHp, module.ShieldCharge, module.ArmorDamage, module.Damage);
-        }
-        var price = (await prices.GetAsync([item.TypeId], cancellationToken).ConfigureAwait(false)).GetValueOrDefault(item.TypeId);
-        if (!isStructure && (price <= 0 || !double.IsFinite(price)))
-            price = (double)type.BasePrice;
-        var baseUnitCost = RepairRules.UnitCost(price, health.MaxHealth);
-        return new Quoted(item, type.GroupId, type.CategoryId, health, baseUnitCost, isStructure ? 0 : baseUnitCost, 0, ship);
-    }
-
-    private static bool IsRepairableQuote(Quoted quote, bool isStructure) =>
-        quote.Health.Damage > 0 && (isStructure || quote.UnitCost > 0);
-
-    /// <summary>The quote rows of a requested item: the item itself, or for a ship in the hangar the ship with its fitted and repairable drone-bay items.</summary>
-    private async Task<IReadOnlyList<Quoted>> QuoteGroupAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item item, long character, bool isStructure, CancellationToken cancellationToken)
-    {
-        var own = await QuoteRowAsync(connection, transaction, item, cancellationToken, isStructure).ConfigureAwait(false);
-        var rows = new List<Quoted> { own };
-        if (own.CategoryId == CategoryShip && item.Flag == FlagHangar)
-        {
-            var children = new List<(Item Item, bool IsShip)>();
-            foreach (var inside in await items.InLocationAsync(item.Id, character, cancellationToken).ConfigureAwait(false))
-            {
-                if (!(IsFittedFlag(inside.Flag) || inside.Flag == FlagDroneBay)) continue;
-                var type = await types.GetAsync(inside.TypeId, cancellationToken).ConfigureAwait(false);
-                if (type is null || !IsRepairableType(type.GroupId, type.CategoryId) || !inside.Singleton) continue;
-                children.Add((inside, type.CategoryId == CategoryShip));
-            }
-            var moduleConditions = await conditions.ModuleConditionsAsync(connection, transaction,
-                children.Where(child => !child.IsShip).Select(child => child.Item.Id), cancellationToken).ConfigureAwait(false);
-            foreach (var (child, isShip) in children)
-            {
-                var condition = isShip ? null : moduleConditions.GetValueOrDefault(child.Id, ModuleCondition.Untouched);
-                rows.Add(await QuoteRowAsync(connection, transaction, child, cancellationToken, isStructure, condition).ConfigureAwait(false));
-            }
-        }
-        return rows;
+        if (item.Flag != FlagHangar || (await types.GetAsync(item.TypeId, cancellationToken).ConfigureAwait(false))?.CategoryId != CategoryShip)
+            return [item];
+        var children = (await items.InLocationAsync(item.Id, character, cancellationToken).ConfigureAwait(false))
+            .Where(inside => inside.Singleton && (IsFittedFlag(inside.Flag) || inside.Flag == FlagDroneBay)).ToArray();
+        var childTypes = await types.GetAsync(children.Select(child => child.TypeId), cancellationToken).ConfigureAwait(false);
+        return [item, .. children.Where(child => childTypes.TryGetValue(child.TypeId, out var type) &&
+            IsRepairableType(type.GroupId, type.CategoryId))];
     }
 
     private static bool IsFittedFlag(int flag) => flag is >= 11 and <= 34 or >= 92 and <= 98 or >= 125 and <= 131;
@@ -361,7 +348,7 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
         ("damage", new PyReal(RepairRules.Round6(quoted.Health.Damage))),
         ("maxHealth", new PyReal(RepairRules.Round6(quoted.Health.MaxHealth))),
         ("costToRepairOneUnitOfDamage", new PyReal(quoted.UnitCost)),
-        ("structureTaxRate", new PyReal(quoted.StructureTaxRate)),
+        ("structureTaxRate", new PyReal(0)),
         ("baseCostToRepairOneUnitOfDamage", new PyReal(quoted.BaseUnitCost)));
 
     private async Task NotifyItemAsync(ClientSession session, Item item, CancellationToken cancellationToken)

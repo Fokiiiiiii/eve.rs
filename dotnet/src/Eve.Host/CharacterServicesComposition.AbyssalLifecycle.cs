@@ -92,8 +92,9 @@ internal sealed partial class CharacterServicesComposition
     {
         if (characterSessions.Of(request.RecipientCharacterId) is null) return Task.CompletedTask;
         var environment = abyssalCatalog.GetEnvironmentRoom(request.EnvironmentProfileId);
-        var (dungeonId, _) = AbyssalDungeonProjection.RoomIds(request.LocationId, environment);
-        if (!abyssalNotifications.SendExitingDungeon(request.RecipientCharacterId, dungeonId, request.ContentId, request.LocationId) ||
+        var dungeon = AbyssalDungeonProjection.RoomIds(request.LocationId, environment);
+        if ((dungeon is { } ids &&
+             !abyssalNotifications.SendExitingDungeon(request.RecipientCharacterId, ids.DungeonId, request.ContentId, request.LocationId)) ||
             !abyssalNotifications.SendLocationExited(request))
             throw new InvalidOperationException($"Abyssal exit delivery failed for character {request.RecipientCharacterId}.");
         return Task.CompletedTask;

@@ -61,6 +61,16 @@ public partial class HostServerTests
             new PyValue[] { new PyInt(ownerId), new PyLong(characterId), new PyReal(2.5) },
             notice.Args);
         Assert.Equal(2.5, await relations.ValueAsync(RelationKinds.Standing.Name, ownerId, characterId, 0));
+        await commands.SetAsync(hostSession!, "0 500001", default);
+        await commands.MaxAgentAsync(hostSession!, "me", default);
+        var history = await relations.HistoryAsync(RelationKinds.Standing.Name, ownerId, characterId);
+        Assert.Equal(3, history.Count);
+        Assert.Equal([84, 25, 84], history.Select(entry =>
+        {
+            using var reason = System.Text.Json.JsonDocument.Parse(entry.Reason!);
+            Assert.Equal(ownerId, reason.RootElement.GetProperty("int_1").GetInt64());
+            return reason.RootElement.GetProperty("eventTypeID").GetInt32();
+        }));
     }
 
     private sealed class TestStandingDirectory(long ownerId) : IStandingDirectory
@@ -71,7 +81,7 @@ public partial class HostServerTests
                 : null);
 
         public Task<IReadOnlyList<StandingOwner>> AgentOwnersAsync(CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<StandingOwner>>([]);
+            Task.FromResult<IReadOnlyList<StandingOwner>>([new(ownerId, "Owner", IsFaction: true)]);
 
         public Task<long?> FindCharacterAsync(string token, CancellationToken cancellationToken) =>
             Task.FromResult<long?>(null);

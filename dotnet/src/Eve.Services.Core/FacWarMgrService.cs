@@ -18,8 +18,9 @@ public sealed record FacWarMgrCallbacks(
     Func<long, long, CancellationToken, ValueTask<bool>>? CanActAsCorporationDirectorAsync = null,
     Func<long, long, CancellationToken, ValueTask<bool>>? CanActAsAllianceExecutorDirectorAsync = null,
     Func<long, CancellationToken, ValueTask<long>>? ReadWarFactionAsync = null,
-    Func<long, long, CancellationToken, ValueTask<bool>>? LeaveCorporationAsync = null,
-    Func<long, CancellationToken, ValueTask<long?>>? ReadControlBunkerIdAsync = null);
+    Func<long, long, CancellationToken, ValueTask<bool>>? JoinMilitiaCorporationAsync = null,
+    Func<long, CancellationToken, ValueTask<long?>>? ReadControlBunkerIdAsync = null,
+    Func<int, long, CancellationToken, ValueTask<Action>>? PrepareEnlistmentNoticeAsync = null);
 
 /// <summary>The members of a war faction: all of them, those of its militia corporation, and the largest enlisted corporation's members.</summary>
 public sealed record FwFactionMembers(long Total, long Militia, long Top);
@@ -97,28 +98,26 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
             }
             case "JoinFactionAsCorporation":
                 await RequireCorporationDirectorAsync(call, corporationId);
-                return await JoinAsync(CorporationKind, corporationId, Id(call, 0), now, cancellation);
+                return await JoinAsync(call, CorporationKind, corporationId, Id(call, 0), now, cancellation);
             case "JoinFactionAsAlliance":
                 await RequireAllianceExecutorDirectorAsync(call, session.GetInt("allianceid") ?? session.GetInt("allianceID") ?? 0);
-                return await JoinAsync(AllianceKind, session.GetInt("allianceid") ?? 0, Id(call, 0), now, cancellation);
+                return await JoinAsync(call, AllianceKind, session.GetInt("allianceid") ?? session.GetInt("allianceID") ?? 0, Id(call, 0), now, cancellation);
             case "LeaveFactionAsCorporation":
                 await RequireCorporationDirectorAsync(call, corporationId);
                 return Refused(await factionWarfare.LeaveAsync((int)CorporationKind, corporationId, now, cancellation));
             case "LeaveFactionAsAlliance":
-                await RequireAllianceExecutorDirectorAsync(call, session.GetInt("allianceid") ?? session.GetInt("allianceID") ?? 0);
-                return Refused(await factionWarfare.LeaveAsync((int)AllianceKind, session.GetInt("allianceid") ?? 0, now, cancellation));
+                return await ChangeAllianceRegistrationAsync(call, corporationId, FwService.ActiveStatus, factionWarfare.LeaveAsync, now);
             case "WithdrawJoinFactionAsCorporation":
                 await RequireCorporationDirectorAsync(call, corporationId);
-                return Refused(await factionWarfare.WithdrawJoinAsync((int)CorporationKind, corporationId, now, cancellation));
+                return await FinishEnlistmentChangeAsync(call, CorporationKind, corporationId,
+                    await factionWarfare.WithdrawJoinAsync((int)CorporationKind, corporationId, now, cancellation));
             case "WithdrawJoinFactionAsAlliance":
-                await RequireAllianceExecutorDirectorAsync(call, session.GetInt("allianceid") ?? session.GetInt("allianceID") ?? 0);
-                return Refused(await factionWarfare.WithdrawJoinAsync((int)AllianceKind, session.GetInt("allianceid") ?? 0, now, cancellation));
+                return await ChangeAllianceRegistrationAsync(call, corporationId, FwService.JoiningStatus, factionWarfare.WithdrawJoinAsync, now);
             case "WithdrawLeaveFactionAsCorporation":
                 await RequireCorporationDirectorAsync(call, corporationId);
                 return Refused(await factionWarfare.WithdrawLeaveAsync((int)CorporationKind, corporationId, now, cancellation));
             case "WithdrawLeaveFactionAsAlliance":
-                await RequireAllianceExecutorDirectorAsync(call, session.GetInt("allianceid") ?? session.GetInt("allianceID") ?? 0);
-                return Refused(await factionWarfare.WithdrawLeaveAsync((int)AllianceKind, session.GetInt("allianceid") ?? 0, now, cancellation));
+                return await ChangeAllianceRegistrationAsync(call, corporationId, FwService.LeavingStatus, factionWarfare.WithdrawLeaveAsync, now);
             case "JoinFactionAsCharacter":
                 return await JoinAsCharacterAsync(session, characterId, warFactionId, Id(call, 0), now, cancellation);
             case "GetMyCharacterRankInfo":
@@ -149,7 +148,7 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
             }
             case "CheckForRankChange":
             {
-                if (characterId <= 0 || !FwFactions.IsOccupier(warFactionId))
+                if (characterId <= 0 || !FwFactions.IsWarfareFaction(warFactionId))
                     return PyNone.Instance;
                 var standing = await callbacks.ReadStandingAsync(characterId, FwFactions.MilitiaCorporationOf(warFactionId), cancellation);
                 return new PyInt(FwRules.RankOf(standing));
@@ -197,18 +196,13 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
         return new PyDict([.. entries]);
     }
 
-    /// <summary>The militia statistics: the header is the occupier factions, and each key's data holds one value per faction (its enlisted corporations' sum).</summary>
+    /// <summary>The militia statistics, credited to the pilot's faction when the activity occurred.</summary>
     private async ValueTask<PyValue> MilitiaAsync(long now, CancellationToken cancellation)
     {
-        var windows = await factionWarfare.OwnerWindowsAsync(corporations: true, now, cancellation);
-        var perFaction = new List<(long Faction, FwStatsWindow Window)>();
-        foreach (var faction in FwFactions.Occupiers)
-        {
-            var enlisted = (await CorporationsInFactionAsync(faction, now, cancellation)).ToHashSet();
-            perFaction.Add((faction, FwStore.Sum(windows.Where(row => enlisted.Contains(row.OwnerId)).Select(row => row.Window))));
-        }
+        var perFaction = await factionWarfare.MilitiaStatsAsync(now, cancellation);
         var header = new PyList([.. FwFactions.Occupiers.Select(faction => (PyValue)new PyInt(faction))]);
-        PyDict PerFaction(Func<FwStatsWindow, long> value) => new([.. perFaction.Select(entry => new KeyValuePair<PyValue, PyValue>(new PyInt(entry.Faction), new PyInt(value(entry.Window))))]);
+        PyDict PerFaction(Func<FwStatsWindow, long> value) => new([.. FwFactions.Occupiers.Select(faction =>
+            new KeyValuePair<PyValue, PyValue>(new PyInt(faction), new PyInt(value(perFaction[faction]))))]);
         var data = new PyDict(
         [
             new KeyValuePair<PyValue, PyValue>(new PyStr("killsY"), PerFaction(w => w.KillsYesterday)),
@@ -274,7 +268,7 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
     private async ValueTask<PyValue> RankOverviewAsync(long characterId, long factionId, CancellationToken cancellation)
     {
         var ranks = new List<PyValue>();
-        if (characterId <= 0 || !FwFactions.IsOccupier(factionId))
+        if (characterId <= 0 || !FwFactions.IsWarfareFaction(factionId))
             return new PyList(ranks);
         var standing = await callbacks.ReadStandingAsync(characterId, FwFactions.MilitiaCorporationOf(factionId), cancellation);
         var rank = FwRules.RankOf(standing);
@@ -290,6 +284,8 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
 
     private async ValueTask<long> CorporationFactionAsync(long corporationId, long now, CancellationToken cancellation)
     {
+        if (FwFactions.FactionOfMilitiaCorporation(corporationId) is > 0 and var militia)
+            return militia;
         var factionId = await factionWarfare.FactionOfAsync((int)CorporationKind, corporationId, now, cancellation);
         if (factionId != 0)
             return factionId;
@@ -344,15 +340,42 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
             .FirstOrDefault();
     }
 
-    private async ValueTask<PyValue> JoinAsync(long kind, long ownerId, long factionId, long now, CancellationToken cancellation)
+    private async ValueTask<PyValue> JoinAsync(ServiceCall call, long kind, long ownerId, long factionId, long now, CancellationToken cancellation)
     {
         var standing = await callbacks.ReadStandingAsync(ownerId, factionId, cancellation);
-        return Refused(await factionWarfare.JoinAsync((int)kind, ownerId, factionId, standing, now, cancellation));
+        return await FinishEnlistmentChangeAsync(call, kind, ownerId,
+            await factionWarfare.JoinAsync((int)kind, ownerId, factionId, standing, now, cancellation));
+    }
+
+    private async ValueTask<PyValue> ChangeAllianceRegistrationAsync(ServiceCall call, long corporationId, int expectedStatus,
+        Func<int, long, long, CancellationToken, Task<EnlistOutcome>> change, long now)
+    {
+        var requestedFaction = Id(call, 0);
+        if (corporationId > 0 && requestedFaction > 0 &&
+            await factionWarfare.StatusAsync((int)CorporationKind, corporationId, now, call.Cancellation)
+                is { } corporation && corporation.Status == expectedStatus && corporation.FactionId == requestedFaction)
+        {
+            await RequireCorporationDirectorAsync(call, corporationId);
+            return await FinishEnlistmentChangeAsync(call, CorporationKind, corporationId,
+                await change((int)CorporationKind, corporationId, now, call.Cancellation));
+        }
+        var allianceId = call.Session.GetInt("allianceid") ?? call.Session.GetInt("allianceID") ?? 0;
+        await RequireAllianceExecutorDirectorAsync(call, allianceId);
+        return await FinishEnlistmentChangeAsync(call, AllianceKind, allianceId,
+            await change((int)AllianceKind, allianceId, now, call.Cancellation));
+    }
+
+    private async ValueTask<PyValue> FinishEnlistmentChangeAsync(ServiceCall call, long kind, long ownerId, EnlistOutcome outcome)
+    {
+        var result = Refused(outcome);
+        if (callbacks.PrepareEnlistmentNoticeAsync is { } prepare)
+            call.Session.AfterResponse(await prepare((int)kind, ownerId, CancellationToken.None));
+        return result;
     }
 
     private async ValueTask<PyValue> JoinAsCharacterAsync(ClientSession session, long characterId, long warFactionId, long factionId, long now, CancellationToken cancellation)
     {
-        if (characterId <= 0 || !FwFactions.IsOccupier(factionId))
+        if (characterId <= 0 || !FwFactions.IsWarfareFaction(factionId))
             return PyNone.Instance;
         if (warFactionId != 0)
             throw Notice("UI/FactionWarfare/AlreadyInMilitia");
@@ -365,24 +388,16 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
         if (!FwRules.MeetsEnlistmentStanding(standing))
             throw Notice("UI/FactionWarfare/StandingTooLow");
         var militiaCorporationId = FwFactions.MilitiaCorporationOf(factionId);
-        if (!await callbacks.SaveCharacterAsync(characterId, factionId, 0, cancellation))
-            throw new InvalidOperationException("the character faction state was not saved");
-        if (callbacks.LeaveCorporationAsync is { } leaveCorporation)
+        if (callbacks.JoinMilitiaCorporationAsync is { } joinMilitia)
         {
-            try
-            {
-                if (!await leaveCorporation(characterId, militiaCorporationId, cancellation))
-                    throw new InvalidOperationException("the character could not join the faction militia corporation");
-            }
-            catch
-            {
-                await callbacks.SaveCharacterAsync(characterId, state?.DirectFactionId, state?.DirectEnlistmentCooldownFileTime ?? 0, cancellation);
-                throw;
-            }
+            if (!await joinMilitia(characterId, militiaCorporationId, cancellation))
+                throw new InvalidOperationException("the character could not join the faction militia corporation");
         }
+        else if (!await callbacks.SaveCharacterAsync(characterId, factionId, 0, cancellation))
+            throw new InvalidOperationException("the character faction state was not saved");
         session.Change(("corpid", new PyInt(militiaCorporationId)), ("allianceid", PyNone.Instance), ("warfactionid", new PyInt(factionId)));
         session.AfterResponse(() => session.SendNotification("OnEnlistmentStateUpdated", "charid",
-            new PyInt(factionId), new PyInt(factionId), new PyInt(factionId)));
+            new PyInt(factionId), callbacks.JoinMilitiaCorporationAsync is null ? new PyInt(factionId) : PyNone.Instance, new PyInt(factionId)));
         return PyNone.Instance;
     }
 
@@ -393,7 +408,7 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
         if (callbacks.ReadWarFactionAsync is { } readWarFaction)
         {
             var factionId = await readWarFaction(characterId, cancellation);
-            return FwFactions.IsOccupier(factionId) ? factionId : fallbackFactionId;
+            return FwFactions.IsWarfareFaction(factionId) ? factionId : fallbackFactionId;
         }
         var state = await callbacks.ReadCharacterAsync(characterId, cancellation);
         return state?.DirectFactionId is > 0 ? state.DirectFactionId.Value : fallbackFactionId;
@@ -401,7 +416,7 @@ public sealed class FacWarMgrService(FwService factionWarfare, FacWarMgrCallback
 
     private async ValueTask<PyValue> RankInfoAsync(long characterId, long factionId, CancellationToken cancellation)
     {
-        if (characterId <= 0 || !FwFactions.IsOccupier(factionId))
+        if (characterId <= 0 || !FwFactions.IsWarfareFaction(factionId))
             return PyNone.Instance;
         var standing = await callbacks.ReadStandingAsync(characterId, FwFactions.MilitiaCorporationOf(factionId), cancellation);
         return Py.KeyVal(

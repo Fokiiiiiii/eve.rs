@@ -5,6 +5,28 @@ namespace Eve.Structures;
 
 public sealed partial class StructureStore
 {
+    internal async Task<IReadOnlyList<StructureFuelScheduleEntry>> ReadFuelScheduleAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long[] structureIds, CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, transaction, Q("""
+            SELECT structure_id, true, module_type_id, online_since_ms, next_fuel_cycle_ms, fuel_remainder
+            FROM {schema}.structure_service_module_fuel WHERE structure_id = ANY($1)
+            UNION ALL
+            SELECT v.structure_id, false, v.service_id, v.online_since_ms, v.next_fuel_cycle_ms, 0
+            FROM {schema}.structure_services v
+            WHERE v.structure_id = ANY($1) AND v.state = 1 AND
+                  (v.next_fuel_cycle_ms > 0 OR NOT EXISTS (
+                      SELECT 1 FROM {schema}.structure_service_module_fuel m
+                      WHERE m.structure_id = v.structure_id AND v.service_id = ANY(m.service_ids)))
+            """), structureIds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var schedule = new List<StructureFuelScheduleEntry>();
+        while (await reader.ReadAsync(cancellationToken))
+            schedule.Add(new(reader.GetInt64(0), reader.GetBoolean(1), reader.GetInt32(2),
+                reader.GetInt64(3), reader.GetInt64(4), reader.GetDouble(5)));
+        return schedule;
+    }
+
     public async Task<StructureServiceModuleFuelCycle?> ServiceModuleFuelCycleAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,

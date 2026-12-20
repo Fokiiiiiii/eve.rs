@@ -182,6 +182,19 @@ public sealed class LookupSvcTests
     }
 
     [Fact]
+    public async Task Warable_owner_lookup_omits_member_corporations_and_keeps_their_alliance()
+    {
+        var service = CoreServices.CreateLookupService(new TestDirectory
+        {
+            Corporations = [new(200, "Example Corporation", WarPermit: 1, AllianceId: 300)],
+            Alliances = [new(300, "Example Alliance", WarPermit: 1)],
+        });
+        var rows = Assert.IsType<Eve.Marshal.PyList>(await service.CallAsync(Request(
+            "LookupWarableCorporationsOrAlliances", new Eve.Marshal.PyStr("Example"))));
+        Assert.Equal(300L, Number(Field(Assert.Single(rows.Items), "ownerID")));
+    }
+
+    [Fact]
     public async Task Faction_lookup_returns_the_reference_owner_rows()
     {
         var service = CoreServices.CreateLookupService(new TestDirectory

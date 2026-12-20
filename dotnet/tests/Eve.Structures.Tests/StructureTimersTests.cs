@@ -154,13 +154,13 @@ public class StructureTimersTests
         });
         await rig.Apply(structureId, new Damaged(StructureLayer.Shield, Depleted: true, PausesRepair: false));
         rig.Now += 1_000;
-        var hullDamageAt = rig.Now;
+        var baseEndsAt = rig.Now + Hour;
         await rig.Apply(structureId, new Damaged(StructureLayer.Armor, Depleted: true, PausesRepair: false));
         await rig.Tick();
 
         var reinforced = await rig.Snapshot(structureId);
         Assert.Equal(StructureState.HullReinforce, reinforced.State);
-        Assert.Equal(hullDamageAt + Hour, reinforced.StateEndsMs);
+        Assert.Equal(baseEndsAt / Day * Day + Day + Hour / 2, reinforced.StateEndsMs);
         Assert.Equal(reinforced.StateEndsMs, (await rig.Job(structureId))!.RunAtMs);
         Assert.Equal(reinforced.StateEndsMs, rig.Changes[^1].Timer.EndsMs);
     }

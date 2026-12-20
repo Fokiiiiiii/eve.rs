@@ -206,7 +206,7 @@ public sealed partial class SpaceSessions
         if (!wasInSpace && operationId is not null)
         {
             await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
-            var shipSpec = SimShips.Of(snapshot, _statics, await SecurityStatusAsync(characterId, cancellationToken));
+            var shipSpec = await PilotShipSpecAsync(snapshot, cancellationToken);
             var enter = new SimEnter(sessionId, SimSceneKey.SolarSystem(solarSystemId), position is null ? EnterHow.Anchor : EnterHow.InSpace,
                 0, shipSpec, position?.ToArray(), direction?.ToArray());
             var pending = new PendingDockedEntry(normalizedOperation, session, characterId, enter, previousStationId, previousStructureId);
@@ -292,8 +292,7 @@ public sealed partial class SpaceSessions
         }
 
         await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
-        var securityStatus = await SecurityStatusAsync(characterId, cancellationToken);
-        var spec = SimShips.Of(snapshot, _statics, securityStatus);
+        var spec = await PilotShipSpecAsync(snapshot, cancellationToken);
         if (wasInSpace)
         {
             await CancelShipSelfDestructAsync(pilot!.ShipId, cancellationToken);
@@ -396,7 +395,7 @@ public sealed partial class SpaceSessions
                             if (arrived is null || arrived.Ship.Id != moved.Ship.Id)
                                 throw new InvalidOperationException("The committed clone jump capsule could not be loaded.");
                             await SyncBuffsAsync(arrived.World, arrived.Ship.Id, CancellationToken.None);
-                            _sim.ShipChanged(sessionId, SimShips.Of(arrived, _statics, securityStatus));
+                            _sim.ShipChanged(sessionId, SimShips.Of(arrived, _statics, spec.SecurityStatus, warFactionId: spec.WarFactionId));
                         }
                         catch (Exception error)
                         {

@@ -216,7 +216,7 @@ public sealed class LookupSvcService : IService
 
         foreach (var corporation in corporations.OrderBy(corporation => corporation.Id))
         {
-            if (corporation.Id <= 0 || !WarableNameMatches(corporation.Name, search, exact))
+            if (corporation.Id <= 0 || corporation.AllianceId is > 0 || !WarableNameMatches(corporation.Name, search, exact))
             {
                 continue;
             }

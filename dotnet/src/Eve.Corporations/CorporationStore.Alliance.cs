@@ -1296,6 +1296,9 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 return false;
             bill = ReadCorporationBill(reader);
         }
+        if (bill.BillTypeId == WarDeclarationBillTypeId && WarBillPayable is { } payable &&
+            !await payable(connection, transaction, bill, token))
+            return false;
         Eve.Wallet.WalletSettlement settlement;
         try
         {
@@ -1938,6 +1941,9 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             bill = ReadCorporationBill(reader);
         }
         if (expectedBillTypeId is { } typeId && bill.BillTypeId != typeId) return null;
+        if (bill.BillTypeId == WarDeclarationBillTypeId && WarBillPayable is { } payable &&
+            !await payable(connection, transaction, bill, token))
+            return null;
 
         Eve.Wallet.WalletSettlement settlement;
         try
@@ -1987,6 +1993,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
     public Func<System.Data.Common.DbConnection, System.Data.Common.DbTransaction, long, long, long, long, CancellationToken, Task>? AllianceWarInheritanceWriter { get; set; }
     public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, long, long, long, long, CancellationToken, Task>? AllianceSovereigntyTransferWriter { get; set; }
     public Func<NpgsqlConnection, NpgsqlTransaction, long, long, CancellationToken, Task>? WarBillDueWriter { get; set; }
+    public Func<NpgsqlConnection, NpgsqlTransaction, CorporationBill, CancellationToken, Task<bool>>? WarBillPayable { get; set; }
 
     public async Task<IReadOnlyList<CorporationBill>> AllianceMaintenanceBillsAsync(
         long allianceId, CancellationToken token = default)
@@ -2164,6 +2171,8 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             if (!await reader.ReadAsync(token)) return false;
             bill = ReadCorporationBill(reader);
         }
+        if (WarBillPayable is { } payable && !await payable(connection, transaction, bill, token))
+            return false;
         Eve.Wallet.WalletSettlement settlement;
         try
         {

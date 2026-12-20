@@ -16,6 +16,7 @@ namespace Eve.Services.Inventory;
 public sealed partial class InvBrokerService
 {
     public Func<ClientSession, long, long, int?, CancellationToken, Task<ShipOutcome>>? MoveControlledFittingAsync { get; init; }
+    public Func<ClientSession, long, long, CancellationToken, Task<ShipOutcome>>? DestroyControlledRigAsync { get; init; }
 
     private bool IsControlledFittingMove(ServiceCall call, Context context, long source, PyValue? requestedFlag)
     {
@@ -75,14 +76,20 @@ public sealed partial class InvBrokerService
     [Method("DestroyFitting")]
     public async ValueTask<PyValue> DestroyFitting(ServiceCall call)
     {
-        RequireMutableInventory(call);
-        if (ContextOf(call) is not { Kind: Kind.Ship } context
-            || call.Session.CharacterId is not { } character
-            || StationOf(call.Session) is not { } station
+        RequireMutableInventory(call, allowStructure: DestroyControlledRigAsync is not null);
+        if (ContextOf(call) is not { } context || call.Session.CharacterId is not { } character
             || IdOf(call.Arg(0)) is not { } itemId || itemId <= 0)
             return None;
 
-        switch (await ships.DestroyRigAsync(character, context.ItemId, itemId, station, call.Cancellation))
+        var outcome = context.Kind switch
+        {
+            Kind.Structure when DestroyControlledRigAsync is { } destroy =>
+                await destroy(call.Session, context.ItemId, itemId, call.Cancellation),
+            Kind.Ship when StationOf(call.Session) is { } station =>
+                await ships.DestroyRigAsync(character, context.ItemId, itemId, station, call.Cancellation),
+            _ => new NothingHappened(),
+        };
+        switch (outcome)
         {
             case ShipChanged changed:
                 await SendDockedMoveAsync(call.Session, character, changed, null);
@@ -195,7 +202,8 @@ public sealed partial class InvBrokerService
             if (packagedIndex >= packaged.Length)
                 return FitShipsFailure([(shipTypeId.Value, numToFit - round)], null);
             var stack = packaged[packagedIndex];
-            var assembled = await ships.AssembleAsync(character.Value, locationId.Value, [stack.Id], subsystemIds, null, call.Cancellation);
+            var assembled = await ships.AssembleAsync(character.Value, locationId.Value, [stack.Id], subsystemIds, null, call.Cancellation,
+                subsystemContainerId: itemContainerId > 0 ? itemContainerId : null);
             if (assembled.Count != 1)
                 return FitShipsFailure([], stack.Id);
             var assembly = assembled[0];
@@ -356,6 +364,7 @@ public sealed partial class InvBrokerService
 
         var modules = Pairs(Named(keyVal, "modulesByFlag"));
         modules = [.. modules.OrderBy(m => FitRank(m.Key)).ThenBy(m => m.Key)];
+        var modularHull = (await types.GetAsync(ship.TypeId, ct))?.GroupId == StrategicCruisers.GroupId;
         var charges = Pairs(Named(keyVal, "chargesByType"));
         var drones = Pairs(Named(keyVal, "dronesByType"));
         var fighters = Pairs(Named(keyVal, "fightersByTypeID"));
@@ -418,7 +427,12 @@ public sealed partial class InvBrokerService
                     continue;
                 }
 
-                var replaceOccupiedSlot = Slots.FamilyOfFlag((int)flag) is SlotFamily.High or SlotFamily.Medium or SlotFamily.Low;
+                var replaceOccupiedSlot = Slots.FamilyOfFlag((int)flag) switch
+                {
+                    SlotFamily.High or SlotFamily.Medium or SlotFamily.Low => true,
+                    SlotFamily.Rig or SlotFamily.Subsystem => modularHull,
+                    _ => false,
+                };
                 var placed = false;
                 if (candidates.TryGetValue(typeId, out var list))
                 {

@@ -1,4 +1,5 @@
 using Eve.Characters;
+using Eve.FactionWarfare;
 using Eve.Relations;
 using Npgsql;
 
@@ -28,6 +29,21 @@ internal sealed class FwCharacterAffiliationWriter(
     {
         var relation = await relations.GetAsync(RelationKinds.FactionMember.Name, characterId, factionId, cancellationToken: cancellationToken);
         return relation is null ? null : Eve.Services.Py.FileTimeFromUnixMs(relation.SinceMs);
+    }
+
+    internal async Task UpdateMilitiaMembershipAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Character character, long destination, long nowMs, CancellationToken cancellationToken)
+    {
+        if (destination == character.CorporationId)
+            return;
+        long oldMilitia = FwFactions.FactionOfMilitiaCorporation(character.CorporationId);
+        long newMilitia = FwFactions.FactionOfMilitiaCorporation(destination);
+        if (oldMilitia == 0 && newMilitia == 0)
+            return;
+        long cooldown = newMilitia > 0 ? 0 : DateTimeOffset.FromUnixTimeMilliseconds(nowMs).Add(FwRules.EnlistmentCooldown).ToFileTime();
+        if (!await characters.SetFactionWarfareStateAsync(connection, transaction, character.Id, null, cooldown, cancellationToken))
+            throw new InvalidOperationException("the militia member's faction state was not saved");
+        await SetAffiliationAsync(connection, transaction, character.Id, newMilitia > 0 ? newMilitia : null, cancellationToken);
     }
 
     public async Task ReconcileAsync(long characterId, long? factionId, CancellationToken cancellationToken)

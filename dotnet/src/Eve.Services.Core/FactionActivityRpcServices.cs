@@ -146,7 +146,8 @@ public sealed record FwCharacterEnlistmentRpcCallbacks(
     Func<long, long?, long, CancellationToken, ValueTask<bool>>? SaveCharacterStateAsync = null,
     Func<long>? CurrentFileTime = null,
     Func<long, long, CancellationToken, ValueTask<double>>? ReadStandingAsync = null,
-    Func<long, long, CancellationToken, ValueTask<long?>>? ReadDirectEnlistmentDateAsync = null);
+    Func<long, long, CancellationToken, ValueTask<long?>>? ReadDirectEnlistmentDateAsync = null,
+    Func<long, CancellationToken, ValueTask<long?>>? ReadPendingCorporationFactionIdAsync = null);
 
 public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCallbacks? callbacks = null) : IService
 {
@@ -169,15 +170,19 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
             {
                 var state = await ReadCharacterStateAsync(CharacterId(call.Session).GetValueOrDefault(), call.Cancellation);
                 var directFactionId = Positive(state?.DirectFactionId ?? 0);
-                var corporationFactionId = Positive(await ReadCorporationFactionIdAsync(CorporationId(call.Session), call.Cancellation) ?? 0);
+                var corporationId = CorporationId(call.Session);
+                var corporationFactionId = Positive(await ReadCorporationFactionIdAsync(corporationId, call.Cancellation) ?? 0);
                 var effectiveFactionId = directFactionId ?? corporationFactionId;
+                var corporationApplicationId = corporationFactionId;
+                if (corporationApplicationId is null && callbacks?.ReadPendingCorporationFactionIdAsync is { } pending)
+                    corporationApplicationId = Positive(await pending(corporationId, call.Cancellation) ?? 0);
                 if (call.Session.GetInt("warfactionid") != effectiveFactionId)
                     call.Session.Change(("warfactionid", Number(effectiveFactionId)));
                 return new PyList(
                 [
                     Number(effectiveFactionId),
                     Number(directFactionId),
-                    Number(corporationFactionId),
+                    Number(corporationApplicationId),
                 ]);
             }
             case "GetCorpAllowedEnlistmentFactions":
@@ -216,7 +221,7 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
             {
                 var factionId = RWManagerService.PositiveInteger(call.Arg(0));
                 var characterId = CharacterId(call.Session).GetValueOrDefault();
-                if (characterId <= 0 || !FwFactions.IsOccupier(factionId))
+                if (characterId <= 0 || !FwFactions.IsWarfareFaction(factionId))
                     return PyNone.Instance;
                 var state = await ReadCharacterStateAsync(characterId, call.Cancellation);
                 if (state?.DirectFactionId is > 0)
@@ -227,6 +232,9 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
                 var allowedFactions = await ReadAllowedFactionsAsync(CorporationId(call.Session), call.Cancellation);
                 if (!allowedFactions.Contains(factionId))
                     return PyNone.Instance;
+                if (callbacks?.ReadPendingCorporationFactionIdAsync is { } readPending
+                    && await readPending(CorporationId(call.Session), call.Cancellation) is > 0)
+                    throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("UI/FactionWarfare/Enlistment/CorpHasJoinPending")));
                 if (callbacks?.ReadStandingAsync is not { } readStanding
                     || !FwRules.MeetsEnlistmentStanding(await readStanding(characterId, factionId, call.Cancellation)))
                     throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("UI/FactionWarfare/StandingTooLow")));
@@ -341,7 +349,7 @@ public sealed record FwVictoryPointState(double Score, double Threshold = 75000)
 public sealed record FwVictoryPointRpcCallbacks(
     Func<CancellationToken, ValueTask<IReadOnlyDictionary<long, FwVictoryPointState>>>? ReadStateBySolarSystemAsync = null);
 
-public sealed class FwVictoryPointMgrService(FwVictoryPointRpcCallbacks? callbacks = null) : IService
+public sealed class FwVictoryPointMgrService(FwVictoryPointRpcCallbacks? callbacks = null, FwRpcResultCache? listCache = null) : IService
 {
     private const string VictoryPointStateClass = "factionwarfare.victoryPointState.VictoryPointState";
     private const double DefaultThreshold = 75000;
@@ -352,27 +360,29 @@ public sealed class FwVictoryPointMgrService(FwVictoryPointRpcCallbacks? callbac
 
     public async ValueTask<PyValue> CallAsync(ServiceCall call)
     {
-        var states = callbacks?.ReadStateBySolarSystemAsync is { } read
-            ? await read(call.Cancellation)
-            : new Dictionary<long, FwVictoryPointState>();
-        var normalized = states
-            .Where(entry => entry.Key > 0)
-            .OrderBy(entry => entry.Key)
-            .ToDictionary(entry => entry.Key, entry => Normalize(entry.Value));
-
         if (call.Method == "GetAllVictoryPointStates")
-            return new PyDict(normalized.Select(entry => new KeyValuePair<PyValue, PyValue>(new PyInt(entry.Key), StatePayload(entry.Value))).ToArray());
+            return listCache is null ? await ListAsync(call.Cancellation) : await listCache.ReadAsync(ListAsync, call.Cancellation);
 
         if (call.Method == "GetLocalVictoryPointState")
         {
             var systemId = RWManagerService.PositiveInteger(call.Arg(0));
             if (systemId <= 0)
                 systemId = call.Session.GetInt("solarsystemid2") ?? call.Session.GetInt("solarsystemid") ?? 0;
-            return new PyList([new PyInt(systemId), normalized.TryGetValue(systemId, out var state) ? StatePayload(state) : PyNone.Instance]);
+            var states = await ReadAsync(call.Cancellation);
+            return new PyList([new PyInt(systemId), systemId > 0 && states.TryGetValue(systemId, out var state)
+                ? StatePayload(Normalize(state)) : PyNone.Instance]);
         }
 
         return PyNone.Instance;
     }
+
+    private ValueTask<IReadOnlyDictionary<long, FwVictoryPointState>> ReadAsync(CancellationToken cancellationToken) =>
+        callbacks?.ReadStateBySolarSystemAsync is { } read ? read(cancellationToken)
+            : ValueTask.FromResult<IReadOnlyDictionary<long, FwVictoryPointState>>(new Dictionary<long, FwVictoryPointState>());
+
+    private async ValueTask<PyValue> ListAsync(CancellationToken cancellationToken) =>
+        new PyDict((await ReadAsync(cancellationToken)).Where(entry => entry.Key > 0).OrderBy(entry => entry.Key)
+            .Select(entry => new KeyValuePair<PyValue, PyValue>(new PyInt(entry.Key), StatePayload(Normalize(entry.Value)))).ToArray());
 
     private static FwVictoryPointState Normalize(FwVictoryPointState state) => new(
         double.IsFinite(state.Score) ? Math.Max(0, state.Score) : 0,

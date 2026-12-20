@@ -116,7 +116,8 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
     Func<long> nowUnixMs, CorporationStore? corporations = null, CorporationOfficeStore? offices = null, StructureStore? structures = null,
     Func<long, long, CancellationToken, ValueTask<bool>>? structureReprocessingAccess = null, SolarSystemCatalog? solarSystems = null,
     Func<long, long, CancellationToken, ValueTask<double?>>? structureTaxPercent = null, CharacterShips? ships = null,
-    Func<IReadOnlyList<ItemChanged>, ClientSession, Task>? notifyInventoryObservers = null) : IBoundObjectReleaseHandler
+    Func<IReadOnlyList<ItemChanged>, ClientSession, Task>? notifyInventoryObservers = null,
+    ExpertSystems? expertSystems = null) : IBoundObjectReleaseHandler
 {
     private const int IskAccount = 1000;
     private const int ImplantFirstFlag = 89;
@@ -783,6 +784,11 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             && AgentAccessRule.BonusSkill(relation.Value, factionId) is { } bonusSkill)
         {
             var level = await skills.LevelAsync(connection, transaction, character, bonusSkill, cancellationToken).ConfigureAwait(false);
+            if (expertSystems is not null && level < 5)
+            {
+                var grants = await expertSystems.GrantsAsync(connection, transaction, character, cancellationToken).ConfigureAwait(false);
+                level = Math.Max(level, grants.GetValueOrDefault(bonusSkill));
+            }
             personalStanding = AgentAccessRule.EffectiveStanding(relation.Value, factionId, skill => skill == bonusSkill ? level : 0);
         }
         return Math.Max(personalStanding, corporationStanding);

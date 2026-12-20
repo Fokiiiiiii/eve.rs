@@ -4,7 +4,6 @@ using Eve.Scheduler;
 using Eve.Services;
 using Eve.Services.Space.Scanning;
 using Eve.Ships;
-using Eve.Skills;
 using Eve.Space;
 
 namespace Eve.Services.Space;
@@ -28,9 +27,6 @@ public sealed class SpaceProbeScans
     /// <summary>The scan duration when the launcher gives none (EVE.js <c>DEFAULT_PROBE_SCAN_DURATION_MS</c>; the SDE gives one to every launcher).</summary>
     public const long DefaultDurationMs = 8_000;
 
-    /// <summary>The scanning skills, whose bonuses apply (EVE.js <c>SCANNING_SKILL_TYPE_IDS</c>: Astrometric Rangefinding, Acquisition, Pinpointing, Astrometrics).</summary>
-    private static readonly int[] ScanningSkills = [25739, 25811, 25810, 3412];
-
     /// <summary>The client's probe states used during a scan.</summary>
     private const int IdleState = 1;
     private const int WarpingState = 3;
@@ -52,17 +48,14 @@ public sealed class SpaceProbeScans
     private const byte ScanTargetsCommand = 27;
 
     /// <summary>The SDE attributes a probe scan reads (the numbers of the SDE, the ids of the reference's constants).</summary>
-    private const int AttrBaseScanRange = 1370, AttrBaseSensorStrength = 1371, AttrBaseMaxDeviation = 1372, AttrRangeFactor = 1373;
-    private const int AttrProbeCanScanShips = 1413, AttrScanStrengthBonus = 846, AttrMaxDeviationModifier = 1156, AttrDurationBonus = 66;
-    private const int AttrScanDuration = 73, AttrSignatureRadius = 552, AttrRadius = 162;
+    private const int AttrBaseScanRange = 1370, AttrRangeFactor = 1373, AttrProbeCanScanShips = 1413;
+    private const int AttrSignatureRadius = 552, AttrRadius = 162;
     private static readonly int[] SensorStrengthAttributes = [208, 209, 210, 211];
 
     private readonly SpaceSessions _space;
     private readonly ISimulation _sim;
     private readonly DogmaStatic _statics;
     private readonly PgProbeStore _store;
-    private readonly CharacterShips _ships;
-    private readonly PgSkillStore _skills;
     private readonly DurableScheduler _scheduler;
     private readonly SpaceProbes _probes;
     private readonly ICosmicSiteSource _sites;
@@ -70,17 +63,18 @@ public sealed class SpaceProbeScans
     private readonly Random _random;
 
     public SpaceProbeScans(
-        SpaceSessions space, ISimulation sim, DogmaStatic statics, PgProbeStore store, CharacterShips ships, PgSkillStore skills, DurableScheduler scheduler,
+        SpaceSessions space, ISimulation sim, DogmaStatic statics, PgProbeStore store, DurableScheduler scheduler,
         SpaceProbes probes, Func<long> nowUnixMs, ICosmicSiteSource? sites = null, Random? random = null)
     {
-        (_space, _sim, _statics, _store, _ships, _skills, _scheduler, _probes, _nowUnixMs) =
-            (space, sim, statics, store, ships, skills, scheduler, probes, nowUnixMs);
+        (_space, _sim, _statics, _store, _scheduler, _probes, _nowUnixMs) =
+            (space, sim, statics, store, scheduler, probes, nowUnixMs);
         _sites = sites ?? NoCosmicSites.Instance;
         _random = random ?? Random.Shared;
     }
 
     /// <summary>The payload of both jobs: whose scan it is, in which system and ship, the probes it scans, which of them moved, and how long it lasts.</summary>
-    public sealed record ScanRequest(long CharacterId, int SolarSystemId, long ShipId, ScanProbe[] Probes, long[] Moved, long DurationMs);
+    internal sealed record ScanRequest(long CharacterId, int SolarSystemId, long ShipId, ScanProbe[] Probes, long[] Moved, long DurationMs,
+        Dictionary<int, ProbeScanBonuses>? Bonuses = null);
 
     /// <summary>Registers the two jobs with the scheduler (the composition calls this before the scheduler starts).</summary>
     public void Register()
@@ -272,8 +266,7 @@ public sealed class SpaceProbeScans
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Activate a probe before starting a scan.")));
         }
 
-        var launcher = await _ships.OnlineProbeLauncherAsync(character, shipId, cancellationToken);
-        var terms = await ScanTermsAsync(character, launcher?.TypeId, cancellationToken);
+        var profiles = await _probes.ReadScanProfilesAsync(session, shipId, chosen.Select(id => own[id].TypeId), cancellationToken);
         var probes = new List<ScanProbe>();
         var updates = new List<ScanProbeRecord>(chosen.Count);
         var moved = new List<long>();
@@ -282,15 +275,15 @@ public sealed class SpaceProbeScans
         {
             var record = own[id];
             var patch = asked[id];
-            var destination = patch.Destination ?? record.Destination;
+            var destination = ProbeScanMath.ClampDestination(patch.Destination ?? record.Destination);
             var step = patch.RangeStep is >= 1 and <= ProbeScanMath.RangeStepCount ? patch.RangeStep.Value : record.RangeStep;
-            var type = await ProbeTypeAsync(record.TypeId, cancellationToken);
+            var type = _statics.Type(record.TypeId) ?? throw new InvalidOperationException($"the probe type {record.TypeId} is not in the static data");
+            var profile = profiles[record.TypeId];
             var baseRange = type.Attributes.GetValueOrDefault(AttrBaseScanRange);
             var factor = type.Attributes.GetValueOrDefault(AttrRangeFactor, 2);
             var scanRange = ProbeScanMath.ScanRangeMeters(baseRange, factor, step);
-            var strength = ProbeScanMath.StrengthAtStep(type.Attributes.GetValueOrDefault(AttrBaseSensorStrength), factor, step, terms.StrengthBonusPercent);
-            var deviation = ProbeScanMath.MaxDeviationMeters(
-                type.Attributes.GetValueOrDefault(AttrBaseMaxDeviation), baseRange, scanRange, terms.DeviationFactor);
+            var strength = ProbeScanMath.StrengthAtStep(profile.Strength, factor, step, 0);
+            var deviation = ProbeScanMath.MaxDeviationMeters(profile.DeviationAu, baseRange, scanRange, 1);
             var combat = type.Attributes.GetValueOrDefault(AttrProbeCanScanShips) > 0;
 
             var updated = record with { Position = destination, Destination = destination, ScanRange = scanRange, RangeStep = step, State = ScanningState };
@@ -307,7 +300,8 @@ public sealed class SpaceProbeScans
             if (!SamePlace(own[update.ProbeId].Position, update.Position))
                 _probes.MoveBall(update);
 
-        var request = new ScanRequest(character, system, shipId, [.. probes], [.. moved], terms.DurationMs);
+        var request = new ScanRequest(character, system, shipId, [.. probes], [.. moved],
+            profiles.Values.First().DurationMs, profiles.ToDictionary(entry => entry.Key, entry => entry.Value.Bonuses));
         if (moved.Count == 0)
         {
             await BeginAsync(request, session, cancellationToken, afterResponse: true);
@@ -371,7 +365,7 @@ public sealed class SpaceProbeScans
             {
                 if (await _store.GetAsync(probe.ProbeId, cancellationToken) is { } record)
                 {
-                    probes.Add(new(new PyLong(probe.ProbeId), SpaceProbes.ProbeKeyVal(record)));
+                    probes.Add(new(new PyLong(probe.ProbeId), SpaceProbes.ProbeKeyVal(record, request.Bonuses?.GetValueOrDefault(record.TypeId))));
                 }
             }
             void NotifyStarted()
@@ -428,7 +422,7 @@ public sealed class SpaceProbeScans
             "OnSystemScanStopped", "charid",
             new PyList(probeIds),
             new PyList([.. outcome.Results.Select(ResultRow)]),
-            new PyList([.. outcome.AbsentTargets.Select(id => (PyValue)new PyLong(id))]));
+            new PyList([.. outcome.AbsentTargets.Select(id => (PyValue)new PyStr(ScanResultRow.ItemKey(id)))]));
     }
 
     /// <summary>The targets of the system as the simulation sees them (<c>ScanTargets</c>, command 27), with the signal each needs.</summary>
@@ -465,56 +459,23 @@ public sealed class SpaceProbeScans
         return sites;
     }
 
-    /// <summary>The scan's terms from the pilot's skills and the launcher (SDE): the strength bonus in percent (skill and launcher 846), the deviation factor (skill
-    /// 1156, one factor per skill) and the duration (the launcher's 73, times each skill's bonus 66).</summary>
-    private async Task<ScanTerms> ScanTermsAsync(long character, int? launcherTypeId, CancellationToken cancellationToken)
-    {
-        var skills = await _skills.ForCharacterAsync(character, cancellationToken);
-        var types = launcherTypeId is { } launcher ? ScanningSkills.Append(launcher).ToArray() : ScanningSkills;
-        await _statics.EnsureTypesAsync(types, cancellationToken);
-        var strength = launcherTypeId is { } type ? _statics.Type(type)?.Attributes.GetValueOrDefault(AttrScanStrengthBonus) ?? 0 : 0;
-        var deviation = 1.0;
-        var duration = 1.0;
-        foreach (var skillId in ScanningSkills)
-        {
-            var level = skills.FirstOrDefault(skill => skill.TypeId == skillId)?.Level ?? 0;
-            if (level <= 0 || _statics.Type(skillId) is not { } skill)
-            {
-                continue;
-            }
-            strength += skill.Attributes.GetValueOrDefault(AttrScanStrengthBonus) * level;
-            if (skill.Attributes.TryGetValue(AttrMaxDeviationModifier, out var deviationPerLevel))
-            {
-                deviation *= ProbeScanMath.DeviationFactor(deviationPerLevel, level);
-            }
-            if (skill.Attributes.TryGetValue(AttrDurationBonus, out var durationPerLevel))
-            {
-                duration *= ProbeScanMath.DurationFactor(durationPerLevel, level);
-            }
-        }
-        var baseDuration = launcherTypeId is { } launcherType
-            ? _statics.Type(launcherType)?.Attributes.GetValueOrDefault(AttrScanDuration, DefaultDurationMs) ?? DefaultDurationMs
-            : DefaultDurationMs;
-        return new ScanTerms(strength, deviation, Math.Max(1, (long)Math.Round(baseDuration * duration)));
-    }
-
-    private sealed record ScanTerms(double StrengthBonusPercent, double DeviationFactor, long DurationMs);
-
-    private async Task<TypeDef> ProbeTypeAsync(int typeId, CancellationToken cancellationToken)
-    {
-        await _statics.EnsureTypesAsync([typeId], cancellationToken);
-        return _statics.Type(typeId) ?? throw new InvalidOperationException($"the probe type {typeId} is not in the static data");
-    }
-
-    /// <summary>A result as the client's row: its id, scan group, group and type (named only as far as the certainty goes), its strength attribute, its item, its
-    /// certainty, its data (a position at 100%, else the largest deviation) and its position.</summary>
-    private static PyValue ResultRow(ScanResultRow row)
+    /// <summary>A result as the client's row, including the geometry measured by the probes that reached it.</summary>
+    internal static PyValue ResultRow(ScanResultRow row)
     {
         var certainty = row.Certainty;
         var named = certainty >= ProbeScanMath.ResultGroup;
         var typed = certainty >= ProbeScanMath.ResultName;
+        var (data, position) = row.Geometry switch
+        {
+            ProbeSphere sphere => ((PyValue)new PyReal(sphere.Radius), Vector(sphere.Center)),
+            ProbeCircle circle => (Py.KeyVal(("point", Vector(circle.Center)), ("radius", new PyReal(circle.Radius)),
+                ("normal", Vector(circle.Normal))), Vector(circle.Center)),
+            ProbePoints points => (new PyList([Vector(points.First), Vector(points.Second)]), Vector(row.Position)),
+            ProbePoint point => (Vector(point.Position), Vector(point.Position)),
+            _ => (Vector(row.Position), Vector(row.Position)),
+        };
         return Py.KeyVal(
-            ("id", row.Code is { } code ? new PyStr(code) : new PyLong(row.Id)),
+            ("id", new PyStr(row.Key)),
             ("scanGroupID", new PyInt(row.ScanGroupId)),
             ("groupID", named ? new PyInt(row.GroupId) : PyNone.Instance),
             ("typeID", typed ? new PyInt(row.TypeId) : PyNone.Instance),
@@ -527,8 +488,8 @@ public sealed class SpaceProbeScans
             ("itemID", row.Code is not null ? PyNone.Instance : new PyLong(row.ItemId)),
             ("difficulty", new PyInt(row.Difficulty)),
             ("certainty", new PyReal(certainty)),
-            ("data", row.Perfect ? Vector(row.Position) : new PyReal(row.DeviationMeters)),
-            ("pos", Vector(row.Position)));
+            ("data", data),
+            ("pos", position));
     }
 
     private static PyValue Optional(int? value) => value is { } number ? new PyInt(number) : PyNone.Instance;

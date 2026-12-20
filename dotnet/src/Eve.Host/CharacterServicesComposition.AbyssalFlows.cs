@@ -368,7 +368,7 @@ internal sealed partial class CharacterServicesComposition
         var request = context.Event.Payload<AbyssalParticipantReturnRequestedEvent>()
             ?? throw new InvalidDataException("The Abyssal participant-return event payload is missing.");
         if (request.DeathApplied) throw new InvalidDataException("A lethal return requires the death settlement path.");
-        var instance = await foundations.Content.GetInTransactionAsync(
+        var instance = await foundations.Content.GetForUpdateAsync(
             context.Connection, context.Transaction, request.InstanceId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidDataException("The Abyssal return run is missing.");
         var data = instance.Data<AbyssalRunData>() ?? throw new InvalidDataException("The Abyssal return data is missing.");
@@ -386,7 +386,7 @@ internal sealed partial class CharacterServicesComposition
 
         var space = spaceSessions ?? throw new InvalidOperationException("Abyssal return requires SpaceSessions.");
         var sourceScene = new SimSceneKey(data.SpaceLocationId, instance.Id, participant.CurrentRoomIndex);
-        if (request.Administrative)
+        if (request.Administrative || data.RecoveringFinalGateReturn)
         {
             var character = await characters.LockAndGetAsync(context.Connection, context.Transaction,
                 request.RecipientCharacterId, cancellationToken).ConfigureAwait(false)
@@ -395,11 +395,15 @@ internal sealed partial class CharacterServicesComposition
                 request.ShipId, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidDataException("The returning ship is missing.");
             if (character.ShipId != ship.Id || ship.OwnerId != character.Id ||
-                ship.LocationId != data.SpaceLocationId && ship.LocationId != request.Origin.SolarSystemId)
+                ship.LocationId != character.SolarSystemId ||
+                (ship.LocationId != data.SpaceLocationId && ship.LocationId != request.Origin.SolarSystemId))
                 throw new InvalidDataException("The administrative return ship authority is invalid.");
-            var detached = await space.DetachAbyssalParticipantAsync(
-                request.ContentId, sourceScene, character, ship, cancellationToken).ConfigureAwait(false);
-            if (!detached.Succeeded) throw new InvalidOperationException(detached.Error);
+            if (ship.LocationId == data.SpaceLocationId)
+            {
+                var detached = await space.DetachAbyssalParticipantAsync(
+                    request.ContentId, sourceScene, character, ship, cancellationToken).ConfigureAwait(false);
+                if (!detached.Succeeded) throw new InvalidOperationException(detached.Error);
+            }
             await PersistAbyssalOriginAsync(context.Connection, context.Transaction, request, cancellationToken).ConfigureAwait(false);
             if (characterSessions.Of(request.RecipientCharacterId) is not null)
             {

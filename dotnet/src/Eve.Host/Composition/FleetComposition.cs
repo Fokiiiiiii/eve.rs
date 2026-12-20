@@ -99,6 +99,9 @@ internal sealed partial class CharacterServicesComposition
             : null;
         var shipTypes = fleetSnapshot?.Members.ToDictionary(member => member.CharacterId, member => member.ShipTypeId)
             ?? new Dictionary<long, long?>();
+        var commandSkillIds = FleetCommandSkillIds(skillCatalog);
+        var levels = await skills.LevelsForCharactersAsync(orderedIds, commandSkillIds, cancellationToken);
+        var skillIds = new PyList([.. commandSkillIds.Select(skillId => (PyValue)new PyInt(skillId))]);
         var result = new List<PyValue>(orderedIds.Length);
         foreach (var characterId in orderedIds)
         {
@@ -107,10 +110,8 @@ internal sealed partial class CharacterServicesComposition
             var shipTypeId = session?.GetInt("shiptypeid") is { } liveShipType
                 ? (long?)liveShipType
                 : shipTypes.GetValueOrDefault(characterId);
-            var skillRows = await skills.ForCharacterAsync(characterId, cancellationToken);
-            var (commandSkillIds, commandSkillLevels) = FleetCommandSkills(skillCatalog, skillRows);
-            var skillValues = new PyList([.. commandSkillLevels.Select(level => (PyValue)new PyInt(level))]);
-            var skillIds = new PyList([.. commandSkillIds.Select(skillId => (PyValue)new PyInt(skillId))]);
+            var skillValues = new PyList([.. commandSkillIds.Select(skillId =>
+                (PyValue)new PyInt(levels.GetValueOrDefault((characterId, skillId))))]);
             result.Add(Py.KeyVal(
                 ("characterID", new PyLong(characterId)),
                 ("solarSystemID", session?.GetInt("solarsystemid2") is { } solarSystemId
@@ -211,7 +212,8 @@ internal sealed partial class CharacterServicesComposition
                 """),
             Eve.Services.Space.FleetStore.FleetFinderAllowedEntitiesMigration,
             Eve.Services.Space.FleetStore.FleetFinderAdvertPayloadMigration,
-            Eve.Services.Space.FleetStore.FleetJoinRequestProfileMigration
+            Eve.Services.Space.FleetStore.FleetJoinRequestProfileMigration,
+            Eve.Services.Space.FleetStore.FleetReconnectMigration
         ], CancellationToken.None);
         var maxJoinRequestsText = Env("EVE_MAX_FLEET_JOIN_REQUESTS",
             Eve.Services.Space.FleetStore.DefaultMaxJoinRequests.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -219,7 +221,7 @@ internal sealed partial class CharacterServicesComposition
                 System.Globalization.CultureInfo.InvariantCulture, out var maxJoinRequests) ||
             maxJoinRequests is < 1 or > Eve.Services.Space.FleetStore.MaximumConfiguredJoinRequests)
             throw new InvalidOperationException("EVE_MAX_FLEET_JOIN_REQUESTS must be between 1 and 65536.");
-        fleetStore = new Eve.Services.Space.FleetStore(source, fleetSchema, maxJoinRequests);
+        fleetStore = new Eve.Services.Space.FleetStore(source, fleetSchema, maxJoinRequests, securityStatusOf);
         if (spaceContainers is not null)
             spaceContainers.FleetIdForCharacterAsync = fleetStore.FleetIdForCharacterAsync;
         // the jump drive to a fleet's cynosural field reads the fleets, so it is made after them (the space simulation is set up before the fleets)

@@ -3,6 +3,7 @@ using Eve.Fitting;
 using Eve.Inventory;
 using Eve.Services;
 using Eve.Services.Dogma;
+using Eve.Services.Ships;
 using Eve.Ships;
 using Eve.Structures;
 using Npgsql;
@@ -18,7 +19,8 @@ internal sealed class StructureServiceModuleAuthority(
     PgItemStore items,
     PgModuleStateStore modules,
     DogmaStatic dogma,
-    StructureFuel fuel)
+    StructureFuel fuel,
+    CharacterShips? ships = null)
 {
     private const long StationManagerRole = 1L << 11;
 
@@ -46,12 +48,9 @@ internal sealed class StructureServiceModuleAuthority(
         // The client can retain its solar-system Dogma moniker when docking or taking control in that system.
         var boundHere = boundLocationId == locationId || requested is not null
             && boundLocationId == requested.SolarSystemId && session.GetInt("solarsystemid") == boundLocationId;
-        if (!boundHere || !requestedIsStructure || moduleId <= 0
-            || session.DockedLocationId != locationId
-            || session.GetInt("structureid") != locationId)
+        if (!boundHere || !requestedIsStructure || moduleId <= 0 || session.GetInt("structureid") != locationId)
             return Refused("DeniedShipChanged");
-        if (session.CharacterId is not { } character
-            || !await control.CanManageDockedServicesAsync(session, locationId, cancellationToken))
+        if (session.CharacterId is not { } character)
             return Refused("CrpAccessDenied");
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -69,12 +68,33 @@ internal sealed class StructureServiceModuleAuthority(
         }
 
         var item = await items.LockAndGetAsync(connection, transaction, moduleId, cancellationToken);
-        var serviceIds = item is null ? [] : fuel.ServicesOfModule(item.TypeId);
         if (item is null || item.LocationId != locationId
-            || item.Flag < StructureServiceIds.ServiceSlotFirst || item.Flag > StructureServiceIds.ServiceSlotLast
-            || serviceIds.Count == 0
             || item.OwnerId != character && item.OwnerId != record.OwnerCorporationId)
             return await RollbackAsync(transaction, Refused("DeniedShipChanged"), cancellationToken);
+
+        if (Slots.FamilyOfFlag(item.Flag) is SlotFamily.High or SlotFamily.Medium or SlotFamily.Low)
+        {
+            if (!controlling || ships is null || item.OwnerId != record.OwnerCorporationId
+                || await ships.LoadAsync(character, cancellationToken) is not { } personal
+                || await control.DogmaAsync(session, personal, cancellationToken) is not { } snapshot)
+                return await RollbackAsync(transaction, Refused("DeniedShipChanged"), cancellationToken);
+            switch (await ships.SetOnlineWithSnapshotAsync(connection, transaction, snapshot, moduleId, online, cancellationToken))
+            {
+                case ShipChanged changed:
+                    await transaction.CommitAsync(cancellationToken);
+                    return new StructureServiceModuleToggleResult(null, changed.Events, RefreshFitting: true);
+                case ShipRefused refused:
+                    throw ShipErrors.Of(refused, dogma);
+                default:
+                    return await RollbackAsync(transaction, Refused("DeniedShipChanged"), cancellationToken);
+            }
+        }
+
+        var serviceIds = fuel.ServicesOfModule(item.TypeId);
+        if (Slots.FamilyOfFlag(item.Flag) != SlotFamily.Service || serviceIds.Count == 0 || session.DockedLocationId != locationId)
+            return await RollbackAsync(transaction, Refused("DeniedShipChanged"), cancellationToken);
+        if (!await control.CanManageDockedServicesAsync(session, locationId, cancellationToken))
+            return await RollbackAsync(transaction, Refused("CrpAccessDenied"), cancellationToken);
 
         var previous = await modules.StateAsync(connection, transaction, moduleId, cancellationToken);
         var wasOnline = previous >= ItemState.Online;

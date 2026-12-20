@@ -19,10 +19,13 @@ public sealed partial class FleetStore
         if (operation == "GetAvailableFleetAds")
         {
             var adverts = await ReadFleetAdvertsAsync(null, includeInactive: false, cancellationToken);
+            var applicant = FleetObjectService.JoinRequestFromSession(session);
+            if (advertSecurityStatus is not null && adverts.Any(advert => HasSecurityRequirement(advert.Payload)))
+                applicant = applicant with { SecurityStatus = await advertSecurityStatus(characterId, cancellationToken) };
             var visible = adverts.Where(advert =>
-                advert.Payload.Leader.CharacterId == characterId || IsVisibleTo(advert.Payload, session));
+                advert.Payload.Leader.CharacterId == characterId || IsVisibleTo(advert.Payload, applicant));
             return new PyDict(visible.OrderBy(advert => advert.FleetId).Select(advert =>
-                new KeyValuePair<PyValue, PyValue>(new PyLong(advert.FleetId), AdvertValue(advert.Payload))).ToArray());
+                new KeyValuePair<PyValue, PyValue>(new PyLong(advert.FleetId), AdvertValue(advert.Payload, forSearch: true))).ToArray());
         }
         if (operation == "GetMyFleetFinderAdvert")
         {
@@ -251,9 +254,11 @@ public sealed partial class FleetStore
     {
         var advert = (await ReadFleetAdvertsAsync(fleetId, includeInactive: false, cancellationToken))
             .SingleOrDefault();
-        return advert is null
-            ? null
-            : (IsVisibleTo(advert.Payload, session), advert.Payload.JoinNeedsApproval, advert.Payload.AdvertJoinLimit);
+        if (advert is null) return null;
+        var applicant = FleetObjectService.JoinRequestFromSession(session);
+        if (advertSecurityStatus is not null && HasSecurityRequirement(advert.Payload))
+            applicant = applicant with { SecurityStatus = await advertSecurityStatus(applicant.CharacterId, cancellationToken) };
+        return (IsVisibleTo(advert.Payload, applicant), advert.Payload.JoinNeedsApproval, advert.Payload.AdvertJoinLimit);
     }
 
     private async Task<FleetAdvertPayload?> ReadFleetAdvertPayloadAsync(
@@ -369,7 +374,7 @@ public sealed partial class FleetStore
         return true;
     }
 
-    private static PyValue AdvertValue(FleetAdvertPayload advert) => Py.Dict(
+    private static PyValue AdvertValue(FleetAdvertPayload advert, bool forSearch = false) => Py.Dict(
         ("fleetID", new PyLong(advert.FleetId)),
         ("leader", Py.KeyVal(
             ("charID", new PyLong(advert.Leader.CharacterId)),
@@ -377,8 +382,8 @@ public sealed partial class FleetStore
             ("allianceID", advert.Leader.AllianceId is { } alliance ? new PyLong(alliance) : PyNone.Instance),
             ("warFactionID", advert.Leader.WarFactionId is { } faction ? new PyLong(faction) : PyNone.Instance),
             ("securityStatus", new PyReal(advert.Leader.SecurityStatus)))),
-        ("solarSystemID", advert.SolarSystemId is { } system ? new PyLong(system) : PyNone.Instance),
-        ("numMembers", new PyInt(advert.NumMembers)),
+        ("solarSystemID", (!forSearch || !advert.HideInfo) && advert.SolarSystemId is { } system ? new PyLong(system) : PyNone.Instance),
+        ("numMembers", new PyInt(forSearch && advert.HideInfo ? 0 : advert.NumMembers)),
         ("advertTime", new PyLong(advert.AdvertTime)),
         ("dateCreated", new PyLong(advert.DateCreated)),
         ("fleetName", new PyWString(advert.FleetName)),
@@ -422,19 +427,31 @@ public sealed partial class FleetStore
         return value is true;
     }
 
-    private static bool IsVisibleTo(FleetAdvertPayload advert, ClientSession session)
+    private static bool HasSecurityRequirement(FleetAdvertPayload advert) =>
+        advert.PublicMinSecurity.HasValue || advert.MembergroupsMinSecurity.HasValue;
+
+    private static bool IsVisibleTo(FleetAdvertPayload advert, FleetJoinRequest applicant)
     {
-        var corporationId = session.GetInt("corpid") ?? session.GetInt("corporationID");
-        var allianceId = session.GetInt("allianceid") ?? session.GetInt("allianceID");
-        var warFactionId = session.GetInt("warfactionid") ?? session.GetInt("warFactionID");
-        if ((advert.InviteScope & InvitePublicOpen) != 0) return true;
-        if ((advert.InviteScope & InviteCorp) != 0 && corporationId is { } corp &&
-            advert.Leader.CorporationId == corp) return true;
-        if ((advert.InviteScope & InviteAlliance) != 0 && advert.Leader.AllianceId is { } leaderAlliance &&
-            allianceId == leaderAlliance) return true;
-        if ((advert.InviteScope & InviteMilitia) != 0 && advert.Leader.WarFactionId is { } leaderFaction &&
-            warFactionId == leaderFaction) return true;
-        return (advert.InviteScope & InvitePublic) != 0;
+        bool Matches(long[] entities) => entities.Contains(applicant.CharacterId) ||
+            applicant.CorporationId is { } corporationId && entities.Contains(corporationId) ||
+            applicant.AllianceId is { } allianceId && entities.Contains(allianceId);
+
+        bool Admits(double? standing, double? security, long[] allowed, long[] disallowed) =>
+            (security is null || applicant.SecurityStatus >= security) &&
+            !Matches(disallowed) && (standing is not > 0 || Matches(allowed));
+
+        var inMemberGroup =
+            (advert.InviteScope & InviteCorp) != 0 && advert.Leader.CorporationId is > 0 &&
+                advert.Leader.CorporationId == applicant.CorporationId ||
+            (advert.InviteScope & InviteAlliance) != 0 && advert.Leader.AllianceId is > 0 &&
+                advert.Leader.AllianceId == applicant.AllianceId ||
+            (advert.InviteScope & InviteMilitia) != 0 && advert.Leader.WarFactionId is > 0 &&
+                advert.Leader.WarFactionId == applicant.WarFactionId;
+        return inMemberGroup && Admits(advert.MembergroupsMinStanding, advert.MembergroupsMinSecurity,
+                advert.MembergroupsAllowedEntities, advert.MembergroupsDisallowedEntities) ||
+            (advert.InviteScope & (InvitePublic | InvitePublicOpen)) != 0 &&
+                Admits(advert.PublicMinStanding, advert.PublicMinSecurity,
+                    advert.PublicAllowedEntities, advert.PublicDisallowedEntities);
     }
 
     private static PyValue AdvertValue(FleetAdvert advert) => AdvertValue(advert.Payload);

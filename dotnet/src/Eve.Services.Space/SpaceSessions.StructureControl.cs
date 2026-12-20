@@ -159,7 +159,7 @@ public sealed partial class SpaceSessions
 
                     var capsuleRefusal = await _sim.RespawnAsync(new SimRespawn(
                         id,
-                        SimShips.Of(capsule, _statics, await SecurityStatusAsync(currentPilot.CharacterId, CancellationToken.None)),
+                        await PilotShipSpecAsync(capsule, CancellationToken.None),
                         position,
                         direction), CancellationToken.None);
                     if (capsuleRefusal is not null)

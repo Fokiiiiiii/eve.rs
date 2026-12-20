@@ -129,9 +129,15 @@ public sealed class AbyssalCacheSettlementProcessor(
             };
             _ = await itemTypes.GetAsync(wreckTypeId, ct)
                 ?? throw new InvalidDataException($"SDE cache wreck type {wreckTypeId} is missing.");
+            var scope = new RunSpaceItemScope(Guid.Parse(request.ContentId), request.InstanceId, request.RoomOrdinal,
+                state.Data.SpaceLocationId, state.Data.CreatorCharacterId);
             var wreckId = await items.CreateAsync(context.Connection, context.Transaction,
                 new NewItem(wreckTypeId, state.Data.CreatorCharacterId, state.Data.SpaceLocationId,
-                    CharacterShips.InSpaceFlag, 1, Singleton: true), ct);
+                    CharacterShips.InSpaceFlag, 1, Singleton: true)
+                {
+                    RunSpaceProvenance = new RunSpaceItemProvenance(scope, RunSpaceItemRole.RewardWreck,
+                        state.Data.CreatorCharacterId, state.Data.CreatorShipId, request.CacheItemId),
+                }, ct);
             var plan = state.Data.Plan.Rooms.Single(room => room.LocationId == request.RoomOrdinal);
             var entity = state.Data.Rooms.Single(room => room.LocationId == request.RoomOrdinal).Entities
                 .Single(value => value.EntityId == request.CacheItemId);

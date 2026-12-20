@@ -246,15 +246,23 @@ public sealed class RepairServiceTests
 
         using var quote = new Activity("ship repair quote").Start();
         var conditionReads = 0;
+        var mutationReads = 0;
+        var priceReads = 0;
         using var listener = new ActivityListener
         {
             ShouldListenTo = source => source.Name == "Npgsql",
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = activity =>
             {
-                if (activity.ParentId == quote.Id && activity.GetTagItem("db.query.text") is string sql &&
-                    sql.StartsWith("SELECT", StringComparison.Ordinal) && sql.Contains(".module_condition ", StringComparison.Ordinal))
+                if (activity.ParentId != quote.Id || activity.GetTagItem("db.query.text") is not string sql ||
+                    !sql.StartsWith("SELECT", StringComparison.Ordinal))
+                    return;
+                if (sql.Contains(".module_condition ", StringComparison.Ordinal))
                     Interlocked.Increment(ref conditionReads);
+                if (sql.Contains(".item_mutations ", StringComparison.Ordinal))
+                    Interlocked.Increment(ref mutationReads);
+                if (sql.Contains(".adjusted_prices ", StringComparison.Ordinal))
+                    Interlocked.Increment(ref priceReads);
             },
         };
         ActivitySource.AddActivityListener(listener);
@@ -262,10 +270,45 @@ public sealed class RepairServiceTests
         var fittedRow = Assert.Single(Assert.IsType<PyList>(Assert.Single(result.Entries).Value).Items);
 
         Assert.Equal(1, conditionReads);
+        Assert.Equal(1, mutationReads);
+        Assert.Equal(1, priceReads);
         Assert.Equal((double)damaged, Field(fittedRow, "itemID"));
         Assert.Equal(Field(directRow, "damage"), Field(fittedRow, "damage"));
         Assert.Equal(Field(directRow, "maxHealth"), Field(fittedRow, "maxHealth"));
         Assert.Equal(Field(directRow, "costToRepairOneUnitOfDamage"), Field(fittedRow, "costToRepairOneUnitOfDamage"));
+    }
+
+    [RepairPgFact]
+    public async Task A_recovered_drone_without_a_condition_has_full_shields_in_both_repair_paths()
+    {
+        const int droneTypeId = 2454;
+        await using var rig = await RepairRig.CreateAsync();
+        await rig.SetPriceAsync(droneTypeId, 1000);
+        await rig.OpenWalletAsync(RepairRig.Character, 10_000m);
+        var ship = await rig.CreateAsync(RepairRig.Character, RepairRig.Rifter);
+        long drone;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            drone = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(droneTypeId, RepairRig.Character, ship, 87, 1, Singleton: true));
+            await transaction.CommitAsync();
+        }
+        var service = rig.Service();
+        var session = Session(RepairRig.Character, RepairRig.Station);
+        var clean = Assert.IsType<PyDict>(await CallShop(service, session, RepairRig.Station, "GetRepairQuotes", Ids(ship, drone)));
+        Assert.All(clean.Entries, row => Assert.Empty(Assert.IsType<PyList>(row.Value).Items));
+        await CallShop(service, session, RepairRig.Station, "RepairItemsInStation", Ids(drone), PyNone.Instance);
+        Assert.Equal(10_000m, await rig.IskAsync(RepairRig.Character));
+        Assert.Empty(await rig.Modules.ModuleConditionsAsync([drone]));
+
+        await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [drone] = new(0, 0, 0.5, false) });
+        var damaged = Assert.IsType<PyDict>(await CallShop(service, session, RepairRig.Station, "GetRepairQuotes", Ids(ship, drone)));
+        Assert.All(damaged.Entries, row =>
+            Assert.True(Field(Assert.Single(Assert.IsType<PyList>(row.Value).Items), "damage") > 0));
+        await CallShop(service, session, RepairRig.Station, "RepairItemsInStation", Ids(drone), PyNone.Instance);
+        Assert.True(await rig.IskAsync(RepairRig.Character) < 10_000m);
+        Assert.Equal(1, (await rig.Modules.ModuleConditionsAsync([drone]))[drone].ShieldCharge);
     }
 
     [RepairPgFact]

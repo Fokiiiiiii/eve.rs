@@ -201,14 +201,12 @@ public sealed class SpaceJumpDrive(
     /// </summary>
     public async Task AnnounceFieldAsync(DeployedRecord field, bool lit)
     {
-        if (fleets is null || sessionOf is null || await fleets.FleetIdForCharacterAsync(field.OwnerId) is not { } fleet
-            || await fleets.SnapshotAsync(fleet) is not { } snapshot)
-        {
-            return;
-        }
+        if (fleets is null || sessionOf is null) return;
         await _fieldNotifications.WaitAsync();
         try
         {
+            var members = await fleets.MembersOfCharacterAsync(field.OwnerId, CancellationToken.None);
+            if (members.Count == 0) return;
             var announced = field;
             if (field.Kind == SpaceContainers.CynoFieldKind)
             {
@@ -223,9 +221,9 @@ public sealed class SpaceJumpDrive(
                 else
                     lit = false;
             }
-            foreach (var member in snapshot.Members)
+            foreach (var memberId in members)
             {
-                if (sessionOf(member.CharacterId) is { } session)
+                if (sessionOf(memberId) is { } session)
                     SendField(session, announced, lit);
             }
         }
@@ -235,23 +233,27 @@ public sealed class SpaceJumpDrive(
         }
     }
 
-    public async Task ReplayFleetFieldsAsync(ClientSession session, FleetSnapshot fleet, CancellationToken cancellationToken)
+    public async Task ReplayFleetFieldsAsync(ClientSession session, long fleetId, IReadOnlyList<FleetMemberSnapshot> members,
+        CancellationToken cancellationToken)
     {
         await _fieldNotifications.WaitAsync(cancellationToken);
         try
         {
             var active = await deployed.ActiveFleetCynosAsync(
-                [.. fleet.Members.Select(member => member.CharacterId)], nowUnixMs(), cancellationToken);
+                [.. members.Select(member => member.CharacterId)], nowUnixMs(), cancellationToken);
+            if (session.GetInt("fleetid") != fleetId) return;
+            var now = nowUnixMs();
             var moduleOwners = new HashSet<long>();
             foreach (var field in active)
             {
-                if (field.Kind == SpaceContainers.BeaconKind || moduleOwners.Add(field.OwnerId))
+                if (SpaceContainers.IsLitField(field, now) &&
+                    (field.Kind == SpaceContainers.BeaconKind || moduleOwners.Add(field.OwnerId)))
                     SendField(session, field, true);
             }
         }
         catch (NpgsqlException error)
         {
-            log?.Invoke($"the active cynosural fields of fleet {fleet.FleetId} could not be read: {error.Message}");
+            log?.Invoke($"the active cynosural fields of fleet {fleetId} could not be read: {error.Message}");
         }
         finally
         {

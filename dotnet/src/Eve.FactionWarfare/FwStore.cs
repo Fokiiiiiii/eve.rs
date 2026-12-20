@@ -130,6 +130,7 @@ public sealed partial class FwStore
     public async Task<FwControlBunkerTransition?> ApplyBunkerCaptureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long solarSystemId, long nowMs, CancellationToken cancellationToken = default)
     {
+        await LockOccupationSitesAsync(connection, transaction, cancellationToken);
         var previous = await SystemAsync(connection, transaction, solarSystemId, forUpdate: true, cancellationToken);
         if (previous is null || previous.PendingCaptureMs <= 0 || previous.PendingCaptureMs > nowMs)
             return null;
@@ -277,6 +278,13 @@ public sealed partial class FwStore
         CancellationToken cancellationToken = default) =>
         AddDailyAsync(connection, transaction, "fw_corporation_daily", "corporation_id", corporationId, day, kills, victoryPoints, cancellationToken);
 
+    public Task AddFactionDailyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long factionId, int day, int kills,
+        long victoryPoints, CancellationToken cancellationToken = default) =>
+        AddDailyAsync(connection, transaction, "fw_faction_daily", "faction_id", factionId, day, kills, victoryPoints, cancellationToken);
+
+    public Task<FwStatsWindow> FactionStatsAsync(NpgsqlConnection connection, long factionId, int day, CancellationToken cancellationToken = default) =>
+        StatsWindowAsync(connection, null, "fw_faction_daily", "faction_id", factionId, day, cancellationToken);
+
     private Task AddDailyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string table, string column, long ownerId, int day, int kills,
         long victoryPoints, CancellationToken cancellationToken) =>
         Sql.ExecuteAsync(connection, transaction, Q(
@@ -328,11 +336,24 @@ public sealed partial class FwStore
     }
 
     /// <summary>Hands an occupied system to a new occupier: its attacker points and LP pool reset to zero (a capture removes the upgrades).</summary>
-    public Task SetOccupierAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, long occupierId, long nowMs,
-        CancellationToken cancellationToken = default) =>
-        Sql.ExecuteAsync(connection, transaction, Q(
+    public async Task SetOccupierAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, long occupierId, long nowMs,
+        CancellationToken cancellationToken = default)
+    {
+        await Sql.ExecuteAsync(connection, transaction, Q("""
+            UPDATE {schema}.fw_complexes c SET progress_ms = -c.progress_ms, progress_updated_ms = $3
+            FROM {schema}.fw_systems s
+            WHERE c.solar_system_id = $1 AND c.closed_ms IS NULL
+                AND s.solar_system_id = c.solar_system_id AND s.occupier_id <> $2
+            """), cancellationToken, solarSystemId, occupierId, nowMs);
+        await Sql.ExecuteAsync(connection, transaction, Q(
             "UPDATE {schema}.fw_systems SET occupied_since_ms = CASE WHEN occupier_id <> $2 THEN $3 ELSE occupied_since_ms END, occupier_id = $2, attacker_points = 0, lp_pool = 0, pending_occupier_id = 0, pending_capture_ms = 0, updated_ms = $3 WHERE solar_system_id = $1"),
             cancellationToken, solarSystemId, occupierId, nowMs);
+    }
+
+    // A tick and a control transfer must agree on which side owns its signed progress.
+    internal Task LockOccupationSitesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken) =>
+        Sql.ExecuteAsync(connection, transaction, Q(
+            "SELECT pg_advisory_xact_lock(748213, hashtext('{schema}'))"), cancellationToken);
 
     /// <summary>Adds victory points to the attacking side of an occupied system (null when the system is not occupied).</summary>
     public async Task<long?> AddAttackerPointsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, long points, long nowMs,
@@ -342,6 +363,28 @@ public sealed partial class FwStore
             "UPDATE {schema}.fw_systems SET attacker_points = attacker_points + $2, updated_ms = $3 WHERE solar_system_id = $1 RETURNING attacker_points"),
             cancellationToken, solarSystemId, points, nowMs);
         return total is long value ? value : null;
+    }
+
+    public async Task<IReadOnlyList<(long InstanceId, long SystemId, long FactionId)>> OpenSitesAsync(
+        NpgsqlConnection connection, long systemId, long instanceId, CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, null, Q("""
+            SELECT c.instance_id, c.solar_system_id, s.occupier_id
+            FROM {schema}.fw_complexes c JOIN {schema}.fw_systems s USING (solar_system_id)
+            WHERE c.closed_ms IS NULL AND c.instance_id > 0
+                AND ($1 = 0 OR c.solar_system_id = $1) AND ($2 = 0 OR c.instance_id = $2)
+            UNION ALL
+            SELECT b.instance_id, b.solar_system_id, b.occupier_id
+            FROM {schema}.fw_battlefields b JOIN {schema}.fw_systems s USING (solar_system_id)
+            WHERE b.closed_ms IS NULL AND b.instance_id > 0 AND b.occupier_id = s.occupier_id
+                AND ($1 = 0 OR b.solar_system_id = $1) AND ($2 = 0 OR b.instance_id = $2)
+            ORDER BY 1
+            """), systemId, instanceId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = new List<(long InstanceId, long SystemId, long FactionId)>();
+        while (await reader.ReadAsync(cancellationToken))
+            rows.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2)));
+        return rows;
     }
 
     /// <summary>The open complexes, optionally restricted to a system and a dungeon instance.</summary>
@@ -397,13 +440,13 @@ public sealed partial class FwStore
         Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.fw_complexes SET closed_ms = $2, progress_ms = 0 WHERE complex_id = $1 AND closed_ms IS NULL"),
             cancellationToken, complexId, nowMs);
 
-    /// <summary>Adds a signed amount of victory points to the attacking side of an occupied system, never below zero; returns the new total.</summary>
+    /// <summary>Adds a signed amount of victory points within the system's score limits; returns the new total.</summary>
     public async Task<long> AddAttackerPointsSignedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, long points, long nowMs,
         CancellationToken cancellationToken = default)
     {
         var total = await Sql.ScalarAsync(connection, transaction, Q(
-            "UPDATE {schema}.fw_systems SET attacker_points = GREATEST(0, attacker_points + $2), updated_ms = $3 WHERE solar_system_id = $1 RETURNING attacker_points"),
-            cancellationToken, solarSystemId, points, nowMs);
+            "UPDATE {schema}.fw_systems SET attacker_points = LEAST($4, GREATEST(0, attacker_points + $2)), updated_ms = $3 WHERE solar_system_id = $1 RETURNING attacker_points"),
+            cancellationToken, solarSystemId, points, nowMs, FwRules.MaxAttackerPoints);
         return total is long value ? value : throw new InvalidOperationException($"solar system {solarSystemId} is not occupied");
     }
 

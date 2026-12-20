@@ -99,9 +99,14 @@ public class MissionViewsTests
 
         var basic = new ApproximateMissionBasicReward(100, 0.01, 0.02);
         var basicGains = AgentMissionStandingRules.PreviewGainsFor(Kill() with { Reward = null }, agent, basic);
-        Assert.Equal(2, basicGains.Count);
+        Assert.Equal(3, basicGains.Count);
         Assert.Equal(4.06, Assert.Single(basicGains, item => item.EntityId == agent.AgentId).ResultingStanding(4), 6);
         Assert.Equal(4.12, Assert.Single(basicGains, item => item.EntityId == agent.CorporationId).ResultingStanding(4), 6);
+        var derived = Assert.Single(basicGains, item => item.EntityId == agent.FactionId);
+        Assert.Equal(agent.CorporationId, derived.DerivedFromCorporationId);
+        Assert.Equal(4.005, derived.ResultingStanding(4), 6);
+        Assert.DoesNotContain(AgentMissionStandingRules.PreviewGainsFor(Kill(),
+            agent with { ImportantMission = true }, basic), item => item.EntityId == agent.FactionId);
     }
 
     [Fact]

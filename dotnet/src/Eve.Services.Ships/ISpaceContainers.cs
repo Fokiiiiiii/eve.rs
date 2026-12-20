@@ -4,6 +4,8 @@ using Eve.Ships;
 
 namespace Eve.Services.Ships;
 
+public sealed record SharedShipBays(Item Ship, bool FleetHangar, bool MaintenanceBay);
+
 /// <summary>
 /// What the inventory broker and the ship service ask of the space a pilot flies in: the cans and wrecks beside the ship (what a pilot may open, from how far, and what it may
 /// take), the goods that go between the ship's hold and them, and the cargo a pilot jettisons into a can. Implemented where the simulation is (<c>SpaceContainers</c>).
@@ -25,8 +27,8 @@ public interface ISpaceContainers
     /// </summary>
     Task<Item?> OpenAsync(ClientSession session, long containerId, CancellationToken cancellationToken);
 
-    Task<Item?> OpenFleetHangarAsync(ClientSession session, long shipId, CancellationToken cancellationToken) =>
-        Task.FromResult<Item?>(null);
+    Task<SharedShipBays?> OpenSharedShipBaysAsync(ClientSession session, long shipId, CancellationToken cancellationToken, int? flag = null) =>
+        Task.FromResult<SharedShipBays?>(null);
 
     /// <summary>Whether the pilot may view this space inventory (taking is not required for POS view-and-deposit access).</summary>
     Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken) =>

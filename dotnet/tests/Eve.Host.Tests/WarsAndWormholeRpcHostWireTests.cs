@@ -86,6 +86,22 @@ public partial class HostServerTests
         Assert.Equal([war.Id, secondWar.Id], publicWars.Items
             .Select(item => ReadWarNumber(WarKeyValFields(item)["warID"])));
         Assert.IsType<PyList>(await Call(7, "GetPublicWarInfo", PyList.Of()));
+
+        for (var i = 0; i < 50; i++)
+            await rig.SetAsync("war", 2000 + i, 3000 + i, new { });
+        var latest = Assert.IsType<PyObjectEx>(UnwrapWarCache(await Call(8, "GetTop50", new PyInt(0))));
+        Assert.Equal(50, latest.List.Count);
+        var oldestOnPage = ReadWarNumber(Assert.IsType<PyPackedRow>(latest.List[^1]).Values[0]);
+        var next = Assert.IsType<PyObjectEx>(UnwrapWarCache(await Call(9, "GetTop50", new PyInt(oldestOnPage))));
+        var nextRows = next.List.Cast<PyPackedRow>().ToArray();
+        Assert.Equal(new[] { secondWar.Id, war.Id }, nextRows.Select(row => ReadWarNumber(row.Values[0])));
+        Assert.Equal(1, ReadWarNumber(nextRows[1].Values[15]));
+
+        await rig.EndWarAsync(1001, 1002);
+        var history = Assert.IsType<PyObjectEx>(UnwrapWarCache(await Call(10, "GetWarsByOwnerID", new PyInt(1001))));
+        var finished = Assert.IsType<PyPackedRow>(Assert.Single(history.List));
+        Assert.Equal(war.Id, ReadWarNumber(finished.Values[0]));
+        Assert.IsType<PyLong>(finished.Values[4]);
     }
 
     [Fact]
@@ -185,6 +201,14 @@ public partial class HostServerTests
             await using var connection = await Source.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             await Relations.SetAsync(connection, transaction, kind, subject, obj, 0, "wars host wire test", attrs);
+            await transaction.CommitAsync();
+        }
+
+        public async Task EndWarAsync(long aggressor, long defender)
+        {
+            await using var connection = await Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await Relations.EndAsync(connection, transaction, "war", aggressor, defender, "expired");
             await transaction.CommitAsync();
         }
 

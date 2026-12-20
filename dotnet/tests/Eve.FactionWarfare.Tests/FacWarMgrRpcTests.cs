@@ -92,6 +92,30 @@ public sealed class FacWarMgrRpcTests
     }
 
     [PgFact]
+    public async Task A_corporation_director_can_manage_its_own_pirate_registration_through_alliance_routes()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.AllianceExecutorDirector = false;
+        const long faction = FwFactions.GuristasPirates;
+        const long alliance = Corporation + 1;
+        var director = Pilot();
+        director.Set("allianceid", new PyInt(alliance));
+        var service = fixture.Service;
+        var rig = fixture.Rig;
+        await service.CallAsync(Call("JoinFactionAsCorporation", director, new PyInt(faction)));
+        Assert.Equal(FwService.JoiningStatus, (await rig.Service.StatusAsync(FwStore.CorporationKind, Corporation, rig.Now))?.Status);
+        await service.CallAsync(Call("WithdrawJoinFactionAsAlliance", director, new PyInt(faction)));
+        Assert.Null(await rig.Service.StatusAsync(FwStore.CorporationKind, Corporation, rig.Now));
+        await service.CallAsync(Call("JoinFactionAsCorporation", director, new PyInt(faction)));
+        rig.Now = FwRules.NextDowntimeMs(rig.Now);
+        await service.CallAsync(Call("LeaveFactionAsAlliance", director, new PyInt(faction)));
+        Assert.Equal(FwService.LeavingStatus, (await rig.Service.StatusAsync(FwStore.CorporationKind, Corporation, rig.Now))?.Status);
+        await service.CallAsync(Call("WithdrawLeaveFactionAsAlliance", director, new PyInt(faction)));
+        Assert.Equal(FwService.ActiveStatus, (await rig.Service.StatusAsync(FwStore.CorporationKind, Corporation, rig.Now))?.Status);
+        Assert.Null(await rig.Service.StatusAsync(FwStore.AllianceKind, alliance, rig.Now));
+    }
+
+    [PgFact]
     public async Task Corporation_enlistment_needs_the_director_role_and_is_pending_until_the_downtime()
     {
         await using var fixture = await Fixture.CreateAsync();

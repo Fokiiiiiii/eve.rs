@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Eve.Corporations;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Relations;
 using Eve.Services;
 using Eve.Wallet;
 using Npgsql;
@@ -30,8 +31,14 @@ public sealed partial class WarRegistryService
         if (ownerId <= 0 || call.Session.CharacterId is not { } characterId ||
             canManageWarAsync is not { } authorize || !await authorize(characterId, ownerId, call.Cancellation))
             return new PyList([]);
-        var rows = await negotiations.PendingForOwnerAsync(ownerId, call.Cancellation);
-        return new PyList([.. rows.Select(NegotiationPayload)]);
+        var now = nowMs();
+        var rows = await negotiations.PendingForOwnerAsync(ownerId, Py.FileTimeFromUnixMs(now), call.Cancellation);
+        if (rows.Count == 0) return new PyList([]);
+        var liveWars = await relations.GetManyByIdAsync(WarKind, rows.Select(row => row.WarId).Distinct(),
+            null, null, call.Cancellation);
+        var warsById = liveWars.ToDictionary(war => war.Id);
+        return new PyList([.. rows.Where(row => warsById.TryGetValue(row.WarId, out var war) && CanCompleteOffer(war, row.TypeId, now))
+            .Select(NegotiationPayload)]);
     }
 
     [Method("GetWarNegotiation")]
@@ -52,7 +59,7 @@ public sealed partial class WarRegistryService
         var ownerId = EntityOf(call.Session);
         await RequireWarDirectorAsync(call, ownerId);
         var warId = Integral(call.Arg(0)) ?? 0;
-        var war = (await WarsAsync(call.Cancellation)).FirstOrDefault(candidate => candidate.WarId == warId);
+        var war = await WarsInfoMgrService.ReadWarAsync(relations, warId, call.Cancellation);
         if (war is null) return PyNone.Instance;
 
         var requestedDefender = Integral(call.Arg(2)) ?? 0;
@@ -66,7 +73,8 @@ public sealed partial class WarRegistryService
         {
             var current = await relations.GetAsync(WarKind, war.DeclaredById, war.AgainstId,
                 connection, transaction, call.Cancellation, forUpdate: true);
-            if (current is null || current.Id != warId) return PyNone.Instance;
+            if (current is null || current.Id != warId || !CanCompleteOffer(current, AllyOfferType, nowMs()))
+                return PyNone.Instance;
             negotiation = await negotiations.CreateAsync(connection, transaction, warId, AllyOfferType,
                 ownerId, war.AgainstId, war.DeclaredById, war.AgainstId, MoneyAmount(call.Arg(1)),
                 SessionAccountKey(call.Session), Eve.Macho.JsSemantics.StringValue(call.Arg(3)) ?? "",
@@ -102,7 +110,7 @@ public sealed partial class WarRegistryService
         var ownerId = EntityOf(call.Session);
         await RequireWarDirectorAsync(call, ownerId);
         var warId = Integral(call.Arg(0)) ?? 0;
-        var war = (await WarsAsync(call.Cancellation)).FirstOrDefault(candidate => candidate.WarId == warId);
+        var war = await WarsInfoMgrService.ReadWarAsync(relations, warId, call.Cancellation);
         if (war is null || (war.DeclaredById != ownerId && war.AgainstId != ownerId)) return PyNone.Instance;
 
         var otherOwnerId = war.DeclaredById == ownerId ? war.AgainstId : war.DeclaredById;
@@ -111,7 +119,8 @@ public sealed partial class WarRegistryService
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation);
         var current = await relations.GetAsync(WarKind, war.DeclaredById, war.AgainstId,
             connection, transaction, call.Cancellation, forUpdate: true);
-        if (current is null || current.Id != warId) return PyNone.Instance;
+        if (current is null || current.Id != warId || !CanCompleteOffer(current, SurrenderOfferType, nowMs()))
+            return PyNone.Instance;
         var negotiation = await negotiations.CreateAsync(connection, transaction, warId, SurrenderOfferType,
             ownerId, otherOwnerId, war.DeclaredById, war.AgainstId, MoneyAmount(call.Arg(1)),
             SessionAccountKey(call.Session), Eve.Macho.JsSemantics.StringValue(call.Arg(2)) ?? "",
@@ -162,11 +171,16 @@ public sealed partial class WarRegistryService
         await using (var transaction = await connection.BeginTransactionAsync(call.Cancellation))
         {
             var current = await negotiations.GetAsync(connection, transaction, id, forUpdate: true, call.Cancellation);
-            if (current is null || current.State != NegotiationNew || current.TypeId != typeId ||
+            var now = nowMs();
+            var at = Py.FileTimeFromUnixMs(now);
+            if (current is null || !WarNegotiationStore.IsPending(current, at) || current.TypeId != typeId ||
                 (ownerId2 ? current.OwnerId2 : current.OwnerId1) != ownerId)
                 return PyNone.Instance;
-            changed = await negotiations.TransitionPendingAsync(connection, transaction, id, nextState,
-                Py.FileTimeFromUnixMs(nowMs()), call.Cancellation);
+            var war = await relations.GetAsync(WarKind, current.DeclaredById, current.AgainstId,
+                connection, transaction, call.Cancellation, forUpdate: true);
+            if (war is null || war.Id != current.WarId || !CanCompleteOffer(war, typeId, now))
+                return PyNone.Instance;
+            changed = await negotiations.TransitionPendingAsync(connection, transaction, id, nextState, at, call.Cancellation);
             if (changed is null) return PyNone.Instance;
             await transaction.CommitAsync(call.Cancellation);
         }
@@ -211,14 +225,24 @@ public sealed partial class WarRegistryService
 
     private async Task<PyValue> AcceptOfferAsync(ServiceCall call, int typeId)
     {
+        while (true)
+        {
+            call.Cancellation.ThrowIfCancellationRequested();
+            if (await TryAcceptOfferAsync(call, typeId) is { } result)
+                return result;
+        }
+    }
+
+    private async Task<PyValue?> TryAcceptOfferAsync(ServiceCall call, int typeId)
+    {
         var acceptingOwnerId = EntityOf(call.Session);
         await RequireWarDirectorAsync(call, acceptingOwnerId);
         var negotiationId = Integral(call.Arg(0)) ?? 0;
         if (negotiationId <= 0) return PyNone.Instance;
-        var acceptedAt = Py.FileTimeFromUnixMs(nowMs());
+        long acceptedAt;
         WarNegotiation accepted;
         long allyStartAt = 0;
-        WarsInfoMgrService.WarRecord? updatedWar = null;
+        WarsInfoMgrService.WarRecord updatedWar;
         await using (var connection = await source.OpenConnectionAsync(call.Cancellation))
         await using (var transaction = await connection.BeginTransactionAsync(call.Cancellation))
         {
@@ -228,11 +252,28 @@ public sealed partial class WarRegistryService
                 currentNegotiation.TypeId != typeId || currentNegotiation.OwnerId2 != acceptingOwnerId)
                 return PyNone.Instance;
 
+            long? billId = null;
+            if (typeId == SurrenderOfferType &&
+                await relations.GetByIdAsync(currentNegotiation.WarId, connection, transaction, call.Cancellation) is
+                    { Kind: WarKind } beforeSurrender)
+            {
+                billId = WarsInfoMgrService.Record(beforeSurrender, []).BillId;
+                if (billId.HasValue)
+                    await negotiations.InvalidateUnpaidWarBillAsync(connection, transaction, billId.Value,
+                        beforeSurrender.Id, call.Cancellation);
+            }
             var currentWar = await relations.GetAsync(WarKind, currentNegotiation.DeclaredById, currentNegotiation.AgainstId,
                 connection, transaction, call.Cancellation, forUpdate: true);
             if (currentWar is null || currentWar.Id != currentNegotiation.WarId) return PyNone.Instance;
-            var war = (await WarsAsync(call.Cancellation)).FirstOrDefault(candidate => candidate.WarId == currentNegotiation.WarId);
-            if (war is null) return PyNone.Instance;
+            var now = nowMs();
+            acceptedAt = Py.FileTimeFromUnixMs(now);
+            if (!WarNegotiationStore.IsPending(currentNegotiation, acceptedAt) || !CanCompleteOffer(currentWar, typeId, now))
+                return PyNone.Instance;
+            var allies = await relations.ToAsync(RelationKinds.WarAlly.Name, currentWar.Id,
+                connection, transaction, call.Cancellation);
+            var war = WarsInfoMgrService.Record(currentWar, allies);
+            if (typeId == SurrenderOfferType && billId != war.BillId)
+                return null;
 
             var payerOwnerId = typeId == AllyOfferType ? currentNegotiation.OwnerId2 : currentNegotiation.OwnerId1;
             var receiverOwnerId = typeId == AllyOfferType ? currentNegotiation.OwnerId1 : currentNegotiation.OwnerId2;
@@ -244,7 +285,7 @@ public sealed partial class WarRegistryService
                 : await resolveWalletOwnerAsync(receiverOwnerId, call.Cancellation);
             var amount = currentNegotiation.IskValue;
             if (typeId == AllyOfferType && (payerWalletOwner is null || receiverWalletOwner is null))
-                return PyNone.Instance;
+                throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("The ally contract wallet could not be found.")));
             if (typeId == SurrenderOfferType && amount > 0 && (payerWalletOwner is null || receiverWalletOwner is null))
                 throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("The surrender payment wallet could not be found.")));
 
@@ -274,7 +315,7 @@ public sealed partial class WarRegistryService
                 if (amount > 0)
                 {
                     transfer = await wallets.TransferAsync(connection, transaction, payerAccount, receiverAccount, amount,
-                        refTypeId: 10,
+                        refTypeId: typeId == AllyOfferType ? 114 : 113,
                         reason: typeId == AllyOfferType ? $"War ally fee for war {currentNegotiation.WarId}" : $"War surrender fee for war {currentNegotiation.WarId}",
                         timeMs: nowMs(), operationKey: $"war-negotiation:{negotiationId}:transfer",
                         reference: "war negotiation transfer", token: call.Cancellation);
@@ -282,7 +323,7 @@ public sealed partial class WarRegistryService
                 if (concordFee > 0)
                 {
                     registration = await wallets.AdjustAsync(connection, transaction, payerAccount, -concordFee, ConcordCorporationId,
-                        refTypeId: 10, reason: $"CONCORD ally registration fee for war {currentNegotiation.WarId}",
+                        refTypeId: 114, reason: $"CONCORD ally registration fee for war {currentNegotiation.WarId}",
                         timeMs: nowMs(), operationKey: $"war-negotiation:{negotiationId}:concord-fee",
                         reference: "war negotiation concord fee", token: call.Cancellation);
                 }
@@ -293,7 +334,9 @@ public sealed partial class WarRegistryService
                     throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(error is InsufficientFundsException
                         ? "The offering party has insufficient funds to pay for this surrender."
                         : "The surrender payment could not be completed.")));
-                return PyNone.Instance;
+                throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(error is InsufficientFundsException
+                    ? "There are insufficient funds to pay for this ally contract."
+                    : "The ally contract payment could not be completed.")));
             }
 
             if (typeId == AllyOfferType)
@@ -302,12 +345,15 @@ public sealed partial class WarRegistryService
                 var naturalEnd = checked(acceptedAt + 2 * 7 * TicksPerDay);
                 var allyEnd = war.TimeFinished is { } warEnd && warEnd < naturalEnd ? warEnd : naturalEnd;
                 var allyEndUnixMs = UnixMsFromFileTime(allyEnd);
-                await relations.SetAsync(connection, transaction, "war.ally", currentNegotiation.OwnerId1,
+                await relations.SetAsync(connection, transaction, RelationKinds.WarAlly.Name, currentNegotiation.OwnerId1,
                     currentNegotiation.WarId, 1, "ally offer accepted", new
                     {
+                        side = "defender",
                         timeStarted = allyStartAt.ToString(CultureInfo.InvariantCulture),
                         timeFinished = allyEnd.ToString(CultureInfo.InvariantCulture),
                     }, allyEndUnixMs, call.Cancellation);
+                updatedWar = WarsInfoMgrService.Record(currentWar, await relations.ToAsync(RelationKinds.WarAlly.Name,
+                    currentWar.Id, connection, transaction, call.Cancellation));
             }
             else
             {
@@ -316,10 +362,11 @@ public sealed partial class WarRegistryService
                 attrs["timeFinished"] = acceptedAt.ToString(CultureInfo.InvariantCulture);
                 attrs["reasonEnded"] = 4;
                 await relations.SetAsync(connection, transaction, WarKind, currentWar.Subject, currentWar.Object,
-                    currentWar.Value, "war surrender accepted", attrs, currentWar.UntilMs, call.Cancellation);
+                    currentWar.Value, "war surrender accepted", attrs, now, call.Cancellation);
                 await negotiations.CreatePeaceTreatiesAsync(connection, transaction, currentNegotiation.WarId,
                     currentNegotiation.DeclaredById, currentNegotiation.AgainstId, peaceReason: 4,
                     createdDateTime: acceptedAt, expiryDateTime: checked(acceptedAt + 14 * TicksPerDay), token: call.Cancellation);
+                updatedWar = war with { TimeFinished = acceptedAt, ReasonEnded = 4 };
             }
 
             accepted = await negotiations.TransitionPendingAsync(connection, transaction, negotiationId,
@@ -329,10 +376,7 @@ public sealed partial class WarRegistryService
             wallets.AnnounceSettlements(transfer, registration);
         }
 
-        var wars = await WarsAsync(call.Cancellation);
-        updatedWar = wars.FirstOrDefault(candidate => candidate.WarId == accepted.WarId);
-        if (updatedWar is not null)
-            CorporationNotificationAdapter.WarChanged(sessions, call, updatedWar.DeclaredById, updatedWar.AgainstId, Payload(updatedWar));
+        CorporationNotificationAdapter.WarChanged(sessions, call, updatedWar.DeclaredById, updatedWar.AgainstId, Payload(updatedWar));
 
         var characterId = call.Session.CharacterId ?? 0;
         if (typeId == AllyOfferType)
@@ -377,6 +421,13 @@ public sealed partial class WarRegistryService
                 $"war-negotiation:{accepted.Id}:war-surrender", call.Cancellation);
         }
         return PyNone.Instance;
+    }
+
+    private static bool CanCompleteOffer(Relation war, int typeId, long now)
+    {
+        var requiredUntil = typeId == AllyOfferType ? checked(now + (long)TimeSpan.FromHours(4).TotalMilliseconds) : now;
+        var finish = WarRelationTimes.ReadUnixMs(war.Attrs<System.Text.Json.JsonElement>(), "timeFinished");
+        return !(finish <= requiredUntil || war.UntilMs <= requiredUntil);
     }
 
     private async Task NotifyOwnersAsync(IReadOnlyList<long> ownerIds, long senderId, int typeId,

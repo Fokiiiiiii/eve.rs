@@ -55,7 +55,8 @@ public static class HostInventoryServiceFactory
         Func<long, long, CancellationToken, ValueTask<bool>>? capsuleerDeliveriesAccess = null,
         Eve.Services.CharacterSessions? characterSessions = null,
         IStructureCoreInventory? structureCores = null,
-        Func<ClientSession, long, long, int?, CancellationToken, Task<ShipOutcome>>? moveControlledFitting = null) =>
+        Func<ClientSession, long, long, int?, CancellationToken, Task<ShipOutcome>>? moveControlledFitting = null,
+        Func<ClientSession, long, long, CancellationToken, Task<ShipOutcome>>? destroyControlledRig = null) =>
         new(
             items,
             types,
@@ -81,6 +82,7 @@ public static class HostInventoryServiceFactory
         {
             StructureCores = structureCores,
             MoveControlledFittingAsync = moveControlledFitting,
+            DestroyControlledRigAsync = destroyControlledRig,
         };
 
     /// <summary>Capsuleer Deliveries can be viewed and taken by Project Managers and Directors only.</summary>

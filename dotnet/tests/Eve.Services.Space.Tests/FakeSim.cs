@@ -722,7 +722,7 @@ internal sealed class FakeSim : ISimulation
         return new CommandReply(true, 0, null)
         {
             Position = PositionAnswers.GetValueOrDefault(targetId, [0, 0, 0]),
-            Direction = [1, 0, 0],
+            Direction = PositionDirectionAnswers.GetValueOrDefault(targetId, [1, 0, 0]),
             Radius = PositionRadiusAnswers.GetValueOrDefault(targetId),
         };
     }
@@ -734,6 +734,8 @@ internal sealed class FakeSim : ISimulation
     public IReadOnlyList<double> WarpDestinationAnswer { get; set; } = [1_000_000, 0, 0];
 
     public Dictionary<long, IReadOnlyList<double>> PositionAnswers { get; } = [];
+
+    public Dictionary<long, IReadOnlyList<double>> PositionDirectionAnswers { get; } = [];
 
     public Dictionary<long, double?> PositionRadiusAnswers { get; } = [];
 

@@ -630,11 +630,112 @@ public sealed class StructureCompositionTests : IAsyncLifetime
             Assert.Equal(0L, (long)(await relation.ExecuteScalarAsync())!);
             await using (var makeTargetEligible = source.CreateCommand($"INSERT INTO {Schema("EVE_STRUCTURES_SCHEMA")}.structures(structure_id,type_id,solar_system_id,owner_corporation_id,state,destroyed_ms) VALUES (2001,35832,30000142,{target},110,0)"))
                 await makeTargetEligible.ExecuteNonQueryAsync();
-            Assert.IsType<PyObject>(await registry.CallAsync(Call(session,"DeclareWarAgainst",3,new PyInt(target),new PyInt(StructureId))));
+            var declaration = await registry.CallAsync(Call(session,"DeclareWarAgainst",3,new PyInt(target),new PyInt(StructureId)));
+            static PyValue Field(PyValue row, string name) =>
+                Assert.IsType<PyDict>(Assert.IsType<PyObject>(row).Args).Entries.Single(entry => entry.Key == new PyStr(name)).Value;
+            var warId = Assert.IsType<PyInt>(Field(declaration, "warID")).Value;
+            Assert.Equal(new PyInt(StructureId), Field(declaration, "warHQ"));
+            var info = await directory.CallAsync(Call(session, "GetStructureInfo", 4, new PyInt(StructureId)));
+            Assert.Equal(new PyInt(warId), Assert.Single(Assert.IsType<PyList>(Field(info, "wars")).Items));
             Assert.Equal(1L, (long)(await bill.ExecuteScalarAsync())!);
             await using var amount = source.CreateCommand($"SELECT amount_isk FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.corporation_bills");
             Assert.Equal(500_000_000m, (decimal)(await amount.ExecuteScalarAsync())!);
             Assert.Equal(1L, (long)(await relation.ExecuteScalarAsync())!);
+
+            var events = host.Events ?? throw new InvalidOperationException("Event bus is unavailable");
+            await using (var remove = source.CreateCommand($"""
+                UPDATE {Schema("EVE_STRUCTURES_SCHEMA")}.structures SET destroyed_ms=1 WHERE structure_id={StructureId}
+                """))
+                await remove.ExecuteNonQueryAsync();
+            await events.PublishAsync(StructureTimers.StateChangedTopic,
+                new StructureStateChanged(StructureId, (int)Jita, StructureState.Unanchored, 0,
+                    new StructureTimerInfo(0, 0, 0), false, "unanchored"));
+
+            await using var ended = source.CreateCommand($"""
+                SELECT count(*) FROM {Schema("EVE_RELATIONS_SCHEMA")}.relations
+                WHERE kind='war' AND attrs->>'reasonEnded'='3' AND until_ms IS NOT NULL
+                """);
+            Assert.True(await WaitForAsync(async () =>
+            {
+                await events.PumpAsync();
+                return (long)(await ended.ExecuteScalarAsync())! == 1;
+            }, TimeSpan.FromSeconds(10)));
+            await using var treaty = source.CreateCommand($"""
+                SELECT count(*) FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.peace_treaties WHERE peace_reason=1
+                """);
+            Assert.Equal(2L, (long)(await treaty.ExecuteScalarAsync())!);
+            await using var inactive = source.CreateCommand($"""
+                SELECT count(*) FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.corporation_bills
+                WHERE processing_status='inactive' AND NOT paid
+                """);
+            Assert.Equal(1L, (long)(await inactive.ExecuteScalarAsync())!);
+        }
+        finally
+        {
+            await host.ShutdownAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Alliance_headquarters_and_permit_follow_current_membership_and_executor_state()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var actor = await SeedManagerAsync();
+        const long allianceId = 99_000_001;
+        await StructureStore.MigrateAsync(source, Schema("EVE_STRUCTURES_SCHEMA"));
+        var corporations = Schema("EVE_CORPORATIONS_SCHEMA");
+        var structures = Schema("EVE_STRUCTURES_SCHEMA");
+        await using (var seed = source.CreateCommand($"""
+            INSERT INTO {corporations}.owner_names (owner_id,name_key,ticker_key)
+            VALUES ({allianceId},'test alliance','ta');
+            INSERT INTO {corporations}.alliances
+                (id,name,short_name,description,url,executor_corporation_id,creator_corporation_id,creator_character_id,created_ms,founding_key)
+            VALUES ({allianceId},'Test Alliance','TA','','',{Corporation},{Corporation},{actor},1,'test-alliance');
+            INSERT INTO {structures}.structures(structure_id,type_id,solar_system_id,owner_corporation_id,alliance_id,state)
+            VALUES ({StructureId},{Astrahus},{Jita},{Corporation},0,110);
+            """))
+            await seed.ExecuteNonQueryAsync();
+
+        var host = await HostComposition.BuildAsync(Settings());
+        try
+        {
+            var session = ManagerSession(actor);
+            session.CharacterId = actor;
+            session.Set("allianceid", new PyInt(allianceId));
+            var directory = host.Registry.Lookup("structureDirectory")!;
+            var registry = host.Registry.Lookup("allianceRegistry")!;
+            async Task<PyList> Candidates() => Assert.IsType<PyList>(await directory.CallAsync(
+                Call(session, "GetValidWarHQs", 1, new PyInt(allianceId))));
+            async Task<PyValue> AllianceField(string key)
+            {
+                var result = await registry.CallAsync(Call(session, "GetAlliance", 2, new PyInt(allianceId)));
+                return Assert.IsType<PyDict>(Assert.IsType<PyObject>(result).Args).Entries
+                    .Single(entry => entry.Key == new PyStr(key)).Value;
+            }
+
+            Assert.Empty((await Candidates()).Items);
+            Assert.Equal(new PyInt(0), await AllianceField("allowWar"));
+            await using (var join = source.CreateCommand($"""
+                INSERT INTO {corporations}.alliance_members(alliance_id,corporation_id,started_ms,chosen_executor_id)
+                VALUES ({allianceId},{Corporation},2,{Corporation});
+                UPDATE {corporations}.corporations SET alliance_id={allianceId} WHERE id={Corporation};
+                """))
+                await join.ExecuteNonQueryAsync();
+            Assert.Single((await Candidates()).Items);
+            Assert.Equal(new PyInt(1), await AllianceField("allowWar"));
+            Assert.Equal(new PyInt(Corporation), await AllianceField("executorCorpID"));
+
+            await using (var suspend = source.CreateCommand($"UPDATE {corporations}.alliances SET suspended=true WHERE id={allianceId}"))
+                await suspend.ExecuteNonQueryAsync();
+            Assert.Same(PyNone.Instance, await AllianceField("executorCorpID"));
+
+            await using (var leave = source.CreateCommand($"""
+                DELETE FROM {corporations}.alliance_members WHERE corporation_id={Corporation};
+                UPDATE {corporations}.corporations SET alliance_id=NULL WHERE id={Corporation};
+                """))
+                await leave.ExecuteNonQueryAsync();
+            Assert.Empty((await Candidates()).Items);
+            Assert.Equal(new PyInt(0), await AllianceField("allowWar"));
         }
         finally
         {

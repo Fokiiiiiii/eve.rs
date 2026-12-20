@@ -76,6 +76,6 @@ internal sealed partial class CharacterServicesComposition
                     sovWriteOperations.AcquireSkyhooksAsync))
                 .Where(service => service.Name != "fwWarzoneSolarsystem"),
             new FwWarzoneSolarsystemHostService(
-                FactionWarfareSnapshotAsync, ReadFwWarzoneNeighborsAsync, ReadFwWarzoneHeadquartersAsync),
+                OccupationSnapshotAsync, ReadFwWarzoneNeighborsAsync, ReadFwWarzoneHeadquartersAsync, fwOccupationCache),
     ];
 }

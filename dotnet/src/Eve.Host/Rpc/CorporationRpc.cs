@@ -43,6 +43,8 @@ internal sealed partial class CharacterServicesComposition
         Eve.Services.Corporations.CorporationShareNotifications.Register(corporations, characters, characterSessions, foundations.Events);
         var mutualWarInvites = new Eve.Services.Corporations.MutualWarInviteRuntimeState(
             source, foundations.Relations, characterSessions, now, CanManageWarAsync);
+        var standingMgr = new Eve.Services.Corporations.StandingMgrService(foundations.Reads, corporations, now);
+        standingMgr.RegisterCorporationStandingNotifications(foundations.Events, foundations.Relations, characterSessions);
         return
         [
             new Eve.Services.Corporations.CorpMgrService(
@@ -75,7 +77,7 @@ internal sealed partial class CharacterServicesComposition
             },
             new Eve.Services.Corporations.CorpRecruitmentProxyService(corporations, characters, now, characterSessions),
             officeManager,
-            new Eve.Services.Corporations.StandingMgrService(foundations.Reads, corporations, now),
+            standingMgr,
             CharacterWarsInfo,
             new Eve.Services.Corporations.VoteManagerService(corporations, characterSessions, characters, corporationLogin),
             new Eve.Services.Corporations.ItemLockingService(corporations),
@@ -170,9 +172,9 @@ internal sealed partial class CharacterServicesComposition
                 var eligibility = await ReadWarEligibilityBatchAsync([request.CorporationId, request.AgainstId], token);
                 if (!eligibility.GetValueOrDefault(request.CorporationId) || !eligibility.GetValueOrDefault(request.AgainstId))
                     throw Eve.Services.MachoErrors.ThrowUserError("CustomNotify", ("notify", new Eve.Marshal.PyStr("Both sides must be eligible for war.")));
-                if (await foundations.Relations.GetAsync("war", request.CorporationId, request.AgainstId,
-                        connection, transaction, token, forUpdate: true) is not null)
-                    throw new Eve.Corporations.CorporationError("WAR_ALREADY_DECLARED");
+                await Eve.Services.Corporations.WarRegistryService.ValidateDeclarationAsync(
+                    foundations.Relations, corporations.WarNegotiations, connection, transaction,
+                    request.CorporationId, request.AgainstId, request.TimeDeclaredFiletime, token);
                 var attrs = new
                 {
                     declaredByCharacterID = request.DeclaredByCharacterId,

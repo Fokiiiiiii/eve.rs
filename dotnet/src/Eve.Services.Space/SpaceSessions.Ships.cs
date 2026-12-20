@@ -86,7 +86,7 @@ public sealed partial class SpaceSessions
         }
         await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
         // a ship comes out of its station with its shield and capacitor full; what it has lost of its armor and hull it keeps (the reference's)
-        var spec = SimShips.Of(snapshot, _statics, await SecurityStatusAsync(characterId, cancellationToken));
+        var spec = await PilotShipSpecAsync(snapshot, cancellationToken);
         spec = spec with { Condition = (spec.Condition ?? SimCondition.Full) with { ShieldCharge = 1, Charge = 1 } };
         var systemId = snapshot.Character.SolarSystemId;
         var sessionId = (ulong)session.SessionId;
@@ -283,7 +283,7 @@ public sealed partial class SpaceSessions
                     await _sim.OfflineModuleAsync(id, moduleId, token);
                 _sim.ShipChanged(
                     id,
-                    SimShips.Of(ejected.EjectedSnapshot, _statics, await SecurityStatusAsync(pilot.CharacterId, token)));
+                    await PilotShipSpecAsync(ejected.EjectedSnapshot, token));
                 _sim.Leave(id, LeaveWhy.Ejected);
                 if (ejected.HullCollapsed)
                 {
@@ -302,7 +302,7 @@ public sealed partial class SpaceSessions
                 }
                 var refusal = await _sim.RespawnAsync(new SimRespawn(
                     id,
-                    SimShips.Of(capsule, _statics, await SecurityStatusAsync(pilot.CharacterId, token)),
+                    await PilotShipSpecAsync(capsule, token),
                     [place.X, place.Y, place.Z],
                     [1.0, 0.0, 0.0]), token);
                 if (refusal is not null)
@@ -467,7 +467,7 @@ public sealed partial class SpaceSessions
                 nextShipTypeId = fitting.Ship.TypeId;
                 var refusal = await _sim.RespawnAsync(new SimRespawn(
                     id,
-                    SimShips.Of(fitting, _statics, await SecurityStatusAsync(characterId, token)),
+                    await PilotShipSpecAsync(fitting, token),
                     [to.X, to.Y, to.Z],
                     [1.0, 0.0, 0.0]), token);
                 if (refusal is not null)

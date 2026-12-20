@@ -67,6 +67,7 @@ public static class StructureStateMachine
         var due = 0L;
         void Offer(long at) => due = at > 0 && (due == 0 || at < due) ? at : due;
         Offer(s.StateEndsMs);
+        Offer(RepairResumesAt(s));
         if (CanApplyPendingReinforceTime(s))
         {
             Offer(s.PendingEffectiveMs);
@@ -76,30 +77,22 @@ public static class StructureStateMachine
         return due;
     }
 
-    /// <summary>
-    /// inside that UTC day ("never rolls over to the next day"). An exit never comes before <paramref name="baseMs"/>.
-    /// </summary>
+    /// <summary>Finds the next configured reinforcement time after the base duration, then applies the exit jitter.</summary>
     public static long ExitTime(long baseMs, int weekday, int hour, long jitterMs, double roll)
     {
-        var firstDay = Math.DivRem(baseMs, StructureTimes.Day, out _);
-        hour = Math.Clamp(hour, 0, 23);
-        for (var k = 0; k < 15; k++)
+        var day = baseMs / StructureTimes.Day;
+        var timeOfDay = Math.Clamp(hour, 0, 23) * StructureTimes.Hour;
+        if (day * StructureTimes.Day + timeOfDay <= baseMs)
         {
-            var day = firstDay + k;
-            if (weekday != StructureTimes.NoReinforceWeekday && WeekdayOf(day) != weekday)
-            {
-                continue;
-            }
-            var center = day * StructureTimes.Day + hour * StructureTimes.Hour;
-            var high = Math.Min(center + jitterMs, (day + 1) * StructureTimes.Day - 1);
-            var low = Math.Max(Math.Max(center - jitterMs, day * StructureTimes.Day), baseMs);
-            if (high >= low)
-            {
-                return low + (long)(Math.Clamp(roll, 0, 0.999999) * (high - low));
-            }
+            day++;
         }
-        // a weekday outside 0-6 never matches; fall back to the plain hour
-        return ExitTime(baseMs, StructureTimes.NoReinforceWeekday, hour, jitterMs, roll);
+        if (weekday is >= 0 and <= 6)
+        {
+            day += (weekday - WeekdayOf(day) + 7) % 7;
+        }
+        var jitterSeconds = jitterMs / StructureTimes.Second;
+        var jitter = (long)(Math.Clamp(roll, 0, Math.BitDecrement(1d)) * (2 * jitterSeconds + 1)) - jitterSeconds;
+        return day * StructureTimes.Day + timeOfDay + jitter * StructureTimes.Second;
     }
 
     /// <summary>Monday is 0 (the client's <c>DAY_MONDAY</c>); 1 January 1970 was a Thursday.</summary>
@@ -162,7 +155,8 @@ public static class StructureStateMachine
         {
             var abandonAt = AbandonAt(n, rules);
             var pendingAt = CanApplyPendingReinforceTime(n) ? n.PendingEffectiveMs : 0;
-            var at = new[] { pendingAt, n.UnanchorEndsMs, abandonAt, n.StateEndsMs }.Where(t => t > 0 && t <= now).DefaultIfEmpty(0).Min();
+            var resumeAt = RepairResumesAt(n);
+            var at = new[] { pendingAt, n.UnanchorEndsMs, abandonAt, n.StateEndsMs, resumeAt }.Where(t => t > 0 && t <= now).DefaultIfEmpty(0).Min();
             if (at == 0)
             {
                 break;
@@ -180,6 +174,10 @@ public static class StructureStateMachine
             else if (abandonAt == at)
             {
                 n = n with { Upkeep = UpkeepState.Abandoned, LowPowerSinceMs = 0, AbandonAtMs = 0 };
+            }
+            else if (resumeAt == at)
+            {
+                n = n with { TimerPausedMs = 0 };
             }
             else
             {
@@ -289,6 +287,9 @@ public static class StructureStateMachine
 
     private static long AbandonAt(StructureSnapshot s, StructureRules rules) =>
         s.Upkeep == UpkeepState.LowPower && rules.CanBeAbandoned ? s.AbandonAtMs : 0;
+
+    private static long RepairResumesAt(StructureSnapshot s) =>
+        s.TimerPausedMs > 0 ? s.TimerPausedMs + StructureTimes.RepairResumeMs : 0;
 
     /// <summary>Whether a stage has a repair countdown. A FOB has none after its shield: its reinforcement is the only chance, and it does not heal.</summary>
     private static bool Repairs(StructureRules rules, int state) => rules.Size != StructureSize.Fob || state == StructureState.ShieldVulnerable;

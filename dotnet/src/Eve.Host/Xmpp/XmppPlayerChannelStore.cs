@@ -37,6 +37,7 @@ internal sealed record XmppPlayerChannel(
 {
     public string RoomName => $"player_{Id.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
     public string Subject { get; init; } = "";
+    public IReadOnlySet<long> VoicedCharacterIds { get; init; } = new HashSet<long>();
 
     public bool IsOwner(long characterId) => OwnerCharacterId == characterId || OwnerCharacterIds.Contains(characterId);
 
@@ -53,12 +54,17 @@ internal sealed record XmppPlayerChannel(
         || allianceId > 0 && DeniedAllianceIds.Contains(allianceId);
 
     public bool IsMuted(long characterId) => MutedCharacterIds.Contains(characterId) || TemporaryMutedCharacterIds.Contains(characterId);
+
+    public bool CanSpeak(long characterId, long corporationId = 0, long allianceId = 0) =>
+        !IsMuted(characterId) && (MembersByDefault || VoicedCharacterIds.Contains(characterId)
+            || Allows(characterId, corporationId, allianceId));
 }
 
 internal sealed class XmppPlayerChannelStore
 {
     public const int MaxDisplayNameBytes = 128;
-    private const string ChannelColumns = "channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default,allow_invites,subject";
+    private const int MaxDisplayNameCharacters = 60;
+    private const string ChannelColumns = "channel_id,display_name,owner_character_id,owner_character_ids,invited_character_ids,admin_character_ids,denied_character_ids,muted_character_ids,allowed_corporation_ids,denied_corporation_ids,allowed_alliance_ids,denied_alliance_ids,description,password,password_required,members_only,members_by_default,allow_invites,subject,voiced_character_ids";
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
     private readonly object _gate = new();
@@ -90,6 +96,9 @@ internal sealed class XmppPlayerChannelStore
         await using (var invitePolicy = source.CreateCommand($"""
             ALTER TABLE {schema}.player_channels ADD COLUMN IF NOT EXISTS allow_invites boolean;
             ALTER TABLE {schema}.player_channels ADD COLUMN IF NOT EXISTS subject text NOT NULL DEFAULT '';
+            ALTER TABLE {schema}.player_channels ADD COLUMN IF NOT EXISTS voiced_character_ids bigint[] NOT NULL DEFAULT ARRAY[]::bigint[];
+            UPDATE {schema}.player_channels SET owner_character_ids=array_remove(owner_character_ids,owner_character_id)
+                WHERE owner_character_id=ANY(owner_character_ids);
             UPDATE {schema}.player_channels SET allow_invites = NOT members_only WHERE allow_invites IS NULL;
             ALTER TABLE {schema}.player_channels ALTER COLUMN allow_invites SET DEFAULT true, ALTER COLUMN allow_invites SET NOT NULL;
             """))
@@ -130,8 +139,7 @@ internal sealed class XmppPlayerChannelStore
     public async Task<XmppPlayerChannel?> CreateAsync(long ownerCharacterId, string displayName, CancellationToken cancellationToken = default)
     {
         displayName = displayName.Trim();
-        if (ownerCharacterId <= 0 || displayName.Length == 0 || Encoding.UTF8.GetByteCount(displayName) > MaxDisplayNameBytes
-            || displayName.Any(char.IsControl))
+        if (ownerCharacterId <= 0 || !ValidDisplayName(displayName))
             return null;
 
         await using var command = _source.CreateCommand($"INSERT INTO {_schema}.player_channels(display_name,owner_character_id) VALUES ($1,$2) RETURNING channel_id");
@@ -214,6 +222,7 @@ internal sealed class XmppPlayerChannelStore
                     ELSE owner_character_id END,
                 owner_character_ids = CASE
                     WHEN $3='owner' AND $2<>owner_character_id AND NOT ($2=ANY(owner_character_ids)) THEN array_append(owner_character_ids,$2)
+                    WHEN $2=owner_character_id AND $3<>'owner' AND cardinality(owner_character_ids)>0 THEN array_remove(owner_character_ids,owner_character_ids[1])
                     WHEN $3 IN ('admin','member','outcast','none') THEN array_remove(owner_character_ids,$2)
                     ELSE owner_character_ids END,
                 admin_character_ids = CASE
@@ -312,13 +321,20 @@ internal sealed class XmppPlayerChannelStore
         string role,
         string reason = "",
         long byCharacterId = 0,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool grantSpeakingMembership = false)
     {
         if (characterId <= 0 || !TryId(roomName, out var id) || role is not ("visitor" or "participant"))
             return null;
         var operation = role == "visitor" ? "array_append(muted_character_ids,$2)" : "array_remove(muted_character_ids,$2)";
         var condition = role == "visitor" ? "NOT ($2=ANY(muted_character_ids))" : "TRUE";
-        var sql = $"UPDATE {_schema}.player_channels SET muted_character_ids=CASE WHEN {condition} THEN {operation} ELSE muted_character_ids END WHERE channel_id=$1 RETURNING {ChannelColumns}";
+        var sql = $"""
+            UPDATE {_schema}.player_channels SET
+                muted_character_ids=CASE WHEN {condition} THEN {operation} ELSE muted_character_ids END,
+                voiced_character_ids=CASE WHEN $3 AND NOT members_by_default AND NOT ($2=ANY(voiced_character_ids))
+                    THEN array_append(voiced_character_ids,$2) ELSE voiced_character_ids END
+            WHERE channel_id=$1 RETURNING {ChannelColumns}
+            """;
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         XmppPlayerChannel channel;
@@ -328,6 +344,7 @@ internal sealed class XmppPlayerChannelStore
             command.Transaction = transaction;
             command.Parameters.AddWithValue(id);
             command.Parameters.AddWithValue(characterId);
+            command.Parameters.AddWithValue(role == "participant" && grantSpeakingMembership);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return null;
             channel = ReadChannel(reader);
@@ -610,7 +627,7 @@ internal sealed class XmppPlayerChannelStore
         bool? allowInvites = null)
     {
         displayName = displayName.Trim();
-        if (displayName.Length == 0 || Encoding.UTF8.GetByteCount(displayName) > MaxDisplayNameBytes || displayName.Any(char.IsControl)
+        if (!ValidDisplayName(displayName)
             || Encoding.UTF8.GetByteCount(description) > 1024 || description.Any(character => char.IsControl(character) && character is not '\n' and not '\t')
             || password.Length > 20 || password.Any(char.IsControl) || passwordRequired && password.Length == 0
             || !TryId(roomName, out var id))
@@ -644,6 +661,10 @@ internal sealed class XmppPlayerChannelStore
         }
         return true;
     }
+
+    private static bool ValidDisplayName(string name) =>
+        name.Length > 0 && !name.Any(char.IsControl)
+        && (Encoding.UTF8.GetByteCount(name) <= MaxDisplayNameBytes || name.EnumerateRunes().Count() <= MaxDisplayNameCharacters);
 
     public async Task<bool> DeleteAsync(string roomName, CancellationToken cancellationToken = default)
     {
@@ -784,7 +805,11 @@ internal sealed class XmppPlayerChannelStore
         reader.GetFieldValue<long[]>(9).ToHashSet(), reader.GetFieldValue<long[]>(10).ToHashSet(),
         reader.GetFieldValue<long[]>(11).ToHashSet(), new HashSet<long>(), new HashSet<long>(),
         reader.GetString(12), reader.GetString(13), reader.GetBoolean(14), reader.GetBoolean(15), reader.GetBoolean(16),
-        reader.GetBoolean(17)) { Subject = reader.GetString(18) };
+        reader.GetBoolean(17))
+        {
+            Subject = reader.GetString(18),
+            VoicedCharacterIds = reader.GetFieldValue<long[]>(19).ToHashSet(),
+        };
 
     private static bool TryId(string roomName, out long id)
     {

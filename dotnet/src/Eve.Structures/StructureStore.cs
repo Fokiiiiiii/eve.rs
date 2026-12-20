@@ -153,6 +153,41 @@ public sealed partial class StructureStore
         return list;
     }
 
+    public async Task<JsonObject> ReadWarHeadquartersCandidatesAsync(
+        long[] ownerCorporations, long? structureId, CancellationToken token)
+    {
+        var rows = new JsonObject();
+        if (ownerCorporations.Length == 0) return rows;
+        var byId = structureId.HasValue ? " AND structure_id=$2" : "";
+        await using var command = _source.CreateCommand(Q($$"""
+            SELECT structure_id, type_id, solar_system_id, owner_corporation_id,
+                   COALESCE(NULLIF(name, ''), doc->>'itemName', doc->>'name', ''), upkeep,
+                   doc->'ownerID', doc->'inSpace'
+            FROM {schema}.structures
+            WHERE owner_corporation_id=ANY($1) AND destroyed_ms=0 AND state <> 1{{byId}}
+            ORDER BY structure_id
+            """));
+        command.Parameters.AddWithValue(ownerCorporations);
+        if (structureId is { } id) command.Parameters.AddWithValue(id);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            var candidateId = reader.GetInt64(0);
+            rows[candidateId.ToString(CultureInfo.InvariantCulture)] = new JsonObject
+            {
+                ["structureID"] = candidateId,
+                ["typeID"] = reader.GetInt32(1),
+                ["solarSystemID"] = reader.GetInt32(2),
+                ["ownerCorpID"] = reader.GetInt64(3),
+                ["itemName"] = reader.GetString(4),
+                ["upkeepState"] = reader.GetInt16(5),
+                ["ownerID"] = reader.IsDBNull(6) ? null : JsonNode.Parse(reader.GetString(6)),
+                ["inSpace"] = reader.IsDBNull(7) ? null : JsonNode.Parse(reader.GetString(7)),
+            };
+        }
+        return rows;
+    }
+
     /// <summary>Reads the public name and type of deployed structures without loading service state.</summary>
     public async Task<IReadOnlyList<(long Id, int TypeId, string Name)>> SearchNamesAsync(
         CancellationToken cancellationToken = default, IReadOnlyList<long>? structureIds = null)
@@ -401,13 +436,31 @@ public sealed partial class StructureStore
     /// <summary>
     /// <c>serviceStates</c>, <c>stateEndsAt</c> ...). The directory, profile and asset-safety read models read this shape.
     /// </summary>
-    public async Task<JsonObject> ReadLegacyTableAsync(CancellationToken cancellationToken = default)
+    public Task<JsonObject> ReadLegacyTableAsync(CancellationToken cancellationToken = default) =>
+        ReadLegacyTableAsync(includeGone: true, cancellationToken);
+
+    public Task<JsonObject> ReadActiveLegacyTableAsync(CancellationToken cancellationToken = default) =>
+        ReadLegacyTableAsync(includeGone: false, cancellationToken);
+
+    private async Task<JsonObject> ReadLegacyTableAsync(bool includeGone, CancellationToken cancellationToken)
     {
-        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        var where = includeGone ? "" : "WHERE s.destroyed_ms = 0";
+        await using var command = _source.CreateCommand(Q($$"""
+            SELECT {{Columns}},
+                   (SELECT jsonb_object_agg(v.service_id, v.state)::text FROM {schema}.structure_services v
+                      WHERE v.structure_id = s.structure_id) AS service_states_json
+            FROM {schema}.structures s
+            {{where}}
+            ORDER BY s.structure_id
+            """));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var servicesColumn = reader.GetOrdinal("service_states_json");
         var table = new JsonObject();
-        foreach (var record in await ListAsync(connection, null, true, cancellationToken))
+        while (await reader.ReadAsync(cancellationToken))
         {
-            var services = await ServicesAsync(connection, null, record.Snapshot.StructureId, cancellationToken);
+            var record = Read(reader);
+            Dictionary<int, int> services = reader.IsDBNull(servicesColumn) ? []
+                : System.Text.Json.JsonSerializer.Deserialize<Dictionary<int, int>>(reader.GetString(servicesColumn))!;
             table[record.Snapshot.StructureId.ToString(CultureInfo.InvariantCulture)] = ToLegacy(record, services);
         }
         return table;

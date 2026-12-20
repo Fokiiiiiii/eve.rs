@@ -133,6 +133,8 @@ public sealed partial class DogmaIMService
                     "OnModuleAttributeChanges", "clientID", new PyList([NextActivation(characterId, plan.ModuleId, Py.FileTimeFromUnixMs(nowUnixMs()), 0, ready)])));
             }
         }
+        if (outcome is Reloaded reloaded)
+            await RefreshGuidanceAfterAmmoChangeAsync(session, reloaded.Changed).ConfigureAwait(false);
     }
 
     /// <summary>1 once this service listens to the guns that run dry (<see cref="ListeningForDryGuns"/>).</summary>
@@ -226,13 +228,30 @@ public sealed partial class DogmaIMService
             await RestoreUnloadedRoundsAsync(session, adjusted);
             throw ShipErrors.Of(refused, statics);
         }
-        if (outcome is not AmmoChanged)
+        if (outcome is not AmmoChanged changed)
         {
             await RestoreUnloadedRoundsAsync(session, adjusted);
             return None;
         }
         TellAmmo(session, characterId, outcome);
+        await RefreshGuidanceAfterAmmoChangeAsync(session, changed).ConfigureAwait(false);
         return UnloadedItemIds(outcome, location, flag);
+    }
+
+    private async Task RefreshGuidanceAfterAmmoChangeAsync(ClientSession session, AmmoChanged changed)
+    {
+        if (modules is null || !changed.Events.OfType<ModuleAttributesChanged>().Any(e => e.Changes.Any(c =>
+                statics.Attribute(c.AttributeId)?.Name is "missileVelocityBonus" or "explosionDelayBonus" or "aoeVelocityBonus" or "aoeCloudSizeBonus")))
+            return;
+
+        try
+        {
+            await modules.RefreshShipAsync(session, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            log?.Invoke($"missile guidance could not be refreshed after a script change: {error.Message}");
+        }
     }
 
     /// <summary>The database refused the grouped unload after the simulation removed rounds, so put the same rounds back into each running gun.</summary>

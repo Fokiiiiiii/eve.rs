@@ -1052,6 +1052,59 @@ public sealed class AbyssalContentTests
     }
 
     [PgFact]
+    public async Task Solo_deployments_reserve_the_creator_without_reserving_the_fleet()
+    {
+        await using var rig = await Rig.Create();
+        var abyssal = new AbyssalContentRuntime(rig.Content, rig.Bus, rig.Scheduler);
+        await rig.Ready();
+
+        var request = StartRequest(8012, Plan("dark") with { MaximumParticipants = 1 }) with
+        {
+            GameModeId = AbyssalGameMode.SoloCruiser,
+        };
+        var first = await rig.Commit((c, tx) => abyssal.StartAsync(c, tx, request));
+        var second = await rig.Commit((c, tx) => abyssal.StartAsync(c, tx, request with
+        {
+            TraceItemId = 8013,
+            CreatorCharacterId = Member,
+            CreatorShipId = MemberShip,
+        }));
+        Assert.NotEqual(first.State!.InstanceId, second.State!.InstanceId);
+        Assert.Null(first.State.Data.FleetId);
+        Assert.Null(second.State.Data.FleetId);
+
+        var duplicate = await Assert.ThrowsAsync<AbyssalRuleException>(() =>
+            rig.Commit((c, tx) => abyssal.StartAsync(c, tx, request with { TraceItemId = 8014 })));
+        Assert.Equal(AbyssalRuleCode.AdmissionConflict, duplicate.Code);
+    }
+
+    [PgFact]
+    public async Task Reconnecting_does_not_wait_for_an_unrelated_run_row_lock()
+    {
+        await using var rig = await Rig.Create();
+        var abyssal = new AbyssalContentRuntime(rig.Content, rig.Bus, rig.Scheduler);
+        await rig.Ready();
+        var first = await rig.Commit((c, tx) => abyssal.StartAsync(c, tx, StartRequest(8012, Plan("dark"))));
+        var other = await rig.Commit((c, tx) => abyssal.StartAsync(c, tx, StartRequest(8013, Plan("dark")) with
+        {
+            CreatorCharacterId = Member,
+            CreatorShipId = MemberShip,
+            FleetId = FleetId + 1,
+        }));
+        await rig.Commit((c, tx) => abyssal.EnterAsync(c, tx, EnterRequest(first.State.InstanceId, Creator, CreatorShip, 8101)));
+        await rig.Commit((c, tx) => abyssal.DisconnectAsync(c, tx, first.State.InstanceId, Creator));
+
+        await using var unrelated = await rig.Source.OpenConnectionAsync();
+        await using var rowLock = await unrelated.BeginTransactionAsync();
+        Assert.NotNull(await rig.Content.GetForUpdateAsync(unrelated, rowLock, other.State.InstanceId));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        var reconnected = await rig.Commit((c, tx) => abyssal.ReconnectAsync(c, tx, Creator, CreatorShip, timeout.Token));
+        Assert.Equal(first.State.InstanceId, reconnected.State.InstanceId);
+        Assert.Equal(AbyssalParticipantStatus.Active, Assert.Single(reconnected.State.Data.Participants).Status);
+    }
+
+    [PgFact]
     public async Task Concurrent_different_creators_in_one_fleet_reserve_only_one_unentered_deployment()
     {
         await using var rig = await Rig.Create();

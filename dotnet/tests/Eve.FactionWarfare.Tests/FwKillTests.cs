@@ -18,6 +18,21 @@ public sealed class FwKillTests
     }
 
     [PgFact]
+    public async Task A_direct_enlistees_kill_stays_with_its_faction_when_the_corporation_changes_sides()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        var system = FwWarzones.SystemsOf(FwWarzones.AmarrMinmatar)[0];
+        Assert.True(await rig.Service.RecordNpcKillAsync(Character, Corporation, FwFactions.AmarrEmpire, FwFactions.MinmatarRepublic, system, Now));
+        var first = await rig.Service.MilitiaStatsAsync(Now, CancellationToken.None);
+        Assert.Equal(1, first[FwFactions.AmarrEmpire].KillsTotal);
+        Assert.Equal(EnlistOutcome.Accepted, await rig.Service.GmEnlistAsync(FwStore.CorporationKind, Corporation, FwFactions.MinmatarRepublic, Now));
+
+        var later = await rig.Service.MilitiaStatsAsync(Now + 24 * FwRig.Hour, CancellationToken.None);
+        Assert.Equal(1, later[FwFactions.AmarrEmpire].KillsYesterday);
+        Assert.Equal(0, later[FwFactions.MinmatarRepublic].KillsTotal);
+    }
+
+    [PgFact]
     public async Task A_kill_that_is_not_an_enemy_kill_or_outside_a_warzone_is_not_counted()
     {
         await using var rig = await FwRig.CreateAsync();

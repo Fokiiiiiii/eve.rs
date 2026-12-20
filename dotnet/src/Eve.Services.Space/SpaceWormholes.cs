@@ -55,7 +55,7 @@ public sealed partial class SpaceSessions
             if (await _ships.LoadAsync(characterId, CancellationToken.None) is not { } flown || flown.Ship.Id != shipId)
                 return;
             await SyncBuffsAsync(flown.World, shipId, CancellationToken.None);
-            _sim.ShipChanged((ulong)session.SessionId, SimShips.Of(flown, _statics, await SecurityStatusAsync(characterId, CancellationToken.None)));
+            _sim.ShipChanged((ulong)session.SessionId, await PilotShipSpecAsync(flown, CancellationToken.None));
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {

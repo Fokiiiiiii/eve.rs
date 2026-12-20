@@ -13,6 +13,7 @@ public class StructureFuelTests
         {
             StructureServiceIds.CynoJammer => new ServiceFuelRule(StructureServiceIds.CynoJammer, 40, 2880),
             StructureServiceIds.Reprocessing => new ServiceFuelRule(StructureServiceIds.Reprocessing, 10, 720),
+            StructureServiceIds.Market => new ServiceFuelRule(StructureServiceIds.Market, 2, 144),
             _ => null,
         };
 
@@ -64,6 +65,43 @@ public class StructureFuelTests
 
     private static async Task<IReadOnlyDictionary<int, int>> Services(Rig rig, long structureId) =>
         await rig.Commit((c, t) => rig.Store.ServicesAsync(c, t, structureId));
+
+    [Fact]
+    public void Fuel_expiry_is_the_first_unaffordable_cycle_with_staggered_phases_and_carry()
+    {
+        const long first = 1_700_000_000_000;
+        (long Next, double Rate, double Remainder)[] cycles =
+        [
+            (first, 2.5, 0.75),
+            (first + HourMs / 2, 1, 0),
+        ];
+        Assert.Equal(first, StructureFuel.EstimateExpiry(cycles, 2));
+        Assert.Equal(first + HourMs / 2, StructureFuel.EstimateExpiry(cycles, 3));
+        Assert.Equal(first + HourMs, StructureFuel.EstimateExpiry(cycles, 5));
+        Assert.Equal(first + HourMs + HourMs / 2, StructureFuel.EstimateExpiry(cycles, 6));
+        Assert.Null(StructureFuel.EstimateExpiry([], 6));
+    }
+
+    [PgFact]
+    public async Task Fuel_expiry_uses_the_module_schedule_without_counting_its_service_twice()
+    {
+        await using var rig = await Rig.Create();
+        var bay = new FakeBay();
+        var fuel = Fuel(rig, bay);
+        await rig.Working(Structure);
+        var next = rig.Scheduler.Now + HourMs;
+        var types = new Dictionary<long, int> { [Structure] = 35832 };
+        var stock = new Dictionary<long, long> { [Structure] = 3 };
+        var expiries = await rig.Commit(async (connection, transaction) =>
+        {
+            await rig.Store.SetServiceAsync(connection, transaction, Structure, StructureServiceIds.Market,
+                ServiceState.Online, next - HourMs, manageFuelCycle: false);
+            await rig.Store.SetServiceModuleFuelCycleAsync(connection, transaction, Structure,
+                1, 35892, [StructureServiceIds.Market], next - HourMs, next, 0.75);
+            return await fuel.EstimateExpiriesAsync(connection, transaction, types, stock, CancellationToken.None);
+        });
+        Assert.Equal(next + HourMs, expiries[Structure]);
+    }
 
     [PgFact]
     public async Task Onlining_is_refused_without_three_days_of_fuel_and_changes_nothing()

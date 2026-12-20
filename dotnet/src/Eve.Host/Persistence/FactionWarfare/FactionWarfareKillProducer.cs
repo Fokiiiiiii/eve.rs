@@ -39,6 +39,7 @@ internal sealed class FactionWarfareKillProducer(FwStore store, PgCharacterStore
 
         var day = FwRules.DayOf(kill.OccurredAtMs);
         await store.AddPilotDailyAsync(context.Connection, context.Transaction, aggressor.Id, day, 1, 0, cancellationToken);
+        await store.AddFactionDailyAsync(context.Connection, context.Transaction, aggressorFaction, day, 1, 0, cancellationToken);
         var corporationId = finalAttacker.CorporationId > 0 ? finalAttacker.CorporationId : aggressor.CorporationId;
         if (corporationId > 0)
             await store.AddCorporationDailyAsync(context.Connection, context.Transaction, corporationId, day, 1, 0, cancellationToken);
@@ -48,6 +49,8 @@ internal sealed class FactionWarfareKillProducer(FwStore store, PgCharacterStore
     {
         if (character.DirectFactionId is > 0)
             return character.DirectFactionId.Value;
+        if (FwFactions.FactionOfMilitiaCorporation(character.CorporationId) is > 0 and var militia)
+            return militia;
         if (character.CorporationId <= 0)
             return 0;
         var corporationFaction = await store.FactionAtAsync(context.Connection, context.Transaction, FwStore.CorporationKind,

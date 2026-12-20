@@ -161,6 +161,32 @@ public sealed class LocalChatGatewayTests
         Assert.False(subscriber.Frames.Reader.TryRead(out _));
     }
 
+    [Fact]
+    public async Task Closing_a_session_sends_only_a_leave_and_excludes_it_from_roster_reads()
+    {
+        var sessions = new ConnectedSessions();
+        var notices = new NoticeHub();
+        var observer = Session(1001, 2001, 30_000_001, 0);
+        var leaving = Session(1002, 2002, 30_000_001, 0);
+        var subscriber = notices.Subscribe(9001);
+        subscriber.Character = 1001;
+        var gateway = new LocalChatGateway(sessions, notices).Handlers();
+        sessions.Add(observer);
+        sessions.Add(leaving);
+        leaving.Closed += () => sessions.Remove(leaving);
+        while (subscriber.Frames.Reader.TryRead(out _)) { }
+
+        leaving.Close();
+
+        Assert.True(subscriber.Frames.Reader.TryRead(out var frame));
+        var leave = await ReadNoticeAsync(new MemoryStream(frame));
+        Assert.Equal(Prefix + "LeaveNotice", leave.Type);
+        Assert.Equal(1002, IdentifierValue(ProtoReader.Fields(leave.Payload).Single(field => field.Number == 1).Bytes));
+        Assert.False(subscriber.Frames.Reader.TryRead(out _));
+        var result = await gateway[MembersRequest](Request(MembersRequest, 1001), CancellationToken.None);
+        Assert.Equal(new long[] { 1001 }, MemberIds(result.Payload));
+    }
+
     [Theory]
     [InlineData(31_000_123L)]
     [InlineData(30_100_000L)]
@@ -185,21 +211,22 @@ public sealed class LocalChatGatewayTests
         await gateway[BroadcastRequest](Request(BroadcastRequest, 1001, body.ToArray()), CancellationToken.None);
         var afterSpeak = await gateway[MembersRequest](Request(MembersRequest, 1002), CancellationToken.None);
         Assert.Equal(new long[] { 1001 }, MemberIds(afterSpeak.Payload));
+        Assert.Equal(Prefix + "JoinNotice",
+            (await ReadNoticeAsync(new MemoryStream(await subscriber.Frames.Reader.ReadAsync()))).Type);
         Assert.Equal("eve_public.chat.local.api.MessageBroadcastNotice",
             (await ReadNoticeAsync(new MemoryStream(await subscriber.Frames.Reader.ReadAsync()))).Type);
 
         first.Change(("solarsystemid2", new PyLong(31_000_124)));
         var leave = await ReadNoticeAsync(new MemoryStream(await subscriber.Frames.Reader.ReadAsync()));
-        var membership = await ReadNoticeAsync(new MemoryStream(await subscriber.Frames.Reader.ReadAsync()));
         Assert.Equal("eve_public.chat.local.api.LeaveNotice", leave.Type);
         Assert.Equal(1001, IdentifierValue(ProtoReader.Fields(leave.Payload).Single(field => field.Number == 1).Bytes));
-        Assert.Equal("eve_public.chat.local.api.MembershipListNotice", membership.Type);
+        Assert.False(subscriber.Frames.Reader.TryRead(out _));
         var afterLeave = await gateway[MembersRequest](Request(MembersRequest, 1002), CancellationToken.None);
         Assert.Empty(MemberIds(afterLeave.Payload));
     }
 
     [Fact]
-    public async Task Wormhole_first_message_sends_membership_only_to_the_speaker_without_join_notice()
+    public async Task First_delayed_message_announces_the_speakers_organizations_before_the_body()
     {
         const long systemId = 31_000_123;
         var sessions = new ConnectedSessions();
@@ -209,7 +236,9 @@ public sealed class LocalChatGatewayTests
         var secondNotices = notices.Subscribe(9002);
         secondNotices.Character = 1002;
         var gateway = new LocalChatGateway(sessions, notices).Handlers();
-        sessions.Add(Session(1001, 0, systemId, 0));
+        var speaker = Session(1001, 2001, systemId, 0);
+        speaker.Set("allianceid", new PyLong(3001));
+        sessions.Add(speaker);
         sessions.Add(Session(1002, 0, systemId, 0));
         var body = new ProtoWriter();
         body.String(1, "hello from the hole");
@@ -221,9 +250,81 @@ public sealed class LocalChatGatewayTests
         Assert.Equal("eve_public.chat.local.api.MembershipListNotice", firstMembership.Type);
         Assert.Equal(new long[] { 1001 }, MemberIds(firstMembership.Payload));
         var firstMessage = await ReadNoticeAsync(new MemoryStream(await firstNotices.Frames.Reader.ReadAsync()));
+        var joined = await ReadNoticeAsync(new MemoryStream(await secondNotices.Frames.Reader.ReadAsync()));
+        Assert.Equal(Prefix + "JoinNotice", joined.Type);
+        var member = ProtoReader.Fields(ProtoReader.Fields(joined.Payload).Single(field => field.Number == 1).Bytes);
+        Assert.Equal(2001, IdentifierValue(member.Single(field => field.Number == 2).Bytes));
+        Assert.Equal(3001, IdentifierValue(member.Single(field => field.Number == 4).Bytes));
         var secondMessage = await ReadNoticeAsync(new MemoryStream(await secondNotices.Frames.Reader.ReadAsync()));
         Assert.Equal("eve_public.chat.local.api.MessageBroadcastNotice", firstMessage.Type);
         Assert.Equal("eve_public.chat.local.api.MessageBroadcastNotice", secondMessage.Type);
+    }
+
+    [Fact]
+    public async Task Triglavian_local_uses_the_sde_faction_for_visibility_and_the_xmpp_room()
+    {
+        const long systemId = 30_000_123;
+        using var system = System.Text.Json.JsonDocument.Parse("""{"factionID":500026}""");
+        using var otherSystem = System.Text.Json.JsonDocument.Parse("""{"factionID":500001}""");
+        var rooms = LocalChatRooms.FromSde([new(systemId, system.RootElement), new(systemId + 1, otherSystem.RootElement)]);
+        var sessions = new ConnectedSessions();
+        var first = Session(1001, 2001, systemId, 0);
+        sessions.Add(first);
+        sessions.Add(Session(1002, 2002, systemId, 0));
+        var gateway = new LocalChatGateway(sessions, new NoticeHub(), rooms: rooms).Handlers();
+        var memberRequest = Request(MembersRequest, 1002);
+        Assert.Empty(MemberIds((await gateway[MembersRequest](memberRequest, CancellationToken.None)).Payload));
+        var hub = new Eve.Host.Xmpp.XmppChatHub(sessions, new("chat.example", "127.0.0.1"), motdStore: null, localChatRooms: rooms);
+        Assert.Contains("triglavian_30000123", hub.StaticAccessChannels(first));
+
+        first.Set("solarsystemid2", new PyLong(systemId + 1));
+        Assert.Contains("local_30000124", hub.StaticAccessChannels(first));
+    }
+
+    [Fact]
+    public async Task Delayed_roster_expires_for_a_late_observer_after_the_latest_message()
+    {
+        const long systemId = 31_000_123;
+        const long start = 1_000_000;
+        var now = start;
+        var delays = System.Threading.Channels.Channel.CreateUnbounded<(TimeSpan Duration, TaskCompletionSource Ready)>();
+        using var timers = new Eve.Scheduler.LocalTimers(delay: (duration, token) =>
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            delays.Writer.TryWrite((duration, ready));
+            return ready.Task.WaitAsync(token);
+        });
+        var sessions = new ConnectedSessions();
+        var notices = new NoticeHub();
+        var gateway = new LocalChatGateway(sessions, notices, () => Interlocked.Read(ref now), localTimers: timers).Handlers();
+        sessions.Add(Session(1001, 2001, systemId, 0));
+        var body = new ProtoWriter();
+        body.String(1, "delayed local");
+        var request = Request(BroadcastRequest, 1001, body.ToArray());
+        Assert.Equal(200U, (await gateway[BroadcastRequest](request, CancellationToken.None)).StatusCode);
+        var initialDelay = await delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(TimeSpan.FromMinutes(15), initialDelay.Duration);
+
+        Interlocked.Exchange(ref now, start + 60_000);
+        Assert.Equal(200U, (await gateway[BroadcastRequest](request, CancellationToken.None)).StatusCode);
+        sessions.Add(Session(1002, 2002, systemId, 0));
+        var observer = notices.Subscribe(9001);
+        observer.Character = 1002;
+        var members = Request(MembersRequest, 1002);
+        Assert.Equal(new long[] { 1001 }, MemberIds((await gateway[MembersRequest](members, CancellationToken.None)).Payload));
+
+        Interlocked.Exchange(ref now, start + 900_000);
+        initialDelay.Ready.SetResult();
+        var extension = await delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(TimeSpan.FromMinutes(1), extension.Duration);
+        Assert.False(observer.Frames.Reader.TryRead(out _));
+        Interlocked.Exchange(ref now, start + 960_000);
+        extension.Ready.SetResult();
+
+        var frame = await observer.Frames.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        var leave = await ReadNoticeAsync(new MemoryStream(frame));
+        Assert.Equal(Prefix + "LeaveNotice", leave.Type);
+        Assert.Empty(MemberIds((await gateway[MembersRequest](members, CancellationToken.None)).Payload));
     }
 
     [Fact]
@@ -512,12 +613,11 @@ public sealed class LocalChatGatewayTests
 
             sessions.Remove(second);
             var leave = await ReadNoticeAsync(firstStream.Output);
-            var updatedMembers = await ReadNoticeAsync(firstStream.Output);
             Assert.Equal("eve_public.chat.local.api.LeaveNotice", leave.Type);
             Assert.Equal(new[] { 1, 2 }, ProtoReader.Fields(leave.Payload).Select(field => field.Number));
             Assert.Equal(secondCharacterId, IdentifierValue(
                 ProtoReader.Fields(leave.Payload).Single(field => field.Number == 1).Bytes));
-            Assert.Equal("eve_public.chat.local.api.MembershipListNotice", updatedMembers.Type);
+            var updatedMembers = await SendGatewayRequest(http, server.Port, token, MembersRequest, [], firstCharacterId);
             Assert.Equal(new long[] { firstCharacterId }, MemberIds(updatedMembers.Payload));
         }
         finally

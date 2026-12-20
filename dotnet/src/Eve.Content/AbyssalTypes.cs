@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Eve.Content;
 
 public enum AbyssalGameMode
@@ -214,6 +216,8 @@ public sealed record AbyssalParticipantData(
 
     public int? DeathSettlementWreckTypeId { get; init; }
     public long? DeathSettlementLossFiletime { get; init; }
+
+    public JsonElement? DeathSettlementCombatLoss { get; init; }
 }
 
 public sealed record AbyssalRoomState(
@@ -263,6 +267,8 @@ public sealed record AbyssalRunData(
     /// <summary>Saved private-scene origin; null retains the legacy SDE-centered coordinate frame.</summary>
     public AbyssalPosition? PrivateSceneOrigin { get; init; }
 
+    public bool RecoveringFinalGateReturn { get; init; }
+
     /// <summary>Set after all participant settlements, scene removals and private item cleanup have completed.</summary>
     public long? TerminalCleanupCompletedAtMs { get; init; }
 }
@@ -284,7 +290,10 @@ public sealed record AbyssalRoomGateActivationRequest(long InstanceId, int Locat
 public sealed record AbyssalEndGateActivationRequest(long InstanceId, int LocationId, long GateMarkerId, long ActivatingCharacterId);
 
 public sealed record AbyssalParticipantDestroyedRequest(long InstanceId, long CharacterId, long ShipId, string Reason,
-    int? WreckTypeId = null, long? OccurredAtFiletime = null);
+    int? WreckTypeId = null, long? OccurredAtFiletime = null)
+{
+    public JsonElement? CombatLoss { get; init; }
+}
 
 public sealed record AbyssalParticipantDeathSettlementRequestedEvent(
     long InstanceId,

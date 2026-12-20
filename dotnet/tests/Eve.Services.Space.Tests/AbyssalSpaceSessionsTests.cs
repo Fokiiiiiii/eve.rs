@@ -900,16 +900,12 @@ public sealed class AbyssalSpaceSessionsTests
     }
 
     [PgFact]
-    public async Task A_pilot_that_dies_in_an_abyssal_pocket_gives_up_its_battery_grant()
+    public async Task Delayed_abyssal_death_settlement_moves_the_live_client_to_its_clone_and_releases_battery_control()
     {
         var (rig, character, session) = await InSpaceAsync();
         await using var _ = rig;
         var contentId = Guid.NewGuid().ToString();
-        var origin = SimSceneKey.SolarSystem(checked((int)session.GetInt("solarsystemid2")!.Value));
-        var room = new SimSceneKey(origin.LocationId, 89, 1);
-        Assert.Null(await rig.Space.EnsureAbyssalSceneAsync(SceneSpec(room)));
-        Assert.Null(await rig.Space.MoveAbyssalParticipantAsync(contentId, new SimMoveAbyssalParticipant(
-            903, character.ShipId, origin, room, [100.0, 200.0, 300.0], [0.0, 0.0, 1.0])));
+        var prepared = await PrepareAlreadySettledCloneAsync(rig, character, session, 89, contentId, disconnect: false);
         var released = RecordBatteryReleases(rig);
 
         var destroyed = new TaskCompletionSource<AbyssalParticipantDestroyedNotice>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -920,8 +916,18 @@ public sealed class AbyssalSpaceSessionsTests
         };
         rig.Sim.Say(new SimDestroyed((ulong)session.SessionId, character.ShipId, 0, [100.0, 200.0, 300.0], [0.0, 0.0, 1.0], 47.0, 0));
         await destroyed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await UntilBatteryReleasedAsync(released);
+        var pending = (System.Collections.Concurrent.ConcurrentDictionary<long, byte>)typeof(SpaceSessions)
+            .GetField("_dying", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(rig.Space)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (pending.ContainsKey(character.ShipId))
+            await Task.Delay(10, timeout.Token);
 
+        var result = await rig.Space.ResumeAbyssalParticipantSettlementAsync(
+            prepared.Request, prepared.Character, prepared.ActiveShip, prepared.ShipDeath);
+        Assert.True(result.Succeeded, result.Error);
+        Assert.True(result.SessionUpdated);
+        Assert.Equal(prepared.CloneStation.Id, session.GetInt("stationid"));
+        Assert.Equal(prepared.ActiveShip.Id, session.GetInt("shipid"));
         Assert.Equal([character.CharacterId], released);
     }
 

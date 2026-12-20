@@ -14,18 +14,23 @@ public sealed class StructureRulesSource : IStructureRulesSource
 {
     private const int RigSizeAttribute = 1547;
     private const int AutoMoonMinerTypeId = 81826;
+    private const int FortizarTypeId = 35833;
+    private const int FactionMetaGroupId = 4;
     private const long PochvenRegionId = 10000070;
     private const int FirstWormholeSystemId = 31000000;
     private const int WormholeSystemIdLimit = 32000000;
 
     private readonly IReadOnlySet<int> _types;
     private readonly IReadOnlyDictionary<int, double> _rigSizes;
+    private readonly IReadOnlySet<int> _factionFortizars;
     private readonly IReadOnlyDictionary<int, (double Security, int RegionId, int[] DisallowedAnchorCategories, int[] DisallowedAnchorGroups)> _systems;
 
-    private StructureRulesSource(IReadOnlySet<int> types, IReadOnlyDictionary<int, double> rigSizes, IReadOnlyDictionary<int, (double Security, int RegionId, int[] DisallowedAnchorCategories, int[] DisallowedAnchorGroups)> systems)
+    private StructureRulesSource(IReadOnlySet<int> types, IReadOnlyDictionary<int, double> rigSizes, IReadOnlySet<int> factionFortizars,
+        IReadOnlyDictionary<int, (double Security, int RegionId, int[] DisallowedAnchorCategories, int[] DisallowedAnchorGroups)> systems)
     {
         _types = types;
         _rigSizes = rigSizes;
+        _factionFortizars = factionFortizars;
         _systems = systems;
     }
 
@@ -52,7 +57,11 @@ public sealed class StructureRulesSource : IStructureRulesSource
                 ReadAnchorIds(row.Doc, "disallowedAnchorCategories"),
                 ReadAnchorIds(row.Doc, "disallowedAnchorGroups"));
         }
-        return new StructureRulesSource(types, rigSizes, systems);
+        var variants = await sde.ReadByFieldAsync("types", "variationParentTypeID", [FortizarTypeId], cancellationToken);
+        var factionFortizars = variants
+            .Where(row => row.Doc.TryGetProperty("metaGroupID", out var metaGroup) && metaGroup.GetInt32() == FactionMetaGroupId)
+            .Select(row => (int)row.Key).ToHashSet();
+        return new StructureRulesSource(types, rigSizes, factionFortizars, systems);
     }
 
     /// <summary>Whether the type is an Upwell structure that can be anchored (it has a size: the Flex structures are not in this package).</summary>
@@ -88,7 +97,7 @@ public sealed class StructureRulesSource : IStructureRulesSource
         if (InsurgencyWarzones.All.Any(warzone => warzone.FobTypeId == typeId))
             return StructureRules.Of(StructureSize.Fob, band, canBeAbandoned: false);
         long? unanchoringMs = typeId == AutoMoonMinerTypeId ? StructureTimes.MetenoxUnanchoringMs : null;
-        return StructureRules.Of(size, band, unanchoringMs: unanchoringMs);
+        return StructureRules.Of(size, band, canBeAbandoned: !_factionFortizars.Contains(typeId), unanchoringMs: unanchoringMs);
     }
 
     private static int[] ReadAnchorIds(System.Text.Json.JsonElement system, string property) =>

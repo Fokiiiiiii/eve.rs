@@ -146,8 +146,13 @@ public sealed record StructureRules(StructureSize Size, SecurityBand Band, bool 
     public bool CanArmorReinforce(int upkeep) =>
         upkeep != UpkeepState.Abandoned && Size != StructureSize.Flex && !(Size != StructureSize.Medium && upkeep == UpkeepState.LowPower);
 
-    /// <summary>Whether a structure that loses its armor goes into hull reinforcement. Large, X-Large and Flex in full power only; never a Medium or an abandoned one.</summary>
-    public bool CanHullReinforce(int upkeep) => upkeep == UpkeepState.FullPower && Size is not (StructureSize.Medium or StructureSize.Fob);
+    /// <summary>Large hulls reinforce in either power state. Flex hulls reinforce only in Full Power.</summary>
+    public bool CanHullReinforce(int upkeep) => Size switch
+    {
+        StructureSize.Large or StructureSize.ExtraLarge => upkeep is UpkeepState.FullPower or UpkeepState.LowPower,
+        StructureSize.Flex => upkeep == UpkeepState.FullPower,
+        _ => false,
+    };
 }
 
 /// <summary>The structure as the state machine sees it: the columns of the <c>structures</c> table that belong to the timeline, plus the number of online services.</summary>

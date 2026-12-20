@@ -388,14 +388,15 @@ public sealed class SpaceBridges(
         }
     }
 
-    public void ReplayFleetBridges(ClientSession session, long fleetId)
+    public void ReplayFleetBridges(ClientSession session, long fleetId, IReadOnlyList<FleetMemberSnapshot> members)
     {
+        var memberIds = members.Select(member => member.CharacterId).ToHashSet();
         lock (_bridgeNotifications)
         {
             var now = nowUnixMs();
             foreach (var bridge in _bridges.Values)
             {
-                if (bridge.FleetId == fleetId && bridge.ExpiresAtMs > now)
+                if (bridge.FleetId == fleetId && bridge.ExpiresAtMs > now && memberIds.Contains(bridge.BridgerCharacterId))
                     SendBridge(session, bridge, true);
             }
         }

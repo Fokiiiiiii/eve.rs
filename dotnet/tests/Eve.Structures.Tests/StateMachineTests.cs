@@ -119,6 +119,26 @@ public class StateMachineTests
         Assert.Equal("STRUCTURE_GONE", StructureStateMachine.Apply(t.Next, Medium, new TimerDue(), T0 + Day).Refusal);
     }
 
+    [Fact]
+    public void A_repair_pause_is_cleared_at_the_last_hit_resume_deadline()
+    {
+        var hit = new Damaged(StructureLayer.Shield, false, true);
+        var paused = Do(Working(), Medium, hit, T0);
+        Assert.Equal(T0 + RepairResumeMs, StructureStateMachine.NextDue(paused, Medium));
+
+        var lastHit = T0 + 4000;
+        paused = Do(paused, Medium, hit, lastHit);
+        var resume = lastHit + RepairResumeMs;
+        Assert.Equal(resume, StructureStateMachine.NextDue(paused, Medium));
+        Assert.False(StructureStateMachine.Apply(paused, Medium, new TimerDue(), resume - 1).Changed);
+
+        var resumed = StructureStateMachine.Apply(paused, Medium, new TimerDue(), resume);
+        Assert.True(resumed.Changed);
+        Assert.False(resumed.Repaired);
+        Assert.Equal(0, resumed.Next.TimerPausedMs);
+        Assert.Equal(paused.StateEndsMs, StructureStateMachine.NextDue(resumed.Next, Medium));
+    }
+
     [Theory]
     [InlineData(StructureSize.Medium, SecurityBand.Wormhole, 216_000)]
     [InlineData(StructureSize.Medium, SecurityBand.NullSec, 302_400)]
@@ -145,12 +165,14 @@ public class StateMachineTests
     }
 
     [Fact]
-    public void The_exit_never_rolls_into_the_next_day_and_a_chosen_weekday_is_honoured()
+    public void The_exit_uses_the_next_configured_time_before_applying_jitter()
     {
-        // 23:00 with 3 hours of jitter: the latest exit is the last millisecond of the day
-        var exit = StructureStateMachine.ExitTime(T0, StructureTimes.NoReinforceWeekday, 23, 3 * Hour, 0.999999);
-        Assert.Equal(Math.DivRem(T0, Day, out _), Math.DivRem(exit, Day, out _));
-        Assert.True(exit < (Math.DivRem(T0, Day, out _) + 1) * Day);
+        Assert.Equal(T0 + Day + 15 * Hour,
+            StructureStateMachine.ExitTime(T0 + 19 * Hour, NoReinforceWeekday, 18, 3 * Hour, 0));
+        Assert.Equal(T0 + Day + 18 * Hour,
+            StructureStateMachine.ExitTime(T0 + 18 * Hour, NoReinforceWeekday, 18, 3 * Hour, 0.5));
+        Assert.Equal(T0 + Day + 2 * Hour,
+            StructureStateMachine.ExitTime(T0, NoReinforceWeekday, 23, 3 * Hour, 0.999999));
 
         for (var weekday = 0; weekday < 7; weekday++)
         {
@@ -258,7 +280,7 @@ public class StateMachineTests
     }
 
     [Fact]
-    public void A_flex_structure_skips_armor_reinforcement_and_waits_an_hour_for_the_hull()
+    public void A_flex_structure_skips_armor_reinforcement_and_uses_an_hour_as_its_hull_base()
     {
         var flex = StructureRules.Of(StructureSize.Flex, SecurityBand.NullSec);
         var working = Working() with { ReinforceWeekday = NoReinforceWeekday, ReinforceHour = 1 };
@@ -266,18 +288,21 @@ public class StateMachineTests
         Assert.Equal(StructureState.ArmorVulnerable, s.State);
         s = Do(s, flex, new Damaged(StructureLayer.Armor, true, false), T0 + 1000, 0);
         Assert.Equal(StructureState.HullReinforce, s.State);
-        Assert.Equal(T0 + 1000 + Hour, s.StateEndsMs);
+        Assert.Equal(T0 + Day + Hour / 2, s.StateEndsMs);
     }
 
-    [Fact]
-    public void Low_power_skips_the_reinforcements_of_large_structures_but_not_of_medium_ones()
+    [Theory]
+    [InlineData(StructureSize.Large)]
+    [InlineData(StructureSize.ExtraLarge)]
+    public void Low_power_large_structures_skip_armor_reinforcement_but_reinforce_at_hull(StructureSize size)
     {
         var low = Working() with { Upkeep = UpkeepState.LowPower, OnlineServices = 0, LowPowerSinceMs = T0 };
 
-        var large = Do(low, Large, new Damaged(StructureLayer.Shield, true, false), T0 + 1000);
+        var rules = StructureRules.Of(size, SecurityBand.NullSec);
+        var large = Do(low, rules, new Damaged(StructureLayer.Shield, true, false), T0 + 1000);
         Assert.Equal(StructureState.ArmorVulnerable, large.State);
-        var hull = Do(large, Large, new Damaged(StructureLayer.Armor, true, false), T0 + 2000);
-        Assert.Equal(StructureState.HullVulnerable, hull.State); // the hull falls vulnerable together with the armor
+        var hull = Do(large, rules, new Damaged(StructureLayer.Armor, true, false), T0 + 2000);
+        Assert.Equal(StructureState.HullReinforce, hull.State);
 
         var medium = Do(low, Medium, new Damaged(StructureLayer.Shield, true, false), T0 + 1000);
         Assert.Equal(StructureState.ArmorReinforce, medium.State);
@@ -469,9 +494,9 @@ public class StateMachineTests
 
         var earliest = StructureStateMachine.Apply(s, Fob, new Damaged(StructureLayer.Shield, true, false), T0 + 2 * Hour, roll: 0).Next;
         Assert.Equal(StructureState.ArmorReinforce, earliest.State);
-        Assert.Equal(T0 + 2 * Hour + Day, earliest.StateEndsMs);
+        Assert.Equal(T0 + 2 * Day - Hour, earliest.StateEndsMs);
         var latest = StructureStateMachine.Apply(s, Fob, new Damaged(StructureLayer.Shield, true, false), T0 + 2 * Hour, roll: 0.999999).Next;
-        Assert.InRange(latest.StateEndsMs, T0 + 2 * Hour + Day, T0 + 2 * Hour + Day + 3 * Hour);
+        Assert.Equal(T0 + 2 * Day + 5 * Hour, latest.StateEndsMs);
 
         var armored = Do(earliest, Fob, new TimerDue(), earliest.StateEndsMs);
         Assert.Equal(StructureState.ArmorVulnerable, armored.State);

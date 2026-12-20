@@ -258,6 +258,17 @@ public sealed class WarsInfoMgrServiceTests
         Assert.Equal(new Eve.Marshal.PyLong(Eve.Services.Py.FileTimeFromUnixMs(rig.Now)), fields["sentDate"]);
         Assert.Equal(new Eve.Marshal.PyInt(1), await restartedRpc.IsCorpInvitesBlockedPlayer(
             Call("IsCorpInvitesBlockedPlayer", blocked)));
+
+        var expiry = rig.Now + (long)TimeSpan.FromDays(7).TotalMilliseconds;
+        var persistedInvite = (await relations.GetAsync("war.mutual_invite", 1001, 2001))!;
+        Assert.Equal(expiry, persistedInvite.UntilMs);
+        await rig.SetAsync("war.mutual_invite", 1001, 2001,
+            new { sentDate = Eve.Services.Py.FileTimeFromUnixMs(rig.Now).ToString(System.Globalization.CultureInfo.InvariantCulture) });
+        var expired = new MutualWarInviteRuntimeState(rig.Source, relations, null, () => expiry,
+            (_, _, _) => Task.FromResult(true));
+        Assert.Empty(await expired.ReadPendingInvitesAsync(2001, default));
+        await expired.RespondToInviteByPlayerAsync(Call("RespondToInviteByPlayer", recipient), 1001, 2001, true, default);
+        Assert.Null(await relations.GetAsync("war", 1001, 2001));
     }
 
     private static Eve.Services.ServiceCall Call(string method, params Eve.Marshal.PyValue[] args) =>

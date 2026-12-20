@@ -14,8 +14,8 @@ public sealed class NpcFactionStanding(RelationStore relations, Func<long> nowMs
     private readonly Dictionary<(long Character, int Faction, int System), long> _lastApplied = [];
     private readonly object _gate = new();
 
-    /// <summary>Applies the loss for one kill. Answers the new standing, or null when nothing changed (no faction, debounced, or at the floor).</summary>
-    public async Task<double?> ApplyAsync(long characterId, int factionId, int systemId, CancellationToken cancellationToken = default, long npcCorporationId = 0, int npcTypeId = 0)
+    /// <summary>Applies the loss for one kill and returns the committed change, or null if no loss was applied.</summary>
+    public async Task<RelationChange?> ApplyAsync(long characterId, int factionId, int systemId, CancellationToken cancellationToken = default, long npcCorporationId = 0, int npcTypeId = 0)
     {
         if (characterId <= 0 || factionId <= 0)
             return null;
@@ -33,12 +33,12 @@ public sealed class NpcFactionStanding(RelationStore relations, Func<long> nowMs
         var change = await relations.TransformAsync(RelationKinds.Standing.Name, factionId, characterId,
             standing => UndockContraband.StandingAfter(standing, LossPerKillRaw), reason,
             cancellationToken: cancellationToken);
-        if (change?.NewValue is not { } next)
+        if (change?.NewValue is null)
             return null;
         lock (_gate)
         {
             _lastApplied[key] = now;
         }
-        return next;
+        return change;
     }
 }

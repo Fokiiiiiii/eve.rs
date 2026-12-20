@@ -8,24 +8,33 @@ namespace Eve.Host.Tests;
 
 public sealed class XmppPrivateConversationTests
 {
-    [Fact]
-    public void Private_invites_are_rejected_when_the_target_blocks_the_inviter()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Private_invite_failures_clear_the_pending_invite(bool recipientOnline)
     {
         var sessions = new ConnectedSessions();
         sessions.Add(Character(42, "first-token"));
-        sessions.Add(Character(77, "second-token"));
+        if (recipientOnline)
+            sessions.Add(Character(77, "second-token"));
         var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"),
             (characterId, _) => ValueTask.FromResult<IReadOnlyList<long>>(characterId == 77 ? [42] : []));
         var firstOutput = new List<string>();
         var secondOutput = new List<string>();
         var first = Connect(hub, 42, "first-token", firstOutput);
-        _ = Connect(hub, 77, "second-token", secondOutput);
+        if (recipientOnline)
+            _ = Connect(hub, 77, "second-token", secondOutput);
 
         first.OnStanza(Parse("<presence to='private_42_77@conference.chat.example/Alpha'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
         first.OnStanza(Parse("<message to='private_42_77@conference.chat.example'><x xmlns='http://jabber.org/protocol/muc#user'><invite to='77@chat.example'/></x></message>"));
 
         Assert.Contains(firstOutput, item => item.Contains("not-allowed", StringComparison.Ordinal));
         Assert.DoesNotContain(secondOutput, item => item.Contains("<invite", StringComparison.Ordinal));
+        var declined = Parse(Assert.Single(firstOutput, item => item.Contains("<decline", StringComparison.Ordinal)));
+        Assert.Equal("private_42_77@conference.chat.example", declined.Attribute("from"));
+        var decline = Assert.IsType<XmppElement>(declined.Child("x")?.Child("decline"));
+        Assert.Equal("77@chat.example", decline.Attribute("from"));
+        Assert.Equal("blocked", decline.Child("reason")?.Text);
     }
 
     [Fact]

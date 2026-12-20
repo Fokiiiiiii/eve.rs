@@ -1,7 +1,9 @@
 using Eve.Characters;
 using Eve.Corporations;
+using Eve.Events;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Relations;
 
 namespace Eve.Services.Corporations;
 
@@ -97,7 +99,7 @@ public sealed partial class StandingMgrService
                 WITH direct AS (
                     SELECT subject AS from_id, floor(value * 1000 + 0.5) / 1000 AS standing
                     FROM {relations}.relations
-                    WHERE kind = 'standing' AND object = $1
+                    WHERE kind = 'standing' AND object = $1 AND ($2 = 0 OR subject = $2)
                 ),
                 member_average AS (
                     SELECT standing.subject AS from_id,
@@ -106,6 +108,7 @@ public sealed partial class StandingMgrService
                     JOIN {relations}.relations standing
                       ON standing.kind = 'standing' AND standing.object = member.subject
                     WHERE member.kind = 'affiliation.corporation' AND member.object = $1
+                      AND ($2 = 0 OR standing.subject = $2)
                     GROUP BY standing.subject
                 )
                 SELECT from_id, standing FROM direct
@@ -177,9 +180,34 @@ public sealed partial class StandingMgrService
     public async ValueTask<PyValue> GetCorpStandings(ServiceCall call)
     {
         var corporationId = call.Session.GetInt("corporationID") ?? call.Session.GetInt("corpid") ?? 0;
-        var rows = await _reads.RowsAsync(CorporationQuery, [corporationId], call.Cancellation);
+        var rows = await _reads.RowsAsync(CorporationQuery, [corporationId, 0L], call.Cancellation);
         return Rowset(rows);
     }
+
+    public void RegisterCorporationStandingNotifications(EventBus events, RelationStore relations, CharacterSessions sessions) =>
+        events.Subscribe("standing.corporation-notify", ["relation.standing.changed", "relation.standing.ended"],
+            async (context, cancellationToken) =>
+            {
+                var change = context.Event.Payload<RelationChange>()!;
+                if (change.OldValue == change.NewValue) return;
+
+                var membership = await relations.FromAsync(RelationKinds.CorporationMember.Name, change.Object,
+                    context.Connection, context.Transaction, cancellationToken);
+                if (membership.FirstOrDefault()?.Object is not { } corporationId ||
+                    sessions.OfCorporation(corporationId).Count == 0 ||
+                    await _corporations.GetAsync(corporationId, cancellationToken) is not { IsNpc: false })
+                    return;
+
+                var rows = await _reads.RowsAsync(CorporationQuery, [corporationId, change.Subject], cancellationToken);
+                var standing = rows.Count == 0 ? 0d : Convert.ToDouble(rows.Rows[0][1]);
+                context.AfterCommit(_ =>
+                {
+                    foreach (var session in sessions.OfCorporation(corporationId))
+                        session.SendNotification("OnStandingSet", "clientID",
+                            new PyInt(change.Subject), new PyLong(corporationId), new PyReal(standing));
+                    return Task.CompletedTask;
+                });
+            });
 
     [Method("GetStandingTransactions")]
     public async ValueTask<PyValue> GetStandingTransactions(ServiceCall call)
@@ -260,40 +288,68 @@ public sealed partial class StandingMgrService
         out PyValue transaction)
     {
         transaction = PyNone.Instance;
-        try
+        var oldNumber = oldValue is null ? 0d : Convert.ToDouble(oldValue);
+        var newNumber = newValue is null ? 0d : Convert.ToDouble(newValue);
+        if (oldNumber == newNumber) return false;
+
+        var eventDateTime = Py.FileTimeFromUnixMs(atMs);
+        // The history client multiplies this value by ten to reconstruct the standing delta.
+        var modification = (newNumber - oldNumber) / 10d;
+        int eventTypeId;
+        string message;
+        long? first;
+        long? second = null;
+        long? third = null;
+        const string legacySlashReason = "GM /setstanding ";
+        if (reason.StartsWith(legacySlashReason, StringComparison.Ordinal) &&
+            double.TryParse(reason.AsSpan(legacySlashReason.Length), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var legacyValue) && legacyValue == newNumber)
         {
-            using var document = System.Text.Json.JsonDocument.Parse(reason);
-            var root = document.RootElement;
-            if (!root.TryGetProperty("eventTypeID", out var eventTypeValue) ||
-                !eventTypeValue.TryGetInt32(out var eventTypeId) ||
-                eventTypeId <= 0)
+            eventTypeId = newNumber == 0 ? 25 : 84;
+            message = reason;
+            first = fromId;
+        }
+        else
+        {
+            try
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(reason);
+                var root = document.RootElement;
+                if (root.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                    !root.TryGetProperty("eventTypeID", out var eventTypeValue) ||
+                    eventTypeValue.ValueKind != System.Text.Json.JsonValueKind.Number ||
+                    !eventTypeValue.TryGetInt32(out eventTypeId) ||
+                    eventTypeId <= 0)
+                {
+                    return false;
+                }
+                eventDateTime = JsonLong(root, "eventDateTime") ?? eventDateTime;
+                message = root.TryGetProperty("msg", out var msg) && msg.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? msg.GetString() ?? ""
+                    : "";
+                first = JsonLong(root, "int_1");
+                second = JsonLong(root, "int_2");
+                third = JsonLong(root, "int_3");
+                // Older confiscations stored the system in int_1 and a type ID in int_2.
+                if (eventTypeId == 126 && first is >= 30_000_000 and < 32_000_000)
+                    (first, second) = (fromId, first);
+            }
+            catch (System.Text.Json.JsonException)
             {
                 return false;
             }
-            var oldNumber = oldValue is null ? 0d : Convert.ToDouble(oldValue);
-            var newNumber = newValue is null ? 0d : Convert.ToDouble(newValue);
-            // The history client multiplies this value by ten to reconstruct the standing delta.
-            var modification = (newNumber - oldNumber) / 10d;
-            var eventDateTime = JsonLong(root, "eventDateTime") ?? Py.FileTimeFromUnixMs(atMs);
-            var message = root.TryGetProperty("msg", out var msg) && msg.ValueKind == System.Text.Json.JsonValueKind.String
-                ? msg.GetString() ?? ""
-                : "";
-            transaction = Py.KeyVal(
-                ("eventTypeID", new PyInt(eventTypeId)),
-                ("eventDateTime", new PyLong(eventDateTime)),
-                ("modification", Py.Number(modification)),
-                ("fromID", new PyInt(fromId)),
-                ("toID", new PyInt(toId)),
-                ("msg", new PyWString(message)),
-                ("int_1", JsonLong(root, "int_1") is { } first ? new PyInt(first) : PyNone.Instance),
-                ("int_2", JsonLong(root, "int_2") is { } second ? new PyInt(second) : PyNone.Instance),
-                ("int_3", JsonLong(root, "int_3") is { } third ? new PyInt(third) : PyNone.Instance));
-            return true;
         }
-        catch (System.Text.Json.JsonException)
-        {
-            return false;
-        }
+        transaction = Py.KeyVal(
+            ("eventTypeID", new PyInt(eventTypeId)),
+            ("eventDateTime", new PyLong(eventDateTime)),
+            ("modification", Py.Number(modification)),
+            ("fromID", new PyInt(fromId)),
+            ("toID", new PyInt(toId)),
+            ("msg", new PyWString(message)),
+            ("int_1", first is { } firstValue ? new PyInt(firstValue) : PyNone.Instance),
+            ("int_2", second is { } secondValue ? new PyInt(secondValue) : PyNone.Instance),
+            ("int_3", third is { } thirdValue ? new PyInt(thirdValue) : PyNone.Instance));
+        return true;
     }
 
     private static long? JsonLong(System.Text.Json.JsonElement root, string name)

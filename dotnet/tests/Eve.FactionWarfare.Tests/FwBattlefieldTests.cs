@@ -152,6 +152,27 @@ public sealed class FwBattlefieldTickerTests
     }
 
     [PgFact]
+    public async Task A_battlefield_open_during_a_control_transfer_closes_without_a_second_win()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, Amarr);
+        var sites = new BattleSites();
+        var rewards = new RecordingRewards();
+        await TickAsync(rig, sites, rewards);
+        var battlefield = Assert.Single(await OpenAsync(rig));
+        sites.ActiveSystem = battlefield.SolarSystemId;
+        await TickAsync(rig, sites, rewards);
+        battlefield = (await OpenAsync(rig)).Single(row => row.BattlefieldId == battlefield.BattlefieldId);
+        await rig.Service.AddVictoryPointsAsync(battlefield.SolarSystemId, FwRules.VulnerabilityPoints, rig.Now);
+        Assert.Equal(CaptureOutcome.Captured, await rig.Service.CaptureAsync(battlefield.SolarSystemId, rig.Now));
+
+        Assert.Empty(await TickAsync(rig, sites, rewards));
+        Assert.DoesNotContain(await OpenAsync(rig), row => row.BattlefieldId == battlefield.BattlefieldId);
+        Assert.Equal(battlefield.InstanceId, Assert.Single(sites.Ended));
+        Assert.Empty(rewards.Credits);
+    }
+
+    [PgFact]
     public async Task Both_sides_present_pause_every_point_and_no_score_moves()
     {
         await using var rig = await FwRig.CreateAsync();
@@ -190,6 +211,10 @@ public sealed class FwBattlefieldTickerTests
     /// <summary>The sites of the test: the pilots are in the active system only, at any point of it.</summary>
     private sealed class BattleSites : IFwComplexSites
     {
+        public Task<IReadOnlySet<long>> EndedSitesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+            IReadOnlyList<long> instanceIds, long nowMs, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlySet<long>>(new HashSet<long>());
+
         public long ActiveSystem { get; set; }
         public IReadOnlyList<FwComplexPilot> Pilots { get; set; } = [];
 

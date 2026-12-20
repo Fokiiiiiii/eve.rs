@@ -127,28 +127,22 @@ public partial class HostServerTests
         const long characterId = 90_000_003;
         const long factionId = 500_001;
         var state = new FwCharacterWarfareState(null, Py.FileTimeFromUnixMs(FixedNowMs + 1_000));
-        var saveCalls = 0;
-        var saveSucceeds = false;
+        var joinSucceeds = false;
         var leaveCalls = 0;
         ClientSession? session = null;
         var service = new FacWarMgrService(new FwService(null!, null!, null!), new FacWarMgrCallbacks(
             ReadCharacterAsync: (_, _) => ValueTask.FromResult<FwCharacterWarfareState?>(state),
-            SaveCharacterAsync: (_, enlistedFactionId, cooldown, _) =>
-            {
-                saveCalls++;
-                if (!saveSucceeds)
-                    return ValueTask.FromResult(false);
-                state = new FwCharacterWarfareState(enlistedFactionId, cooldown);
-                return ValueTask.FromResult(true);
-            },
+            SaveCharacterAsync: (_, _, _, _) => throw new InvalidOperationException("Militia membership is written in the corporation move."),
             ReadStandingAsync: (_, _, _) => ValueTask.FromResult(3.5),
             NowMs: () => FixedNowMs,
-            LeaveCorporationAsync: (id, militiaCorporationId, _) =>
+            JoinMilitiaCorporationAsync: (id, militiaCorporationId, _) =>
             {
                 Assert.Equal(characterId, id);
                 Assert.Equal(1_000_180, militiaCorporationId);
                 leaveCalls++;
-                return ValueTask.FromResult(true);
+                if (joinSucceeds)
+                    state = new FwCharacterWarfareState(null, 0);
+                return ValueTask.FromResult(joinSucceeds);
             }));
         Start(
             configure: registry => registry.Register(service),
@@ -179,7 +173,7 @@ public partial class HostServerTests
         var refusalWire = System.Text.Encoding.ASCII.GetString(refused.Payload.Span);
         Assert.Contains("CustomInfo", refusalWire);
         Assert.Contains("UI/FactionWarfare/CooldownActive", refusalWire);
-        Assert.Equal(0, saveCalls);
+        Assert.Equal(0, leaveCalls);
 
         state = new FwCharacterWarfareState(null, Py.FileTimeFromUnixMs(FixedNowMs - 1));
         var expiredState = state;
@@ -187,15 +181,14 @@ public partial class HostServerTests
         AssertWrappedError(failedSave, "exceptions.RuntimeError", "facWarMgr.JoinFactionAsCharacter");
         Assert.Equal(expiredState, state);
         Assert.Null(session!.Get("warfactionid"));
-        Assert.Equal(1, saveCalls);
+        Assert.Equal(1, leaveCalls);
 
-        saveSucceeds = true;
+        joinSucceeds = true;
         var accepted = await Join(3);
         var notification = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(accepted.Payload)));
         Assert.Equal(MachoMessage.SessionChangeNotification, notification.Type);
-        Assert.Equal(2, saveCalls);
-        Assert.Equal(new FwCharacterWarfareState(factionId, 0), state);
-        Assert.Equal(1, leaveCalls);
+        Assert.Equal(new FwCharacterWarfareState(null, 0), state);
+        Assert.Equal(2, leaveCalls);
         var fields = ((PyDict)((PyTuple)((PyTuple)notification.Payload).Items[1]).Items[1]).Entries;
         Assert.Equal(["corpid", "allianceid", "warfactionid"], fields.Select(entry => T(entry.Key)));
         Assert.Equal(1_000_180, session!.GetInt("corpid"));
@@ -214,7 +207,7 @@ public partial class HostServerTests
         var envelope = Assert.IsType<PyTuple>(enlistmentPacket.Payload);
         var inner = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(Assert.Single(envelope.Items)).Items[1]);
         Assert.Equal(MarshalCodec.Encode(new PyTuple([new PyInt(0),
-            new PyTuple([new PyInt(1), new PyTuple([new PyInt(factionId), new PyInt(factionId), new PyInt(factionId)])])])),
+             new PyTuple([new PyInt(1), new PyTuple([new PyInt(factionId), PyNone.Instance, new PyInt(factionId)])])])),
             inner.Value.ToArray());
     }
 }

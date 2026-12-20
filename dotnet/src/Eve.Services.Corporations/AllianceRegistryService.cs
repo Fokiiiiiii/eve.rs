@@ -67,21 +67,22 @@ public AllianceRegistryService(CorporationStore store, PgCharacterStore characte
         short currentPrimeHour = 0,
         short newPrimeHour = 0,
         long newPrimeHourValidAfter = 0,
-        long? currentCapitalSystemId = null) =>
+        long? currentCapitalSystemId = null,
+        bool allowWar = false) =>
     [
         ("allianceID",new PyInt(a.Id)),("allianceName",new PyStr(a.Name)),("shortName",new PyStr(a.ShortName)),
-        ("executorCorpID",CorporationWire.Id(a.ExecutorCorporationId)),("creatorCorpID",new PyInt(a.CreatorCorporationId)),
+        ("executorCorpID",CorporationWire.Id(a.ActiveExecutorId)),("creatorCorpID",new PyInt(a.CreatorCorporationId)),
         ("creatorCharID",new PyInt(a.CreatorCharacterId)),("warFactionID",PyNone.Instance),("description",new PyStr(a.Description)),
         ("url",string.IsNullOrWhiteSpace(a.Url) ? PyNone.Instance : new PyStr(a.Url)),("startDate",CorporationWire.Time(a.CreatedMs)),
-        ("memberCount",new PyInt(memberCount)),("dictatorial",new PyInt(a.Dictatorial ? 1 : 0)),("allowWar",new PyInt(0)),
+        ("memberCount",new PyInt(memberCount)),("dictatorial",new PyInt(a.Dictatorial ? 1 : 0)),("allowWar",new PyInt(allowWar ? 1 : 0)),
         ("currentCapital",currentCapitalSystemId is { } capital ? new PyLong(capital) : PyNone.Instance),
         ("currentPrimeHour",new PyInt(currentPrimeHour)),("newPrimeHour",new PyInt(newPrimeHour)),
         ("newPrimeHourValidAfter",new PyLong(newPrimeHourValidAfter)),("deleted",new PyInt(a.Deleted ? 1 : 0))
     ];
 
-    private static PyValue AllianceRow(Alliance a,long memberCount)
+    private static PyValue AllianceRow(Alliance a,long memberCount,bool allowWar)
     {
-        var fields = AllianceFields(a,memberCount);
+        var fields = AllianceFields(a,memberCount,allowWar:allowWar);
         return Py.Row(AllianceHeader, fields.Select(field => field.Value));
     }
 
@@ -133,7 +134,8 @@ private static double RelationshipValue(PyValue value)
             prime.CurrentHour,
             prime.NewHour,
             prime.ValidAfterFileTime,
-            capital.CurrentSystemId);
+            capital.CurrentSystemId,
+            await CanDeclareWarAsync(alliance, call.Cancellation));
         return Py.KeyVal([
             .. fields,
             ("__header__",AllianceDescriptor.Header),
@@ -270,7 +272,10 @@ private static double RelationshipValue(PyValue value)
         };
         var alliances = await store.RankedAlliancesAsync(maxLength == 0 ? null : maxLength,call.Cancellation);
         var counts = await store.AllianceCharacterCountsAsync(alliances.Select(alliance => alliance.Id).ToArray(),call.Cancellation);
-        return new PyList([.. alliances.Select(alliance => AllianceRow(alliance,counts.GetValueOrDefault(alliance.Id)))]);
+        var permits = readWarEligibility is null || alliances.Count == 0 ? null :
+            await readWarEligibility(alliances.Select(alliance => alliance.Id).ToArray(), call.Cancellation);
+        return new PyList([.. alliances.Select(alliance => AllianceRow(alliance,counts.GetValueOrDefault(alliance.Id),
+            permits?.GetValueOrDefault(alliance.Id) == true))]);
     }
 
     private static readonly string[] MemberHeader = ["corporationID","allianceID","chosenExecutorID","startDate","deleted"];
@@ -720,8 +725,8 @@ private static double RelationshipValue(PyValue value)
                 var eligibility = await readWarEligibility([allianceId,againstId],token);
                 if (!eligibility.GetValueOrDefault(allianceId) || !eligibility.GetValueOrDefault(againstId))
                     throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Both sides must be eligible for war.")));
-                if (await relations.GetAsync("war",allianceId,againstId,connection,transaction,token,forUpdate:true) is not null)
-                    throw new CorporationError("WAR_ALREADY_DECLARED");
+                await WarRegistryService.ValidateDeclarationAsync(relations, store.WarNegotiations, connection,
+                    transaction, allianceId, againstId, declaredAt, token);
                 var attributes = new
                 {
                     declaredByCharacterID=actor,
@@ -751,7 +756,7 @@ private static double RelationshipValue(PyValue value)
         var warRecord = Py.KeyVal(
             ("warID",CorporationWire.Id(result.WarId)),("declaredByID",CorporationWire.Id(allianceId)),
             ("againstID",CorporationWire.Id(againstId)),
-            ("warHQID",CorporationWire.Id(warHqId)),("timeDeclared",new PyLong(declaredAt)),
+            ("warHQID",CorporationWire.Id(warHqId)),("warHQ",CorporationWire.Id(warHqId)),("timeDeclared",new PyLong(declaredAt)),
             ("timeStarted",new PyLong(startedAt)),("timeFinished",PyNone.Instance),("retracted",PyNone.Instance),
             ("retractedBy",PyNone.Instance),("billID",CorporationWire.Id(result.BillId)),
             ("mutual",new PyInt(0)),("fightingLegalNotified",new PyInt(0)),("openForAllies",new PyInt(0)),
@@ -1251,8 +1256,13 @@ private static double RelationshipValue(PyValue value)
         var soleSystemId = sovereignty is null ? null : SoleSovereigntySystemId(sovereignty, allianceId);
         var capital = await store.AllianceCapitalSystemAsync(allianceId, soleSystemId, token);
         return AllianceFields(alliance, counts.GetValueOrDefault(allianceId),
-            prime.CurrentHour, prime.NewHour, prime.ValidAfterFileTime, capital.CurrentSystemId);
+            prime.CurrentHour, prime.NewHour, prime.ValidAfterFileTime, capital.CurrentSystemId,
+            await CanDeclareWarAsync(alliance, token));
     }
+
+    private async ValueTask<bool> CanDeclareWarAsync(Alliance alliance, CancellationToken token) =>
+        !alliance.Deleted && readWarEligibility is not null &&
+        (await readWarEligibility([alliance.Id], token)).GetValueOrDefault(alliance.Id);
 
     private static Descriptor AllianceBulletinDescriptor => CorporationWire.DescriptorOf(
         ("bulletinID", 0x03), ("ownerID", 0x03), ("createDateTime", 0x40), ("editDateTime", 0x40),
@@ -1275,7 +1285,8 @@ public sealed class AllianceApplicationDueWorker(
     Eve.Scheduler.DurableScheduler scheduler,
     Eve.Relations.RelationStore relations,
     Eve.Events.EventBus events,
-    Func<long, CancellationToken, Task> affiliationChanged,CharacterSessions? characterSessions = null)
+    Func<long, CancellationToken, Task> affiliationChanged,CharacterSessions? characterSessions = null,
+    Func<long, CancellationToken, ValueTask<bool>>? readWarEligibility = null)
 {
     public const string JobKind = "alliance.application.effective";
     private const string AffiliationSubscriber = "alliance.affiliation.sessions";
@@ -1438,7 +1449,8 @@ public sealed class AllianceApplicationDueWorker(
                     var capital = await store.AllianceCapitalSystemAsync(alliance.Id,null,token);
                     var fields = AllianceRegistryService.AllianceFields(alliance,
                         counts.GetValueOrDefault(alliance.Id),prime.CurrentHour,prime.NewHour,
-                        prime.ValidAfterFileTime,capital.CurrentSystemId);
+                        prime.ValidAfterFileTime,capital.CurrentSystemId,
+                        readWarEligibility is not null && await readWarEligibility(alliance.Id,token));
                     CorporationNotificationAdapter.AllianceChanged(
                         characterSessions,alliance.Id,null,fields);
                     CorporationNotificationAdapter.AllianceMemberChanged(
@@ -1505,7 +1517,8 @@ public sealed partial class CorpRegistryService
         if (!wasAlreadyInAlliance)
         {
             var counts = await store.AllianceCharacterCountsAsync([alliance.Id],call.Cancellation);
-            var fields = AllianceRegistryService.AllianceFields(alliance,counts.GetValueOrDefault(alliance.Id));
+            var fields = AllianceRegistryService.AllianceFields(alliance,counts.GetValueOrDefault(alliance.Id),
+                allowWar: readWarEligibility is not null && await readWarEligibility(alliance.Id, call.Cancellation));
             var member = (await store.AllianceMembersAsync(alliance.Id,call.Cancellation))
                 .Single(item => item.CorporationId == corporation.Id);
             CorporationNotificationAdapter.AllianceChanged(characterSessions,call,alliance.Id,null,fields);
@@ -1809,6 +1822,82 @@ public sealed class AllianceWarInheritanceWorker(
     private const long ConcordCorporationId = 1_000_125;
     private const long FiletimeEpochOffsetMs = 11_644_473_600_000L;
     private const long WeekFiletime = 7L * 24 * 60 * 60 * 10_000_000;
+    private const long WarCooldownMs = 24L * 60 * 60 * 1000;
+
+    private const string HeadquartersLostTopic = "war.headquarters.lost";
+
+    public void SubscribeToHeadquartersLoss(Eve.Events.EventBus events,
+        Func<IReadOnlyList<long>, long, int, System.Text.Json.Nodes.JsonObject, string, CancellationToken, Task> notifyOwners)
+    {
+        events.Subscribe("war.headquarters.notifications", [HeadquartersLostTopic], async (context, token) =>
+        {
+            var notice = context.Event.Payload<HeadquartersLost>()
+                ?? throw new InvalidOperationException("War headquarters loss event has no payload.");
+            var war = notice.War;
+            var data = new System.Text.Json.Nodes.JsonObject
+            {
+                ["againstID"] = war.AgainstId,
+                ["declaredByID"] = war.DeclaredById,
+                ["timeDeclared"] = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["type"] = "long",
+                    ["value"] = war.TimeDeclared.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                },
+                ["warHQ"] = notice.StructureName,
+            };
+            await notifyOwners([war.DeclaredById, war.AgainstId, .. war.Allies.Select(ally => ally.AllyId)],
+                ConcordCorporationId, 223, data, $"war-headquarters-lost:{war.WarId}", token);
+            context.AfterCommit(_ =>
+            {
+                CorporationNotificationAdapter.WarChangedBackground(characterSessions, war.DeclaredById,
+                    war.AgainstId, WarRegistryService.Payload(war));
+                return Task.CompletedTask;
+            });
+        });
+    }
+
+    public async Task HandleHeadquartersLossAsync(Eve.Events.EventContext context, long structureId,
+        string structureName, CancellationToken token)
+    {
+        var wars = await relations.WarsForHeadquartersAsync([structureId], context.Connection, context.Transaction, token);
+        foreach (var candidate in wars)
+        {
+            var ended = await EndForHeadquartersLossAsync(context.Connection, context.Transaction,
+                candidate, structureId, context.Event.OccurredMs, token);
+            if (ended is null) continue;
+            await context.PublishAsync(HeadquartersLostTopic, new HeadquartersLost(ended, structureName),
+                $"war:{ended.WarId}", token);
+        }
+    }
+
+    private sealed record HeadquartersLost(WarsInfoMgrService.WarRecord War, string StructureName);
+
+    private async Task<WarsInfoMgrService.WarRecord?> EndForHeadquartersLossAsync(
+        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction,
+        Eve.Relations.Relation candidate, long structureId, long lostAtMs, CancellationToken token)
+    {
+        var before = WarsInfoMgrService.Record(candidate, []);
+        if (before.Mutual || before.TimeFinished.HasValue) return null;
+        if (before.BillId is { } billId)
+            await store.WarNegotiations.InvalidateUnpaidWarBillAsync(connection, transaction, billId, candidate.Id, token);
+        var current = await relations.GetAsync("war", candidate.Subject, candidate.Object,
+            connection, transaction, token, forUpdate: true);
+        if (current?.Id != candidate.Id || current.AttrsJson != candidate.AttrsJson)
+            throw new InvalidOperationException("War changed while processing headquarters loss.");
+        var allies = await relations.ToAsync("war.ally", current.Id, connection, transaction, token);
+        var war = WarsInfoMgrService.Record(current, allies);
+        if ((war.WarHqId ?? war.WarHq) != structureId) return null;
+        var finish = checked(lostAtMs + WarCooldownMs);
+        var attributes = Attributes(current.Attrs<System.Text.Json.JsonElement>());
+        attributes["timeFinished"] = Filetime(finish).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        attributes["reasonEnded"] = 3;
+        await relations.SetAsync(connection, transaction, "war", current.Subject, current.Object, current.Value,
+            "war-headquarters-lost", attributes, finish, token);
+        await store.WarNegotiations.CreatePeaceTreatiesAsync(connection, transaction, war.WarId, war.DeclaredById,
+            war.AgainstId, peaceReason: 1, createdDateTime: Filetime(lostAtMs),
+            expiryDateTime: checked(Filetime(lostAtMs) + 2 * WeekFiletime), token: token);
+        return war with { TimeFinished = Filetime(finish), ReasonEnded = 3 };
+    }
 
     public Task RegisterAsync()
     {
@@ -1816,7 +1905,17 @@ public sealed class AllianceWarInheritanceWorker(
         scheduler.Register(WarBillJobKind, HandleWarBillAsync);
         store.AllianceWarInheritanceWriter = ScheduleAsync;
         store.WarBillDueWriter = ScheduleWarBillAsync;
+        store.WarBillPayable = IsWarBillPayableAsync;
         return ReconcileWarBillsAsync();
+    }
+
+    private async Task<bool> IsWarBillPayableAsync(Npgsql.NpgsqlConnection connection,
+        Npgsql.NpgsqlTransaction transaction, CorporationBill bill, CancellationToken token)
+    {
+        var war = await relations.GetByIdAsync(bill.WarId, connection, transaction, token);
+        if (war is not { Kind: "war" }) return false;
+        var current = await relations.GetAsync("war", war.Subject, war.Object, connection, transaction, token, forUpdate: true);
+        return current?.Id == bill.WarId && !(current.UntilMs <= now()) && WarBillInvalidStatus(bill, current) is null;
     }
 
     public async Task ScheduleAsync(
@@ -1939,7 +2038,7 @@ public sealed class AllianceWarInheritanceWorker(
     private async Task RenewPaidWarBillAsync(
         CorporationBill bill, Eve.Relations.Relation war, CancellationToken token)
     {
-        System.Text.Json.Nodes.JsonObject? updatedAttributes = null;
+        WarsInfoMgrService.WarRecord? updatedWar = null;
         var nextDueFiletime = checked(bill.DueFiletime + WeekFiletime);
         await store.RenewWarBillAsync(
             bill.BillId,
@@ -1957,13 +2056,13 @@ public sealed class AllianceWarInheritanceWorker(
                     "war-bill-renewed", attributes, current.UntilMs, cancellationToken);
                 await scheduler.ScheduleAsync(
                     connection, transaction, WarBillSpec(nextBillId, nextDueFiletime), cancellationToken);
-                updatedAttributes = attributes;
+                var allies = await relations.ToAsync("war.ally", current.Id, connection, transaction, cancellationToken);
+                updatedWar = WarsInfoMgrService.Record(current, allies) with { BillId = nextBillId };
             },
             token);
-        if (updatedAttributes is null) return;
-        CorporationNotificationAdapter.WarChangedBackground(
-            characterSessions, war.Subject, war.Object,
-            WireWar(war.Id, war.Subject, war.Object, updatedAttributes));
+        if (updatedWar is not null)
+            CorporationNotificationAdapter.WarChangedBackground(
+                characterSessions, war.Subject, war.Object, WarRegistryService.Payload(updatedWar));
     }
 
     private async Task DefaultWarBillAsync(
@@ -1972,7 +2071,7 @@ public sealed class AllianceWarInheritanceWorker(
     {
         var finishAtMs = checked(nowMs + 24L * 60 * 60 * 1000);
         var finishAtFiletime = Filetime(finishAtMs);
-        System.Text.Json.Nodes.JsonObject? endedAttributes = null;
+        WarsInfoMgrService.WarRecord? endedWar = null;
         var processed = await store.MarkWarBillProcessedAsync(
             bill.BillId, "defaulted", token,
             async (connection, transaction, pendingBill, cancellationToken) =>
@@ -1990,7 +2089,11 @@ public sealed class AllianceWarInheritanceWorker(
                 await relations.SetAsync(
                     connection, transaction, "war", current.Subject, current.Object, current.Value,
                     "war-unpaid-bill", attributes, finishAtMs, cancellationToken);
-                endedAttributes = attributes;
+                await store.WarNegotiations.CreatePeaceTreatiesAsync(connection, transaction, current.Id,
+                    current.Subject, current.Object, peaceReason: 5, createdDateTime: Filetime(nowMs),
+                    expiryDateTime: checked(Filetime(nowMs) + 2 * WeekFiletime), token: cancellationToken);
+                var allies = await relations.ToAsync("war.ally", current.Id, connection, transaction, cancellationToken);
+                endedWar = WarsInfoMgrService.Record(current, allies) with { TimeFinished = finishAtFiletime, ReasonEnded = 10 };
                 return true;
             });
         if (!processed)
@@ -2005,10 +2108,9 @@ public sealed class AllianceWarInheritanceWorker(
                 job.RunAgainAt(checked(nowMs + 1000), payload);
             return;
         }
-        if (endedAttributes is null) return;
-        CorporationNotificationAdapter.WarChangedBackground(
-            characterSessions, war.Subject, war.Object,
-            WireWar(war.Id, war.Subject, war.Object, endedAttributes));
+        if (endedWar is not null)
+            CorporationNotificationAdapter.WarChangedBackground(
+                characterSessions, war.Subject, war.Object, WarRegistryService.Payload(endedWar));
     }
 
     private static string? WarBillInvalidStatus(
@@ -2051,7 +2153,7 @@ public sealed class AllianceWarInheritanceWorker(
     {
         if (allianceId <= 0 || endedAtMs < 0) return;
         var endedAtFiletime = Filetime(endedAtMs);
-        var endedWars = new List<(long DeclaredBy, long Against, long WarId, System.Text.Json.Nodes.JsonObject Attributes)>();
+        var endedWars = new List<WarsInfoMgrService.WarRecord>();
         await using (var connection = await source.OpenConnectionAsync(token))
         await using (var transaction = await connection.BeginTransactionAsync(token))
         {
@@ -2071,13 +2173,14 @@ public sealed class AllianceWarInheritanceWorker(
                     war.Value, "alliance-closed", updated, null, token);
                 await relations.EndAsync(connection, transaction, "war", war.Subject, war.Object,
                     "alliance-closed", token);
-                endedWars.Add((war.Subject, war.Object, war.Id, updated));
+                var allies = await relations.ToAsync("war.ally", war.Id, connection, transaction, token);
+                endedWars.Add(WarsInfoMgrService.Record(war, allies) with { TimeFinished = endedAtFiletime, ReasonEnded = 13 });
             }
             await transaction.CommitAsync(token);
         }
         foreach (var war in endedWars)
             CorporationNotificationAdapter.WarChangedBackground(
-                characterSessions, war.DeclaredBy, war.Against, WireWar(war.WarId, war.DeclaredBy, war.Against, war.Attributes));
+                characterSessions, war.DeclaredById, war.AgainstId, WarRegistryService.Payload(war));
     }
 
     private async Task HandleAsync(Eve.Scheduler.JobContext job, CancellationToken token)
@@ -2383,6 +2486,7 @@ public sealed class AllianceWarInheritanceWorker(
             ("declaredByID", new Eve.Marshal.PyInt(declaredById)),
             ("againstID", new Eve.Marshal.PyInt(againstId)),
             ("warHQID", Id(NullableLong(attrs, "warHQID"))),
+            ("warHQ", Id(NullableLong(attrs, "warHQID") ?? NullableLong(attrs, "warHQ"))),
             ("timeDeclared", new Eve.Marshal.PyLong(Long(attrs, "timeDeclared"))),
             ("timeStarted", new Eve.Marshal.PyLong(Long(attrs, "timeStarted"))),
             ("timeFinished", Time("timeFinished")),

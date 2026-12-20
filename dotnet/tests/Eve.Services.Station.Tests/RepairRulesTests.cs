@@ -19,4 +19,17 @@ public sealed class RepairRulesTests
 
         Assert.Equal(new RepairRules.Step(77, 12.5, 0), step);
     }
+
+    [Fact]
+    public void Full_repair_clears_damage_exactly_and_partial_repair_preserves_visible_damage()
+    {
+        var health = new RepairRules.Health(450, 450, 350, 1, 1, 0.1776);
+
+        Assert.Equal(new RepairRules.Repaired(0, 0, 1), RepairRules.Apply(health, health.Damage));
+        Assert.Equal(new RepairRules.Repaired(0, 0, 1), RepairRules.Apply(health, health.Damage - 0.0000001));
+        var partial = RepairRules.Apply(health, health.Damage - 1);
+        Assert.Equal(0, partial.StructureDamage);
+        Assert.Equal(1d / 450, partial.ArmorDamage, 12);
+        Assert.Equal(1, partial.ShieldCharge);
+    }
 }

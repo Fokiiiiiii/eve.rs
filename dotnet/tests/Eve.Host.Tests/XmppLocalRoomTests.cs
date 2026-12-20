@@ -234,6 +234,40 @@ public sealed class XmppLocalRoomTests
     }
 
     [Fact]
+    public void Local_membership_moves_on_jump_and_removes_departed_members()
+    {
+        var sessions = new ConnectedSessions();
+        var moving = Character(42, "moving-token", 30_000_142);
+        sessions.Add(moving);
+        sessions.Add(Character(77, "old-token", 30_000_142));
+        sessions.Add(Character(88, "new-token", 30_000_143));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var movingOutput = new List<string>();
+        var oldOutput = new List<string>();
+        var newOutput = new List<string>();
+        var mover = Connect(hub, 42, "moving-token", movingOutput);
+        var oldNeighbor = Connect(hub, 77, "old-token", oldOutput);
+        var newNeighbor = Connect(hub, 88, "new-token", newOutput);
+        mover.OnStanza(Parse("<presence to='local_30000142@conference.chat.example/42'/>"));
+        oldNeighbor.OnStanza(Parse("<presence to='local_30000142@conference.chat.example/77'/>"));
+        newNeighbor.OnStanza(Parse("<presence to='local_30000143@conference.chat.example/88'/>"));
+        movingOutput.Clear();
+        oldOutput.Clear();
+        newOutput.Clear();
+
+        moving.Change(("solarsystemid2", new PyInt(30_000_143)));
+
+        Assert.Contains(oldOutput, stanza => stanza.Contains("{\"cmd\":\"leave\",\"charid\":42}", StringComparison.Ordinal));
+        Assert.Contains(movingOutput, stanza => stanza.Contains("local_30000143@conference.chat.example/88", StringComparison.Ordinal));
+        mover.OnStanza(Parse("<message type='groupchat' to='local_30000143@conference.chat.example'><body>after jump</body></message>"));
+        Assert.Contains(newOutput, stanza => stanza.Contains("<body>after jump</body>", StringComparison.Ordinal));
+        Assert.DoesNotContain(oldOutput, stanza => stanza.Contains("<body>after jump</body>", StringComparison.Ordinal));
+
+        mover.OnClosed();
+        Assert.Contains(newOutput, stanza => stanza.Contains("{\"cmd\":\"leave\",\"charid\":42}", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Rejoining_the_previous_local_after_a_system_change_does_not_request_a_password()
     {
         var sessions = new ConnectedSessions();
@@ -309,6 +343,41 @@ public sealed class XmppLocalRoomTests
         Assert.Contains(secondOutput, item => item.Contains($"from='{room}/42'", StringComparison.Ordinal)
             && item.Contains("<presence", StringComparison.Ordinal));
         Assert.Contains(secondOutput, item => item.Contains("<body>Present</body>", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Xmpp_delayed_speaker_expires_for_existing_and_late_occupants()
+    {
+        const int systemId = 31_000_123;
+        const string room = "wormhole_31000123";
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "speaker-token", systemId));
+        sessions.Add(Character(77, "observer-token", systemId));
+        sessions.Add(Character(88, "late-token", systemId));
+        var now = 1_000_000L;
+        var due = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timers = new Eve.Scheduler.LocalTimers(delay: (_, token) => due.Task.WaitAsync(token));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"), motdStore: null,
+            localTimers: timers, nowMs: () => Interlocked.Read(ref now));
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var speaker = hub.Bind(42, "speaker", _ => { }, () => { })!;
+        var observer = hub.Bind(77, "observer", stanza =>
+        {
+            if (stanza.Contains("type='unavailable'", StringComparison.Ordinal)
+                && stanza.Contains($"{room}@conference.chat.example/42", StringComparison.Ordinal))
+                expired.TrySetResult();
+        }, () => { })!;
+        Assert.True(hub.TryJoinRoom(speaker, room, "42", "", out _));
+        Assert.True(hub.TryJoinRoom(observer, room, "77", "", out _));
+        Assert.Equal(XmppChatHub.RoomMessageResult.Sent,
+            (await hub.SendRoomMessageAsync(speaker, room, "delayed local", null, CancellationToken.None)).Result);
+
+        Interlocked.Add(ref now, 900_000);
+        due.SetResult();
+        await expired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var late = hub.Bind(88, "late", _ => { }, () => { })!;
+        Assert.True(hub.TryJoinRoom(late, room, "88", "", out var occupants));
+        Assert.Empty(occupants);
     }
 
     [Fact]

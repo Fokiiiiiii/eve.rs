@@ -38,7 +38,8 @@ public sealed class NpcFactionStandingTests
             var first = await standing.ApplyAsync(Pilot, Faction, System, npcCorporationId: npcCorporation, npcTypeId: npcType);
             Assert.NotNull(first);
             var stored = await relations.ValueAsync(RelationKinds.Standing.Name, Faction, Pilot, 0);
-            Assert.Equal(first!.Value, stored, 6);
+            Assert.Null(first.OldValue);
+            Assert.Equal(stored, first.NewValue);
             Assert.True(stored < 0);
             var history = await relations.HistoryAsync(RelationKinds.Standing.Name, Faction, Pilot);
             using (var reason = global::System.Text.Json.JsonDocument.Parse(Assert.Single(history).Reason!))
@@ -61,12 +62,12 @@ public sealed class NpcFactionStandingTests
             now += 11 * 60_000;
             var after = await standing.ApplyAsync(Pilot, Faction, System);
             Assert.NotNull(after);
-            Assert.True(after < stored);
+            Assert.True(after.NewValue < stored);
             // a restart: a new process (its own scheduler and bus) over the same tables
             var restartedScheduler = new DurableScheduler(source, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new SchedulerOptions { Concurrency = 1 }, schemas[0]);
             var restartedEvents = new EventBus(source, restartedScheduler, new EventBusOptions { BackoffBaseMs = 1, BackoffMaxMs = 1 }, schemas[1]);
             var restarted = new NpcFactionStanding(new RelationStore(source, restartedScheduler, restartedEvents, schemas[2]), () => now);
-            Assert.Equal(after!.Value, await relations.ValueAsync(RelationKinds.Standing.Name, Faction, Pilot, 0), 6);
+            Assert.Equal(after.NewValue, await relations.ValueAsync(RelationKinds.Standing.Name, Faction, Pilot, 0));
             Assert.Null(await restarted.ApplyAsync(0, Faction, System));
         }
         finally

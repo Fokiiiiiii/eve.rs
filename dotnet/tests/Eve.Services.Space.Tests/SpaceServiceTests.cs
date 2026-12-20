@@ -92,6 +92,75 @@ public class SpaceServiceTests
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (saved.LocationId, saved.Flag));
     }
 
+    [PgFact]
+    public async Task A_saved_tengu_fitting_swaps_a_removable_rig_only_when_the_replacement_fits()
+    {
+        const int tenguType = 29_984;
+        const int originalType = 31_790;
+        const int replacementType = 4_395;
+        const int wrongSizeType = 26_929;
+        const int rigFlag = 92;
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var tengu = (await rig.Ships.GrantAsync(character.CharacterId, tenguType, 1, singleton: true))!.Single().After;
+        var original = (await rig.Ships.GrantAsync(character.CharacterId, originalType, 1, singleton: true))!.Single().After;
+        var replacement = (await rig.Ships.GrantAsync(character.CharacterId, replacementType, 1, singleton: true))!.Single().After;
+        var wrongSize = (await rig.Ships.GrantAsync(character.CharacterId, wrongSizeType, 1, singleton: true))!.Single().After;
+        Assert.IsType<Eve.Ships.ShipChanged>(await rig.Ships.MoveAsync(character.CharacterId,
+            original.Id, Rig.Station, tengu.Id, rigFlag, null));
+        var bound = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [new PyLong(tengu.Id)]));
+        ValueTask<PyValue> FitAsync(Eve.Inventory.Item item) => rig.InventoryCallAsync(session, "FitFitting", bound,
+            [new PyLong(tengu.Id), new PyInt(tenguType),
+                new PyDict([new(new PyInt(item.TypeId), new PyList([new PyLong(item.Id)]))]), new PyLong(Rig.Station),
+                Py.KeyVal(("modulesByFlag", new PyDict([new(new PyInt(rigFlag), new PyInt(item.TypeId))]))),
+                new PyDict([]), PyBool.True]);
+
+        Assert.Single(Assert.IsType<PyList>(await FitAsync(wrongSize)).Items);
+        Assert.Equal(tengu.Id, (await rig.Items.GetAsync(original.Id))!.LocationId);
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(wrongSize.Id))!.LocationId);
+
+        Assert.Empty(Assert.IsType<PyList>(await FitAsync(replacement)).Items);
+        var returned = (await rig.Items.GetAsync(original.Id))!;
+        var fitted = (await rig.Items.GetAsync(replacement.Id))!;
+        Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (returned.LocationId, returned.Flag));
+        Assert.Equal((tengu.Id, rigFlag), (fitted.LocationId, fitted.Flag));
+    }
+
+    [PgFact]
+    public async Task A_saved_tengu_fitting_swaps_the_requested_subsystem_and_keeps_the_old_one_on_failure()
+    {
+        const int tenguType = 29_984;
+        const int defensiveFlag = 126;
+        int[] subsystemTypes = [45_625, 45_589, 45_601, 45_613];
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var hull = (await rig.Ships.GrantAsync(character.CharacterId, tenguType, 1, singleton: false))!.Single().After;
+        var subsystems = new List<long>();
+        foreach (var type in subsystemTypes)
+            subsystems.Add((await rig.Ships.GrantAsync(character.CharacterId, type, 1, singleton: false))!.Single().After.Id);
+        Assert.Single(await rig.Ships.AssembleAsync(character.CharacterId, Rig.Station, [hull.Id], subsystems, null));
+        var replacement = (await rig.Ships.GrantAsync(character.CharacterId, 45_590, 1, singleton: false))!.Single().After;
+        var wrongHull = (await rig.Ships.GrantAsync(character.CharacterId, 45_586, 1, singleton: false))!.Single().After;
+        var bound = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [new PyLong(hull.Id)]));
+        ValueTask<PyValue> FitAsync(Eve.Inventory.Item item) => rig.InventoryCallAsync(session, "FitFitting", bound,
+            [new PyLong(hull.Id), new PyInt(tenguType),
+                new PyDict([new(new PyInt(item.TypeId), new PyList([new PyLong(item.Id)]))]), new PyLong(Rig.Station),
+                Py.KeyVal(("modulesByFlag", new PyDict([new(new PyInt(defensiveFlag), new PyInt(item.TypeId))]))),
+                new PyDict([]), PyBool.True]);
+
+        Assert.Single(Assert.IsType<PyList>(await FitAsync(wrongHull)).Items);
+        Assert.Equal(hull.Id, (await rig.Items.GetAsync(subsystems[1]))!.LocationId);
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(wrongHull.Id))!.LocationId);
+
+        Assert.Empty(Assert.IsType<PyList>(await FitAsync(replacement)).Items);
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(subsystems[1]))!.LocationId);
+        var fitted = Assert.Single(await rig.Items.InLocationAsync(hull.Id, character.CharacterId), row => row.Flag == defensiveFlag);
+        Assert.Equal(replacement.Id, fitted.Id);
+        Assert.True(fitted.Singleton);
+    }
+
     [Fact]
     public async Task Admin_get_bubble_id_requires_server_staff_role_and_uses_available_bubble_sources()
     {
@@ -3083,7 +3152,7 @@ public class SpaceServiceTests
         Assert.Single(Events.Of(session), e => e.Name == "OnInvulnCancelled");
     }
 
-    [Fact]
+    [PgFact]
     public async Task Fleet_warp_scopes_to_commander_role_skips_opt_outs_and_keeps_solo_warp_single()
     {
         await using var rig = await Rig.CreateAsync();
@@ -3213,6 +3282,42 @@ public class SpaceServiceTests
             Assert.All(moonPointFleetCommands, command => Assert.Equal(
                 Describe(new SimCommand(command.SessionId, SimCommands.WarpToPoint, [101, 202, 303, pointWarpRange])),
                 Describe(command)));
+
+            const string signature = "SIG-147";
+            double[] scanPoint = [1e9, 2e9, 3e9];
+            rig.Space.WarpAuthority.Record(squadSession, fleetWarpSystem,
+                [new Scanning.ScanResultRow(101, 3, 502, 19_728, 0, 101, 1, scanPoint, 0, true, Code: signature)]);
+            var beforeScan = rig.Sim.Heard.Count;
+            Assert.Equal(PyNone.Instance, await Warp(squadSession, new PyStr(signature), true, "scan"));
+            var scanWarps = rig.Sim.Heard.Skip(beforeScan).OfType<SimCommand>()
+                .Where(command => command.Code == SimCommands.WarpToPoint).ToArray();
+            Assert.Equal(new[] { squadSession, memberSession }.Select(session => (ulong)session.SessionId).Order(),
+                scanWarps.Select(command => command.SessionId).Order());
+            Assert.All(scanWarps, command => Assert.Equal(new double[] { 1e9, 2e9, 3e9, 0 }, command.Args));
+
+            Events.Of(memberSession);
+            var savedWarpAnswer = rig.Sim.WarpAnswer;
+            rig.Sim.WarpAnswer = new CommandReply(false, 0, "IN_WARP");
+            Assert.Equal(PyNone.Instance, await Warp(squadSession, new PyLong(90_004), true));
+            Assert.DoesNotContain(Events.Of(memberSession), item =>
+                item.Name == "OnRemoteMessage" && JsSemantics.StringValue(item.Args[0]) == "FleetWarp");
+            rig.Sim.WarpAnswer = savedWarpAnswer;
+
+            leaderSession.Set("fleetid", new PyLong(fleetId));
+            memberSession.Set("fleetid", new PyLong(fleetId));
+            const long tagged = 90004, nextTagged = 90005;
+            await rig.BeyonceCallAsync(leaderSession, "CmdFleetTagTarget", bounds[leader.CharacterId], new PyLong(tagged), new PyStr("1"));
+            await rig.BeyonceCallAsync(memberSession, "CmdFleetTagTarget", bounds[squadMember.CharacterId], new PyLong(tagged), PyNone.Instance);
+            await rig.BeyonceCallAsync(leaderSession, "CmdFleetTagTarget", bounds[leader.CharacterId], new PyLong(nextTagged), new PyStr("1"));
+            var tagChanges = Events.Of(memberSession).Where(item => item.Name == "OnFleetStateChange").ToArray();
+            Assert.Equal(2, tagChanges.Length);
+            PyDict Tags(PyValue value) => Assert.IsType<PyDict>(
+                Assert.Single(Assert.IsType<PyDict>(Assert.IsType<PyObject>(value).Args).Entries).Value);
+            Assert.Equal(new PyLong(tagged), Assert.Single(Tags(tagChanges[0].Args[0]).Entries).Key);
+            store.PublishTargetTags(fleetId, state => Assert.Equal(
+                new PyLong(nextTagged), Assert.Single(Tags(state).Entries).Key));
+            await rig.BeyonceCallAsync(leaderSession, "CmdFleetTagTarget", bounds[leader.CharacterId], new PyLong(nextTagged), PyNone.Instance);
+            Assert.Empty(Tags(Assert.Single(Events.Of(memberSession), item => item.Name == "OnFleetStateChange").Args[0]).Entries);
 
             var otherWingFrom = (int)otherWingSession.GetInt("solarsystemid2")!.Value;
             rig.Sim.Say(new SimJumped((ulong)otherWingSession.SessionId, otherWingFrom, Gate, NextSystem, NextGate));
@@ -4586,6 +4691,40 @@ public class SpaceServiceTests
     }
 
     [Fact]
+    public void Fleet_broadcasts_follow_the_command_chain()
+    {
+        var leader = new FleetMemberSnapshot(1, -1, -1, FleetStore.Leader, 0);
+        var wing = new FleetMemberSnapshot(2, 10, -1, FleetStore.WingCommander, 0);
+        var squad = new FleetMemberSnapshot(3, 10, 20, FleetStore.SquadCommander, 0);
+        var otherSquad = new FleetMemberSnapshot(4, 10, 21, FleetStore.SquadCommander, 0);
+        var member = new FleetMemberSnapshot(5, 10, 20, FleetStore.Member, 0);
+        var peer = member with { CharacterId = 6 };
+
+        Assert.True(FleetBroadcasts.ShouldReceive(leader, member, 2));
+        Assert.True(FleetBroadcasts.ShouldReceive(wing, member, 2));
+        Assert.True(FleetBroadcasts.ShouldReceive(squad, member, 2));
+        Assert.False(FleetBroadcasts.ShouldReceive(otherSquad, member, 2));
+        Assert.False(FleetBroadcasts.ShouldReceive(peer, member, 1));
+        Assert.True(FleetBroadcasts.ShouldReceive(member, squad, 1));
+        Assert.False(FleetBroadcasts.ShouldReceive(otherSquad, squad, 1));
+        Assert.True(FleetBroadcasts.ShouldReceive(otherSquad, wing, 1));
+    }
+
+    [Fact]
+    public void Fleet_warp_formations_use_metre_settings_and_their_skill_levels()
+    {
+        var parsed = FleetWarpFormation.Parse(Py.Dict(
+            ("formationType", new PyInt(4)),
+            ("formationSpacing", new PyInt(5_000)),
+            ("formationSize", new PyInt(50_000))));
+
+        var settings = Assert.IsType<FleetFormationSettings>(parsed);
+        Assert.Equal(new FleetFormationSettings(4, 5_000, 50_000, SpacingSkillLevel: 4, SizeSkillLevel: 4), settings);
+        Assert.True(FleetWarpFormation.Available(settings, 4, 4));
+        Assert.False(FleetWarpFormation.Available(settings, 4, 3));
+    }
+
+    [Fact]
     public void Fleet_warp_formations_decode_settings_and_keep_relative_fleet_positions()
     {
         var parsed = FleetWarpFormation.Parse(new PyDict([
@@ -4969,16 +5108,27 @@ public class SpaceServiceTests
             Assert.NotNull(await store.SetMemberOptionsAsync(fleetId, inScope.CharacterId, acceptsFleetWarp: true));
             rig.Sim.PositionAnswers[wingCommander.ShipId] = [0, 0, 0];
             rig.Sim.WarpDestinationAnswer = [1_000_000, 0, 0];
-            var beforeAcceptedWarp = rig.Sim.Heard.Count;
-            var acceptedAnswer = await rig.BeyonceCallWithAsync(
+            Task<PyValue> WarpInFormation() => rig.BeyonceCallWithAsync(
                 wingCommanderSession, "CmdWarpToStuff", oid,
                 [new PyStr("item"), new PyLong(40491233)],
                 ("fleet", new PyInt(1)),
-                ("fleetFormationSettings", new PyDict([
-                    new(new PyStr("formationType"), new PyInt(4)),
-                    new(new PyStr("formationSpacing"), new PyInt(100)),
-                    new(new PyStr("formationSize"), new PyInt(106)),
-                ])));
+                ("fleetFormationSettings", Py.Dict(
+                    ("formationType", new PyInt(4)),
+                    ("formationSpacing", new PyInt(5_000)),
+                    ("formationSize", new PyInt(50_000)))));
+            var beforeUntrained = rig.Sim.Heard.Count;
+            await Assert.ThrowsAsync<MachoWrappedException>(WarpInFormation);
+            Assert.Equal(beforeUntrained, rig.Sim.Heard.Count);
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await rig.Skills.GrantAsync(connection, transaction, wingCommander.CharacterId,
+                    [new(FleetWarpFormation.FormationSkillTypeId, 4, 0), new(FleetWarpFormation.FormationDistanceSkillTypeId, 4, 0)]);
+                await transaction.CommitAsync();
+            }
+
+            var beforeAcceptedWarp = rig.Sim.Heard.Count;
+            var acceptedAnswer = await WarpInFormation();
 
             Assert.Equal(PyNone.Instance, acceptedAnswer);
             var acceptedCommands = rig.Sim.Heard.Skip(beforeAcceptedWarp).OfType<SimCommand>().ToArray();
@@ -4996,6 +5146,11 @@ public class SpaceServiceTests
             Assert.NotEqual(new double[] { 1_000_000, 0, 0 }, memberWarp.Args.Take(3));
             Assert.Contains(acceptedCommands, command => command.Code == SimCommands.ResolveWarpTarget);
             Assert.Contains(acceptedCommands, command => command.Code == SimCommands.PositionOf);
+            var beforeRepeat = rig.Sim.Heard.Count;
+            Assert.True(rig.Space.IsWarping(inScopeSession));
+            Assert.Equal(PyNone.Instance, await WarpInFormation());
+            Assert.DoesNotContain(rig.Sim.Heard.Skip(beforeRepeat).OfType<SimCommand>(),
+                command => command.SessionId == (ulong)inScopeSession.SessionId);
             await WarpArrivalAssertions.AssertArrivalAllowsAnotherWarpAndDockAsync(rig, wingCommanderSession, oid);
             var memberOid = await rig.BindBeyonceAsync(inScopeSession);
             await WarpArrivalAssertions.AssertArrivalAllowsAnotherWarpAndDockAsync(rig, inScopeSession, memberOid);
@@ -5596,9 +5751,9 @@ public class SpaceServiceTests
             roster.Where(recipient => FleetBroadcasts.ShouldReceive(recipient, sender, scope))
                 .Select(recipient => recipient.CharacterId).ToArray();
 
-        Assert.Equal([1L, 2, 3, 4, 5], Recipients(member, 2));
+        Assert.Equal([1L, 2, 3, 5], Recipients(member, 2));
         Assert.Equal([1L, 2], Recipients(wing, 2));
-        Assert.Equal([3L, 5], Recipients(member, 1));
+        Assert.Equal([5L], Recipients(member, 1));
         Assert.Equal([3L, 5], Recipients(squad, 1));
         Assert.Equal([2L, 3, 4, 5], Recipients(wing, 1));
         Assert.Equal([1L, 2, 3, 4, 5, 6], Recipients(member, 3));

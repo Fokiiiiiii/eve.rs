@@ -50,7 +50,10 @@ public sealed partial class XmppChatHub
         var inviterSession = SessionOf(inviter.CharacterId);
         var inviteeSession = SessionOf(targetCharacterId);
         if (inviteeSession is null)
+        {
+            NotifyPrivateInviteUnavailable();
             return "invited character has no active game session";
+        }
         var needsEnabledInvites = playerRoom?.IsAdministrator(inviter.CharacterId) != true;
         if (playerRoom is not null)
         {
@@ -66,19 +69,28 @@ public sealed partial class XmppChatHub
             if (!CanSendRoomInvite(inviter, room, inviterSession))
                 return "inviter does not have access to the room";
             if (!_linkByCharacter.TryGetValue(targetCharacterId, out invitee!))
+            {
+                NotifyPrivateInviteUnavailable();
                 return "invited character has no bound XMPP link";
+            }
             if (privateRoom)
             {
                 var now = DateTimeOffset.UtcNow;
                 if (_lastPrivateInvite.TryGetValue(inviter.CharacterId, out var lastInvite)
                     && now - lastInvite < TimeSpan.FromSeconds(1))
+                {
+                    NotifyPrivateInviteUnavailable();
                     return "per-character private invite rate limit";
+                }
                 _lastPrivateInvite[inviter.CharacterId] = now;
             }
         }
 
         if (await IsCharacterBlockedByAsync(targetCharacterId, inviter.CharacterId, cancellationToken).ConfigureAwait(false))
+        {
+            NotifyPrivateInviteUnavailable();
             return "invited character blocks the inviter";
+        }
         if (playerRoom is not null
             && !await PlayerChannels!.InviteAsync(room, targetCharacterId, cancellationToken, needsEnabledInvites).ConfigureAwait(false))
             return "room store refused the invitation";
@@ -87,13 +99,27 @@ public sealed partial class XmppChatHub
         {
             if (!CanSendRoomInvite(inviter, room, SessionOf(inviter.CharacterId))
                 || !ReferenceEquals(_linkByCharacter.GetValueOrDefault(targetCharacterId), invitee))
+            {
+                NotifyPrivateInviteUnavailable();
                 return "room invitation could no longer be delivered";
+            }
             var key = (room, invitee, inviter.CharacterId);
             _pendingRoomInvites.TryAdd(key, (inviter,
                 privateRoom && !_occupants.ContainsKey((room, targetCharacterId)) ? _messageSequence : null));
             SendInviteStanza(room, invitee, inviter.CharacterId, "invite", reason);
         }
         return null;
+
+        void NotifyPrivateInviteUnavailable()
+        {
+            if (!privateRoom)
+                return;
+            lock (_gate)
+                if (CanSendRoomInvite(inviter, room, SessionOf(inviter.CharacterId))
+                    && !_pendingRoomInvites.Keys.Any(key => key.Room == room
+                        && key.Invitee.CharacterId == targetCharacterId && key.InviterId == inviter.CharacterId))
+                    SendInviteStanza(room, inviter, targetCharacterId, "decline", "blocked");
+        }
     }
 
     private bool CanSendRoomInvite(XmppLink inviter, string room, ClientSession? session) =>

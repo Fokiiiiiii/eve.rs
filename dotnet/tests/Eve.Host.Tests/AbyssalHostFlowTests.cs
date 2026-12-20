@@ -688,9 +688,10 @@ public sealed partial class AbyssalHostFlowTests
             new[] { entity.Position.X, entity.Position.Y, entity.Position.Z },
             value => Assert.InRange(Math.Abs(value), 0d, 1_000_000_000d)));
         var transfer = Assert.Single(rig.Simulator.ParticipantMoves);
-        Assert.True(transfer.PreserveSourcePose);
+        Assert.False(transfer.PreserveSourcePose);
         Assert.Equal((1, 2), (transfer.Source.RoomIndex, transfer.Destination.RoomIndex));
-        Assert.Empty(transfer.Position);
+        var entry = transitioned.PrivateSceneOrigin!;
+        Assert.Equal(new[] { entry.X, entry.Y, entry.Z }, transfer.Position);
         Assert.Equal(1, rig.Simulator.Moves);
         await rig.Service.CallAsync(request);
         await rig.Drain();
@@ -748,6 +749,17 @@ public sealed partial class AbyssalHostFlowTests
         var advanced = await rig.State(run.InstanceId);
         Assert.Equal(3, advanced.CurrentRoomIndex);
         Assert.Equal(2, advanced.GateTransitions.Count);
+        var finalRoomTransfer = rig.Simulator.ParticipantMoves.Last();
+        Assert.False(finalRoomTransfer.PreserveSourcePose);
+        Assert.Equal((2, 3), (finalRoomTransfer.Source.RoomIndex, finalRoomTransfer.Destination.RoomIndex));
+        Assert.Equal(transfer.Position, finalRoomTransfer.Position);
+        foreach (var move in new[] { transfer, finalRoomTransfer })
+        {
+            var exit = advanced.Rooms.Single(value => value.LocationId == move.Destination.RoomIndex)
+                .Entities.Single(value => value.Role == AbyssalEntityRole.Gate).Position;
+            var delta = new[] { exit.X, exit.Y, exit.Z }.Zip(move.Position, (a, b) => a - b);
+            Assert.True(Math.Sqrt(delta.Sum(distance => distance * distance)) > AbyssalTraceRange.MaximumSurfaceDistanceMeters);
+        }
     }
 
     [PgFact]
@@ -773,6 +785,88 @@ public sealed partial class AbyssalHostFlowTests
         Assert.Equal(1, rig.Order.Count(value => value == "OnItemChange"));
         Assert.Equal(2, rig.Order.Count(value => value == "TracePublish"));
         Assert.Empty(rig.Problems);
+    }
+
+    [PgFact]
+    public async Task Reconnect_completes_committed_entry_when_the_ship_never_reached_the_room()
+    {
+        await using var rig = await Rig.Create();
+        var run = await rig.CreateRun(persistEntry: false);
+        var participant = Assert.Single(run.Data.Participants);
+        await rig.Drain();
+        Assert.Empty(rig.Simulator.ParticipantMoves);
+        Assert.Equal(participant.Origin.SolarSystemId, (await rig.Characters.GetAsync(participant.CharacterId))!.SolarSystemId);
+        rig.Simulator.RebindRefusal = "ABYSSAL_RESIDENT_SHIP_NOT_FOUND";
+
+        var session = await rig.Connect(run);
+        var move = Assert.Single(rig.Simulator.ParticipantMoves);
+        Assert.Equal(SimSceneKey.SolarSystem(checked((int)participant.Origin.SolarSystemId)), move.Source);
+        Assert.Equal(new SimSceneKey(run.Data.SpaceLocationId, run.InstanceId, 1), move.Destination);
+        Assert.Equal(run.Data.SpaceLocationId, (await rig.Items.GetAsync(participant.ShipId))!.LocationId);
+        Assert.Equal(run.Data.SpaceLocationId, (await rig.Characters.GetAsync(participant.CharacterId))!.SolarSystemId);
+        await rig.Service.CallAsync(new ServiceCall { Session = session, Method = "ClientIsReady", Args = [] });
+        Assert.Contains("OnAbyssalLocationEntered", rig.ClientNotifications);
+        Assert.Equal(run.Data.RunExpiresAtMs, (await rig.State(run.InstanceId)).RunExpiresAtMs);
+        Assert.Single(rig.Simulator.ParticipantMoves);
+    }
+
+    [PgFact]
+    public async Task Restart_after_the_final_gate_completes_the_pending_return_without_a_resident()
+    {
+        await using var rig = await Rig.Create();
+        var run = await rig.AdvanceToFinalRoom(await rig.CreateRun());
+        var gateId = run.Data.Rooms[2].Entities.Single(entity => entity.Role == AbyssalEntityRole.Gate).EntityId;
+        await rig.Transaction(async (c, tx) => await rig.Runtime.EndGateActivationAsync(c, tx,
+            new AbyssalEndGateActivationRequest(run.InstanceId, 3, gateId, run.Data.CreatorCharacterId)));
+        Assert.Equal(AbyssalParticipantStatus.Returning, Assert.Single((await rig.State(run.InstanceId)).Participants).Status);
+
+        await rig.Recover(run.InstanceId);
+        await rig.Recover(run.InstanceId);
+        await rig.Drain();
+
+        var returned = Assert.Single((await rig.State(run.InstanceId)).Participants);
+        Assert.Equal(AbyssalParticipantStatus.Returned, returned.Status);
+        var saved = (await rig.SpaceItems.GetAsync(returned.ShipId))!;
+        Assert.Equal(returned.Origin.SolarSystemId, saved.SolarSystemId);
+        Assert.Equal(new[] { returned.Origin.ShipPosition.X, returned.Origin.ShipPosition.Y, returned.Origin.ShipPosition.Z }, saved.Position);
+        Assert.Equal("completed", (await rig.Foundations.Content.GetAsync(run.InstanceId))!.State);
+        Assert.Empty(rig.Simulator.ParticipantMoves);
+        Assert.Single(rig.Simulator.Removals);
+    }
+
+    [PgFact]
+    public async Task Combat_loss_queues_one_insurance_settlement_and_killmail_even_when_clone_delivery_retries()
+    {
+        await using var rig = await Rig.Create();
+        var run = await rig.CreateRun();
+        var participant = Assert.Single(run.Data.Participants);
+        var killmails = new List<ShipKillmailEvent>();
+        rig.Foundations.Events.Subscribe("test.abyssal.combat-loss", [ShipKillmailEvent.Topic], (context, _) =>
+        {
+            killmails.Add(context.Event.Payload<ShipKillmailEvent>()!);
+            return Task.CompletedTask;
+        });
+        var npc = run.Data.Rooms[0].Entities.First(entity => entity.Role == AbyssalEntityRole.Npc);
+        var combat = new AbyssalCombatLoss(ShipLossCause.Npc, npc.EntityId, 0, rig.Now, 40, [], null, []);
+        rig.Simulator.RemovalError = "TEST_DEATH_DETACH_PENDING";
+        await rig.Transaction(async (c, tx) => await rig.Runtime.ParticipantDestroyedAsync(c, tx,
+            new AbyssalParticipantDestroyedRequest(run.InstanceId, participant.CharacterId, participant.ShipId, "ship-destroyed")
+            {
+                CombatLoss = System.Text.Json.JsonSerializer.SerializeToElement(combat,
+                    new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)),
+            }));
+        await rig.Drain();
+        Assert.Null(await rig.Items.GetAsync(participant.ShipId));
+        Assert.NotNull(await rig.Foundations.Scheduler.FindAsync(InsuranceSettlementJob.Kind, $"ship:{participant.ShipId}"));
+        Assert.Null(Assert.Single((await rig.State(run.InstanceId)).Participants).DeathSettlementReceiptAtMs);
+
+        rig.Simulator.RemovalError = null;
+        rig.Now += 10_000;
+        await rig.Drain();
+        Assert.NotNull(Assert.Single((await rig.State(run.InstanceId)).Participants).DeathSettlementReceiptAtMs);
+        var mail = Assert.Single(killmails);
+        Assert.Equal((participant.ShipId, npc.EntityId, run.Data.SpaceLocationId), (mail.ShipId, mail.KillerShipId, mail.SolarSystemId));
+        Assert.Single(await rig.Foundations.Scheduler.ListAsync(InsuranceSettlementJob.Kind));
     }
 
     [PgFact]
@@ -974,6 +1068,56 @@ public sealed partial class AbyssalHostFlowTests
         Assert.Equal(new[] { "OnExitingDungeon", "OnAbyssalLocationExited", "SessionChange", "SimArrival", "OnAbyssalContentFinished" }, rig.Order);
         Assert.Equal(AbyssalParticipantStatus.Returned, Assert.Single((await rig.State(run.InstanceId)).Participants).Status);
         Assert.Empty(rig.Problems);
+    }
+
+    [PgFact]
+    public async Task Reward_wreck_allows_other_participants_in_its_room_to_list_and_take_loot()
+    {
+        await using var rig = await Rig.Create();
+        const long fleetId = 8201;
+        var run = await rig.CreateRun(mode: AbyssalGameMode.ThreeFrigates, fleetId: fleetId);
+        var creator = Assert.Single(run.Data.Participants);
+        var ally = (await rig.CreateRun(enter: false, shipTypeId: creator.ShipTypeId)).Data;
+        await rig.Transaction(async (c, tx) =>
+        {
+            run = (await rig.Runtime.EnterAsync(c, tx, new AbyssalEnterRequest(run.InstanceId,
+                new AbyssalParticipantAdmission(ally.CreatorCharacterId, ally.CreatorShipId, creator.ShipTypeId, "frigate",
+                    fleetId, creator.Origin)))).State;
+            var hidden = (await rig.Sde.ReadAsync("mapSolarSystems", [run.Data.SpaceLocationId])).Single().Doc;
+            await rig.Characters.SetLocationAsync(c, tx, ally.CreatorCharacterId, run.Data.SpaceLocationId,
+                hidden.GetProperty("constellationID").GetInt32(), hidden.GetProperty("regionID").GetInt32());
+            await rig.Items.MoveAsync(c, tx, ally.CreatorShipId, run.Data.SpaceLocationId, CharacterShips.InSpaceFlag);
+        });
+        await rig.Drain();
+        var session = await rig.Connect(run, characterId: ally.CreatorCharacterId);
+        var otherRun = await rig.CreateRun();
+        var outsider = await rig.Connect(otherRun);
+        var cache = run.Data.Rooms[0].Entities.First(entity => entity.Role == AbyssalEntityRole.Container);
+        var request = new AbyssalCacheDestroyedEvent(run.InstanceId, run.Data.ContentId, 1, cache.EntityId,
+            cache.TypeId, [cache.Position.X, cache.Position.Y, cache.Position.Z], [0, 0, 1]);
+        await rig.Publish(AbyssalCacheSettlementProcessor.DestroyedTopic, request, "shared-reward");
+        await rig.Drain();
+
+        var wreck = (await rig.Items.GetAsync(Assert.Single(rig.Simulator.Wrecks).WreckId))!;
+        Assert.Equal(creator.CharacterId, wreck.OwnerId);
+        var statics = await DogmaStatic.LoadAsync(rig.Sde);
+        using var containers = new SpaceContainers((ISimulation)rig.Simulator, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.Schemas[4]), new EventBusFacts(rig.Foundations.Events), statics, rig.Space, () => rig.Now);
+        Assert.True(await containers.MayViewFromAsync(session, wreck, CancellationToken.None));
+        Assert.False(await containers.MayViewFromAsync(outsider, wreck, CancellationToken.None));
+        long single = 0, batch = 0;
+        await rig.Transaction(async (c, tx) =>
+        {
+            single = await rig.Items.CreateAsync(c, tx, new NewItem(34, creator.CharacterId, wreck.Id, 0));
+            batch = await rig.Items.CreateAsync(c, tx, new NewItem(34, creator.CharacterId, wreck.Id, 0));
+        });
+        Assert.NotNull(await containers.MoveAsync(session, single, wreck.Id, ally.CreatorShipId, null, CancellationToken.None));
+        Assert.True(await containers.MoveAllAsync(session, [batch], wreck.Id, ally.CreatorShipId, CancellationToken.None));
+        foreach (var id in new[] { single, batch })
+        {
+            var moved = (await rig.Items.GetAsync(id))!;
+            Assert.Equal((ally.CreatorCharacterId, ally.CreatorShipId), (moved.OwnerId, moved.LocationId));
+        }
     }
 
     [PgFact]
@@ -1270,6 +1414,8 @@ public sealed partial class AbyssalHostFlowTests
             fake.Order = rig.Order;
             space.FindAbyssalReconnectAsync = typeof(CharacterServicesComposition).GetMethod("FindAbyssalReconnectAsync",
                 BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Func<ClientSession, long, long, CancellationToken, Task<AbyssalReconnectBinding?>>>(host);
+            space.ResumePendingAbyssalEntryAsync = typeof(CharacterServicesComposition).GetMethod("ResumePendingAbyssalEntryAsync",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Func<ClientSession, ShipSnapshot, AbyssalReconnectBinding, CancellationToken, Task>>(host);
             space.AbyssalParticipantDisconnectedAsync = typeof(CharacterServicesComposition).GetMethod("PersistAbyssalDisconnectAsync",
                 BindingFlags.Instance | BindingFlags.NonPublic)!.CreateDelegate<Func<AbyssalParticipantDisconnectedNotice, CancellationToken, ValueTask>>(host);
             await foundations.Content.AttachAsync();
@@ -1278,7 +1424,8 @@ public sealed partial class AbyssalHostFlowTests
             return rig;
         }
 
-        public async Task<AbyssalRunState> CreateRun(bool enter = true, AbyssalPosition? shipDirection = null, int? shipTypeId = null)
+        public async Task<AbyssalRunState> CreateRun(bool enter = true, AbyssalPosition? shipDirection = null, int? shipTypeId = null,
+            bool persistEntry = true, AbyssalGameMode mode = AbyssalGameMode.SoloCruiser, long? fleetId = null)
         {
             var initialDirection = shipDirection ?? new AbyssalPosition(0, 0, 1);
             const int origin = 30000142;
@@ -1287,7 +1434,7 @@ public sealed partial class AbyssalHostFlowTests
             var bloodline = Creation.Bloodlines.First(value => value.RaceId == race.Id);
             var school = CreationCatalog.Schools.First(value => value.RaceId == race.Id);
             var home = Stations.Get(Creation.StarterFor(school.CorporationId)!.StationId)!;
-            var type = shipTypeId ?? Catalog.AllowedShipTypeIdsByMode[AbyssalGameMode.SoloCruiser].Order().First();
+            var type = shipTypeId ?? Catalog.AllowedShipTypeIdsByMode[mode].Order().First();
             var filament = Catalog.FilamentsByTypeId.Values.First(value => value.Tier == 0);
             var shipRadius = (await Sde.ReadAsync("types", [type])).Single().Doc.GetProperty("radius").GetDouble();
             AbyssalRunState? run = null;
@@ -1302,22 +1449,26 @@ public sealed partial class AbyssalHostFlowTests
                 var trace = await Items.CreateAsync(c, tx, new NewItem(AbyssalTraceFactory.TraceTypeId, 1, origin, CharacterShips.InSpaceFlag, 1, Singleton: true));
                 var contentId = Guid.NewGuid().ToString("D");
                 var hidden = Catalog.AbyssalSystemsById.Keys.Order().First();
-                var plan = Catalog.CreatePlan(filament.TypeId, AbyssalGameMode.SoloCruiser, trace, contentId, hidden);
+                var plan = Catalog.CreatePlan(filament.TypeId, mode, trace, contentId, hidden);
                 plan = await AbyssalLootPlanResolver.FreezeBlueprintCopiesAsync(plan, new ItemTypeCatalog(Sde),
                     await AbyssalLootMaterializer.LoadBlueprintCategoryIdAsync(Sde));
-                var started = await Runtime.StartAsync(c, tx, new AbyssalStartRequest(trace, character, ship, null,
-                    AbyssalGameMode.SoloCruiser, filament.TypeId, origin, origin, new AbyssalPosition(10, 20, 30), Now + 1_800_000, plan));
+                var started = await Runtime.StartAsync(c, tx, new AbyssalStartRequest(trace, character, ship, fleetId,
+                    mode, filament.TypeId, origin, origin, new AbyssalPosition(10, 20, 30), Now + 1_800_000, plan));
                 await Items.SetCustomInfoAsync(c, tx, trace,
                     System.Text.Json.JsonSerializer.Serialize(new AbyssalTracePoseSnapshot(1, [10, 20, 30], [initialDirection.X, initialDirection.Y, initialDirection.Z]),
                         new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
                 if (!enter) { run = started.State; return; }
                 var entered = await Runtime.EnterAsync(c, tx, new AbyssalEnterRequest(started.State.InstanceId,
-                    new AbyssalParticipantAdmission(character, ship, type, "cruiser", null,
+                    new AbyssalParticipantAdmission(character, ship, type,
+                        mode == AbyssalGameMode.ThreeFrigates ? "frigate" : "cruiser", fleetId,
                         new AbyssalParticipantOrigin(origin, origin, new AbyssalPosition(10, 20, 30), initialDirection, shipRadius))));
                 await Reservation.PrepareAsync(c, tx, entered.State, 1);
-                var hiddenRow = (await Sde.ReadAsync("mapSolarSystems", [hidden])).Single().Doc;
-                await Characters.SetLocationAsync(c, tx, character, hidden, hiddenRow.GetProperty("constellationID").GetInt32(), hiddenRow.GetProperty("regionID").GetInt32());
-                await Items.MoveAsync(c, tx, ship, hidden, CharacterShips.InSpaceFlag);
+                if (persistEntry)
+                {
+                    var hiddenRow = (await Sde.ReadAsync("mapSolarSystems", [hidden])).Single().Doc;
+                    await Characters.SetLocationAsync(c, tx, character, hidden, hiddenRow.GetProperty("constellationID").GetInt32(), hiddenRow.GetProperty("regionID").GetInt32());
+                    await Items.MoveAsync(c, tx, ship, hidden, CharacterShips.InSpaceFlag);
+                }
                 run = await Runtime.FindByTraceItemIdAsync(c, tx, trace);
             });
             return run!;
@@ -1344,9 +1495,9 @@ public sealed partial class AbyssalHostFlowTests
             return run;
         }
 
-        public async Task<ClientSession> Connect(AbyssalRunState run, long sessionOffset = 100)
+        public async Task<ClientSession> Connect(AbyssalRunState run, long sessionOffset = 100, long? characterId = null)
         {
-            var p = Assert.Single(run.Data.Participants);
+            var p = characterId is { } id ? run.Data.Participants.Single(item => item.CharacterId == id) : Assert.Single(run.Data.Participants);
             var session = new ClientSession(new RecordingSink(Order, ClientNotifications, MessageOrder))
             { SessionId = p.CharacterId + sessionOffset, ClientId = p.CharacterId + sessionOffset + 100 };
             session.Set("charid", new PyLong(p.CharacterId)); session.Set("shipid", new PyLong(p.ShipId));
@@ -1441,6 +1592,7 @@ public sealed partial class AbyssalHostFlowTests
             return reply;
         }
         public List<SimEnter> Enters { get; } = [];
+        public string? RebindRefusal { get; set; }
         public List<SimEnterPublicParticipant> PublicEnters { get; } = [];
         public bool DropNextPublicMoveReply { get; set; }
         public bool DropNextEnterReply { get; set; }
@@ -1516,6 +1668,7 @@ public sealed partial class AbyssalHostFlowTests
             if (method.Name == "add_Received") { _received += (Action<SimMessage>)args![0]!; return null; }
             if (method.Name == "remove_Received") { _received -= (Action<SimMessage>)args![0]!; return null; }
             if (method.Name.StartsWith("add_") || method.Name.StartsWith("remove_")) return null;
+            if (method.Name == nameof(ISimulation.RebindAbyssalSessionAsync)) return Task.FromResult(RebindRefusal);
             if (method.Name == "RemoveAbyssalParticipantAsync")
             {
                 var request = (SimRemoveAbyssalParticipant)args![0]!;
@@ -1570,7 +1723,7 @@ public sealed partial class AbyssalHostFlowTests
                 return Task.FromResult(new SimEnsureAbyssalTracePublishedReply(trace.RequestId, SimAbyssalTraceStatus.Created, 1, true, null));
             }
             if (method.Name == "CommandAsync")
-                return Task.FromResult(new CommandReply(true, 0, null) { Position = Pose, Direction = [0, 0, 1] });
+                return Task.FromResult(new CommandReply(true, 0, null) { Position = Pose, Direction = [0, 0, 1], Distance = 0 });
             if (method.Name == "SpawnAsync")
             {
                 var spawn = (SimSpawn)args![0]!;

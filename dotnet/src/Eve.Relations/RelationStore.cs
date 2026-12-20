@@ -251,18 +251,20 @@ public sealed class RelationStore
     public async Task<RelationChange?> TransformAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string kind, long subject, long obj,
         Func<double, double> transform, string? reason = null, double start = 0,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool skipUnchanged = false)
     {
         ArgumentNullException.ThrowIfNull(transform);
         var rules = Kind(kind);
         await LockForWriteAsync(connection, transaction, rules, subject, obj, cancellationToken);
         var current = await GetAsync(kind, subject, obj, connection, transaction, cancellationToken, forUpdate: true);
-        var nextValue = transform(current?.Value ?? start);
+        var previous = current?.Value ?? start;
+        var nextValue = transform(previous);
+        if (skipUnchanged && rules.Clamp(nextValue) == previous) return null;
         return await SetAsync(connection, transaction, kind, subject, obj, nextValue, reason,
             attrs: null, untilMs: current?.UntilMs, cancellationToken);
     }
 
-    /// <summary><see cref="TransformAsync(NpgsqlConnection, NpgsqlTransaction, string, long, long, Func{double, double}, string?, double, CancellationToken)"/> in its own transaction.</summary>
+    /// <summary>Transforms a relation in its own transaction.</summary>
     public async Task<RelationChange?> TransformAsync(
         string kind, long subject, long obj, Func<double, double> transform, string? reason = null,
         double start = 0, CancellationToken cancellationToken = default)
@@ -393,6 +395,8 @@ public sealed class RelationStore
         string kind, long subject, long obj, NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null, CancellationToken cancellationToken = default, bool forUpdate = false) =>
         WithConnection(connection, async c =>
         {
+            if (forUpdate && (kind is "war" or "war.mutual_invite") && transaction is not null)
+                await LockRelationAsync(c, transaction, kind, subject, obj, cancellationToken);
             await using var command = Sql.Command(c, transaction,
                 Q($"SELECT {Columns} FROM {{schema}}.relations WHERE kind = $1 AND subject = $2 AND object = $3{(forUpdate ? " FOR UPDATE" : "")}"), kind, subject, obj);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -413,10 +417,51 @@ public sealed class RelationStore
         }, cancellationToken);
 
     public Task<IReadOnlyList<Relation>> GetManyByIdAsync(
-        string kind, IEnumerable<long> ids, NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string kind, IEnumerable<long> ids, NpgsqlConnection? connection, NpgsqlTransaction? transaction,
         CancellationToken cancellationToken = default) =>
         List(Q($"SELECT {Columns} FROM {{schema}}.relations WHERE kind = $1 AND id = ANY($2) ORDER BY id"),
             connection, transaction, cancellationToken, kind, ids.ToArray());
+
+    public Task<IReadOnlyList<Relation>> PageBeforeAsync(
+        string kind, long beforeId, int count, NpgsqlConnection connection, NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default) =>
+        List(Q($"SELECT {Columns} FROM {{schema}}.relations WHERE kind = $1 AND id < $2 ORDER BY id DESC LIMIT $3"),
+            connection, transaction, cancellationToken, kind, beforeId, count);
+
+    public Task<IReadOnlyList<Relation>> WarsForHeadquartersAsync(
+        IEnumerable<long> structureIds, NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null,
+        CancellationToken cancellationToken = default) =>
+        List(Q($"SELECT {Columns} FROM {{schema}}.relations WHERE kind = 'war' " +
+            "AND COALESCE(NULLIF(attrs->>'warHQID', '0'), attrs->>'warHQ') = ANY($1) ORDER BY id"),
+            connection, transaction, cancellationToken,
+            structureIds.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+
+    public Task<IReadOnlyList<Relation>> ToAnyAsync(
+        string kind, long[] objects, NpgsqlConnection connection, NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default) =>
+        List(Q($"SELECT {Columns} FROM {{schema}}.relations WHERE kind = $1 AND object = ANY($2) ORDER BY subject, object"),
+            connection, transaction, cancellationToken, kind, objects);
+
+    public Task<IReadOnlyList<Relation>> WarsForOwnerAsync(
+        long ownerId, NpgsqlConnection connection, NpgsqlTransaction transaction,
+        CancellationToken cancellationToken = default) =>
+        List(Q($$"""
+            WITH allies AS (
+                SELECT object FROM {schema}.relations WHERE kind = 'war.ally' AND subject = $1
+            ), former_allies AS (
+                SELECT object FROM {schema}.relation_history
+                WHERE kind = 'war.ally' AND subject = $1 AND new_value IS NULL
+            )
+            SELECT {{Columns}} FROM {schema}.relations
+            WHERE kind = 'war' AND (subject = $1 OR object = $1 OR id IN (SELECT object FROM allies))
+            UNION ALL
+            SELECT relation_id, kind, subject, object, old_value, old_attrs::text,
+                   COALESCE(old_until_ms, at_ms), COALESCE(old_until_ms, at_ms), at_ms
+            FROM {schema}.relation_history
+            WHERE kind = 'war' AND new_value IS NULL AND old_attrs IS NOT NULL
+              AND (subject = $1 OR object = $1
+                OR relation_id IN (SELECT object FROM allies UNION SELECT object FROM former_allies))
+            """), connection, transaction, cancellationToken, ownerId);
 
     /// <summary>The value of the relation, or <paramref name="fallback"/> when it does not hold.</summary>
     public async Task<double> ValueAsync(string kind, long subject, long obj, double fallback = 0, NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null, CancellationToken cancellationToken = default) =>

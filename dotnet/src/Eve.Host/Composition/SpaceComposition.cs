@@ -77,7 +77,8 @@ internal sealed partial class CharacterServicesComposition
         customs = await UndockContraband.LoadAsync(sde, items, solarSystems, source, economyWallets,
             scheduler: foundations.Scheduler, relations: foundations.Relations,
             smugglingChance: (character, token) => SkillHandlerService.SmugglingChanceAsync(items, dogma, skills, character, token),
-            nowMs: now, schema: contrabandSchema);
+            nowMs: now, schema: contrabandSchema, standingCommitted: change =>
+                StandingSetNotification.SendModified(characterSessions.Of(change.Object), change));
     }
 
     /// <summary>The player bounty payouts: their job is registered with the shared scheduler whether or not the simulation runs (a process runs the kinds it has a handler for).</summary>
@@ -410,9 +411,9 @@ internal sealed partial class CharacterServicesComposition
 
                     var standing = npcFactionStanding.ApplyAsync(kill.FinalBlowCharacterId, kill.Profile.FactionId, kill.SolarSystemId,
                         CancellationToken.None, kill.Profile.CorporationId, kill.NpcTypeId).GetAwaiter().GetResult();
-                    if (standing is { } changed && characterSessions?.Of(kill.FinalBlowCharacterId) is { } pilot)
+                    if (standing is { } changed)
                     {
-                        StandingSetNotification.Send(pilot, kill.FinalBlowCharacterId, kill.Profile.FactionId, changed);
+                        StandingSetNotification.SendModified(characterSessions.Of(changed.Object), changed);
                     }
                 }
                 catch (Exception error)
@@ -635,7 +636,7 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.Probes = probes;
             var scanSites = new Eve.Services.Space.Sites.ContentCosmicSites(cosmicSites);
             scanBookmarkSites = scanSites;
-            var probeScans = new Eve.Services.Space.SpaceProbeScans(spaceSessions, sim, dogma, new Eve.Ships.PgProbeStore(source, spaceSchema), ships, skills, foundations.Scheduler, probes, now,
+            var probeScans = new Eve.Services.Space.SpaceProbeScans(spaceSessions, sim, dogma, new Eve.Ships.PgProbeStore(source, spaceSchema), foundations.Scheduler, probes, now,
                 sites: scanSites);
             // a system a pilot comes to has its sites (a restart or a system nobody has scanned yet)
             // a gas or ore site places its cloud or rocks in the scene of its system through the containers

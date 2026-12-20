@@ -33,6 +33,7 @@ public const int ReloadTime = 1795;
     public const int EcmJamDuration = 2822;
     public const int StructureDamageAmount = 83;
     public const int ArmorDamageAmount = 84;
+    public const int ExplosionDelay = 281;
     public const int AoeVelocity = 653;
     public const int AoeCloudSize = 654;
     public const int AoeDamageReductionFactor = 1353;

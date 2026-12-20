@@ -52,7 +52,8 @@ public sealed record Item(long Id, int TypeId, long OwnerId, long LocationId, in
     bool Singleton, string? CustomName, bool BlueprintCopy = false, bool BlueprintLocked = false,
     int? BlueprintRuns = null, int MaterialEfficiency = 0, int TimeEfficiency = 0, string? CustomInfo = null)
 {
-    public long QuantityForClient() => Singleton && (TypeId != ItemVolumes.PlasticWrapTypeId || Quantity > 0) ? -1 : Quantity;
+    public long QuantityForClient() => BlueprintCopy ? -2 :
+        Singleton && (TypeId != ItemVolumes.PlasticWrapTypeId || Quantity > 0) ? -1 : Quantity;
 
     public RunSpaceItemProvenance? RunSpaceProvenance { get; init; }
 }
@@ -80,6 +81,7 @@ public enum RunSpaceItemRole
     Can = 0,
     Wreck = 1,
     Corpse = 2,
+    RewardWreck = 3,
 }
 
 /// <summary>Authority-derived provenance persisted with a generated can, wreck, or corpse.</summary>
@@ -1027,6 +1029,23 @@ public sealed class PgItemStore
             list.Add(Read(reader));
         }
         return list;
+    }
+
+    /// <summary>Reads stack totals by type across the requested holds.</summary>
+    public async Task<IReadOnlyList<(long LocationId, int TypeId, long Quantity)>> QuantitiesInHoldsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long[] locationIds, int flag, CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, transaction, $"""
+            SELECT location_id, type_id, sum(CASE WHEN singleton THEN 1 ELSE quantity END)::bigint
+            FROM {_schema}.items
+            WHERE location_id = ANY($1) AND flag = $2
+            GROUP BY location_id, type_id
+            """, locationIds, flag);
+        var quantities = new List<(long, int, long)>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            quantities.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2)));
+        return quantities;
     }
 
     /// <summary>Locks the contents of one hold, including items owned by other parties.</summary>

@@ -85,7 +85,7 @@ public sealed record LookupSearchSources(
 public sealed record LookupCharacter(long Id, string Name, int TypeId = 1373, int Gender = 0, long CorporationId = 0, long? AllianceId = null);
 
 /// <summary>Corporation records supplied from CorporationStore and its NPC seed.</summary>
-public sealed record LookupCorporation(long Id, string Name, string? TickerName = null, long? FactionId = null, bool IsNpc = false, bool? AllowWar = null, int? WarPermit = null);
+public sealed record LookupCorporation(long Id, string Name, string? TickerName = null, long? FactionId = null, bool IsNpc = false, bool? AllowWar = null, int? WarPermit = null, long? AllianceId = null);
 
 /// <summary>Alliance records supplied from CorporationStore.</summary>
 public sealed record LookupAlliance(long Id, string Name, string? TickerName = null, bool IsNpc = false, long ExecutorCorporationId = 0, int? WarPermit = null);

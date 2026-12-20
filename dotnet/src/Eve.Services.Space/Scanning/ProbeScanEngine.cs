@@ -16,8 +16,18 @@ public sealed record ScanResultRow(
     bool Perfect, string? Code = null, int? DungeonId = null, int? DungeonNameId = null, int? ArchetypeId = null, int? FactionId = null, int Difficulty = 1)
 {
     /// <summary>What the client calls the result and a warp names it by: the code of a cosmic site, else the id.</summary>
-    public string Key => Code ?? Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    public string Key => Code ?? ItemKey(Id);
+
+    internal static string ItemKey(long id) => id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    internal ProbeGeometry? Geometry { get; init; }
 }
+
+internal abstract record ProbeGeometry;
+internal sealed record ProbeSphere(double[] Center, double Radius) : ProbeGeometry;
+internal sealed record ProbeCircle(double[] Center, double[] Normal, double Radius) : ProbeGeometry;
+internal sealed record ProbePoints(double[] First, double[] Second) : ProbeGeometry;
+internal sealed record ProbePoint(double[] Position) : ProbeGeometry;
 
 /// <summary>What a scan found: the results, the targets that were looked for and not reached (the client drops them), and the results at 100%.</summary>
 public sealed record ProbeScanOutcome(IReadOnlyList<ScanResultRow> Results, IReadOnlyList<long> AbsentTargets);
@@ -61,7 +71,10 @@ public static class ProbeScanEngine
             var direction = RandomDirection(random);
             var reach = strongest.MaxDeviationMeters * (1 - certainty);
             double[] position = [target.Position[0] + direction[0] * reach, target.Position[1] + direction[1] * reach, target.Position[2] + direction[2] * reach];
-            results.Add(Row(target, certainty, position, strongest.MaxDeviationMeters, false));
+            results.Add(Row(target, certainty, position, strongest.MaxDeviationMeters, false) with
+            {
+                Geometry = Measure(reaching.Select(reach => reach.probe.Position).ToArray(), position),
+            });
         }
         return new ProbeScanOutcome(results, absent);
     }
@@ -69,6 +82,61 @@ public static class ProbeScanEngine
     private static ScanResultRow Row(ScanTargetSite target, double certainty, double[] position, double deviation, bool perfect) => new(
         target.TargetId, target.ScanGroupId, target.GroupId, target.TypeId, target.StrengthAttributeId, target.TargetId, certainty, position, deviation, perfect,
         target.Code, target.DungeonId, target.DungeonNameId, target.ArchetypeId, target.FactionId, target.Difficulty);
+
+    private static ProbeGeometry Measure(double[][] centers, double[] estimate)
+    {
+        if (centers.Length >= 4)
+            return new ProbePoint(estimate);
+
+        // Distances to one displaced estimate give consistent spheres even when the target is near their tangent.
+        var origin = Point.Of(centers[0]);
+        var offset = Point.Of(estimate) - origin;
+        if (centers.Length == 1)
+            return new ProbeSphere(centers[0], offset.Length);
+
+        var axis = Point.Of(centers[1]) - origin;
+        if (centers.Length == 3)
+        {
+            var other = Point.Of(centers[2]) - origin;
+            if (other.Dot(other) > axis.Dot(axis))
+                axis = other;
+        }
+        if (axis.Length <= 0.001)
+            return new ProbeSphere(centers[0], offset.Length);
+
+        var direction = axis / axis.Length;
+        var projected = direction * offset.Dot(direction);
+        var center = origin + projected;
+        var radius = (offset - projected).Length;
+        if (radius <= 0.001)
+            return new ProbePoint(estimate);
+        if (centers.Length == 3)
+        {
+            var plane = (Point.Of(centers[1]) - origin).Cross(Point.Of(centers[2]) - origin);
+            if (plane.Length > 0.001 * axis.Length)
+            {
+                var normal = plane / plane.Length;
+                var height = offset.Dot(normal);
+                if (Math.Abs(height) > 0.001)
+                    return new ProbePoints(estimate, (origin + offset - normal * (2 * height)).Coordinates());
+                return new ProbePoint(estimate);
+            }
+        }
+        return new ProbeCircle(center.Coordinates(), direction.Coordinates(), radius);
+    }
+
+    private readonly record struct Point(double X, double Y, double Z)
+    {
+        public static Point Of(double[] values) => new(values[0], values[1], values[2]);
+        public double[] Coordinates() => [X, Y, Z];
+        public double Dot(Point other) => X * other.X + Y * other.Y + Z * other.Z;
+        public Point Cross(Point other) => new(Y * other.Z - Z * other.Y, Z * other.X - X * other.Z, X * other.Y - Y * other.X);
+        public double Length => Math.Sqrt(Dot(this));
+        public static Point operator +(Point a, Point b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+        public static Point operator -(Point a, Point b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+        public static Point operator *(Point a, double factor) => new(a.X * factor, a.Y * factor, a.Z * factor);
+        public static Point operator /(Point a, double divisor) => new(a.X / divisor, a.Y / divisor, a.Z / divisor);
+    }
 
     /// <summary>A unit vector in a random direction (uniform on the sphere).</summary>
     private static double[] RandomDirection(Random random)

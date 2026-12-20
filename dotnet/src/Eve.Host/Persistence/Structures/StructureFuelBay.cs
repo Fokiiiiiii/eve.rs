@@ -13,7 +13,7 @@ namespace Eve.Host;
 /// </summary>
 public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dogma, EventBus events) : IStructureFuelBay
 {
-    private const int FuelBlockGroup = 1136;
+    internal const int FuelBlockGroup = 1136;
 
     public async Task<long> QuantityAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long structureId, CancellationToken cancellationToken) =>
         (await FuelBlocksAsync(connection, transaction, structureId, cancellationToken)).Sum(stack => stack.Quantity);

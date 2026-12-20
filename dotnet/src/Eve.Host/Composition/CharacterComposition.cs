@@ -372,11 +372,11 @@ internal sealed partial class CharacterServicesComposition
             {
                 var nowFiletime = DateTimeOffset.FromUnixTimeMilliseconds(now()).ToFileTime();
                 var treaties = await warNegotiationStore.PeaceTreatiesForOwnerAsync(ownerId, nowFiletime, cancellationToken);
-                static Eve.Services.Core.PeaceTreaty Row(Eve.Corporations.PeaceTreatyRecord treaty) => new(
-                    treaty.OtherOwnerId, treaty.ExpiryDateTime, treaty.PeaceReason, treaty.WarId, 0, null);
+                static Eve.Services.Core.PeaceTreaty Row(Eve.Corporations.PeaceTreatyRecord treaty, long otherOwnerId) => new(
+                    otherOwnerId, treaty.ExpiryDateTime, treaty.PeaceReason, treaty.WarId, 0, null);
                 return new Eve.Services.Core.PeaceTreatySnapshot(
-                    [.. treaties.Where(treaty => treaty.OwnerId == ownerId).Select(Row)],
-                    [.. treaties.Where(treaty => treaty.OtherOwnerId == ownerId).Select(Row)]);
+                    [.. treaties.Where(treaty => treaty.OwnerId == ownerId).Select(treaty => Row(treaty, treaty.OtherOwnerId))],
+                    [.. treaties.Where(treaty => treaty.OtherOwnerId == ownerId).Select(treaty => Row(treaty, treaty.OwnerId))]);
             },
             PublicQaTools: new Eve.Services.Core.PublicQaToolsRpcCallbacks(
                 IsStaff: Eve.Services.Core.PublicQaToolsServerService.HasStaffAccountRole,
@@ -420,7 +420,11 @@ internal sealed partial class CharacterServicesComposition
         characterEntryHooks.Add(MilestoneManager);
         characterEntryHooks.Add(corporationLogin);
         var fleetLifecycle = new FleetObjectService(fleetStore, now, sessionForCharacter: FleetSessionForCharacter);
-        characterEntryHooks.Add(new FleetLoginHook(fleetLifecycle.RemoveDisconnectedMemberAsync));
+        characterEntryHooks.Add(new FleetLoginHook(fleetLifecycle.RemoveDisconnectedMemberAsync,
+            fleetLifecycle.ClearStaleFleetOnLoginAsync, fleetLifecycle.MarkDisconnectedAsync));
+        const string reconnectSweep = "fleet.reconnect.sweep";
+        foundations.Scheduler.Register(reconnectSweep, (_, token) => fleetLifecycle.SweepExpiredReconnectsAsync(token));
+        await foundations.Scheduler.EnsureRecurringAsync(reconnectSweep, "sweep", TimeSpan.FromSeconds(5));
         characterEntryHooks.Add(dogmaSync);
         var guests = new Eve.Services.Station.GuestLoginHook(characterSessions, stationGuestLedger);
         jumpCloneSpace.DockedLocationChanged = guests.OnLocationChanged;

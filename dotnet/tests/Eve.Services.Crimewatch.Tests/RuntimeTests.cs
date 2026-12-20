@@ -725,6 +725,33 @@ public class RuntimeTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task War_and_legacy_ally_hostility_follow_their_persisted_start_and_finish_times()
+    {
+        await using var rig = await RelationsRig.Create(_source!, () => _now);
+        const long aggressor = 98_000_101, defender = 98_000_102, ally = 98_000_103;
+        await rig.Set("affiliation.corporation", 1, aggressor);
+        await rig.Set("affiliation.corporation", 2, defender);
+        await rig.Set("affiliation.corporation", 3, ally);
+        await rig.Set("war", aggressor, defender, attrs: new
+        {
+            timeStarted = DateTimeOffset.FromUnixTimeMilliseconds(_now + 100).ToFileTime()
+                .ToString(global::System.Globalization.CultureInfo.InvariantCulture),
+            timeFinished = DateTimeOffset.FromUnixTimeMilliseconds(_now + 400).ToFileTime(),
+        });
+        var war = (await rig.Relations.GetAsync("war", aggressor, defender))!;
+        await rig.Set("war.ally", ally, war.Id, attrs: new { timeStarted = _now + 200, timeFinished = _now + 300 });
+        var wars = new RelationWars(rig.Relations);
+
+        Assert.False(await wars.AreAtWarAsync(1, 2, _now + 99));
+        Assert.True(await wars.AreAtWarAsync(1, 2, _now + 101));
+        Assert.False(await wars.AreAtWarAsync(1, 3, _now + 199));
+        Assert.True(await wars.AreAtWarAsync(1, 3, _now + 201));
+        Assert.False(await wars.AreAtWarAsync(2, 3, _now + 201));
+        Assert.False(await wars.AreAtWarAsync(1, 3, _now + 300));
+        Assert.False(await wars.AreAtWarAsync(1, 2, _now + 400));
+    }
+
+    [PgFact]
     public async Task War_legality_uses_one_affiliation_and_war_snapshot()
     {
         await using var relations = await RelationsRig.Create(_source!, () => _now);

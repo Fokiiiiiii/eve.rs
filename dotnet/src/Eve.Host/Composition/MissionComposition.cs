@@ -218,6 +218,9 @@ internal sealed partial class CharacterServicesComposition
             return new AgentStandings(values.GetValueOrDefault(factionId), values.GetValueOrDefault(corporationId),
                 values.GetValueOrDefault(agentId));
         }
+        ValueTask<IReadOnlyDictionary<int, int>> ReadAccessSkillLevelsAsync(long characterId, int[] types, CancellationToken ct) =>
+            ExpertSystems.EffectiveLevelsAsync(skills, clusterOptions.ExpertSystemsEnabled ? expertSystems : null, characterId, types, ct);
+
         PersistenceAgentResearch? researchPort = null;
         agentMissionRpcCallbacks = new AgentMissionRpcCallbacks(
             ReadAgents: _ => ValueTask.FromResult<IReadOnlyList<AgentMissionAgentData>>(agentMissionAgentRows),
@@ -269,8 +272,8 @@ internal sealed partial class CharacterServicesComposition
                 {
                     var factionId = npcFactions.GetValueOrDefault(agent.CorporationId);
                     var standings = await ReadStandingsAsync(characterId, agentId, agent.CorporationId, factionId, ct);
-                    var trained = await skills.LevelsAsync(characterId, AgentAccessRule.BonusSkills(standings, factionId), ct);
-                    canUse = AgentAccessRule.CanUse(agent.Level, agent.AgentTypeId, standings, factionId, trained.GetValueOrDefault);
+                    var levels = await ReadAccessSkillLevelsAsync(characterId, AgentAccessRule.BonusSkills(standings, factionId), ct);
+                    canUse = AgentAccessRule.CanUse(agent.Level, agent.AgentTypeId, standings, factionId, levels.GetValueOrDefault);
                 }
                 static KeyValuePair<PyValue, PyValue> Field(string name, PyValue value) => new(new PyStr(name), value);
                 var services = new List<PyValue>
@@ -422,7 +425,7 @@ internal sealed partial class CharacterServicesComposition
                 IsFetchMission: id => missionDungeons?.IsFetchMission(id) == true,
                 DialogueBranches: agentMissionStatic.DialogueBranches,
                 AtConversationLocation: AtMissionConversationLocation,
-                ReadAccessSkillLevels: skills.LevelsAsync),
+                ReadAccessSkillLevels: ReadAccessSkillLevelsAsync),
             nowUnixMs: () => foundations.Scheduler.Now);
         await AttachMissionDungeonsAsync();
     }
@@ -523,13 +526,6 @@ internal sealed partial class CharacterServicesComposition
         ]);
     }
 
-    private async Task<int> MissionFormationSkillAsync(long characterId, long skillId, CancellationToken token)
-    {
-        await using var connection = await source.OpenConnectionAsync(token);
-        await using var transaction = await connection.BeginTransactionAsync(token);
-        return await skills.LevelAsync(connection, transaction, characterId, checked((int)skillId), token);
-    }
-
     private async ValueTask TravelToAgentLocationAsync(
         ClientSession session, AgentMissionTravelTarget target, bool warp, double range, bool fleet, PyValue formation, CancellationToken cancellationToken)
     {
@@ -543,7 +539,7 @@ internal sealed partial class CharacterServicesComposition
             WarpCoordinates? point = target.ItemId is not > 0 && target is { X: { } px, Y: { } py, Z: { } pz }
                 ? new WarpCoordinates(system, px, py, pz) : null;
             await fleetMovement.WarpFleetToLocationAsync(session, system, target.ItemId ?? 0, point, range, formation,
-                cancellationToken, MissionFormationSkillAsync);
+                cancellationToken);
             return;
         }
         if (target.ItemId is > 0 and var itemId)
@@ -607,7 +603,7 @@ internal sealed partial class CharacterServicesComposition
             host,
             agentId => agentMissionAgentById.TryGetValue(agentId, out var agent) && agent.SolarSystemId is { } system
                 ? new MissionAgentPlace(system, agent.CorporationId, agent.BaseLocationId, agent.Level,
-                    agent.AgentTypeId, agent.MissionKind)
+                    agent.AgentTypeId, agent.MissionKind, agent.FactionId)
                 : null,
             () => DateTimeOffset.UtcNow,
             (missionId, characterId, place, level) => stargateGraph is { } gates
@@ -1000,31 +996,9 @@ internal sealed partial class CharacterServicesComposition
         var modifications = new List<PyValue>(applicable.Length);
         foreach (var change in applicable)
         {
-            var kind = Eve.Relations.RelationKinds.Standing.Name;
-            var current = await relations.ValueAsync(kind, change.EntityId, characterId, 0, connection, transaction, cancellationToken);
-            var next = change.ResultingStanding(current);
-            var rawChange = change.Diminishing || current == next
-                ? change.Amount
-                : (next - current) / (next > current ? 10d - current : 10d + current);
-            var reason = JsonSerializer.Serialize(new
-            {
-                eventTypeID = AgentMissionDeclinedStandingEventTypeId,
-                eventDateTime = Py.FileTimeFromUnixMs(now.ToUnixTimeMilliseconds()),
-                modification = rawChange,
-                msg = change.Message,
-                int_1 = (int?)null,
-                int_2 = (int?)null,
-                int_3 = (int?)null,
-            });
-            await relations.SetAsync(connection, transaction, kind, change.EntityId, characterId, next, reason,
-                cancellationToken: cancellationToken, recordHistoryWhenUnchanged: true);
-            modifications.Add(new PyList([
-                new PyInt(change.EntityId),
-                new PyInt(characterId),
-                Py.Number(rawChange),
-                Py.Number(-10),
-                Py.Number(10),
-            ]));
+            if (await ApplyMissionStandingAsync(connection, transaction, relations, characterId, change,
+                AgentMissionDeclinedStandingEventTypeId, now, cancellationToken) is { } modification)
+                modifications.Add(modification);
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -1146,31 +1120,10 @@ internal sealed partial class CharacterServicesComposition
         var standingModifications = new List<PyValue>(standingGains.Length);
         foreach (var gain in standingGains)
         {
-            var kind = Eve.Relations.RelationKinds.Standing.Name;
-            var current = await relations.ValueAsync(kind, gain.EntityId, characterId, 0, connection, transaction, cancellationToken);
-            var next = gain.ResultingStanding(current);
-            var rawChange = gain.Diminishing || current == next
-                ? gain.Amount
-                : (next - current) / (next > current ? 10d - current : 10d + current);
-            var reason = JsonSerializer.Serialize(new
-            {
-                eventTypeID = AgentMissionStandingEventTypeId,
-                eventDateTime = Py.FileTimeFromUnixMs(now.ToUnixTimeMilliseconds()),
-                modification = rawChange,
-                msg = gain.Message,
-                int_1 = (int?)null,
-                int_2 = (int?)null,
-                int_3 = (int?)null,
-            });
-            await relations.SetAsync(connection, transaction, kind, gain.EntityId, characterId, next, reason,
-                cancellationToken: cancellationToken, recordHistoryWhenUnchanged: true);
-            standingModifications.Add(new PyList([
-                new PyInt(gain.EntityId),
-                new PyInt(characterId),
-                Py.Number(rawChange),
-                Py.Number(-10),
-                Py.Number(10),
-            ]));
+            var eventType = gain.DerivedFromCorporationId is null ? AgentMissionStandingEventTypeId : gain.Amount > 0 ? 82 : 83;
+            if (await ApplyMissionStandingAsync(connection, transaction, relations, characterId, gain,
+                eventType, now, cancellationToken) is { } modification)
+                standingModifications.Add(modification);
         }
         await transaction.CommitAsync(cancellationToken);
         if (rewardItemId is { } id && itemReward is not null) afterItemCommit?.Invoke(id, itemReward);
@@ -1182,6 +1135,23 @@ internal sealed partial class CharacterServicesComposition
         return true;
     }
 
+    private static async Task<PyList?> ApplyMissionStandingAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Eve.Relations.RelationStore relations, long characterId, MissionStandingGain gain, int eventType, DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var reason = JsonSerializer.Serialize(new
+        {
+            eventTypeID = eventType,
+            eventDateTime = Py.FileTimeFromUnixMs(now.ToUnixTimeMilliseconds()),
+            msg = gain.Message,
+            int_1 = gain.DerivedFromCorporationId,
+        });
+        var change = await relations.TransformAsync(connection, transaction, Eve.Relations.RelationKinds.Standing.Name,
+            gain.EntityId, characterId, gain.ResultingStanding, reason, cancellationToken: cancellationToken, skipUnchanged: true);
+        return change?.NewValue is { } next
+            ? StandingSetNotification.Modification(gain.EntityId, characterId, StandingSetNotification.RawChange(change.OldValue ?? 0d, next))
+            : null;
+    }
 
     private async Task GrantObjectiveItemAsync(long characterId, int typeId, long quantity, long stationId, CancellationToken cancellationToken)
     {

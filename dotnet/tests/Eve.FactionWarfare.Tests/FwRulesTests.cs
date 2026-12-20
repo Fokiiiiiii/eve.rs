@@ -23,25 +23,43 @@ public sealed class FwRulesTests
 
     [Theory]
     [InlineData(0, 0)]
-    [InlineData(1, 0)]
-    [InlineData(3, 0)]
-    [InlineData(4, 0)]
-    [InlineData(378, 0)]
-    [InlineData(379, 1)]
-    [InlineData(380, 2)]
-    [InlineData(382, 4)]
-    [InlineData(383, 5)]
-    [InlineData(384, 5)]
-    [InlineData(10_000, 5)]
-    public void Upgrade_level_follows_the_client_thresholds_and_clamps_the_negative_case(long pool, int level) =>
+    [InlineData(383, 0)]
+    [InlineData(39_999, 0)]
+    [InlineData(40_000, 1)]
+    [InlineData(60_000, 2)]
+    [InlineData(90_000, 3)]
+    [InlineData(140_000, 4)]
+    [InlineData(199_999, 4)]
+    [InlineData(200_000, 5)]
+    [InlineData(300_000, 5)]
+    public void Upgrade_level_follows_the_client_thresholds(long pool, int level) =>
         Assert.Equal(level, FwRules.UpgradeLevel(pool));
 
     [Fact]
     public void A_system_held_by_an_enemy_gives_no_upgrade_to_that_faction()
     {
-        Assert.Equal(5, FwRules.EffectiveUpgradeLevel(384, FwFactions.AmarrEmpire, FwFactions.AmarrEmpire));
-        Assert.Equal(0, FwRules.EffectiveUpgradeLevel(384, FwFactions.AmarrEmpire, FwFactions.MinmatarRepublic));
-        Assert.Equal(5, FwRules.EffectiveUpgradeLevel(384, FwFactions.AmarrEmpire, 0));
+        Assert.Equal(5, FwRules.EffectiveUpgradeLevel(200_000, FwFactions.AmarrEmpire, FwFactions.AmarrEmpire));
+        Assert.Equal(0, FwRules.EffectiveUpgradeLevel(200_000, FwFactions.AmarrEmpire, FwFactions.MinmatarRepublic));
+        Assert.Equal(5, FwRules.EffectiveUpgradeLevel(200_000, FwFactions.AmarrEmpire, 0));
+    }
+
+    [Fact]
+    public void A_neighboring_enemy_frontline_adds_terrain_and_victory_points()
+    {
+        const long occupier = FwFactions.AmarrEmpire;
+        const long attacker = FwFactions.MinmatarRepublic;
+        var systems = new FwSystem[]
+        {
+            new(1, FwWarzones.AmarrMinmatar, occupier, 0, 0, 0),
+            new(2, FwWarzones.AmarrMinmatar, attacker, 0, 0, 0),
+            new(3, FwWarzones.CaldariGallente, FwFactions.CaldariState, 0, 0, 0),
+        };
+        var neighbors = new Dictionary<long, IReadOnlyCollection<long>> { [1] = new long[] { 2, 3 }, [2] = new long[] { 1 }, [3] = new long[] { 1 } };
+        var scores = FwWarzones.TerrainScores(systems, neighbors)[1];
+        Assert.Equal(10_000, scores[attacker]);
+        Assert.Equal(0, scores.GetValueOrDefault(occupier));
+        Assert.Equal(55, FwWarzones.ApplyTerrainAdvantage(50, scores[attacker], scores.GetValueOrDefault(occupier)));
+        Assert.Equal(50, FwWarzones.ApplyTerrainAdvantage(50, 0, scores[attacker]));
     }
 
     [Fact]

@@ -29,7 +29,7 @@ public sealed class StandingDirectionMigrationTests
             }
 
             Assert.Equal(
-                ["0002_standing_direction", "0003_relation_history_state"],
+                ["0002_standing_direction", "0003_relation_history_state", "0004_war_reads"],
                 await Migrations.ApplyAsync(source, schema, migrations));
             Assert.Empty(await Migrations.ApplyAsync(source, schema, migrations));
             await using var check = source.CreateCommand($"""

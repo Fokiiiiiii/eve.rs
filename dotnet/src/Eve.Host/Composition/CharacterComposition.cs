@@ -258,7 +258,9 @@ internal sealed partial class CharacterServicesComposition
         items.ShipInsuranceInvalidator = insuranceWriteModel;
         await insuranceWriteModel.MigrateLegacyRowsAsync();
         InsuranceSettlementJob.Register(foundations.Scheduler, insuranceWriteModel.SettleDurableLossAsync);
-        insuranceNotices.Register(insuranceWriteModel.QueueExpiredNoticeAsync, mailSendWriter.WriteInsuranceContractNotificationAsync);
+        // the mail writer is composed later: read it when a notice is delivered
+        insuranceNotices.Register(insuranceWriteModel.QueueExpiredNoticeAsync,
+            (notice, token) => mailSendWriter.WriteInsuranceContractNotificationAsync(notice, token));
         insuranceService = new Eve.Services.Core.InsuranceService(
             insuranceReadModel, now, insuranceWriteModel,
             async (characterId, corporationId, cancellationToken) =>

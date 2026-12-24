@@ -292,6 +292,21 @@ public sealed class CosmicSiteDirector
             {
                 await FillSlotAsync(site.Slot, SiteTemplate.Anomaly, "combat", site.Candidates);
             }
+            var (deposits, byChance) = _upgradeSites.Deposits(upgrades);
+            foreach (var site in deposits)
+            {
+                await FillSlotAsync(site.Slot, SiteTemplate.Anomaly, "ore", site.Candidates);
+            }
+            foreach (var site in byChance)
+            {
+                if (site.Roll(solarSystemId, _scheduler.Now) is not (true, var window) || active.Any(other => other.Slot == site.Slot)
+                    || await _content.FindAsync(connection, transaction, SiteTemplate.Anomaly, window, cancellationToken) is not null)
+                {
+                    continue;
+                }
+                anchors ??= await _anchors.OfAsync(solarSystemId, cancellationToken);
+                await StartSiteAsync(connection, transaction, site.Site, solarSystemId, site.Slot, window, window, anchors, codes, cancellationToken);
+            }
         }
         var day = _scheduler.Now / (long)TimeSpan.FromDays(1).TotalMilliseconds;
         var taken = active.Select(site => site.Slot).ToHashSet();
@@ -353,11 +368,7 @@ public sealed class CosmicSiteDirector
             var before = await _content.FindAsync(connection, transaction, kind, uniqueKey, cancellationToken) ?? 0;
             var seed = $"wormhole:{solarSystemId}:{index}:{before}";
             anchors ??= await _anchors.OfAsync(solarSystemId, cancellationToken);
-            var started = await StartSiteAsync(connection, transaction, template, solarSystemId, index, uniqueKey, seed, anchors, codes, cancellationToken);
-            if (started.Created && template.HasResources && PlaceResources is { } place)
-            {
-                await place(solarSystemId, started.Id, template, started.Position);
-            }
+            await StartSiteAsync(connection, transaction, template, solarSystemId, index, uniqueKey, seed, anchors, codes, cancellationToken);
         }
     }
 
@@ -371,7 +382,7 @@ public sealed class CosmicSiteDirector
     public int? WormholeClassOf(int solarSystemId) => _wormholeClassOf?.Invoke(solarSystemId);
 
     /// <summary>Starts one site of a template in its slot: placed beside a celestial by the seed, its code unique in the system, its containers in the same transaction.</summary>
-    private async Task<(long Id, bool Created, double[] Position)> StartSiteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteTemplate template,
+    private async Task StartSiteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteTemplate template,
         int solarSystemId, int index, string uniqueKey, string seed, IReadOnlyList<SiteAnchor> anchors, HashSet<string> codes, CancellationToken cancellationToken)
     {
         var (anchor, position) = SitePlacement.Place(anchors, seed);
@@ -390,8 +401,11 @@ public sealed class CosmicSiteDirector
         if (started.Created)
         {
             _log?.Invoke($"site {code}: {template.Name} ({template.Kind}, {template.Family}) in system {solarSystemId}, beside {anchor.Id}");
+            if (template.HasResources && PlaceResources is { } place)
+            {
+                await place(solarSystemId, started.Id, template, position);
+            }
         }
-        return (started.Id, started.Created, position);
     }
 
     /// <summary>

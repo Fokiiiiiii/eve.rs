@@ -42,6 +42,23 @@ public sealed class SovUpgradeSiteTests
     }
 
     [Fact]
+    public void A_prospecting_array_gives_the_deposit_of_its_size_and_mercoxit_from_the_second_tier()
+    {
+        var (always, byChance) = Sites.Deposits([82579, 82584, 87709]);
+        Assert.Equal(["Small Veldspar Deposit", "Hezorime Deposit", "Large Mercoxit Deposit", "Large Ueganite Deposit", "Enormous Mercoxit Deposit"], Names(always));
+        Assert.Equal(["Average Mercoxit Deposit", "Large Mercoxit Deposit"], byChance.Select(site => site.Site.Name));
+        Assert.Equal(7, always.Select(site => site.Slot).Concat(byChance.Select(site => site.Slot)).Distinct().Count());
+        Assert.All(always.SelectMany(site => site.Candidates), site => Assert.True(site is { HasResources: true, IsAnomaly: true, Family: "ore" }));
+        Assert.Equal(["Veldspar Deposit", "Veldspar Deposit"], Sites.Deposits([82592]).Always[0].Candidates.Select(site => site.Name));
+
+        var chance = byChance[0];
+        var rolls = Enumerable.Range(0, 1000).Select(window => chance.Roll(NullSystem, window * chance.WindowMs)).ToArray();
+        Assert.InRange(rolls.Count(roll => roll.Comes), 430, 570);
+        Assert.Equal(1000, rolls.Select(roll => roll.Key).Distinct().Count());
+        Assert.Equal(chance.Roll(NullSystem, 0), chance.Roll(NullSystem, chance.WindowMs - 1));
+    }
+
+    [Fact]
     public void Each_signature_of_a_detector_is_in_one_system_within_reach_and_moves_with_the_day()
     {
         int[] reach = [.. Enumerable.Range(NullSystem, 40)];

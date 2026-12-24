@@ -5,13 +5,27 @@ namespace Eve.Services.Space.Sites;
 /// <summary>A site an upgrade of the sovereignty hub keeps in its system: the slot it has there and the dungeons it may be.</summary>
 public sealed record SovUpgradeSite(int Slot, IReadOnlyList<SiteTemplate> Candidates);
 
+/// <summary>A Mercoxit deposit that comes only by chance: while its slot is empty it is rolled for once in every window.</summary>
+public sealed record SovChanceSite(int Slot, int ArrayType, SiteTemplate Site, long WindowMs)
+{
+    public const double Chance = 0.5;
+
+    /// <summary>Whether the deposit comes in the window of a time, and the key of that window (it is rolled for once, also when the deposit is mined out within it).</summary>
+    public (bool Comes, string Key) Roll(int solarSystemId, long nowMs)
+    {
+        var key = $"system:{solarSystemId}:mercoxit:{ArrayType}:{nowMs / WindowMs}";
+        return (SiteSeed.Fraction(key) < Chance, key);
+    }
+}
+
 /// <summary>An exploration detector running in a hub's system.</summary>
 public readonly record struct SovDetector(int SolarSystemId, int TypeId);
 
 /// <summary>
 /// Which sites the online upgrades of a sovereignty hub supply. The combat sites of the threat detection arrays are CCP's table (support article "Sovereignty Hub Combat Anomalies"),
 /// by the security of the system, the array and its tier. The number, the families and the range of the exploration detectors' signatures are the reference's assumption
-/// (<c>sovUpgradeSiteRules.js</c>): CCP publishes none.
+/// (<c>sovUpgradeSiteRules.js</c>): CCP publishes none. A prospecting array gives the deposit of its ore in the size of its tier; the Mercoxit of the tiers 2 and 3 and the time after
+/// which it is rolled for again are CCP's (patch notes of 2025-03-12 and 23.01), its chance of one half is the reference's.
 /// </summary>
 public sealed class SovUpgradeSites(SiteTemplates templates)
 {
@@ -31,6 +45,20 @@ public sealed class SovUpgradeSites(SiteTemplates templates)
 
     /// <summary>The families of a detector's signatures, in turn.</summary>
     public static readonly IReadOnlyList<string> DetectorFamilies = ["data", "relic", "combat"];
+
+    private const int AverageMercoxit = 1557, LargeMercoxit = 1556, EnormousMercoxit = 12986;
+
+    /// <summary>The arrays of each mineral by tier, and the dungeons of the deposits of its ore. The client has two medium Veldspar deposits with the same ores.</summary>
+    private static readonly (int[] Arrays, int[][] Deposits)[] Prospecting =
+    [
+        ([82579, 82592, 87702], [[12245], [10778, 13440], [12982]]), // Tritanium: Veldspar
+        ([82589, 82588, 87704], [[12246], [10828], [12985]]), // Pyerite: Mordunium
+        ([82591, 82590, 87705], [[12247], [10829], [12990]]), // Mexallon: Kylixium
+        ([82581, 82580, 87706], [[12248], [10832], [12991]]), // Isogen: Griemeer
+        ([82583, 82582, 87707], [[12249], [10833], [12999]]), // Nocxium: Nocxite
+        ([82585, 82584, 87708], [[12250], [10834], [13001]]), // Zydrine: Hezorime
+        ([82587, 82586, 87709], [[12251], [10882], [13002]]), // Megacyte: Ueganite
+    ];
 
     private static readonly Dictionary<string, (int FactionId, string[] Names)> Pirates = new(StringComparer.Ordinal)
     {
@@ -168,6 +196,35 @@ public sealed class SovUpgradeSites(SiteTemplates templates)
         }
         return sites;
     }
+
+    /// <summary>The deposits of the prospecting arrays among the online upgrades: those that are always there, and the Mercoxit that may come.</summary>
+    public (IReadOnlyList<SovUpgradeSite> Always, IReadOnlyList<SovChanceSite> ByChance) Deposits(IReadOnlyCollection<int> onlineUpgrades)
+    {
+        var always = new List<SovUpgradeSite>();
+        var byChance = new List<SovChanceSite>();
+        for (var mineral = 0; mineral < Prospecting.Length; mineral++)
+        {
+            var (arrays, deposits) = Prospecting[mineral];
+            var tier = Array.FindLastIndex(arrays, onlineUpgrades.Contains);
+            if (tier < 0)
+            {
+                continue;
+            }
+            var slot = ProspectingSlots + mineral * 3;
+            always.Add(new SovUpgradeSite(slot, [.. deposits[tier].Select(Deposit)]));
+            if (tier > 0)
+            {
+                always.Add(new SovUpgradeSite(slot + 1, [Deposit(tier == 1 ? LargeMercoxit : EnormousMercoxit)]));
+                byChance.Add(tier == 1
+                    ? new SovChanceSite(slot + 2, arrays[tier], Deposit(AverageMercoxit), 155 * 60_000)
+                    : new SovChanceSite(slot + 2, arrays[tier], Deposit(LargeMercoxit), 240 * 60_000));
+            }
+        }
+        return (always, byChance);
+    }
+
+    private SiteTemplate Deposit(int dungeonId) =>
+        templates.ById($"ore-{dungeonId}") ?? throw new InvalidOperationException($"The site table has no ore deposit {dungeonId}.");
 
     private static IEnumerable<(string Label, int Count)> Parse(string row) =>
         row.Split(", ").Select(entry => (entry[(entry.IndexOf(' ') + 1)..], int.Parse(entry.AsSpan(0, entry.IndexOf(' ')), CultureInfo.InvariantCulture)));

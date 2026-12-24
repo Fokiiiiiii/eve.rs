@@ -307,6 +307,26 @@ public sealed class CosmicSiteDirectorTests
         Assert.Equal([300, 301], sites.Where(site => site.Slot >= SovUpgradeSites.DetectorSlots).Select(site => site.Slot).Order());
         Assert.Equal(sites.Count, sites.Select(site => site.Code).Distinct().Count());
         Assert.All(sites.Where(site => site.Slot is >= 100 and < 300), site => Assert.StartsWith("Serpentis ", director.Templates.ById(site.TemplateId)!.Name, StringComparison.Ordinal));
+
+        // a prospecting array: its deposit with the rocks in space, and the Mercoxit; the one by chance is rolled for once in a window
+        var placed = new List<string>();
+        director.PlaceResources = (_, _, template, _) =>
+        {
+            placed.Add(template.Name);
+            return Task.CompletedTask;
+        };
+        running = [87708];
+        for (var window = 0; window < 12; window++)
+        {
+            await rig.FillAsync(NullSystem, director);
+            await rig.FillAsync(NullSystem, director);
+            rig.Advance(TimeSpan.FromMinutes(240));
+        }
+        Assert.Equal("Large Hezorime Deposit", placed[0]);
+        Assert.Equal("Enormous Mercoxit Deposit", placed[1]);
+        Assert.Contains("Large Mercoxit Deposit", placed);
+        Assert.InRange(placed.Count(name => name == "Large Mercoxit Deposit"), 1, 12);
+        Assert.DoesNotContain(await director.ActiveAsync(NullSystem), site => site.Slot is >= SovUpgradeSites.MinorSlots and < SovUpgradeSites.MajorSlots);
     }
 
     [PgFact]

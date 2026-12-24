@@ -99,7 +99,7 @@ public sealed class SiteTemplates
 
     public static SiteTemplates Load()
     {
-        return new SiteTemplates(Read("site-templates.json").Templates.Concat(Read("wormhole-site-templates.json").Templates));
+        return new SiteTemplates(Read("site-templates.json").Templates.Concat(Read("wormhole-site-templates.json").Templates).Concat(Read("sov-ore-site-templates.json").Templates));
     }
 
     private static File Read(string resource)

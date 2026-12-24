@@ -47,11 +47,14 @@ public sealed class NpcWrecks
         }
     }
 
+    /// <param name="profile">The NPC that died and <paramref name="hull"/> what it flew: its loot is of its rank, its pirates, its size and its weapons. Without them the table is rolled as it is written.</param>
     public async Task<MadeWreck> LeaveAsync(
         int wreckTypeId, string lootTableId, long ownerId, int solarSystemId,
-        CancellationToken cancellationToken = default, int warFactionId = 0, Eve.Events.EventContext? context = null, SpaceItem? pose = null)
+        CancellationToken cancellationToken = default, int warFactionId = 0, Eve.Events.EventContext? context = null, SpaceItem? pose = null,
+        NpcProfile? profile = null, Eve.Dogma.TypeDef? hull = null)
     {
-        var drops = (await LootAsync()).Roll(_tableOf(lootTableId), _random);
+        var loot = await LootAsync();
+        var drops = loot.Roll(_tableOf(lootTableId), profile is null ? null : loot.DropperOf(profile, hull), _random, _tableOf);
         var contents = drops.Select(d => new WreckContent(d.TypeId, d.Quantity, d.Singleton)).ToArray();
         return context is null
             ? await _ships.LeaveWreckAsync(wreckTypeId, ownerId, solarSystemId, contents, cancellationToken, warFactionId, pose)

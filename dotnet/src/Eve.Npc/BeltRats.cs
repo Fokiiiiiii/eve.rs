@@ -25,14 +25,16 @@ public sealed record BeltRatConfig(
     string CapitalClasses = "dreadnought",
     int CapitalMaxActiveGroupsPerSystem = 1,
     int HaulerMinCount = 2,
-    int HaulerMaxCount = 4)
+    int HaulerMaxCount = 4,
+    double EliteChance = 0.01,
+    double EliteBountyFactor = 4)
 {
     /// <summary>The reference's own values.</summary>
     public static readonly BeltRatConfig Reference = new(true, 0.25, 0.35, 0.45, 120_000, 1_200_000, 1, 250_000, 30_000);
 
     /// <summary>
     /// The reference's values with what the environment changes: <c>EVE_BELT_RATS</c>, ordinary <c>EVE_BELT_RAT_CHANCE</c> and cooldown variables, and the <c>EVE_BELT_RAT_SPECIALS</c>,
-    /// <c>EVE_BELT_RAT_{HAULER,COMMANDER,OFFICER}_CHANCE</c>, officer eligibility, and capital eligibility, class and system-cap variables. A number outside its documented range is ignored.
+    /// <c>EVE_BELT_RAT_{HAULER,COMMANDER,OFFICER}_CHANCE</c>, officer eligibility, and capital eligibility, class and system-cap variables, and <c>EVE_BELT_RAT_ELITE_{CHANCE,BOUNTY_FACTOR}</c> (a factor of 0 makes no difference between plain and elite rats). A number outside its documented range is ignored.
     /// The landing radius is the simulation's (it decides where a warp has arrived at a belt) and is not changed here.
     /// </summary>
     public static BeltRatConfig FromEnvironment(Func<string, string?> get)
@@ -105,6 +107,14 @@ public sealed record BeltRatConfig(
         if (Number(get("EVE_BELT_RAT_HAULER_MAX_COUNT")) is { } haulerMax and >= 1)
         {
             config = config with { HaulerMaxCount = (int)Math.Min(int.MaxValue, haulerMax) };
+        }
+        if (Number(get("EVE_BELT_RAT_ELITE_CHANCE")) is { } elite and >= 0 and <= 1)
+        {
+            config = config with { EliteChance = elite };
+        }
+        if (Number(get("EVE_BELT_RAT_ELITE_BOUNTY_FACTOR")) is { } eliteFactor and >= 0)
+        {
+            config = config with { EliteBountyFactor = eliteFactor };
         }
         config = config with { HaulerMaxCount = Math.Max(config.HaulerMinCount, config.HaulerMaxCount) };
         return config;
@@ -209,6 +219,7 @@ public sealed partial class BeltRats
 
     private readonly NpcAuthority _authority;
     private readonly Func<int, bool> _hasHull;
+    private readonly Func<int, string?>? _hullClassOf;
     private readonly Dictionary<(int System, long Belt), BeltState> _belts = [];
 
     private sealed class BeltState
@@ -218,8 +229,10 @@ public sealed partial class BeltRats
     }
 
     /// <param name="hasHull">Whether a ship type has hit points a weapon can work on (a profile whose hull has none is never chosen: nothing could kill it).</param>
-    public BeltRats(NpcAuthority authority, BeltRatConfig? config = null, Func<int, bool>? hasHull = null)
+    /// <param name="hullClassOf">The class of ship the group of a type names; a name can mislead (the Guristas Destroyer is a battleship). Without it the names decide.</param>
+    public BeltRats(NpcAuthority authority, BeltRatConfig? config = null, Func<int, bool>? hasHull = null, Func<int, string?>? hullClassOf = null)
     {
+        _hullClassOf = hullClassOf;
         _authority = authority;
         Config = config ?? BeltRatConfig.Reference;
         _hasHull = hasHull ?? (_ => true);
@@ -452,12 +465,23 @@ public sealed partial class BeltRats
         var candidates = new List<(NpcProfile Profile, int Weight)>();
         foreach (var entry in pool.Entries)
         {
-            if (_authority.Profile(entry.ProfileId) is { } profile && entry.Weight > 0 && MatchesHull(profile, hull) && _hasHull(profile.ShipTypeId))
+            if (_authority.Profile(entry.ProfileId) is { } profile && entry.Weight > 0 && (_hullClassOf is null ? MatchesHull(profile, hull) : _hullClassOf(profile.ShipTypeId) == hull) && _hasHull(profile.ShipTypeId))
             {
                 candidates.Add((profile, entry.Weight));
             }
         }
-        return candidates.Count == 0 ? null : ChooseWeighted(candidates, c => c.Weight, random).Profile;
+        return candidates.Count == 0 ? null : ChooseWeighted(TierOf(candidates, random), c => c.Weight, random).Profile;
+    }
+
+    /// <summary>
+    /// Whether a plain or an elite rat of the class comes, before which one: a third of the Guristas frigates of the pool are elites, and they are to be rare. The two are told apart by the bounty, an elite
+    /// being worth several times the cheapest of the class; a class with one kind makes no roll.
+    /// </summary>
+    private List<(NpcProfile Profile, int Weight)> TierOf(List<(NpcProfile Profile, int Weight)> candidates, Func<double> random)
+    {
+        var least = candidates.Where(c => c.Profile.Bounty > 0).Select(c => c.Profile.Bounty).DefaultIfEmpty(0).Min() * Config.EliteBountyFactor;
+        var tiers = candidates.ToLookup(c => c.Profile.Bounty >= least);
+        return least <= 0 || !tiers[true].Any() || !tiers[false].Any() ? candidates : [.. tiers[random() > 1 - Config.EliteChance]];
     }
 
     [GeneratedRegex("[_-]+")]

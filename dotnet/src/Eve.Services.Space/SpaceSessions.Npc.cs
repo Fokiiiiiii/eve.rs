@@ -421,7 +421,7 @@ public sealed partial class SpaceSessions
         var kill = death.Kill;
         var profile = kill.Profile;
         var items = await LeaveNpcWreckAsync(kill.FinalBlowCharacterId, profile.CorporationId, profile.FactionId,
-            kill.SolarSystemId, profile.LootTableId, death.Destroyed, context, token);
+            kill.SolarSystemId, profile.LootTableId, death.Destroyed, context, token, profile);
         void NotifyKill()
         {
             lock (_npcDestroyedGate)
@@ -676,7 +676,7 @@ public sealed partial class SpaceSessions
     /// its loot table gave, put in space where the ship was for that pilot to loot. A wreck the scene made (its id is told) already has nothing in it, and is left as it is.
     /// </summary>
     private async Task<IReadOnlyList<ShipDeathItem>> LeaveNpcWreckAsync(long killerId, long npcCorporationId, int factionId,
-        int solarSystemId, string? lootTableId, SimDestroyed destroyed, EventContext? context, CancellationToken token)
+        int solarSystemId, string? lootTableId, SimDestroyed destroyed, EventContext? context, CancellationToken token, NpcProfile? profile = null)
     {
         if (NpcWrecks is not { } wrecks || destroyed.WreckId != 0 || destroyed.WreckKind is not { } kind)
         {
@@ -692,9 +692,11 @@ public sealed partial class SpaceSessions
                 destroyed.ShipId, credit.CharacterId, credit.CorporationId, credit.AllianceId, credit.WarFactionId,
                 _nowUnixMs() + (long)SpaceContainers.CanLifetime.TotalMilliseconds, LootFleetId: lootFleetId);
             var ownerId = character?.Id ?? npcCorporationId;
+            if (profile is not null)
+                await _statics.EnsureTypesAsync([profile.ShipTypeId], token);
             // The gate Damavik always leaves one survey database (EveJS trigDrifterNpcCatalog.js, gate line pool).
             var made = lootTableId is not null
-                ? await wrecks.LeaveAsync(kind.TypeId, lootTableId, ownerId, solarSystemId, token, factionId, context, pose)
+                ? await wrecks.LeaveAsync(kind.TypeId, lootTableId, ownerId, solarSystemId, token, factionId, context, pose, profile, profile is null ? null : _statics.Type(profile.ShipTypeId))
                 : await _ships.LeaveWreckInTransactionAsync(context!.Connection, context.Transaction, kind.TypeId,
                     ownerId, solarSystemId, [new WreckContent(TriglavianSurveyDatabaseTypeId, 1, false)], token, factionId, pose);
             var placement = new SimPlaceWreck(SimSceneKey.SolarSystem(pose.SolarSystemId), made.Wreck.Id, pose.GroupId, kind,

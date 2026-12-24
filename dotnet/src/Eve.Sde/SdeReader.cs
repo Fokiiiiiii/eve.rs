@@ -8,7 +8,7 @@ namespace Eve.Sde;
 public sealed record SdeRow(long Key, JsonElement Doc);
 
 /// <summary>What a choice among all types needs of each: its group, its English name and whether it is published.</summary>
-public sealed record SdeTypeSummary(int TypeId, int GroupId, string Name, bool Published);
+public sealed record SdeTypeSummary(int TypeId, int GroupId, string Name, bool Published, int MetaGroupId = 0);
 
 /// <summary>
 /// Read access to a static data export as <c>eve-sde</c> loads it: one table per file in the selected schema,
@@ -322,14 +322,15 @@ public sealed partial class SdeReader
         var types = new List<SdeTypeSummary>();
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(
-            $"SELECT key, doc->>'groupID', doc->'name'->>'en', doc->>'published' FROM {_schema}.\"types\" ORDER BY ord", connection);
+            $"SELECT key, doc->>'groupID', doc->'name'->>'en', doc->>'published', doc->>'metaGroupID' FROM {_schema}.\"types\" ORDER BY ord", connection);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             if (long.TryParse(reader.GetString(0), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var key)
                 && !reader.IsDBNull(1) && int.TryParse(reader.GetString(1), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var group))
             {
-                types.Add(new SdeTypeSummary((int)key, group, reader.IsDBNull(2) ? "" : reader.GetString(2), reader.IsDBNull(3) || reader.GetString(3) != "false"));
+                types.Add(new SdeTypeSummary((int)key, group, reader.IsDBNull(2) ? "" : reader.GetString(2), reader.IsDBNull(3) || reader.GetString(3) != "false",
+                    !reader.IsDBNull(4) && int.TryParse(reader.GetString(4), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var meta) ? meta : 0));
             }
         }
         return types.AsReadOnly();

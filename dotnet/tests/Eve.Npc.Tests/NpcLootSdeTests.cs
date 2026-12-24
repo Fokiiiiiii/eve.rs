@@ -7,6 +7,8 @@ namespace Eve.Npc.Tests;
 /// <summary>The loot tables the reference authored, rolled against the types of the real static data.</summary>
 public sealed class NpcLootSdeTests
 {
+    private static readonly string[] Crystals = ["Radio", "Microwave", "Infrared", "Standard", "Ultraviolet", "Xray", "Gamma", "Multifrequency"];
+
     private static async Task<NpcLoot> LoadAsync()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(BountyRig.Url!));
@@ -64,8 +66,8 @@ public sealed class NpcLootSdeTests
             var maximum = loot.Roll(table, () => 0.999);
             foreach (var guaranteed in table.GuaranteedEntries!)
             {
-                Assert.Contains(rolled, drop => drop.TypeId == guaranteed.TypeId && drop.Quantity == guaranteed.Quantity && drop.Singleton == guaranteed.Singleton);
-                Assert.Contains(maximum, drop => drop.TypeId == guaranteed.TypeId && drop.Quantity == (guaranteed.MaxQuantity ?? guaranteed.Quantity) && drop.Singleton == guaranteed.Singleton);
+                Assert.Contains(rolled, drop => drop.TypeId == guaranteed.TypeId && drop.Quantity == Spares(drop, guaranteed.Quantity, 1) && drop.Singleton == guaranteed.Singleton);
+                Assert.Contains(maximum, drop => drop.TypeId == guaranteed.TypeId && drop.Quantity == Spares(drop, guaranteed.MaxQuantity ?? guaranteed.Quantity, 8) && drop.Singleton == guaranteed.Singleton);
             }
             foreach (var selector in table.Selectors)
             {
@@ -76,5 +78,8 @@ public sealed class NpcLootSdeTests
                 Assert.Equal(selector.TypeIds[0], drop.TypeId);
             }
         }
+
+        // the crystal of a laser is kept, not shot: a few spares of it, whatever the table says
+        static long Spares(LootDrop drop, int authored, int crystals) => Crystals.Contains(drop.Name.Split(' ')[0]) ? Math.Min(authored, crystals) : authored;
     }
 }

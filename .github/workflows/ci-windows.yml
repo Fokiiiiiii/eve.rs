@@ -155,7 +155,7 @@ jobs:
             $stop = Join-Path $PWD 'tools/windows/stop-server.bat'
             $stopProcess = Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c "' + $stop + '"') -Wait -PassThru
             if ($stopProcess.ExitCode -ne 0) { throw "The Windows stop wrapper exited with $($stopProcess.ExitCode)." }
-            if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force }
+            if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
           }
       - name: Retain Windows server logs
         if: always()

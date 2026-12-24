@@ -43,7 +43,8 @@ internal sealed class HostRuntime(HostServer server, ServiceRegistry registry, L
     System.Security.Cryptography.X509Certificates.X509Certificate2? xmppCertificate = null,
     Eve.Host.ProjectDiscovery.ScientificReplayComposition? scientificReplay = null, HttpClient? discoveryHttp = null,
     OnlineStatusNotifications? onlineStatusNotifications = null, ConnectedSessions? connectedSessions = null,
-    WalletAnnouncer? raffleWalletAnnouncer = null, Eve.Market.IndustryCostIndexCache? industryCostIndexCache = null)
+    WalletAnnouncer? raffleWalletAnnouncer = null, Eve.Market.IndustryCostIndexCache? industryCostIndexCache = null,
+    Eve.Host.Modding.ModHost? mods = null, WalletAnnouncer? modWalletAnnouncer = null)
 {
     internal HostServer Server { get; } = server;
 
@@ -69,6 +70,9 @@ internal sealed class HostRuntime(HostServer server, ServiceRegistry registry, L
     /// <summary>The event bus of the host (its subscribers are the host's own); null when no foundations were built.</summary>
     internal Eve.Events.EventBus? Events { get; } = foundations?.Events;
 
+    /// <summary>The mods of the host; null when it was started without any (EVE_MODS_DIR).</summary>
+    internal Eve.Host.Modding.ModHost? Mods { get; } = mods;
+
     internal async Task ShutdownAsync()
     {
         // Every connected client is told first, so the client shows the reason instead of a dropped socket.
@@ -93,6 +97,8 @@ internal sealed class HostRuntime(HostServer server, ServiceRegistry registry, L
         {
             Console.Error.WriteLine($"eve-host: bound-object cleanup remains pending at shutdown: {error.Message}");
         }
+        if (Mods is not null) await Mods.StopAsync();
+        modWalletAnnouncer?.Dispose();
         if (scientificReplay is not null) await scientificReplay.DisposeAsync();
         discoveryHttp?.Dispose();
         raffleWalletAnnouncer?.Dispose();

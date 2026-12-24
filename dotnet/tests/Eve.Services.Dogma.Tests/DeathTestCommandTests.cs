@@ -54,6 +54,10 @@ public class DeathTestCommandTests
         Assert.Equal(601, (await names.FindAsync("  ibis ")).TypeId);
         Assert.Equal(601, (await names.FindAsync("601")).TypeId);
         Assert.Equal(596, (await names.FindAsync("impair")).TypeId);
+        Assert.Equal(587, (await names.FindAsync("rifter")).TypeId); // not one of the unpublished "♦ Rifter"
+        var items = new ItemTypeNames(new SdeReader(source));
+        Assert.Equal(587, (await items.FindAsync(" Rifter ")).Type?.TypeId);
+        Assert.Equal("AMBIGUOUS_ITEM_NAME", (await items.FindAsync("♦ Rifter")).Error); // two unpublished types are written like this
         Assert.Equal("SHIP_NOT_FOUND", (await names.FindAsync("zzzzqq")).Error);
         Assert.Equal("SHIP_NAME_REQUIRED", (await names.FindAsync("  ")).Error);
         var ambiguous = await names.FindAsync("navy issue");

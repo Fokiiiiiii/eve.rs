@@ -99,6 +99,16 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
         return commands;
     }
 
+    /// <summary>
+    /// Adds a command the server does not have itself (a mod's). Only for start-up: the commands do not change while clients call them. False when the name is taken.
+    /// </summary>
+    public bool TryAdd(string name, Func<ServiceCall, string, Task<string>> command) => _commands.TryAdd("/" + name, command);
+
+    public bool Has(string name) => _commands.ContainsKey("/" + name);
+
+    /// <summary>The item commands, or null when this host has none.</summary>
+    public ItemCommands? Items { get; } = items;
+
     /// <summary>The answer to a session without a GM role: the commands are the game masters' tools only.</summary>
     public const string NotGameMaster = "Command requires a game master role.";
 

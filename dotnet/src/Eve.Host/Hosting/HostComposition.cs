@@ -128,6 +128,9 @@ internal static class HostComposition
         Eve.Host.ProjectDiscovery.ScientificReplayComposition? scientificReplay = null;
         HttpClient? discoveryHttp = null;
         Eve.Market.IndustryCostIndexCache? industryCostIndexCache = null;
+        Eve.Host.Modding.ModHost? mods = null;
+        Eve.Host.Modding.ModGame? modGame = null;
+        WalletAnnouncer? modWalletAnnouncer = null;
         try
         {
         if (Env("EVE_PG_URL", "") is { Length: > 0 } pgUrl)
@@ -211,7 +214,8 @@ internal static class HostComposition
                 containers => tournamentContainers = containers, ships => tournamentShips = ships, clusterOptions: options,
                 receiveFactionWarfare: service => factionWarfare = service,
                 receiveSovHubGateway: service => sovHubGateway = service,
-                receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache);
+                receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache,
+                receiveModGame: game => modGame = game);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);
@@ -419,6 +423,24 @@ internal static class HostComposition
             // Retry detached bound-object cleanup under the scheduler's server-owned lifetime.
             foundations.Scheduler.Register("services.bound-release.retry", async (_, ct) => await registry.RetryPendingBoundReleasesAsync(ct));
             await foundations.Scheduler.EnsureRecurringAsync("services.bound-release.retry", "pending", TimeSpan.FromSeconds(5));
+            if (Env("EVE_MODS_DIR", "") is { Length: > 0 } modsDirectory)
+            {
+                var sessions = characterSessions ?? throw new InvalidOperationException("Mods need the character services.");
+                var walletSchema = Env("EVE_WALLET_SCHEMA", PgWalletStore.DefaultSchema);
+                var modWallets = new WalletTransactions(source, walletSchema);
+                modWalletAnnouncer = new WalletAnnouncer(modWallets, sessions);
+                var modPlayers = new Eve.Host.Modding.ModPlayers(sessions, contractCharacters);
+                (characterEntryHooks ?? throw new InvalidOperationException("Mods need the character entry hooks.")).Add(modPlayers);
+                mods = await Eve.Host.Modding.ModHost.LoadAsync(
+                    new Eve.Host.Modding.ModServices(source, foundations, sde, modWallets, new PgWalletStore(source, walletSchema), modPlayers,
+                        characterServices.OfType<SlashService>().FirstOrDefault(), clock, message => Console.Error.WriteLine($"eve-host: {message}"),
+                        Env("EVE_MODS_SCHEMA", Eve.Host.Modding.ModStorage.DefaultSchema), modGame ?? throw new InvalidOperationException("Mods need the character services."), space),
+                    modsDirectory, Flag("EVE_MODS_STRICT", false));
+            }
+            else
+            {
+                await foundations.Events.ForgetUnregisteredAsync(Eve.Host.Modding.ModHost.NamePrefix);
+            }
             // every feature has registered its job handlers by now: the scheduler may start running jobs
             await foundations.StartAsync();
         }
@@ -690,6 +712,11 @@ internal static class HostComposition
         if (characterServices.OfType<Eve.Services.Space.FleetObjectService>().FirstOrDefault() is { } fleetObject)
             fleetObject.FleetChatReady = xmppHub.MarkFleetChatReady;
         registry.Register(new Eve.Host.Xmpp.XmppChatMgrService(xmppHub));
+        if (mods is not null)
+        {
+            xmppHub.TryCommand = mods.TryChat;
+            mods.Connect(registry);
+        }
         if (xmppSettings.Enabled)
         {
             if (xmppSettings.CertificatePath is { } certificatePath)
@@ -703,6 +730,7 @@ internal static class HostComposition
         var dispatcher = new PacketDispatcher(registry, now)
         {
             StrictRpc = settings.StrictRpc,
+            Invoker = mods?.Invoker,
             MapDomainException = HostRpcErrors.Map,
             MaxExpensiveRpcUnitsPerMinute = int.Parse(HostConfiguration.Env("EVE_MAX_EXPENSIVE_RPC_UNITS_PER_MINUTE", "6000"), System.Globalization.CultureInfo.InvariantCulture),
             MaxIndustryRpcUnitsPerMinute = int.Parse(HostConfiguration.Env("EVE_MAX_INDUSTRY_RPC_UNITS_PER_MINUTE", "6000"), System.Globalization.CultureInfo.InvariantCulture),
@@ -778,7 +806,9 @@ internal static class HostComposition
             accounts,
             () => MarshalCodec.Encode(config.Current()));
 
-        return new HostRuntime(server, registry, legacy, foundations, space, crimewatch, simulation, characterSessions, publicGateway, dataSource, xmppListener, xmppCertificate, scientificReplay, discoveryHttp, onlineStatusNotifications, connected, raffleWalletAnnouncer, industryCostIndexCache);
+        if (mods is not null)
+            await mods.StartedAsync();
+        return new HostRuntime(server, registry, legacy, foundations, space, crimewatch, simulation, characterSessions, publicGateway, dataSource, xmppListener, xmppCertificate, scientificReplay, discoveryHttp, onlineStatusNotifications, connected, raffleWalletAnnouncer, industryCostIndexCache, mods, modWalletAnnouncer);
         }
         catch
         {
@@ -793,6 +823,8 @@ internal static class HostComposition
             await Cleanup(() => { discoveryHttp?.Dispose(); return ValueTask.CompletedTask; });
             if (onlineStatusNotifications is not null) await Cleanup(onlineStatusNotifications.DisposeAsync);
             raffleWalletAnnouncer?.Dispose();
+            modWalletAnnouncer?.Dispose();
+            if (mods is not null) await Cleanup(async () => await mods.StopAsync());
             if (industryCostIndexCache is not null) await Cleanup(industryCostIndexCache.DisposeAsync);
             if (legacy is not null) await Cleanup(legacy.DisposeAsync);
             if (foundations is not null) await Cleanup(foundations.DisposeAsync);

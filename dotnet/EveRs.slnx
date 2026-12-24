@@ -1,10 +1,14 @@
 <Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/Eve.SampleMod/Eve.SampleMod.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Eve.Characters/Eve.Characters.csproj" />
     <Project Path="src/Eve.Content/Eve.Content.csproj" />
     <Project Path="src/Eve.Crimewatch/Eve.Crimewatch.csproj" />
     <Project Path="src/Eve.Corporations/Eve.Corporations.csproj" />
     <Project Path="src/Eve.Data/Eve.Data.csproj" />
+    <Project Path="src/Eve.Modding/Eve.Modding.csproj" />
     <Project Path="src/Eve.GameStore.Import/Eve.GameStore.Import.csproj" />
     <Project Path="src/Eve.GameStore/Eve.GameStore.csproj" />
     <Project Path="src/Eve.Host/Eve.Host.csproj" />

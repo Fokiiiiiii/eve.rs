@@ -50,6 +50,9 @@ public sealed class PacketDispatcher
     /// </summary>
     public bool StrictRpc { get; init; }
 
+    /// <summary>Makes the call to the service; null calls it directly. The host sets it when mods filter calls.</summary>
+    public Func<IService, ServiceCall, ValueTask<PyValue>>? Invoker { get; init; }
+
     /// <summary>Releases bound objects owned by a session which has disconnected.</summary>
     public Task<int> ReleaseSessionBoundObjectsAsync(ClientSession session, CancellationToken cancellationToken = default) =>
         _registry.ReleaseSessionBoundObjectsAsync(session, cancellationToken);
@@ -221,7 +224,7 @@ public sealed class PacketDispatcher
         try
         {
             session.CurrentBoundObjectId = serviceName.StartsWith(BoundObjects.OidPrefix, StringComparison.Ordinal) ? serviceName : null;
-            var result = await service.CallAsync(new ServiceCall
+            var request = new ServiceCall
             {
                 Method = call.Method,
                 Args = WideIntegers.Narrow(call.Args),
@@ -233,7 +236,8 @@ public sealed class PacketDispatcher
                     ? _registry.GetBoundObjectParams(oid)
                     : null,
                 Cancellation = ct,
-            });
+            };
+            var result = Invoker is { } invoker ? await invoker(service, request) : await service.CallAsync(request);
             if (trace)
             {
                 Console.Error.WriteLine(

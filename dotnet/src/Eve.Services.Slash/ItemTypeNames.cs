@@ -70,9 +70,9 @@ public sealed class ItemTypeNames(SdeReader sde)
             return new ItemMatch(byId, null, []);
         }
         var exact = types.Where(entry => ShipTypeNames.Normalize(entry.Name) == normalized).ToList();
-        if (exact.Count == 1)
+        if (ShipTypeNames.Meant(query, exact, entry => (entry.Name, entry.Published)) is var meant and >= 0)
         {
-            return new ItemMatch(exact[0], null, []);
+            return new ItemMatch(exact[meant], null, []);
         }
         if (exact.Count > 1)
         {

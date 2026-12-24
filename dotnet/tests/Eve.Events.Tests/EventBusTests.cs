@@ -32,6 +32,37 @@ public class EventBusTests
     private static DomainEventHandler Collect(List<string> into) => (ctx, _) => { into.Add(ctx.Event.Topic + ":" + ctx.Event.Key); return Task.CompletedTask; };
 
     [PgFact]
+    public async Task A_handler_that_waits_holds_up_only_its_own_lane()
+    {
+        await using var rig = await Rig.Create();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var game = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var late = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Bus.Subscribe("slow", ["tick"], async (_, _) => { entered.TrySetResult(); await release.Task; slow.TrySetResult(); }, lane: "mod:slow");
+        rig.Bus.Subscribe("game", ["tick"], (_, _) => { game.TrySetResult(); return Task.CompletedTask; });
+        await rig.Bus.StartAsync();
+        try
+        {
+            await rig.Bus.PublishAsync("tick", null);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            await game.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(slow.Task.IsCompleted);
+
+            // a lane that comes after the start is served as well
+            rig.Bus.Subscribe("late", ["tick"], (_, _) => { late.TrySetResult(); return Task.CompletedTask; }, StartAt.Beginning, "mod:late");
+            await late.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally
+        {
+            release.SetResult();
+        }
+        await slow.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await rig.Bus.StopAsync();
+    }
+
+    [PgFact]
     public async Task Idle_pump_issues_no_subscriber_writes_and_resumes_in_subscription_order()
     {
         await using var rig = await Rig.Create();

@@ -113,6 +113,11 @@ public sealed partial class XmppChatHub
     }
 
     public XmppChatSettings Settings { get; }
+
+    /// <summary>
+    /// Takes a chat text of a character that is a command (<c>!name</c>); the callback shows an answer in the same channel. True: it was a command and the room does not hear it.
+    /// </summary>
+    internal Func<long, string, Action<string>, bool>? TryCommand { get; set; }
     internal XmppPlayerChannelStore? PlayerChannels { get; }
 
     internal string? EnsureResourceWarsChannel(long instanceId)

@@ -13,6 +13,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Eve.Host/Eve.Host.csproj" />
+    <!-- built with the tests and loaded from its own folder, as the server does -->
+    <ProjectReference Include="../../samples/Eve.SampleMod/Eve.SampleMod.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

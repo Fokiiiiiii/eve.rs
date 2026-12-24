@@ -87,6 +87,12 @@ event bus with a transactional outbox (`Eve.Events`), a relation store for stand
 a content runtime for missions, anomalies and incursions (`Eve.Content`), an effect registry for what modules do (`Eve.Dogma`), and a rowset
 read side (`Eve.ReadSide`). Read [`docs/design/FOUNDATIONS.md`](docs/design/FOUNDATIONS.md) before adding a feature.
 
+## Server mods
+
+A .NET class library in a folder can add commands, react to game events, pay and equip players, run events with objectives, keep its own data and change what
+the server answers, without a change of the server or the client. [`docs/design/MODDING.md`](docs/design/MODDING.md) explains the API and
+[`dotnet/samples/Eve.SampleMod`](dotnet/samples/Eve.SampleMod) is a complete example.
+
 ## Development environment and CI
 
 - **GitHub Codespaces / Dev Container** (`.devcontainer/`): the Rust toolchain, the .NET 10 SDK, Python and a PostgreSQL 18

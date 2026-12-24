@@ -108,6 +108,8 @@ it concerns a live object of this process only → `LocalTimers`. Either way, no
 
 An event is a row in the outbox, written in the publisher's transaction. The bus's *pump loop* (started with the foundations) delivers
 each event, in order, to every subscriber whose topics match, within a quarter of a second. Each subscriber has its own cursor.
+The subscribers are served one after another, so a handler must be short. A subscriber with another `lane` has a delivery loop of its own; that
+is for code the server does not control (each [server mod](MODDING.md) has a lane), not a way around a slow handler.
 
 Handlers can register `ctx.AfterCommit(Func<CancellationToken, Task>)` for publishing committed state to a client or simulation, and
 `ctx.AfterCompletion(Action)` to release a shared gate after either commit or rollback. Commit callbacks run in registration order with

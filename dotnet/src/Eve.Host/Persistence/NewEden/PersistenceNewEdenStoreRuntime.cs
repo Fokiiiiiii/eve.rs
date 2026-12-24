@@ -349,6 +349,62 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
         }
     }
 
+    /// <summary>
+    /// Puts an item in the redeeming queue of an account. False: a gift with this operation key was put there before, claimed or not.
+    /// </summary>
+    internal async Task<bool> AddGiftAsync(long accountId, int typeId, long quantity, string label, string operationKey, CancellationToken cancellationToken)
+    {
+        const string Operations = "giftOperations";
+        RequireAccount(accountId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(quantity);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var state = await PersistenceReadHelpers.ReadOptionalTableAsync(store, RedeemTable, cancellationToken);
+            var accounts = state[RedeemRow] as JsonObject ?? new JsonObject();
+            var accountKey = accountId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var accountTokens = accounts[accountKey] as JsonObject ?? new JsonObject();
+            var operations = accountTokens[Operations] as JsonObject ?? new JsonObject();
+            if (operations.ContainsKey(operationKey))
+                return false;
+            var tokenId = Math.Max(700_000_000, checked(MaximumRedeemTokenId(accountTokens) + 1));
+            var nowFileTime = ToFileTime(nowUnixMs());
+            accountTokens[tokenId.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
+            {
+                ["tokenID"] = tokenId,
+                ["massTokenID"] = tokenId,
+                ["typeID"] = typeId,
+                ["quantity"] = quantity,
+                ["stationID"] = 0,
+                ["dateTime"] = nowFileTime,
+                ["expireDateTime"] = 0,
+                ["availableDateTime"] = nowFileTime,
+                ["label"] = label,
+                ["description"] = label,
+                ["blueprintRuns"] = 0,
+                ["blueprintMaterialLevel"] = 0,
+                ["blueprintProductivityLevel"] = 0,
+                ["soulbound"] = false,
+                ["available"] = true,
+                ["isAutoInject"] = IsAutoInjectRedeemType(typeId),
+                ["status"] = "pending",
+            };
+            operations[operationKey] = tokenId;
+            accountTokens[Operations] = operations;
+            accounts[accountKey] = accountTokens;
+            await using var connection = await source.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await store.ApplyChangesAsync(connection, transaction, RedeemTable,
+                [new RowUpsert(RedeemRow, accounts.ToJsonString())], [], ownerFence, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     private static PyValue? RedeemQaField(PyValue source, string name)
     {
         IEnumerable<KeyValuePair<PyValue, PyValue>> entries = source switch

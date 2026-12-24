@@ -14,6 +14,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Migrations/*.sql" />
+    <EmbeddedResource Include="ModMigrations/*.sql" />
     <EmbeddedResource Include="SkinrMigrations/*.sql" />
     <EmbeddedResource Include="SkinActivationMigrations/*.sql" />
     <EmbeddedResource Include="Assets/ProjectDiscovery/*.gz;Assets/ProjectDiscovery/*.json" />
@@ -35,6 +36,7 @@
     <ProjectReference Include="../Eve.Services.Planets/Eve.Services.Planets.csproj" />
     <ProjectReference Include="../Eve.Relations/Eve.Relations.csproj" />
     <ProjectReference Include="../Eve.Content/Eve.Content.csproj" />
+    <ProjectReference Include="../Eve.Modding/Eve.Modding.csproj" />
     <ProjectReference Include="../Eve.Crimewatch/Eve.Crimewatch.csproj" />
     <ProjectReference Include="../Eve.Services.Crimewatch/Eve.Services.Crimewatch.csproj" />
     <ProjectReference Include="../Eve.ReadSide/Eve.ReadSide.csproj" />

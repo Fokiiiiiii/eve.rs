@@ -129,18 +129,63 @@ public sealed class ItemCommands(ItemTypeNames names, CharacterShips ships, Dogm
         {
             return "You must be docked before using /giveitem.";
         }
-        if (await ships.GrantAsync(character, type.TypeId, amount, singleton, cancellationToken) is not { } hangar)
+        if (!await GrantToHangarAsync(character, session, type, amount, cancellationToken))
         {
             return create ? "You must be docked or in space before using /createitem." : "You must be docked before using /giveitem.";
         }
-        foreach (var change in hangar)
+        var summary = !singleton ? $"{Count(amount)}x {type.Name}" : $"{type.Name} x{Count(amount)}";
+        return $"{summary}{(type.Published ? "" : " [unpublished]")} was added to your station hangar.";
+    }
+
+    /// <summary>The most items of a type one grant may make: ships and blueprints are made one by one.</summary>
+    public static long MaxAmount(ItemTypeEntry type) => SingletonCategories.Contains(type.CategoryId) ? MaxSingletonItemsPerGrant : MaxItemAmount;
+
+    /// <summary>
+    /// Puts new items in the station hangar of a docked character and tells the client when there is a <paramref name="session"/>. False: the character is not in a station.
+    /// The caller has checked the amount against <see cref="MaxAmount"/>.
+    /// </summary>
+    public async Task<bool> GrantToHangarAsync(long characterId, ClientSession? session, ItemTypeEntry type, long amount, CancellationToken cancellationToken)
+    {
+        await statics.EnsureTypesAsync([type.TypeId], cancellationToken);
+        if (await ships.GrantAsync(characterId, type.TypeId, amount, SingletonCategories.Contains(type.CategoryId), cancellationToken) is not { } changes)
+        {
+            return false;
+        }
+        if (session is null)
+        {
+            return true;
+        }
+        foreach (var change in changes)
         {
             ShipNotifications.SendItemChange(session, change, item => DogmaInfoRow(item));
         }
         if (hangarChanged is not null)
             await hangarChanged(session, cancellationToken);
-        var summary = !singleton ? $"{Count(amount)}x {type.Name}" : $"{type.Name} x{Count(amount)}";
-        return $"{summary}{(type.Published ? "" : " [unpublished]")} was added to your station hangar.";
+        return true;
+    }
+
+    /// <summary>
+    /// Takes units of a type out of the stacks in the station hangar of a docked character and tells the client when there is a <paramref name="session"/>. False: there are not
+    /// enough and nothing was taken. Null: the character is not in a station.
+    /// </summary>
+    public async Task<bool?> TakeFromHangarAsync(long characterId, ClientSession? session, ItemTypeEntry type, long amount, CancellationToken cancellationToken)
+    {
+        await statics.EnsureTypesAsync([type.TypeId], cancellationToken);
+        if (await ships.TakeFromHangarAsync(characterId, type.TypeId, amount, cancellationToken) is not { } taken)
+        {
+            return null;
+        }
+        if (!taken.Enough || session is null)
+        {
+            return taken.Enough;
+        }
+        foreach (var change in taken.Changes)
+        {
+            ShipNotifications.SendItemChange(session, change, item => DogmaInfoRow(item));
+        }
+        if (hangarChanged is not null)
+            await hangarChanged(session, cancellationToken);
+        return true;
     }
 
     public async Task<string> ShipAsync(ClientSession session, string argument, CancellationToken cancellationToken, string command = "ship")

@@ -4530,7 +4530,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             "EVE_ASSET_SAFETY_SCHEMA", "EVE_CRIMEWATCH_SCHEMA", "EVE_CORPORATIONS_SCHEMA", "EVE_MARKET_SCHEMA", "EVE_FLEET_SCHEMA",
             "EVE_GAMESTORE_SCHEMA", "EVE_SCHEDULER_SCHEMA", "EVE_EVENTS_SCHEMA", "EVE_RELATIONS_SCHEMA", "EVE_CONTENT_SCHEMA",
             "EVE_STRUCTURES_SCHEMA", "EVE_AGENTS_SCHEMA", "EVE_FACTIONWARFARE_SCHEMA",
-            "EVE_SKINR_SCHEMA", "EVE_ESS_SCHEMA",
+            "EVE_SKINR_SCHEMA", "EVE_ESS_SCHEMA", "EVE_MODS_SCHEMA",
         ];
 
         private const long CorporationId = 900_001_001;
@@ -4538,11 +4538,12 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         private readonly ManualClock? _clock;
         private readonly string? _simSocket;
         private readonly ClusterOptions? _clusterOptions;
+        private readonly string? _modsDirectory;
         private HostRuntime _runtime;
         private Func<Task> _shutdown;
 
         private CharacterHostRig(NpgsqlDataSource source, IReadOnlyDictionary<string, string> schemas, HostRuntime runtime, Func<Task> shutdown,
-            long station, ManualClock? clock, string? simSocket, ClusterOptions? clusterOptions)
+            long station, ManualClock? clock, string? simSocket, ClusterOptions? clusterOptions, string? modsDirectory)
         {
             Source = source;
             _schemas = schemas;
@@ -4552,11 +4553,13 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             _clock = clock;
             _simSocket = simSocket;
             _clusterOptions = clusterOptions;
+            _modsDirectory = modsDirectory;
         }
 
         public NpgsqlDataSource Source { get; }
         public ServiceRegistry Registry => _runtime.Registry;
         public HostServer Server => _runtime.Server;
+        internal Eve.Host.Modding.ModHost? Mods => _runtime.Mods;
         internal Eve.Host.PublicGateway.PublicGatewayRoutes Gateway => _runtime.PublicGateway;
         internal Eve.Events.EventBus Events => _runtime.Events ?? throw new InvalidOperationException("the event bus is not composed");
         public CharacterSessions Sessions => Assert.IsType<CharacterSessions>(_runtime.CharacterSessions);
@@ -4595,6 +4598,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             Eve.Host.Persistence.PersistenceContractReadModel.DefaultSchema);
         public string StructuresSchema => _schemas["EVE_STRUCTURES_SCHEMA"];
         public string SkinrSchema => _schemas["EVE_SKINR_SCHEMA"];
+        public string ModsSchema => _schemas["EVE_MODS_SCHEMA"];
         public long NowUnixMs => _clock?.Read() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         public void AdvanceTo(long unixMs) => (_clock ?? throw new InvalidOperationException("This rig uses the system clock.")).Set(unixMs);
 
@@ -4754,7 +4758,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         }
 
         public static async Task<CharacterHostRig> CreateAsync(long? nowUnixMs = null, string? simSocket = null,
-            ClusterOptions? clusterOptions = null, string? contractsSchema = null)
+            ClusterOptions? clusterOptions = null, string? contractsSchema = null, string? modsDirectory = null)
         {
             var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL")
                 ?? throw new InvalidOperationException("EVE_PG_URL is not set.");
@@ -4768,10 +4772,10 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             var source = new NpgsqlDataSourceBuilder(new NpgsqlConnectionStringBuilder(Eve.Data.PgConnection.ForTest(pgUrl)).ConnectionString).Build();
             try
             {
-                var (runtime, shutdown) = await BuildHostAsync(schemas, clock is null ? null : clock.Read, simSocket, clusterOptions);
+                var (runtime, shutdown) = await BuildHostAsync(schemas, clock is null ? null : clock.Read, simSocket, clusterOptions, modsDirectory);
                 var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(source));
                 var station = stations.InSystem(30000142).OrderBy(s => s.Id).First().Id;
-                return new CharacterHostRig(source, schemas, runtime, shutdown, station, clock, simSocket, clusterOptions);
+                return new CharacterHostRig(source, schemas, runtime, shutdown, station, clock, simSocket, clusterOptions, modsDirectory);
             }
             catch
             {
@@ -4784,7 +4788,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         public async Task RestartAsync()
         {
             await _shutdown();
-            (_runtime, _shutdown) = await BuildHostAsync(_schemas, _clock is null ? null : _clock.Read, _simSocket, _clusterOptions);
+            (_runtime, _shutdown) = await BuildHostAsync(_schemas, _clock is null ? null : _clock.Read, _simSocket, _clusterOptions, _modsDirectory);
         }
 
         public async Task<long> CreateCharacterAsync(string tutorialEntryMode = "disabled", int airNpeState = 2, int accountId = 1)
@@ -4918,9 +4922,9 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         }
 
         private static async Task<(HostRuntime Runtime, Func<Task> Shutdown)> BuildHostAsync(IReadOnlyDictionary<string, string> schemas,
-            Func<long>? clockOverride = null, string? simSocket = null, ClusterOptions? clusterOptions = null)
+            Func<long>? clockOverride = null, string? simSocket = null, ClusterOptions? clusterOptions = null, string? modsDirectory = null)
         {
-            var previous = SchemaVariables.Concat(["EVE_CONTRACTS_SCHEMA", "EVE_MARKET_SEED", "EVE_SIM", "EVE_SIM_SOCKET", "EVE_WORMHOLES", "EVE_ESS_SYSTEMS"])
+            var previous = SchemaVariables.Concat(["EVE_CONTRACTS_SCHEMA", "EVE_MARKET_SEED", "EVE_SIM", "EVE_SIM_SOCKET", "EVE_WORMHOLES", "EVE_ESS_SYSTEMS", "EVE_MODS_DIR"])
                 .ToDictionary(variable => variable, variable => Environment.GetEnvironmentVariable(variable));
             try
             {
@@ -4929,6 +4933,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
                 Environment.SetEnvironmentVariable("EVE_MARKET_SEED", "skip");
                 Environment.SetEnvironmentVariable("EVE_SIM", simSocket is null ? "off" : "on");
                 Environment.SetEnvironmentVariable("EVE_ESS_SYSTEMS", "");
+                Environment.SetEnvironmentVariable("EVE_MODS_DIR", modsDirectory);
                 if (simSocket is not null)
                     Environment.SetEnvironmentVariable("EVE_SIM_SOCKET", simSocket);
                 Environment.SetEnvironmentVariable("EVE_WORMHOLES", "off");

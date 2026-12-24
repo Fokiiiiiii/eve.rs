@@ -117,7 +117,7 @@ public sealed class CharacterDisconnectHostTests
         }
     }
 
-    private static async Task<TestFront> OpenFrontAsync(Socket listener)
+    internal static async Task<TestFront> OpenFrontAsync(Socket listener)
     {
         var front = await TestFront.ConnectAsync((IPEndPoint)listener.LocalEndPoint!);
         await front.SendAsync(new Hello(HostCodec.ProtocolVersion, 0xFFAA));
@@ -126,13 +126,13 @@ public sealed class CharacterDisconnectHostTests
         return front;
     }
 
-    private static async Task OpenSessionAsync(TestFront front, SessionOpen open)
+    internal static async Task OpenSessionAsync(TestFront front, SessionOpen open)
     {
         await front.SendAsync(open);
         Assert.Equal(open.SessionId, Assert.IsType<Send>(await front.ReceiveAsync()).SessionId);
     }
 
-    private static async Task<PyValue> CallAsync(TestFront front, SessionOpen open, long callId,
+    internal static async Task<PyValue> CallAsync(TestFront front, SessionOpen open, long callId,
         string service, string method, params PyValue[] args)
     {
         await front.SendAsync(new Packet(open.SessionId,
@@ -154,7 +154,7 @@ public sealed class CharacterDisconnectHostTests
         }
     }
 
-    private static async Task<(string Name, string IdType, PyValue[] Args)> ReadNotificationAsync(TestFront front, string name)
+    internal static async Task<(string Name, string IdType, PyValue[] Args)> ReadNotificationAsync(TestFront front, string name)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (true)
@@ -195,7 +195,7 @@ public sealed class CharacterDisconnectHostTests
         _ => throw new Xunit.Sdk.XunitException($"Expected an integer, received {value.GetType().Name}.")
     };
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
+    internal static async Task WaitUntilAsync(Func<bool> condition)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (!condition())

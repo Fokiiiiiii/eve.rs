@@ -115,6 +115,10 @@ internal static class HostConfiguration
 
     //   EVE_GM_ACCOUNTS        user=ROLE+ROLE,... adds game-master role bits (GML, GMH, QA, PROGRAMMER, CONTENT, ADMIN,
     //                          EXT_GM1..EXT_GM4) to existing accounts at start-up; a grant never takes a bit away (default none)
+    //   EVE_MODS_DIR           the folder of the server mods (docs/design/MODDING.md); a relative path is resolved against the
+    //                          working directory. Mods run with every right of the host: load only code you trust. Needs EVE_PG_URL (default none)
+    //   EVE_MODS_STRICT        1 stops the start when a mod cannot be loaded instead of going on without it         (default 0)
+    //   EVE_MODS_SCHEMA        the schema of the values the mods keep                                                 (default mods)
     //   EVE_STRICT_RPC         1 answers an unknown service or method, an unhandled exception or a call with no service
     //                          with a Macho error (naming a correlation id) and logs its stack trace to stderr; the default
     //                          answers None and logs one line (what the reference does)                  (default 0)

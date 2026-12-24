@@ -1,0 +1,9 @@
+{
+  "id": "hunting",
+  "name": "Hunting season",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "assembly": "Eve.SampleMod.dll",
+  "entry": "Eve.SampleMod.HuntingMod",
+  "description": "Pays a bonus for every NPC, keeps a ranking and offers a hunt with a reward."
+}

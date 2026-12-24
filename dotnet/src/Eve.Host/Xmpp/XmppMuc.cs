@@ -350,6 +350,17 @@ public sealed partial class XmppChatHub
         var senderIdentity = new ChatSender(link.CharacterId, session?.GetInt("corpid") ?? 0, session?.GetInt("allianceid") ?? 0);
         var from = XmppXml.Escape(RoomJid(room, sender.Nickname));
         var safeBody = XmppXml.Escape(body);
+        if (body[0] == '!' && TryCommand is { } tryCommand)
+        {
+            // the client keeps its own line as undelivered until it hears it back, and the answer belongs below it
+            var answers = new CommandAnswers(answer => SendSystemLine(link, room, answer));
+            var isCommand = tryCommand(link.CharacterId, body, answers.Add);
+            if (isCommand)
+                link.Send(RoomBody(from, XmppXml.Escape(link.Jid), safeBody, XmppXml.IdAttribute(requestId)));
+            answers.Open();
+            if (isCommand)
+                return (RoomMessageResult.Sent, "");
+        }
         while (true)
         {
             var recipientIds = recipients.Where(recipient => !ReferenceEquals(recipient.Link, link))
@@ -373,6 +384,45 @@ public sealed partial class XmppChatHub
                 return (RoomMessageResult.Sent, "");
             }
         }
+    }
+
+    /// <summary>Holds the answers of a command back until the client has heard its own line.</summary>
+    private sealed class CommandAnswers(Action<string> send)
+    {
+        private readonly object _gate = new();
+        private List<string>? _waiting = [];
+
+        public void Add(string answer)
+        {
+            lock (_gate)
+            {
+                if (_waiting is null)
+                    send(answer);
+                else
+                    _waiting.Add(answer);
+            }
+        }
+
+        public void Open()
+        {
+            lock (_gate)
+            {
+                foreach (var answer in _waiting ?? [])
+                    send(answer);
+                _waiting = null;
+            }
+        }
+    }
+
+    private const int SystemOwnerId = 1; // const.ownerSystem of the client
+
+    /// <summary>
+    /// Shows one client a line of the game's system in a channel: the <c>speak</c> command of the room's administrator (<c>xmppchatsvc.py</c>, <c>_HandleMessageFromAdmin</c>).
+    /// </summary>
+    private void SendSystemLine(XmppLink link, string room, string text)
+    {
+        var command = System.Text.Json.JsonSerializer.Serialize(new { cmd = "speak", charid = SystemOwnerId, messageText = text.Replace("\n", "<br>", StringComparison.Ordinal) });
+        link.Send(RoomBody(XmppXml.Escape(RoomJid(room, "admin")), XmppXml.Escape(link.Jid), XmppXml.Escape(command)));
     }
 
     private XmppOccupant[] RoomOccupants(string room) =>

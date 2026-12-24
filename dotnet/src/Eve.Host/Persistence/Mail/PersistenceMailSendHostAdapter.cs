@@ -45,7 +45,8 @@ public sealed class PersistenceMailSendHostAdapter(
     Action<long, Eve.Marshal.PyValue[]> sendNotification,
     Func<CancellationToken, Task<long>> nextNotificationIdAsync,
     Action<long, Eve.Marshal.PyValue[], Eve.Services.ClientSession>? sendMailSentNotification = null,
-    Action<string, IReadOnlyDictionary<string, JsonNode>>? writeObjectFields = null)
+    Action<string, IReadOnlyDictionary<string, JsonNode>>? writeObjectFields = null,
+    Action<long, Eve.Marshal.PyValue[]>? sendServerMail = null)
 {
     private readonly SemaphoreSlim _sendGate = new(1, 1);
 
@@ -236,6 +237,54 @@ public sealed class PersistenceMailSendHostAdapter(
                         request, messageId, sentFiletime, Number(senderStatus["statusMask"])), session);
 
             return messageId;
+        }
+        finally
+        {
+            _sendGate.Release();
+        }
+    }
+
+    /// <summary>Sends a character a mail the server wrote itself. False: a mail with this operation key exists already.</summary>
+    /// <param name="senderId">An owner the client can name: an NPC corporation or a character.</param>
+    internal async Task<bool> SendServerMailAsync(long senderId, long recipientId, string title, string body, string operationKey, CancellationToken cancellationToken)
+    {
+        const int InboxLabel = 1;
+        await _sendGate.WaitAsync(cancellationToken);
+        try
+        {
+            var mail = readCacheTable("mail");
+            if (mail["messages"] is JsonObject messages && messages.Any(entry => entry.Value is JsonObject sent && Text(sent["operationKey"]) == operationKey))
+                return false;
+            var messageId = ReserveMailId(mail);
+            var sentFiletime = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
+            RequireWrite("mail", $"/messages/{Key(messageId)}", new JsonObject
+            {
+                ["messageID"] = messageId,
+                ["senderID"] = senderId,
+                ["toCharacterIDs"] = LongArray([recipientId]),
+                ["toListID"] = null,
+                ["toCorpOrAllianceID"] = null,
+                ["title"] = title,
+                ["subject"] = title,
+                ["body"] = body,
+                ["sentDate"] = sentFiletime,
+                ["replyToMessageID"] = null,
+                ["forwardedFromMessageID"] = null,
+                ["statusMask"] = 0,
+                ["labelMask"] = 0,
+                ["read"] = false,
+                ["trashed"] = false,
+                ["replied"] = false,
+                ["forwarded"] = false,
+                ["operationKey"] = operationKey,
+            });
+            RequireWrite("mail", $"/mailboxes/{Key(recipientId)}/statuses/{Key(messageId)}", new JsonObject { ["statusMask"] = 0, ["labelMask"] = InboxLabel });
+            await flushTableAsync("mail", cancellationToken);
+
+            // sendNotification carries OnNotificationReceived; the client makes that one itself out of OnMailSent
+            sendServerMail?.Invoke(recipientId, MailSentNotification.Build(
+                new MailSendRequest(senderId, [recipientId], null, null, title, body, null, null, SaveSenderCopy: false), messageId, sentFiletime, 0));
+            return true;
         }
         finally
         {

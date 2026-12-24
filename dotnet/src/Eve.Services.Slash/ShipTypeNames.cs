@@ -19,6 +19,20 @@ public sealed partial class ShipTypeNames(SdeReader sde)
     /// <summary><c>normalizeShipName</c>: lower case, every run of anything but letters and digits one space, trimmed.</summary>
     public static string Normalize(string value) => NonAlphanumeric().Replace(value.ToLowerInvariant(), " ").Trim();
 
+    /// <summary>Which of the types of one normalized name is meant: the only one written just like the query, else the only published one, else unknown (-1). The static data has unpublished
+    /// copies whose names differ by a symbol (<c>♦ Rifter</c> beside <c>Rifter</c>).</summary>
+    internal static int Meant<T>(string query, List<T> named, Func<T, (string Name, bool Published)> of)
+    {
+        if (named.Count == 1)
+            return 0;
+        var written = query.Trim();
+        var same = Enumerable.Range(0, named.Count).Where(index => string.Equals(of(named[index]).Name, written, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (same.Length == 1)
+            return same[0];
+        var published = (same.Length > 0 ? same : Enumerable.Range(0, named.Count)).Where(index => of(named[index]).Published).ToArray();
+        return published.Length == 1 ? published[0] : -1;
+    }
+
     [GeneratedRegex("[^a-z0-9]+")]
     private static partial Regex NonAlphanumeric();
 
@@ -81,9 +95,9 @@ public sealed partial class ShipTypeNames(SdeReader sde)
             return new ShipMatch(byId.TypeId, null, []);
         }
         var exact = ships.Where(ship => Normalize(ship.Name) == normalized).ToList();
-        if (exact.Count == 1)
+        if (Meant(query, exact, ship => (ship.Name, ship.Published)) is var meant and >= 0)
         {
-            return new ShipMatch(exact[0].TypeId, null, []);
+            return new ShipMatch(exact[meant].TypeId, null, []);
         }
         if (exact.Count > 1)
         {

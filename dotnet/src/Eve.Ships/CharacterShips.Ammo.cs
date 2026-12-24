@@ -976,6 +976,62 @@ public sealed partial class CharacterShips
         return changes;
     }
 
+    /// <summary>The units of a type in the stacks of the character's station hangar; null when the character is not in a station.</summary>
+    public async Task<long?> CountInHangarAsync(long characterId, int typeId, CancellationToken cancellationToken = default) =>
+        await characters.GetAsync(characterId, cancellationToken) is { StationId: > 0 } character
+            ? (await HangarStacksAsync(characterId, character.StationId, typeId, cancellationToken)).Sum(stack => stack.Quantity)
+            : null;
+
+    private async Task<IReadOnlyList<Item>> HangarStacksAsync(long characterId, long stationId, int typeId, CancellationToken cancellationToken) =>
+        [.. (await items.InLocationAsync(stationId, characterId, cancellationToken)).Where(item => item.Flag == ItemFlags.Hangar && !item.Singleton && item.TypeId == typeId).OrderBy(item => item.Id)];
+
+    /// <summary>
+    /// Takes units of a type out of the stacks in the character's station hangar: all of <paramref name="quantity"/>, or nothing when there are fewer. Null when the character is not in a
+    /// station. The client is told each stack that changed.
+    /// </summary>
+    public async Task<(bool Enough, IReadOnlyList<ItemChanged> Changes)?> TakeFromHangarAsync(long characterId, int typeId, long quantity, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(quantity);
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockAsync(connection, transaction, characterId, cancellationToken);
+        if (await characters.GetAsync(characterId, cancellationToken) is not { StationId: > 0 } character)
+        {
+            return null;
+        }
+        var station = character.StationId;
+        var wanted = quantity;
+        var changes = new List<ItemChanged>();
+        foreach (var read in await HangarStacksAsync(characterId, station, typeId, cancellationToken))
+        {
+            // each stack is read again under its lock: a sale may have moved or shrunk it a moment ago
+            if (wanted == 0)
+                break;
+            if (await items.LockAndGetAsync(connection, transaction, read.Id, cancellationToken) is not { } stack
+                || (stack.TypeId, stack.OwnerId, stack.LocationId, stack.Flag, stack.Singleton) != (typeId, characterId, station, ItemFlags.Hangar, false))
+                continue;
+            if (stack.Quantity <= wanted)
+            {
+                wanted -= stack.Quantity;
+                await items.DeleteAsync(connection, transaction, stack.Id, cancellationToken);
+                changes.Add(new ItemChanged(stack with { LocationId = JunkLocation }, stack.LocationId, stack.Flag, stack.Quantity));
+            }
+            else
+            {
+                var left = stack with { Quantity = stack.Quantity - wanted };
+                wanted = 0;
+                await items.SetQuantityAsync(connection, transaction, stack.Id, left.Quantity, cancellationToken);
+                changes.Add(new ItemChanged(left, stack.LocationId, stack.Flag, stack.Quantity));
+            }
+        }
+        if (wanted > 0)
+        {
+            return (false, []);
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return (true, changes);
+    }
+
     /// <summary>
     /// A turret in space spent rounds: the charge in the module has <paramref name="roundsLeft"/> now (a stack that is empty is gone). The simulation tells the client; this keeps
     /// what the character has. The rounds only go down in space, so a late answer never gives rounds back.

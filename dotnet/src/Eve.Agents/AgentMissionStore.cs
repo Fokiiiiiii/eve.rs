@@ -73,6 +73,7 @@ public sealed class AgentMissionStore
     public const string DefaultSchema = "agents";
     public const string ExpiryJobKind = "agents.mission.expire";
     public const string AcceptedTopic = "agents.mission.accepted";
+    public const string CompletedTopic = "agents.mission.completed";
     public static readonly TimeSpan DefaultExpiry = TimeSpan.FromDays(7);
 
     public static readonly TimeSpan DeclineReplayDelay = TimeSpan.FromHours(4);
@@ -597,7 +598,7 @@ public sealed class AgentMissionStore
         if (change is not null)
         {
             _scheduler?.Wake();
-            if (action == "accepted") _events?.Wake();
+            if (action is "accepted" or "completed") _events?.Wake();
             Committed?.Invoke(change);
         }
         return change;
@@ -721,8 +722,8 @@ public sealed class AgentMissionStore
         await PersistExpiryJobAsync(connection, transaction, updated, cancellationToken);
 
         var change = new AgentMissionChange(characterId, agentId, from, to, action, reference, updated.Content.MissionId);
-        if (action == "accepted" && _events is not null)
-            await _events.PublishAsync(connection, transaction, AcceptedTopic, change,
+        if (action is "accepted" or "completed" && _events is not null)
+            await _events.PublishAsync(connection, transaction, action == "accepted" ? AcceptedTopic : CompletedTopic, change,
                 $"{characterId.ToString(System.Globalization.CultureInfo.InvariantCulture)}:{agentId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
                 cancellationToken);
         return change;

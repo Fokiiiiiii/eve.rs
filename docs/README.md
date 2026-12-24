@@ -10,6 +10,7 @@ Project documentation is grouped by purpose.
 ## Design
 
 - [Shared foundations](design/FOUNDATIONS.md)
+- [Writing a server mod](design/MODDING.md)
 - [Architecture decision records](design/adr/)
 
 ## Reference

@@ -25,6 +25,9 @@ public interface IStandingDirectory
 public sealed class StandingCommands(IStandingDirectory directory, RelationStore relations, Action<long, long, double>? notify = null)
 {
     public const string Usage = "Usage: /setstanding <value> <owner name|id> [target]";
+    /// <summary>The standing event type of a change a game master makes (the client's <c>eventStandingSlashSet</c>).</summary>
+    public const int GameMasterEventType = 84;
+
     private const double Maximum = 10;
     private const string Reason = "GM /setstanding";
 
@@ -79,7 +82,7 @@ public sealed class StandingCommands(IStandingDirectory directory, RelationStore
         if (Math.Abs(current - standing) < 0.005) return;
         var reason = JsonSerializer.Serialize(new
         {
-            eventTypeID = standing == 0 ? 25 : 84,
+            eventTypeID = standing == 0 ? 25 : GameMasterEventType,
             msg = Reason,
             int_1 = owner.Id,
         });

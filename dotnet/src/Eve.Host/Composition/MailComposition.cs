@@ -341,7 +341,8 @@ internal sealed partial class CharacterServicesComposition
                         requestingSession.SendNotification("OnMailSent", "clientID", args));
                 else
                     recipientSession.SendNotification("OnMailSent", "clientID", args);
-            }, mailCache.WriteObjectFields);
+            }, mailCache.WriteObjectFields,
+            (characterId, args) => characterSessions.Of(characterId)?.SendNotification("OnMailSent", "clientID", args));
         await mailSendWriter.InitializeMailIdsAsync(CancellationToken.None);
         CrimewatchKillRightEvents.Subscribe(foundations.Events, mailSendWriter, characterSessions);
         SubscribeMoonOwnerNotifications();

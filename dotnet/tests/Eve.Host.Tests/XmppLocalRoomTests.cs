@@ -381,6 +381,49 @@ public sealed class XmppLocalRoomTests
     }
 
     [Fact]
+    public void A_command_is_answered_below_the_line_of_the_player_and_nobody_else_hears_it()
+    {
+        const string room = "local_30000142@conference.chat.example";
+        var sessions = new ConnectedSessions();
+        sessions.Add(Character(42, "pilot-token", 30_000_142));
+        sessions.Add(Character(43, "other-token", 30_000_142));
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"))
+        {
+            TryCommand = (character, text, reply) =>
+            {
+                if (text != "!top 5")
+                    return false;
+                reply($"First & \"best\"\n<b>{character}</b>");
+                return true;
+            },
+        };
+        var pilotOutput = new List<string>();
+        var otherOutput = new List<string>();
+        var pilot = Connect(hub, 42, "pilot-token", pilotOutput);
+        var other = Connect(hub, 43, "other-token", otherOutput);
+        pilot.OnStanza(Parse($"<presence to='{room}/42'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        other.OnStanza(Parse($"<presence to='{room}/43'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        pilotOutput.Clear();
+        otherOutput.Clear();
+
+        pilot.OnStanza(Parse($"<message id='m1' type='groupchat' to='{room}'><body>!top 5</body></message>"));
+
+        Assert.Equal(2, pilotOutput.Count);
+        Assert.Contains($"from='{room}/42'", pilotOutput[0]);
+        Assert.Contains("id='m1'", pilotOutput[0]);
+        var answer = Parse(pilotOutput[1]);
+        Assert.Equal($"{room}/admin", answer.Attribute("from"));
+        using var command = System.Text.Json.JsonDocument.Parse(answer.Children.Single(child => child.Name == "body").Text);
+        Assert.Equal("speak", command.RootElement.GetProperty("cmd").GetString());
+        Assert.Equal(1, command.RootElement.GetProperty("charid").GetInt32());
+        Assert.Equal("First & \"best\"<br><b>42</b>", command.RootElement.GetProperty("messageText").GetString());
+        Assert.Empty(otherOutput);
+
+        other.OnStanza(Parse($"<message id='m2' type='groupchat' to='{room}'><body>!wow</body></message>"));
+        Assert.Contains(pilotOutput, item => item.Contains("<body>!wow</body>", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Staff_and_invisible_presence_uses_server_account_roles()
     {
         const long systemId = 30_000_142;

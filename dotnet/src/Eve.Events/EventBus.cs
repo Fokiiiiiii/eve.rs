@@ -26,7 +26,7 @@ public sealed class EventBus
 
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    private sealed record Subscription(string Name, string[] Exact, string[] Prefixes, DomainEventHandler Handler, StartAt StartAt);
+    private sealed record Subscription(string Name, string[] Exact, string[] Prefixes, DomainEventHandler Handler, StartAt StartAt, string Lane);
 
     private readonly NpgsqlDataSource _source;
     private readonly DurableScheduler _scheduler;
@@ -78,11 +78,13 @@ public sealed class EventBus
 
     /// <summary>
     /// Subscribes <paramref name="handler"/> under a name that never changes (the name is the cursor's identity). A topic is an exact name (<c>npc.killed</c>), a prefix ending in a
-    /// star (<c>npc.*</c>) or a bare <c>*</c> for everything.
+    /// star (<c>npc.*</c>) or a bare <c>*</c> for everything. The subscribers of one <paramref name="lane"/> are served one after another; each lane has a loop of its own, so a handler
+    /// that takes long holds up only its lane. The game's features share the default one.
     /// </summary>
-    public void Subscribe(string name, IEnumerable<string> topics, DomainEventHandler handler, StartAt startAt = StartAt.Now)
+    public void Subscribe(string name, IEnumerable<string> topics, DomainEventHandler handler, StartAt startAt = StartAt.Now, string lane = DefaultLane)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(lane);
         var list = topics.ToList();
         if (list.Count == 0)
         {
@@ -92,20 +94,45 @@ public sealed class EventBus
         var prefixes = list.Where(t => t.EndsWith('*')).Select(t => t[..^1]).ToArray();
         lock (_gate)
         {
-            if (!_subscriptions.TryAdd(name, new Subscription(name, exact, prefixes, handler, startAt)))
+            if (!_subscriptions.TryAdd(name, new Subscription(name, exact, prefixes, handler, startAt, lane)))
             {
                 throw new InvalidOperationException($"a subscriber named '{name}' is already registered");
+            }
+            if (_stop is { IsCancellationRequested: false } running)
+            {
+                StartLane(lane, running.Token);
             }
         }
         _scheduler.Wake();
     }
 
-    private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public const string DefaultLane = "";
+
+    /// <summary>The loop that serves the subscribers of one lane, and what wakes it.</summary>
+    private sealed class Lane(string name)
+    {
+        public string Name => name;
+        public Task Loop = Task.CompletedTask;
+        public TaskCompletionSource Wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private readonly Dictionary<string, Lane> _lanes = new(StringComparer.Ordinal);
     private CancellationTokenSource? _stop;
-    private Task? _loop;
+
+    /// <summary>Under <see cref="_gate"/>.</summary>
+    private void StartLane(string name, CancellationToken token)
+    {
+        if (_lanes.ContainsKey(name))
+        {
+            return;
+        }
+        var lane = new Lane(name);
+        _lanes.Add(name, lane);
+        lane.Loop = Task.Run(() => LoopAsync(lane, token), CancellationToken.None);
+    }
 
     /// <summary>
-    /// Starts delivering: makes sure the housekeeping job exists and starts the pump loop, which delivers what is waiting, again at once when something was delivered, and otherwise when
+    /// Starts delivering: makes sure the housekeeping job exists and starts the pump loops, which deliver what is waiting, again at once when something was delivered, and otherwise when
     /// woken or after <see cref="EventBusOptions.PollMs"/>. Call it once at start-up, after the subscribers are registered.
     /// </summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -125,35 +152,44 @@ public sealed class EventBus
         }
         lock (_gate)
         {
-            if (_loop is not null)
+            if (_lanes.Count != 0)
             {
                 return;
             }
             _stop = new CancellationTokenSource();
-            var token = _stop.Token;
-            _loop = Task.Run(() => LoopAsync(token));
+            StartLane(DefaultLane, _stop.Token);
+            foreach (var subscription in _subscriptions.Values)
+            {
+                StartLane(subscription.Lane, _stop.Token);
+            }
         }
     }
 
     /// <summary>Lets the pump loop look now instead of at its next poll (a publisher that used its own transaction should call it after the commit; <see cref="PublishAsync(string, object?, string?, CancellationToken)"/> does).</summary>
-    public void Wake() => _wake.TrySetResult();
-
-    public async Task StopAsync()
+    public void Wake()
     {
-        Task? loop;
         lock (_gate)
         {
-            loop = _loop;
-            _loop = null;
-            _stop?.Cancel();
-        }
-        if (loop is not null)
-        {
-            await loop;
+            foreach (var lane in _lanes.Values)
+            {
+                lane.Wake.TrySetResult();
+            }
         }
     }
 
-    private async Task LoopAsync(CancellationToken token)
+    public async Task StopAsync()
+    {
+        Task[] loops;
+        lock (_gate)
+        {
+            loops = [.. _lanes.Values.Select(lane => lane.Loop)];
+            _lanes.Clear();
+            _stop?.Cancel();
+        }
+        await Task.WhenAll(loops);
+    }
+
+    private async Task LoopAsync(Lane lane, CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
@@ -161,7 +197,7 @@ public sealed class EventBus
             long? retryAt = null;
             try
             {
-                var result = await PumpAsync(token);
+                var result = await PumpAsync(subscription => subscription.Lane == lane.Name, token);
                 delivered = result.Delivered;
                 retryAt = result.RetryAtMs;
             }
@@ -178,7 +214,7 @@ public sealed class EventBus
                 continue;   // more may be waiting
             }
             var delay = retryAt is { } at ? Math.Clamp(at - Now, 5, _options.PollMs) : _options.PollMs;
-            var wake = _wake;
+            var wake = lane.Wake;
             try
             {
                 await Task.WhenAny(wake.Task, Task.Delay((int)delay, token));
@@ -189,7 +225,7 @@ public sealed class EventBus
             }
             if (wake.Task.IsCompleted)
             {
-                Interlocked.CompareExchange(ref _wake, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), wake);
+                Interlocked.CompareExchange(ref lane.Wake, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), wake);
             }
         }
     }
@@ -319,14 +355,16 @@ public sealed class EventBus
     public sealed record PumpResult(int Delivered, long? RetryAtMs);
 
     /// <summary>
-    /// Delivers what is waiting to every subscriber. The pump loop runs this; tests call it directly (with the loop not started).
+    /// Delivers what is waiting to every subscriber of every lane. Tests call it directly (with the loops not started).
     /// </summary>
-    public async Task<PumpResult> PumpAsync(CancellationToken cancellationToken = default)
+    public Task<PumpResult> PumpAsync(CancellationToken cancellationToken = default) => PumpAsync(_ => true, cancellationToken);
+
+    private async Task<PumpResult> PumpAsync(Func<Subscription, bool> served, CancellationToken cancellationToken)
     {
         Subscription[] subscriptions;
         lock (_gate)
         {
-            subscriptions = [.. _subscriptions.Values];
+            subscriptions = [.. _subscriptions.Values.Where(served)];
         }
         if (subscriptions.Length == 0)
         {
@@ -555,6 +593,23 @@ public sealed class EventBus
                     OR o.topic = ANY(s.exact_topics)
                     OR EXISTS (SELECT 1 FROM unnest(s.topic_prefixes) p WHERE starts_with(o.topic, p))))
             """), cancellationToken, Now - _options.RetentionMs, Now - _options.HardRetentionMs);
+    }
+
+    /// <summary>
+    /// Forgets the subscribers whose name begins with <paramref name="prefix"/> and that this process has not registered, so events are no longer kept for them. Only for a feature that
+    /// is gone: one that comes back starts like a new subscriber. Returns how many were forgotten.
+    /// </summary>
+    public async Task<int> ForgetUnregisteredAsync(string prefix, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
+        string[] registered;
+        lock (_gate)
+        {
+            registered = [.. _subscriptions.Keys];
+        }
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await Sql.ExecuteAsync(connection, null, Q("DELETE FROM {schema}.subscribers WHERE starts_with(name, $1) AND name <> ALL($2)"),
+            cancellationToken, prefix, registered);
     }
 
     public async Task<IReadOnlyList<DeadLetter>> DeadLettersAsync(string? subscriber = null, CancellationToken cancellationToken = default)

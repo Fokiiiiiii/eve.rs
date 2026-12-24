@@ -1,0 +1,132 @@
+using System.Globalization;
+using Eve.Content;
+using Eve.Modding;
+using Eve.Scheduler;
+
+namespace Eve.SampleMod;
+
+/// <summary>The settings of the mod (<c>config.json</c>); the values here are used for what the file leaves out.</summary>
+public sealed record HuntingConfig
+{
+    public decimal BonusPerKill { get; init; } = 10_000;
+    public int HuntKills { get; init; } = 10;
+    public decimal HuntReward { get; init; } = 1_000_000;
+    public string HuntGift { get; init; } = "";
+    public int HuntMinutes { get; init; } = 60;
+    public string Welcome { get; init; } = "";
+}
+
+/// <summary>
+/// An example that uses most of the mod API: events, the wallet, storage, content, commands, a periodic job and player signals. <c>docs/design/MODDING.md</c> explains it.
+/// </summary>
+public sealed class HuntingMod : IMod
+{
+    private const string Hunt = "hunting.hunt";
+    private const string HuntKind = "hunting";
+    private const string KillsPrefix = "kills:";
+
+    private IModContext _mod = null!;
+    private HuntingConfig _config = null!;
+
+    public Task InitializeAsync(IModContext mod, CancellationToken cancellationToken)
+    {
+        _mod = mod;
+        _config = mod.Config.Get<HuntingConfig>();
+
+        mod.Players.OnEntered((player, _) =>
+        {
+            if (_config.Welcome.Length > 0)
+                player.Notify(_config.Welcome);
+            return Task.CompletedTask;
+        });
+
+        mod.Events.On<NpcKilledEvent>("kill-bonus", GameTopics.NpcKilled, PayKillAsync);
+
+        // The server counts the kills, ends the hunt when its time is up and remembers it over a restart.
+        mod.Content.Define(new ContentDefinition(HuntKind, Hunt,
+            [new ObjectiveDef("kills", "counter", new { topic = GameTopics.NpcKilled, where = new { characterId = "$owner" } }, _config.HuntKills)])
+        {
+            DurationMs = (long)TimeSpan.FromMinutes(_config.HuntMinutes).TotalMilliseconds,
+        });
+        mod.Events.On<ContentEvent>("hunt-completed", GameTopics.Content(HuntKind, "completed"), RewardHuntAsync);
+        mod.Events.On<ContentEvent>("hunt-expired", GameTopics.Content(HuntKind, "expired"), (hunt, _) =>
+        {
+            hunt.Context.AfterCommit(_ => { _mod.Players.Find(hunt.Payload.Owner)?.Notify("The hunt is over: the time is up."); return Task.CompletedTask; });
+            return Task.CompletedTask;
+        });
+
+        mod.Commands.Add(new ModCommand("hunt", "Starts a hunt with a reward.", StartHuntAsync));
+        mod.Commands.Add(new ModCommand("kills", "Shows how many NPCs you have destroyed.", async (call, token) =>
+            $"You have destroyed {await _mod.Storage.GetAsync<long>(KillsPrefix + call.Player.CharacterId, token)} NPCs."));
+        mod.Commands.Add(new ModCommand("top", "Shows the best hunters.", (_, token) => RankingAsync(token)));
+        mod.Commands.Add(new ModCommand("resethunters", "Clears the ranking.", ResetAsync) { Access = ModCommandAccess.GameMaster });
+
+        mod.Jobs.Every("ranking", TimeSpan.FromHours(1), AnnounceRankingAsync);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>The bonus and the count are written in the transaction of the event: each kill is paid and counted once, whatever fails.</summary>
+    private async Task PayKillAsync(ModEvent<NpcKilledEvent> kill, CancellationToken cancellationToken)
+    {
+        var hunter = kill.Payload.CharacterId;
+        if (hunter <= 0)
+            return;
+        if (_config.BonusPerKill > 0)
+            await _mod.Wallet.AdjustAsync(kill.Context, hunter, _config.BonusPerKill, "Hunting season bonus", $"kill:{kill.Context.Event.Id}", cancellationToken);
+        await _mod.Storage.UpdateAsync<long>(kill.Context, KillsPrefix + hunter, kills => kills + 1, cancellationToken);
+    }
+
+    private async Task<string?> StartHuntAsync(ModCommandCall call, CancellationToken cancellationToken)
+    {
+        var hunter = call.Player.CharacterId;
+        var hunt = await _mod.Content.StartAsync(Hunt, hunter, uniqueKey: $"hunting:{hunter}", cancellationToken: cancellationToken);
+        return hunt.Created
+            ? $"The hunt is on. Destroy {_config.HuntKills} NPCs in {_config.HuntMinutes} minutes for {Isk(_config.HuntReward)}."
+            : "You are on a hunt already.";
+    }
+
+    private async Task RewardHuntAsync(ModEvent<ContentEvent> hunt, CancellationToken cancellationToken)
+    {
+        var hunter = hunt.Payload.Owner;
+        await _mod.Wallet.AdjustAsync(hunt.Context, hunter, _config.HuntReward, "Hunt completed", $"hunt:{hunt.Payload.InstanceId}", cancellationToken);
+        // the other mods can react to it: they subscribe to mod.hunting.completed
+        await _mod.Events.PublishAsync(hunt.Context, "completed", new { characterId = hunter }, cancellationToken: cancellationToken);
+        if (_config.HuntGift.Length > 0 && await _mod.StaticData.FindTypeAsync(_config.HuntGift, cancellationToken) is { } gift)
+            await _mod.Items.SendGiftAsync(hunter, gift.TypeId, 1, "Hunting season", $"hunt:{hunt.Payload.InstanceId}", cancellationToken);
+        hunt.Context.AfterCommit(_ =>
+        {
+            _mod.Players.Find(hunter)?.Notify($"Hunt completed. You received {Isk(_config.HuntReward)}.");
+            return Task.CompletedTask;
+        });
+    }
+
+    private async Task<string?> RankingAsync(CancellationToken cancellationToken)
+    {
+        var hunters = (await _mod.Storage.ListAsync<long>(KillsPrefix, cancellationToken: cancellationToken)).OrderByDescending(entry => entry.Value).Take(5).ToArray();
+        if (hunters.Length == 0)
+            return "Nobody has destroyed an NPC yet.";
+        var lines = new List<string>();
+        foreach (var (key, kills) in hunters)
+        {
+            var name = await _mod.Players.NameOfAsync(long.Parse(key[KillsPrefix.Length..], CultureInfo.InvariantCulture), cancellationToken);
+            lines.Add($"{lines.Count + 1}. {name ?? "Unknown"}: {kills}");
+        }
+        return string.Join('\n', lines);
+    }
+
+    private async Task<string?> ResetAsync(ModCommandCall call, CancellationToken cancellationToken)
+    {
+        var hunters = await _mod.Storage.ListAsync<long>(KillsPrefix, cancellationToken: cancellationToken);
+        foreach (var (key, _) in hunters)
+            await _mod.Storage.DeleteAsync(key, cancellationToken);
+        return $"Cleared {hunters.Count} hunters.";
+    }
+
+    private async Task AnnounceRankingAsync(JobContext job, CancellationToken cancellationToken)
+    {
+        if (_mod.Players.Online.Count > 0 && await RankingAsync(cancellationToken) is { } ranking)
+            job.AfterCommit(_ => { _mod.Players.Broadcast(ranking); return Task.CompletedTask; });
+    }
+
+    private static string Isk(decimal amount) => amount.ToString("N0", CultureInfo.InvariantCulture) + " ISK";
+}

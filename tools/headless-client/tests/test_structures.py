@@ -456,7 +456,7 @@ def test_a_docked_pilot_delivers_items_from_the_structure_hangar_and_the_recipie
 
 def test_a_pilot_in_space_drops_cargo_at_the_structure_and_is_answered_the_moved_ids():
     """structureCargoDelivery.DropOffItems from a ship in space within Cargo Deposit range (V24.01 Handle_DropOffItems): the cargo of the ship
-    moves into the structure's deliveries bay of the pilot, and the answer is the list of the item ids that moved."""
+    moves into the pilot's own hangar of a structure it can dock at (EveJS 261223.2), and the answer is the list of the item ids that moved."""
     with base.connect(f"walk-dropoff-{run_token()}") as client:
         character, ship_id, fitted, _ = arrive(client, RACE, run_token())
         _undock(client, ship_id, fitted)
@@ -468,7 +468,7 @@ def test_a_pilot_in_space_drops_cargo_at_the_structure_and_is_answered_the_moved
         assert sorted(number(item) for item in moved) == sorted(cargo)
         for item in cargo:
             assert dbseed.owner_of(item) == character
-            assert dbseed.flag_of(item) == DELIVERIES_FLAG
+            assert dbseed.flag_of(item) == dbseed.HANGAR
             assert dbseed.location_of(item) == STRUCTURE
 
 @pytest.mark.structure_lifecycle

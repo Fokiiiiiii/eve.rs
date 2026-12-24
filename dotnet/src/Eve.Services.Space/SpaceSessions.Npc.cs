@@ -445,7 +445,8 @@ public sealed partial class SpaceSessions
                 kill.SolarSystemId, death.OccurredAtMs, death.DamageTaken, death.Destroyed.KillerShipId, death.Attackers, items, bounty),
             $"ship:{kill.ShipId}", token);
         await context.PublishAsync("npc.killed", new { characterId = kill.FinalBlowCharacterId, typeId = kill.NpcTypeId,
-            profile = profile.Id, solarSystemId = kill.SolarSystemId, shipId = kill.ShipId, site = death.SiteId == 0 ? (long?)null : death.SiteId },
+            profile = profile.Id, solarSystemId = kill.SolarSystemId, shipId = kill.ShipId, site = death.SiteId == 0 ? (long?)null : death.SiteId,
+            bounty = profile.Bounty },
             $"system:{kill.SolarSystemId}", token);
         context.AfterCommit(_ => { NotifyKill(); return Task.CompletedTask; });
     }

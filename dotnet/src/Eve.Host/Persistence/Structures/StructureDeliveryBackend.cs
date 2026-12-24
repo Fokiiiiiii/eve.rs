@@ -208,7 +208,8 @@ public sealed class StructureDeliveryBackend(
             var ownerID = dockable ? characterID : structure.OwnerCorporationId;
             if (ownerID <= 0)
                 throw Notify("That structure has no valid fuel-bay owner.");
-            var flag = dockable ? DeliveriesFlag : StructureFuelBayFlag;
+            // the client's window says "Drop items here to deposit to your Item Hangar" and confirms with ItemsTransferredtoHangar (dropboxController.py)
+            var flag = dockable ? ItemFlags.Hangar : StructureFuelBayFlag;
             foreach (var id in ids)
             {
                 if (!locked.TryGetValue(id, out var item) || !ValidItem(item) ||

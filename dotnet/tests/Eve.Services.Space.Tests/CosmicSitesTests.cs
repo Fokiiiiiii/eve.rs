@@ -285,6 +285,31 @@ public sealed class CosmicSiteDirectorTests
     }
 
     [PgFact]
+    public async Task The_director_keeps_the_sites_of_a_running_array_and_places_a_detectors_signature_once_a_day()
+    {
+        const int minorArray = 82499, detector = 87953;
+        await using var rig = await SiteRig.CreateAsync();
+        int[] running = [];
+        SovDetector[] detectors = [];
+        var director = rig.NewDirector();
+        director.Sovereignty = new SovUpgradeSource(_ => running, () => detectors, _ => [NullSystem], _ => "serpentis");
+        await rig.FillAsync(NullSystem, director);
+        Assert.Equal(4, (await director.ActiveAsync(NullSystem)).Count);
+
+        running = [minorArray];
+        detectors = [new(NullSystem + 1, detector)];
+        await rig.FillAsync(NullSystem, director);
+        await rig.FillAsync(NullSystem, director);
+        var sites = await director.ActiveAsync(NullSystem);
+        var security = rig.Systems.Get(NullSystem)!.Security;
+        Assert.Equal(new SovUpgradeSites(director.Templates).ThreatDetection(running, NullSystem, security, "serpentis").Select(site => site.Slot),
+            sites.Where(site => site.Slot is >= SovUpgradeSites.MinorSlots and < SovUpgradeSites.DetectorSlots).Select(site => site.Slot).Order());
+        Assert.Equal([300, 301], sites.Where(site => site.Slot >= SovUpgradeSites.DetectorSlots).Select(site => site.Slot).Order());
+        Assert.Equal(sites.Count, sites.Select(site => site.Code).Distinct().Count());
+        Assert.All(sites.Where(site => site.Slot is >= 100 and < 300), site => Assert.StartsWith("Serpentis ", director.Templates.ById(site.TemplateId)!.Name, StringComparison.Ordinal));
+    }
+
+    [PgFact]
     public async Task A_wormhole_system_gets_the_sites_of_its_plan_and_its_probe_targets_need_no_strength()
     {
         var system = JSpaceSystems.Load().First(j => j.WormholeClass == 3);

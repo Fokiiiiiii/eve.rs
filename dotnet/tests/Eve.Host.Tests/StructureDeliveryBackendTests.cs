@@ -101,7 +101,7 @@ public sealed class StructureDeliveryBackendTests
 
         var moved = await fixture.Backend().DropOffItemsAsync(fixture.Call(), [valid, valid, foreign, fitted, droneBay, remote, 0], ship, StructureID);
         Assert.Equal(new[] { valid }, moved);
-        await AssertItemAsync(fixture, valid, fixture.ActorID, StructureID, 173, 20);
+        await AssertItemAsync(fixture, valid, fixture.ActorID, StructureID, ItemFlags.Hangar, 20);
         await AssertItemAsync(fixture, foreign, fixture.RecipientID, ship, ItemFlags.Cargo);
         await AssertItemAsync(fixture, fitted, fixture.ActorID, ship, ItemFlags.LowSlot0);
         await AssertItemAsync(fixture, droneBay, fixture.ActorID, ship, 87);
@@ -219,7 +219,7 @@ public sealed class StructureDeliveryBackendTests
             fixture.Backend().DropOffItemsAsync(fixture.Call(), [item], ship, StructureID).AsTask());
         Assert.Single(results, result => result.Count == 1);
         Assert.Single(results, result => result.Count == 0);
-        await AssertItemAsync(fixture, item, fixture.ActorID, StructureID, 173);
+        await AssertItemAsync(fixture, item, fixture.ActorID, StructureID, ItemFlags.Hangar);
         await fixture.Bus.PumpAsync();
         Assert.Single(fixture.MovedEvents);
         Assert.Single(fixture.SenderSink.Sent);

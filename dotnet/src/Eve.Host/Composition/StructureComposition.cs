@@ -589,7 +589,15 @@ internal sealed partial class CharacterServicesComposition
             "host-asset-safety",
             System.TimeSpan.FromMinutes(5));
         structureSettingsService = new Eve.Services.Core.StructureSettingsService(structureDirectoryReadModel);
-        sovereigntyReadModel = new PersistenceSovFwReadModel(ReadGameStoreTableAsync, AffiliationOfAsync);
+        var sovereigntySchema = Env("EVE_SOVEREIGNTY_SCHEMA", SovDevelopmentIndex.DefaultSchema);
+        await SovDevelopmentIndex.MigrateAsync(source, sovereigntySchema);
+        var developmentIndex = new SovDevelopmentIndex(source, ReadGameStoreTableAsync, async (typeId, token) =>
+        {
+            await dogma.EnsureTypesAsync([typeId], token);
+            return dogma.AttributeId("volume") is { } volume ? dogma.Type(typeId)?.Attributes.GetValueOrDefault(volume) ?? 0 : 0;
+        }, () => foundations.Scheduler.Now, SovDevelopmentIndexRates.FromEnvironment(Environment.GetEnvironmentVariable), sovereigntySchema);
+        developmentIndex.Attach(foundations.Events);
+        sovereigntyReadModel = new PersistenceSovFwReadModel(ReadGameStoreTableAsync, AffiliationOfAsync, developmentIndex);
     }
 
     private void NotifyAssetSafetyOwner(

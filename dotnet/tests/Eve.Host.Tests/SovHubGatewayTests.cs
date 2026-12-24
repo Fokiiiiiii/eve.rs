@@ -95,12 +95,13 @@ public sealed class SovHubGatewayTests
                 [secondType] = new(secondType, 30, 0, 0, 0, 0, "B", 0, 0),
             };
             var changes = new List<Eve.Ships.ItemChanged>();
-            SovHubGateway Gateway(GameStoreCache snapshot) => new(definitions, new PersistenceSovHubGateway(
+            PersistenceSovHubGateway Hubs(GameStoreCache snapshot) => new(
                 source, store, owner, snapshot, gate, items, definitions, () => 1_800_000_000_000,
                 (id, _) => ValueTask.FromResult((id == character ? corporation : 0L, 0L)),
                 (_, _, _, _) => ValueTask.FromResult(false),
                 (id, _, _, _) => Task.FromResult(id == character ? ship : 0L),
-                (_, changed) => changes.AddRange(changed)).ExecuteAsync);
+                (_, changed) => changes.AddRange(changed));
+            SovHubGateway Gateway(GameStoreCache snapshot) => new(definitions, Hubs(snapshot).ExecuteAsync);
             var handlers = Gateway(cache).Handlers();
 
             var firstSave = await Send(handlers, "upgrade.api.ProcessConfiguration", character,
@@ -138,6 +139,12 @@ public sealed class SovHubGatewayTests
             var row = Field(fuelRead.Payload, 1).Bytes;
             Assert.Equal((ulong)fuelType, Field(Field(row, 1).Bytes, 1).Scalar);
             Assert.Equal(15ul, Field(row, 2).Scalar);
+
+            // what the sites of the upgrades are placed by: only what runs, not what is installed
+            Assert.Equal([secondType], Hubs(reopened).OnlineUpgrades((int)system));
+            Assert.Equal([((int)system, secondType)], Hubs(reopened).OnlineUpgradesOf(new HashSet<int> { firstType, secondType }));
+            Assert.Empty(Hubs(reopened).OnlineUpgradesOf(new HashSet<int> { firstType }));
+            Assert.Empty(Hubs(reopened).OnlineUpgrades((int)system + 1));
         }
         finally
         {

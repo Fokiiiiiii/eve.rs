@@ -73,6 +73,7 @@ public sealed class CosmicSiteDirector
     private readonly Action<string>? _log;
     private readonly Func<int, bool>? _occupied;
     private readonly Func<int, int?>? _wormholeClassOf;
+    private readonly SovUpgradeSites _upgradeSites;
 
     /// <summary>The store the containers of a site are placed in (their fill is in the site's transaction). Null: a site has no containers placed.</summary>
     public SiteContainerStore? Containers { get; set; }
@@ -93,9 +94,13 @@ public sealed class CosmicSiteDirector
     {
         (_source, _content, _scheduler, _templates, _anchors, _systems, _log, _occupied, _wormholeClassOf) =
             (source, content, scheduler, templates, anchors, systems, log, occupied, wormholeClassOf);
+        _upgradeSites = new SovUpgradeSites(templates);
     }
 
     public SiteTemplates Templates => _templates;
+
+    /// <summary>The upgrades of the sovereignty hubs, whose sites the director keeps besides a system's own. Null: no system has any.</summary>
+    public SovUpgradeSource? Sovereignty { get; set; }
 
     public long Now => _scheduler.Now;
 
@@ -274,10 +279,42 @@ public sealed class CosmicSiteDirector
         IReadOnlyList<SiteAnchor>? anchors = null;
         foreach (var (index, kind, family) in Slots)
         {
-            var candidates = _templates.For(kind, family, band);
-            if (candidates.Count == 0 || active.Any(site => site.Kind == kind && site.Slot == index))
+            await FillSlotAsync(index, kind, family, _templates.For(kind, family, band));
+        }
+        if (band != "nullsec" || Sovereignty is not { } sovereignty)
+        {
+            return;
+        }
+        // a site stays until it is cleared or expires when its upgrade stops; only no new one comes
+        if (sovereignty.UpgradesOf(solarSystemId) is { Count: > 0 } upgrades)
+        {
+            foreach (var site in _upgradeSites.ThreatDetection(upgrades, solarSystemId, _systems.Get(solarSystemId)!.Security, sovereignty.PiratesOf(solarSystemId)))
+            {
+                await FillSlotAsync(site.Slot, SiteTemplate.Anomaly, "combat", site.Candidates);
+            }
+        }
+        var day = _scheduler.Now / (long)TimeSpan.FromDays(1).TotalMilliseconds;
+        var taken = active.Select(site => site.Slot).ToHashSet();
+        foreach (var (key, family) in SovUpgradeSites.OfDetectors(sovereignty.Detectors(), solarSystemId, day, sovereignty.ReachableFrom))
+        {
+            // the key holds the day: a signature that is cleared comes back with the next day, in another system
+            var uniqueKey = $"detector:{key}:{day}";
+            var candidates = _templates.For(SiteTemplate.Signature, family, band);
+            if (candidates.Count == 0 || await _content.FindAsync(connection, transaction, SiteTemplate.Signature, uniqueKey, cancellationToken) is not null)
             {
                 continue;
+            }
+            var slot = Enumerable.Range(SovUpgradeSites.DetectorSlots, SovUpgradeSites.ProspectingSlots - SovUpgradeSites.DetectorSlots).First(taken.Add);
+            anchors ??= await _anchors.OfAsync(solarSystemId, cancellationToken);
+            await StartSiteAsync(connection, transaction, candidates[(int)(SiteSeed.Hash(uniqueKey + ":template") % (uint)candidates.Count)], solarSystemId, slot, uniqueKey, uniqueKey,
+                anchors, codes, cancellationToken);
+        }
+
+        async Task FillSlotAsync(int index, string kind, string family, IReadOnlyList<SiteTemplate> candidates)
+        {
+            if (candidates.Count == 0 || active.Any(site => site.Kind == kind && site.Slot == index))
+            {
+                return;
             }
             var uniqueKey = $"system:{solarSystemId}:slot:{index}";
             var before = await _content.FindAsync(connection, transaction, kind, uniqueKey, cancellationToken) ?? 0;

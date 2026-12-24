@@ -174,6 +174,7 @@ internal sealed partial class CharacterServicesComposition
         cosmicSites = null;
         siteNpcs = null;
         var npcAuthority = NpcAuthority.Load();
+        pirateRegions = npcAuthority;
           var npcTypeIds = npcAuthority.Profiles.Select(profile => profile.ShipTypeId).Distinct().ToArray();
           var securityStatusKillBonusAttributeId = dogma.AttributeId("entitySecurityStatusKillBonus")
               ?? throw new InvalidOperationException("The SDE is missing entitySecurityStatusKillBonus.");
@@ -654,6 +655,22 @@ internal sealed partial class CharacterServicesComposition
             dungeonWaves.GateRadii = (await sde.ReadAsync("types", [17831L, 35776L])).ToDictionary(row => row.Key, row => row.Doc.GetProperty("radius").GetDouble());
             await dungeonWaves.AttachAsync();
             dungeonWavesDirector = dungeonWaves;
+            static Eve.Services.Space.Gates.ShipClass ShipClassOf(int typeId, int groupId, int categoryId, System.Text.Json.JsonElement type)
+            {
+                int? Number(string field) => type.TryGetProperty(field, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.Number ? value.GetInt32() : null;
+                return new Eve.Services.Space.Gates.ShipClass(groupId, Number("raceID") ?? 0)
+                {
+                    TypeId = typeId, BattlefieldAllowed = Eve.Services.Space.Gates.SpaceAccelerationGates.IsBattlefieldAllowed(categoryId, Number("metaGroupID"), Number("factionID")),
+                };
+            }
+            // read when the first gate refuses a hull
+            var publishedHulls = new Lazy<Task<IReadOnlyList<(string Name, Eve.Services.Space.Gates.ShipClass Ship)>>>(async () =>
+            {
+                const int ships = 6;
+                var groups = (await sde.ReadByFieldAsync("groups", "categoryID", [ships])).Select(row => (int)row.Key).ToHashSet();
+                var hulls = (await sde.ReadTypeSummariesAsync()).Where(type => type.Published && groups.Contains(type.GroupId)).ToDictionary(type => (long)type.TypeId);
+                return [.. (await sde.ReadAsync("types", hulls.Keys)).Select(row => hulls[row.Key] is var hull ? (hull.Name, ShipClassOf(hull.TypeId, hull.GroupId, ships, row.Doc)) : default)];
+            });
             // the acceleration gates of the dungeon rooms (keeper.ActivateAccelerationGate): a pilot walks the gate of its room into the room it leads to
             accelerationGates = new Eve.Services.Space.Gates.SpaceAccelerationGates(dungeonWaves.ActivePocketsAsync,
                 spaceSessions.SolarSystemOf,
@@ -665,22 +682,11 @@ internal sealed partial class CharacterServicesComposition
                         return null;
                     }
                     await dogma.EnsureTypesAsync([typeId], token);
-                    if (dogma.Type(typeId) is not { } type)
-                        return null;
-                    var staticType = (await sde.ReadAsync("types", [typeId], cancellationToken: token)).SingleOrDefault();
-                    if (staticType is null)
-                        return null;
-                    int? metaGroupId = staticType.Doc.TryGetProperty("metaGroupID", out var metaGroup) && metaGroup.ValueKind == System.Text.Json.JsonValueKind.Number
-                        ? metaGroup.GetInt32()
-                        : null;
-                    long? factionId = staticType.Doc.TryGetProperty("factionID", out var faction) && faction.ValueKind == System.Text.Json.JsonValueKind.Number
-                        ? faction.GetInt64()
-                        : null;
-                    bool battlefieldAllowed = Eve.Services.Space.Gates.SpaceAccelerationGates.IsBattlefieldAllowed(type.CategoryId, metaGroupId, factionId);
-                    return new Eve.Services.Space.Gates.ShipClass(type.GroupId, type.RaceId) { BattlefieldAllowed = battlefieldAllowed };
+                    return dogma.Type(typeId) is { } type && (await sde.ReadAsync("types", [typeId], cancellationToken: token)).SingleOrDefault() is { } row
+                        ? ShipClassOf(typeId, type.GroupId, type.CategoryId, row.Doc) : null;
                 },
                 (session, gateId, point, token) => spaceSessions.AccelerationGateTransitAsync(session, gateId, point, token),
-                WriteCurrentRoomAsync);
+                WriteCurrentRoomAsync, _ => publishedHulls.Value);
             // the CONCORD Rogue Analysis Beacon (CRAB, D-L1 and D-S1): deployed from the hold, linked, scanned, expired by its own record kind
             await Eve.Services.Space.Beacons.AnalysisBeaconDirector.MigrateAsync(source, spaceSchema);
             var beacons = new Eve.Services.Space.Beacons.AnalysisBeaconDirector(

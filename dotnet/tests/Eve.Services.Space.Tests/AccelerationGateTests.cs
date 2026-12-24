@@ -54,7 +54,12 @@ public sealed class AccelerationGateTests
                 {
                     Rooms.Add((instance, room, roomId));
                     return Task.CompletedTask;
-                });
+                },
+                _ => Task.FromResult<IReadOnlyList<(string, ShipClass)>>(
+                [
+                    ("Slasher", new ShipClass(25, 2) { BattlefieldAllowed = true }), ("Atron", new ShipClass(25, 8) { BattlefieldAllowed = true }),
+                    ("Capsule", new ShipClass(29, 4) { BattlefieldAllowed = true }), ("Vengeance", new ShipClass(324, 4)),
+                ]));
         }
     }
 
@@ -134,13 +139,15 @@ public sealed class AccelerationGateTests
     {
         var layout = LayoutOf(Dungeon283);
         var gateId = GateIdOf(layout);
-        var ship = new ShipClass(GroupId: 25, RaceId: 1) { BattlefieldAllowed = false };
+        var ship = new ShipClass(GroupId: 25, RaceId: 1) { BattlefieldAllowed = false, TypeId = 11393 };
         var rig = new Rig(ship, new CommandReply(true, 0, null));
         rig.Build(archetypeId: 68);
 
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             rig.Gates.ActivateAsync(rig.Session, gateId, CancellationToken.None));
-        Assert.Equal("DunShipCannotWarp", UserError(error).Name);
+        var (name, values) = UserError(error);
+        Assert.Equal("DunShipCannotWarp", name);
+        Assert.Equal((new PyInt(11393), new PyWString("Atron, Slasher")), (values["ship"], values["whitelist"]));
         Assert.Empty(rig.Transits);
     }
 
@@ -183,6 +190,7 @@ public sealed class AccelerationGateTests
         outsider.Build(raced);
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => outsider.Gates.ActivateAsync(outsider.Session, gateId, CancellationToken.None));
         Assert.Equal("DunShipCannotWarp", UserError(refused).Name);
+        Assert.Equal(new PyWString("Capsule, Vengeance"), UserError(refused).Values["whitelist"]);
 
         var listed = new Rig(new ShipClass(GroupId: 29, RaceId: 4), new CommandReply(true, 0, null));
         listed.Build(raced);

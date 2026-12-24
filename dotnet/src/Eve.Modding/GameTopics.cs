@@ -51,7 +51,8 @@ public static class GameTopics
 /// <param name="TypeId">The type of the NPC's ship.</param>
 /// <param name="Profile">The name of the NPC's definition on the server.</param>
 /// <param name="Site">The instance of the site the NPC belonged to, or null.</param>
-public sealed record NpcKilledEvent(long CharacterId, int TypeId, string Profile, int SolarSystemId, long ShipId, long? Site);
+/// <param name="Bounty">The bounty of the NPC in ISK; 0 when it has none.</param>
+public sealed record NpcKilledEvent(long CharacterId, int TypeId, string Profile, int SolarSystemId, long ShipId, long? Site, decimal Bounty = 0);
 
 /// <param name="CharacterId">The pilot who lost the ship; null for an NPC.</param>
 public sealed record ShipDestroyedEvent(long? CharacterId, long CorporationId, long AllianceId, long FactionId, long ShipId, int ShipTypeId, int SolarSystemId, long OccurredAtMs,

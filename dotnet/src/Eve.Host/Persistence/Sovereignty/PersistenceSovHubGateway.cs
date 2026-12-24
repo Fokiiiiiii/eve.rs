@@ -140,6 +140,27 @@ internal sealed class PersistenceSovHubGateway(
         return new(200, State: view);
     }
 
+    /// <summary>The types of the upgrades that run in a system: they are switched on and have their power, workforce and fuel.</summary>
+    public IReadOnlyCollection<int> OnlineUpgrades(int solarSystemId) =>
+        cache.Read(Table, $"/systems/{Key(solarSystemId)}").Data is JsonObject system ? OnlineUpgrades(solarSystemId, system) : [];
+
+    /// <summary>The upgrades that run in any system, of the types asked for.</summary>
+    public IReadOnlyList<(int SolarSystemId, int TypeId)> OnlineUpgradesOf(IReadOnlySet<int> types)
+    {
+        var found = new List<(int, int)>();
+        foreach (var (key, node) in cache.Read(Table, "/systems").Data as JsonObject ?? [])
+        {
+            if (node is JsonObject system && int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && Installed(system).Any(row => types.Contains((int)Integer(row["typeID"]))))
+                found.AddRange(OnlineUpgrades(id, system).Where(types.Contains).Select(type => (id, type)));
+        }
+        return found;
+    }
+
+    private int[] OnlineUpgrades(int solarSystemId, JsonObject system) =>
+        Integer(system["infrastructureHubID"]) is > 0 and var hub
+            ? [.. ReadView(hub, solarSystemId, system).Upgrades.Where(upgrade => upgrade.PowerState == SovUpgradeBudget.PowerStateOnline).Select(upgrade => upgrade.Definition.TypeId)]
+            : [];
+
     private (long Id, JsonObject Row)? FindSystem(long hubId)
     {
         var indexed = Integer(cache.Read(Table, $"/hubs/{Key(hubId)}/solarSystemID").Data);

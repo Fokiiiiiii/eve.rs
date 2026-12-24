@@ -9,6 +9,8 @@ namespace Eve.Services.Space.Gates;
 /// <summary>The group and the race of a ship's type (the static data the gate's rules read).</summary>
 public sealed record ShipClass(int GroupId, int RaceId)
 {
+    public int TypeId { get; init; }
+
     public bool BattlefieldAllowed { get; init; }
 }
 
@@ -23,7 +25,8 @@ public sealed class SpaceAccelerationGates(
     Func<long, CancellationToken, Task<IReadOnlySet<string>>> clearedRooms,
     Func<ClientSession, CancellationToken, Task<ShipClass?>> shipClassOf,
     Func<ClientSession, long, double[], CancellationToken, Task<CommandReply>> transit,
-    Func<long, string, long, CancellationToken, Task> recordRoom)
+    Func<long, string, long, CancellationToken, Task> recordRoom,
+    Func<CancellationToken, Task<IReadOnlyList<(string Name, ShipClass Ship)>>>? publishedHulls = null)
 {
 
     public static readonly IReadOnlySet<int> BlacklistedGroups = new HashSet<int> { 29, 30, 485, 513, 547, 659, 883, 902, 1538, 4594, 5120 };
@@ -56,12 +59,12 @@ public sealed class SpaceAccelerationGates(
             throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("The acceleration gate is locked.")));
         if (await shipClassOf(session, cancellationToken) is not { } ship)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
-        if (pocket.ArchetypeId == 68 && (!ship.BattlefieldAllowed || BlacklistedGroups.Contains(ship.GroupId)))
-            throw MachoErrors.ThrowUserError("DunShipCannotWarp");
+        if (pocket.ArchetypeId == 68 && !MayEnterBattlefield(ship))
+            throw await ShipCannotWarpAsync(ship, MayEnterBattlefield, cancellationToken);
         if (gate.AllowedRaces.Count > 0)
         {
             if (!gate.AllowedRaces.Contains(ship.RaceId))
-                throw MachoErrors.ThrowUserError("DunShipCannotWarp");
+                throw await ShipCannotWarpAsync(ship, hull => gate.AllowedRaces.Contains(hull.RaceId), cancellationToken);
         }
         else if (BlacklistedGroups.Contains(ship.GroupId))
         {
@@ -74,6 +77,16 @@ public sealed class SpaceAccelerationGates(
             throw Refused(reply.Reason);
         await recordRoom(where.InstanceId, room.Key, room.RoomId ?? 0, cancellationToken);
         return PyNone.Instance;
+    }
+
+    private static bool MayEnterBattlefield(ShipClass ship) => ship.BattlefieldAllowed && !BlacklistedGroups.Contains(ship.GroupId);
+
+    /// <summary>The refusal of a hull. The client's text names the ship and lists the hulls the gate takes, so both are arguments of the message.</summary>
+    private async Task<MachoWrappedException> ShipCannotWarpAsync(ShipClass ship, Func<ShipClass, bool> allowed, CancellationToken cancellationToken)
+    {
+        var hulls = publishedHulls is null ? [] : await publishedHulls(cancellationToken);
+        var names = string.Join(", ", hulls.Where(hull => allowed(hull.Ship)).Select(hull => hull.Name).Order(StringComparer.Ordinal));
+        return MachoErrors.ThrowUserError("DunShipCannotWarp", ("ship", new PyInt(ship.TypeId)), ("whitelist", new PyWString(names.Length > 0 ? names : "No ships")));
     }
 
     /// <summary>The client's message for a walk that cannot be done (the reference's mapping of the simulation's reasons).</summary>

@@ -119,6 +119,9 @@ internal static class HostConfiguration
     //                          working directory. Mods run with every right of the host: load only code you trust. Needs EVE_PG_URL (default none)
     //   EVE_MODS_STRICT        1 stops the start when a mod cannot be loaded instead of going on without it         (default 0)
     //   EVE_MODS_SCHEMA        the schema of the values the mods keep                                                 (default mods)
+    //   EVE_SOV_INDEX_GAIN     how fast NPC kills and mining raise the military and industrial index of a claimed system, 0 to 1000 (default 1)
+    //   EVE_SOV_INDEX_DECAY    how much both lose each day at 11:00 UTC: 1 is a quarter of a level, 0 is nothing         (default 1)
+    //   EVE_SOVEREIGNTY_SCHEMA the schema of those indices                                                         (default sovereignty)
     //   EVE_STRICT_RPC         1 answers an unknown service or method, an unhandled exception or a call with no service
     //                          with a Macho error (naming a correlation id) and logs its stack trace to stderr; the default
     //                          answers None and logs one line (what the reference does)                  (default 0)

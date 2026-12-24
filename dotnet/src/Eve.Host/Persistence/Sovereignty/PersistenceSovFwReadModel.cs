@@ -37,7 +37,8 @@ namespace Eve.Host;
 
 public sealed class PersistenceSovFwReadModel(
     Func<string, CancellationToken, Task<JsonObject>> readTable,
-    Func<long, CancellationToken, Task<Eve.Relations.Affiliation>> affiliationOf)
+    Func<long, CancellationToken, Task<Eve.Relations.Affiliation>> affiliationOf,
+    SovDevelopmentIndex? developmentIndex = null)
 {
     public async ValueTask<IReadOnlyList<Eve.Host.DevelopmentIndexRecord>> ReadAllDevelopmentIndicesAsync(
         CancellationToken cancellationToken)
@@ -47,6 +48,7 @@ public sealed class PersistenceSovFwReadModel(
         if (systems is null)
             return [];
 
+        var gained = developmentIndex is null ? null : await developmentIndex.ReadAsync(cancellationToken);
         var records = new List<Eve.Host.DevelopmentIndexRecord>(systems.Count);
         foreach (var (key, node) in systems)
         {
@@ -61,10 +63,11 @@ public sealed class PersistenceSovFwReadModel(
                 continue;
 
             var indices = system["devIndices"] as JsonObject;
+            SovIndexPoints? points = gained?.TryGetValue(systemId, out var found) == true ? found : null;
             records.Add(new(
                 systemId,
-                Positive(Integer(indices?["militaryPoints"])),
-                Positive(Integer(indices?["industrialPoints"])),
+                points?.Military ?? Positive(Integer(indices?["militaryPoints"])),
+                points?.Industrial ?? Positive(Integer(indices?["industrialPoints"])),
                 Positive(Integer(indices?["claimedForDays"] ?? indices?["claimedFor"]))));
         }
         return records.OrderBy(record => record.SolarSystemId).ToArray();
@@ -98,14 +101,17 @@ public sealed class PersistenceSovFwReadModel(
             }
         }
         var claimedForDays = Positive(Integer(indices?["claimedForDays"] ?? indices?["claimedFor"]));
+        SovIndexPoints? points = developmentIndex is not null && (await developmentIndex.ReadAsync(cancellationToken)).TryGetValue(solarSystemId, out var found) ? found : null;
         const long militaryAttributeId = 1583;
         const long industrialAttributeId = 1584;
         const long sovereigntyAttributeId = 1615;
         const long secondsPerDay = TimeSpan.TicksPerDay / TimeSpan.TicksPerSecond;
         return
         [
-            new(militaryAttributeId, Positive(Integer(indices?["militaryPoints"])), Truthy(indices?["militaryIncreasing"])),
-            new(industrialAttributeId, Positive(Integer(indices?["industrialPoints"])), Truthy(indices?["industrialIncreasing"])),
+            new(militaryAttributeId, points?.Military ?? Positive(Integer(indices?["militaryPoints"])),
+                points is { } military ? developmentIndex!.Increasing(military.MilitaryGained) : Truthy(indices?["militaryIncreasing"])),
+            new(industrialAttributeId, points?.Industrial ?? Positive(Integer(indices?["industrialPoints"])),
+                points is { } industrial ? developmentIndex!.Increasing(industrial.IndustrialGained) : Truthy(indices?["industrialIncreasing"])),
             new(sovereigntyAttributeId, checked(claimedForDays * secondsPerDay), false),
         ];
     }

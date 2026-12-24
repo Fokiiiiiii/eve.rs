@@ -23,6 +23,23 @@ internal sealed partial class CharacterServicesComposition
                 foreach (var change in changes)
                     ShipNotifications.SendItemChange(session, change, item => StructureFuelBayNotifications.RowOf(item, dogma));
             }, PublishSovHubChange);
+        if (cosmicSites is not null && stargateGraph is { } gates)
+        {
+            var detectorTypes = Eve.Services.Space.Sites.SovUpgradeSites.Detectors.Keys.ToHashSet();
+            // every system with a pilot asks for the detectors of all systems when its sites are looked at, which reads the whole table: once a minute is enough
+            (long At, IReadOnlyList<Eve.Services.Space.Sites.SovDetector> Found) detectors = (long.MinValue, []);
+            cosmicSites.Sovereignty = new(persistence.OnlineUpgrades,
+                () =>
+                {
+                    var known = detectors;
+                    if (known.At == long.MinValue || now() - known.At >= 60_000)
+                        detectors = known = (now(), [.. persistence.OnlineUpgradesOf(detectorTypes).Select(row => new Eve.Services.Space.Sites.SovDetector(row.SolarSystemId, row.TypeId))]);
+                    return known.Found;
+                },
+                from => [.. gates.JumpsFrom(from)
+                    .Where(row => row.Value <= Eve.Services.Space.Sites.SovUpgradeSites.DetectorMaxJumps && cosmicSites.BandOf(row.Key) == "nullsec").Select(row => row.Key).Order()],
+                system => solarSystems.Get(system) is { } place ? pirateRegions?.PirateOfRegion(place.RegionId) : null);
+        }
         return new SovHubGateway(definitions, persistence.ExecuteAsync);
     }
 

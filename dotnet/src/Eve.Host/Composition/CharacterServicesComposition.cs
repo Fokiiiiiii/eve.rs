@@ -275,6 +275,7 @@ internal sealed partial class CharacterServicesComposition
     private Func<Eve.Services.ClientSession, long, Task>? AnalysisBeaconLink => analysisBeacons is { } beacons ? (session, id) => beacons.InitiateLinkAsync(session, id) : null;
     private SpaceDrones? spaceDrones;
     private Eve.Services.Space.Sites.CosmicSiteDirector? cosmicSites;
+    private NpcAuthority? pirateRegions;
     private Eve.Services.Space.Incursions.IncursionDirector? incursionDirector;
     private Eve.Services.Space.Sites.SiteNpcs? siteNpcs;
     private Func<long, CancellationToken, Task> allianceAffiliationNotify = default!;

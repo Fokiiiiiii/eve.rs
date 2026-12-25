@@ -880,7 +880,10 @@ internal sealed partial class CharacterServicesComposition
                 : null,
             // the pocket lasts as long as its mission: the end of the pocket's time fails the mission
             mission.ExpiresAt is { } expires && expires.ToUnixTimeMilliseconds() - now() is > 0 and var left ? TimeSpan.FromMilliseconds(left) : MissionPocketLifetime);
-        return start.Started ? null : start.Refusal ?? "the dungeon did not start";
+        if (!start.Started) return start.Refusal ?? "the dungeon did not start";
+        // the client keeps the journal it read at the acceptance, which had no place to warp to yet
+        session.SendNotification("OnAgentMissionChange", "clientID", new PyStr("dungeon_moved"), new PyInt(mission.AgentId));
+        return null;
     }
 
     /// <summary>

@@ -308,6 +308,21 @@ private sealed record ShipHoldRule(
         return (item, spaceItem);
     }
 
+    /// <summary>The container of a site, which nobody owns: an item in space, launched by the site as its rocks are.</summary>
+    public async Task<(Item Item, SpaceItem SpaceItem)> CreateSiteContainerAsync(
+        int typeId, int solarSystemId, long siteId, IReadOnlyList<double> position, double radius, PgSpaceItemStore spaceItems, CancellationToken cancellationToken = default)
+    {
+        await statics.EnsureTypesAsync([typeId], cancellationToken);
+        var type = statics.Type(typeId) ?? throw new ArgumentException($"The type {typeId} has no static data.", nameof(typeId));
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var id = await items.CreateAsync(connection, transaction, new NewItem(typeId, 0, solarSystemId, InSpaceFlag, 1, true), cancellationToken);
+        var spaceItem = new SpaceItem(id, solarSystemId, position, [1d, 0d, 0d], radius, type.GroupId, siteId, 0, 0, 0, 0, long.MaxValue);
+        await spaceItems.SaveAsync(connection, transaction, spaceItem, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return (new Item(id, typeId, 0, solarSystemId, InSpaceFlag, 1, true, null), spaceItem);
+    }
+
     public static long NextBeltReplenishmentMs(long nowMs)
     {
         var now = DateTimeOffset.FromUnixTimeMilliseconds(nowMs);

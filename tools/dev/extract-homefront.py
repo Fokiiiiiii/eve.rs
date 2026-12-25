@@ -51,6 +51,8 @@ def main():
             for role, count in spawns.get("initialRoleCounts", {}).items()]
         if "initialCount" in spawns:
             roles = [{"role": "guard", "count": spawns["initialCount"], "profiles": [profile_of[entry["typeID"]] for entry in spawns["pool"]]}]
+        if "haulerPool" in spawns:
+            roles.append({"role": "hauler", "count": spawns["haulerConcurrent"], "profiles": [profile_of[entry["typeID"]] for entry in spawns["haulerPool"]]})
         attackers = spawns.get("objectiveAttackerSchedule")
         kind = "metaliminal_meteoroid" if family == "metaliminal_meteoroid" else "five" if hint["optimalPilots"] == 5 else "three"
         operations.append({

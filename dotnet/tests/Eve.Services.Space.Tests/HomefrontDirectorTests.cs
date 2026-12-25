@@ -70,10 +70,60 @@ public sealed class HomefrontDirectorTests
         // the hostiles and the rock are gone, nothing is paid again, and another operation takes the place
         await rig.TickAsync();
         Assert.Empty(rig.Spawner.Alive);
-        Assert.Contains(instance, rig.Space.RocksRemoved);
+        Assert.Contains(instance, rig.Space.Removed);
         Assert.Equal(2, rig.Paid.Count);
         await rig.TickAsync(HomefrontDirector.Refill);
         Assert.NotEqual(instance, (await rig.OperationAsync(AmarrSystem)).Instance);
+    }
+
+    [PgFact]
+    public async Task A_raid_is_complete_when_the_freight_of_four_haulers_is_in_the_container()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.Raid);
+        var (instance, _) = await rig.OperationAsync(AmarrSystem);
+        rig.Place(AmarrSystem, instance, Miner, Wingman, Stranger);
+        await rig.TickAsync();
+        Assert.Equal(11, rig.Spawner.Alive.Count);
+        long Hauler(HomefrontState state) => Assert.Single(state.Ships, ship => ship.Role == HomefrontRules.Hauler).ShipId;
+        var state = (await rig.OperationAsync(AmarrSystem)).State;
+        var first = Hauler(state);
+        Assert.NotEqual(0, state.ContainerId);
+
+        // only a hauler's wreck has the freight
+        Assert.Equal((HomefrontRules.FreightTypeId, 1L), Assert.Single((await rig.Director.CargoOfAsync(AmarrSystem, first, default)).Select(item => (item.TypeId, item.Quantity))));
+        Assert.Empty(await rig.Director.CargoOfAsync(AmarrSystem, state.Ships.First(ship => ship.Role != HomefrontRules.Hauler).ShipId, default));
+
+        // a hauler nobody destroys leaves after 90 seconds, and the next one comes 75 seconds later
+        for (var step = 0; step < 17; step++)
+            await rig.TickAsync();
+        Assert.Contains(first, rig.Spawner.Alive);
+        await rig.TickAsync();
+        Assert.DoesNotContain(first, rig.Spawner.Alive);
+        Assert.Equal(10, rig.Spawner.Alive.Count);
+        for (var step = 0; step < 14; step++)
+            await rig.TickAsync();
+        Assert.Equal(10, rig.Spawner.Alive.Count);
+        await rig.TickAsync();
+        Assert.Equal(11, rig.Spawner.Alive.Count);
+
+        // a hauler that is destroyed is replaced after the same time
+        await rig.KillAsync(AmarrSystem, Hauler((await rig.OperationAsync(AmarrSystem)).State), Wingman, 5_000);
+        for (var step = 0; step < 14; step++)
+            await rig.TickAsync();
+        Assert.Equal(0, Hauler((await rig.OperationAsync(AmarrSystem)).State));
+        await rig.TickAsync();
+        Assert.NotEqual(0, Hauler((await rig.OperationAsync(AmarrSystem)).State));
+
+        rig.Space.Freight.Add((Miner, 3));
+        await rig.TickAsync();
+        Assert.Equal(3, (await rig.OperationAsync(AmarrSystem)).State.Delivered);
+        Assert.Empty(rig.Paid);
+        rig.Space.Freight.Add((Miner, 1));
+        await rig.TickAsync();
+        Assert.Equal(HomefrontRules.Done, await rig.OutcomeAsync(instance));
+        Assert.Equal([Miner, Wingman], rig.Paid.Select(pay => pay.CharacterId));
+        Assert.Contains(instance, rig.Space.Removed);
+        Assert.Empty(rig.Spawner.Alive);
     }
 
     [PgFact]
@@ -169,7 +219,9 @@ public sealed class HomefrontDirectorTests
         private EventBus Bus { get; set; } = null!;
         private ContentRuntime Content { get; set; } = null!;
 
-        public static async Task<HomefrontRig> CreateAsync()
+        private string _family = HomefrontRules.MetaliminalMeteoroid;
+
+        public static async Task<HomefrontRig> CreateAsync(string family = HomefrontRules.MetaliminalMeteoroid)
         {
             var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
             var id = Guid.NewGuid().ToString("N")[..12];
@@ -177,7 +229,7 @@ public sealed class HomefrontDirectorTests
             await DurableScheduler.MigrateAsync(source, schemas[0]);
             await EventBus.MigrateAsync(source, schemas[1]);
             await ContentRuntime.MigrateAsync(source, schemas[2]);
-            var rig = new HomefrontRig(source, schemas);
+            var rig = new HomefrontRig(source, schemas) { _family = family };
             await rig.RestartAsync();
             await rig.TickAsync(HomefrontDirector.Refill); // the first operations come with the first run of the population
             return rig;
@@ -196,7 +248,7 @@ public sealed class HomefrontDirectorTests
                 new SolarSystemInfo(30_000_003, "Low", 3, 11, 0.3, 500_002),
             ]);
             Director = new HomefrontDirector(_source, Content, Scheduler, Bus, _catalog, Dungeons, systems, new StarAnchor(), new NpcSelector(NpcAuthority.Load()), Spawner, Space,
-                message => throw new InvalidOperationException(message))
+                message => throw new InvalidOperationException(message), new HashSet<string> { _family })
             {
                 GateRadii = Radii,
                 PayAsync = (_, _, payment, _) =>
@@ -288,7 +340,8 @@ public sealed class HomefrontDirectorTests
 
         public Dictionary<int, IReadOnlyList<HomefrontPilot>> Pilots { get; } = [];
         public Dictionary<long, long> Rocks { get; } = [];
-        public List<long> RocksRemoved { get; } = [];
+        public List<long> Removed { get; } = [];
+        public List<(long CharacterId, long Quantity)> Freight { get; } = [];
         public List<(long CharacterId, string Name)> Told { get; } = [];
 
         public Task<IReadOnlyList<HomefrontPilot>> PilotsAsync(int solarSystemId, CancellationToken cancellationToken) =>
@@ -301,9 +354,19 @@ public sealed class HomefrontDirectorTests
             return Task.FromResult(rock);
         }
 
-        public Task RemoveRockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, long instanceId)
+        public Task<long> PlaceContainerAsync(int solarSystemId, long instanceId, int typeId, double[] position) => PlaceRockAsync(solarSystemId, instanceId, typeId, 1, position);
+
+        public Task<IReadOnlyList<(long CharacterId, long Quantity)>> TakeFreightAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long containerId, int typeId,
+            CancellationToken cancellationToken)
         {
-            RocksRemoved.Add(instanceId);
+            IReadOnlyList<(long, long)> taken = [.. Freight];
+            Freight.Clear();
+            return Task.FromResult(taken);
+        }
+
+        public Task RemoveObjectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, long instanceId)
+        {
+            Removed.Add(instanceId);
             return Task.CompletedTask;
         }
 

@@ -7,7 +7,7 @@ namespace Eve.Services.Space.Homefront;
 /// <param name="InShip">Not in a capsule.</param>
 public sealed record HomefrontPilot(long CharacterId, double[]? Position, bool InShip = true);
 
-/// <summary>What the operations ask of the space beside the NPCs (<see cref="Waves.IDungeonNpcSpawner"/>): the pilots, the rocks and the messages.</summary>
+/// <summary>What the operations ask of the space beside the NPCs (<see cref="Waves.IDungeonNpcSpawner"/>): the pilots, the objects of the objectives and the messages.</summary>
 public interface IHomefrontSpace
 {
     /// <summary>The pilots in space in the system.</summary>
@@ -16,8 +16,15 @@ public interface IHomefrontSpace
     /// <summary>The rock of an operation, made once: a second call answers the one that is there. 0 when it could not be made.</summary>
     Task<long> PlaceRockAsync(int solarSystemId, long instanceId, int typeId, long quantity, double[] position);
 
-    /// <summary>Takes the rock of an operation that is over out of the world, in the transaction of the end.</summary>
-    Task RemoveRockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, long instanceId);
+    /// <summary>The container of a raid, made once as the rock is.</summary>
+    Task<long> PlaceContainerAsync(int solarSystemId, long instanceId, int typeId, double[] position);
+
+    /// <summary>Takes what pilots have put into the container out of the world. The answer is how much of it each brought.</summary>
+    Task<IReadOnlyList<(long CharacterId, long Quantity)>> TakeFreightAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long containerId, int typeId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Takes the rock or the container of an operation that is over out of the world, in the transaction of the end.</summary>
+    Task RemoveObjectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, long instanceId);
 
     void Tell(long characterId, string notification, string idType, params PyValue[] arguments);
 }
@@ -42,7 +49,13 @@ public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containe
     public Task<long> PlaceRockAsync(int solarSystemId, long instanceId, int typeId, long quantity, double[] position) =>
         containers.EnsureSiteRockAsync(solarSystemId, instanceId, typeId, quantity, position);
 
-    public Task RemoveRockAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, long instanceId) =>
+    public Task<long> PlaceContainerAsync(int solarSystemId, long instanceId, int typeId, double[] position) =>
+        containers.EnsureMissionContainerAsync(solarSystemId, instanceId, typeId, position);
+
+    public Task<IReadOnlyList<(long CharacterId, long Quantity)>> TakeFreightAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long containerId, int typeId,
+        CancellationToken cancellationToken) => containers.TakeDeliveredAsync(connection, transaction, containerId, typeId, cancellationToken);
+
+    public Task RemoveObjectAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int solarSystemId, long instanceId) =>
         containers.RemoveSiteResourcesAsync(connection, transaction, solarSystemId, instanceId);
 
     public void Tell(long characterId, string notification, string idType, params PyValue[] arguments) =>

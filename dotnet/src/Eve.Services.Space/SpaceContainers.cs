@@ -179,7 +179,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         }
         var groupName = _statics.GroupName(type.GroupId);
         if (type.GroupId != CanGroup && type.GroupId != WreckGroup && type.GroupId != AnalysisBeaconGroup && type.GroupId != Customs.OfficeGroupId &&
-            type.GroupId is not 340 and not 448 and not 649 &&
+            type.GroupId is not 340 and not 448 and not 649 and not MissionContainerGroup &&
             !groupName.Equals("Biomass", StringComparison.OrdinalIgnoreCase) &&
             !Eve.Structures.StructureUnanchorDrop.IsFittingsContainer(item.TypeId, item.CustomInfo))
             return null;
@@ -304,7 +304,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     public async Task<bool> MayDepositIntoAsync(ClientSession session, Item container, Item item, CancellationToken cancellationToken) =>
         !IsPosProductionInventory(container)
-            || await ValidatePosSiloDepositAsync(session, container, item, cancellationToken);
+            ? RequireDelivery(container, item)
+            : await ValidatePosSiloDepositAsync(session, container, item, cancellationToken);
 
     private bool HasAnalysisBeaconLootAccess(Item item, long? characterId)
     {
@@ -971,6 +972,15 @@ private void OnReceived(SimMessage message)
                     }
                     await _statics.EnsureTypesAsync([stored.TypeId]);
                     var type = _statics.Type(stored.TypeId);
+                    if (type?.GroupId == MissionContainerGroup)
+                    {
+                        if (!await _sim.QueueOneWayAsync(MissionContainerBody(item, type)))
+                        {
+                            _placed.TryRemove(item.ItemId, out _);
+                            return;
+                        }
+                        continue;
+                    }
                     if (type is not null && MiningTargets.IsMineable(_statics, type))
                     {
                         // Natural belts are restored before the first SetState, including after scene eviction.

@@ -19,6 +19,9 @@ public sealed class HomefrontShip
     public string Role { get; set; } = "";
     public long ShipId { get; set; }
     public long DueMs { get; set; }
+
+    /// <summary>When the ship leaves by itself, in the operation's time (null: it stays).</summary>
+    public long? LeavesMs { get; set; }
 }
 
 /// <summary>What was paid at the completion.</summary>
@@ -49,6 +52,10 @@ public sealed class HomefrontState
     public int Rock { get; set; }
     public long RockId { get; set; }
     public long RockUnits { get; set; }
+
+    /// <summary>The container the freight of a raid goes into, and how many pieces have come into it.</summary>
+    public long ContainerId { get; set; }
+    public long Delivered { get; set; }
 
     /// <summary>What came of it (null while it runs): <see cref="HomefrontRules.Done"/>, or why it failed.</summary>
     public string? Outcome { get; set; }

@@ -34,6 +34,9 @@ public sealed class NpcWrecks
     /// <summary>Where the NPC of a ship died, by its system: with it an NPC also leaves blueprint copies.</summary>
     public Func<int, long, CancellationToken, Task<NpcDeathPlace>>? PlaceOf { get; set; }
 
+    /// <summary>What the ship carried besides its loot, by its system (the freight of a Homefront raid's hauler).</summary>
+    public Func<int, long, CancellationToken, Task<IReadOnlyList<WreckContent>>>? CargoOf { get; set; }
+
     /// <summary>Starts reading the types the loot is drawn from, so the first kill does not wait for it.</summary>
     public void Warm() => _ = LootAsync();
 
@@ -60,6 +63,8 @@ public sealed class NpcWrecks
         var place = profile is null || PlaceOf is not { } placeOf ? null : await placeOf(solarSystemId, shipId, cancellationToken);
         var drops = loot.Roll(_tableOf(lootTableId), profile is null ? null : loot.DropperOf(profile, hull), _random, _tableOf, place);
         var contents = drops.Select(d => new WreckContent(d.TypeId, d.Quantity, d.Singleton) { BlueprintRuns = d.BlueprintRuns }).ToArray();
+        if (shipId != 0 && CargoOf is { } cargoOf)
+            contents = [.. contents, .. await cargoOf(solarSystemId, shipId, cancellationToken)];
         return context is null
             ? await _ships.LeaveWreckAsync(wreckTypeId, ownerId, solarSystemId, contents, cancellationToken, warFactionId, pose, profile?.ShipTypeId ?? 0)
             : await _ships.LeaveWreckInTransactionAsync(context.Connection, context.Transaction, wreckTypeId, ownerId, solarSystemId,

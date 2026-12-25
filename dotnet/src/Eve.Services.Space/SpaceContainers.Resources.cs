@@ -55,6 +55,12 @@ public sealed partial class SpaceContainers
                 {
                     continue;
                 }
+                if (type.GroupId == MissionContainerGroup)
+                {
+                    if (!await _sim.QueueOneWayAsync(MissionContainerBody(spaceItem, type)))
+                        return;
+                    continue;
+                }
                 var marked = _placed.TryAdd(stored.Id, 0);
                 if (!await _sim.QueueOneWayAsync(new SimPlaceAsteroid(
                     solarSystemId, stored.Id, stored.TypeId, type.GroupId, type.CategoryId, stored.CustomName ?? type.Name ?? "Asteroid", type.GraphicId,
@@ -87,12 +93,17 @@ public sealed partial class SpaceContainers
             _placed.TryRemove(spaceItem.ItemId, out _);
             try
             {
-                _sim.RemoveWreck(spaceItem.ItemId, 2);
+                if (spaceItem.GroupId == MissionContainerGroup)
+                    _sim.RemoveDeployed(spaceItem.ItemId);
+                else
+                    _sim.RemoveWreck(spaceItem.ItemId, 2);
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
                 _log?.Invoke($"resource {spaceItem.ItemId} of site {siteId} could not be taken out of the scene: {error.Message}");
             }
+            foreach (var held in await _items.InContainerAsync(connection, transaction, spaceItem.ItemId))
+                await _items.DeleteAsync(connection, transaction, held.Id);
             await _spaceItems.RemoveAsync(connection, transaction, spaceItem.ItemId);
             await _items.DeleteAsync(connection, transaction, spaceItem.ItemId);
         }

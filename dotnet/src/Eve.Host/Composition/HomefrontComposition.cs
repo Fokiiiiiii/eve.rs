@@ -62,6 +62,8 @@ internal sealed partial class CharacterServicesComposition
             },
         };
         await homefront.AttachAsync();
+        if (space.NpcWrecks is { } wrecks)
+            wrecks.CargoOf = homefront.CargoOfAsync;
         homefrontAnomalies = new HomefrontAnomalies(homefront, catalog, dungeons, gateRadii, containers.PlaceAccelerationGateAsync, DungeonNameIdsAsync);
     }
 

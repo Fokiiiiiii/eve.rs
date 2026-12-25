@@ -61,11 +61,12 @@ public sealed class HomefrontDirector
     private sealed record Inside(long InstanceId, long DungeonId, long RoomId, int SolarSystemId, double[] Center, double Radius);
 
     public HomefrontDirector(NpgsqlDataSource source, ContentRuntime content, DurableScheduler scheduler, EventBus bus, HomefrontCatalog catalog, DungeonCatalog dungeons,
-        SolarSystemCatalog systems, ISiteAnchors anchors, NpcSelector npcs, IDungeonNpcSpawner spawner, IHomefrontSpace space, Action<string>? log = null)
+        SolarSystemCatalog systems, ISiteAnchors anchors, NpcSelector npcs, IDungeonNpcSpawner spawner, IHomefrontSpace space, Action<string>? log = null,
+        IReadOnlySet<string>? families = null)
     {
         (_source, _content, _scheduler, _bus, _catalog, _systems, _anchors, _npcs, _spawner, _space, _log) =
             (source, content, scheduler, bus, catalog, systems, anchors, npcs, spawner, space, log);
-        _dungeons = catalog.Operations.Where(operation => HomefrontRules.Playable.Contains(operation.Family))
+        _dungeons = catalog.Operations.Where(operation => (families ?? HomefrontRules.Playable).Contains(operation.Family))
             .ToDictionary(operation => operation.DungeonId, operation => dungeons.GetDungeon(operation.DungeonId) is DungeonFound found
                 ? found.Dungeon : throw new InvalidOperationException($"the dungeon {operation.DungeonId} of a Homefront operation is not in the catalogue"));
     }
@@ -329,6 +330,14 @@ public sealed class HomefrontDirector
                 {
                     HomefrontRules.Advance(state, _scheduler.Now, present.Length > 0);
                     await ForgetLostShipsAsync(connection, transaction, state, pilots.Count > 0, cancellationToken);
+                    var leaving = HomefrontRules.Depart(state, shipId => _spawner.IsNpcTracked(state.SolarSystemId, shipId));
+                    if (leaving.Count > 0)
+                        afterCommit.Add(() => _spawner.Remove(leaving));
+                    if (state.ContainerId > 0)
+                    {
+                        foreach (var (characterId, quantity) in await _space.TakeFreightAsync(connection, transaction, state.ContainerId, HomefrontRules.FreightTypeId, cancellationToken))
+                            HomefrontRules.Delivered(state, characterId, quantity);
+                    }
                     var outcome = state.Outcome = HomefrontRules.OutcomeOf(state, operation);
                     if (outcome == HomefrontRules.Done)
                         afterCommit.AddRange(await PayAllAsync(connection, transaction, instanceId, state, operation, present, cancellationToken));
@@ -338,10 +347,10 @@ public sealed class HomefrontDirector
                     else if (outcome is not null)
                         await _content.FailAsync(connection, transaction, instanceId, outcome, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
+                    afterCommit.ForEach(act => act());
                     if (outcome is not null)
                     {
                         _bus.Wake();
-                        afterCommit.ForEach(announce => announce());
                         TellEnd(state, operation, room);
                         return state;
                     }
@@ -369,7 +378,7 @@ public sealed class HomefrontDirector
             (ship.ShipId, ship.DueMs) = (0, state.ElapsedMs);
     }
 
-    /// <summary>Brings what the operation lacks in space: its rock and the hostiles that are due.</summary>
+    /// <summary>Brings what the operation lacks in space: the object of its objective and the hostiles that are due.</summary>
     private async Task PopulateAsync(long instanceId, HomefrontState state, CancellationToken cancellationToken)
     {
         var operation = _catalog.Of(state.DungeonId)!;
@@ -379,6 +388,12 @@ public sealed class HomefrontDirector
             var rock = operation.Rocks[state.Rock];
             state.RockId = await _space.PlaceRockAsync(state.SolarSystemId, instanceId, rock.TypeId, rock.Quantity, At(center, rock.Offset));
             await UpdateAsync(instanceId, current => current.RockId = state.RockId, cancellationToken);
+        }
+        if (operation.Family == HomefrontRules.Raid && state.ContainerId == 0)
+        {
+            var container = operation.Objectives[0];
+            state.ContainerId = await _space.PlaceContainerAsync(state.SolarSystemId, instanceId, container.TypeId, At(center, container.Offset));
+            await UpdateAsync(instanceId, current => current.ContainerId = state.ContainerId, cancellationToken);
         }
         foreach (var role in operation.Roles)
         {
@@ -412,7 +427,7 @@ public sealed class HomefrontDirector
                 if (!(kept = places.Count == shipIds.Count))
                     return;
                 for (var index = 0; index < places.Count; index++)
-                    places[index].ShipId = shipIds[index];
+                    HomefrontRules.Arrived(current, places[index], shipIds[index]);
             }, token);
             return kept;
         });
@@ -484,6 +499,11 @@ public sealed class HomefrontDirector
         }
     }
 
+    /// <summary>What the wreck of a ship holds besides its loot: the freight of a raid's hauler.</summary>
+    public async Task<IReadOnlyList<Eve.Ships.WreckContent>> CargoOfAsync(int solarSystemId, long shipId, CancellationToken cancellationToken) =>
+        (await ActiveAsync(solarSystemId, cancellationToken)).Any(site => site.State.Ships.Any(ship => ship.ShipId == shipId && ship.Role == HomefrontRules.Hauler))
+            ? [new Eve.Ships.WreckContent(HomefrontRules.FreightTypeId, 1, false)] : [];
+
     private Task OnShipDestroyedAsync(EventContext context, CancellationToken cancellationToken)
     {
         var death = context.Event.Payload<ShipKillmailEvent>()!;
@@ -502,14 +522,14 @@ public sealed class HomefrontDirector
         }, cancellationToken);
     }
 
-    /// <summary>An operation is over, however it ended: its hostiles and its rock go, and another operation takes its place.</summary>
+    /// <summary>An operation is over, however it ended: its hostiles and its rock or container go, and another operation takes its place.</summary>
     private async Task OnEndedAsync(EventContext context, CancellationToken cancellationToken)
     {
         var instanceId = context.Event.Json().GetProperty("instanceId").GetInt64();
         if (await _content.GetInTransactionAsync(context.Connection, context.Transaction, instanceId, cancellationToken) is not { } instance)
             return;
         var state = instance.Data<HomefrontState>()!;
-        await _space.RemoveRockAsync(context.Connection, context.Transaction, state.SolarSystemId, instanceId);
+        await _space.RemoveObjectAsync(context.Connection, context.Transaction, state.SolarSystemId, instanceId);
         await _scheduler.ScheduleAsync(context.Connection, context.Transaction, new JobSpec(PopulationJob, _scheduler.Now) { Key = "refill" }, cancellationToken);
         context.AfterCommit(_ =>
         {

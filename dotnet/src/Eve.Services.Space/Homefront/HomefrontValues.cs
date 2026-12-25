@@ -26,6 +26,12 @@ public static class HomefrontValues
             values.Add(("current_value", new PyInt(rock.Quantity - state.RockUnits)));
             values.Add(("goal_value", new PyInt(rock.Quantity)));
         }
+        if (operation.Family == HomefrontRules.Raid)
+        {
+            values.Add(("container_target", state.ContainerId > 0 ? Target(state.ContainerId, operation.Objectives[0].TypeId) : PyNone.Instance));
+            values.Add(("items_delivered", new PyInt(Math.Min(state.Delivered, HomefrontRules.RequiredFreight))));
+            values.Add(("required_items", new PyInt(HomefrontRules.RequiredFreight)));
+        }
         return Py.Dict([.. values]);
     }
 

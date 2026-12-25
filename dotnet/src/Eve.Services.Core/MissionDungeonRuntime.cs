@@ -354,6 +354,11 @@ public sealed class MissionDungeonRuntime(
             }
             await store.MarkObjectiveCompletedAsync(owner, record.AgentId, now(), $"objective:{instanceId}", cancellationToken, record.AcceptedAt);
         }
+        else if (outcome == "abandoned")
+        {
+            // the pilot left the system and the pocket was taken down: the mission runs on until its own expiry, and the sweep makes the pocket again at the return
+            await store.ReleaseDungeonAsync(record, instanceId, cancellationToken);
+        }
         else
         {
             await TransitionAsync(() => store.FailAsync(owner, record.AgentId, now(), $"fail:{instanceId}:{outcome}", cancellationToken, record.AcceptedAt));

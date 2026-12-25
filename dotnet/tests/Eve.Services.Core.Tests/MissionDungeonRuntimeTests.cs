@@ -325,6 +325,44 @@ public class MissionDungeonRuntimeTests
     }
 
     [AgentsPgFact]
+    public async Task A_pilot_who_leaves_the_pocket_keeps_the_mission_and_gets_another_pocket_at_the_return()
+    {
+        var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "mdr_" + Guid.NewGuid().ToString("N")[..12];
+        await using var cleanup = new Cleanup(source, schema);
+        await AgentMissionStore.MigrateAsync(source, schema);
+        var store = new AgentMissionStore(source, schema);
+        var host = new FakeHost { Store = store };
+        var runtime = new MissionDungeonRuntime(store, Catalog(), host, _ => new MissionAgentPlace(System, Corporation), () => Start);
+        await store.OfferAsync(Pilot, Agent, new AgentMissionContent(9101, 1234, "Kill Step", "", false), Start, "offer:left");
+        await store.AcceptAsync(Pilot, Agent, Start, "accept:left");
+        async Task BindAsync(long instanceId)
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            Assert.True(await store.BindDungeonAsync(connection, transaction, (await store.ReadAsync(Pilot, Agent))!, instanceId, default));
+            await transaction.CommitAsync();
+        }
+
+        await BindAsync(78);
+        Assert.Equal(0, await runtime.SweepAsync());
+        await runtime.OnDungeonOutcomeAsync("abandoned", Pilot, "dungeon.3509", 78, default);
+
+        var left = (await store.ReadAsync(Pilot, Agent))!;
+        Assert.Equal(AgentMissionState.Accepted, left.State);
+        Assert.Null(left.DungeonInstanceId);
+        host.InSystem = false;
+        Assert.Equal(0, await runtime.SweepAsync());
+        host.InSystem = true;
+        Assert.Equal(1, await runtime.SweepAsync());
+
+        // a repeated end of the first pocket does not touch the second one
+        await BindAsync(79);
+        await runtime.OnDungeonOutcomeAsync("abandoned", Pilot, "dungeon.3509", 78, default);
+        Assert.Equal(79, (await store.ReadAsync(Pilot, Agent))!.DungeonInstanceId);
+    }
+
+    [AgentsPgFact]
     public async Task A_failed_dungeon_fails_the_mission_and_pays_nothing()
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));

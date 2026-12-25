@@ -476,6 +476,20 @@ public sealed class AgentMissionStore
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
+    /// <summary>
+    /// Lets go of the pocket of an accepted mission that ended before its objective was done; the mission stays accepted and can bind another one.
+    /// False when that pocket is not the mission's any more.
+    /// </summary>
+    public async Task<bool> ReleaseDungeonAsync(AgentMissionRecord mission, long instanceId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Sql.Command(connection, null,
+            $"UPDATE {_schema}.missions SET dungeon_instance_id = NULL WHERE character_id = $1 AND agent_id = $2 " +
+            $"AND state = {(int)AgentMissionState.Accepted} AND accepted_at = $3 AND NOT objective_completed AND dungeon_instance_id = $4",
+            mission.CharacterId, mission.AgentId, mission.AcceptedAt!.Value, instanceId);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
     /// <summary>Persists completed objectives without paying or completing the mission; the pilot must turn it in.</summary>
     public async Task<AgentMissionChange?> MarkObjectiveCompletedAsync(
         long characterId, long agentId, DateTimeOffset now, string reference, CancellationToken cancellationToken = default,

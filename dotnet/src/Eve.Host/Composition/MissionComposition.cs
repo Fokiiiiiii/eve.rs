@@ -193,6 +193,10 @@ internal sealed partial class CharacterServicesComposition
         agentMissionAgentById = agentMissionAgentRows.ToDictionary(agent => agent.AgentId);
 
         agentMissionStatic = await MissionStaticCatalog.LoadAsync(new SdeReader(source, MissionStaticCatalog.DefaultSchema));
+        agentMissionStore.Accepting = new MissionAgentGifts(items, itemTypes, agentMissionStatic.Mission, agentMissionAgentById.GetValueOrDefault,
+            (characterId, systemId) => spaceSessions is not null && spaceSessions.IsPilotInSystem(characterId, (int)systemId) ? ActiveShipIdOf(characterId) : 0,
+            (characterId, item) => characterSessions.Of(characterId)?.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(item),
+                new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(3), new PyInt(0))]), PyNone.Instance)).GrantAsync;
         StorylineOffersService = new(agentMissionStore, storylineCounters, agentMissionStatic, IsTradeMission, npcFactions);
         agentMissionAnnouncer = new AgentMissionAnnouncer(agentMissionStore, characterSessions, agentMissionStatic.IsEpicArcStep);
         var epicMissionIds = agentMissionStatic.EpicArcs.SelectMany(arc => arc.Steps.Select(step => step.MissionId)).Distinct().ToArray();

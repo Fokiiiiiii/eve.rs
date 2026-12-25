@@ -247,6 +247,12 @@ public sealed class AgentMissionStore
                 DeclineUntil: current?.DeclineUntil is { } until && until > now ? until : null, QuitAt: null);
         });
 
+    /// <summary>
+    /// Runs inside the transaction of every accept, so what it writes commits with the accept or not at all; the action it returns runs after the commit.
+    /// It refuses the accept by throwing <see cref="AgentMissionRefusedException"/>.
+    /// </summary>
+    public Func<NpgsqlConnection, NpgsqlTransaction, AgentMissionChange, CancellationToken, Task<Action?>>? Accepting { get; set; }
+
     /// <summary>The character accepts the offer. An offer past its expiry is refused; <see cref="ExpireOffersAsync"/> removes it.</summary>
     public Task<AgentMissionChange?> AcceptAsync(
         long characterId, long agentId, DateTimeOffset now, string reference, CancellationToken cancellationToken = default) =>
@@ -608,11 +614,15 @@ public sealed class AgentMissionStore
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var change = await ChangeInAsync(connection, transaction, characterId, agentId, reference, action, at, cancellationToken, next);
+        var accepted = change is { Action: "accepted" } && Accepting is { } accepting
+            ? await accepting(connection, transaction, change, cancellationToken)
+            : null;
         await transaction.CommitAsync(cancellationToken);
         if (change is not null)
         {
             _scheduler?.Wake();
             if (action is "accepted" or "completed") _events?.Wake();
+            accepted?.Invoke();
             Committed?.Invoke(change);
         }
         return change;

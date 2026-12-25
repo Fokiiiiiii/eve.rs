@@ -54,7 +54,17 @@ public partial class HostServerTests
                 new PyWString(""), new PyWString("")));
         Assert.NotNull(createResult);
         var allianceId = Number(createResult);
-        var notification = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
+        // whether the corporation may be at war is worked out beside the call, so its notice can come before, between or after these
+        async Task<(string Name, string IdType, PyValue[] Args)> NextNoticeAsync()
+        {
+            while (true)
+            {
+                var next = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
+                if (next.Name != "OnAllowWarUpdated")
+                    return (next.Name, next.IdType, [.. next.Args]);
+            }
+        }
+        var notification = await NextNoticeAsync();
         Assert.Equal(("OnAllianceChanged", "ownerid"), (notification.Name, notification.IdType));
         var payload = notification.Args;
         Assert.Equal(2, payload.Length);
@@ -65,10 +75,8 @@ public partial class HostServerTests
             Assert.IsType<PyList>(Assert.Single(changes.Entries,
                 entry => T(entry.Key) == "warFactionID").Value).Items);
 
-        Assert.Equal("OnAllianceMemberChanged",
-            ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync())).Name);
-        Assert.Equal("OnCorporationChanged",
-            ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync())).Name);
+        Assert.Equal("OnAllianceMemberChanged", (await NextNoticeAsync()).Name);
+        Assert.Equal("OnCorporationChanged", (await NextNoticeAsync()).Name);
 
         var allianceInfo = Assert.IsType<PyObject>(await CallOverHostAfterQueuedNotifications(front, open, 2,
             "allianceRegistry", "GetAlliance", Py.Tuple(new PyLong(allianceId))));

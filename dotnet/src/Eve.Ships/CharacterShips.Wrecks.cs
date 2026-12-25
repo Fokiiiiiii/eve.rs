@@ -4,7 +4,11 @@ using Npgsql;
 namespace Eve.Ships;
 
 /// <summary>What is put in a wreck that is made: a type, how many of it, and whether it is a unit of its own (a module, a ship) rather than a stack.</summary>
-public sealed record WreckContent(int TypeId, long Quantity, bool Singleton);
+public sealed record WreckContent(int TypeId, long Quantity, bool Singleton)
+{
+    /// <summary>The runs of a blueprint copy, or null for anything else.</summary>
+    public int? BlueprintRuns { get; init; }
+}
 
 /// <summary>A wreck that was made in space with what it holds (as it is in the wreck).</summary>
 public sealed record MadeWreck(Item Wreck, IReadOnlyList<Item> Contents);
@@ -41,8 +45,9 @@ public sealed partial class CharacterShips
         foreach (var content in contents)
         {
             var quantity = content.Singleton ? 1 : Math.Max(1, content.Quantity);
-            var inside = await items.CreateAsync(connection, transaction, new NewItem(content.TypeId, ownerId, id, ItemFlags.Hangar, quantity, content.Singleton), cancellationToken);
-            held.Add(new Item(inside, content.TypeId, ownerId, id, ItemFlags.Hangar, quantity, content.Singleton, null));
+            var inside = await items.CreateAsync(connection, transaction, new NewItem(content.TypeId, ownerId, id, ItemFlags.Hangar, quantity, content.Singleton,
+                BlueprintCopy: content.BlueprintRuns is not null, BlueprintRuns: content.BlueprintRuns), cancellationToken);
+            held.Add(new Item(inside, content.TypeId, ownerId, id, ItemFlags.Hangar, quantity, content.Singleton, null, content.BlueprintRuns is not null, BlueprintRuns: content.BlueprintRuns));
         }
         return new MadeWreck(new Item(id, wreckTypeId, ownerId, solarSystemId, InSpaceFlag, 1, true, null), held);
     }

@@ -10,6 +10,10 @@ public static class WaveComposition
 {
     public static (NpcSelection? Selection, string? Refusal) Resolve(NpcSelector selector, string spawnQuery)
     {
+        if (spawnQuery.StartsWith('='))
+        {
+            return selector.SelectExact(spawnQuery) is { } exact ? (exact, null) : (null, $"'{spawnQuery}' names an NPC profile that the authority does not have");
+        }
         var authority = selector.Authority;
         var profile = authority.ResolveProfile(spawnQuery).Match;
         var pool = authority.ResolvePool(spawnQuery).Match;

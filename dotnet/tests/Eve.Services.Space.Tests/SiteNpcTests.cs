@@ -24,6 +24,8 @@ public sealed class SiteNpcTests
         var queries = SiteTemplates.Load().All.SelectMany(template => template.Waves).Select(wave => wave.Query).Distinct().ToArray();
         Assert.NotEmpty(queries);
         Assert.All(queries, query => Assert.NotNull(selector.Select(query).Selection));
+        Assert.All(SiteTemplates.Load().All.SelectMany(template => template.Waves.Concat(template.Response)).SelectMany(wave => wave.ProfileCounts ?? []),
+            profile => Assert.NotNull(selector.Authority.Profile(profile.ProfileId)));
     }
 
     [PgTheory]
@@ -36,7 +38,7 @@ public sealed class SiteNpcTests
         var host = await SiteHost.CreateAsync(rig);
         var system = (int)session.GetInt("solarsystemid")!.Value;
         await host.Director.EnsureAsync(system);
-        var site = Assert.Single((await host.Director.ActiveAsync(system)), site => site.IsAnomaly);
+        var site = Assert.Single((await host.Director.ActiveAsync(system)), site => site.Slot == 0);
         using var published = JsonDocument.Parse((await host.Content.GetAsync(site.InstanceId))!.DataJson);
         PyValue target = subject == "item"
             ? new PyLong(published.RootElement.GetProperty("siteID").GetInt64())
@@ -145,7 +147,7 @@ public sealed class SiteNpcTests
         var system = (int)session.GetInt("solarsystemid")!.Value;
         await host.FillAsync(system);
         await host.Waves.SpawnForSystemAsync(system);
-        var anomaly = (await host.Director.ActiveAsync(system)).Single(site => site.IsAnomaly);
+        var anomaly = (await host.Director.ActiveAsync(system)).Single(site => site.Slot == 0);
         var waves = host.Templates.ById(anomaly.TemplateId)!.Waves;
         var anomalySpawns = rig.Sim.Heard.OfType<SimSpawn>().Where(spawn => Near(spawn.Position, anomaly.Position)).ToArray();
         Assert.Equal(waves[0].Amount, anomalySpawns.Length);
@@ -186,7 +188,7 @@ public sealed class SiteNpcTests
         await host.FillAsync(system);
         await host.Waves.SpawnForSystemAsync(system);
         var sites = await host.Director.ActiveAsync(system);
-        var anomaly = sites.Single(site => site.IsAnomaly);
+        var anomaly = sites.Single(site => site.Slot == 0);
         var anomalyWave = host.Templates.ById(anomaly.TemplateId)!.Waves[0].Amount;
         var half = anomalyWave / 2;
         var anomalySpawns = rig.Sim.Heard.OfType<SimSpawn>().Where(spawn => Near(spawn.Position, anomaly.Position)).Take(half).ToArray();

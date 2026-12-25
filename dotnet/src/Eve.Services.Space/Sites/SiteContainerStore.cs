@@ -6,7 +6,11 @@ namespace Eve.Services.Space;
 /// <summary>A container of a cosmic site: where it lies, what it is, its failed attempts and its state (<c>secure</c>, <c>cleared</c> or <c>destroyed</c>).</summary>
 public sealed record SiteContainerRecord(
     long ContainerId, long SiteId, int SolarSystemId, string Role, bool Relic, int TypeId, int GroupId,
-    double[] Position, double Radius, int Difficulty, int Failures, string State, long ExpiresAtMs);
+    double[] Position, double Radius, int Difficulty, int Failures, string State, long ExpiresAtMs)
+{
+    /// <summary>The template of the container's site (null: a container of before the loot of a site was its own).</summary>
+    public string? Template { get; init; }
+}
 
 public sealed record SiteContainerHackAttempt(Guid ReservationId, long ContainerId, long CharacterId, string State, IReadOnlyList<HackingLootItem> Contents);
 
@@ -16,7 +20,7 @@ public sealed class SiteContainerStore
     public const string DefaultSchema = "sites";
 
     private const string Columns =
-        "container_id, site_id, solar_system_id, role, relic, type_id, group_id, x, y, z, radius, difficulty, failures, state, expires_at_ms";
+        "container_id, site_id, solar_system_id, role, relic, type_id, group_id, x, y, z, radius, difficulty, failures, state, expires_at_ms, template";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -39,12 +43,12 @@ public sealed class SiteContainerStore
         foreach (var record in records)
         {
             await using var command = new NpgsqlCommand(
-                $"INSERT INTO {_schema}.site_containers ({Columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) ON CONFLICT (container_id) DO NOTHING",
+                $"INSERT INTO {_schema}.site_containers ({Columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (container_id) DO NOTHING",
                 connection, transaction);
             foreach (var value in new object[]
             {
                 record.ContainerId, record.SiteId, record.SolarSystemId, record.Role, record.Relic, record.TypeId, record.GroupId,
-                record.Position[0], record.Position[1], record.Position[2], record.Radius, record.Difficulty, record.Failures, record.State, record.ExpiresAtMs,
+                record.Position[0], record.Position[1], record.Position[2], record.Radius, record.Difficulty, record.Failures, record.State, record.ExpiresAtMs, (object?)record.Template ?? DBNull.Value,
             })
             {
                 command.Parameters.Add(new NpgsqlParameter { Value = value });
@@ -198,7 +202,10 @@ public sealed class SiteContainerStore
 
     private static SiteContainerRecord Read(NpgsqlDataReader r) => new(
         r.GetInt64(0), r.GetInt64(1), r.GetInt32(2), r.GetString(3), r.GetBoolean(4), r.GetInt32(5), r.GetInt32(6),
-        [r.GetDouble(7), r.GetDouble(8), r.GetDouble(9)], r.GetDouble(10), r.GetInt32(11), r.GetInt32(12), r.GetString(13), r.GetInt64(14));
+        [r.GetDouble(7), r.GetDouble(8), r.GetDouble(9)], r.GetDouble(10), r.GetInt32(11), r.GetInt32(12), r.GetString(13), r.GetInt64(14))
+    {
+        Template = r.IsDBNull(15) ? null : r.GetString(15),
+    };
 
     private static async Task<IReadOnlyList<SiteContainerRecord>> ReadAllAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {

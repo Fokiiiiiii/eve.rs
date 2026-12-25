@@ -16,8 +16,8 @@ public sealed class DungeonCatalogTests
     {
         var manifest = Catalog.Manifest;
         Assert.Equal(3405148, manifest.SdeBuild);
-        Assert.Equal(4653, Catalog.Dungeons.Count());
-        Assert.Equal(manifest.Counts["dungeonTemplates"], Catalog.Dungeons.Count());
+        Assert.Equal(4653 + 56, Catalog.Dungeons.Count());   // and the cosmic sites with rooms
+        Assert.Equal(manifest.Counts["dungeonTemplates"] + 56, Catalog.Dungeons.Count());
         Assert.Equal(manifest.Counts["killMissionBindings"], Catalog.MissionBindings.Count());
         Assert.Equal(manifest.Counts["missionDungeonIDs"], Catalog.OfficialMissionDungeonIDs.Count());
         Assert.Equal(13, Catalog.GoldenSecurityMissions.Count());
@@ -60,7 +60,7 @@ public sealed class DungeonCatalogTests
         Assert.Equal([(531632L, 459)], Found(47).Gates.Where(gate => gate.TypeLists.Ships is not null).Select(gate => (gate.FromObjectID!.Value, gate.TypeLists.Ships!.Value)));
         // a factional warfare gate also bars warp core stabilizers (list 984)
         Assert.All(Found(9596).Gates, gate => Assert.Equal((511, 984), gate.TypeLists));
-        Assert.Equal(1190, Catalog.Dungeons.Sum(dungeon => dungeon.Gates.Count(gate => gate.TypeLists.Ships is not null)));
+        Assert.Equal(1190 + 83, Catalog.Dungeons.Sum(dungeon => dungeon.Gates.Count(gate => gate.TypeLists.Ships is not null)));
     }
 
     [Fact]
@@ -192,8 +192,8 @@ public sealed class DungeonCatalogTests
     public void Content_totals_match_the_extracted_catalog()
     {
         var dungeons = Catalog.Dungeons.ToList();
-        Assert.Equal(3049, dungeons.Sum(d => d.Gates.Count));
-        Assert.Equal(7085, dungeons.Sum(d => d.Waves.Count)); // + the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
+        Assert.Equal(3049 + 285, dungeons.Sum(d => d.Gates.Count));
+        Assert.Equal(7085 + 223, dungeons.Sum(d => d.Waves.Count)); // the cosmic sites with rooms, + the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
         Assert.Equal(1161, dungeons.Sum(d => d.MiningLocks.Count));
         Assert.Equal(287, dungeons.Sum(d => d.Containers.Count));
         Assert.Equal(17, dungeons.Sum(d => d.Hazards.Count));
@@ -210,7 +210,7 @@ public sealed class DungeonCatalogTests
         foreach (JsonElement file in manifest.GetProperty("dungeonFiles").EnumerateArray())
         {
             JsonElement content = ReadRaw(assembly, file.GetString()!);
-            AssertFields(content, "dungeon file", "schema", "dungeons");
+            AssertFields(content, "dungeon file", "schema", "dungeons", "layoutProfiles");
             foreach (JsonElement dungeon in content.GetProperty("dungeons").EnumerateArray())
             {
                 AssertFields(dungeon, "dungeon", "dungeonID", "archetypeID", "difficulty", "siteFamily", "siteKind", "entryObjectTypeID", "entryRoomKey",

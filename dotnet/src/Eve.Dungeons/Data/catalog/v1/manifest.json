@@ -3,7 +3,8 @@
  "sdeBuild": 3405148,
  "dungeonFiles": [
   "dungeons-01.json",
-  "dungeons-02.json"
+  "dungeons-02.json",
+  "dungeons-sites.json"
  ],
  "missionFile": "missions.json",
  "layoutProfilesFile": "layout-profiles.json",

@@ -31,6 +31,7 @@ public sealed record NpcDropper(string Name, string HullName, NpcRank Rank, stri
 
     private static readonly Regex OwnGroup = new(@"\b(rogue drones?|sleepers?|triglavian|drifters?|abyssal)\b", Options);
     private static readonly Regex OfficerGroup = new("^asteroid .+ officer( (?<hull>frigate|cruiser))?$", Options);
+    private static readonly Regex CommanderGroup = new("^asteroid .+ commander (frigate|destroyer|cruiser|battlecruiser|battleship)$", Options);
     private static readonly Regex HaulerGroup = new("^asteroid (?!rogue drone).+ hauler$", Options);
     private static readonly Regex TransportGroup = new("^(convoy|mission faction (haulers|transports))$", Options);
     private static readonly Regex MixedGroup = new("^(deadspace (?!overseer)|mission |storyline )", Options);
@@ -86,6 +87,11 @@ public sealed record NpcDropper(string Name, string HullName, NpcRank Rank, stri
         [500010] = "guristas", [500011] = "angel", [500012] = "blood", [500019] = "sansha", [500020] = "serpentis",
     };
 
+    public int HullTypeId { get; init; }
+
+    /// <summary>Whether the NPC is a commander of the asteroid belts ("Asteroid ... Commander Cruiser").</summary>
+    public bool IsCommander { get; init; }
+
     /// <summary>The size of what fits the hull: <c>small</c>, <c>medium</c>, <c>large</c> or <c>capital</c>; <c>unsized</c> for a hull that is no ship (only what has no size comes from it).</summary>
     public string SizeBand => HullClass switch
     {
@@ -119,7 +125,11 @@ public sealed record NpcDropper(string Name, string HullName, NpcRank Rank, stri
         var pirate = rank == NpcRank.Own ? null
             : profile.FactionId > 0 ? PirateOfFaction.GetValueOrDefault(profile.FactionId)
             : PirateOfHull.GetValueOrDefault(hull.TypeId) ?? (rank == NpcRank.Officer ? pirateOfGroup : null) ?? First(name, NameRoots);
-        return new NpcDropper(name, hullName, rank, pirate, hullClass, WeaponsOf(hull, groupNameOf), TankOf(hull), CargoBountyOf(profile, hull, name, hullName, groupName));
+        return new NpcDropper(name, hullName, rank, pirate, hullClass, WeaponsOf(hull, groupNameOf), TankOf(hull), CargoBountyOf(profile, hull, name, hullName, groupName))
+        {
+            HullTypeId = hull.TypeId,
+            IsCommander = CommanderGroup.IsMatch(groupName),
+        };
     }
 
     /// <summary>The class of ship the group of a hull names (<c>frigate</c> to <c>battleship</c>, or <c>capital</c>), or nothing.</summary>

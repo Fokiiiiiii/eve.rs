@@ -55,18 +55,49 @@ public sealed class CosmicSiteRulesTests
     }
 
     [Fact]
-    public void The_site_table_has_a_site_for_every_slot_in_each_band_where_the_slot_occurs()
+    public void A_system_draws_the_sites_of_its_band_its_pirates_its_security_and_its_region()
     {
         var templates = SiteTemplates.Load();
-        Assert.NotEmpty(templates.All);
         Assert.Equal(templates.All.Count, templates.All.Select(template => template.Id).Distinct().Count());
-        foreach (var band in new[] { "highsec", "lowsec", "nullsec" })
-        {
-            Assert.NotEmpty(templates.For(SiteTemplate.Anomaly, "combat", band));
-            Assert.NotEmpty(templates.For(SiteTemplate.Signature, "combat", band));
-            Assert.NotEmpty(templates.For(SiteTemplate.Signature, "data", band));
-        }
-        Assert.NotEmpty(templates.For(SiteTemplate.Signature, "relic", "nullsec"));
+        Assert.Equal([.. Enumerable.Repeat(0, 5)], Draw(-0.5, "guristas").Where(slot => slot.Pool == "combat").Select(_ => 0));
+
+        var low = Draw(0.3, "angels");
+        Assert.Equal(["combat", "complex", "data", "ded", "drones", "gas", "ore", "relic"],
+            low.Where(slot => slot.Window is null && slot.Candidates.Count > 0).Select(slot => slot.Pool).Distinct().Order(StringComparer.Ordinal));
+        Assert.All(low.Where(slot => slot.Pool is "combat" or "data" or "relic" or "ded").SelectMany(slot => slot.Candidates), site => Assert.Equal("angels", site.Pirates));
+        Assert.All(low.Where(slot => slot.Pool is not ("ore" or "gas")).SelectMany(slot => slot.Candidates), site => Assert.Contains("lowsec", site.Bands));
+
+        // the ore of low security begins below 0.45, and the safest systems have none; without the wave runtime no site has rooms
+        Assert.Contains(Draw(0.47, null), slot => slot.Pool == "ore" && slot.Candidates.All(site => site.Bands.Contains("highsec")));
+        Assert.DoesNotContain(Draw(0.9, null), slot => slot.Pool == "ore");
+        Assert.DoesNotContain(Draw(0.3, "angels", rooms: false).SelectMany(slot => slot.Candidates), site => site.Gated);
+
+        // a drone region: five anomalies of drones and none of pirates
+        var drones = Draw(-0.5, "rogue_drones");
+        Assert.DoesNotContain(drones, slot => slot.Pool == "combat");
+        Assert.Equal(5, drones.Count(slot => slot.Pool == "drones" && slot.Candidates.Count > 0));
+
+        // the gas of a region is that of its list; a listed gas that is only there is nowhere else
+        var moth = templates.All.Single(site => site.Name == "Moth Nebula");
+        Assert.Contains(moth, Gas(Draw(-0.5, "guristas", region: 10_000_045)));
+        Assert.DoesNotContain(moth, Gas(Draw(-0.5, "guristas", region: 10_000_002)));
+        Assert.Empty(Gas(Draw(-0.5, null, region: 10_000_070)));
+
+        IReadOnlyList<SiteTemplate> Gas(IReadOnlyList<SiteSlot> slots) => slots.Single(slot => slot.Pool == "gas").Candidates;
+        IReadOnlyList<SiteSlot> Draw(double security, string? pirates, int region = 1, bool rooms = true) =>
+            [.. new SiteDraw(templates, new SolarSystemInfo(30_000_001, "Test", 1, region, security),
+                security >= 0.45 ? "highsec" : security > 0 ? "lowsec" : "nullsec", pirates, rooms).Slots(0)];
+    }
+
+    [Fact]
+    public void Ghost_and_booster_sites_come_to_a_few_systems_and_to_others_with_the_next_window()
+    {
+        var templates = SiteTemplates.Load();
+        IReadOnlyList<string> Windows(long now, string pool) => [.. Enumerable.Range(30_000_001, 3000).SelectMany(id =>
+            new SiteDraw(templates, new SolarSystemInfo(id, "Test", 1, 1, 0.3), "lowsec", "angels", true).Slots(now)).Where(slot => slot.Pool == pool).Select(slot => slot.Window!)];
+        Assert.InRange(Windows(0, "ghost").Count, 80, 160);
+        Assert.InRange(Windows(0, "booster").Count, 105, 195);
+        Assert.Empty(Windows(0, "ghost").Intersect(Windows((long)SiteDraw.ChanceWindow.TotalMilliseconds, "ghost")));
     }
 
     [Theory]
@@ -180,7 +211,7 @@ public sealed class CosmicSiteDirectorTests
     {
         await using var rig = await SiteRig.CreateAsync();
         await using var containers = await SiteContainerRig.CreateAsync();
-        var template = Assert.Single(SiteTemplates.Load().All, candidate => candidate.DungeonId == 9395);
+        var template = Assert.Single(SiteTemplates.Load().All, candidate => candidate.DungeonId == 9395) with { Pool = "data" };
         var occupied = false;
         var director = new CosmicSiteDirector(rig.Source, rig.Content, rig.Scheduler, new SiteTemplates([template]),
             new FixedAnchors(), rig.Systems, occupied: _ => occupied);
@@ -212,9 +243,9 @@ public sealed class CosmicSiteDirectorTests
         await rig.FillAsync(NullSystem);
         var first = await rig.Director.ActiveAsync(NullSystem);
 
-        Assert.Equal(new[] { 0, 1, 2, 3 }, first.Select(site => site.Slot).OrderBy(slot => slot).ToArray());
+        Assert.Equal(rig.ExpectedSlots(NullSystem), first.Select(site => site.Slot).OrderBy(slot => slot).ToArray());
         Assert.All(first, site => Assert.True(Regex.IsMatch(site.Code, "^[A-Z]{3}-[0-9]{3}$"), site.Code));
-        Assert.Equal(4, first.Select(site => site.Code).Distinct().Count());
+        Assert.Equal(first.Count, first.Select(site => site.Code).Distinct().Count());
         Assert.All(first, site => Assert.True(SiteRig.NearAnAnchor(site.Position), "a site lies beyond 4 AU of its anchor"));
 
         await rig.FillAsync(NullSystem);
@@ -224,7 +255,7 @@ public sealed class CosmicSiteDirectorTests
         var restarted = rig.NewDirector();
         Assert.Equal(ids, (await restarted.ActiveAsync(NullSystem)).Select(site => site.InstanceId).OrderBy(id => id).ToArray());
 
-        var anomaly = first.Single(site => site.IsAnomaly);
+        var anomaly = first.Single(site => site.Slot == 0);
         var siteId = CosmicSiteDirector.SiteIdOf(NullSystem, anomaly.Slot);
         Assert.Equal(new WarpCoordinates(NullSystem, anomaly.Position[0], anomaly.Position[1], anomaly.Position[2]),
             await restarted.ResolveAnomalyWarpAsync(NullSystem, siteId, null));
@@ -245,9 +276,9 @@ public sealed class CosmicSiteDirectorTests
         await rig.RunDueAndDeliverAsync();
 
         var after = await rig.Director.ActiveAsync(NullSystem);
-        Assert.Equal(new[] { 0, 1, 2, 3 }, after.Select(site => site.Slot).OrderBy(slot => slot).ToArray());
+        Assert.Equal(rig.ExpectedSlots(NullSystem), after.Select(site => site.Slot).OrderBy(slot => slot).ToArray());
         Assert.Empty(after.Select(site => site.InstanceId).Intersect(before.Select(site => site.InstanceId)));
-        Assert.Equal(4, after.Select(site => site.Code).Distinct().Count());
+        Assert.Equal(after.Count, after.Select(site => site.Code).Distinct().Count());
         Assert.Empty(after.Select(site => site.Code).Intersect(before.Select(site => site.Code)));
     }
 
@@ -265,9 +296,9 @@ public sealed class CosmicSiteDirectorTests
         await rig.RunDueAndDeliverAsync();
         timer.Stop();
 
-        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(20), $"128 site expiries across 32 systems took {timer.Elapsed}");
+        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(20), $"the site expiries across 32 systems took {timer.Elapsed}");
         foreach (var systemId in systems)
-            Assert.Equal(4, (await rig.Director.ActiveAsync(systemId)).Count);
+            Assert.Equal(rig.ExpectedSlots(systemId).Length, (await rig.Director.ActiveAsync(systemId)).Count);
     }
 
     [PgFact]
@@ -281,7 +312,7 @@ public sealed class CosmicSiteDirectorTests
 
         occupied = true;
         await director.EnsureAsync(NullSystem);
-        Assert.Equal(4, (await director.ActiveAsync(NullSystem)).Count);
+        Assert.Equal(rig.ExpectedSlots(NullSystem).Length, (await director.ActiveAsync(NullSystem)).Count);
     }
 
     [PgFact]
@@ -294,7 +325,7 @@ public sealed class CosmicSiteDirectorTests
         var director = rig.NewDirector();
         director.Sovereignty = new SovUpgradeSource(_ => running, () => detectors, _ => [NullSystem], _ => "serpentis");
         await rig.FillAsync(NullSystem, director);
-        Assert.Equal(4, (await director.ActiveAsync(NullSystem)).Count);
+        Assert.Equal(rig.ExpectedSlots(NullSystem).Length, (await director.ActiveAsync(NullSystem)).Count);
 
         running = [minorArray];
         detectors = [new(NullSystem + 1, detector)];
@@ -312,7 +343,8 @@ public sealed class CosmicSiteDirectorTests
         var placed = new List<string>();
         director.PlaceResources = (_, _, template, _) =>
         {
-            placed.Add(template.Name);
+            if (template.Pool is null)
+                placed.Add(template.Name);
             return Task.CompletedTask;
         };
         running = [87708];
@@ -385,8 +417,7 @@ public sealed class CosmicSiteDirectorTests
         var targets = await new ContentCosmicSites(rig.Director).SitesInAsync(NullSystem);
         var signatures = (await rig.Director.ActiveAsync(NullSystem)).Where(site => !site.IsAnomaly).Select(site => site.Code).OrderBy(code => code).ToArray();
 
-        Assert.Equal(3, targets.Count);
-        Assert.Equal(signatures, targets.Select(target => target.Code!).OrderBy(code => code).ToArray());
+                Assert.Equal(signatures, targets.Select(target => target.Code!).OrderBy(code => code).ToArray());
         Assert.All(targets, target =>
         {
             Assert.True(target.IsSignature);
@@ -400,7 +431,7 @@ public sealed class CosmicSiteDirectorTests
         await using var rig = await SiteRig.CreateAsync();
         await rig.FillAsync(NullSystem);
         var before = await rig.Director.ActiveAsync(NullSystem);
-        var anomaly = before.Single(site => site.IsAnomaly);
+        var anomaly = before.Single(site => site.Slot == 0);
         var template = rig.Director.Templates.ById(anomaly.TemplateId)!;
         var half = template.NpcCount / 2;
 
@@ -415,10 +446,10 @@ public sealed class CosmicSiteDirectorTests
 
         var after = await rig.Director.ActiveAsync(NullSystem);
         Assert.DoesNotContain(after, site => site.InstanceId == anomaly.InstanceId);
-        Assert.Equal(new[] { 0, 1, 2, 3 }, after.Select(site => site.Slot).OrderBy(slot => slot).ToArray());
-        var replacement = after.Single(site => site.IsAnomaly);
+        Assert.Equal(rig.ExpectedSlots(NullSystem), after.Select(site => site.Slot).OrderBy(slot => slot).ToArray());
+        var replacement = after.Single(site => site.Slot == 0);
         Assert.NotEqual(anomaly.Code, replacement.Code);
-        Assert.Equal(4, after.Select(site => site.Code).Distinct().Count());
+        Assert.Equal(after.Count, after.Select(site => site.Code).Distinct().Count());
     }
 
     /// <summary>The site of the system test: a null-sec system with an anchor pair (the director takes the anchors from the static data, here from a fixture).</summary>
@@ -479,6 +510,10 @@ public sealed class CosmicSiteDirectorTests
         /// <summary>A director over the same stores (what a restarted host makes).</summary>
         public CosmicSiteDirector NewDirector(Func<int, bool>? occupied = null, Func<int, int?>? wormholeClassOf = null) =>
             new(Source, Content, Scheduler, SiteTemplates.Load(), new FixedAnchors(), Systems, occupied: occupied, wormholeClassOf: wormholeClassOf);
+
+        /// <summary>The slots a system without pirates of its own and without rooms fills now, in order.</summary>
+        public int[] ExpectedSlots(int solarSystemId) => [.. new SiteDraw(Director.Templates, Systems.Get(solarSystemId)!, "nullsec", null, false).Slots(_now)
+            .Where(slot => slot.Candidates.Count > 0).Select(slot => slot.Index).Order()];
 
         public void Advance(TimeSpan span) => _now += (long)span.TotalMilliseconds;
 

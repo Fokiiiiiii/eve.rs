@@ -35,9 +35,14 @@ public interface IDungeonNpcSpawner
 public sealed record DungeonSpawnResult(IReadOnlyList<long> ShipIds, string? Error, bool SceneUnavailable = false);
 
 /// <summary>What a dungeon instance keeps of its start: the dungeon, where its NPCs come, and the waves (what each asks for).</summary>
-public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, double[] Origin, IReadOnlyList<DungeonWaveData> Waves, string? MissionKey = null);
+public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, double[] Origin, IReadOnlyList<DungeonWaveData> Waves, string? MissionKey = null)
+{
+    /// <summary>The cosmic site whose rooms the dungeon is (its content instance), or null.</summary>
+    public long? SiteId { get; init; }
+}
 
-public sealed record DungeonWaveData(int WaveIndex, string SpawnQuery, int Amount);
+/// <param name="Origin">Where the wave comes when it is not the dungeon's origin (the anchor of its room).</param>
+public sealed record DungeonWaveData(int WaveIndex, string SpawnQuery, int Amount, double[]? Origin = null);
 
 /// <summary>The answer of <see cref="DungeonWaveDirector.StartAsync"/>: started (or the instance the pilot already has), or refused with the reason.</summary>
 public sealed record DungeonStart(bool Started, long? InstanceId, string? Refusal);
@@ -268,18 +273,39 @@ public sealed class DungeonWaveDirector
         return new DungeonStart(started.Created, started.Id, started.Created ? null : "the dungeon is already running");
     }
 
+    /// <summary>The dungeon an NPC's ship came in a wave of, or null.</summary>
+    public async Task<long?> DungeonOfShipAsync(long shipId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Sql.Command(connection, null, Q("SELECT instance_id FROM {schema}.dungeon_wave_npcs WHERE ship_id = $1"), shipId);
+        return await command.ExecuteScalarAsync(cancellationToken) is long instanceId && await _content.GetAsync(instanceId, cancellationToken) is { } instance
+            ? instance.Data<DungeonInstanceData>()?.DungeonID
+            : null;
+    }
+
     /// <summary>
     /// <see cref="StartForSystemAsync(int, double[], long, string, TimeSpan, CancellationToken)"/> in the caller's transaction (a feature's job starts its sites in the same
-    /// commit as its own rows, and holds no second connection while it does).
+    /// commit as its own rows, and holds no second connection while it does). The rooms of a cosmic site (<paramref name="siteId"/>) hold their own waves: each comes
+    /// at the anchor of its room.
     /// </summary>
     public async Task<DungeonStart> StartForSystemAsync(int solarSystemId, double[] origin, long dungeonID, string uniqueKey, TimeSpan lifetime, NpgsqlConnection connection,
-        NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
+        NpgsqlTransaction transaction, CancellationToken cancellationToken = default, long? siteId = null)
     {
         if (ValidatedPlan(dungeonID, out var plan) is { } refusal)
         {
             return Refused(refusal);
         }
         var data = InstanceOf(dungeonID, solarSystemId, origin, plan!);
+        if (siteId is not null && _catalog.GetDungeon(dungeonID) is DungeonFound { Dungeon: var dungeon })
+        {
+            var anchors = RoomAnchorsOf(dungeonID, origin);
+            var roomOf = dungeon.Waves.Where(wave => wave is { WaveIndex: not null, RoomKey: not null }).ToDictionary(wave => wave.WaveIndex!.Value, wave => wave.RoomKey!);
+            data = data with
+            {
+                SiteId = siteId,
+                Waves = [.. data.Waves.Select(wave => roomOf.TryGetValue(wave.WaveIndex, out var room) && anchors.TryGetValue(room, out var anchor) ? wave with { Origin = anchor } : wave)],
+            };
+        }
         StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), NoPilotOwner, data, uniqueKey, (long)lifetime.TotalMilliseconds, cancellationToken);
         return new DungeonStart(started.Created, started.Id, started.Created ? null : "the dungeon is already running");
     }
@@ -308,6 +334,11 @@ public sealed class DungeonWaveDirector
         plan = checkedPlan;
         return null;
     }
+
+    /// <summary>Where the rooms of a dungeon are, by key, when the dungeon is at the origin.</summary>
+    public IReadOnlyDictionary<string, double[]> RoomAnchorsOf(long dungeonID, double[] origin) => _catalog.GetDungeon(dungeonID) is DungeonFound { Dungeon: var dungeon }
+        ? Eve.Dungeons.DungeonRoomLayout.Build(dungeon, origin, GateRadii).Rooms.ToDictionary(room => room.Key, room => room.Anchor, StringComparer.Ordinal)
+        : new Dictionary<string, double[]>();
 
     private static DungeonInstanceData InstanceOf(long dungeonID, int solarSystemId, double[] origin, WavePlan plan) =>
         new(dungeonID, solarSystemId, origin, plan.Waves.Select(w => new DungeonWaveData(w.WaveIndex, w.SpawnQuery, w.Amount)).ToList());
@@ -382,7 +413,7 @@ public sealed class DungeonWaveDirector
             context.RunAgainAt(context.NowMs + WaveRetryMs);
             return;
         }
-        DungeonSpawnResult result = await _spawner.SpawnAsync(data.SolarSystemId, data.Origin, selection, wave.Amount, cancellationToken);
+        DungeonSpawnResult result = await _spawner.SpawnAsync(data.SolarSystemId, wave.Origin ?? data.Origin, selection, wave.Amount, cancellationToken);
         if (result.SceneUnavailable)
         {
             if (result.ShipIds.Count > 0)
@@ -460,7 +491,7 @@ public sealed class DungeonWaveDirector
                 }
 
                 var oldIds = group.Select(npc => npc.ShipId).ToArray();
-                var result = await _spawner.SpawnAsync(data.SolarSystemId, data.Origin, selection, oldIds.Length, cancellationToken,
+                var result = await _spawner.SpawnAsync(data.SolarSystemId, wave.Origin ?? data.Origin, selection, oldIds.Length, cancellationToken,
                     (newIds, token) => RegisterRestoredNpcsAsync(instanceId, data.SolarSystemId, oldIds, newIds, token));
                 if (result.SceneUnavailable)
                     break;

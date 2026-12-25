@@ -696,7 +696,7 @@ public sealed partial class SpaceSessions
                 await _statics.EnsureTypesAsync([profile.ShipTypeId], token);
             // The gate Damavik always leaves one survey database (EveJS trigDrifterNpcCatalog.js, gate line pool).
             var made = lootTableId is not null
-                ? await wrecks.LeaveAsync(kind.TypeId, lootTableId, ownerId, solarSystemId, token, factionId, context, pose, profile, profile is null ? null : _statics.Type(profile.ShipTypeId))
+                ? await wrecks.LeaveAsync(kind.TypeId, lootTableId, ownerId, solarSystemId, token, factionId, context, pose, profile, profile is null ? null : _statics.Type(profile.ShipTypeId), destroyed.ShipId)
                 : await _ships.LeaveWreckInTransactionAsync(context!.Connection, context.Transaction, kind.TypeId,
                     ownerId, solarSystemId, [new WreckContent(TriglavianSurveyDatabaseTypeId, 1, false)], token, factionId, pose, profile?.ShipTypeId ?? 0);
             var placement = new SimPlaceWreck(SimSceneKey.SolarSystem(pose.SolarSystemId), made.Wreck.Id, pose.GroupId, kind,

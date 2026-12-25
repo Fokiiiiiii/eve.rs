@@ -403,7 +403,7 @@ def main(argv):
     manifest = {
         "schema": SCHEMA_MANIFEST,
         "sdeBuild": sde_build,
-        "dungeonFiles": files,
+        "dungeonFiles": files + ["dungeons-sites.json"],  # the cosmic sites with rooms: extract-kspace-sites.py
         "missionFile": "missions.json",
         "layoutProfilesFile": "layout-profiles.json",
         "knownGapsFile": "known-gaps.json",

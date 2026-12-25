@@ -267,6 +267,7 @@ internal sealed partial class CharacterServicesComposition
                 message => Console.Error.WriteLine($"eve-host: {message}"), system => spaceSessions?.HasPilotsIn(system) ?? false,
                 system => jSpaceClasses.TryGetValue(system, out var wormholeClass) ? wormholeClass : null);
             cosmicSites.Attach(foundations.Content, foundations.Events);
+            cosmicSites.PiratesOf = system => solarSystems.Get(system) is { } place ? npcAuthority.PirateOfRegion(place.RegionId) : null;
             cosmicSites.Containers = siteContainers;
             cosmicSites.NewContainerAsync = (connection, transaction, typeId, system) =>
                 items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(typeId, 0, system, Eve.Ships.CharacterShips.InSpaceFlag, 1, true));
@@ -577,6 +578,12 @@ internal sealed partial class CharacterServicesComposition
             // a container clears when its loot is taken: every move is announced in its transaction, and the container's hacks hear the moves it loses
             items.Events = foundations.Events;
             var siteContainerHacks = new Eve.Services.Space.SiteContainerHacks(source, siteContainers, items, foundations.Events, () => foundations.Scheduler.Now, id => spaceContainers.RemoveSiteContainer(id));
+            Task<SiteCanLoot>? canLoot = null;
+            siteContainerHacks.Loot = () => canLoot is null or { IsFaulted: true } or { IsCanceled: true } ? canLoot = SiteCanLoot.LoadAsync(sde) : canLoot;
+            siteContainerHacks.CanOf = record => record.Template is { } id && templates.ById(id) is { } site
+                ? new SiteCan(site, containerRows.FirstOrDefault(row => row.TypeId == record.TypeId).Name ?? "", record.Role, record.Relic,
+                    cosmicSites?.BandOf(record.SolarSystemId), cosmicSites?.WormholeClassOf(record.SolarSystemId) ?? 0)
+                : null;
             spaceSessions.HackableContainers = siteContainerHacks;
             foundations.Events.Subscribe("site.container.emptied", [Eve.Inventory.PgItemStore.ItemMovedTopic], siteContainerHacks.OnItemLeftAsync);
             foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.ControlTowerFuelJob, async (context, token) =>
@@ -655,6 +662,14 @@ internal sealed partial class CharacterServicesComposition
             dungeonWaves.GateRadii = (await sde.ReadAsync("types", [17831L, 35776L])).ToDictionary(row => row.Key, row => row.Doc.GetProperty("radius").GetDouble());
             await dungeonWaves.AttachAsync();
             dungeonWavesDirector = dungeonWaves;
+            var dedSites = templates.All.Where(site => site.Rating is not null).ToLookup(site => (long)site.DungeonId);
+            npcWrecks.PlaceOf = async (system, ship, token) =>
+            {
+                var ded = await dungeonWaves.DungeonOfShipAsync(ship, token) is { } dungeon ? dedSites[dungeon].FirstOrDefault() : null;
+                return new NpcDeathPlace(cosmicSites?.BandOf(system) ?? "wormhole", ded?.Rating, ded?.Pirates switch { "angels" => "angel", "sanshas" => "sansha", var pirates => pirates });
+            };
+            if (cosmicSites is { } gatedSites)
+                gatedSites.Rooms = new Eve.Services.Space.Sites.SiteRooms(dungeonWaves);
             static Eve.Services.Space.Gates.ShipClass ShipClassOf(int typeId, int groupId, int categoryId, System.Text.Json.JsonElement type)
             {
                 int? Number(string field) => type.TryGetProperty(field, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.Number ? value.GetInt32() : null;

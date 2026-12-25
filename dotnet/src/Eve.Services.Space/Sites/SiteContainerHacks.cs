@@ -1,5 +1,6 @@
 using Eve.Events;
 using Eve.Inventory;
+using Eve.Services.Space.Sites;
 using Npgsql;
 
 namespace Eve.Services.Space;
@@ -11,6 +12,35 @@ namespace Eve.Services.Space;
 public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerStore store, PgItemStore items, EventBus events, Func<long> nowMs, Action<long> removeFromScene)
 {
     public const int DestroyAfterFailures = 2;
+
+    /// <summary>What the containers of a site hold, and the site, the type's name and the place of a container; without them every container has the plain loot.</summary>
+    public Func<Task<SiteCanLoot>>? Loot { get; set; }
+
+    public Func<SiteContainerRecord, SiteCan?>? CanOf { get; set; }
+
+    /// <summary>The seed is the container's id, so an attempt that is settled again finds the same loot.</summary>
+    private async Task<List<HackingLootItem>> LootOfAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteContainerRecord record, CancellationToken cancellationToken)
+    {
+        SiteCanLoot? rules = null;
+        var can = Loot is null ? null : CanOf?.Invoke(record);
+        var random = new Random((int)SiteSeed.Hash($"{record.ContainerId}:loot"));
+        if (can is not null)
+        {
+            rules = await Loot!();
+            if (SiteCanLoot.Covers(can))
+            {
+                return [.. rules.Roll(can, random.NextDouble)];
+            }
+        }
+        var profile = SiteLoot.ProfileOf(record.Relic);
+        var typeIds = await SiteLoot.TypeIdsAsync(connection, transaction, SiteLoot.TagsOf(profile).SelectMany(tag => tag.Candidates), cancellationToken);
+        var loot = SiteLoot.Roll(profile, record.ContainerId, typeIds).Select(item => new HackingLootItem(item.TypeId, item.Quantity)).ToList();
+        if (can is not null)
+        {
+            loot.AddRange(rules!.DroneCopies(can, random.NextDouble));
+        }
+        return loot;
+    }
 
     public async ValueTask<HackableTarget?> FindAsync(long containerId, CancellationToken cancellationToken)
     {
@@ -50,13 +80,12 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
 
         if (won)
         {
-            var profile = SiteLoot.ProfileOf(record.Relic);
-            var typeIds = await SiteLoot.TypeIdsAsync(connection, transaction, SiteLoot.TagsOf(profile).SelectMany(tag => tag.Candidates), cancellationToken);
-            var loot = SiteLoot.Roll(profile, record.ContainerId, typeIds)
-                .Select(item => new HackingLootItem(item.TypeId, item.Quantity)).ToList();
-            foreach (var (typeId, quantity) in loot)
+            var loot = await LootOfAsync(connection, transaction, record, cancellationToken);
+            foreach (var item in loot)
             {
-                await items.CreateAsync(connection, transaction, new NewItem(typeId, characterId, record.ContainerId, ItemFlags.Cargo, quantity), cancellationToken);
+                var copy = item.BlueprintRuns is not null;
+                await items.CreateAsync(connection, transaction, new NewItem(item.TypeId, characterId, record.ContainerId, ItemFlags.Cargo, item.Quantity, copy,
+                    BlueprintCopy: copy, BlueprintRuns: item.BlueprintRuns, MaterialEfficiency: item.MaterialEfficiency, TimeEfficiency: item.TimeEfficiency), cancellationToken);
             }
             if (loot.Count == 0)
             {

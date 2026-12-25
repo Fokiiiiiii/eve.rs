@@ -1,3 +1,5 @@
+using Eve.Universe;
+using Eve.Services.Space.Sites;
 using Eve.Content;
 using Eve.Data;
 using Eve.Dungeons;
@@ -99,6 +101,32 @@ public sealed class DungeonWaveTests
         Assert.Equal(new[] { 7, 8, 9, 10 }, rig.Spawner.Batches.Select(batch => batch.Amount).ToArray());
         Assert.Equal(new[] { "content.dungeon.completed" }, rig.Completions.Select(completion => completion.Topic).ToArray());
         Assert.Empty(rig.Spawner.Removed);
+    }
+
+    [PgFact]
+    public async Task A_site_with_rooms_holds_each_wave_in_its_room_and_is_done_when_the_rooms_are_cleared()
+    {
+        var templates = SiteTemplates.Load().All.Where(site => site.Gated).ToArray();
+        await using var rig = await WaveRig.CreateAsync(templates.First(site => site.Pool == "ded" && site.Bands.Contains("nullsec")));
+        // every site with rooms can start
+        Assert.All(templates, site => Assert.Null(rig.Director.StartRefusalOf(site.DungeonId)));
+
+        await rig.Sites!.EnsureAsync(SystemId);
+        var site = Assert.Single(await rig.Sites.ActiveAsync(SystemId));
+        await rig.RunDueAndDeliverAsync();
+        var pocket = Assert.Single(await rig.Director.ActivePocketsAsync());
+        Assert.Equal(site.Position, pocket.Origin);
+
+        var dungeon = Assert.IsType<DungeonFound>(Catalog.Value.GetDungeon(pocket.DungeonId)).Dungeon;
+        for (var wave = 0; wave < dungeon.Waves.Count; wave++)
+        {
+            Assert.Equal(wave + 1, rig.Spawner.Batches.Count);
+            Assert.Equal(pocket.Layout!.Room(dungeon.Waves[wave].RoomKey!)!.Anchor, rig.Spawner.Origins[wave]);
+            Assert.Contains(await rig.Sites.ActiveAsync(SystemId), running => running.InstanceId == site.InstanceId);
+            await rig.KillAsync(rig.Spawner.Batches[wave].Ships);
+        }
+        await rig.RunDueAndDeliverAsync();
+        Assert.DoesNotContain(await rig.Sites.ActiveAsync(SystemId), running => running.InstanceId == site.InstanceId);
     }
 
     [PgFact]
@@ -494,6 +522,8 @@ public sealed class DungeonWaveTests
 
         public List<(int Amount, string Query, IReadOnlyList<long> Ships)> Batches { get; } = [];
 
+        public List<double[]> Origins { get; } = [];
+
         public List<long> Removed { get; } = [];
 
         public bool Present { get; set; } = true;
@@ -532,6 +562,7 @@ public sealed class DungeonWaveTests
             {
                 _systems.Add(solarSystemId);
                 Batches.Add((amount, selection.Name, ships));
+                Origins.Add(origin);
             }
             if (register is not null && OnRestored is { } onRestored)
                 await onRestored(ships);
@@ -599,7 +630,9 @@ public sealed class DungeonWaveTests
             }
         }
 
-        public static async Task<WaveRig> CreateAsync()
+        private SiteTemplate? SiteTemplate { get; init; }
+
+        public static async Task<WaveRig> CreateAsync(SiteTemplate? site = null)
         {
             var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
             var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -609,7 +642,7 @@ public sealed class DungeonWaveTests
             await EventBus.MigrateAsync(source, schemas[1]);
             await ContentRuntime.MigrateAsync(source, schemas[2]);
             await DungeonWaveDirector.MigrateAsync(source, schemas[3]);
-            var rig = new WaveRig(source, schemas);
+            var rig = new WaveRig(source, schemas) { SiteTemplate = site };
             await rig.AttachAsync();
             return rig;
         }
@@ -618,8 +651,22 @@ public sealed class DungeonWaveTests
             new(Source, Content, Scheduler, Bus, Catalog.Value, Rules.Value, new NpcSelector(NpcAuthority.Load()), Spawner, _schemas[3],
                 clock: () => DateTimeOffset.FromUnixTimeMilliseconds(_now));
 
+        /// <summary>A system whose only sites are those of one template with rooms.</summary>
+        public CosmicSiteDirector NewSites(SiteTemplate template) => new(Source, Content, Scheduler, new SiteTemplates([template]), new StarAnchor(),
+            new SolarSystemCatalog([new SolarSystemInfo(SystemId, "Test", 1, 1, -0.5)])) { Rooms = new SiteRooms(Director) };
+
+        private sealed class StarAnchor : ISiteAnchors
+        {
+            public Task<IReadOnlyList<SiteAnchor>> OfAsync(int solarSystemId, CancellationToken cancellationToken = default) =>
+                Task.FromResult<IReadOnlyList<SiteAnchor>>([new SiteAnchor(1, [0, 0, 0])]);
+        }
+
+        public CosmicSiteDirector? Sites { get; private set; }
+
         private async Task AttachAsync()
         {
+            Sites = SiteTemplate is { } template ? NewSites(template) : null;
+            Sites?.Attach(Content, Bus);
             await Director.AttachAsync();
             Bus.Subscribe("test.waves.record", ["content.dungeon.completed", "content.dungeon.failed", "content.dungeon.abandoned", "content.dungeon.expired"], (context, _) =>
             {

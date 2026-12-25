@@ -3,7 +3,8 @@ namespace Eve.Services.Space;
 public sealed record HackableTarget(long ItemId, long SolarSystemId, int Difficulty, bool Relic);
 
 /// <summary>One settled loot stack the client reveals on the hacking core.</summary>
-public sealed record HackingLootItem(int TypeId, long Quantity);
+/// <param name="BlueprintRuns">The runs of a blueprint copy, or null for anything else.</param>
+public sealed record HackingLootItem(int TypeId, long Quantity, int? BlueprintRuns = null, int MaterialEfficiency = 0, int TimeEfficiency = 0);
 
 /// <summary>What the hacking service needs from the space host: the container, the window's reach and the end of an attempt.</summary>
 public interface IHackingSite

@@ -11,7 +11,16 @@ public sealed record SiteWave(string Query, int Amount, IReadOnlyList<SiteNpcCou
 public sealed record SiteRock(int TypeId, long Quantity, double[] Offset);
 
 /// <summary>A container of a site: what it is for (<c>data</c> or <c>relic</c> are opened with the matching analyzer), how many there are and the type names it may have.</summary>
-public sealed record SiteContainer(string Role, string? Analyzer, int Count, IReadOnlyList<string> Types);
+public sealed record SiteContainer(string Role, string? Analyzer, int Count, IReadOnlyList<string> Types)
+{
+    /// <summary>Where the container is from the site's origin, or from the origin of its <see cref="Room"/> (metres); null: beside the site.</summary>
+    public double[]? Offset { get; init; }
+
+    public string? Room { get; init; }
+}
+
+/// <summary>A place of a gas site: a region or one constellation of it (0: all), or only the low security of it.</summary>
+public sealed record SitePlace(int Region, int Constellation, bool LowsecOnly);
 
 /// <summary>
 /// A site the host can spawn: a dungeon of the static data with the NPCs it holds. <see cref="Kind"/> is <c>anomaly</c> (seen in the system scanner without probes) or <c>signature</c>
@@ -22,6 +31,28 @@ public sealed record SiteTemplate(
     int? DungeonNameId, int? EntryObjectTypeId, IReadOnlyList<SiteWave> Waves, IReadOnlyList<SiteContainer> Containers,
     IReadOnlyList<SiteRock>? Rocks = null, IReadOnlyList<int>? Clouds = null)
 {
+    /// <summary>The part of a known-space system's sites the site is drawn for (<see cref="SiteDraw"/>), or null when it is never drawn.</summary>
+    public string? Pool { get; init; }
+
+    /// <summary>The pirates of the site (the keys of <c>NpcAuthority.PirateOfRegion</c>); it comes only where they are at home.</summary>
+    public string? Pirates { get; init; }
+
+    public IReadOnlyList<SitePlace> Places { get; init; } = [];
+
+    /// <summary>Whether the site comes nowhere but in its <see cref="Places"/>.</summary>
+    public bool OnlyThere { get; init; }
+
+    /// <summary>The NPCs that come when a ghost site's time is up.</summary>
+    public IReadOnlyList<SiteWave> Response { get; init; } = [];
+
+    public string? Tier { get; init; }
+
+    /// <summary>The DED rating (1 to 10).</summary>
+    public int? Rating { get; init; }
+
+    /// <summary>Whether the site has rooms behind acceleration gates: its waves are those of its dungeon in the catalogue.</summary>
+    public bool Gated { get; init; }
+
     public const string Anomaly = "anomaly";
     public const string Signature = "signature";
 
@@ -95,11 +126,20 @@ public sealed class SiteTemplates
     public IReadOnlyList<SiteTemplate> For(string kind, string family, string band) =>
         [.. _all.Where(template => template.Kind == kind && template.Family == family && template.Bands.Contains(band))];
 
+    /// <summary>The sites an exploration detector finds: those the client names "Detected ...".</summary>
+    public IReadOnlyList<SiteTemplate> Detected(string family) =>
+        [.. _all.Where(template => template.Kind == SiteTemplate.Signature && template.Family == family && template.Name.StartsWith("Detected ", StringComparison.Ordinal))];
+
     private sealed record File(List<SiteTemplate> Templates);
 
     public static SiteTemplates Load()
     {
-        return new SiteTemplates(Read("site-templates.json").Templates.Concat(Read("wormhole-site-templates.json").Templates).Concat(Read("sov-ore-site-templates.json").Templates));
+        var known = Read("kspace-site-templates.json").Templates;
+        var ids = known.Select(site => site.Id).ToHashSet(StringComparer.Ordinal);
+        // the older table: its sites stay known (one may be running), but only the unrated complexes are still drawn
+        var older = Read("site-templates.json").Templates.Where(site => !ids.Contains(site.Id))
+            .Select(site => site is { Kind: SiteTemplate.Signature, Family: "combat" } ? site with { Pool = "complex" } : site);
+        return new SiteTemplates(known.Concat(older).Concat(Read("wormhole-site-templates.json").Templates).Concat(Read("sov-ore-site-templates.json").Templates));
     }
 
     private static File Read(string resource)

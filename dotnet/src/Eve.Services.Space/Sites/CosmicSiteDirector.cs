@@ -51,16 +51,10 @@ public sealed class CosmicSiteDirector
     /// <summary>How often a system is looked at for a slot that is empty (a site that ends is replaced at once; this covers what a restart or a failure missed).</summary>
     public static readonly TimeSpan Sweep = TimeSpan.FromMinutes(5);
 
-    /// <summary>
-    /// What a system holds: one site of each family, as the reference's default count (<c>universeSiteCountDefault</c> 1 per family). The slot number is part of the unique key of the site.
-    /// </summary>
-    public static readonly IReadOnlyList<(int Index, string Kind, string Family)> Slots =
-    [
-        (0, SiteTemplate.Anomaly, "combat"),
-        (1, SiteTemplate.Signature, "combat"),
-        (2, SiteTemplate.Signature, "data"),
-        (3, SiteTemplate.Signature, "relic"),
-    ];
+    /// <summary>The event that the rooms of a site with acceleration gates are cleared (<c>{ solarSystemId, site }</c>).</summary>
+    public const string RoomsClearedTopic = "site.rooms.cleared";
+
+    private const string RoomsSubscriber = "site.rooms";
 
     private sealed record SpawnDue(int SolarSystemId);
 
@@ -99,6 +93,12 @@ public sealed class CosmicSiteDirector
 
     public SiteTemplates Templates => _templates;
 
+    /// <summary>The pirates that hold a system's region (the keys of <c>NpcAuthority.PirateOfRegion</c>), or null.</summary>
+    public Func<int, string?>? PiratesOf { get; set; }
+
+    /// <summary>The dungeons that are the rooms of the sites with acceleration gates. Null: no such site is made.</summary>
+    public ISiteRooms? Rooms { get; set; }
+
     /// <summary>The upgrades of the sovereignty hubs, whose sites the director keeps besides a system's own. Null: no system has any.</summary>
     public SovUpgradeSource? Sovereignty { get; set; }
 
@@ -115,12 +115,20 @@ public sealed class CosmicSiteDirector
             objectives.Add(new ObjectiveDef(
                 $"wave{index + 1}", "counter", new { topic = "npc.killed", where = new { site = "$instance" }, scopeField = "solarSystemId" }, Target: template.Waves[index].Amount));
         }
+        if (template.Gated)
+        {
+            objectives.Add(new ObjectiveDef("rooms", "counter", new { topic = RoomsClearedTopic, where = new { site = "$instance" }, scopeField = "solarSystemId" }));
+        }
         if (template.ContainerCount > 0)
         {
             objectives.Add(new ObjectiveDef(
                 "containers", "counter", new { topic = ContainerClearedTopic, where = new { site = "$instance" }, scopeField = "solarSystemId" }, Target: template.ContainerCount));
         }
-        return new ContentDefinition(template.Kind, template.DefinitionId, objectives) { DurationMs = (long)Lifetime.TotalMilliseconds };
+        return new ContentDefinition(template.Kind, template.DefinitionId, objectives)
+        {
+            DurationMs = (long)Lifetime.TotalMilliseconds,
+            Order = template.Gated ? ObjectiveOrder.Parallel : ObjectiveOrder.Sequential,
+        };
     }
 
     /// <summary>Defines the sites in the content runtime, registers the job and subscribes to the end of a site. Call it before the foundations start.</summary>
@@ -132,6 +140,22 @@ public sealed class CosmicSiteDirector
         }
         _scheduler.Register(SpawnJob, async (job, _) =>
             await FillAsync(job.Connection, job.Transaction, job.Payload<SpawnDue>()!.SolarSystemId));
+        events.Subscribe(RoomsSubscriber, ["content.dungeon.completed", "content.dungeon.failed"], async (context, token) =>
+        {
+            if (context.Event.Json().TryGetProperty("data", out var dungeon) && dungeon.TryGetProperty("siteId", out var id) && id.TryGetInt64(out var site)
+                && dungeon.TryGetProperty("solarSystemId", out var system))
+            {
+                if (context.Event.Topic == "content.dungeon.completed")
+                {
+                    await events.PublishAsync(context.Connection, context.Transaction, RoomsClearedTopic, new { solarSystemId = system.GetInt32(), site },
+                        key: $"system:{system.GetInt32()}", cancellationToken: token);
+                }
+                else
+                {
+                    await content.AbandonAsync(context.Connection, context.Transaction, site, "the rooms of the site failed", token);
+                }
+            }
+        });
         events.Subscribe(RespawnSubscriber,
             ["content.anomaly.completed", "content.anomaly.expired", "content.signature.completed", "content.signature.expired"],
             async (context, _) =>
@@ -276,10 +300,17 @@ public sealed class CosmicSiteDirector
         }
         var active = await ActiveAsync(solarSystemId, cancellationToken);
         var codes = active.Select(site => site.Code).ToHashSet(StringComparer.Ordinal);
+        var running = active.Select(site => site.TemplateId).ToHashSet(StringComparer.Ordinal);
         IReadOnlyList<SiteAnchor>? anchors = null;
-        foreach (var (index, kind, family) in Slots)
+        var place = _systems.Get(solarSystemId)!;
+        var draw = new SiteDraw(_templates, place, band, PiratesOf?.Invoke(solarSystemId), Rooms is not null);
+        foreach (var slot in draw.Slots(_scheduler.Now))
         {
-            await FillSlotAsync(index, kind, family, _templates.For(kind, family, band));
+            if (slot.Window is { } once && await _content.FindAsync(connection, transaction, slot.Kind, once, cancellationToken) is not null)
+            {
+                continue;
+            }
+            await FillSlotAsync(slot.Index, slot.Kind, slot.Pool, slot.Candidates, slot.Window);
         }
         if (band != "nullsec" || Sovereignty is not { } sovereignty)
         {
@@ -314,7 +345,7 @@ public sealed class CosmicSiteDirector
         {
             // the key holds the day: a signature that is cleared comes back with the next day, in another system
             var uniqueKey = $"detector:{key}:{day}";
-            var candidates = _templates.For(SiteTemplate.Signature, family, band);
+            var candidates = _templates.Detected(family);
             if (candidates.Count == 0 || await _content.FindAsync(connection, transaction, SiteTemplate.Signature, uniqueKey, cancellationToken) is not null)
             {
                 continue;
@@ -325,16 +356,20 @@ public sealed class CosmicSiteDirector
                 anchors, codes, cancellationToken);
         }
 
-        async Task FillSlotAsync(int index, string kind, string family, IReadOnlyList<SiteTemplate> candidates)
+        async Task FillSlotAsync(int index, string kind, string family, IReadOnlyList<SiteTemplate> candidates, string? window = null)
         {
             if (candidates.Count == 0 || active.Any(site => site.Kind == kind && site.Slot == index))
             {
                 return;
             }
-            var uniqueKey = $"system:{solarSystemId}:slot:{index}";
+            // two slots of one kind do not hold the same site while there is another
+            var others = candidates.Where(candidate => !running.Contains(candidate.Id)).ToArray();
+            candidates = others.Length > 0 ? others : candidates;
+            var uniqueKey = window ?? $"system:{solarSystemId}:slot:{index}";
             var before = await _content.FindAsync(connection, transaction, kind, uniqueKey, cancellationToken) ?? 0;
             var seed = $"{kind}:{family}:{solarSystemId}:{index}:{before}";
             var template = candidates[(int)(SiteSeed.Hash(seed + ":template") % (uint)candidates.Count)];
+            running.Add(template.Id);
             anchors ??= await _anchors.OfAsync(solarSystemId, cancellationToken);
             await StartSiteAsync(connection, transaction, template, solarSystemId, index, uniqueKey, seed, anchors, codes, cancellationToken);
         }
@@ -393,6 +428,10 @@ public sealed class CosmicSiteDirector
         }
         var started = await _content.StartAsync(connection, transaction, template.DefinitionId, solarSystemId, Data(template, solarSystemId, index, code, position, anchor), uniqueKey,
             cancellationToken: cancellationToken);
+        if (started.Created && template.Gated && Rooms is { } rooms)
+        {
+            await rooms.StartAsync(connection, transaction, template.DungeonId, solarSystemId, position, started.Id, Lifetime, cancellationToken);
+        }
         if (started.Created && Containers is { } containerStore && ContainerType is { } typeOf)
         {
             await PlaceContainersAsync(connection, transaction, containerStore, typeOf, template, started.Id, solarSystemId,
@@ -423,6 +462,7 @@ public sealed class CosmicSiteDirector
         }
         var records = new List<SiteContainerRecord>();
         var index = 0;
+        var roomAnchors = template.Gated ? Rooms?.AnchorsOf(template.DungeonId, position) : null;
         foreach (var container in template.Containers)
         {
             // Some templates do not identify the container types. Do not invent objects for those rows.
@@ -441,10 +481,11 @@ public sealed class CosmicSiteDirector
                     continue;
                 }
                 var containerId = await newContainer(connection, transaction, type.TypeId, solarSystemId);
-                var offset = ContainerSpacingMeters * (index + 1);
+                var from = container.Room is { } room && roomAnchors is not null && roomAnchors.TryGetValue(room, out var anchor) ? anchor : position;
+                double[] offset = container.Offset ?? [ContainerSpacingMeters * (index + 1), 0, 0];
                 records.Add(new SiteContainerRecord(
                     containerId, siteId, solarSystemId, container.Role, container.Analyzer == "relic", type.TypeId, type.GroupId,
-                    [position[0] + offset, position[1], position[2]], ContainerRadiusMeters, template.Difficulty, 0, "secure", expires));
+                    [from[0] + offset[0], from[1] + offset[1], from[2] + offset[2]], ContainerRadiusMeters, template.Difficulty, 0, "secure", expires) { Template = template.Id });
             }
         }
         await store.InsertAsync(connection, transaction, records);

@@ -25,7 +25,11 @@ public sealed record LootTable(
     IReadOnlyList<LootSelector> Selectors, bool HasSelectors, IReadOnlyList<LootGuaranteedEntry>? GuaranteedEntries = null);
 
 /// <summary>An item an NPC leaves: what it is, how many (a stack of them) and whether it is a single unit item (a module or a ship: one each, not a stack).</summary>
-public sealed record LootDrop(int TypeId, string Name, long Quantity, bool Singleton);
+public sealed record LootDrop(int TypeId, string Name, long Quantity, bool Singleton)
+{
+    /// <summary>The runs of a blueprint copy (its efficiencies are 0), or null for anything else.</summary>
+    public int? BlueprintRuns { get; init; }
+}
 
 public sealed class NpcLoot
 {
@@ -120,7 +124,14 @@ public sealed class NpcLoot
     /// stack of charges and no salvage; then the module of an officer and the tag.
     /// </summary>
     /// <param name="tables">The authored tables by id, for an officer whose own is empty.</param>
-    public IReadOnlyList<LootDrop> Roll(LootTable? table, NpcDropper? npc, Func<double> random, Func<string, LootTable?>? tables = null)
+    /// <param name="place">Where it died: with it, the blueprint copies the NPC leaves (<see cref="NpcBlueprints"/>) are added.</param>
+    public IReadOnlyList<LootDrop> Roll(LootTable? table, NpcDropper? npc, Func<double> random, Func<string, LootTable?>? tables = null, NpcDeathPlace? place = null)
+    {
+        var drops = RollTables(table, npc, random, tables);
+        return npc is null || place is null ? drops : [.. drops, .. NpcBlueprints.Roll(npc, place, random, id => _typesById.GetValueOrDefault(id)?.Name)];
+    }
+
+    private IReadOnlyList<LootDrop> RollTables(LootTable? table, NpcDropper? npc, Func<double> random, Func<string, LootTable?>? tables)
     {
         if (npc is null || table is null || _pool.Length == 0)
         {

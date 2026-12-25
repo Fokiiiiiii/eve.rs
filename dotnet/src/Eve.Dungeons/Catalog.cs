@@ -15,7 +15,12 @@ public sealed record CatalogManifest(
 
 public sealed record DungeonFile(
     [property: JsonPropertyName("schema")] string Schema,
-    [property: JsonPropertyName("dungeons")] IReadOnlyList<Dungeon> Dungeons);
+    [property: JsonPropertyName("dungeons")] IReadOnlyList<Dungeon> Dungeons)
+{
+    /// <summary>The layout profiles of the file's own dungeons (the cosmic sites with rooms); the other files have theirs in the file of the manifest.</summary>
+    [JsonPropertyName("layoutProfiles")]
+    public IReadOnlyList<DungeonLayoutProfile> LayoutProfiles { get; init; } = [];
+}
 
 public sealed record Dungeon(
     [property: JsonPropertyName("dungeonID")] long DungeonID,

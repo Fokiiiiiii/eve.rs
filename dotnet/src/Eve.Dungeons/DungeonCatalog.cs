@@ -71,6 +71,7 @@ public sealed class DungeonCatalog
                     throw new InvalidDataException($"dungeon id {dungeon.DungeonID} is not positive or appears twice");
                 }
             }
+            catalog.ApplyLayoutProfiles(content.LayoutProfiles, file);
         }
 
         DungeonLayoutProfilesFile layoutProfiles = Read<DungeonLayoutProfilesFile>(open, manifest.LayoutProfilesFile);

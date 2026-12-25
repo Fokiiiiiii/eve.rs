@@ -8,6 +8,7 @@ public sealed record NpcSelection(string Kind, string Id, string Name, IReadOnly
 {
     public const string ProfileKind = "profile";
     public const string PoolKind = "pool";
+    public const string ExactKind = "exact";
 
     /// <summary>The ship types of what may be rolled.</summary>
     public IEnumerable<int> ShipTypes => Candidates.Select(profile => profile.ShipTypeId).Where(type => type > 0).Distinct();
@@ -44,6 +45,25 @@ public sealed class NpcSelector(NpcAuthority authority)
         var known = pool.Entries.Where(entry => authority.Profile(entry.ProfileId) is not null).ToList();
         var candidates = known.Select(entry => authority.Profile(entry.ProfileId)!).DistinctBy(profile => profile.Id).ToList();
         return new NpcSelection(NpcSelection.PoolKind, pool.Id, pool.Name.Length > 0 ? pool.Name : pool.Id, candidates, known);
+    }
+
+    /// <summary>
+    /// The NPCs of an authored wave, <c>=profile*count,profile*count</c>: each profile as often as it says, with no roll. Null when a profile is not one of the authority.
+    /// </summary>
+    public NpcSelection? SelectExact(string query)
+    {
+        var entries = new List<NpcPoolEntry>();
+        foreach (var part in query.TrimStart('=').Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var star = part.LastIndexOf('*');
+            if (star <= 0 || !int.TryParse(part.AsSpan(star + 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var count) || count <= 0
+                || authority.Profile(part[..star]) is null)
+            {
+                return null;
+            }
+            entries.Add(new NpcPoolEntry(part[..star], count));
+        }
+        return entries.Count == 0 ? null : new NpcSelection(NpcSelection.ExactKind, query, query, [.. entries.Select(entry => authority.Profile(entry.ProfileId)!)], entries);
     }
 
     /// <summary><c>resolveNpcSpawnPlan</c>'s choice of what a query names: the profile, the pool, or neither (with what was close).</summary>
@@ -114,6 +134,16 @@ public sealed class NpcSelector(NpcAuthority authority)
                 return new NpcPlan(selection, [], ProfileHullNotDamageable, []);
             }
             return new NpcPlan(selection, [.. Enumerable.Repeat(profile, amount)], null, []);
+        }
+
+        if (selection.Kind == NpcSelection.ExactKind)
+        {
+            if (selection.Candidates.Any(profile => !Allowed(profile) || !damageable(profile.ShipTypeId)))
+            {
+                return new NpcPlan(selection, [], ProfileHullNotDamageable, []);
+            }
+            // fewer than the whole wave: what is left of it when its scene is made again
+            return new NpcPlan(selection, [.. selection.Entries.SelectMany(entry => Enumerable.Repeat(authority.Profile(entry.ProfileId)!, (int)entry.Weight)).Take(amount)], null, []);
         }
 
         var eligible = selection.Entries

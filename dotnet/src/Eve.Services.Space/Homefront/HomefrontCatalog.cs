@@ -15,7 +15,7 @@ public sealed record HomefrontAttackerWaves(int Add, IReadOnlyList<long> AtMs);
 
 /// <summary>One Homefront operation (a dungeon): its family, its time, its hostiles, the objects of its objective and its reward tables.</summary>
 public sealed record HomefrontOperation(
-    long DungeonId, string Family, bool Universal, int EmpireFactionId, string RoomKey, long DurationMs, int MaxPilots, double Contribution, double PocketRadius,
+    long DungeonId, long DungeonNameId, string Family, bool Universal, int EmpireFactionId, string RoomKey, long DurationMs, int MaxPilots, double Contribution, double PocketRadius,
     IReadOnlyList<HomefrontRole> Roles, HomefrontAttackerWaves? AttackerWaves, IReadOnlyList<HomefrontObject> Objectives, IReadOnlyList<HomefrontObject> HackTargets,
     IReadOnlyList<HomefrontObject> Rocks, int RewardTable, int ExordiumRewardTable);
 

@@ -56,7 +56,7 @@ def main():
         attackers = spawns.get("objectiveAttackerSchedule")
         kind = "metaliminal_meteoroid" if family == "metaliminal_meteoroid" else "five" if hint["optimalPilots"] == 5 else "three"
         operations.append({
-            "dungeonId": key, "family": family, "universal": bool(hint.get("universal")), "empireFactionId": hint["empireFactionID"], "roomKey": hint["roomKey"],
+            "dungeonId": key, "dungeonNameId": dungeons[key]["name"], "family": family, "universal": bool(hint.get("universal")), "empireFactionId": hint["empireFactionID"], "roomKey": hint["roomKey"],
             "durationMs": hint["durationMs"], "maxPilots": hint["maxPilots"], "contribution": hint["contributionThreshold"], "pocketRadius": hint["pocketRadiusMeters"],
             "roles": roles, "attackerWaves": {"add": attackers["add"], "atMs": [second * 1000 for second in attackers["atSeconds"]]} if attackers else None,
             "objectives": objects(dungeons[key], hint["objectives"]), "hackTargets": objects(dungeons[key], hint["hackTargets"]),

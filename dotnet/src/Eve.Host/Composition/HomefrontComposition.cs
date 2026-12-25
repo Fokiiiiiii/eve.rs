@@ -13,8 +13,8 @@ namespace Eve.Host;
 /// <summary>The Homefront operations as the scanner lists them, and where a pilot warps to for one.</summary>
 internal sealed class HomefrontAnomalies(
     HomefrontDirector operations, HomefrontCatalog catalog, DungeonCatalog dungeons, IReadOnlyDictionary<long, double> gateRadii,
-    Func<int, long, long, double, double[], CancellationToken, Task> placeGate,
-    Func<CancellationToken, Task<IReadOnlyDictionary<long, long>>> dungeonNames) : GatedSiteAnomalies(placeGate, dungeonNames)
+    Func<int, long, long, double, double[], CancellationToken, Task> placeGate)
+    : GatedSiteAnomalies(placeGate, _ => Task.FromResult<IReadOnlyDictionary<long, long>>(catalog.Operations.ToDictionary(operation => operation.DungeonId, operation => operation.DungeonNameId)))
 {
     protected override async Task<List<Entrance>> EntrancesAsync(long system, long siteId, CancellationToken cancellationToken) =>
         [.. from site in await operations.ActiveAsync(system, cancellationToken)
@@ -64,7 +64,7 @@ internal sealed partial class CharacterServicesComposition
         await homefront.AttachAsync();
         if (space.NpcWrecks is { } wrecks)
             wrecks.CargoOf = homefront.CargoOfAsync;
-        homefrontAnomalies = new HomefrontAnomalies(homefront, catalog, dungeons, gateRadii, containers.PlaceAccelerationGateAsync, DungeonNameIdsAsync);
+        homefrontAnomalies = new HomefrontAnomalies(homefront, catalog, dungeons, gateRadii, containers.PlaceAccelerationGateAsync);
     }
 
     /// <summary>The rooms with gates that are in space: those of the running dungeons and those of the Homefront operations.</summary>

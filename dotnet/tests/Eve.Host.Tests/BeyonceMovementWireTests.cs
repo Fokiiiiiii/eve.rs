@@ -193,6 +193,11 @@ public partial class HostServerTests
             Assert.Equal(12345, WireInteger(row["dungeonNameID"]));
             Assert.Equal(instance, (await anomalies.ReadAsync(0, default)).Single()["instanceID"]!.GetValue<long>());
             Assert.Null(await anomalies.ResolveAsync(system + 1, instance, null, default));
+            var code = Assert.IsType<PyStr>(row["targetID"]).Value;
+            Assert.Matches("^[A-Z]{3}-[0-9]{3}$", code);
+            Assert.NotNull(await anomalies.ResolveAsync(system, 0, code.ToLowerInvariant(), default));
+            Assert.Null(await anomalies.ResolveAsync(system, 0, "ZZZ-999", default));
+            placed.Clear();
             var cache = new PersistenceDungeonReadModel((_, _) => Task.FromResult<IReadOnlyList<Eve.Sde.SdeRow>>([]),
                 content.ActiveByKindAsync, (_, _) => Task.FromResult(new System.Text.Json.Nodes.JsonObject()), () => rig.Now,
                 readFwSites: token => anomalies.ReadAsync(0, token));

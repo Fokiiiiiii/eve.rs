@@ -1,8 +1,7 @@
-using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.Dungeons;
 using Eve.Services.Space;
-using Eve.Services.Space.Gates;
+using Eve.Services.Space.Sites;
 
 namespace Eve.Host;
 
@@ -26,7 +25,7 @@ internal abstract class GatedSiteAnomalies(
             ["dungeonNameID"] = names.TryGetValue(entry.Dungeon.DungeonID, out var name) ? JsonValue.Create(name) : null,
             ["siteKind"] = "anomaly",
             ["lifecycleState"] = "active",
-            ["targetID"] = entry.TargetId.ToString(CultureInfo.InvariantCulture),
+            ["targetID"] = CodeOf(entry.InstanceId),
             ["difficulty"] = entry.Dungeon.Difficulty ?? 1,
             ["dungeonID"] = entry.Dungeon.DungeonID,
             ["archetypeID"] = entry.Dungeon.ArchetypeID,
@@ -37,19 +36,12 @@ internal abstract class GatedSiteAnomalies(
 
     public async Task<AnomalyWarpTarget?> ResolveAsync(int system, long siteId, string? targetCode, CancellationToken cancellationToken)
     {
-        long? scannedTarget = null;
-        if (targetCode is not null)
-        {
-            if (!long.TryParse(targetCode.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var target))
-                return null;
-            siteId = SpaceAccelerationGates.GateOf(target)?.InstanceId ?? target;
-            scannedTarget = target;
-        }
-        if (siteId <= 0)
+        // the client warps by the code its scanner shows, or by the id of the site
+        if (targetCode is null && siteId <= 0)
             return null;
-
-        var entries = await EntrancesAsync(system, siteId, cancellationToken);
-        var entry = entries.FirstOrDefault(candidate => scannedTarget is null || candidate.TargetId == scannedTarget);
+        var code = targetCode?.Trim();
+        var entries = await EntrancesAsync(system, code is null ? siteId : 0, cancellationToken);
+        var entry = entries.FirstOrDefault(candidate => code is null || string.Equals(CodeOf(candidate.InstanceId), code, StringComparison.OrdinalIgnoreCase));
         if (entry is null)
             return null;
 
@@ -61,6 +53,9 @@ internal abstract class GatedSiteAnomalies(
         }
         return new AnomalyWarpTarget(null, new WarpCoordinates(system, entry.Position[0], entry.Position[1], entry.Position[2]));
     }
+
+    /// <summary>The scanner's code of a site (<c>ABC-123</c>), the same for as long as the site is open.</summary>
+    internal static string CodeOf(long instanceId) => SiteSeed.Code($"gated:{instanceId}");
 
     /// <summary>The open sites of a system (0: of every system), or the one of <paramref name="siteId"/> when it is not 0.</summary>
     protected abstract Task<List<Entrance>> EntrancesAsync(long system, long siteId, CancellationToken cancellationToken);

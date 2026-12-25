@@ -1416,6 +1416,44 @@ public sealed class PublicGatewayTests
         await closed.CancelAsync();
     }
 
+    [Fact]
+    public async Task A_request_of_a_character_identifies_the_notice_stream_of_its_connection()
+    {
+        const long character = 1001;
+        var notices = new NoticeHub();
+        var authority = new GatewayAuthority((id, _) => Task.FromResult<long?>(id == character ? 1 : null), () => DateTimeOffset.UtcNow);
+        await using var server = await PublicGatewayServer.StartAsync(
+            IPAddress.Loopback, 0, new PublicGatewayRoutes(new Dictionary<string, GatewayHandler>(), notices, authority));
+        using var closed = new CancellationTokenSource();
+        using var http = new HttpClient(new SocketsHttpHandler());
+        // the client opens its notice stream before it has chosen a character, and says nothing on it
+        using var consume = Post("Notices/Consume", new OpenBody([], closed.Token));
+        using var response = await http.SendAsync(consume, HttpCompletionOption.ResponseHeadersRead);
+        using var stream = await response.Content.ReadAsStreamAsync();
+        Assert.False(notices.Publish("eve_public.test.Notice", [], character));
+
+        using var send = Post("Requests/Send", new ByteArrayContent(GatewayEnvelope.Frame(RequestFrame("eve_public.test.Request", character, []))));
+        using var answer = await http.SendAsync(send);
+
+        Assert.True(notices.Publish("eve_public.test.Notice", [], character));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.NotEmpty(await ReadFrameAsync(stream, deadline.Token));
+        await closed.CancelAsync();
+
+        HttpRequestMessage Post(string method, HttpContent body)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{server.Port}/eve_public.gateway.{method}")
+            {
+                Content = body,
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/grpc+proto");
+            request.Headers.TryAddWithoutValidation("authorization", "Bearer " + GatewayTokens.Issue(1, null, DateTimeOffset.UtcNow));
+            return request;
+        }
+    }
+
     [PgFact]
     public async Task Title_equip_grant_and_revoke_notifications_reach_the_authenticated_notice_stream()
     {

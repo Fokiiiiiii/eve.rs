@@ -235,7 +235,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
             reader.AdvanceTo(read.Buffer.End);
             foreach (var frame in GatewayEnvelope.TakeFrames(pending))
             {
-                var response = await Answer(frame, routes, identity, cdnHost, context.RequestAborted);
+                var response = await Answer(frame, routes, identity, cdnHost, context.Connection.Id, context.RequestAborted);
                 await context.Response.BodyWriter.WriteAsync(GatewayEnvelope.Frame(response), context.RequestAborted);
             }
             if (read.IsCompleted)
@@ -313,7 +313,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         await StartGrpc(context);
         // The client waits for these headers before consuming notices, so flush the open stream immediately.
         await context.Response.BodyWriter.FlushAsync(context.RequestAborted);
-        var subscriber = routes.Notices.Subscribe(verified.AccountId);
+        var subscriber = routes.Notices.Subscribe(verified.AccountId, context.Connection.Id);
         var identifying = IdentifyAsync(context, subscriber, routes.Authority, verified);
         try
         {
@@ -367,7 +367,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         }
     }
 
-    private static async Task<byte[]> Answer(byte[] frame, PublicGatewayRoutes routes, GatewayTokenIdentity? identity, string? cdnHost, CancellationToken cancellationToken)
+    private static async Task<byte[]> Answer(byte[] frame, PublicGatewayRoutes routes, GatewayTokenIdentity? identity, string? cdnHost, string connection, CancellationToken cancellationToken)
     {
         GatewayRequest request;
         try
@@ -380,7 +380,10 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
             throw;
         }
         GatewayAnswer answer;
-        if (await routes.Authority.RefusalAsync(identity, request.CharacterId, cancellationToken) is { } refusal)
+        var refusal = await routes.Authority.RefusalAsync(identity, request.CharacterId, cancellationToken);
+        if (refusal is null && request.CharacterId is { } character)
+            routes.Notices.IdentifyConnection(connection, identity!.Value.AccountId, character);
+        if (refusal is not null)
         {
             answer = refusal;
         }

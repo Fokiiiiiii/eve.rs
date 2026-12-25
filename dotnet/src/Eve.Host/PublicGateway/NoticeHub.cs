@@ -6,9 +6,12 @@ namespace Eve.Host.PublicGateway;
 /// An open Notices.Consume stream: the account its bearer token names, and the active character it identified (null until a request
 /// names one the account owns). Its frames are the notices routed to it, already in the gRPC framing's message form.
 /// </summary>
-internal sealed class NoticeSubscriber(long? account, NoticeHub hub)
+internal sealed class NoticeSubscriber(long? account, NoticeHub hub, string? connection = null)
 {
     public long? Account { get; } = account;
+
+    /// <summary>The HTTP/2 connection the stream is on.</summary>
+    public string? Connection { get; } = connection;
 
     public long? Character
     {
@@ -43,9 +46,9 @@ internal sealed class NoticeHub
     private readonly Dictionary<(string Key, int Index), DeliveryState> _deliveries = [];
     private readonly Dictionary<byte[], Receipt> _receipts = [];
 
-    public NoticeSubscriber Subscribe(long? account)
+    public NoticeSubscriber Subscribe(long? account, string? connection = null)
     {
-        var subscriber = new NoticeSubscriber(account, this);
+        var subscriber = new NoticeSubscriber(account, this, connection);
         lock (_gate)
             _subscribers.Add(subscriber, null);
         return subscriber;
@@ -73,6 +76,19 @@ internal sealed class NoticeHub
                     ? [.. _subscribers.Where(pair => pair.Value == id).Select(pair => pair.Key)]
                     : [subscriber];
             }
+        }
+    }
+
+    /// <summary>
+    /// Identifies the streams of an account on a connection by a request that came on it: a client opens its notice stream before it has chosen a
+    /// character, and names the character in its requests only.
+    /// </summary>
+    public void IdentifyConnection(string connection, long? account, long character)
+    {
+        lock (_gate)
+        {
+            foreach (var subscriber in _subscribers.Keys.Where(subscriber => subscriber.Connection == connection && subscriber.Account == account).ToArray())
+                Identify(subscriber, character);
         }
     }
 

@@ -80,6 +80,7 @@ public sealed partial class SpaceContainers
             return;
         }
         var running = new HashSet<long>();
+        var beaconSystems = new HashSet<int>();
         foreach (var pocket in active)
         {
             running.Add(PocketDeployableId(pocket.InstanceId));
@@ -88,8 +89,12 @@ public sealed partial class SpaceContainers
             {
                 await PlaceLayoutAsync(pocket, layout, running, true, cancellationToken);
             }
+            if (await PlaceSiteBeaconAsync(pocket, running, cancellationToken))
+            {
+                beaconSystems.Add(pocket.SolarSystemId);
+            }
         }
-        foreach (var kind in new[] { DeadspacePocketKind, AccelerationGateKind })
+        foreach (var kind in new[] { DeadspacePocketKind, AccelerationGateKind, SiteBeaconKind })
         {
             foreach (var record in await _deployed.ByKindAsync(kind, cancellationToken))
             {
@@ -98,8 +103,16 @@ public sealed partial class SpaceContainers
                     await _sim.RemoveDeployedAsync(record.DeployableId, cancellationToken);
                     _placed.TryRemove(record.DeployableId, out _);
                     await _deployed.RemoveAsync(record.DeployableId, cancellationToken);
+                    if (_siteBeacons.TryRemove(record.DeployableId, out _) || kind == SiteBeaconKind)
+                    {
+                        beaconSystems.Add(record.SolarSystemId);
+                    }
                 }
             }
+        }
+        if (beaconSystems.Count > 0 && SiteBeaconsChangedAsync is { } changed)
+        {
+            await changed([.. beaconSystems], cancellationToken);
         }
     }
 

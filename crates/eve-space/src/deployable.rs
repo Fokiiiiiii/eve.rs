@@ -58,6 +58,8 @@ pub enum Role {
     CynoField,
     /// A hackable container belonging to a persisted cosmic site.
     SiteContainer,
+    /// The beacon of a site every pilot of the system may warp to (an incursion's sites): the client finds the site by this ball, wherever its ship is.
+    SiteBeacon,
     /// A scanner probe the host launched (protocol 45): a ball in space that does nothing; the host recalls it or its time is up.
     ScanProbe,
     /// A mobile warp disruptor the host keeps a record of (protocol 48): a warp-disruption source of `range` metres while it is anchored (`active`). The host
@@ -185,10 +187,15 @@ pub(crate) fn distance(a: Vec3, b: Vec3) -> f64 {
 /// The SDE groups the Host uses when restoring a site container over DeployedPlacement.
 pub(crate) fn site_container_category(group: i32) -> Option<i32> {
     match group {
-        306 | 1207 => Some(11), // Spawn and Scatter Container: Entity.
-        314 => Some(17),        // Miscellaneous.
+        306 | 952 | 1207 => Some(11), // Spawn, Mission and Scatter Container: Entity.
+        314 => Some(17),              // Miscellaneous.
         _ => None,
     }
+}
+
+/// The SDE groups of a site's beacon over DeployedPlacement: Beacon, and Cloud for a site whose beacon is an invisible cloud. Both are category 2.
+fn is_site_beacon_group(group: i32) -> bool {
+    matches!(group, 310 | 227)
 }
 
 /// What the client is told when a deployable is released: its ball (`AddBalls2` with its slim item) at one stamp.
@@ -197,7 +204,7 @@ fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, ev
         Role::WarpSource { .. } => (Kind::WarpDisruptionProbe, LegacyMode::Stop),
         Role::Bomb { .. } => (Kind::Missile, LegacyMode::Stop),
         Role::Beacon | Role::SiteContainer => (Kind::Container, LegacyMode::Stop),
-        Role::CynoField => (Kind::Other, LegacyMode::Stop),
+        Role::CynoField | Role::SiteBeacon => (Kind::Other, LegacyMode::Stop),
         Role::ScanProbe => (Kind::Other, LegacyMode::Stop),
         Role::MobileWarpSource { .. } => (Kind::WarpDisruptionProbe, LegacyMode::Stop),
         Role::CynoInhibitor { .. }
@@ -273,7 +280,7 @@ pub(crate) fn slim_value(value: &SlimValue) -> Value {
 /// The category of a deployable's ball (EVE.js: a mobile deployable is category 22, a beacon and a field keep their own).
 fn category_of(deployable: &Deployable) -> i32 {
     match &deployable.role {
-        Role::Beacon => BEACON_CATEGORY,
+        Role::Beacon | Role::SiteBeacon => BEACON_CATEGORY,
         Role::CynoField => CYNO_FIELD_CATEGORY,
         Role::SiteContainer => {
             site_container_category(deployable.spec.group_id).expect("site container group")
@@ -299,12 +306,12 @@ fn slim_entries(deployable: &Deployable, category: i32) -> Vec<(&'static str, Va
         ("groupID", int(i64::from(deployable.spec.group_id))),
         ("categoryID", int(i64::from(category))),
     ];
-    if deployable.role != Role::SiteContainer {
+    if !matches!(deployable.role, Role::SiteContainer | Role::SiteBeacon) {
         entries.extend([
             ("sourceShipID", id(deployable.ship_id)),
             ("launchModules", list([id(deployable.module_id)])),
         ]);
-    } else {
+    } else if deployable.role == Role::SiteContainer {
         // Site loot is public once unlocked. In particular, the client checks lootRights
         // on scatter containers before it will send Add or MultiAdd at full safety.
         entries.push(("lootRights", list([id(0), id(0), Value::None, Value::Bool(true)])));
@@ -549,6 +556,10 @@ impl Scene {
         if matches!(deployable.role, Role::DeadspacePocket | Role::JumpBridge { .. }) {
             return false;
         }
+        // the client lists a system's sites from the beacons it holds, so it holds them from anywhere in the system
+        if deployable.role == Role::SiteBeacon {
+            return true;
+        }
         can_see(presence, Presence { position: deployable.position, warping: false })
             || (deployable.role == Role::AccelerationGate
                 && self.pilots.get(&observer).is_some_and(|pilot| {
@@ -560,7 +571,7 @@ impl Scene {
 
     /// Puts a made deployable into the scene: it is kept, and those who can see its place are told of it.
     fn insert_deployable(&mut self, mut deployable: Deployable, at: i64) -> Vec<Out> {
-        let watchers = if deployable.role == Role::AccelerationGate {
+        let watchers = if matches!(deployable.role, Role::AccelerationGate | Role::SiteBeacon) {
             self.view_sessions()
                 .into_iter()
                 .filter(|&observer| {
@@ -1075,6 +1086,8 @@ impl Scene {
             },
             role: if site_container_category(placement.group_id).is_some() {
                 Role::SiteContainer
+            } else if is_site_beacon_group(placement.group_id) {
+                Role::SiteBeacon
             } else {
                 Role::CynoField
             },
@@ -1141,7 +1154,7 @@ impl Scene {
     /// The host takes a restored site container, cynosural field or mobile warp disruptor out of space: it is removed and those who see it
     /// are told it is gone. Anything else, or a deployable not in space, is left alone.
     pub(crate) fn remove_field(&mut self, deployable_id: i64, at: i64) -> Vec<Out> {
-        if !matches!(self.deployables.get(&deployable_id), Some(d) if matches!(d.role, Role::SiteContainer | Role::CynoField | Role::MobileWarpSource { .. } | Role::CynoInhibitor { .. } | Role::CynoBeacon { .. }))
+        if !matches!(self.deployables.get(&deployable_id), Some(d) if matches!(d.role, Role::SiteContainer | Role::SiteBeacon | Role::CynoField | Role::MobileWarpSource { .. } | Role::CynoInhibitor { .. } | Role::CynoBeacon { .. }))
         {
             return Vec::new();
         }

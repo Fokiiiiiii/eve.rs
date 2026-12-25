@@ -70,6 +70,30 @@ public static class IncursionRules
 
     public static long MothershipDungeonId(IncursionBand band) => band == IncursionBand.LowSec ? 5201 : 5158;
 
+    /// <summary>
+    /// The name of an incursion's site and that name's message in the client's localization (<c>dungeonNameID</c>, which the client names the site by), or null
+    /// for a dungeon that is not one.
+    /// </summary>
+    public static (string Name, long NameId)? SiteName(long dungeonId) => dungeonId switch
+    {
+        5114 => ("True Power Provisional Headquarters", 114111),
+        5158 => ("The Kundalini Manifest", 114113),
+        5164 => ("Override Transfer Array", 114107),
+        5165 => ("Nation Mining Colony", 114105),
+        5166 => ("Nation Commander Outpost", 114106),
+        5167 => ("Overwhelmed Civilian Facility", 114108),
+        5168 => ("Nation Commander Stronghold", 114110),
+        5171 => ("Nation Rebirth Facility", 114112),
+        5172 => ("Nation Consolidation Network", 114109),
+        5175 => ("True Creations Research Center", 114133),
+        5188 => ("Forward Reconnaissance Outpost", 114115),
+        5190 => ("Propaganda Cluster", 114116),
+        5191 => ("Nation Industrial Proxy", 114114),
+        5193 => ("Distress Beacon", 114117),
+        5201 => ("Uroborus", 114128),
+        _ => null,
+    };
+
     /// <summary>The mothership of a final encounter: the last wave of its dungeon is she alone (<c>dungeons-incursions.json</c>).</summary>
     public static string? MothershipProfile(long dungeonId) => dungeonId switch
     {

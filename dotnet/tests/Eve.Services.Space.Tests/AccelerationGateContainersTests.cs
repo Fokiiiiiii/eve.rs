@@ -130,6 +130,44 @@ public class AccelerationGateContainersTests
     }
 
     [PgFact]
+    public async Task A_running_incursion_site_has_a_beacon_with_the_fields_the_client_lists_it_by()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var changed = new List<int>();
+        rig.Containers.SiteBeaconsChangedAsync = (systems, _) => { changed.AddRange(systems); return Task.CompletedTask; };
+        var pocket = new DungeonPocket(Instance, System, Origin, null, 61, 0, 5164, 10645);
+        var id = SpaceContainers.SiteBeaconDeployableId(Instance);
+
+        await rig.Containers.ReconcileDeadspacePocketsAsync([pocket]);
+        var beacon = Assert.Single(rig.Sim.Heard.OfType<SimDeployed>());
+        Assert.Equal((id, 10645, 310, 500019L, "Override Transfer Array"), (beacon.DeployableId, beacon.TypeId, beacon.GroupId, beacon.OwnerId, beacon.Name));
+        Assert.Equal(Origin, beacon.Position.ToArray());
+        Assert.Equal(System, Assert.Single(changed));
+        var fields = rig.Sim.Heard.OfType<SimSetSlimField>().Where(field => field.ItemId == id).ToDictionary(field => field.FieldName, field => field.Value);
+        Assert.Equal(new SimSlimInt(5164), fields["dungeonID"]);
+        Assert.Equal(new SimSlimInt(114107), fields["dungeonNameID"]);
+        Assert.Equal(new SimSlimInt(61), fields["archetypeID"]);
+
+        // a pilot who comes into the system has it given again, and the job says nothing new
+        rig.Sim.Heard.Clear();
+        await rig.Containers.ReconcileDeadspacePocketsAsync([pocket]);
+        Assert.Empty(rig.Sim.Heard.OfType<SimDeployed>());
+        await rig.Containers.RestoreDeployedAsync(System);
+        Assert.Single(rig.Sim.Heard.OfType<SimDeployed>());
+        Assert.Single(changed);
+
+        await rig.Containers.ReconcileDeadspacePocketsAsync([]);
+        Assert.Contains(rig.Sim.Heard, m => m is SimRemoveDeployed removed && removed.DeployableId == id);
+        Assert.Null(await rig.Deployed.GetAsync(id));
+        Assert.Equal([System, System], changed);
+
+        // a mission's pocket has none
+        rig.Sim.Heard.Clear();
+        await rig.Containers.ReconcileDeadspacePocketsAsync([pocket with { DungeonId = 283, ArchetypeId = null }]);
+        Assert.Empty(rig.Sim.Heard.OfType<SimDeployed>());
+    }
+
+    [PgFact]
     public async Task The_periodic_reconcile_gives_a_running_site_once_per_link_and_again_after_the_link_is_lost()
     {
         await using var rig = await Rig.CreateAsync();

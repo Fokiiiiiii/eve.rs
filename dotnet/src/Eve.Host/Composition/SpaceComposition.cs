@@ -733,6 +733,7 @@ internal sealed partial class CharacterServicesComposition
                 message => Console.Error.WriteLine($"eve-host: {message}"));
             characterEntryHooks.Add(incursionNotices);
             incursions.NotifyChangedAsync = incursionNotices.OnChangedAsync;
+            spaceContainers.SiteBeaconsChangedAsync = (systems, token) => incursionNotices.OnChangedAsync(systems, null, token);
             spaceSessions.ReadIncursionBountyMultiplierAsync = incursions.BountyMultiplierAsync;
             spaceSessions.NpcDeathSettlingAsync = incursions.OnNpcDeathAsync;
             if (cosmicSites is { } sitesOfWaves)

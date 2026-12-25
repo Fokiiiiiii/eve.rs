@@ -120,6 +120,12 @@ public sealed partial class SpaceContainers
                     await _sim.PlaceDeadspacePocketAsync(new SimPlaceDeadspacePocket(record.DeployableId, record.SolarSystemId, record.Name, record.Position, record.Radius));
                     continue;
                 }
+                if (record.Kind == SiteBeaconKind)
+                {
+                    // always given, for the reason of the gate above; one this host has not read yet is given by the reconciling job
+                    await GiveSiteBeaconAsync(record, CancellationToken.None);
+                    continue;
+                }
                 if (record.Kind is ControlTowerKind or StarbaseModuleKind)
                 {
                     // POS structures share the persistent ball and state presentation; their association remains in the deployed row.

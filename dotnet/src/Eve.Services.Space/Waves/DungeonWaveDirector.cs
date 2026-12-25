@@ -58,7 +58,8 @@ public sealed record DungeonPocket(
     Eve.Dungeons.DungeonLayout? Layout = null,
     long? ArchetypeId = null,
     long OwnerId = 0,
-    long DungeonId = 0);
+    long DungeonId = 0,
+    long? EntryObjectTypeId = null);
 
 /// <summary>
 /// Runs the NPC waves of a dungeon in order, on the shared content runtime (<c>Eve.Content</c>): one definition per dungeon, one sequential objective per wave whose target is the
@@ -249,7 +250,7 @@ public sealed class DungeonWaveDirector
                 var dungeon = _catalog.GetDungeon(data.DungeonID) is DungeonFound found ? found.Dungeon : null;
                 var layout = dungeon is null ? null : Eve.Dungeons.DungeonRoomLayout.Build(dungeon, data.Origin, GateRadii);
                 pockets.Add(new DungeonPocket(instance.Id, data.SolarSystemId, data.Origin, layout, dungeon?.ArchetypeID,
-                    instance.Owner, data.DungeonID));
+                    instance.Owner, data.DungeonID, dungeon?.EntryObjectTypeID));
             }
         }
         return pockets;

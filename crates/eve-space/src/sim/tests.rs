@@ -1171,7 +1171,7 @@ fn cargo_measure_reaches_only_local_site_containers_and_stops_after_ball_removal
         )
         .unwrap()
     };
-    for (index, group_id) in [306, 1207, 314].into_iter().enumerate() {
+    for (index, group_id) in [306, 1207, 314, 952].into_iter().enumerate() {
         let id = container.deployable_id + index as i64;
         let placement = crate::link::DeployedPlacement { deployable_id: id, group_id, ..container.clone() };
         let added = sim.handle(Message::Deployed(Box::new(placement)), NOON).unwrap();
@@ -1203,6 +1203,52 @@ fn cargo_measure_reaches_only_local_site_containers_and_stops_after_ball_removal
     assert!(matches!(measure(&mut sim, remote_id).as_slice(), [Message::Measured { distance: None, .. }]));
     sim.handle(Message::Deployed(Box::new(field)), NOON).unwrap();
     assert!(matches!(measure(&mut sim, id).as_slice(), [Message::Measured { distance: None, .. }]));
+}
+
+#[test]
+fn a_site_beacon_is_held_by_a_pilot_anywhere_in_the_system_until_the_host_takes_it_out() {
+    let mut sim = undocked();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    let ship = sim.scenes[&SceneKey::solar_system(SYSTEM)].pilots[&SESSION].ship.position;
+    let beacon = crate::link::DeployedPlacement {
+        solar_system_id: SYSTEM,
+        deployable_id: 7_000_000_000_000_001,
+        name: "Override Transfer Array".to_string(),
+        type_id: 10_645,
+        group_id: 310,
+        position: [ship.x + 4.0e12, ship.y, ship.z],
+        radius: 1.0,
+        owner_id: 500_019,
+        corporation_id: 0,
+        alliance_id: 0,
+        ship_id: 0,
+        lifetime_ms: 600_000.0,
+    };
+    let id = beacon.deployable_id;
+    let added = sim.handle(Message::Deployed(Box::new(beacon)), NOON).unwrap();
+    let slims: Vec<_> = added
+        .iter()
+        .flat_map(destiny_actions)
+        .filter_map(|(name, args)| match (name.as_str(), args.as_slice()) {
+            ("AddBalls2", [Value::Tuple(chunk)]) => match chunk.as_slice() {
+                [_, Value::List(slims)] => Some(slims.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let [slim] = slims.as_slice() else { panic!("expected one beacon: {slims:?}") };
+    assert_eq!(object_field(slim, "groupID").and_then(wire_integer), Some(310));
+    assert_eq!(object_field(slim, "categoryID").and_then(wire_integer), Some(2));
+    assert_eq!(object_field(slim, "ownerID").and_then(wire_integer), Some(500_019));
+
+    let removed =
+        |out: &[Message]| out.iter().flat_map(destiny_actions).any(|(name, _)| name == "RemoveBalls");
+    let polled = sim.poll(NOON + 2 * crate::scene::TICKS_PER_SECOND);
+    assert!(!removed(&polled), "a poll keeps the far beacon in the pilot's view");
+    let gone = sim.handle(Message::RemoveDeployed { deployable_id: id }, NOON).unwrap();
+    assert!(removed(&gone));
 }
 
 #[test]

@@ -57,8 +57,8 @@ public sealed class NpcWrecks
         var drops = loot.Roll(_tableOf(lootTableId), profile is null ? null : loot.DropperOf(profile, hull), _random, _tableOf);
         var contents = drops.Select(d => new WreckContent(d.TypeId, d.Quantity, d.Singleton)).ToArray();
         return context is null
-            ? await _ships.LeaveWreckAsync(wreckTypeId, ownerId, solarSystemId, contents, cancellationToken, warFactionId, pose)
+            ? await _ships.LeaveWreckAsync(wreckTypeId, ownerId, solarSystemId, contents, cancellationToken, warFactionId, pose, profile?.ShipTypeId ?? 0)
             : await _ships.LeaveWreckInTransactionAsync(context.Connection, context.Transaction, wreckTypeId, ownerId, solarSystemId,
-                contents, cancellationToken, warFactionId, pose);
+                contents, cancellationToken, warFactionId, pose, profile?.ShipTypeId ?? 0);
     }
 }

@@ -19,21 +19,21 @@ public sealed partial class CharacterShips
     /// </summary>
     public async Task<MadeWreck> LeaveWreckAsync(
         int wreckTypeId, long ownerId, int solarSystemId, IReadOnlyList<WreckContent> contents,
-        CancellationToken cancellationToken = default, int warFactionId = 0, SpaceItem? pose = null)
+        CancellationToken cancellationToken = default, int warFactionId = 0, SpaceItem? pose = null, int destroyedTypeId = 0)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var wreck = await LeaveWreckInTransactionAsync(connection, transaction, wreckTypeId, ownerId, solarSystemId, contents, cancellationToken, warFactionId, pose);
+        var wreck = await LeaveWreckInTransactionAsync(connection, transaction, wreckTypeId, ownerId, solarSystemId, contents, cancellationToken, warFactionId, pose, destroyedTypeId);
         await transaction.CommitAsync(cancellationToken);
         return wreck;
     }
 
     public async Task<MadeWreck> LeaveWreckInTransactionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         int wreckTypeId, long ownerId, int solarSystemId, IReadOnlyList<WreckContent> contents,
-        CancellationToken cancellationToken, int warFactionId, SpaceItem? pose = null)
+        CancellationToken cancellationToken, int warFactionId, SpaceItem? pose = null, int destroyedTypeId = 0)
     {
         var id = await items.CreateAsync(connection, transaction, new NewItem(wreckTypeId, ownerId, solarSystemId, InSpaceFlag, 1, true), cancellationToken);
-        var salvageRewards = await RollWreckSalvageAsync(wreckTypeId, warFactionId, cancellationToken);
+        var salvageRewards = await RollWreckSalvageAsync(wreckTypeId, destroyedTypeId, warFactionId, cancellationToken);
         await _wreckSalvage.SaveAsync(connection, transaction, id, salvageRewards, cancellationToken);
         if (pose is not null)
             await _wreckSpaceItems.SaveAsync(connection, transaction, pose with { ItemId = id, SolarSystemId = solarSystemId }, cancellationToken);

@@ -912,9 +912,10 @@ public class SpaceContainerTests
     [InlineData("Amarr Frigate Wreck", 0.0, 0L, true)]
     [InlineData("Amarr Frigate Wreck", 0.99, 1L, false)]
     [InlineData("Amarr Battleship Wreck", 0.99, 9L, false)]
-    [InlineData("Caldari Battlecruiser Wreck", 0.10, 1L, false)]
-    [InlineData("Caldari Destroyer Wreck", 0.18, 1L, false)]
-    [InlineData("Caldari Destroyer Wreck", 0.99, 4L, false)]
+    [InlineData("Caldari Battlecruiser Wreck", 0.15, 1L, false)]
+    [InlineData("Caldari Battlecruiser Wreck", 0.99, 4L, false)]
+    [InlineData("Caldari Destroyer Wreck", 0.18, 0L, false)]
+    [InlineData("Caldari Destroyer Wreck", 0.99, 1L, false)]
     public async Task Salvage_cycles_retry_failed_access_and_preserve_loot_and_rights(
         string wreckName, double rewardRoll, long expectedQuantity, bool abandoned)
     {
@@ -1005,7 +1006,7 @@ public class SpaceContainerTests
             var product = Assert.Single(products);
             Assert.Equal(expectedQuantity, product.Quantity);
             if (rewardRoll == 0.99)
-                Assert.Equal("Malfunctioning Shield Emitter", rig.Statics.Type(product.TypeId)!.Name);
+                Assert.Equal(wreckName.StartsWith("Amarr", StringComparison.Ordinal) ? "Armor Plates" : "Ward Console", rig.Statics.Type(product.TypeId)!.Name);
         }
         else
         {

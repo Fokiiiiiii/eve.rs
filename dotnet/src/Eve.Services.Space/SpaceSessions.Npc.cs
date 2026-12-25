@@ -698,7 +698,7 @@ public sealed partial class SpaceSessions
             var made = lootTableId is not null
                 ? await wrecks.LeaveAsync(kind.TypeId, lootTableId, ownerId, solarSystemId, token, factionId, context, pose, profile, profile is null ? null : _statics.Type(profile.ShipTypeId))
                 : await _ships.LeaveWreckInTransactionAsync(context!.Connection, context.Transaction, kind.TypeId,
-                    ownerId, solarSystemId, [new WreckContent(TriglavianSurveyDatabaseTypeId, 1, false)], token, factionId, pose);
+                    ownerId, solarSystemId, [new WreckContent(TriglavianSurveyDatabaseTypeId, 1, false)], token, factionId, pose, profile?.ShipTypeId ?? 0);
             var placement = new SimPlaceWreck(SimSceneKey.SolarSystem(pose.SolarSystemId), made.Wreck.Id, pose.GroupId, kind,
                 destroyed.Position, destroyed.Direction, pose.Radius, pose.LauncherId, credit, made.Contents.Count == 0, lootFleetId);
             Task Place(CancellationToken ct) => PlacePersistedWreckAsync?.Invoke(placement, ct) ?? _sim.QueueOneWayAsync(placement, ct);

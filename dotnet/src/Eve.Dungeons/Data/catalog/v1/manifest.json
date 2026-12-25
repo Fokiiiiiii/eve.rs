@@ -7,7 +7,8 @@
   "dungeons-sites.json",
   "dungeons-missions.json",
   "dungeons-warfare.json",
-  "dungeons-incursions.json"
+  "dungeons-incursions.json",
+  "dungeons-events.json"
  ],
  "missionFile": "missions.json",
  "layoutProfilesFile": "layout-profiles.json",
@@ -21,8 +22,8 @@
   "layoutProfiles": 81,
   "killMissionBindings": 1661,
   "missionDungeonIDs": 1460,
-  "missionDungeonIDsWithTemplate": 1453,
-  "missionDungeonIDsWithoutTemplate": 7,
+  "missionDungeonIDsWithTemplate": 1457,
+  "missionDungeonIDsWithoutTemplate": 3,
   "goldenSecurityMissions": 13,
   "missionDefects": 2,
   "missionsWithoutDungeon": 1,

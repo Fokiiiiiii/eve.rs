@@ -129,17 +129,19 @@ public sealed class DungeonWaveTests
         Assert.DoesNotContain(await rig.Sites.ActiveAsync(SystemId), running => running.InstanceId == site.InstanceId);
     }
 
-    [PgFact]
-    public async Task A_mission_with_rooms_holds_each_wave_in_its_room_and_lasts_as_long_as_its_mission()
+    [PgTheory]
+    [InlineData(213, 2)]     // "The Guristas Spies", level 1: the ships of its second room wait behind the gate
+    [InlineData(14097, 4)]   // "Golgothan Fields", a site of the epic arc "Visions of Greatness"
+    [InlineData(10346, 2)]   // a Homefront operation: the client's entry room and operation room
+    public async Task A_mission_with_rooms_holds_each_wave_in_its_room_and_lasts_as_long_as_its_mission(long dungeonId, int rooms)
     {
         var catalog = DungeonCatalog.LoadEmbedded();
         await using var rig = await WaveRig.CreateAsync(catalog: catalog);
-        // "The Guristas Spies", level 1: the ships of its second room wait behind the gate
-        var dungeon = Assert.IsType<DungeonFound>(catalog.GetDungeon(213)).Dungeon;
-        Assert.Equal(2, dungeon.Rooms.Count);
+        var dungeon = Assert.IsType<DungeonFound>(catalog.GetDungeon(dungeonId)).Dungeon;
+        Assert.Equal(rooms, dungeon.Rooms.Count);
         Assert.Equal(dungeon.EntryRoomKey, Assert.Single(dungeon.Rooms, room => room.Entry).Key);
 
-        var start = await rig.Director.StartAsync(Pilot, SystemId, Origin, 213, missionKey: "1:1", lifetime: TimeSpan.FromDays(7));
+        var start = await rig.Director.StartAsync(Pilot, SystemId, Origin, dungeonId, missionKey: "1:1", lifetime: TimeSpan.FromDays(7));
         Assert.True(start.Started, start.Refusal);
         rig.Advance(TimeSpan.FromHours(3));
         await rig.RunDueAndDeliverAsync();
@@ -708,7 +710,7 @@ public sealed class DungeonWaveTests
 
         private DungeonWaveDirector NewDirector() =>
             new(Source, Content, Scheduler, Bus, _catalog, Rules.Value, new NpcSelector(NpcAuthority.Load()), Spawner, _schemas[3],
-                clock: () => DateTimeOffset.FromUnixTimeMilliseconds(_now)) { GateRadii = new Dictionary<long, double> { [17831] = 12_706, [12273] = 12_706, [24706] = 12_706, [23828] = 14_000, [35776] = 14_000 } };
+                clock: () => DateTimeOffset.FromUnixTimeMilliseconds(_now)) { GateRadii = new Dictionary<long, double> { [17831] = 12_706, [12273] = 12_706, [24706] = 12_706, [23828] = 14_000, [35776] = 14_000, [93650] = 12_706 } };
 
         /// <summary>A system whose only sites are those of one template with rooms.</summary>
         public CosmicSiteDirector NewSites(SiteTemplate template) => new(Source, Content, Scheduler, new SiteTemplates([template]), new StarAnchor(),

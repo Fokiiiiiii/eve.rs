@@ -16,8 +16,8 @@ public sealed class DungeonCatalogTests
     {
         var manifest = Catalog.Manifest;
         Assert.Equal(3405148, manifest.SdeBuild);
-        Assert.Equal(4653 + 56 + 16, Catalog.Dungeons.Count());   // and the cosmic sites with rooms, and the factional warfare complexes the authority lacks
-        Assert.Equal(manifest.Counts["dungeonTemplates"] + 56 + 16, Catalog.Dungeons.Count());
+        Assert.Equal(4653 + 56 + 16 + 4, Catalog.Dungeons.Count());   // and the cosmic sites with rooms, and the factional warfare complexes the authority lacks, and the sites of "Visions of Greatness"
+        Assert.Equal(manifest.Counts["dungeonTemplates"] + 56 + 16 + 4, Catalog.Dungeons.Count());
         Assert.Equal(manifest.Counts["killMissionBindings"], Catalog.MissionBindings.Count());
         Assert.Equal(manifest.Counts["missionDungeonIDs"], Catalog.OfficialMissionDungeonIDs.Count());
         Assert.Equal(13, Catalog.GoldenSecurityMissions.Count());
@@ -26,7 +26,7 @@ public sealed class DungeonCatalogTests
     }
 
     [Fact]
-    public void Official_mission_dungeons_resolve_except_the_seven_named_gaps()
+    public void Official_mission_dungeons_resolve_except_the_three_named_gaps()
     {
         var ids = Catalog.OfficialMissionDungeonIDs.ToList();
         Assert.Equal(1460, ids.Count);
@@ -47,8 +47,35 @@ public sealed class DungeonCatalogTests
             missing.Add(id);
         }
 
-        Assert.Equal(1453, found);
-        Assert.Equal(new long[] { 13341, 13342, 14097, 14098, 14099, 14100, 14222 }, missing.OrderBy(x => x));
+        Assert.Equal(1457, found);
+        Assert.Equal(new long[] { 13341, 13342, 14222 }, missing.OrderBy(x => x));
+    }
+
+    [Fact]
+    public void The_event_sites_have_the_clients_rooms_and_gates()
+    {
+        static Dungeon Found(long id) => Assert.IsType<DungeonFound>(Catalog.GetDungeon(id)).Dungeon;
+
+        // "Golgothan Fields": the three gates lead one room further each, and only the AIR arc's Amarr ships pass them
+        var golgothan = Found(14097);
+        Assert.Equal(["room:33214", "room:33251", "room:33252"], golgothan.Gates.OrderBy(gate => gate.FromObjectID).Select(gate => gate.DestinationRoomKey));
+        Assert.All(golgothan.Gates, gate => Assert.Equal(968, gate.TypeLists.Ships));
+        // the flagship of the third room cannot be damaged, so no wave waits for it
+        Assert.Equal(["room:33214", "room:33251"], golgothan.Waves.Select(wave => wave.RoomKey));
+        Assert.Equal([5, 4], golgothan.Waves.Select(wave => wave.Amount!.Value));
+        // neither the friendly ships nor the immune disruptors, cannon, haulers and titan are waves
+        Assert.Equal([10], Found(14098).Waves.Select(wave => wave.Amount!.Value));
+        Assert.Equal([4], Found(14099).Waves.Select(wave => wave.Amount!.Value));
+        Assert.Equal([8], Found(14100).Waves.Select(wave => wave.Amount!.Value));
+
+        // Homefront: every operation has its entry room and its operation room; a traffic stop starts with no hostile
+        var operations = Catalog.Dungeons.Where(dungeon => dungeon.ArchetypeID == 70 && dungeon.SiteKind == "anomaly").ToArray();
+        Assert.Equal(24, operations.Length);
+        Assert.All(operations, operation => Assert.Equal((2, 1), (operation.Rooms.Count, operation.Gates.Count)));
+        Assert.All(operations, operation => Assert.All(operation.Waves, wave => Assert.NotEqual(operation.EntryRoomKey, wave.RoomKey)));
+        Assert.Equal(12, Assert.Single(Found(10238).Waves).Amount);
+        Assert.Equal([4, 4, 4, 6, 6, 6, 8, 8, 8], Found(10346).Waves.Select(wave => wave.Amount!.Value));
+        Assert.Empty(Found(10705).Waves);
     }
 
     [Fact]
@@ -60,7 +87,7 @@ public sealed class DungeonCatalogTests
         Assert.Equal([(531632L, 459)], Found(47).Gates.Where(gate => gate.TypeLists.Ships is not null).Select(gate => (gate.FromObjectID!.Value, gate.TypeLists.Ships!.Value)));
         // a factional warfare gate also bars warp core stabilizers (list 984)
         Assert.All(Found(9596).Gates, gate => Assert.Equal((511, 984), gate.TypeLists));
-        Assert.Equal(1272 + 16, Catalog.Dungeons.Sum(dungeon => dungeon.Gates.Count(gate => gate.TypeLists.Ships is not null)));
+        Assert.Equal(1272 + 16 + 6, Catalog.Dungeons.Sum(dungeon => dungeon.Gates.Count(gate => gate.TypeLists.Ships is not null)));
     }
 
     [Fact]
@@ -128,8 +155,8 @@ public sealed class DungeonCatalogTests
         Assert.Equal(1, golden.Golden?.AgentLevel);
         Assert.IsType<DungeonFound>(golden.Dungeon);
 
-        var noTemplate = Assert.IsType<MissionFound>(Catalog.GetMission(17183));
-        Assert.Equal(14097, noTemplate.DungeonID);
+        var noTemplate = Assert.IsType<MissionFound>(Catalog.GetMission(17192));
+        Assert.Equal(14222, noTemplate.DungeonID);
         Assert.IsType<DungeonNoTemplate>(noTemplate.Dungeon);
     }
 
@@ -211,8 +238,8 @@ public sealed class DungeonCatalogTests
     public void Content_totals_match_the_extracted_catalog()
     {
         var dungeons = Catalog.Dungeons.ToList();
-        Assert.Equal(3302 + 16, dungeons.Sum(d => d.Gates.Count));   // a gate the client gives no room is left out
-        Assert.Equal(8718 - 100, dungeons.Sum(d => d.Waves.Count)); // less the generic pirates of the factional warfare complexes, with the missions, the incursions and the cosmic sites with rooms, and the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
+        Assert.Equal(3302 + 16 + 7, dungeons.Sum(d => d.Gates.Count));   // a gate the client gives no room is left out; 7 of "Visions of Greatness"
+        Assert.Equal(8718 - 100 + 9, dungeons.Sum(d => d.Waves.Count)); // less the generic pirates of the factional warfare complexes, with the event sites (5 of "Visions of Greatness", 31 of Homefront in place of 27), the missions, the incursions and the cosmic sites with rooms, and the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
         Assert.Equal(1161, dungeons.Sum(d => d.MiningLocks.Count));
         Assert.Equal(287, dungeons.Sum(d => d.Containers.Count));
         Assert.Equal(17, dungeons.Sum(d => d.Hazards.Count));

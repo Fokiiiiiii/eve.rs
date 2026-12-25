@@ -137,6 +137,22 @@ public class NpcSpawnTests
     }
 
     [PgFact]
+    public async Task The_immune_federation_screen_of_visions_of_greatness_takes_damage()
+    {
+        var (rig, _, session) = await InSpaceAsync();
+        await using var _ = rig;
+
+        var report = await rig.Space.SpawnNpcsAsync(session, "parity_irregular_entities_93944_federation_imicus", 1, CancellationToken.None);
+
+        Assert.Null(report.Error);
+        var spawn = Assert.Single(rig.Sim.Heard.OfType<SimSpawn>());
+        Assert.Equal(93944, spawn.Ship.TypeId);
+        Assert.Equal([1.0, 1, 1, 1], spawn.Ship.Vitals!.Resonances.Shield);
+        Assert.Equal([1.0, 1, 1, 1], spawn.Ship.Vitals.Resonances.Armor);
+        Assert.Equal([1.0, 1, 1, 1], spawn.Ship.Vitals.Resonances.Structure);
+    }
+
+    [PgFact]
     public async Task A_hull_that_launches_missiles_comes_armed_with_its_launcher()
     {
         var (rig, _, session) = await InSpaceAsync();

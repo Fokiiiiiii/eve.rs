@@ -1,7 +1,7 @@
 {
  "schema": "eve.rs.mission-site-status.v1",
  "sdeBuild": 3405148,
- "policy": "Epic arc steps with a kill objective: the site composition is the owner data population. generic = family_derived or combat_wave_derived (a rule, not client data); missing = no dungeon template; specific = a captured or client-static population. Held back by default: generic and missing steps are not offered unless EVE_MISSION_INCLUDE_GENERIC_ARCS=1.",
+ "policy": "Epic arc steps with a kill objective: the site composition is the owner data population. generic = family_derived or combat_wave_derived (a rule, not client data); missing = no dungeon template; specific = a captured or client-static population (content_pack: a site of the content packs). Held back by default: generic and missing steps are not offered unless EVE_MISSION_INCLUDE_GENERIC_ARCS=1.",
  "source": "owner coverage table (EveJS dungeonAuthority popSource, build-independent) joined to the official epicArcs kill steps; killMissionDungeons from Data/catalog/v1/missions.json",
  "steps": [
   {
@@ -1254,29 +1254,29 @@
    "missionID": 17183,
    "arcID": 132,
    "dungeonID": 14097,
-   "siteStatus": "missing",
-   "populationSource": null
+   "siteStatus": "specific",
+   "populationSource": "content_pack"
   },
   {
    "missionID": 17184,
    "arcID": 132,
    "dungeonID": 14098,
-   "siteStatus": "missing",
-   "populationSource": null
+   "siteStatus": "specific",
+   "populationSource": "content_pack"
   },
   {
    "missionID": 17185,
    "arcID": 132,
    "dungeonID": 14099,
-   "siteStatus": "missing",
-   "populationSource": null
+   "siteStatus": "specific",
+   "populationSource": "content_pack"
   },
   {
    "missionID": 17186,
    "arcID": 132,
    "dungeonID": 14100,
-   "siteStatus": "missing",
-   "populationSource": null
+   "siteStatus": "specific",
+   "populationSource": "content_pack"
   }
  ]
 }

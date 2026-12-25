@@ -16,34 +16,6 @@
    "reason": "the official dungeons table lists this id, but the owner data has no client dungeon template for it"
   },
   {
-   "dungeonID": 14097,
-   "missionIDs": [
-    17183
-   ],
-   "reason": "the owner data has no client dungeon template for this id, and the official dungeons table does not list it; the mission is an official epic arc step"
-  },
-  {
-   "dungeonID": 14098,
-   "missionIDs": [
-    17184
-   ],
-   "reason": "the owner data has no client dungeon template for this id, and the official dungeons table does not list it; the mission is an official epic arc step"
-  },
-  {
-   "dungeonID": 14099,
-   "missionIDs": [
-    17185
-   ],
-   "reason": "the owner data has no client dungeon template for this id, and the official dungeons table does not list it; the mission is an official epic arc step"
-  },
-  {
-   "dungeonID": 14100,
-   "missionIDs": [
-    17186
-   ],
-   "reason": "the official dungeons table lists this id, but the owner data has no client dungeon template for it; the mission is an official epic arc step"
-  },
-  {
    "dungeonID": 14222,
    "missionIDs": [
     17192

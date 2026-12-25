@@ -825,6 +825,9 @@ public sealed partial class SpaceSessions
             var aggression = Math.Max(NpcArmament.AggressionRange(type, _statics), aggressionRangeOverride);
             var identity = new SimNpcIdentity(hostileResponseThreshold, NpcFriendlyThreshold, aggression, weapon is null ? [] : [weapon], null, HostWreck: NpcWrecks is not null, SelfRepairs: NpcArmament.SelfRepairsOf(type, _statics));
             var hull = SimShips.OfType(shipId, type);
+            // the static data makes the Federation screen of the epic arc "Visions of Greatness" immune, yet retail shows these ships taking damage and dying
+            if (type.TypeId is 93944 or 93947)
+                hull = hull with { Vitals = hull.Vitals! with { Resonances = SimResonances.None } };
             var ship = hull with
             {
                 OwnerId = profile.CorporationId, CorporationId = (int)profile.CorporationId, AllianceId = (int)profile.AllianceId, WarFactionId = profile.FactionId,

@@ -58,6 +58,24 @@ public sealed class MissionSdeDataTests
     }
 
     [PgFact]
+    public async Task Visions_of_greatness_is_offered_step_by_step_through_its_four_sites()
+    {
+        await using var source = Source();
+        var catalog = await MissionStaticCatalog.LoadAsync(new SdeReader(source, MissionStaticCatalog.DefaultSchema));
+        var now = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        var completed = new List<(long MissionId, DateTimeOffset CompletedAt)>();
+        // the arc's steps in order with their agents: a talk step before each of the four kill steps (17184, 17186, 17183, 17185)
+        foreach (var (agentId, missionId) in new (long, long)[]
+        {
+            (3020233, 17188), (3020235, 17184), (3020235, 17190), (3020237, 17186), (3020237, 17187), (3020234, 17183), (3020234, 17189), (3020236, 17185),
+        })
+        {
+            Assert.Equal(missionId, EpicArcOffers.Pick(catalog, agentId, completed, now));
+            completed.Add((missionId, now.AddMinutes(-1)));
+        }
+    }
+
+    [PgFact]
     public async Task Every_committed_level_tag_names_a_mission_of_the_loaded_build()
     {
         await using var source = Source();
@@ -128,7 +146,7 @@ public sealed class MissionSdeDataTests
             Assert.Contains(missionId, arcStepIds);
             Assert.Null(MissionLevelTags.Committed.Answer(missionId).Level);
             var mission = Assert.IsType<Eve.Dungeons.MissionFound>(dungeons.GetMission(missionId));
-            Assert.IsType<Eve.Dungeons.DungeonNoTemplate>(mission.Dungeon);
+            Assert.IsType<Eve.Dungeons.DungeonFound>(mission.Dungeon);
         }
     }
 

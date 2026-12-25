@@ -10,10 +10,25 @@ client otherwise starts TLS immediately, while this local listener uses plain
 XMPP with a per-session chat token. Set `EVE_XMPP_ENABLED=false` to disable the
 compose listener. Use a trusted XMPP certificate for deployments that require TLS.
 
-## Build 3724492
+## Build 3724492: local blue.dll patch
+
+For the locally supplied build 3724492 DLL, `patch_blue_3724492.py` verifies the
+original SHA-256, saves the original in the requested backup directory, and changes
+one branch byte associated with `bin:/manifest.dat`. It accepts only this exact DLL
+fingerprint and is safe to rerun. The local Compose test with build 3724492 reached the graphical login,
+character selection and station, and exchanged a Local chat message.
+Close the client before applying or restoring. The backup is retained on restore.
+
+```powershell
+python tools/client-patch/patch_blue_3724492.py --client-dir .cache/client/EVE/tq --backup-dir .cache/client/backup
+python tools/client-patch/patch_blue_3724492.py --client-dir .cache/client/EVE/tq --backup-dir .cache/client/backup --restore
+```
+
+The remaining sections describe the older build 3396210 workflow.
 
 Build 3724492 (V24.02) is also accepted using the executable size and SHA-256
-observed in the locally supplied client. This script only edits start.ini. Use `--backup-dir PATH` on both apply and restore to store
+observed in the locally supplied client. The local run verified login,
+station entry and Local chat. Use `--backup-dir PATH` on both apply and restore to store
 the original start.ini in a separate directory.
 
 This folder points **your own** EVE Online client, build 3396210 (V24.01), at a
